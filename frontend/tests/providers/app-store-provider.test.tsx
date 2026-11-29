@@ -131,6 +131,85 @@ describe("AppStoreProvider", () => {
     }
   });
 
+  it("does not abort in-flight API reads when syncAvailableChildren auto-selects from null, but aborts when switching from an active child", async () => {
+    const user = userEvent.setup();
+    const authService = createAuthServiceFixture();
+    let initialSignal: AbortSignal | undefined;
+    let finishInitialRead!: (value: string) => void;
+    const initialRead = runCoalescedApiGet(
+      "/reading/sessions/test-initial-auto-select",
+      "test-token",
+      undefined,
+      (signal) => {
+        initialSignal = signal;
+        return new Promise<string>((resolve, reject) => {
+          finishInitialRead = resolve;
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("Read aborted")),
+            { once: true },
+          );
+        });
+      },
+    ).then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+
+    try {
+      render(
+        withAuthFixture(
+          <AppStoreProvider>
+            <StoreControls childrenFixtures={[CHILD_ONE]} />
+          </AppStoreProvider>,
+          authService,
+          { session: authSessionFixture },
+        ),
+      );
+
+      expect(screen.getByLabelText("Selected child")).toHaveTextContent("none");
+      await user.click(screen.getByRole("button", { name: "Sync children" }));
+      expect(screen.getByLabelText("Selected child")).toHaveTextContent(
+        "child-one",
+      );
+      expect(initialSignal?.aborted).toBe(false);
+      finishInitialRead("loaded");
+      await expect(initialRead).resolves.toEqual({ value: "loaded" });
+
+      let switchSignal: AbortSignal | undefined;
+      const switchRead = runCoalescedApiGet(
+        "/reading/sessions/test-child-switch",
+        "test-token",
+        undefined,
+        (signal) => {
+          switchSignal = signal;
+          return new Promise<string>((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => reject(new Error("Read aborted")),
+              { once: true },
+            );
+          });
+        },
+      ).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+
+      await user.click(screen.getByRole("button", { name: "Select two" }));
+      expect(screen.getByLabelText("Selected child")).toHaveTextContent(
+        "child-two",
+      );
+      expect(switchSignal?.aborted).toBe(true);
+      await expect(switchRead).resolves.toEqual({
+        error: expect.any(Error),
+      });
+    } finally {
+      clearApiReadCache();
+      await initialRead;
+    }
+  });
+
   it("starts empty, selects one child at a time, and clears the selection", async () => {
     const user = userEvent.setup();
     render(

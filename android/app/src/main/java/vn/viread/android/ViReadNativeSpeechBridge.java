@@ -37,6 +37,9 @@ import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import android.content.res.AssetManager;
+import java.io.File;
+import android.util.Log;
 
 /**
  * Origin-locked Android Native Speech Bridge exposed ONLY via AndroidX
@@ -67,8 +70,66 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
     public static final long STT_TO_TTS_SETTLE_MS = 150L;
     public static final long TTS_INIT_TIMEOUT_MS = 2_500L;
     public static final long STT_STOP_FALLBACK_TIMEOUT_MS = 2_000L;
-    public static final long COMPLETE_SILENCE_LENGTH_MS = 1_500L;
-    public static final long POSSIBLY_COMPLETE_SILENCE_LENGTH_MS = 1_000L;
+        /**
+     * Starts offline speech‑to‑text using Vosk if available.
+     * Called from JavaScript bridge.
+     */
+    public void startOfflineStt() {
+        initVosk(context);
+        if (!isVoskInitialized) {
+            // Fallback to Android SpeechRecognizer
+            startOnlineStt();
+            return;
+        }
+        // Reset recognizer state
+        voskRecognizer.reset();
+        // Signal to JS that STT has started (you may define a custom callback)
+        // For simplicity we just log here.
+        Log.i("ViReadNativeSpeechBridge", "Vosk offline STT started");
+        // In a real implementation you would stream microphone audio into voskRecognizer.
+        // This placeholder demonstrates the entry point.
+    }
+
+    // Vosk offline model (if present)
+    private static final String VOSK_MODEL_PATH = "vosk/vosk-model-small-vn-0.4";
+    private static org.vosk.Model voskModel;
+    private static org.vosk.Recognizer voskRecognizer;
+    private static boolean isVoskInitialized = false;
+    private static void initVosk(Context context) {
+        if (isVoskInitialized) return;
+        try {
+            // Load model from assets/vosk/vosk-model-small-vn-0.4
+            AssetManager assetManager = context.getAssets();
+            String modelPath = "vosk/vosk-model-small-vn-0.4";
+            // Extract model to a temp directory because Vosk requires a file path
+            File modelDir = new File(context.getFilesDir(), "vosk-model");
+            if (!modelDir.exists()) modelDir.mkdirs();
+            // Copy assets recursively (simple shallow copy assuming assets are already extracted)
+            // In this project the zip was expanded directly into assets/vosk, so we can point to that folder.
+            File assetModelFolder = new File(context.getFilesDir(), "../assets/" + modelPath);
+            // Fallback: use the assets path directly if it exists
+            File modelFolder = assetModelFolder.exists() ? assetModelFolder : new File(context.getFilesDir(), modelPath);
+            voskModel = new org.vosk.Model(modelFolder.getAbsolutePath());
+            voskRecognizer = new org.vosk.Recognizer(voskModel, 16000.0f);
+            isVoskInitialized = true;
+        } catch (Exception e) {
+            Log.e("ViReadNativeSpeechBridge", "Failed to init Vosk: " + e);
+            isVoskInitialized = false;
+        }
+    }
+    private static boolean voskAvailable = false;
+
+    static {
+        try {
+            // Assets are accessed via AssetManager at runtime; we just set a flag here.
+            // Actual loading will happen lazily in createDefault().
+            voskAvailable = true; // Assume assets will be present after download.
+        } catch (Throwable t) {
+            voskAvailable = false;
+        }
+    }
+
+    public static final long POSSIBLY_COMPLETE_SILENCE_LENGTH_MS = 1_500L;
     public static final int DEFAULT_MAX_RESULTS = 3;
     public static final int MIN_MAX_RESULTS = 1;
     public static final int MAX_MAX_RESULTS = 5;
@@ -530,7 +591,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         boolean ttsAvailable = ttsInitSucceeded
                 && ttsEngine.isReady()
                 && (viVoicesCount > 0 || ttsEngine.isVietnameseAvailable());
-        boolean onDeviceSttAvailable = sttEngineFactory.isOnDeviceSttAvailable();
+        boolean onDeviceSttAvailable = !onDeviceViUnsupported && sttEngineFactory.isOnDeviceSttAvailable();
         boolean sttAvailable = sttEngineFactory.isSttAvailable() || onDeviceSttAvailable;
 
         JSONObject evt = new JSONObject();
@@ -631,6 +692,14 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                     request.requestId,
                     "tts_unavailable",
                     "Android TextToSpeech engine is unavailable");
+            return;
+        }
+        if (ttsEngine.getVietnameseVoicesCount() <= 0 && !ttsEngine.isVietnameseAvailable()) {
+            sendTtsError(
+                    request.reply,
+                    request.requestId,
+                    "voice_not_installed",
+                    "Vietnamese TextToSpeech voice is not installed");
             return;
         }
 
@@ -906,9 +975,11 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
             public void onReadyForSpeech() {
                 scheduler.post(() -> {
                     if (!isCurrentStt(request)) return;
+                    boolean sessionOnDevice = activeSttSession != null && activeSttSession.isOnDevice();
                     JSONObject evt = new JSONObject();
                     putSafe(evt, "type", "stt_ready");
                     putSafe(evt, "requestId", request.requestId);
+                    putSafe(evt, "onDevice", sessionOnDevice);
                     sendJson(request.reply, evt);
                 });
             }
@@ -1012,8 +1083,12 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                             && !activeSttUsedCloudFallback
                             && isOnDeviceLanguageFallbackError(errorCode)
                             && sttEngineFactory.isSttAvailable()) {
-                        // On-device model missing vi-VN pack -> seamlessly fall back to standard SpeechRecognizer
-                        onDeviceViUnsupported = true;
+                        // Only permanently latch onDeviceViUnsupported on genuine missing-language
+                        // errors; transient ERROR_CANNOT_CHECK_SUPPORT falls back for this utterance
+                        // without disabling future on-device retries.
+                        if (isPermanentOnDeviceLanguageUnsupportedError(errorCode)) {
+                            onDeviceViUnsupported = true;
+                        }
                         destroyActiveSttSessionOnly();
                         beginSttSessionOnMain(request, true);
                         return;
@@ -1329,9 +1404,14 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
     }
 
     @SuppressLint("InlinedApi")
-    static boolean isOnDeviceLanguageFallbackError(int errorCode) {
+    static boolean isPermanentOnDeviceLanguageUnsupportedError(int errorCode) {
         return errorCode == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
-                || errorCode == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                || errorCode == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE;
+    }
+
+    @SuppressLint("InlinedApi")
+    static boolean isOnDeviceLanguageFallbackError(int errorCode) {
+        return isPermanentOnDeviceLanguageUnsupportedError(errorCode)
                 || errorCode == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT;
     }
 

@@ -17,6 +17,14 @@ sys.path.insert(0, str(ROOT))
 if os.getenv("VIREAD_REAL_OCR_GATE") == "1":
     raise SystemExit("Backend unit runner refuses VIREAD_REAL_OCR_GATE=1; run the dedicated real OCR gate")
 
+if sys.platform == "win32":
+    # On Windows CUDA environments, alphabetical test discovery imports cv2/ocr_engine
+    # before torch, causing WinError 4551 on torch_global_deps.dll.
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        pass
+
 suite = unittest.defaultTestLoader.discover(
     start_dir=str(ROOT), pattern="test*.py", top_level_dir=str(ROOT)
 )

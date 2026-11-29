@@ -201,7 +201,19 @@ public final class MainActivity extends Activity {
         progressParams.gravity = Gravity.TOP;
         root.addView(progress, progressParams);
 
-        setContentView(root);
+                // Add voice button listeners
+        findViewById(R.id.btn_stt).setOnClickListener(v -> {
+            if (nativeSpeechBridge != null) {
+                nativeSpeechBridge.startOfflineStt();
+                Log.i("MainActivity", "STT button pressed");
+            }
+        });
+        findViewById(R.id.btn_tts).setOnClickListener(v -> {
+            if (nativeSpeechBridge != null) {
+                // Placeholder: invoke a TTS method (to be implemented)
+                Log.i("MainActivity", "TTS button pressed");
+            }
+        });
         configureWebViewSettings(webView.getSettings());
         installWebViewClients();
         installNativeSpeechBridge();

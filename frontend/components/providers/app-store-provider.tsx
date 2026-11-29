@@ -363,6 +363,7 @@ export function AppStoreProvider({
     // descendant passive effects begin loading the newly selected child.
     if (
       previous.userId === activeUserId &&
+      previous.childId !== null &&
       previous.childId !== effectiveSelection.childId
     ) {
       clearApiReadCache();
