@@ -1451,6 +1451,7 @@ class LocalFirstAndFallbackPolicyTests(unittest.TestCase):
             with self.assertRaises(VoiceProviderError):
                 await orch.synthesize(
                     text="xin chào",
+                    requested_voice_id="custom_external_voice",
                     speed=1.0,
                     policy=VoicePolicyContext(
                         provider_mode="local_with_google_fallback",
@@ -1458,6 +1459,7 @@ class LocalFirstAndFallbackPolicyTests(unittest.TestCase):
                     ),
                 )
 
+            el.synthesize.assert_awaited_once()
             status_after = await orch.get_status()
             self.assertTrue(status_after["elevenlabs"]["configured"])
             self.assertTrue(status_after["elevenlabs"]["tts_cooldown"])
