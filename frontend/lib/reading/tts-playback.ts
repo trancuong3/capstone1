@@ -970,7 +970,9 @@ function upsertSharedWasmPhonicsStep(
     entry.steps.length === totalSteps &&
     entry.steps.every((item) => item !== undefined);
   SHARED_WASM_PHONICS_STEPS_CACHE.set(key, entry);
-  while (SHARED_WASM_PHONICS_STEPS_CACHE.size > MAX_SHARED_WASM_PHONICS_LESSONS) {
+  while (
+    SHARED_WASM_PHONICS_STEPS_CACHE.size > MAX_SHARED_WASM_PHONICS_LESSONS
+  ) {
     const oldestKey = SHARED_WASM_PHONICS_STEPS_CACHE.keys().next().value;
     if (oldestKey === undefined) break;
     SHARED_WASM_PHONICS_STEPS_CACHE.delete(oldestKey);
@@ -3473,10 +3475,9 @@ export class TtsPlayback {
         this.defaultCacheContext?.pageRevisionId,
       );
 
-    const activeSid =
-      !voice.bypassSessionLock
-        ? (voice.sessionId ?? getActiveSessionVoiceLock()?.sessionId ?? null)
-        : null;
+    const activeSid = !voice.bypassSessionLock
+      ? (voice.sessionId ?? getActiveSessionVoiceLock()?.sessionId ?? null)
+      : null;
     const transportKey = activeSid
       ? `${activeSid}::${voice.cacheVoiceId}`
       : null;
@@ -3490,7 +3491,7 @@ export class TtsPlayback {
       getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
     const hasLiveServerTts = Boolean(
       (health?.local.available && health?.local.tts_ready) ||
-        hasPermittedCloudServerTts(health, voice),
+      hasPermittedCloudServerTts(health, voice),
     );
 
     const wasmAvailable =
@@ -4830,8 +4831,9 @@ export class TtsPlayback {
                   };
                   if (!isEphemeral) {
                     if (this.wasmPhonicsCache.size >= 32) {
-                      const oldestKey =
-                        this.wasmPhonicsCache.keys().next().value;
+                      const oldestKey = this.wasmPhonicsCache
+                        .keys()
+                        .next().value;
                       if (oldestKey !== undefined) {
                         this.wasmPhonicsCache.delete(oldestKey);
                       }

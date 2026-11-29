@@ -887,7 +887,11 @@ export class BrowserWasmTtsClient {
     const normalizedUnits = Array.from(
       new Set(
         units
-          .map((u) => String(u || "").normalize("NFC").trim())
+          .map((u) =>
+            String(u || "")
+              .normalize("NFC")
+              .trim(),
+          )
           .filter(Boolean),
       ),
     );

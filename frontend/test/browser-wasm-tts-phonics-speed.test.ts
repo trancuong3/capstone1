@@ -164,7 +164,11 @@ function createWorkerHarness() {
     free: vi.fn(),
     generateWithConfig(
       _text: string,
-      cfg: { phonemeCodepoints: number[][]; speed: number; callback?: () => number },
+      cfg: {
+        phonemeCodepoints: number[][];
+        speed: number;
+        callback?: () => number;
+      },
     ) {
       const cp = cfg.phonemeCodepoints[0]?.[0] ?? 0;
       const unitText = codepointToUnit.get(cp) ?? `cp:${cp}`;
@@ -302,7 +306,10 @@ function createWorkerHarness() {
       onGenerateHook = fn;
     },
     getCacheSize(): number {
-      return vm.runInContext("PHONICS_UNIT_CACHE.size", vm.createContext(sandbox));
+      return vm.runInContext(
+        "PHONICS_UNIT_CACHE.size",
+        vm.createContext(sandbox),
+      );
     },
   };
 }
@@ -332,7 +339,19 @@ describe("BrowserWasmTtsClient streaming phonics & warmup", () => {
     for (const tone of ["huyền", "sắc", "hỏi", "ngã", "nặng"]) {
       expect(DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS).toContain(tone);
     }
-    for (const vowel of ["a", "ă", "â", "e", "ê", "i", "o", "ô", "ơ", "u", "ư"]) {
+    for (const vowel of [
+      "a",
+      "ă",
+      "â",
+      "e",
+      "ê",
+      "i",
+      "o",
+      "ô",
+      "ơ",
+      "u",
+      "ư",
+    ]) {
       expect(DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS).toContain(vowel);
     }
     for (const onset of ["bờ", "nhờ", "thờ", "trờ", "chờ", "khờ", "ngờ"]) {
@@ -346,8 +365,18 @@ describe("BrowserWasmTtsClient streaming phonics & warmup", () => {
 
     const streamPromise = client.synthesizePhonicsStream(
       [
-        { index: 0, kind: "rhyme", spokenText: "i → nờ → in", pauseAfterMs: 360 },
-        { index: 1, kind: "blend", spokenText: "nhờ → in → nhin", pauseAfterMs: 380 },
+        {
+          index: 0,
+          kind: "rhyme",
+          spokenText: "i → nờ → in",
+          pauseAfterMs: 360,
+        },
+        {
+          index: 1,
+          kind: "blend",
+          spokenText: "nhờ → in → nhin",
+          pauseAfterMs: 380,
+        },
       ],
       {
         gender: "female",
@@ -497,16 +526,13 @@ describe("BrowserWasmTtsClient streaming phonics & warmup", () => {
     expect(received).toEqual([0, 1]);
 
     // Now stall for 550ms without Step 2 -> must time out and cancel worker job
-    const rejectionExpectation = expect(streamPromise).rejects.toThrow(
-      /timed out/i,
-    );
+    const rejectionExpectation =
+      expect(streamPromise).rejects.toThrow(/timed out/i);
     vi.advanceTimersByTime(550);
     await rejectionExpectation;
 
     expect(
-      worker.posted.some(
-        (m) => m.type === "cancel" && m.id === streamMsg?.id,
-      ),
+      worker.posted.some((m) => m.type === "cancel" && m.id === streamMsg?.id),
     ).toBe(true);
   });
 

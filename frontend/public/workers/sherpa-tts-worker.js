@@ -1048,8 +1048,7 @@ function buildPhonicsStepSegments(
     sampleCount += normSamples.length;
 
     if (uIdx < units.length - 1) {
-      const isBeforeBlend =
-        units.length >= 2 && uIdx + 1 === units.length - 1;
+      const isBeforeBlend = units.length >= 2 && uIdx + 1 === units.length - 1;
       const gapSec = (isBeforeBlend ? 0.21 : 0.115) / speedScaleFactor;
       const gapSamples = Math.max(1, Math.round(sr * gapSec));
       segments.push(new Float32Array(gapSamples));
@@ -1175,7 +1174,11 @@ self.onmessage = async (event) => {
       const uniqueUnits = Array.from(
         new Set(
           rawUnits
-            .map((u) => String(u || "").normalize("NFC").trim())
+            .map((u) =>
+              String(u || "")
+                .normalize("NFC")
+                .trim(),
+            )
             .filter(Boolean),
         ),
       );
