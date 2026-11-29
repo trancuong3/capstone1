@@ -1052,4 +1052,43 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
     // 4 short mock units + explicit 0.65s (\n) + 0.28s (,) + 0.40s (…) pauses => > 1.3s total WAV!
     expect(Number(res.durationSeconds)).toBeGreaterThan(1.3);
   });
+
+  it("hits PHONICS_UNIT_CACHE with 0 ONNX calls on lead_unit micro-step after DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS", async () => {
+    const harness = createWorkerHarness();
+
+    await harness.dispatch({ type: "init", id: "init_8", gender: "female" });
+    await harness.waitForMessage(
+      (m) => m.type === "ready" && m.id === "init_8",
+    );
+
+    await harness.dispatch({
+      type: "warm_phonics_units",
+      id: "warm_default",
+      units: DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS,
+      gender: "female",
+      region: "north",
+      speed: 1.0,
+    });
+    await harness.waitForMessage(
+      (m) => m.type === "warm_done" && m.id === "warm_default",
+    );
+
+    const callsBeforeLead = harness.generatedCalls.length;
+    // "nắng" starts with "á, ngờ, ăng" -> lead_unit is "á" (spoken name of "ă"), must be a 0-ONNX cache hit!
+    await harness.dispatch({
+      type: "synthesize_phonics_stream",
+      id: "stream_lead",
+      steps: [
+        { index: 0, kind: "lead_unit", spokenText: "á", pauseAfterMs: 75 },
+      ],
+      gender: "female",
+      region: "north",
+      speed: 1.0,
+      priority: "high",
+    });
+    await harness.waitForMessage(
+      (m) => m.type === "phonics_stream_done" && m.id === "stream_lead",
+    );
+    expect(harness.generatedCalls.slice(callsBeforeLead)).toHaveLength(0);
+  });
 });

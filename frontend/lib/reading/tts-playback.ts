@@ -940,6 +940,46 @@ const SHARED_BACKEND_PHONICS_CACHE = new Map<
   SynthesizedPhonicsSpeech
 >();
 const SHARED_IN_FLIGHT_PHONICS_PREFETCH = new Map<string, Promise<void>>();
+const SHARED_IN_FLIGHT_PHONICS_CONTROLLERS = new Map<string, AbortController>();
+
+function abortAllInFlightWasmPhonicsPrefetches(): void {
+  for (const [key, ctrl] of SHARED_IN_FLIGHT_PHONICS_CONTROLLERS.entries()) {
+    ctrl.abort();
+    SHARED_IN_FLIGHT_PHONICS_CONTROLLERS.delete(key);
+  }
+}
+
+function mergeMono16BitWavBuffers(
+  bufA: ArrayBuffer,
+  bufB: ArrayBuffer,
+  gapMs: number,
+  sampleRate = 22050,
+): { readonly wavBuffer: ArrayBuffer; readonly durationSeconds: number } {
+  if (bufA.byteLength < 44 || bufB.byteLength < 44) {
+    const fallback = bufB.byteLength >= 44 ? bufB : bufA;
+    return {
+      wavBuffer: fallback,
+      durationSeconds: Math.max(0.1, (fallback.byteLength - 44) / 44100),
+    };
+  }
+  const sr = sampleRate > 0 ? sampleRate : 22050;
+  const pcmA = new Uint8Array(bufA, 44);
+  const pcmB = new Uint8Array(bufB, 44);
+  const gapBytes = Math.max(0, Math.round((sr * gapMs) / 1000)) * 2;
+  const dataBytes = pcmA.byteLength + gapBytes + pcmB.byteLength;
+  const out = new ArrayBuffer(44 + dataBytes);
+  const outBytes = new Uint8Array(out);
+  outBytes.set(new Uint8Array(bufA, 0, 44), 0);
+  const view = new DataView(out);
+  view.setUint32(4, 36 + dataBytes, true);
+  view.setUint32(40, dataBytes, true);
+  outBytes.set(pcmA, 44);
+  outBytes.set(pcmB, 44 + pcmA.byteLength + gapBytes);
+  return {
+    wavBuffer: out,
+    durationSeconds: Number((dataBytes / (sr * 2)).toFixed(3)),
+  };
+}
 const MAX_SHARED_WASM_CLAUSES = 48;
 const SHARED_WASM_CLAUSE_CACHE = new Map<
   string,
@@ -1078,6 +1118,7 @@ function deleteSharedBackendPhonics(key: string): void {
 }
 
 export function resetSharedPhonicsCachesForTests(): void {
+  abortAllInFlightWasmPhonicsPrefetches();
   SHARED_WASM_PHONICS_STEPS_CACHE.clear();
   SHARED_BACKEND_PHONICS_CACHE.clear();
   SHARED_IN_FLIGHT_PHONICS_PREFETCH.clear();
@@ -3796,10 +3837,28 @@ export class TtsPlayback {
         return;
       }
 
+      const prefetchController = new AbortController();
+      const onOuterAbort = () => prefetchController.abort();
+      if (options.signal) {
+        if (options.signal.aborted) return;
+        options.signal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+      SHARED_IN_FLIGHT_PHONICS_CONTROLLERS.set(inFlightKey, prefetchController);
+
       const task = (async () => {
         try {
+          const cachedPartial = getSharedWasmPhonicsEntry(wasmStepsKey);
+          let resumeFromIdx = 0;
+          while (
+            resumeFromIdx < lesson.steps.length &&
+            cachedPartial?.steps[resumeFromIdx] !== undefined
+          ) {
+            resumeFromIdx += 1;
+          }
+          if (resumeFromIdx >= lesson.steps.length) return;
+          const pendingSteps = lesson.steps.slice(resumeFromIdx);
           await streamClient.synthesizePhonicsStream!(
-            lesson.steps.map((s) => ({
+            pendingSteps.map((s) => ({
               index: s.index,
               kind: s.kind,
               spokenText: s.spokenText.normalize("NFC"),
@@ -3810,13 +3869,13 @@ export class TtsPlayback {
               region: voice.region,
               speed: voice.speed,
               priority: "low",
-              signal: options.signal,
+              signal: prefetchController.signal,
               onStepReady: (evt) => {
-                if (options.signal?.aborted) return;
+                if (prefetchController.signal.aborted) return;
                 upsertSharedWasmPhonicsStep(
                   wasmStepsKey,
                   lesson.steps.length,
-                  evt.sequenceIndex,
+                  resumeFromIdx + evt.sequenceIndex,
                   {
                     stepIndex: evt.stepIndex,
                     blob: new Blob([evt.wavBuffer], { type: "audio/wav" }),
@@ -3835,6 +3894,13 @@ export class TtsPlayback {
       try {
         await task;
       } finally {
+        options.signal?.removeEventListener("abort", onOuterAbort);
+        if (
+          SHARED_IN_FLIGHT_PHONICS_CONTROLLERS.get(inFlightKey) ===
+          prefetchController
+        ) {
+          SHARED_IN_FLIGHT_PHONICS_CONTROLLERS.delete(inFlightKey);
+        }
         if (SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey) === task) {
           SHARED_IN_FLIGHT_PHONICS_PREFETCH.delete(inFlightKey);
         }
@@ -4795,6 +4861,10 @@ export class TtsPlayback {
               this.ensure(operation);
             };
 
+            // Preempt any low-priority background phonics prefetch immediately so
+            // the single-threaded WASM worker serves the user's click with 0 queue lag.
+            abortAllInFlightWasmPhonicsPrefetches();
+
             const cachedStepsEntry = isEphemeral
               ? null
               : getSharedWasmPhonicsEntry(wasmStepsKey);
@@ -4871,7 +4941,8 @@ export class TtsPlayback {
               }
             }
 
-            // Fast path 2: Streaming step-by-step WASM synthesis (plays Step 0 the millisecond it arrives!)
+            // Fast path 2: Streaming step-by-step WASM synthesis (with <20ms lead-phoneme
+            // micro-split on cold Step 0 so the first phoneme speaks immediately!)
             if (typeof streamClient.synthesizePhonicsStream === "function") {
               let anyAudioPlayed = false;
               try {
@@ -4881,7 +4952,7 @@ export class TtsPlayback {
                   reject: (reason: unknown) => void;
                   settled: boolean;
                 }
-                const stepDeferreds: StepDeferred[] = lesson.steps.map(() => {
+                const makeDeferred = (): StepDeferred => {
                   let resolveFn!: (value: SharedWasmPhonicsStepBlob) => void;
                   let rejectFn!: (reason: unknown) => void;
                   const promise = new Promise<SharedWasmPhonicsStepBlob>(
@@ -4890,7 +4961,6 @@ export class TtsPlayback {
                       rejectFn = rej;
                     },
                   );
-                  // Prevent unhandled rejection if playback aborts before later steps are awaited.
                   promise.catch(() => undefined);
                   return {
                     promise,
@@ -4898,7 +4968,7 @@ export class TtsPlayback {
                     reject: rejectFn,
                     settled: false,
                   };
-                });
+                };
 
                 // Pre-seed any already-cached contiguous prefix steps (from full-lesson
                 // cache OR from core-steps cache warmed by prefetchPhonics / ReadingScreen).
@@ -4906,99 +4976,224 @@ export class TtsPlayback {
                   !isEphemeral && coreWasmStepsKey
                     ? getSharedWasmPhonicsEntry(coreWasmStepsKey)
                     : null;
-                let cachedPrefixCount = 0;
+                const preSeededSteps: SharedWasmPhonicsStepBlob[] = [];
                 if (!isEphemeral) {
-                  while (cachedPrefixCount < lesson.steps.length) {
+                  while (preSeededSteps.length < lesson.steps.length) {
+                    const idx = preSeededSteps.length;
                     const preSeeded =
-                      cachedStepsEntry?.steps[cachedPrefixCount] ??
-                      (cachedPrefixCount < coreWasmSteps.length
-                        ? cachedCoreStepsEntry?.steps[cachedPrefixCount]
+                      cachedStepsEntry?.steps[idx] ??
+                      (idx < coreWasmSteps.length
+                        ? cachedCoreStepsEntry?.steps[idx]
                         : undefined);
                     if (!preSeeded) break;
-                    const deferred = stepDeferreds[cachedPrefixCount];
-                    deferred.settled = true;
-                    deferred.resolve(preSeeded);
-                    cachedPrefixCount += 1;
+                    preSeededSteps.push(preSeeded);
+                  }
+                }
+                const cachedPrefixCount = preSeededSteps.length;
+
+                // When Step 0 is cold and contains 2+ comma-separated units (e.g. "ư, ơ, nờ, ươn."),
+                // split Unit 0 ("ư") into an instant lead_unit micro-step (<20ms from PHONICS_UNIT_CACHE!)
+                // so spelling starts immediately while the remaining units synthesize in the background.
+                const rawStep0 = lesson.steps[0];
+                const step0Units =
+                  cachedPrefixCount === 0
+                    ? normalizePhonicsSpeechTextForTts(rawStep0.spokenText)
+                        .replace(/[.!?…]+$/u, "")
+                        .split(",")
+                        .map((part) => part.trim())
+                        .filter(Boolean)
+                    : [];
+                const splitColdStep0 =
+                  cachedPrefixCount === 0 && step0Units.length >= 2;
+                const LEAD_UNIT_PAUSE_MS = 75;
+
+                interface PlaybackSlot {
+                  readonly step: PhonicsLessonStep;
+                  readonly emitStepChange: boolean;
+                  readonly pauseAfterMs: number;
+                  readonly deferred: StepDeferred;
+                }
+
+                const playbackSlots: PlaybackSlot[] = [];
+                for (let sIdx = 0; sIdx < lesson.steps.length; sIdx += 1) {
+                  const step = lesson.steps[sIdx];
+                  if (sIdx === 0 && splitColdStep0) {
+                    playbackSlots.push({
+                      step,
+                      emitStepChange: true,
+                      pauseAfterMs: LEAD_UNIT_PAUSE_MS,
+                      deferred: makeDeferred(),
+                    });
+                    playbackSlots.push({
+                      step,
+                      emitStepChange: false,
+                      pauseAfterMs: step.pauseAfterMs,
+                      deferred: makeDeferred(),
+                    });
+                  } else {
+                    const slotDeferred = makeDeferred();
+                    if (sIdx < cachedPrefixCount) {
+                      slotDeferred.settled = true;
+                      slotDeferred.resolve(preSeededSteps[sIdx]);
+                    }
+                    playbackSlots.push({
+                      step,
+                      emitStepChange: true,
+                      pauseAfterMs: step.pauseAfterMs,
+                      deferred: slotDeferred,
+                    });
                   }
                 }
 
-                const remainingSteps = lesson.steps.slice(cachedPrefixCount);
-                const streamPromise = remainingSteps.length
-                  ? streamClient.synthesizePhonicsStream(
-                      remainingSteps.map((s) => ({
+                const workerRequestSteps = splitColdStep0
+                  ? [
+                      {
+                        index: rawStep0.index,
+                        kind: "lead_unit",
+                        spokenText: step0Units[0],
+                        pauseAfterMs: LEAD_UNIT_PAUSE_MS,
+                      },
+                      {
+                        index: rawStep0.index,
+                        kind: rawStep0.kind,
+                        spokenText: `${step0Units.slice(1).join(", ")}.`,
+                        pauseAfterMs: rawStep0.pauseAfterMs,
+                      },
+                      ...lesson.steps.slice(1).map((s) => ({
                         index: s.index,
                         kind: s.kind,
                         spokenText: s.spokenText.normalize("NFC"),
                         pauseAfterMs: s.pauseAfterMs,
                       })),
-                      {
-                        gender: preferredGender,
-                        region: operation.voice.region,
-                        speed: operation.voice.speed,
-                        priority: "high",
-                        signal: operation.controller.signal,
-                        onStepReady: (evt) => {
-                          const targetSeqIdx =
-                            cachedPrefixCount + evt.sequenceIndex;
-                          if (
-                            targetSeqIdx < 0 ||
-                            targetSeqIdx >= lesson.steps.length
+                    ]
+                  : lesson.steps.slice(cachedPrefixCount).map((s) => ({
+                      index: s.index,
+                      kind: s.kind,
+                      spokenText: s.spokenText.normalize("NFC"),
+                      pauseAfterMs: s.pauseAfterMs,
+                    }));
+
+                let leadStep0Buffer: {
+                  readonly wavBuffer: ArrayBuffer;
+                  readonly sampleRate: number;
+                } | null = null;
+
+                const streamPromise = workerRequestSteps.length
+                  ? streamClient.synthesizePhonicsStream(workerRequestSteps, {
+                      gender: preferredGender,
+                      region: operation.voice.region,
+                      speed: operation.voice.speed,
+                      priority: "high",
+                      signal: operation.controller.signal,
+                      onStepReady: (evt) => {
+                        const slotIdx = splitColdStep0
+                          ? evt.sequenceIndex
+                          : cachedPrefixCount + evt.sequenceIndex;
+                        if (slotIdx < 0 || slotIdx >= playbackSlots.length) {
+                          return;
+                        }
+                        const stepBlob: SharedWasmPhonicsStepBlob = {
+                          stepIndex: evt.stepIndex,
+                          blob: new Blob([evt.wavBuffer], {
+                            type: "audio/wav",
+                          }),
+                          durationSeconds: evt.durationSeconds,
+                          pauseAfterMs: evt.pauseAfterMs,
+                        };
+
+                        if (!isEphemeral) {
+                          if (splitColdStep0 && evt.sequenceIndex === 0) {
+                            leadStep0Buffer = {
+                              wavBuffer: evt.wavBuffer.slice(0),
+                              sampleRate: evt.sampleRate || 22050,
+                            };
+                          } else if (
+                            splitColdStep0 &&
+                            evt.sequenceIndex === 1 &&
+                            leadStep0Buffer
                           ) {
-                            return;
-                          }
-                          const stepBlob: SharedWasmPhonicsStepBlob = {
-                            stepIndex: evt.stepIndex,
-                            blob: new Blob([evt.wavBuffer], {
-                              type: "audio/wav",
-                            }),
-                            durationSeconds: evt.durationSeconds,
-                            pauseAfterMs: evt.pauseAfterMs,
-                          };
-                          if (!isEphemeral) {
+                            const merged = mergeMono16BitWavBuffers(
+                              leadStep0Buffer.wavBuffer,
+                              evt.wavBuffer,
+                              LEAD_UNIT_PAUSE_MS,
+                              leadStep0Buffer.sampleRate,
+                            );
+                            const mergedStep0Blob: SharedWasmPhonicsStepBlob = {
+                              stepIndex: rawStep0.index,
+                              blob: new Blob([merged.wavBuffer], {
+                                type: "audio/wav",
+                              }),
+                              durationSeconds: merged.durationSeconds,
+                              pauseAfterMs: rawStep0.pauseAfterMs,
+                            };
                             upsertSharedWasmPhonicsStep(
                               wasmStepsKey,
                               lesson.steps.length,
-                              targetSeqIdx,
-                              stepBlob,
+                              0,
+                              mergedStep0Blob,
                             );
-                            if (
-                              coreWasmStepsKey &&
-                              targetSeqIdx < coreWasmSteps.length
-                            ) {
+                            if (coreWasmStepsKey && coreWasmSteps.length > 0) {
                               upsertSharedWasmPhonicsStep(
                                 coreWasmStepsKey,
                                 coreWasmSteps.length,
-                                targetSeqIdx,
-                                stepBlob,
+                                0,
+                                mergedStep0Blob,
                               );
                             }
+                          } else {
+                            const targetLessonIdx = splitColdStep0
+                              ? evt.sequenceIndex - 1
+                              : cachedPrefixCount + evt.sequenceIndex;
+                            if (
+                              targetLessonIdx >= 0 &&
+                              targetLessonIdx < lesson.steps.length
+                            ) {
+                              upsertSharedWasmPhonicsStep(
+                                wasmStepsKey,
+                                lesson.steps.length,
+                                targetLessonIdx,
+                                stepBlob,
+                              );
+                              if (
+                                coreWasmStepsKey &&
+                                targetLessonIdx < coreWasmSteps.length
+                              ) {
+                                upsertSharedWasmPhonicsStep(
+                                  coreWasmStepsKey,
+                                  coreWasmSteps.length,
+                                  targetLessonIdx,
+                                  stepBlob,
+                                );
+                              }
+                            }
                           }
-                          const deferred = stepDeferreds[targetSeqIdx];
-                          if (deferred && !deferred.settled) {
-                            deferred.settled = true;
-                            deferred.resolve(stepBlob);
-                          }
-                        },
+                        }
+
+                        const slot = playbackSlots[slotIdx];
+                        if (slot && !slot.deferred.settled) {
+                          slot.deferred.settled = true;
+                          slot.deferred.resolve(stepBlob);
+                        }
                       },
-                    )
+                    })
                   : Promise.resolve();
 
                 const guardedStreamPromise = streamPromise.then(
                   () => {
-                    for (const deferred of stepDeferreds) {
-                      if (!deferred.settled) {
-                        deferred.settled = true;
-                        deferred.reject(
+                    for (const slot of playbackSlots) {
+                      if (!slot.deferred.settled) {
+                        slot.deferred.settled = true;
+                        slot.deferred.reject(
                           new Error("WASM phonics stream ended early"),
                         );
                       }
                     }
                   },
                   (err) => {
-                    for (const deferred of stepDeferreds) {
-                      if (!deferred.settled) {
-                        deferred.settled = true;
-                        deferred.reject(err);
+                    for (const slot of playbackSlots) {
+                      if (!slot.deferred.settled) {
+                        slot.deferred.settled = true;
+                        slot.deferred.reject(err);
                       }
                     }
                     throw err;
@@ -5008,19 +5203,25 @@ export class TtsPlayback {
 
                 let streamElapsed = 0;
                 let playNotified = false;
-                for (let sIdx = 0; sIdx < lesson.steps.length; sIdx += 1) {
+                for (
+                  let slotIdx = 0;
+                  slotIdx < playbackSlots.length;
+                  slotIdx += 1
+                ) {
                   await this.waitIfPaused(operation);
                   this.ensure(operation);
-                  const step = lesson.steps[sIdx];
+                  const slot = playbackSlots[slotIdx];
                   const stepAudio = await this.wait(
                     operation,
-                    stepDeferreds[sIdx].promise,
+                    slot.deferred.promise,
                   );
                   this.ensure(operation);
-                  if (sIdx === 0) {
+                  if (slotIdx === 0) {
                     recordWasmPhonicsUsage();
                   }
-                  options.onStepChange?.(step.index, step);
+                  if (slot.emitStepChange) {
+                    options.onStepChange?.(slot.step.index, slot.step);
+                  }
                   const playedDur = await this.playAudio(
                     operation,
                     stepAudio.blob,
@@ -5045,8 +5246,20 @@ export class TtsPlayback {
                   anyAudioPlayed = true;
                   streamElapsed +=
                     playedDur > 0 ? playedDur : stepAudio.durationSeconds;
-                  if (sIdx < lesson.steps.length - 1) {
-                    await waitCancellableStepPause(step.pauseAfterMs);
+                  if (slotIdx < playbackSlots.length - 1) {
+                    const isSubStepJoin = splitColdStep0 && slotIdx === 0;
+                    if (isSubStepJoin) {
+                      await this.wait(
+                        operation,
+                        new Promise<void>((resolve) => {
+                          window.setTimeout(resolve, LEAD_UNIT_PAUSE_MS);
+                        }),
+                      );
+                      await this.waitIfPaused(operation);
+                      this.ensure(operation);
+                    } else {
+                      await waitCancellableStepPause(slot.pauseAfterMs);
+                    }
                   }
                 }
                 await this.wait(operation, guardedStreamPromise).catch(

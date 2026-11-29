@@ -714,6 +714,28 @@ export function preloadReadingVoiceEngines(
   // voice/speed (including opposite-gender WASM TTS) without resetting STT readiness.
   const existingFreshHealth = getFreshVoiceEngineHealth();
   if (existingFreshHealth && state.sttStatus === "ready") {
+    if (
+      options.warmWasmStt !== false &&
+      !isAndroidNativeSpeechAvailable() &&
+      !isLocalMockedSpeechHarness() &&
+      detectBrowserWasmSttSupport().supported &&
+      !getBrowserWasmSttClient().isReady()
+    ) {
+      const policy = getVoicePolicyPreferences();
+      const localSttOk = Boolean(
+        existingFreshHealth.local.available &&
+        existingFreshHealth.local.stt_ready,
+      );
+      const googleSttOk = Boolean(
+        policy.providerMode === "local_with_google_fallback" &&
+        policy.allowGoogleSttFallback &&
+        existingFreshHealth.google.stt_configured &&
+        !existingFreshHealth.google.stt_cooldown,
+      );
+      if (!localSttOk && !googleSttOk) {
+        void startWasmSttWarmup();
+      }
+    }
     if (options.warmTts !== false) {
       if (hasBackendTtsCueWarmupTarget(existingFreshHealth)) {
         return warmInitialTtsCues(options, existingFreshHealth);
@@ -1074,13 +1096,16 @@ export async function awaitVoiceEnginesReadyBeforeListening(
 export function shouldPreferWarmWasmBatchStt(): boolean {
   if (
     isAndroidNativeSpeechAvailable() ||
-    !detectBrowserWasmSttSupport().supported ||
-    !getBrowserWasmSttClient().isReady()
+    !detectBrowserWasmSttSupport().supported
   ) {
     return false;
   }
   const health = getVoiceEngineHealthForRouting();
   const permanentlyUnconfigured = isPermanentlyHostedLocalUnconfigured(health);
+  const sttReady = getBrowserWasmSttClient().isReady();
+  if (!sttReady && !permanentlyUnconfigured) {
+    return false;
+  }
   const policy = getVoicePolicyPreferences();
   const cloudAllowed =
     policy.providerMode === "local_with_google_fallback" &&
