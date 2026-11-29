@@ -1,6 +1,19 @@
-import { getBrowserAccessToken } from "@/lib/api/browser-auth";
 import {
+  getBrowserAccessToken,
+  invalidateBrowserTokenCache,
+} from "@/lib/api/browser-auth";
+import {
+  COLD_START_RETRY_DELAY_MS,
+  COLD_START_RETRY_STATUSES,
+  cancelResponseBodyQuietly,
+  delayWithSignal,
+  raceWithSignal,
+} from "@/lib/api/cold-start-retry";
+import {
+  getEffectiveVoiceId,
+  getVoicePolicyPreferences,
   inferRegionFromVoiceId,
+  subscribeVoicePolicy,
   type VoiceRegion,
 } from "@/lib/reading/session-voice-lock";
 import {
@@ -44,6 +57,10 @@ export interface VoiceEngineHealthSnapshot {
     readonly configured: boolean;
     readonly stt_configured: boolean;
     readonly tts_configured: boolean;
+    readonly male_tts_configured?: boolean;
+    readonly stt_cooldown?: boolean;
+    readonly tts_cooldown?: boolean;
+    readonly error_code?: string | null;
     readonly model_id?: string | null;
     readonly voice_id?: string | null;
   };
@@ -84,6 +101,10 @@ function createIdleSnapshot(kind: "stt" | "tts"): EngineSourceSnapshot {
 }
 
 export const VOICE_HEALTH_FRESHNESS_MS = 30_000;
+export const VOICE_UNAVAILABLE_ROUTING_TTL_MS = 2 * 60_000;
+export const VOICE_UNCONFIGURED_ROUTING_TTL_MS = 10 * 60_000;
+export const VOICE_LOCAL_DOWN_ROUTING_TTL_MS = 2 * 60_000;
+const BACKGROUND_HEALTH_REFRESH_COOLDOWN_MS = 15_000;
 
 let state: VoiceEngineStatusState = {
   stt: createIdleSnapshot("stt"),
@@ -92,8 +113,16 @@ let state: VoiceEngineStatusState = {
 
 let cachedHealth: VoiceEngineHealthSnapshot | null = null;
 let cachedHealthFetchedAt = 0;
+let lastBackgroundRefreshAt = 0;
 let inFlightHealthPromise: Promise<VoiceEngineHealthSnapshot | null> | null =
   null;
+let permanentlyHostedLocalUnconfigured = false;
+let lastPolicyRoutingKey = "";
+
+function getPolicyRoutingKey(): string {
+  const policy = getVoicePolicyPreferences();
+  return `${policy.providerMode}|${policy.allowGoogleSttFallback}|${policy.allowGoogleTtsFallback}`;
+}
 
 const listeners = new Set<() => void>();
 const healthListeners = new Set<() => void>();
@@ -117,6 +146,45 @@ export function isHostedLocalVoiceUnconfigured(
   return (
     health.local.configured === false ||
     health.local.error_code === "LOCAL_VOICE_UNCONFIGURED"
+  );
+}
+
+export function isLocalVoiceConfirmedUnavailable(
+  health: VoiceEngineHealthSnapshot | null = cachedHealth,
+): boolean {
+  if (!health || isHostedLocalVoiceUnconfigured(health)) return false;
+  const codes = [
+    health.local.error_code,
+    health.local.stt_error_code,
+    health.local.tts_error_code,
+  ];
+  if (
+    codes.some(
+      (code) =>
+        code === "LOCAL_VOICE_UNAVAILABLE" ||
+        code === "LOCAL_VOICE_TIMEOUT" ||
+        code === "LOCAL_STT_UNAVAILABLE" ||
+        code === "LOCAL_STT_TIMEOUT" ||
+        code === "LOCAL_TTS_UNAVAILABLE" ||
+        code === "LOCAL_TTS_TIMEOUT",
+    )
+  ) {
+    return true;
+  }
+  return !health.local.available && !health.local.stt_ready;
+}
+
+export function markHostedLocalUnconfigured(): void {
+  if (permanentlyHostedLocalUnconfigured) return;
+  permanentlyHostedLocalUnconfigured = true;
+  emitHealth();
+}
+
+export function isPermanentlyHostedLocalUnconfigured(
+  health: VoiceEngineHealthSnapshot | null = cachedHealth,
+): boolean {
+  return (
+    permanentlyHostedLocalUnconfigured || isHostedLocalVoiceUnconfigured(health)
   );
 }
 
@@ -161,21 +229,25 @@ export function mapProviderToEngineSnapshot(input: {
   const isStt = input.kind === "stt";
 
   let tier: VoiceEngineTier = "local_offline";
-  let engineLabel = isStt ? "Offline (Sherpa-ONNX)" : "Offline (VieNeu-TTS)";
-  let shortLabel = "Offline";
+  let engineLabel = isStt ? "Nhận diện ViRead" : "Giọng đọc ViRead";
+  let shortLabel = "ViRead";
 
-  if (normalized === "wasm" || normalized === "browser_wasm") {
+  if (
+    normalized === "wasm" ||
+    normalized === "browser_wasm" ||
+    normalized === "wasm_tts"
+  ) {
     tier = "browser_wasm";
-    engineLabel = "Offline (WASM trên máy)";
-    shortLabel = "Offline (WASM)";
+    engineLabel = isStt ? "Offline (WASM trên máy)" : "Offline (WASM TTS)";
+    shortLabel = isStt ? "Offline (WASM)" : "Offline (WASM TTS)";
   } else if (normalized === "precomputed_cache") {
     tier = "local_offline";
-    engineLabel = "Offline (Precomputed Cache)";
-    shortLabel = "Offline (Cache)";
+    engineLabel = "Giọng đọc chuẩn bị sẵn";
+    shortLabel = "Chuẩn bị sẵn";
   } else if (normalized === "catalog_cache" || normalized === "precomputed") {
     tier = "catalog_cache";
-    engineLabel = "VieNeu (Cache chuẩn)";
-    shortLabel = "Cache chuẩn";
+    engineLabel = "Giọng đọc chuẩn";
+    shortLabel = "Chuẩn";
   } else if (
     normalized === "android_native" ||
     normalized === "android" ||
@@ -193,8 +265,8 @@ export function mapProviderToEngineSnapshot(input: {
     shortLabel = "ElevenLabs";
   } else if (normalized === "google" || normalized.startsWith("google")) {
     tier = "google_cloud";
-    engineLabel = "Google Cloud API";
-    shortLabel = "Online (Google API)";
+    engineLabel = "Trực tuyến";
+    shortLabel = "Trực tuyến";
   } else if (
     normalized === "browser" ||
     normalized === "webspeech" ||
@@ -202,7 +274,7 @@ export function mapProviderToEngineSnapshot(input: {
   ) {
     tier = "browser_default";
     engineLabel = "Trình duyệt mặc định";
-    shortLabel = "Online (Google/Trình duyệt)";
+    shortLabel = "Trình duyệt";
   }
 
   return {
@@ -277,19 +349,165 @@ export function getFreshVoiceEngineHealth(
   return cachedHealth;
 }
 
+/**
+ * Returns fresh voice health, or retains:
+ * - a confirmed `LOCAL_VOICE_UNCONFIGURED` snapshot for up to 10 minutes, and
+ * - a confirmed `LOCAL_VOICE_UNAVAILABLE` / `LOCAL_VOICE_TIMEOUT` snapshot for
+ *   up to 2 minutes (triggering a non-blocking background refresh when > 30s old)
+ * so active reading/practice sessions never fall back into slow dead-backend roundtrips.
+ */
+function seedIdleStatusFromHealth(
+  health: VoiceEngineHealthSnapshot,
+  forceRefresh = false,
+): void {
+  const policy = getVoicePolicyPreferences();
+  const allowCloudStt =
+    policy.providerMode === "local_with_google_fallback" &&
+    policy.allowGoogleSttFallback;
+  const allowCloudTts =
+    policy.providerMode === "local_with_google_fallback" &&
+    policy.allowGoogleTtsFallback;
+  const effectiveVoiceId = getEffectiveVoiceId();
+  const effectiveGender = resolveVoiceGender(effectiveVoiceId);
+
+  let changed = false;
+  let nextStt = state.stt;
+  let nextTts = state.tts;
+
+  if (state.stt.tier === "idle" || forceRefresh) {
+    const sttProvider =
+      health.local.available && health.local.stt_ready
+        ? "local"
+        : allowCloudStt &&
+            health.elevenlabs?.stt_configured &&
+            !health.elevenlabs.stt_cooldown
+          ? "elevenlabs"
+          : allowCloudStt &&
+              health.google.stt_configured &&
+              !health.google.stt_cooldown
+            ? "google"
+            : "wasm";
+    nextStt = mapProviderToEngineSnapshot({
+      kind: "stt",
+      provider: sttProvider,
+      fallbackUsed: false,
+      fallbackReason: null,
+    });
+    changed = true;
+  }
+
+  if (state.tts.tier === "idle" || forceRefresh) {
+    const elevenLabsTtsUsable = Boolean(
+      allowCloudTts &&
+      health.elevenlabs?.tts_configured &&
+      !health.elevenlabs.tts_cooldown &&
+      (effectiveGender !== "male" ||
+        health.elevenlabs.male_tts_configured === true),
+    );
+    const ttsProvider =
+      health.local.available && health.local.tts_ready
+        ? "local"
+        : elevenLabsTtsUsable
+          ? "elevenlabs"
+          : allowCloudTts &&
+              health.google.tts_configured &&
+              !health.google.tts_cooldown
+            ? "google"
+            : "precomputed_cache";
+    nextTts = mapProviderToEngineSnapshot({
+      kind: "tts",
+      provider: ttsProvider,
+      fallbackUsed: false,
+      fallbackReason: null,
+      voiceId: effectiveVoiceId,
+      voiceGender: effectiveGender,
+    });
+    changed = true;
+  }
+
+  lastPolicyRoutingKey = getPolicyRoutingKey();
+
+  if (changed) {
+    state = { stt: nextStt, tts: nextTts };
+    emit();
+  }
+}
+
+subscribeVoicePolicy(() => {
+  const nextKey = getPolicyRoutingKey();
+  const policyRoutingChanged = nextKey !== lastPolicyRoutingKey;
+  lastPolicyRoutingKey = nextKey;
+  if (cachedHealth) {
+    seedIdleStatusFromHealth(
+      cachedHealth,
+      policyRoutingChanged ||
+        state.stt.tier === "idle" ||
+        state.tts.tier === "idle",
+    );
+  }
+});
+
+export function getVoiceEngineHealthForRouting(
+  maxAgeMs = VOICE_HEALTH_FRESHNESS_MS,
+): VoiceEngineHealthSnapshot | null {
+  const fresh = getFreshVoiceEngineHealth(maxAgeMs);
+  if (fresh) return fresh;
+  if (!cachedHealth || cachedHealthFetchedAt <= 0) return null;
+  const ageMs = Date.now() - cachedHealthFetchedAt;
+  if (
+    isHostedLocalVoiceUnconfigured(cachedHealth) &&
+    ageMs <= VOICE_UNCONFIGURED_ROUTING_TTL_MS
+  ) {
+    return cachedHealth;
+  }
+  if (
+    (isLocalVoiceConfirmedUnavailable(cachedHealth) ||
+      !cachedHealth.local.available) &&
+    ageMs <= VOICE_UNAVAILABLE_ROUTING_TTL_MS
+  ) {
+    const now = Date.now();
+    if (
+      typeof window !== "undefined" &&
+      typeof fetch === "function" &&
+      !inFlightHealthPromise &&
+      now - lastBackgroundRefreshAt >= BACKGROUND_HEALTH_REFRESH_COOLDOWN_MS
+    ) {
+      lastBackgroundRefreshAt = now;
+      void fetchVoiceEngineHealth().catch(() => null);
+    }
+    return cachedHealth;
+  }
+  return null;
+}
+
 export function setCachedVoiceEngineHealth(
   health: VoiceEngineHealthSnapshot | null,
   fetchedAt = Date.now(),
 ): void {
   cachedHealth = health;
   cachedHealthFetchedAt = health ? fetchedAt : 0;
+  lastBackgroundRefreshAt = 0;
+  if (health) {
+    if (
+      health.local.configured === false ||
+      health.local.error_code === "LOCAL_VOICE_UNCONFIGURED"
+    ) {
+      permanentlyHostedLocalUnconfigured = true;
+    } else if (health.local.configured === true && health.local.available) {
+      permanentlyHostedLocalUnconfigured = false;
+    }
+    seedIdleStatusFromHealth(health);
+  }
   emitHealth();
 }
 
 export function resetVoiceEngineStatus(): void {
   cachedHealth = null;
   cachedHealthFetchedAt = 0;
+  lastBackgroundRefreshAt = 0;
   inFlightHealthPromise = null;
+  permanentlyHostedLocalUnconfigured = false;
+  lastPolicyRoutingKey = "";
   state = {
     stt: createIdleSnapshot("stt"),
     tts: createIdleSnapshot("tts"),
@@ -318,37 +536,100 @@ async function performFetchVoiceEngineHealth(): Promise<VoiceEngineHealthSnapsho
   if (typeof window === "undefined" || typeof fetch !== "function") {
     return null;
   }
+  const HEALTH_TIMEOUT_MS = 8_000;
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 8_000);
+  const deadlineAt = Date.now() + HEALTH_TIMEOUT_MS;
+  const timeout = window.setTimeout(
+    () =>
+      controller.abort(new DOMException("Request timed out", "TimeoutError")),
+    HEALTH_TIMEOUT_MS,
+  );
 
   try {
     let token: string;
     try {
-      token = await getBrowserAccessToken({
-        onUnauthorized: () => new Error("AUTH_REQUIRED"),
-      });
+      token = await raceWithSignal(
+        getBrowserAccessToken({
+          signal: controller.signal,
+          onUnauthorized: () => new Error("AUTH_REQUIRED"),
+        }),
+        controller.signal,
+      );
     } catch {
       return null;
     }
     if (!token || controller.signal.aborted) return null;
 
-    const response = await fetch(`${getApiBaseUrl()}/voice/status`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "error",
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    const raw: unknown = await response.json();
+    let response: Response | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (controller.signal.aborted || deadlineAt - Date.now() <= 0) {
+        return null;
+      }
+      try {
+        response = await raceWithSignal(
+          fetch(`${getApiBaseUrl()}/voice/status`, {
+            method: "GET",
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            cache: "no-store",
+            credentials: "omit",
+            redirect: "error",
+            signal: controller.signal,
+          }),
+          controller.signal,
+        );
+      } catch {
+        response = null;
+        if (
+          attempt === 0 &&
+          !controller.signal.aborted &&
+          deadlineAt - Date.now() > COLD_START_RETRY_DELAY_MS
+        ) {
+          await delayWithSignal(COLD_START_RETRY_DELAY_MS, controller.signal);
+          continue;
+        }
+        return null;
+      }
+
+      if (response.status === 401) {
+        invalidateBrowserTokenCache();
+        await cancelResponseBodyQuietly(response, controller.signal);
+        return null;
+      }
+
+      if (!response.ok) {
+        if (
+          attempt === 0 &&
+          COLD_START_RETRY_STATUSES.has(response.status) &&
+          !controller.signal.aborted &&
+          deadlineAt - Date.now() > COLD_START_RETRY_DELAY_MS
+        ) {
+          await cancelResponseBodyQuietly(response, controller.signal);
+          await delayWithSignal(COLD_START_RETRY_DELAY_MS, controller.signal);
+          continue;
+        }
+        await cancelResponseBodyQuietly(response, controller.signal);
+        return null;
+      }
+
+      break;
+    }
+
+    if (!response || !response.ok) return null;
+    const raw: unknown = await raceWithSignal(
+      response.json(),
+      controller.signal,
+    );
     if (!raw || typeof raw !== "object") return null;
     const rec = raw as Record<string, unknown>;
     const localRaw = rec.local as Record<string, unknown> | undefined;
     const googleRaw = rec.google as Record<string, unknown> | undefined;
+    const elevenlabsRaw =
+      rec.elevenlabs && typeof rec.elevenlabs === "object"
+        ? (rec.elevenlabs as Record<string, unknown>)
+        : undefined;
     if (!localRaw || !googleRaw) return null;
 
     const snapshot: VoiceEngineHealthSnapshot = {
@@ -391,6 +672,41 @@ async function performFetchVoiceEngineHealth(): Promise<VoiceEngineHealthSnapsho
         stt_cooldown: Boolean(googleRaw.stt_cooldown),
         tts_cooldown: Boolean(googleRaw.tts_cooldown),
       },
+      ...(elevenlabsRaw
+        ? {
+            elevenlabs: {
+              configured: Boolean(elevenlabsRaw.configured),
+              stt_configured: Boolean(elevenlabsRaw.stt_configured),
+              tts_configured: Boolean(elevenlabsRaw.tts_configured),
+              ...(typeof elevenlabsRaw.male_tts_configured === "boolean"
+                ? { male_tts_configured: elevenlabsRaw.male_tts_configured }
+                : {}),
+              ...(typeof elevenlabsRaw.stt_cooldown === "boolean"
+                ? { stt_cooldown: elevenlabsRaw.stt_cooldown }
+                : {}),
+              ...(typeof elevenlabsRaw.tts_cooldown === "boolean"
+                ? { tts_cooldown: elevenlabsRaw.tts_cooldown }
+                : {}),
+              ...(typeof elevenlabsRaw.error_code === "string" ||
+              elevenlabsRaw.error_code === null
+                ? {
+                    error_code:
+                      typeof elevenlabsRaw.error_code === "string"
+                        ? elevenlabsRaw.error_code
+                        : null,
+                  }
+                : {}),
+              model_id:
+                typeof elevenlabsRaw.model_id === "string"
+                  ? elevenlabsRaw.model_id
+                  : null,
+              voice_id:
+                typeof elevenlabsRaw.voice_id === "string"
+                  ? elevenlabsRaw.voice_id
+                  : null,
+            },
+          }
+        : {}),
     };
     setCachedVoiceEngineHealth(snapshot);
     return snapshot;

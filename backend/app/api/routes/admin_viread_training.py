@@ -83,8 +83,11 @@ def _require_training_worker_token(token: str | None = Header(default=None, alia
     expected = os.getenv("VIREAD_TRAINING_WORKER_TOKEN", "")
     if len(expected) < 32:
         raise HTTPException(status_code=503, detail="Colab worker authentication is not configured")
-    if not token or not hmac.compare_digest(hashlib.sha256(token.encode()).digest(),
-                                             hashlib.sha256(expected.encode()).digest()):
+    resolved_token = token if isinstance(token, str) else None
+    if not resolved_token or not hmac.compare_digest(
+        hashlib.sha256(resolved_token.encode()).digest(),
+        hashlib.sha256(expected.encode()).digest(),
+    ):
         raise HTTPException(status_code=401, detail="Invalid training worker credential")
 
 
@@ -262,29 +265,42 @@ async def delete_viread_training_job(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
-    """Delete a terminal queue entry while retaining its dataset and run artifacts."""
+    """Delete a terminal or unleased queued entry while retaining its dataset and run artifacts."""
     service = VireadOcrTrainingService(db)
     await service._admin(actor_id)
-    local_enabled = os.getenv("VIREAD_LOCAL_TRAINING_ENABLED", "false").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
-    protected_statuses = [
-        "FALLBACK_QUEUED_COLAB",
+    active_running_statuses = [
         "COLAB_RUNNING",
-        "WAITING_FOR_DATA",
-        "WAITING_FOR_COLAB_WORKER",
+        "LOCAL_RUNNING",
         "COLAB_SUBMITTING",
         "COLAB_SUBMITTED",
         "COLAB_EXECUTING",
     ]
-    if local_enabled:
-        protected_statuses.extend(["QUEUED", "LOCAL_RUNNING"])
+    unleased_queued_statuses = [
+        "WAITING_FOR_COLAB_WORKER",
+        "FALLBACK_QUEUED_COLAB",
+        "WAITING_FOR_DATA",
+        "QUEUED",
+    ]
     result = await db.execute(text("""
         DELETE FROM public.viread_ocr_training_jobs
         WHERE id=:job_id
-          AND NOT (status = ANY(CAST(:protected_statuses AS text[])))
+          AND (
+              (
+                  status = ANY(CAST(:unleased_queued_statuses AS text[]))
+                  AND worker_id IS NULL
+                  AND run_id IS NULL
+              )
+              OR (
+                  NOT (status = ANY(CAST(:active_running_statuses AS text[])))
+                  AND NOT (status = ANY(CAST(:unleased_queued_statuses AS text[])))
+              )
+          )
         RETURNING id
-    """), {"job_id": job_id, "protected_statuses": protected_statuses})
+    """), {
+        "job_id": job_id,
+        "active_running_statuses": active_running_statuses,
+        "unleased_queued_statuses": unleased_queued_statuses,
+    })
     deleted_id = result.scalar_one_or_none()
     if deleted_id is None:
         exists = await db.execute(text(
@@ -294,7 +310,7 @@ async def delete_viread_training_job(
         await db.rollback()
         if current_status is None:
             raise HTTPException(status_code=404, detail="Training job was not found")
-        raise HTTPException(status_code=409, detail="A queued or running training job cannot be deleted")
+        raise HTTPException(status_code=409, detail="An active or leased training job cannot be deleted")
     await db.commit()
     return {"job_id": deleted_id, "deleted": True}
 
@@ -790,20 +806,25 @@ async def activate_viread_flow1_model(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    resolved_config_file = (
+        config_file if config_file is not None and not isinstance(config_file, bool) and hasattr(config_file, "read") else None
+    )
+    resolved_model_version = model_version if isinstance(model_version, str) else None
+    resolved_reason = reason if isinstance(reason, str) else None
     try:
         comparison_bytes = await comparison_file.read(2 * 1024 * 1024 + 1)
         if len(comparison_bytes) > 2 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="Comparison file exceeds 2 MiB")
         config_bytes = None
         config_filename = None
-        if config_file is not None and config_file.filename:
-            config_bytes = await config_file.read(1024 * 1024 + 1)
+        if resolved_config_file is not None and getattr(resolved_config_file, "filename", None):
+            config_bytes = await resolved_config_file.read(1024 * 1024 + 1)
             if len(config_bytes) > 1024 * 1024:
                 raise HTTPException(status_code=413, detail="Configuration file exceeds 1 MiB")
-            config_filename = config_file.filename
+            config_filename = resolved_config_file.filename
     finally:
         await _close_upload_file(comparison_file)
-        await _close_upload_file(config_file)
+        await _close_upload_file(resolved_config_file)
 
     return await VireadOcrTrainingService(db).activate_flow1_model(
         actor_id=actor_id,
@@ -813,8 +834,8 @@ async def activate_viread_flow1_model(
         comparison_bytes=comparison_bytes,
         config_bytes=config_bytes,
         config_filename=config_filename,
-        model_version=model_version,
-        reason=reason,
+        model_version=resolved_model_version,
+        reason=resolved_reason,
     )
 
 
@@ -1182,6 +1203,18 @@ async def stream_viread_colab_job_artifact(
                 JOIN public.viread_ocr_training_runs pr ON pr.id = pc.run_id
                 WHERE pr.checkpoint_sha256 = :parent_sha
                   AND pc.storage_path = :ref
+            )
+            OR EXISTS (
+                SELECT 1 FROM public.viread_ocr_dataset_versions dv,
+                jsonb_array_elements(
+                    CASE
+                        WHEN jsonb_typeof(dv.provenance->'pack_shards') = 'array'
+                        THEN dv.provenance->'pack_shards'
+                        ELSE '[]'::jsonb
+                    END
+                ) AS shard
+                WHERE dv.id IN (CAST(:dataset_id AS uuid), CAST(:locked_id AS uuid))
+                  AND shard->>'storage_ref' = :ref
             )
         ) AS is_authorized
     """, {
@@ -1629,11 +1662,12 @@ async def upload_viread_colab_resume_object(
         await _close_upload_file(file)
     if len(data) > MAX_SHARD_BYTES:
         raise HTTPException(status_code=413, detail="Resume state object exceeds 40 MiB chunk limit")
+    resolved_expected_sha256 = expected_sha256 if isinstance(expected_sha256, str) else None
     return await VireadDriveConnectionService(db).put_job_resume_file(
         job_id,
         object_path,
         data,
-        expected_sha256=(expected_sha256 or "").strip().lower() or None,
+        expected_sha256=(resolved_expected_sha256 or "").strip().lower() or None,
     )
 
 

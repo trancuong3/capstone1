@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -25,6 +25,7 @@ class ChildProjection:
     Id: UUID
     ParentId: UUID
     Grade: int
+    Settings: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +127,12 @@ class MemoryGameRepository:
         parent_id: UUID,
     ) -> ChildProjection | None:
         result = await self.db.execute(
-            select(ChildProfile.Id, ChildProfile.ParentId, ChildProfile.Grade).where(
+            select(
+                ChildProfile.Id,
+                ChildProfile.ParentId,
+                ChildProfile.Grade,
+                ChildProfile.Settings,
+            ).where(
                 ChildProfile.Id == child_id,
                 ChildProfile.ParentId == parent_id,
             )
@@ -134,7 +140,13 @@ class MemoryGameRepository:
         row = result.one_or_none()
         if row is None:
             return None
-        return ChildProjection(Id=row.Id, ParentId=row.ParentId, Grade=int(row.Grade))
+        raw_settings = getattr(row, "Settings", None)
+        return ChildProjection(
+            Id=row.Id,
+            ParentId=row.ParentId,
+            Grade=int(row.Grade),
+            Settings=dict(raw_settings) if isinstance(raw_settings, dict) else {},
+        )
 
     async def recent_difficult_words(
         self,
@@ -144,46 +156,13 @@ class MemoryGameRepository:
         limit: int = 8,
     ) -> list[str]:
         """Best-effort lookup of recent difficult reading words for scene personalization."""
-        try:
-            async with self.db.begin_nested():
-                result = await self.db.execute(
-                    select(PageRevisionWord.Text)
-                    .join(ReadingEvent, ReadingEvent.WordId == PageRevisionWord.Id)
-                    .join(ReadingSession, ReadingSession.Id == ReadingEvent.SessionId)
-                    .join(ChildProfile, ChildProfile.Id == ReadingSession.ChildId)
-                    .where(
-                        ReadingSession.ChildId == child_id,
-                        ChildProfile.ParentId == parent_id,
-                        ReadingEvent.Type.in_(
-                            (
-                                "OMISSION",
-                                "REPETITION",
-                                "LONG_PAUSE",
-                                "MISPRONUNCIATION",
-                                "SUBSTITUTION",
-                                "READ_EXAMPLE",
-                            )
-                        ),
-                        PageRevisionWord.Text.is_not(None),
-                    )
-                    .order_by(desc(ReadingEvent.CreatedAt))
-                    .limit(limit * 4)
-                )
-                rows = result.scalars().all()
-        except SQLAlchemyError:
-            return []
+        from app.services.child_difficult_word_feed import ChildDifficultWordFeed
 
-        words: list[str] = []
-        seen: set[str] = set()
-        for raw in rows:
-            cleaned = str(raw).strip()
-            key = cleaned.casefold()
-            if cleaned and key not in seen:
-                seen.add(key)
-                words.append(cleaned)
-                if len(words) >= limit:
-                    break
-        return words
+        return await ChildDifficultWordFeed(self.db).list_words(
+            child_id,
+            parent_id,
+            limit=limit,
+        )
 
     async def _table_exists(self, table_name: str) -> bool:
         try:

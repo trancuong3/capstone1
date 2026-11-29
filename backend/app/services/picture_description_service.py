@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
@@ -21,8 +22,14 @@ from app.models import (
 )
 from app.repositories.picture_description_repository import (
     AttemptProjection,
+    BookPageCandidateProjection,
     PictureDescriptionRepository,
     SessionProjection,
+)
+from app.services.child_difficult_word_feed import DifficultWordTarget
+from app.services.difficult_words_service import (
+    normalize_vietnamese_practice_word,
+    tokenize_vietnamese_practice_text,
 )
 from app.schemas.picture_description import (
     EvaluationSource,
@@ -56,6 +63,7 @@ from app.services.picture_description_ai import (
     evaluate_description_with_guide_fallback,
     resolve_provider_tier,
 )
+from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
 from app.services.storage_service import (
     StorageUploadFailure,
     create_signed_image_url,
@@ -188,6 +196,89 @@ SAMPLE_CATALOG: tuple[SamplePictureSpec, ...] = (
 SAMPLE_BY_KEY: dict[str, SamplePictureSpec] = {
     spec.sample_key: spec for spec in SAMPLE_CATALOG
 }
+GRADE_DEFAULT_SAMPLE: dict[int, str] = {
+    1: "sunny-garden",
+    2: "sunny-garden",
+    3: "lakeside-picnic",
+    4: "happy-classroom",
+    5: "happy-classroom",
+}
+
+
+def _default_sample_key_for_grade(grade: int) -> str:
+    return GRADE_DEFAULT_SAMPLE.get(max(1, min(5, int(grade))), "sunny-garden")
+
+
+def _match_words_in_text(text: str, words: list[str]) -> list[str]:
+    if not text or not words:
+        return []
+    tokens = [
+        normalize_vietnamese_practice_word(token)
+        for token in tokenize_vietnamese_practice_text(text)
+    ]
+    cleaned_tokens = [token for token in tokens if token]
+    if not cleaned_tokens:
+        return []
+    padded = f" {' '.join(cleaned_tokens)} "
+    token_set = set(cleaned_tokens)
+    matched: list[str] = []
+    seen: set[str] = set()
+    for word in words:
+        norm = normalize_vietnamese_practice_word(word)
+        if not norm or norm in seen:
+            continue
+        hit = norm in token_set if " " not in norm else f" {norm} " in padded
+        if hit:
+            seen.add(norm)
+            matched.append(word)
+    return matched
+
+
+def _sample_searchable_text(spec: SamplePictureSpec) -> str:
+    vocab_parts = [f"{item.word} {item.hint}" for item in spec.default_guide.suggested_vocabulary]
+    return " ".join(
+        [
+            spec.title,
+            spec.theme,
+            spec.description,
+            spec.default_guide.scene_title,
+            spec.default_guide.scene_summary,
+            *vocab_parts,
+            *spec.default_guide.model_sample_sentences,
+        ]
+    )
+
+
+def _best_sample_for_child(grade: int, focus_words: list[str]) -> SamplePictureSpec:
+    preferred_key = _default_sample_key_for_grade(grade)
+    ranked = sorted(
+        SAMPLE_CATALOG,
+        key=lambda spec: (
+            -len(_match_words_in_text(_sample_searchable_text(spec), focus_words)),
+            0 if spec.sample_key == preferred_key else 1,
+        ),
+    )
+    return ranked[0]
+
+
+def _select_target_words_for_scene(
+    explicit_words: list[str] | None,
+    feed_words: list[str],
+    scene_text: str,
+) -> list[str]:
+    if not feed_words:
+        return _normalize_target_words(explicit_words)
+    matched = _match_words_in_text(scene_text, feed_words)
+    matched_keys = {normalize_vietnamese_practice_word(w) for w in matched}
+    remaining = [
+        word
+        for word in feed_words
+        if normalize_vietnamese_practice_word(word) not in matched_keys
+    ]
+    woven_focus = [*matched, *remaining][:3]
+    if explicit_words:
+        return _normalize_target_words([*explicit_words, *woven_focus])
+    return _normalize_target_words(woven_focus)
 
 
 def _normalize_upload_image(raw_bytes: bytes) -> tuple[bytes, str]:
@@ -310,6 +401,18 @@ class PictureDescriptionService:
             )
         return child
 
+    def _sign_storage_path(self, image_path: str, *, is_private: bool = False) -> str:
+        use_private_bucket = is_private or image_path.startswith("private-books/")
+        if use_private_bucket and self._supports_kwarg(self._sign_url_fn, "bucket_name"):
+            return self._sign_url_fn(image_path, bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET)
+        return self._sign_url_fn(image_path)
+
+    def _download_storage_path(self, image_path: str, *, is_private: bool = False) -> bytes:
+        use_private_bucket = is_private or image_path.startswith("private-books/")
+        if use_private_bucket and self._supports_kwarg(self._download_fn, "bucket_name"):
+            return self._download_fn(image_path, bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET)  # type: ignore[call-arg]
+        return self._download_fn(image_path)
+
     def _resolve_image_url(
         self,
         *,
@@ -322,7 +425,7 @@ class PictureDescriptionService:
         if image_path.startswith("sample://"):
             filename = image_path.removeprefix("sample://")
             return f"/images/picture-description/{filename}"
-        return self._sign_url_fn(image_path)
+        return self._sign_storage_path(image_path)
 
     async def _load_bytes_for_session(self, session: SessionProjection) -> tuple[bytes, str]:
         if session.SourceType == "SAMPLE":
@@ -330,12 +433,53 @@ class PictureDescriptionService:
             if spec is None:
                 raise HTTPException(status_code=404, detail="Resource not found")
             return await asyncio.to_thread(_load_sample_bytes, spec), "image/jpeg"
-        raw = await asyncio.to_thread(self._download_fn, session.ImagePath)
+        raw = await asyncio.to_thread(self._download_storage_path, session.ImagePath)
         return await asyncio.to_thread(_normalize_mime_type, raw, session.ImageMimeType)
 
     def _ai_config(self) -> PictureDescriptionAiConfig | None:
         cfg = getattr(self.ai_client, "config", None)
         return cfg if isinstance(cfg, PictureDescriptionAiConfig) else None
+
+    async def _safe_feed_targets(
+        self,
+        actor_id: UUID,
+        child_id: UUID,
+        *,
+        limit: int = 8,
+    ) -> list[DifficultWordTarget]:
+        fn = getattr(self.repository, "list_difficult_word_targets", None)
+        if fn is None:
+            return []
+        try:
+            maybe_coro = fn(child_id, actor_id, limit=limit)
+            if not inspect.isawaitable(maybe_coro):
+                return []
+            rows = await maybe_coro
+        except Exception:
+            return []
+        return list(rows) if isinstance(rows, (list, tuple)) else []
+
+    async def _safe_book_pages_for_grade(
+        self,
+        grade: int,
+        *,
+        limit: int = 12,
+        parent_id: UUID | None = None,
+    ) -> list[BookPageCandidateProjection]:
+        fn = getattr(self.repository, "list_book_pages_for_grade", None)
+        if fn is None:
+            return []
+        try:
+            if parent_id is not None and self._supports_kwarg(fn, "parent_id"):
+                maybe_coro = fn(grade, limit=limit, parent_id=parent_id)
+            else:
+                maybe_coro = fn(grade, limit=limit)
+            if not inspect.isawaitable(maybe_coro):
+                return []
+            rows = await maybe_coro
+        except Exception:
+            return []
+        return list(rows) if isinstance(rows, (list, tuple)) else []
 
     def _to_attempt_read(self, attempt: AttemptProjection) -> PictureAttemptRead:
         feedback = PictureEvaluationFeedbackRead.model_validate(attempt.FeedbackPayload)
@@ -357,6 +501,7 @@ class PictureDescriptionService:
             evaluation_source=evaluation_source,
             provider_tier=provider_tier,
             feedback=feedback,
+            practiced_difficult_words=list(feedback.used_target_words),
             created_at=attempt.CreatedAt,
         )
 
@@ -387,6 +532,7 @@ class PictureDescriptionService:
             attempts_count=session.AttemptsCount,
             teaching_mode=guide.teaching_mode,
             target_words=list(guide.target_words),
+            target_vocabulary=list(guide.target_words),
             provider_tier=provider_tier,
             guide=guide,
             attempts=[self._to_attempt_read(item) for item in attempts],
@@ -398,11 +544,24 @@ class PictureDescriptionService:
         self,
         actor_id: UUID,
         child_id: UUID,
+        *,
+        book_id: UUID | None = None,
+        book_page_id: UUID | None = None,
     ) -> PictureCatalogRead:
         await self._require_parent(actor_id)
         child = await self._owned_child(actor_id, child_id)
         child_grade = int(child.Grade)
-        candidates = await self.repository.list_book_pages_for_grade(child_grade)
+        feed_targets = await self._safe_feed_targets(actor_id, child_id, limit=8)
+        focus_difficult_words = [target.word for target in feed_targets if target.word]
+        if self._supports_kwarg(self.repository.list_book_pages_for_grade, "parent_id"):
+            candidates = await self.repository.list_book_pages_for_grade(
+                child_grade,
+                parent_id=actor_id,
+                preferred_book_id=book_id,
+                preferred_page_id=book_page_id,
+            )
+        else:
+            candidates = await self.repository.list_book_pages_for_grade(child_grade)
 
         samples = [
             PictureSampleItem(
@@ -411,6 +570,10 @@ class PictureDescriptionService:
                 theme=spec.theme,
                 description=spec.description,
                 image_url=spec.image_url,
+                matched_difficult_words=_match_words_in_text(
+                    _sample_searchable_text(spec),
+                    focus_difficult_words,
+                ),
             )
             for spec in SAMPLE_CATALOG
         ]
@@ -419,10 +582,16 @@ class PictureDescriptionService:
         def _sign_pages() -> list[PictureBookPageItem]:
             items: list[PictureBookPageItem] = []
             for row in candidates:
+                chosen_path = getattr(row, "IllustrationPath", None) or row.ImagePath
+                is_priv = bool(getattr(row, "IsPrivateBook", False))
                 try:
-                    signed_url = self._sign_url_fn(row.ImagePath)
+                    signed_url = self._sign_storage_path(chosen_path, is_private=is_priv)
                 except HTTPException:
                     continue
+                v_text = str(getattr(row, "VerifiedText", "") or "").strip()
+                searchable_page = " ".join(
+                    part for part in (row.BookTitle, v_text) if part
+                )
                 items.append(
                     PictureBookPageItem(
                         book_id=row.BookId,
@@ -430,12 +599,45 @@ class PictureDescriptionService:
                         page_id=row.PageId,
                         page_number=row.PageNumber,
                         image_url=signed_url,
+                        matched_difficult_words=_match_words_in_text(
+                            searchable_page,
+                            focus_difficult_words,
+                        ),
+                        has_verified_illustration=bool(getattr(row, "IllustrationPath", None)),
+                        page_kind=getattr(row, "PageKind", None),
+                        ocr_excerpt=v_text[:140] if v_text else None,
                     )
                 )
+            items.sort(
+                key=lambda item: (
+                    0
+                    if (book_page_id is not None and item.page_id == book_page_id)
+                    else (1 if (book_id is not None and item.book_id == book_id) else 2),
+                    -len(item.matched_difficult_words),
+                )
+            )
             return items
 
         book_pages = await asyncio.to_thread(_sign_pages)
-        return PictureCatalogRead(samples=samples, book_pages=book_pages)
+        preferred_sample = _default_sample_key_for_grade(child_grade)
+        recommended_sample = max(
+            samples,
+            key=lambda item: (
+                len(item.matched_difficult_words),
+                1 if item.sample_key == preferred_sample else 0,
+            ),
+            default=None,
+        )
+        recommended_book_page_id = book_pages[0].page_id if book_pages else None
+        return PictureCatalogRead(
+            samples=samples,
+            book_pages=book_pages,
+            focus_difficult_words=focus_difficult_words,
+            recommended_sample_key=(
+                recommended_sample.sample_key if recommended_sample is not None else None
+            ),
+            recommended_book_page_id=recommended_book_page_id,
+        )
 
     async def list_sessions(
         self,
@@ -507,6 +709,7 @@ class PictureDescriptionService:
         input_mode: InputMode,
         feedback: PictureEvaluationFeedbackRead,
         model_used: str | None,
+        practiced_difficult_words: list[str] | None = None,
     ) -> None:
         """Persist compact skill evidence into learning_skill_evidence (gracefully skipping if unmigrated)."""
         active_mode: TeachingMode = (
@@ -553,6 +756,25 @@ class PictureDescriptionService:
             }
             for skill_key in skill_keys
         ]
+        cleaned_practiced = [w for w in (practiced_difficult_words or []) if w]
+        if cleaned_practiced and feedback.is_relevant:
+            rows.append(
+                {
+                    "Id": uuid4(),
+                    "ChildId": child_id,
+                    "ParentId": parent_id,
+                    "SkillKey": "difficult_word_mastery",
+                    "SourceModule": "PICTURE_DESCRIPTION",
+                    "SourceRecordId": str(attempt_id),
+                    "EvidenceType": evidence_type,
+                    "ScoreNormalized": score_normalized,
+                    "Confidence": confidence,
+                    "DifficultyLevel": difficulty_level,
+                    "PracticeWords": cleaned_practiced[:6],
+                    "MetadataJson": metadata,
+                    "CreatedAt": now,
+                }
+            )
         try:
             await self.repository.db.execute(insert(LearningSkillEvidence), rows)
             await self.repository.db.commit()
@@ -570,27 +792,123 @@ class PictureDescriptionService:
             except Exception:
                 pass
 
+    @staticmethod
+    def _extract_child_teacher_gender(child: Any) -> str | None:
+        settings = getattr(child, "Settings", None)
+        if not isinstance(settings, dict):
+            return None
+        vp = settings.get("voice_preferences")
+        if not isinstance(vp, dict):
+            return None
+        gender = str(vp.get("gender") or "").strip().lower()
+        return gender if gender in ("female", "male") else None
+
+    @staticmethod
+    def _allow_private_book_cloud_ai() -> bool:
+        try:
+            from app.services.ocr_ai.config import OcrCorrectionConfig
+
+            return bool(OcrCorrectionConfig.private_book_allow_cloud_ai())
+        except Exception:
+            return False
+
+    @staticmethod
+    def _supports_kwarg(fn: Any, name: str) -> bool:
+        import inspect as _inspect
+
+        try:
+            sig = _inspect.signature(fn)
+        except (TypeError, ValueError):
+            return False
+        if name in sig.parameters:
+            return True
+        return any(
+            p.kind == _inspect.Parameter.VAR_KEYWORD
+            for p in sig.parameters.values()
+        )
+
     async def create_session(
         self,
         actor_id: UUID,
         *,
         child_id: UUID,
-        source_type: SourceType,
+        source_type: SourceType | None = None,
         sample_key: str | None = None,
+        book_id: UUID | None = None,
         book_page_id: UUID | None = None,
         upload_bytes: bytes | None = None,
         teaching_mode: TeachingMode = "OBSERVE",
         target_words: list[str] | None = None,
         refresh_ai_guide: bool = False,
+        auto_select: bool = False,
+        teacher_gender: str | None = None,
     ) -> PictureSessionRead:
         await self._require_parent(actor_id)
         child = await self._owned_child(actor_id, child_id)
         child_grade = int(child.Grade)
+        resolved_teacher_gender = (
+            teacher_gender
+            if teacher_gender in ("female", "male")
+            else self._extract_child_teacher_gender(child)
+        )
         session_id = uuid4()
         active_mode: TeachingMode = (
             teaching_mode if teaching_mode in TEACHING_MODE_SPECS else "OBSERVE"
         )
-        cleaned_targets = _normalize_target_words(target_words)
+        feed_targets = await self._safe_feed_targets(actor_id, child_id, limit=8)
+        focus_words = [target.word for target in feed_targets if target.word]
+
+        resolved_source_type: SourceType | None = source_type
+        resolved_sample_key_input = sample_key
+        resolved_book_page_id_input = book_page_id
+        preloaded_candidate: BookPageCandidateProjection | None = None
+        auto_selected_book_page = False
+
+        if resolved_source_type is None and auto_select:
+            candidates = await self._safe_book_pages_for_grade(child_grade, parent_id=actor_id)
+            best_page: BookPageCandidateProjection | None = None
+            best_page_hits = 0
+            for row in candidates:
+                page_text = " ".join(
+                    part for part in (row.BookTitle, getattr(row, "VerifiedText", None)) if part
+                )
+                hits = len(_match_words_in_text(page_text, focus_words))
+                if hits > best_page_hits:
+                    best_page_hits = hits
+                    best_page = row
+            if best_page is not None and best_page_hits > 0:
+                resolved_source_type = "BOOK_PAGE"
+                resolved_book_page_id_input = best_page.PageId
+                preloaded_candidate = best_page
+                auto_selected_book_page = True
+            else:
+                best_sample = _best_sample_for_child(child_grade, focus_words)
+                resolved_source_type = "SAMPLE"
+                resolved_sample_key_input = best_sample.sample_key
+        elif resolved_source_type == "SAMPLE" and not (resolved_sample_key_input or "").strip() and auto_select:
+            resolved_sample_key_input = _best_sample_for_child(child_grade, focus_words).sample_key
+        elif (
+            resolved_source_type == "BOOK_PAGE"
+            and resolved_book_page_id_input is None
+            and book_id is None
+            and auto_select
+        ):
+            candidates = await self._safe_book_pages_for_grade(child_grade, parent_id=actor_id)
+            if candidates:
+                ranked = sorted(
+                    candidates,
+                    key=lambda row: -len(
+                        _match_words_in_text(
+                            " ".join(
+                                part for part in (row.BookTitle, getattr(row, "VerifiedText", None)) if part
+                            ),
+                            focus_words,
+                        )
+                    ),
+                )
+                preloaded_candidate = ranked[0]
+                resolved_book_page_id_input = preloaded_candidate.PageId
+                auto_selected_book_page = True
 
         resolved_book_id: UUID | None = None
         resolved_book_page_id: UUID | None = None
@@ -598,13 +916,16 @@ class PictureDescriptionService:
         storage_path: str
         uploaded_new_object = False
         context_hint: str | None = None
+        scene_match_text = ""
         image_bytes: bytes | None = None
         image_mime = "image/jpeg"
 
         sample_spec: SamplePictureSpec | None = None
 
-        if source_type == "SAMPLE":
-            spec = SAMPLE_BY_KEY.get((sample_key or "").strip())
+        bible_vocab: list[str] = []
+
+        if resolved_source_type == "SAMPLE":
+            spec = SAMPLE_BY_KEY.get((resolved_sample_key_input or "").strip())
             if spec is None:
                 await self.repository.db.rollback()
                 raise HTTPException(
@@ -617,19 +938,36 @@ class PictureDescriptionService:
             storage_path = spec.storage_ref
             resolved_sample_key = spec.sample_key
             context_hint = f"{spec.title}: {spec.description}"
+            scene_match_text = _sample_searchable_text(spec)
             if refresh_ai_guide:
                 image_bytes = await asyncio.to_thread(_load_sample_bytes, spec)
 
-        elif source_type == "BOOK_PAGE":
-            if book_page_id is None:
+        elif resolved_source_type == "BOOK_PAGE":
+            if resolved_book_page_id_input is None and book_id is None:
                 await self.repository.db.rollback()
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="BOOK_PAGE_REQUIRED",
                 )
-            candidate = await self.repository.get_book_page_for_grade(
-                book_page_id, child_grade
-            )
+            if preloaded_candidate is not None:
+                candidate = preloaded_candidate
+            elif self._supports_kwarg(self.repository.get_book_page_for_grade, "parent_id"):
+                candidate = await self.repository.get_book_page_for_grade(
+                    resolved_book_page_id_input,
+                    child_grade,
+                    parent_id=actor_id,
+                    fallback_book_id=book_id,
+                )
+            else:
+                if resolved_book_page_id_input is None:
+                    await self.repository.db.rollback()
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="BOOK_PAGE_REQUIRED",
+                    )
+                candidate = await self.repository.get_book_page_for_grade(
+                    resolved_book_page_id_input, child_grade
+                )
             await self.repository.db.rollback()
             if candidate is None:
                 raise HTTPException(
@@ -638,12 +976,60 @@ class PictureDescriptionService:
                 )
             resolved_book_id = candidate.BookId
             resolved_book_page_id = candidate.PageId
-            storage_path = candidate.ImagePath
-            context_hint = f"Trang {candidate.PageNumber} của sách {candidate.BookTitle}"
-            raw_bytes = await asyncio.to_thread(self._download_fn, storage_path)
-            image_bytes, image_mime = await asyncio.to_thread(_normalize_mime_type, raw_bytes)
+            chosen_illustration = getattr(candidate, "IllustrationPath", None)
+            is_private_candidate = bool(getattr(candidate, "IsPrivateBook", False))
+            storage_path = chosen_illustration or candidate.ImagePath
+            bible_summary = getattr(candidate, "StyleBibleSummary", None)
+            verified_excerpt = str(getattr(candidate, "VerifiedText", "") or "").strip()[:220]
+            hint_parts = [f"Trang {candidate.PageNumber} của sách {candidate.BookTitle}"]
+            if bible_summary:
+                hint_parts.append(f"Bối cảnh/phong cách: {bible_summary}")
+            if verified_excerpt:
+                hint_parts.append(f"Nội dung trang: {verified_excerpt}")
+            context_hint = " — ".join(hint_parts)
+            scene_match_text = " ".join(
+                part
+                for part in (candidate.BookTitle, getattr(candidate, "VerifiedText", None))
+                if part
+            )
+            bible_vocab = list(getattr(candidate, "StyleBibleVocabulary", ()) or ())
+            try:
+                raw_bytes = await asyncio.to_thread(
+                    self._download_storage_path,
+                    storage_path,
+                    is_private=is_private_candidate,
+                )
+                image_bytes, image_mime = await asyncio.to_thread(_normalize_mime_type, raw_bytes)
+            except Exception as exc:
+                if not auto_selected_book_page:
+                    raise
+                log_diagnostic(
+                    logger,
+                    logging.WARNING,
+                    event="picture_auto_select_book_page_download_fallback",
+                    stage="picture_auto_select",
+                    exception=exc,
+                    reason_code="BOOK_PAGE_DOWNLOAD_FAILED",
+                    book_page_id=str(candidate.PageId),
+                )
+                best_sample = _best_sample_for_child(child_grade, focus_words)
+                resolved_source_type = "SAMPLE"
+                sample_spec = best_sample
+                resolved_book_id = None
+                resolved_book_page_id = None
+                resolved_sample_key = best_sample.sample_key
+                image_mime = "image/jpeg"
+                storage_path = best_sample.storage_ref
+                context_hint = f"{best_sample.title}: {best_sample.description}"
+                scene_match_text = _sample_searchable_text(best_sample)
+                bible_vocab = []
+                image_bytes = (
+                    await asyncio.to_thread(_load_sample_bytes, best_sample)
+                    if refresh_ai_guide
+                    else None
+                )
 
-        elif source_type == "CUSTOM_UPLOAD":
+        elif resolved_source_type == "CUSTOM_UPLOAD":
             await self.repository.db.rollback()
             if upload_bytes is None:
                 raise HTTPException(
@@ -659,28 +1045,87 @@ class PictureDescriptionService:
                 detail="INVALID_SOURCE_TYPE",
             )
 
+        cleaned_targets = _select_target_words_for_scene(
+            target_words,
+            focus_words,
+            scene_match_text,
+        )
+        if not cleaned_targets and bible_vocab:
+            cleaned_targets = _normalize_target_words(bible_vocab)
+
         # Static built-in samples serve curated default_guide directly with ZERO outbound cloud calls
         # unless the caller explicitly requests refresh_ai_guide=True.
-        if source_type == "SAMPLE" and sample_spec is not None and not refresh_ai_guide:
+        if resolved_source_type == "SAMPLE" and sample_spec is not None and not refresh_ai_guide:
+            curated_vocab = list(sample_spec.default_guide.suggested_vocabulary)
+            if cleaned_targets:
+                from app.services.active_weak_words import classify_vietnamese_phonics_category
+
+                scene_corpus = " ".join(
+                    [
+                        sample_spec.title,
+                        sample_spec.theme,
+                        sample_spec.description,
+                        sample_spec.default_guide.scene_summary,
+                        *sample_spec.default_guide.model_sample_sentences,
+                        *(v.word for v in curated_vocab),
+                    ]
+                ).casefold()
+                existing_words = {item.word.casefold() for item in curated_vocab}
+                ranked_targets = sorted(
+                    [w for w in cleaned_targets if w.casefold() not in existing_words],
+                    key=lambda w: (
+                        0 if w.casefold() in scene_corpus else 1,
+                        0
+                        if classify_vietnamese_phonics_category(w)[0]
+                        in ("compound_reduplicative", "hoi_nga")
+                        else 1,
+                    ),
+                )
+                injected = [
+                    PictureVocabItem(
+                        word=word,
+                        hint="⭐ Từ bé đang luyện: hãy thử đưa từ này vào câu kể nhé!",
+                    )
+                    for word in ranked_targets[:2]
+                ]
+                curated_vocab = (injected + curated_vocab)[:8]
             guide = sample_spec.default_guide.model_copy(
                 update={
                     "teaching_mode": active_mode,
                     "target_words": cleaned_targets,
+                    "suggested_vocabulary": curated_vocab,
                 }
             )
             model_used = "curated-sample-v4"
+        elif (
+            resolved_source_type == "BOOK_PAGE"
+            and storage_path.startswith("private-books/")
+            and not self._allow_private_book_cloud_ai()
+        ):
+            guide = build_deterministic_picture_guide(
+                child_grade=child_grade,
+                context_hint=context_hint,
+                teaching_mode=active_mode,
+                target_words=cleaned_targets,
+            )
+            model_used = "guide-fallback"
         else:
             assert image_bytes is not None
             # Release any DB lock completely before calling Vision AI!
             try:
-                guide, model_used = await self.ai_client.analyze_picture(
-                    image_bytes=image_bytes,
-                    mime_type=image_mime,
-                    child_grade=child_grade,
-                    context_hint=context_hint,
-                    teaching_mode=active_mode,
-                    target_words=cleaned_targets,
-                )
+                analyze_kwargs: dict[str, Any] = {
+                    "image_bytes": image_bytes,
+                    "mime_type": image_mime,
+                    "child_grade": child_grade,
+                    "context_hint": context_hint,
+                    "teaching_mode": active_mode,
+                    "target_words": cleaned_targets,
+                }
+                if resolved_teacher_gender and self._supports_kwarg(
+                    self.ai_client.analyze_picture, "teacher_gender"
+                ):
+                    analyze_kwargs["teacher_gender"] = resolved_teacher_gender
+                guide, model_used = await self.ai_client.analyze_picture(**analyze_kwargs)
             except PictureSafetyError as exc:
                 # CRITICAL SAFETY INVARIANT: Never bypass UNSAFE_PICTURE!
                 raise HTTPException(
@@ -698,7 +1143,7 @@ class PictureDescriptionService:
                         status_code=exc.status_code,
                         detail=exc.detail,
                     ) from exc
-                if source_type == "SAMPLE" and sample_spec is not None and (
+                if resolved_source_type == "SAMPLE" and sample_spec is not None and (
                     exc.retryable or exc.code == "AI_NOT_CONFIGURED"
                 ):
                     log_diagnostic(
@@ -716,7 +1161,7 @@ class PictureDescriptionService:
                         }
                     )
                     model_used = "curated-sample-v4"
-                elif source_type == "BOOK_PAGE" and (
+                elif resolved_source_type == "BOOK_PAGE" and (
                     exc.retryable or exc.code == "AI_NOT_CONFIGURED"
                 ):
                     log_diagnostic(
@@ -725,7 +1170,7 @@ class PictureDescriptionService:
                         event="picture_analyze_deterministic_guide_fallback",
                         stage="picture_analyze",
                         reason_code=exc.code,
-                        source_type=source_type,
+                        source_type=resolved_source_type,
                     )
                     guide = build_deterministic_picture_guide(
                         child_grade=child_grade,
@@ -737,7 +1182,10 @@ class PictureDescriptionService:
                 else:
                     raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-        if source_type == "CUSTOM_UPLOAD":
+        if cleaned_targets and not guide.target_words:
+            guide = guide.model_copy(update={"target_words": cleaned_targets})
+
+        if resolved_source_type == "CUSTOM_UPLOAD":
             assert image_bytes is not None
             try:
                 await asyncio.to_thread(
@@ -761,7 +1209,7 @@ class PictureDescriptionService:
             ParentId=actor_id,
             BookId=resolved_book_id,
             BookPageId=resolved_book_page_id,
-            SourceType=source_type,
+            SourceType=resolved_source_type,
             SampleKey=resolved_sample_key,
             ImagePath=storage_path,
             ImageMimeType=image_mime,
@@ -827,23 +1275,43 @@ class PictureDescriptionService:
 
         image_bytes, image_mime = await self._load_bytes_for_session(session)
 
+        resolved_teacher_gender = (
+            payload.teacher_gender
+            if payload.teacher_gender in ("female", "male")
+            else None
+        )
+        if resolved_teacher_gender is None:
+            child_id = getattr(session, "ChildProfileId", None) or getattr(session, "ChildId", None)
+            if child_id is not None and hasattr(self.repository, "child_owned_by"):
+                try:
+                    owned_child = await self.repository.child_owned_by(child_id, actor_id)
+                    resolved_teacher_gender = self._extract_child_teacher_gender(owned_child)
+                    await self.repository.db.rollback()
+                except Exception:
+                    resolved_teacher_gender = None
+
         try:
-            feedback, model_used = await self.ai_client.evaluate_description(
-                image_bytes=image_bytes,
-                mime_type=image_mime,
-                child_grade=session.ChildGrade,
-                scene_title=session.SceneTitle,
-                guiding_questions=guide.guiding_questions,
-                child_transcript=payload.transcript_text,
-                model_sample_sentences=guide.model_sample_sentences,
-                previous_transcript=previous_transcript,
-                previous_score=previous_score,
-                previous_tip=previous_tip,
-                teaching_mode=active_mode,
-                target_words=active_target_words,
-                scene_summary=guide.scene_summary,
-                suggested_vocabulary=guide.suggested_vocabulary,
-            )
+            eval_kwargs: dict[str, Any] = {
+                "image_bytes": image_bytes,
+                "mime_type": image_mime,
+                "child_grade": session.ChildGrade,
+                "scene_title": session.SceneTitle,
+                "guiding_questions": guide.guiding_questions,
+                "child_transcript": payload.transcript_text,
+                "model_sample_sentences": guide.model_sample_sentences,
+                "previous_transcript": previous_transcript,
+                "previous_score": previous_score,
+                "previous_tip": previous_tip,
+                "teaching_mode": active_mode,
+                "target_words": active_target_words,
+                "scene_summary": guide.scene_summary,
+                "suggested_vocabulary": guide.suggested_vocabulary,
+            }
+            if resolved_teacher_gender and self._supports_kwarg(
+                self.ai_client.evaluate_description, "teacher_gender"
+            ):
+                eval_kwargs["teacher_gender"] = resolved_teacher_gender
+            feedback, model_used = await self.ai_client.evaluate_description(**eval_kwargs)
         except PictureSafetyError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -872,16 +1340,31 @@ class PictureDescriptionService:
                     previous_score=previous_score,
                     teaching_mode=active_mode,
                     target_words=active_target_words,
+                    teacher_gender=resolved_teacher_gender,
                 )
             else:
                 raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
         # Guarantee consistent V4 pedagogical fields even when mocked AI clients return legacy payloads.
-        used_target_words = (
-            list(feedback.used_target_words)
-            if feedback.used_target_words
-            else detect_used_target_words(payload.transcript_text, active_target_words)
+        detected_targets = detect_used_target_words(payload.transcript_text, active_target_words)
+        used_target_words = _normalize_target_words(
+            [*(feedback.used_target_words or ()), *detected_targets]
         )
+        practiced_difficult_words = list(used_target_words) if feedback.is_relevant else []
+        praise_message = feedback.praise_message
+        if (
+            practiced_difficult_words
+            and feedback.is_relevant
+            and not any(w.casefold() in praise_message.casefold() for w in practiced_difficult_words)
+        ):
+            words_preview = ", ".join(f"“{w}”" for w in practiced_difficult_words[:3])
+            teacher_pronoun = "Thầy" if resolved_teacher_gender == "male" else "Cô"
+            praise_addition = (
+                f" {teacher_pronoun} khen bé đã vận dụng tự nhiên từ {words_preview}!"
+            )
+            if len(praise_message) + len(praise_addition) <= 360:
+                praise_message = f"{praise_message.rstrip()}{praise_addition}"
+
         scaffolding_step = feedback.scaffolding_step or _select_scaffolding_step(
             is_relevant=feedback.is_relevant,
             score=feedback.score_out_of_10,
@@ -902,6 +1385,7 @@ class PictureDescriptionService:
         )
         feedback = feedback.model_copy(
             update={
+                "praise_message": praise_message,
                 "teaching_mode": active_mode,
                 "scaffolding_step": scaffolding_step,
                 "next_prompt_question": next_prompt_question,
@@ -960,10 +1444,38 @@ class PictureDescriptionService:
             input_mode=input_mode,
             feedback=feedback,
             model_used=model_used,
+            practiced_difficult_words=practiced_difficult_words,
         )
+        if input_mode == "VOICE" and feedback.is_relevant and used_target_words:
+            from app.services.active_weak_words import (
+                match_focus_words_in_text,
+                record_entertainment_vocal_word_practice,
+            )
+
+            # Enforce strict NFC tone & diacritic preservation before recording vocal pronunciation mastery.
+            exact_vocal_words = match_focus_words_in_text(
+                payload.transcript_text,
+                active_target_words,
+            )
+            if exact_vocal_words:
+                await record_entertainment_vocal_word_practice(
+                    getattr(self.repository, "db", None),
+                    child_id=updated_session.ChildProfileId,
+                    parent_id=actor_id,
+                    words=exact_vocal_words,
+                    source_module="PICTURE_DESCRIPTION",
+                    source_record_id=str(saved_attempt.Id),
+                    transcript_text=payload.transcript_text,
+                    confidence=0.65 if model_used == "guide-fallback" else 0.85,
+                    difficulty_level=updated_session.ChildGrade,
+                )
 
         session_read = await asyncio.to_thread(
             self._to_session_read, updated_session, all_attempts
         )
         attempt_read = self._to_attempt_read(saved_attempt)
-        return PictureEvaluateResponse(session=session_read, latest_attempt=attempt_read)
+        return PictureEvaluateResponse(
+            session=session_read,
+            latest_attempt=attempt_read,
+            practiced_difficult_words=practiced_difficult_words,
+        )

@@ -11,6 +11,7 @@ SourceType = Literal["BOOK_PAGE", "CUSTOM_UPLOAD", "SAMPLE"]
 SessionStatus = Literal["ACTIVE", "COMPLETED"]
 InputMode = Literal["VOICE", "TEXT"]
 EvaluationSource = Literal["AI", "FALLBACK"]
+TeacherGender = Literal["female", "male"]
 TeachingMode = Literal[
     "OBSERVE",
     "VOCABULARY",
@@ -62,6 +63,7 @@ class PictureSampleItem(BaseModel):
     theme: str
     description: str
     image_url: str
+    matched_difficult_words: list[str] = Field(default_factory=list)
 
 
 class PictureBookPageItem(BaseModel):
@@ -70,11 +72,18 @@ class PictureBookPageItem(BaseModel):
     page_id: UUID
     page_number: int = Field(..., ge=1)
     image_url: str
+    matched_difficult_words: list[str] = Field(default_factory=list)
+    has_verified_illustration: bool = False
+    page_kind: str | None = None
+    ocr_excerpt: str | None = None
 
 
 class PictureCatalogRead(BaseModel):
     samples: list[PictureSampleItem]
     book_pages: list[PictureBookPageItem]
+    focus_difficult_words: list[str] = Field(default_factory=list)
+    recommended_sample_key: str | None = None
+    recommended_book_page_id: UUID | None = None
 
 
 class PictureGuideRead(BaseModel):
@@ -117,6 +126,7 @@ class PictureAttemptRead(BaseModel):
     evaluation_source: EvaluationSource = "AI"
     provider_tier: ProviderTier | None = None
     feedback: PictureEvaluationFeedbackRead
+    practiced_difficult_words: list[str] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -136,6 +146,7 @@ class PictureSessionRead(BaseModel):
     attempts_count: int = Field(..., ge=0)
     teaching_mode: TeachingMode = "OBSERVE"
     target_words: list[str] = Field(default_factory=list)
+    target_vocabulary: list[str] = Field(default_factory=list)
     provider_tier: ProviderTier | None = None
     guide: PictureGuideRead
     attempts: list[PictureAttemptRead] = Field(default_factory=list)
@@ -164,6 +175,7 @@ class PictureEvaluateRequest(BaseModel):
     input_mode: InputMode = "TEXT"
     teaching_mode: TeachingMode | None = None
     target_words: list[str] | None = None
+    teacher_gender: TeacherGender | None = None
 
     @field_validator("transcript_text")
     @classmethod
@@ -184,3 +196,4 @@ class PictureEvaluateRequest(BaseModel):
 class PictureEvaluateResponse(BaseModel):
     session: PictureSessionRead
     latest_attempt: PictureAttemptRead
+    practiced_difficult_words: list[str] = Field(default_factory=list)

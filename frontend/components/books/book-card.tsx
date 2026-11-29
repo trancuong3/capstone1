@@ -5,6 +5,7 @@ import { Bookmark, Heart } from "lucide-react";
 import { BookCover } from "@/components/books/book-cover";
 import { ButtonLink } from "@/components/common/button";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
 import { useTranslations } from "@/hooks/use-i18n";
 import { translateMessage } from "@/lib/i18n/formatter";
 import { DEFAULT_LOCALE } from "@/lib/i18n/locales";
@@ -142,6 +143,7 @@ export function BookCard({
             </div>
           ) : null}
         </div>
+        <OfflinePackControls bookId={book.id} bookTitle={book.title} compact />
       </article>
     );
   }
@@ -233,6 +235,7 @@ export function BookCard({
             </div>
           ) : null}
         </div>
+        <OfflinePackControls bookId={book.id} bookTitle={book.title} compact />
       </div>
     </article>
   );

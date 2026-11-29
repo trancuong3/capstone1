@@ -20,6 +20,8 @@ const bookSchema = z.object({
   min_grade: z.number().int().min(1).max(5),
   max_grade: z.number().int().min(1).max(5),
   available_rounds: z.number().int().min(1),
+  difficult_word_count: z.number().int().min(0).optional(),
+  matched_difficult_words: z.array(z.string()).optional(),
 });
 
 const difficultySchema = z.enum(["easy", "medium", "challenge"]);
@@ -116,7 +118,9 @@ const abandonSchema = z.object({
 
 export interface CreateSentenceShooterSessionInput {
   readonly child_id: string;
-  readonly book_id: string;
+  readonly book_id?: string | null;
+  readonly auto_select_book?: boolean;
+  readonly book_page_id?: string | null;
   readonly difficulty: SentenceShooterDifficulty;
   readonly total_rounds: number;
   readonly learning_mode?: SentenceShooterLearningMode;

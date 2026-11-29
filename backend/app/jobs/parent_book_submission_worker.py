@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from app.models import ParentBookPageSubmission
 from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
@@ -146,14 +146,24 @@ async def cleanup_expired_temp_submissions(*, now: datetime | None = None, limit
                 ParentBookPageSubmission.WorkflowStatus.not_in(
                     ("PENDING_ADMIN", "ADDED_TO_BOOK", "CANCELLED")
                 ),
+                or_(
+                    ParentBookPageSubmission.WorkflowStatus != "CHECKING",
+                    ParentBookPageSubmission.OcrStatus != "PENDING",
+                ),
                 ParentBookPageSubmission.TempExpiresAt < cutoff,
             )
             .order_by(ParentBookPageSubmission.TempExpiresAt.asc(), ParentBookPageSubmission.Id.asc())
             .limit(limit)
             .with_for_update(skip_locked=True)
         )
+        from app.services.ocr_inference_job_service import _has_live_post_ocr_task
+
         expired = list(result.scalars().all())
         for row in expired:
+            if row.WorkflowStatus == "CHECKING" and row.OcrStatus == "PENDING":
+                continue
+            if _has_live_post_ocr_task(row.Id):
+                continue
             targets.append((row.Id, row.SourceStoragePath))
             row.WorkflowStatus = "CANCELLED"
             row.WorkerId = None
@@ -211,6 +221,13 @@ async def run_once(
             record_worker_success(_WORKER_KEY)
             return False
         submission_id = claimed.Id
+
+    from app.services.ocr_inference_job_service import _has_live_post_ocr_task
+
+    if _has_live_post_ocr_task(submission_id):
+        await _release_submission_lease(submission_id, worker_name)
+        record_worker_success(_WORKER_KEY)
+        return False
 
     stop_heartbeat = asyncio.Event()
     lease_lost = asyncio.Event()

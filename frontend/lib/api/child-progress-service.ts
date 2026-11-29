@@ -71,6 +71,44 @@ const assessmentSchema = z.object({
       heard_as: z.string().nullable(),
     }),
   ),
+  phonological_patterns: z
+    .array(
+      z.object({
+        pattern_key: z.string(),
+        category: z.enum(["TONE", "ONSET", "CODA"]),
+        unit_a: z.string(),
+        unit_b: z.string(),
+        title_vi: z.string(),
+        summary_vi: z.string(),
+        occurrences: z.number().int().positive(),
+        distinct_sessions: z.number().int().positive(),
+        examples: z
+          .array(
+            z.object({
+              expected_word: z.string(),
+              spoken_word: z.string(),
+              occurrences: z.number().int().positive(),
+            }),
+          )
+          .default([]),
+        minimal_pairs: z
+          .array(
+            z.object({
+              pattern_key: z.string().nullable().optional(),
+              word_a: z.string(),
+              word_b: z.string(),
+              target_word: z.string(),
+              contrast_word: z.string(),
+              hint_vi: z.string(),
+              origin: z
+                .enum(["CHILD_HISTORY", "CURATED_GRADE1"])
+                .default("CURATED_GRADE1"),
+            }),
+          )
+          .default([]),
+      }),
+    )
+    .optional(),
   assessment: z.object({
     source: z.enum(["AI", "RULE_BASED"]),
     model: z.string().nullable(),
@@ -89,6 +127,7 @@ const assessmentSchema = z.object({
     encouragement: z.string(),
   }),
   ai_cached: z.boolean(),
+  ai_fallback_reason: z.string().nullable().optional(),
 });
 
 export type ChildProgressAssessment = z.infer<typeof assessmentSchema>;
@@ -99,12 +138,17 @@ export interface ChildProgressService {
     childId: string,
     days: number,
     signal?: AbortSignal,
+    teacherGender?: "female" | "male",
   ): Promise<ChildProgressAssessment>;
   /** Asks the AI to write the assessment (cached while the data is unchanged). */
   generate(
     childId: string,
     days: number,
-    options?: { readonly refresh?: boolean; readonly signal?: AbortSignal },
+    options?: {
+      readonly refresh?: boolean;
+      readonly signal?: AbortSignal;
+      readonly teacherGender?: "female" | "male";
+    },
   ): Promise<ChildProgressAssessment>;
 }
 
@@ -114,12 +158,16 @@ function path(childId: string): string {
 
 export function createChildProgressService(): ChildProgressService {
   return {
-    get: (childId, days, signal) =>
-      requestApi(
-        `${path(childId)}?days=${encodeURIComponent(String(days))}`,
+    get: (childId, days, signal, teacherGender) => {
+      const genderSuffix = teacherGender
+        ? `&teacher_gender=${encodeURIComponent(teacherGender)}`
+        : "";
+      return requestApi(
+        `${path(childId)}?days=${encodeURIComponent(String(days))}${genderSuffix}`,
         assessmentSchema.refine((value) => value.child_id === childId),
         signal,
-      ),
+      );
+    },
     generate: (childId, days, options = {}) =>
       requestApi(
         path(childId),
@@ -127,7 +175,15 @@ export function createChildProgressService(): ChildProgressService {
         options.signal,
         {
           method: "POST",
-          body: { days, refresh: options.refresh ?? false },
+          body: {
+            days,
+            refresh: options.refresh ?? false,
+            ...(options.teacherGender
+              ? { teacher_gender: options.teacherGender }
+              : {}),
+          },
+          timeoutMs: 45_000,
+          retryOnColdStart: true,
         },
       ),
   };

@@ -1,5 +1,10 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { ids, installApiFixture, readyVoiceStatus } from "./real-data-fixture";
+import {
+  child,
+  ids,
+  installApiFixture,
+  readyVoiceStatus,
+} from "./real-data-fixture";
 
 function silentWav(seconds: number): string {
   const bytes = Math.max(3200, Math.round(16_000 * 2 * seconds));
@@ -313,9 +318,11 @@ test("ReadingScreen: Bắc · Trung · Nam selector, local-first Google fallback
   const dialog = page.getByRole("dialog", { name: "Giọng đọc mẫu" });
   await expect(dialog).toBeVisible();
 
-  const localOnlyBtn = dialog.getByRole("button", { name: /Chỉ máy này/ });
+  const localOnlyBtn = dialog.getByRole("button", {
+    name: /Ưu tiên trên thiết bị|Chỉ máy này/,
+  });
   const onlineBackupBtn = dialog.getByRole("button", {
-    name: /Máy này \+ Google dự phòng/,
+    name: /Tự động linh hoạt|Máy này \+ Google dự phòng/,
   });
   await expect(localOnlyBtn).toHaveAttribute("aria-pressed", "true");
   await expect(onlineBackupBtn).toHaveAttribute("aria-pressed", "false");
@@ -335,10 +342,14 @@ test("ReadingScreen: Bắc · Trung · Nam selector, local-first Google fallback
 
   await onlineBackupBtn.click();
   await expect(
-    dialog.getByLabel(/Dự phòng Google cho Nhận diện giọng nói \(STT\)/),
+    dialog.getByLabel(
+      /Hỗ trợ nhận diện giọng đọc trực tuyến|Dự phòng Google cho Nhận diện giọng nói \(STT\)/,
+    ),
   ).toBeChecked();
   await expect(
-    dialog.getByLabel(/Dự phòng Google cho Đọc mẫu \(TTS\)/),
+    dialog.getByLabel(
+      /Hỗ trợ giọng đọc mẫu trực tuyến|Dự phòng Google cho Đọc mẫu \(TTS\)/,
+    ),
   ).toBeChecked();
 
   await localOnlyBtn.click();
@@ -399,4 +410,38 @@ test("DifficultWordPracticePanel: shares PhonicsLessonCard for 'mốt' in 'Hai m
       document.documentElement.clientWidth,
   );
   expect(overflow).toBe(false);
+});
+
+test("Dashboard AiTeacherVoiceSection: loads /voice/voices and persists PATCH voice-preferences via real-data-fixture", async ({
+  page,
+}) => {
+  const base = await installApiFixture(page);
+
+  await page.goto("/dashboard");
+  await expect(page.getByTestId("ai-teacher-voice-section")).toBeVisible();
+  await page
+    .getByRole("button", { name: `${child.alias}, lớp ${child.grade}` })
+    .click();
+
+  const patchResponsePromise = page.waitForResponse(
+    (resp) =>
+      resp.request().method() === "PATCH" &&
+      resp.url().includes(`/profiles/children/${ids.child}/voice-preferences`),
+  );
+
+  await page.getByTestId("teacher-card-male").click();
+  const patchResponse = await patchResponsePromise;
+  expect(patchResponse.status()).toBe(200);
+  const updatedChild = (await patchResponse.json()) as {
+    settings?: { voice_preferences?: { gender?: string; voice_id?: string } };
+  };
+  expect(updatedChild.settings?.voice_preferences?.gender).toBe("male");
+  expect(updatedChild.settings?.voice_preferences?.voice_id).toBe(
+    "local_north_thien_minh",
+  );
+  await expect(page.getByTestId("teacher-card-male")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  expect(base.unexpected).toEqual([]);
 });

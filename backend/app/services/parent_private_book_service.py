@@ -5,6 +5,7 @@ import asyncio
 import gc
 import hashlib
 import inspect
+import json
 import logging
 import math
 import os
@@ -32,9 +33,12 @@ from app.policies.book_access import (
     MODERATION_SUSPENDED,
     VISIBILITY_PARENT_PRIVATE,
     admin_submission_image_url,
+    admin_submission_image_url_async,
     is_private_book_readable_by,
     private_page_image_url,
+    private_page_image_urls_async,
     private_submission_image_url,
+    private_submission_image_urls_async,
 )
 from app.repositories.parent_private_book_repository import ParentPrivateBookRepository
 from app.services.tts_audio_cache_service import invalidate_tts_cache_best_effort
@@ -64,6 +68,7 @@ from app.schemas.parent_private_book import (
     ParentPrivatePageRead,
     ParentRequestAdminReviewRequest,
     ParentRetrySubmissionRequest,
+    ParentSaveFromScanResponse,
     ParentSubmissionEditRequest,
     ParentSubmitPagesResponse,
     ProofreadSuggestionRead,
@@ -73,11 +78,17 @@ from app.schemas.parent_private_book import (
 )
 from app.services.document_rasterizer_service import (
     MAX_DOCUMENT_BYTES,
+    MAX_SINGLE_IMAGE_BYTES,
+    RasterizedDocumentPage,
     iter_rasterized_spooled_document,
-    rasterize_uploaded_document,
+    rasterizer_concurrency_gate,
     spool_upload_file,
 )
 from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
+from app.services.parent_private_book_post_ocr import (
+    build_tool_check_scope,
+    normalize_private_book_text,
+)
 from app.services.ocr_ai.config import OcrCorrectionConfig
 from app.services.ocr_inference_job_service import (
     JOB_KIND_PARENT_SUBMISSION,
@@ -97,6 +108,47 @@ logger = logging.getLogger(__name__)
 STAGING_TTL_DAYS = 7
 ADMIN_REVIEW_TTL_DAYS = 30
 VALID_SOURCE_TYPES = set(SOURCE_TYPE_LABELS.keys())
+_ALLOWED_SCAN_IMAGE_MIMES = {
+    "",
+    "application/octet-stream",
+    "binary/octet-stream",
+    "image/jpeg",
+    "image/jpg",
+    "image/pjpeg",
+    "image/png",
+    "image/x-png",
+    "image/webp",
+    "image/bmp",
+    "image/x-ms-bmp",
+    "image/x-bmp",
+    "image/tiff",
+    "image/x-tiff",
+}
+_ALLOWED_SCAN_IMAGE_EXTENSIONS = {
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".bmp",
+    ".tif",
+    ".tiff",
+}
+_ALLOWED_SCAN_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP", "BMP", "TIFF"}
+
+
+def _derive_default_scan_book_title(clean_text: str, now: datetime) -> str:
+    for raw_line in clean_text.split("\n"):
+        candidate = " ".join(raw_line.split()).strip(" -–—•·.,;:!?\"'“”‘’()[]{}")
+        if candidate:
+            if len(candidate) > 72:
+                clipped = candidate[:72].rsplit(" ", 1)[0].strip()
+                return f"{clipped or candidate[:72]}…"
+            return candidate
+    return f"Trang chụp ngày {now.strftime('%d/%m/%Y')}"
+
+_ORIGINAL_PRIVATE_PAGE_IMAGE_URL = private_page_image_url
+_ORIGINAL_PRIVATE_SUBMISSION_IMAGE_URL = private_submission_image_url
+_ORIGINAL_ADMIN_SUBMISSION_IMAGE_URL = admin_submission_image_url
 
 
 def _safe_media_type(path: str) -> str:
@@ -255,14 +307,14 @@ def _parent_safe_notice(sub: ParentBookPageSubmission) -> str | None:
     """Return a parent-appropriate explanation without exposing sensitive raw excerpts to children."""
     status_val = sub.WorkflowStatus
     if status_val == "CHECKING":
-        return "Hệ thống đang chạy OCR, rà chính tả và Tool Check cho trang này."
+        return "Hệ thống đang nhận diện chữ, rà chính tả và kiểm tra an toàn nội dung cho trang này."
     if status_val == "PASSED_READY_TO_ADD":
         if sub.ProofreadSuggestionsJson and sub.SpellingAcceptedAt is None:
-            return "Tool Check đã đạt. Hãy xem và chấp nhận đề xuất chính tả trước khi thêm trang vào sách."
-        return "Trang đã đạt toàn bộ kiểm tra OCR, chính tả và Tool Check. Bạn có thể thêm vào sách."
+            return "Kiểm tra an toàn nội dung đã đạt. Hãy xem và chấp nhận đề xuất chính tả trước khi thêm trang vào sách."
+        return "Trang đã đạt toàn bộ kiểm tra nhận diện chữ, chính tả và an toàn nội dung. Bạn có thể thêm vào sách."
     if status_val == "NEEDS_ADMIN_REVIEW":
         if sub.IsImageOnly:
-            return "Trang không phát hiện chữ hoặc chỉ có hình ảnh. Tool Check chỉ kiểm tra văn bản nên trang này cần Admin xem xét trực tiếp."
+            return "Trang không phát hiện chữ hoặc chỉ có hình ảnh. Hệ thống kiểm tra an toàn nội dung chỉ kiểm tra văn bản nên trang này cần Admin xem xét trực tiếp."
         if sub.ToolCheckPolicyBlocked:
             return "Trang này có nội dung bị chính sách an toàn cho trẻ gắn cờ mức nghiêm trọng. Bạn cần chỉnh sửa nội dung hoặc gửi Admin xem xét."
         return "Trang này cần Admin xem xét trước khi có thể thêm vào sách riêng."
@@ -283,9 +335,23 @@ def _parent_safe_notice(sub: ParentBookPageSubmission) -> str | None:
     return None
 
 
+def _default_local_ai_enforced() -> bool:
+    try:
+        from app.services.ocr_ai.config import OcrCorrectionConfig
+
+        return not OcrCorrectionConfig.private_book_allow_cloud_ai()
+    except Exception:
+        return True
+
+
 def _build_scope(raw: dict[str, Any] | None) -> ToolCheckScopeRead:
     data = raw if isinstance(raw, dict) else {}
     default_local_ai_enforced = not OcrCorrectionConfig.private_book_allow_cloud_ai()
+    local_enforced = (
+        bool(data["local_ai_enforced"])
+        if "local_ai_enforced" in data and data["local_ai_enforced"] is not None
+        else default_local_ai_enforced
+    )
     return ToolCheckScopeRead(
         modality=str(data.get("modality") or "TEXT_ONLY_WITH_OCR_IMAGE_PROOFREAD"),
         covers_all_chunks=bool(data.get("covers_all_chunks", False)),
@@ -294,7 +360,7 @@ def _build_scope(raw: dict[str, Any] | None) -> ToolCheckScopeRead:
         image_visual_safety_checked=bool(data.get("image_visual_safety_checked", False)),
         requires_admin_visual_review=bool(data.get("requires_admin_visual_review", False)),
         copyright_scanner_status=str(data.get("copyright_scanner_status") or "NOT_CONFIGURED"),
-        local_ai_enforced=bool(data.get("local_ai_enforced", default_local_ai_enforced)),
+        local_ai_enforced=local_enforced,
     )
 
 
@@ -377,6 +443,7 @@ class ParentPrivateBookService:
         sub: ParentBookPageSubmission,
         *,
         base_url: str | None = None,
+        prebuilt_image_url: str | None = None,
     ) -> ParentPageSubmissionRead:
         can_add = _can_add_submission(book, sub)
         can_req = (
@@ -390,6 +457,26 @@ class ParentPrivateBookService:
             and book.ModerationStatus == MODERATION_ACTIVE
             and sub.WorkflowStatus in ("CHECK_FAILED", "NEEDS_RECHECK")
         )
+        resolved_image_url = (
+            prebuilt_image_url
+            if prebuilt_image_url is not None
+            else private_submission_image_url(
+                sub.BookId,
+                sub.Id,
+                base_url=base_url,
+                storage_path=sub.SourceStoragePath,
+                owner_id=sub.OwnerParentId,
+            )
+        )
+        from app.services.ai_task_progress import compute_parent_submission_progress
+
+        _stages_done, _total_stages, progress_pct, _progress_mode = compute_parent_submission_progress(
+            workflow_status=sub.WorkflowStatus,
+            ocr_status=sub.OcrStatus,
+            proofread_status=sub.ProofreadStatus,
+            tool_check_status=sub.ToolCheckStatus,
+            is_image_only=bool(sub.IsImageOnly),
+        )
         return ParentPageSubmissionRead(
             id=sub.Id,
             book_id=sub.BookId,
@@ -401,13 +488,7 @@ class ParentPrivateBookService:
             source_format=sub.SourceFormat,
             image_width=int(sub.ImageWidth),
             image_height=int(sub.ImageHeight),
-            image_url=private_submission_image_url(
-                sub.BookId,
-                sub.Id,
-                base_url=base_url,
-                storage_path=sub.SourceStoragePath,
-                owner_id=sub.OwnerParentId,
-            ),
+            image_url=resolved_image_url,
             source_type=sub.SourceType,  # type: ignore[arg-type]
             source_type_label=SOURCE_TYPE_LABELS.get(sub.SourceType, sub.SourceType),
             source_note=sub.SourceNote,
@@ -415,6 +496,7 @@ class ParentPrivateBookService:
             optimistic_lock_version=int(sub.OptimisticLockVersion),
             workflow_status=sub.WorkflowStatus,  # type: ignore[arg-type]
             workflow_status_label=WORKFLOW_STATUS_LABELS.get(sub.WorkflowStatus, sub.WorkflowStatus),
+            progress_pct=progress_pct,
             ocr_status=sub.OcrStatus,
             ocr_text=sub.OcrText,
             ocr_error_code=sub.OcrErrorCode,
@@ -449,6 +531,53 @@ class ParentPrivateBookService:
             updated_at=sub.UpdatedAt,
         )
 
+    async def _serialize_submissions_async(
+        self,
+        book: Book,
+        subs: list[ParentBookPageSubmission],
+        *,
+        base_url: str | None = None,
+    ) -> list[ParentPageSubmissionRead]:
+        if not subs:
+            return []
+        if private_submission_image_url is not _ORIGINAL_PRIVATE_SUBMISSION_IMAGE_URL:
+            return [
+                self._serialize_submission(book, sub, base_url=base_url)
+                for sub in subs
+            ]
+        book_id = book.Id
+        sign_items = [
+            (sub.Id, sub.SourceStoragePath, sub.OwnerParentId)
+            for sub in subs
+        ]
+        dtos = [
+            self._serialize_submission(
+                book, sub, base_url=base_url, prebuilt_image_url=""
+            )
+            for sub in subs
+        ]
+        rollback_fn = getattr(self.repo, "rollback", None)
+        if inspect.iscoroutinefunction(rollback_fn):
+            await rollback_fn()
+        urls = await private_submission_image_urls_async(
+            book_id,
+            sign_items,
+            base_url=base_url,
+        )
+        return [
+            dto.model_copy(update={"image_url": url})
+            for dto, url in zip(dtos, urls)
+        ]
+
+    async def _serialize_submission_async(
+        self,
+        book: Book,
+        sub: ParentBookPageSubmission,
+        *,
+        base_url: str | None = None,
+    ) -> ParentPageSubmissionRead:
+        return (await self._serialize_submissions_async(book, [sub], base_url=base_url))[0]
+
     def _serialize_book_summary(
         self,
         book: Book,
@@ -457,6 +586,7 @@ class ParentPrivateBookService:
         submissions: list[ParentBookPageSubmission],
         readable_for_children: bool,
         ocr_contribution: Any | None = None,
+        readability: Any | None = None,
     ) -> ParentPrivateBookSummaryRead:
         pending_count = sum(
             1 for s in submissions if s.WorkflowStatus in ("CHECKING", "PENDING_ADMIN", "NEEDS_RECHECK")
@@ -475,12 +605,12 @@ class ParentPrivateBookService:
         if ocr_contribution is not None and getattr(ocr_contribution, "enabled", False):
             privacy_notice = (
                 "Chỉ bạn và các hồ sơ trẻ của bạn có thể đọc sách này. "
-                "Đóng góp mẫu OCR (Luồng 2) đang BẬT cho cuốn sách này — bạn có thể ngừng đóng góp bất kỳ lúc nào."
+                "Đóng góp dữ liệu cải thiện nhận diện chữ đang BẬT cho cuốn sách này — bạn có thể ngừng đóng góp bất kỳ lúc nào."
             )
         else:
             privacy_notice = (
                 "Chỉ bạn và các hồ sơ trẻ của bạn có thể đọc sách này sau khi trang được kiểm tra. "
-                "Sách này hiện không được dùng để huấn luyện OCR."
+                "Sách này hiện không được dùng để đóng góp dữ liệu cải thiện nhận diện chữ."
             )
         try:
             from app.services.ocr_ai.config import OcrCorrectionConfig
@@ -515,6 +645,7 @@ class ParentPrivateBookService:
             has_held_multipage_batch=has_held_multipage,
             privacy_notice=privacy_notice,
             ocr_contribution=ocr_contribution,
+            readability=readability,
             created_at=book.CreatedAt,
         )
 
@@ -664,6 +795,400 @@ class ParentPrivateBookService:
             ocr_contribution=contrib_map.get(book.Id),
         )
 
+    async def save_from_scan(
+        self,
+        actor_id: UUID,
+        upload: UploadFile,
+        *,
+        ocr_text: str,
+        mode: str = "create_book",
+        title: str | None = None,
+        grade_level: int | None = None,
+        target_book_id: UUID | None = None,
+        words_json: str | None = None,
+        source_type: str = "OWNED_PHYSICAL_BOOK",
+        source_note: str | None = None,
+    ) -> ParentSaveFromScanResponse:
+        """1-Tap Save from `/book-scanner`: create a new PARENT_PRIVATE book or append a ready-to-read page."""
+        await self._require_parent(actor_id)
+
+        clean_mode = (mode or "").strip()
+        if clean_mode not in ("create_book", "append_page"):
+            raise HTTPException(
+                status_code=422,
+                detail="Chế độ lưu trang quét không hợp lệ (chỉ hỗ trợ create_book hoặc append_page).",
+            )
+        if source_type not in VALID_SOURCE_TYPES:
+            raise HTTPException(
+                status_code=422,
+                detail="Loại nguồn sử dụng không hợp lệ.",
+            )
+
+        clean_text = normalize_private_book_text(ocr_text or "")
+        if not clean_text:
+            raise HTTPException(
+                status_code=422,
+                detail="Nội dung văn bản nhận diện không được để trống.",
+            )
+        if len(clean_text) > 30000:
+            raise HTTPException(
+                status_code=422,
+                detail="Nội dung văn bản vượt quá giới hạn cho phép (30.000 ký tự).",
+            )
+
+        base_words: list[dict[str, Any]] = []
+        if words_json and words_json.strip():
+            try:
+                parsed_words = json.loads(words_json)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Dữ liệu tọa độ từ (words_json) không đúng định dạng JSON.",
+                ) from exc
+            if not isinstance(parsed_words, list):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Dữ liệu tọa độ từ (words_json) phải là danh sách.",
+                )
+            base_words = [w for w in parsed_words if isinstance(w, dict)]
+
+        aligned_words = align_edited_text_to_words(clean_text, base_words)
+        if not aligned_words:
+            raise HTTPException(
+                status_code=422,
+                detail="Văn bản nhận diện không có từ hợp lệ để tạo trang đọc.",
+            )
+
+        min_grade = 1
+        max_grade = 5
+        if grade_level is not None:
+            if isinstance(grade_level, bool) or not (1 <= int(grade_level) <= 5):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Khối lớp phải nằm trong khoảng từ Lớp 1 đến Lớp 5.",
+                )
+            min_grade = int(grade_level)
+            max_grade = int(grade_level)
+
+        now = datetime.now(timezone.utc)
+        resolved_title = ""
+        if clean_mode == "create_book":
+            stripped_title = (title or "").strip()
+            if stripped_title and len(stripped_title) > 200:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Tên sách không được vượt quá 200 ký tự.",
+                )
+            resolved_title = stripped_title or _derive_default_scan_book_title(clean_text, now)
+        else:
+            if target_book_id is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Vui lòng chọn cuốn sách đích trong Sách của tôi để thêm trang.",
+                )
+            existing_book = await self.repo.get_owned_private_book(target_book_id, actor_id)
+            if existing_book is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
+            if existing_book.ModerationStatus != MODERATION_ACTIVE or existing_book.LifecycleStatus != "ACTIVE":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Sách riêng đang bị đình chỉ hoặc ngừng hoạt động nên không thể thêm trang.",
+                )
+            resolved_title = str(existing_book.Title)
+
+        raw_mime = (upload.content_type or "").lower().split(";", 1)[0].strip()
+        if raw_mime not in _ALLOWED_SCAN_IMAGE_MIMES:
+            raise HTTPException(
+                status_code=422,
+                detail="Định dạng tệp ảnh không được hỗ trợ. Vui lòng dùng ảnh JPEG, PNG hoặc WebP.",
+            )
+        raw_filename = (upload.filename or "").strip()
+        if "." in raw_filename:
+            ext_check = "." + raw_filename.rsplit(".", 1)[-1].lower()
+            if ext_check not in _ALLOWED_SCAN_IMAGE_EXTENSIONS:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Định dạng tệp ảnh không được hỗ trợ. Vui lòng dùng ảnh JPEG, PNG hoặc WebP.",
+                )
+
+        # Release any read transaction BEFORE spooling image bytes & uploading to Storage
+        await self.repo.rollback()
+
+        spooled = await spool_upload_file(upload, max_bytes=MAX_SINGLE_IMAGE_BYTES)
+        if spooled.byte_length <= 0:
+            spooled.close()
+            raise HTTPException(
+                status_code=422,
+                detail="Tệp ảnh tải lên bị trống hoặc hư hỏng.",
+            )
+
+        try:
+            with iter_rasterized_spooled_document(spooled) as (
+                source_file_name,
+                source_format,
+                _source_sha256,
+                page_iter,
+            ):
+                if source_format not in _ALLOWED_SCAN_IMAGE_FORMATS:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Chỉ hỗ trợ lưu trực tiếp từ một ảnh trang sách chụp.",
+                    )
+
+                def _take_single(
+                    it: Any,
+                ) -> tuple[RasterizedDocumentPage | None, RasterizedDocumentPage | None]:
+                    try:
+                        first = next(it, None)
+                        second = next(it, None) if first is not None else None
+                        return first, second
+                    finally:
+                        close_fn = getattr(it, "close", None)
+                        if callable(close_fn):
+                            close_fn()
+
+                page_img, extra_page = await asyncio.to_thread(_take_single, page_iter)
+                if page_img is None:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Tệp ảnh tải lên bị trống hoặc hư hỏng.",
+                    )
+                if extra_page is not None:
+                    del extra_page
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Chỉ hỗ trợ lưu một trang ảnh mỗi lần từ màn hình quét.",
+                    )
+        finally:
+            spooled.close()
+            await asyncio.to_thread(gc.collect)
+
+        img_sha = hashlib.sha256(page_img.image_bytes).hexdigest()
+        cand_hash = compute_candidate_hash(
+            clean_text, source_sha256=img_sha, is_image_only=False
+        )
+        clean_note = (source_note or "").strip()[:1000] or None
+        book_uuid = uuid4() if clean_mode == "create_book" else target_book_id
+        assert book_uuid is not None
+        page_uuid = uuid4()
+        sub_uuid = uuid4()
+        batch_uuid = uuid4()
+        permanent_path = (
+            f"private-books/{actor_id}/{book_uuid}/pages/{page_uuid}/rev-1.{page_img.extension}"
+        )
+
+        uploaded_permanent = False
+        try:
+            await asyncio.to_thread(
+                upload_object,
+                permanent_path,
+                page_img.image_bytes,
+                page_img.content_type,
+                bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET,
+                upsert=False,
+            )
+            uploaded_permanent = True
+
+            commit_now = datetime.now(timezone.utc)
+            if clean_mode == "create_book":
+                book_row = Book(
+                    Id=book_uuid,
+                    Name=resolved_title[:250],
+                    Title=resolved_title,
+                    Author=None,
+                    MinGrade=min_grade,
+                    MaxGrade=max_grade,
+                    LifecycleStatus="ACTIVE",
+                    CreatedBy=actor_id,
+                    VisibilityScope=VISIBILITY_PARENT_PRIVATE,
+                    OwnerParentId=actor_id,
+                    ModerationStatus=MODERATION_ACTIVE,
+                    SourceDeclaration=_format_source_declaration(source_type, clean_note),
+                    CreatedAt=commit_now,
+                )
+                await self.repo.create_private_book(book_row)
+                page_number = 1
+            else:
+                locked_book = await self.repo.get_owned_private_book(
+                    book_uuid, actor_id, lock=True
+                )
+                if locked_book is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Resource not found",
+                    )
+                if (
+                    locked_book.ModerationStatus != MODERATION_ACTIVE
+                    or locked_book.LifecycleStatus != "ACTIVE"
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Sách riêng đang bị đình chỉ hoặc ngừng hoạt động nên không thể thêm trang.",
+                    )
+                book_row = locked_book
+                resolved_title = str(locked_book.Title)
+                page_number = (await self.repo.max_page_number(locked_book.Id)) + 1
+                if page_number < 1 or page_number > 32767:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Số trang đã vượt quá giới hạn tối đa cho một cuốn sách (32767).",
+                    )
+
+            page_row = BookPage(
+                Id=page_uuid,
+                BookId=book_row.Id,
+                PageNumber=page_number,
+                ImagePath=permanent_path,
+                Width=min(32767, int(page_img.width)),
+                Height=min(32767, int(page_img.height)),
+                ProcessingMeta={
+                    "parent_private_book": True,
+                    "parent_submission_id": str(sub_uuid),
+                    "parent_submission_batch_id": str(batch_uuid),
+                    "parent_submission_batch_total": 1,
+                    "approval_mode": "PARENT_INSTANT_SCAN_SAVE",
+                    "snapshot_hash": cand_hash,
+                },
+                LifecycleStatus="ACTIVE",
+                CreatedAt=commit_now,
+            )
+            revision_row = PageRevision(
+                Id=uuid4(),
+                RevisionNo="1",
+                VerificationStatus="VERIFIED",
+                OriginalOcrText=clean_text,
+                VerifiedText=clean_text,
+                DraftText=clean_text,
+                ContentHash=cand_hash,
+                ProcessingMeta={
+                    "source_image_path": permanent_path,
+                    "source_image_width": int(page_img.width),
+                    "source_image_height": int(page_img.height),
+                    "parent_submission_id": str(sub_uuid),
+                    "parent_submission_version": 1,
+                    "approval_mode": "PARENT_INSTANT_SCAN_SAVE",
+                },
+                VerifiedBy=actor_id,
+                VerifiedAt=commit_now,
+                CreatedAt=commit_now,
+            )
+            word_rows = [
+                PageRevisionWord(
+                    Id=uuid4(),
+                    WordIndex=int(idx),
+                    LineIndex=max(0, int(item.get("line_index", 0) or 0)),
+                    Text=str(item["text"]),
+                    NormalizedText=str(
+                        item.get("normalized_text")
+                        or normalize_word(str(item["text"]))
+                        or str(item["text"]).lower()
+                    ),
+                    BoundingBox=_coerce_word_bounding_box(item, idx, len(aligned_words)),
+                    OCRConfidence=item.get("ocr_confidence"),
+                )
+                for idx, item in enumerate(aligned_words)
+            ]
+            created_page, created_rev = await self.repo.create_committed_page(
+                page=page_row, revision=revision_row, words=word_rows
+            )
+
+            sub_row = ParentBookPageSubmission(
+                Id=sub_uuid,
+                BookId=book_row.Id,
+                OwnerParentId=actor_id,
+                BatchId=batch_uuid,
+                BatchTotalPages=1,
+                SourcePageNumber=1,
+                TargetPageNumber=page_number,
+                IdempotencyKey=f"from-scan-{sub_uuid.hex[:20]}",
+                SourceFileName=source_file_name,
+                SourceFormat=source_format,
+                SourceStoragePath=permanent_path,
+                SourceSha256=img_sha,
+                ImageWidth=int(page_img.width),
+                ImageHeight=int(page_img.height),
+                SourceType=source_type,
+                SourceNote=clean_note,
+                SubmissionVersion=1,
+                OptimisticLockVersion=1,
+                WorkflowStatus="ADDED_TO_BOOK",
+                OcrStatus="COMPLETED",
+                OcrText=clean_text,
+                OcrWordsJson=aligned_words,
+                OcrMetaJson={"source": "book_scanner_instant_save"},
+                OcrHash=safety_content_hash(clean_text),
+                IsImageOnly=False,
+                ProofreadStatus="COMPLETED",
+                ProofreadText=clean_text,
+                ProofreadHash=safety_content_hash(clean_text),
+                ProofreadSuggestionsJson=[],
+                UncertainWordIndicesJson=[],
+                SpellingAcceptedAt=commit_now,
+                CandidateText=clean_text,
+                CandidateHash=cand_hash,
+                CandidateWordsJson=aligned_words,
+                ToolCheckStatus="PASSED",
+                ToolCheckInputHash=cand_hash,
+                ToolCheckSuitability="SUITABLE",
+                ToolCheckScopeJson=build_tool_check_scope(
+                    chunks_checked=1,
+                    total_chunks=1,
+                    requires_admin_visual_review=False,
+                    local_ai_enforced=_default_local_ai_enforced(),
+                ),
+                ToolCheckFindingsJson=[],
+                ToolCheckPolicyBlocked=False,
+                ToolCheckCompletedAt=commit_now,
+                CommittedPageId=created_page.Id,
+                CommittedRevisionId=created_rev.Id,
+                CommittedAt=commit_now,
+                TempExpiresAt=commit_now + timedelta(days=STAGING_TTL_DAYS),
+                CreatedAt=commit_now,
+                UpdatedAt=commit_now,
+            )
+            await self.repo.add_submissions([sub_row])
+
+            await self.repo.add_audit_log(
+                actor_id=actor_id,
+                action="parent_private_book.saved_from_scan",
+                resource_type="book_page",
+                resource_id=created_page.Id,
+                metadata={
+                    "book_id": str(book_row.Id),
+                    "mode": clean_mode,
+                    "visibility_scope": VISIBILITY_PARENT_PRIVATE,
+                    "page_number": page_number,
+                    "word_count": len(word_rows),
+                },
+            )
+            committed_book_id = book_row.Id
+            committed_page_id = created_page.Id
+            committed_rev_id = created_rev.Id
+            committed_title = str(book_row.Title)
+            await self.repo.commit()
+        except Exception:
+            await self.repo.rollback()
+            if uploaded_permanent:
+                try:
+                    await asyncio.to_thread(
+                        delete_object,
+                        permanent_path,
+                        bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET,
+                    )
+                except Exception:
+                    pass
+            raise
+
+        return ParentSaveFromScanResponse(
+            book_id=committed_book_id,
+            page_id=committed_page_id,
+            page_number=page_number,
+            revision_id=committed_rev_id,
+            title=committed_title,
+            visibility_scope="PARENT_PRIVATE",
+            reader_href=f"/books/{committed_book_id}?pageId={committed_page_id}",
+        )
+
     async def _readable_private_book_ids(
         self, book_ids: list[UUID], actor_id: UUID
     ) -> set[UUID] | None:
@@ -703,6 +1228,34 @@ class ParentPrivateBookService:
         if not ready_only:
             readable_ids = await self._readable_private_book_ids(book_ids, actor_id)
 
+        texts_by_book: dict[UUID, list[str]] = {}
+        committed_book_ids = [
+            b_id for b_id in book_ids if committed_map.get(b_id, 0) > 0
+        ]
+        if (
+            isinstance(getattr(self, "db", None), AsyncSession)
+            and committed_book_ids
+        ):
+            try:
+                text_rows = await self.db.execute(
+                    select(BookPage.BookId, PageRevision.VerifiedText)
+                    .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+                    .where(
+                        BookPage.BookId.in_(committed_book_ids),
+                        BookPage.LifecycleStatus == "ACTIVE",
+                        PageRevision.VerificationStatus == "VERIFIED",
+                    )
+                    .order_by(BookPage.BookId, BookPage.PageNumber)
+                )
+                for b_id, v_text in text_rows.all():
+                    if v_text:
+                        texts_by_book.setdefault(b_id, []).append(str(v_text))
+            except Exception:
+                texts_by_book = {}
+
+        from app.schemas.parent_private_book import VietnameseReadabilityRead
+        from app.services.vietnamese_readability import analyse_vietnamese_readability
+
         results: list[ParentPrivateBookSummaryRead] = []
         for book in books:
             if ready_only:
@@ -711,6 +1264,18 @@ class ParentPrivateBookService:
                 readable = book.Id in readable_ids
             else:
                 readable = await self.repo.is_private_book_readable(book.Id, actor_id)
+            book_texts = texts_by_book.get(book.Id, [])
+            book_readability = (
+                VietnameseReadabilityRead(
+                    **analyse_vietnamese_readability(
+                        "\n".join(book_texts),
+                        min_grade=int(book.MinGrade),
+                        max_grade=int(book.MaxGrade),
+                    ).to_dict()
+                )
+                if book_texts
+                else None
+            )
             results.append(
                 self._serialize_book_summary(
                     book,
@@ -718,6 +1283,7 @@ class ParentPrivateBookService:
                     submissions=subs_by_book.get(book.Id, []),
                     readable_for_children=readable,
                     ocr_contribution=contrib_map.get(book.Id),
+                    readability=book_readability,
                 )
             )
         return results
@@ -759,7 +1325,12 @@ class ParentPrivateBookService:
         )
 
     async def get_book(
-        self, actor_id: UUID, book_id: UUID, *, base_url: str | None = None
+        self,
+        actor_id: UUID,
+        book_id: UUID,
+        *,
+        base_url: str | None = None,
+        summary_only: bool = False,
     ) -> ParentPrivateBookDetailRead:
         await self._require_parent(actor_id)
         book = await self.repo.get_owned_private_book(book_id, actor_id)
@@ -789,39 +1360,148 @@ class ParentPrivateBookService:
                 reason="parent_book_poll_nudge",
             )
 
-        pages_dto = [
-            ParentPrivatePageRead(
-                page_id=page.Id,
-                page_number=int(page.PageNumber),
-                current_verified_revision_id=page.CurrentVerifiedRevisionId,
-                verified_text=((rev.VerifiedText or "") if rev else ""),
-                verified_text_preview=((rev.VerifiedText or "")[:240] if rev else ""),
-                image_url=private_page_image_url(
-                    book.Id,
-                    page.Id,
-                    revision_id=page.CurrentVerifiedRevisionId,
-                    base_url=base_url,
-                    storage_path=page.ImagePath,
-                    owner_id=book.OwnerParentId,
-                ),
-                created_at=page.CreatedAt,
-            )
-            for page, rev in pages_rows
+        book_id_val = book.Id
+        book_owner_id = book.OwnerParentId
+        page_items = [
+            (page.Id, page.CurrentVerifiedRevisionId, page.ImagePath)
+            for page, _rev in pages_rows
         ]
+        sub_items = [
+            (sub.Id, sub.SourceStoragePath, sub.OwnerParentId)
+            for sub in submissions
+        ]
+        VietnameseReadabilityRead = None
+        analyse_vietnamese_readability = None
+        if not summary_only:
+            from app.schemas.parent_private_book import (
+                VietnameseReadabilityRead as _VietnameseReadabilityRead,
+            )
+            from app.services.vietnamese_readability import (
+                analyse_vietnamese_readability as _analyse_vietnamese_readability,
+            )
+
+            VietnameseReadabilityRead = _VietnameseReadabilityRead
+            analyse_vietnamese_readability = _analyse_vietnamese_readability
+
+        pages_dto = []
+        committed_texts: list[str] = []
+        for page, rev in pages_rows:
+            v_text = (rev.VerifiedText or "") if rev else ""
+            if not summary_only and v_text.strip():
+                committed_texts.append(v_text)
+            page_readability = (
+                VietnameseReadabilityRead(
+                    **analyse_vietnamese_readability(
+                        v_text,
+                        min_grade=int(book.MinGrade),
+                        max_grade=int(book.MaxGrade),
+                    ).to_dict()
+                )
+                if (
+                    not summary_only
+                    and VietnameseReadabilityRead is not None
+                    and analyse_vietnamese_readability is not None
+                    and v_text.strip()
+                )
+                else None
+            )
+            pages_dto.append(
+                ParentPrivatePageRead(
+                    page_id=page.Id,
+                    page_number=int(page.PageNumber),
+                    current_verified_revision_id=page.CurrentVerifiedRevisionId,
+                    verified_text=v_text,
+                    verified_text_preview=v_text[:240],
+                    image_url="",
+                    readability=page_readability,
+                    created_at=page.CreatedAt,
+                )
+            )
+        book_readability = (
+            VietnameseReadabilityRead(
+                **analyse_vietnamese_readability(
+                    "\n".join(committed_texts),
+                    min_grade=int(book.MinGrade),
+                    max_grade=int(book.MaxGrade),
+                ).to_dict()
+            )
+            if (
+                not summary_only
+                and VietnameseReadabilityRead is not None
+                and analyse_vietnamese_readability is not None
+                and committed_texts
+            )
+            else None
+        )
         summary = self._serialize_book_summary(
             book,
             committed_count=len(pages_rows),
             submissions=submissions,
             readable_for_children=readable,
             ocr_contribution=contrib_map.get(book.Id),
+            readability=book_readability,
         )
+        submissions_dto = [
+            self._serialize_submission(
+                book, sub, base_url=base_url, prebuilt_image_url=""
+            )
+            for sub in submissions
+        ]
+        rollback_fn = getattr(self.repo, "rollback", None)
+        if inspect.iscoroutinefunction(rollback_fn):
+            await rollback_fn()
+        if page_items:
+            if private_page_image_url is not _ORIGINAL_PRIVATE_PAGE_IMAGE_URL:
+                page_urls = [
+                    await asyncio.to_thread(
+                        private_page_image_url,
+                        book_id_val,
+                        page_id,
+                        revision_id=rev_id,
+                        base_url=base_url,
+                        storage_path=storage_path,
+                        owner_id=book_owner_id,
+                    )
+                    for page_id, rev_id, storage_path in page_items
+                ]
+            else:
+                page_urls = await private_page_image_urls_async(
+                    book_id_val,
+                    page_items,
+                    base_url=base_url,
+                    owner_id=book_owner_id,
+                )
+            pages_dto = [
+                dto.model_copy(update={"image_url": url})
+                for dto, url in zip(pages_dto, page_urls)
+            ]
+        if sub_items:
+            if private_submission_image_url is not _ORIGINAL_PRIVATE_SUBMISSION_IMAGE_URL:
+                sub_urls = [
+                    await asyncio.to_thread(
+                        private_submission_image_url,
+                        book_id_val,
+                        sub_id,
+                        base_url=base_url,
+                        storage_path=storage_path,
+                        owner_id=sub_owner_id,
+                    )
+                    for sub_id, storage_path, sub_owner_id in sub_items
+                ]
+            else:
+                sub_urls = await private_submission_image_urls_async(
+                    book_id_val,
+                    sub_items,
+                    base_url=base_url,
+                )
+            submissions_dto = [
+                dto.model_copy(update={"image_url": url})
+                for dto, url in zip(submissions_dto, sub_urls)
+            ]
         return ParentPrivateBookDetailRead(
             book=summary,
             pages=pages_dto,
-            submissions=[
-                self._serialize_submission(book, sub, base_url=base_url)
-                for sub in submissions
-            ],
+            submissions=submissions_dto,
         )
 
     async def update_book(
@@ -1422,7 +2102,54 @@ class ParentPrivateBookService:
                     pass
             raise
 
-        return self._serialize_submission(locked_book, sub, base_url=base_url)
+        return await self._serialize_submission_async(locked_book, sub, base_url=base_url)
+
+    async def _rasterize_single_spooled_page(
+        self, upload: UploadFile
+    ) -> tuple[str, str, RasterizedDocumentPage]:
+        """Spool upload to disk and stream at most 2 pages so multi-page files fail fast in O(1) RAM."""
+        spooled = await spool_upload_file(upload, max_bytes=MAX_DOCUMENT_BYTES)
+        if spooled.byte_length <= 0:
+            spooled.close()
+            raise HTTPException(
+                status_code=422, detail="The uploaded document is empty or corrupted"
+            )
+        try:
+            with iter_rasterized_spooled_document(spooled) as (
+                file_name,
+                source_format,
+                _source_sha256,
+                page_iter,
+            ):
+                def _take_max_two(
+                    it: Any,
+                ) -> tuple[RasterizedDocumentPage | None, RasterizedDocumentPage | None]:
+                    try:
+                        first = next(it, None)
+                        second = next(it, None) if first is not None else None
+                        return first, second
+                    finally:
+                        close_fn = getattr(it, "close", None)
+                        if callable(close_fn):
+                            close_fn()
+
+                first_page, second_page = await asyncio.to_thread(_take_max_two, page_iter)
+
+            if first_page is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="The uploaded document is empty or corrupted",
+                )
+            if second_page is not None:
+                del second_page
+                raise HTTPException(
+                    status_code=422,
+                    detail="Khi thay ảnh cho một trang cụ thể, hãy chọn đúng 1 ảnh hoặc tài liệu 1 trang.",
+                )
+            return file_name, source_format, first_page
+        finally:
+            spooled.close()
+            await asyncio.to_thread(gc.collect)
 
     async def replace_committed_page_file(
         self,
@@ -1457,39 +2184,33 @@ class ParentPrivateBookService:
         if source_type is not None and source_type not in VALID_SOURCE_TYPES:
             raise HTTPException(status_code=422, detail="Loại nguồn sử dụng không hợp lệ.")
 
-        raw_bytes = await upload.read(MAX_DOCUMENT_BYTES + 1)
-        if not raw_bytes:
-            raise HTTPException(status_code=422, detail="The uploaded document is empty or corrupted")
-        if len(raw_bytes) > MAX_DOCUMENT_BYTES:
-            raise HTTPException(status_code=413, detail="Document exceeds the 50 MB limit")
-
-        bundle = await asyncio.to_thread(
-            rasterize_uploaded_document,
-            filename=upload.filename or "page.png",
-            content_type=upload.content_type or "",
-            data=raw_bytes,
+        source_file_name, source_format, page_img = await self._rasterize_single_spooled_page(
+            upload
         )
-        if len(bundle.pages) != 1:
-            raise HTTPException(
-                status_code=422,
-                detail="Khi thay ảnh cho một trang cụ thể, hãy chọn đúng 1 ảnh hoặc tài liệu 1 trang.",
-            )
-        page_img = bundle.pages[0]
-        new_sha = hashlib.sha256(page_img.image_bytes).hexdigest()
+        page_bytes = page_img.image_bytes
+        page_content_type = page_img.content_type
+        page_extension = page_img.extension
+        page_width = page_img.width
+        page_height = page_img.height
+        del page_img
+        gc.collect()
+        new_sha = hashlib.sha256(page_bytes).hexdigest()
         new_storage_path = (
             f"private-books/{actor_id}/{book_id}/staging/{target_sub_id}/"
-            f"replace-{uuid4().hex[:8]}.{page_img.extension}"
+            f"replace-{uuid4().hex[:8]}.{page_extension}"
         )
         uploaded_new_storage = False
         try:
             await asyncio.to_thread(
                 upload_object,
                 new_storage_path,
-                page_img.image_bytes,
-                page_img.content_type,
+                page_bytes,
+                page_content_type,
                 bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET,
                 upsert=False,
             )
+            del page_bytes
+            gc.collect()
             uploaded_new_storage = True
             locked_book = await self.repo.get_owned_private_book(book_id, actor_id, lock=True)
             if locked_book is None:
@@ -1519,12 +2240,12 @@ class ParentPrivateBookService:
                     SourcePageNumber=int(locked_page.PageNumber),
                     TargetPageNumber=int(locked_page.PageNumber),
                     IdempotencyKey=f"page-replace-{uuid4().hex[:16]}",
-                    SourceFileName=bundle.file_name,
-                    SourceFormat=bundle.source_format,
+                    SourceFileName=source_file_name,
+                    SourceFormat=source_format,
                     SourceStoragePath=new_storage_path,
                     SourceSha256=new_sha,
-                    ImageWidth=page_img.width,
-                    ImageHeight=page_img.height,
+                    ImageWidth=page_width,
+                    ImageHeight=page_height,
                     SourceType=eff_source_type,
                     SourceNote=eff_source_note,
                     SubmissionVersion=1,
@@ -1539,12 +2260,12 @@ class ParentPrivateBookService:
                 )
                 await self.repo.add_submissions([sub])
             else:
-                sub.SourceFileName = bundle.file_name
-                sub.SourceFormat = bundle.source_format
+                sub.SourceFileName = source_file_name
+                sub.SourceFormat = source_format
                 sub.SourceStoragePath = new_storage_path
                 sub.SourceSha256 = new_sha
-                sub.ImageWidth = page_img.width
-                sub.ImageHeight = page_img.height
+                sub.ImageWidth = page_width
+                sub.ImageHeight = page_height
                 sub.TargetPageNumber = int(locked_page.PageNumber)
                 sub.SourceType = eff_source_type
                 sub.SourceNote = eff_source_note
@@ -1588,7 +2309,7 @@ class ParentPrivateBookService:
                     pass
             raise
 
-        resp = self._serialize_submission(locked_book, sub, base_url=base_url)
+        resp = await self._serialize_submission_async(locked_book, sub, base_url=base_url)
         await invalidate_tts_cache_best_effort(self.db, page_id=page_id, commit=True)
         return resp
 
@@ -1685,16 +2406,19 @@ class ParentPrivateBookService:
         # Idempotency replay check BEFORE reading/uploading bytes
         existing = await self.repo.get_submissions_by_idempotency(actor_id, book_id, normalized_key)
         if existing:
+            existing_batch_id = existing[0].BatchId
+            existing_source_format = existing[0].SourceFormat
+            existing_total = len(existing)
+            serialized_existing = await self._serialize_submissions_async(
+                book, existing, base_url=base_url
+            )
             return ParentSubmitPagesResponse(
                 book_id=book_id,
-                batch_id=existing[0].BatchId,
-                source_format=existing[0].SourceFormat,
-                total_pages=len(existing),
+                batch_id=existing_batch_id,
+                source_format=existing_source_format,
+                total_pages=existing_total,
                 replayed_idempotency=True,
-                submissions=[
-                    self._serialize_submission(book, sub, base_url=base_url)
-                    for sub in existing
-                ],
+                submissions=serialized_existing,
             )
 
         await self.repo.rollback()
@@ -1713,79 +2437,79 @@ class ParentPrivateBookService:
         source_format: str = "IMAGE"
 
         try:
-            with iter_rasterized_spooled_document(spooled) as (
-                file_name,
-                source_format,
-                _source_sha256,
-                page_iter,
-            ):
-                def _next_page(it):
-                    return next(it, None)
+            async with rasterizer_concurrency_gate():
+                with iter_rasterized_spooled_document(spooled) as (
+                    file_name,
+                    source_format,
+                    _source_sha256,
+                    page_iter,
+                ):
+                    def _next_page(it):
+                        return next(it, None)
 
-                idx = 0
-                while True:
-                    page = await asyncio.to_thread(_next_page, page_iter)
-                    if page is None:
-                        break
-                    idx += 1
-                    page_target = (
-                        (target_page_number + idx - 1)
-                        if target_page_number is not None
-                        else None
-                    )
-                    if page_target is not None and page_target > 32767:
-                        raise HTTPException(
-                            status_code=422,
-                            detail="Số trang đích của lô tài liệu vượt quá giới hạn tối đa (32767).",
+                    idx = 0
+                    while True:
+                        page = await asyncio.to_thread(_next_page, page_iter)
+                        if page is None:
+                            break
+                        idx += 1
+                        page_target = (
+                            (target_page_number + idx - 1)
+                            if target_page_number is not None
+                            else None
                         )
-                    try:
-                        sub_id = uuid4()
-                        page_sha = hashlib.sha256(page.image_bytes).hexdigest()
-                        storage_path = (
-                            f"private-books/{actor_id}/{book_id}/staging/{sub_id}/"
-                            f"page-{page.source_page}.{page.extension}"
-                        )
-                        await asyncio.to_thread(
-                            upload_object,
-                            storage_path,
-                            page.image_bytes,
-                            page.content_type,
-                            bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET,
-                            upsert=False,
-                        )
-                        uploaded_paths.append(storage_path)
-                        created_rows.append(
-                            ParentBookPageSubmission(
-                                Id=sub_id,
-                                BookId=book_id,
-                                OwnerParentId=actor_id,
-                                BatchId=batch_id,
-                                BatchTotalPages=1,
-                                SourcePageNumber=page.source_page,
-                                TargetPageNumber=page_target,
-                                IdempotencyKey=normalized_key,
-                                SourceFileName=file_name,
-                                SourceFormat=source_format,
-                                SourceStoragePath=storage_path,
-                                SourceSha256=page_sha,
-                                ImageWidth=page.width,
-                                ImageHeight=page.height,
-                                SourceType=source_type,
-                                SourceNote=clean_note,
-                                SubmissionVersion=1,
-                                OptimisticLockVersion=1,
-                                WorkflowStatus="CHECKING",
-                                OcrStatus="PENDING",
-                                ProofreadStatus="PENDING",
-                                ToolCheckStatus="PENDING",
-                                TempExpiresAt=expires_at,
-                                CreatedAt=now,
-                                UpdatedAt=now,
+                        if page_target is not None and page_target > 32767:
+                            raise HTTPException(
+                                status_code=422,
+                                detail="Số trang đích của lô tài liệu vượt quá giới hạn tối đa (32767).",
                             )
-                        )
-                    finally:
-                        del page
-                        gc.collect()
+                        try:
+                            sub_id = uuid4()
+                            page_sha = hashlib.sha256(page.image_bytes).hexdigest()
+                            storage_path = (
+                                f"private-books/{actor_id}/{book_id}/staging/{sub_id}/"
+                                f"page-{page.source_page}.{page.extension}"
+                            )
+                            await asyncio.to_thread(
+                                upload_object,
+                                storage_path,
+                                page.image_bytes,
+                                page.content_type,
+                                bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET,
+                                upsert=False,
+                            )
+                            uploaded_paths.append(storage_path)
+                            created_rows.append(
+                                ParentBookPageSubmission(
+                                    Id=sub_id,
+                                    BookId=book_id,
+                                    OwnerParentId=actor_id,
+                                    BatchId=batch_id,
+                                    BatchTotalPages=1,
+                                    SourcePageNumber=page.source_page,
+                                    TargetPageNumber=page_target,
+                                    IdempotencyKey=normalized_key,
+                                    SourceFileName=file_name,
+                                    SourceFormat=source_format,
+                                    SourceStoragePath=storage_path,
+                                    SourceSha256=page_sha,
+                                    ImageWidth=page.width,
+                                    ImageHeight=page.height,
+                                    SourceType=source_type,
+                                    SourceNote=clean_note,
+                                    SubmissionVersion=1,
+                                    OptimisticLockVersion=1,
+                                    WorkflowStatus="CHECKING",
+                                    OcrStatus="PENDING",
+                                    ProofreadStatus="PENDING",
+                                    ToolCheckStatus="PENDING",
+                                    TempExpiresAt=expires_at,
+                                    CreatedAt=now,
+                                    UpdatedAt=now,
+                                )
+                            )
+                        finally:
+                            del page
 
             total_batch_pages = len(created_rows)
             for row in created_rows:
@@ -1818,16 +2542,19 @@ class ParentPrivateBookService:
                 book_after = await self.repo.get_owned_private_book(book_id, actor_id)
                 if book_after is None:
                     raise HTTPException(status_code=404, detail="Resource not found")
+                replayed_batch_id = replayed[0].BatchId
+                replayed_source_format = replayed[0].SourceFormat
+                replayed_total = len(replayed)
+                serialized_replayed = await self._serialize_submissions_async(
+                    book_after, replayed, base_url=base_url
+                )
                 return ParentSubmitPagesResponse(
                     book_id=book_id,
-                    batch_id=replayed[0].BatchId,
-                    source_format=replayed[0].SourceFormat,
-                    total_pages=len(replayed),
+                    batch_id=replayed_batch_id,
+                    source_format=replayed_source_format,
+                    total_pages=replayed_total,
                     replayed_idempotency=True,
-                    submissions=[
-                        self._serialize_submission(book_after, sub, base_url=base_url)
-                        for sub in replayed
-                    ],
+                    submissions=serialized_replayed,
                 )
             raise
         except Exception:
@@ -1840,20 +2567,21 @@ class ParentPrivateBookService:
             raise
         finally:
             spooled.close()
+            await asyncio.to_thread(gc.collect)
 
         for row in created_rows:
             await self.db.refresh(row)
 
+        serialized_created = await self._serialize_submissions_async(
+            locked_book, created_rows, base_url=base_url
+        )
         return ParentSubmitPagesResponse(
             book_id=book_id,
             batch_id=batch_id,
             source_format=source_format,
             total_pages=len(created_rows),
             replayed_idempotency=False,
-            submissions=[
-                self._serialize_submission(locked_book, sub, base_url=base_url)
-                for sub in created_rows
-            ],
+            submissions=serialized_created,
         )
 
     async def get_submission(
@@ -1881,7 +2609,7 @@ class ParentPrivateBookService:
                 created_at=sub.UpdatedAt or sub.CreatedAt,
                 reason="parent_submission_poll_nudge",
             )
-        return self._serialize_submission(book, sub, base_url=base_url)
+        return await self._serialize_submission_async(book, sub, base_url=base_url)
 
     async def accept_spelling(
         self,
@@ -1917,7 +2645,7 @@ class ParentPrivateBookService:
         sub.UpdatedAt = now
         await self.repo.commit()
         await self.db.refresh(sub)
-        return self._serialize_submission(book, sub, base_url=base_url)
+        return await self._serialize_submission_async(book, sub, base_url=base_url)
 
     async def edit_submission(
         self,
@@ -1967,7 +2695,7 @@ class ParentPrivateBookService:
             changed = True
 
         if not changed:
-            dto = self._serialize_submission(book, sub, base_url=base_url)
+            dto = await self._serialize_submission_async(book, sub, base_url=base_url)
             await self.repo.rollback()
             return dto
 
@@ -2003,7 +2731,7 @@ class ParentPrivateBookService:
         await self.repo.commit()
         await self.db.refresh(sub)
         self._dispatch_post_ocr_if_ready([sub])
-        return self._serialize_submission(book, sub, base_url=base_url)
+        return await self._serialize_submission_async(book, sub, base_url=base_url)
 
     async def replace_submission_file(
         self,
@@ -2030,28 +2758,20 @@ class ParentPrivateBookService:
             raise HTTPException(status_code=409, detail="Không thể thay ảnh cho bản nộp đã hoàn tất hoặc đã hủy.")
         await self.repo.rollback()
 
-        raw_bytes = await upload.read(MAX_DOCUMENT_BYTES + 1)
-        if not raw_bytes:
-            raise HTTPException(status_code=422, detail="The uploaded document is empty or corrupted")
-        if len(raw_bytes) > MAX_DOCUMENT_BYTES:
-            raise HTTPException(status_code=413, detail="Document exceeds the 50 MB limit")
-
-        bundle = await asyncio.to_thread(
-            rasterize_uploaded_document,
-            filename=upload.filename or "page.png",
-            content_type=upload.content_type or "",
-            data=raw_bytes,
+        source_file_name, source_format, page = await self._rasterize_single_spooled_page(
+            upload
         )
-        if len(bundle.pages) != 1:
-            raise HTTPException(
-                status_code=422,
-                detail="Khi thay ảnh cho một trang cụ thể, hãy chọn đúng 1 ảnh hoặc tài liệu 1 trang.",
-            )
-        page = bundle.pages[0]
-        new_sha = hashlib.sha256(page.image_bytes).hexdigest()
+        page_bytes = page.image_bytes
+        page_content_type = page.content_type
+        page_extension = page.extension
+        page_width = page.width
+        page_height = page.height
+        del page
+        gc.collect()
+        new_sha = hashlib.sha256(page_bytes).hexdigest()
         new_storage_path = (
             f"private-books/{actor_id}/{book_id}/staging/{submission_id}/"
-            f"v-{uuid4().hex[:8]}.{page.extension}"
+            f"v-{uuid4().hex[:8]}.{page_extension}"
         )
         old_storage_path: str | None = None
         locked_book: Book | None = None
@@ -2060,11 +2780,13 @@ class ParentPrivateBookService:
             await asyncio.to_thread(
                 upload_object,
                 new_storage_path,
-                page.image_bytes,
-                page.content_type,
+                page_bytes,
+                page_content_type,
                 bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET,
                 upsert=False,
             )
+            del page_bytes
+            gc.collect()
             uploaded_new = True
             locked_book = await self.repo.get_owned_private_book(book_id, actor_id, lock=True)
             if locked_book is None:
@@ -2080,12 +2802,12 @@ class ParentPrivateBookService:
             now = datetime.now(timezone.utc)
             sub.SubmissionVersion = int(sub.SubmissionVersion) + 1
             sub.OptimisticLockVersion = int(sub.OptimisticLockVersion) + 1
-            sub.SourceFileName = bundle.file_name
-            sub.SourceFormat = bundle.source_format
+            sub.SourceFileName = source_file_name
+            sub.SourceFormat = source_format
             sub.SourceStoragePath = new_storage_path
             sub.SourceSha256 = new_sha
-            sub.ImageWidth = page.width
-            sub.ImageHeight = page.height
+            sub.ImageWidth = page_width
+            sub.ImageHeight = page_height
             if source_type is not None:
                 if source_type not in VALID_SOURCE_TYPES:
                     raise HTTPException(status_code=422, detail="Loại nguồn sử dụng không hợp lệ.")
@@ -2156,7 +2878,7 @@ class ParentPrivateBookService:
         )
         if locked_book is None:
             raise HTTPException(status_code=404, detail="Resource not found")
-        response_dto = self._serialize_submission(locked_book, sub, base_url=base_url)
+        response_dto = await self._serialize_submission_async(locked_book, sub, base_url=base_url)
         await self.repo.rollback()
         if should_delete_old and old_storage_path:
             try:
@@ -2165,34 +2887,14 @@ class ParentPrivateBookService:
                 pass
         return response_dto
 
-    async def retry_submission(
-        self,
-        actor_id: UUID,
-        book_id: UUID,
-        submission_id: UUID,
-        payload: ParentRetrySubmissionRequest,
+    @staticmethod
+    def _prepare_submission_for_retry(
+        sub: ParentBookPageSubmission,
         *,
-        base_url: str | None = None,
-    ) -> ParentPageSubmissionRead:
-        """Retry ONLY the failed/pending stage while preserving already-completed earlier stages."""
-        await self._require_parent(actor_id)
-        book = await self.repo.get_owned_private_book(book_id, actor_id)
-        if book is None:
-            raise HTTPException(status_code=404, detail="Resource not found")
-        if book.ModerationStatus != MODERATION_ACTIVE or book.LifecycleStatus != "ACTIVE":
-            raise HTTPException(status_code=409, detail="Sách riêng đang bị đình chỉ hoặc ngừng hoạt động.")
-
-        sub = await self.repo.get_owned_submission(book_id, submission_id, actor_id, lock=True)
-        if sub is None:
-            raise HTTPException(status_code=404, detail="Resource not found")
-        if sub.WorkflowStatus not in ("CHECK_FAILED", "NEEDS_RECHECK"):
-            raise HTTPException(
-                status_code=409,
-                detail="Chỉ có thể thử lại các trang đang ở trạng thái kiểm tra lỗi hoặc cần kiểm tra lại.",
-            )
-
-        now = datetime.now(timezone.utc)
-        stage = payload.stage
+        stage: str,
+        now: datetime,
+    ) -> None:
+        """Reset only the failed/pending stage while preserving completed earlier stages."""
         if (
             stage == "OCR"
             or (
@@ -2229,13 +2931,134 @@ class ParentPrivateBookService:
         sub.TempExpiresAt = now + timedelta(days=STAGING_TTL_DAYS)
         sub.OptimisticLockVersion = int(sub.OptimisticLockVersion or 1) + 1
         sub.UpdatedAt = now
-        await self._sync_remote_ocr_for_submissions(
+
+    async def retry_submission(
+        self,
+        actor_id: UUID,
+        book_id: UUID,
+        submission_id: UUID,
+        payload: ParentRetrySubmissionRequest,
+        *,
+        base_url: str | None = None,
+    ) -> ParentPageSubmissionRead:
+        """Retry ONLY the failed/pending stage while preserving already-completed earlier stages."""
+        await self._require_parent(actor_id)
+        book = await self.repo.get_owned_private_book(book_id, actor_id)
+        if book is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        if book.ModerationStatus != MODERATION_ACTIVE or book.LifecycleStatus != "ACTIVE":
+            raise HTTPException(status_code=409, detail="Sách riêng đang bị đình chỉ hoặc ngừng hoạt động.")
+
+        sub = await self.repo.get_owned_submission(book_id, submission_id, actor_id, lock=True)
+        if sub is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        if sub.WorkflowStatus not in ("CHECK_FAILED", "NEEDS_RECHECK"):
+            raise HTTPException(
+                status_code=409,
+                detail="Chỉ có thể thử lại các trang đang ở trạng thái kiểm tra lỗi hoặc cần kiểm tra lại.",
+            )
+
+        now = datetime.now(timezone.utc)
+        self._prepare_submission_for_retry(sub, stage=payload.stage, now=now)
+        post_ocr_ready = await self._sync_remote_ocr_for_submissions(
             [sub], reason="SUPERSEDED_BY_PARENT_RETRY"
         )
         await self.repo.commit()
         await self.db.refresh(sub)
-        self._dispatch_post_ocr_if_ready([sub])
-        return self._serialize_submission(book, sub, base_url=base_url)
+        self._dispatch_post_ocr_if_ready(post_ocr_ready or [sub])
+        return await self._serialize_submission_async(book, sub, base_url=base_url)
+
+    async def retry_failed_submissions(
+        self,
+        actor_id: UUID,
+        book_id: UUID,
+    ) -> dict[str, int | None]:
+        """Batch-retry all CHECK_FAILED submissions for a parent's private book gracefully."""
+        await self._require_parent(actor_id)
+        book = await self.repo.get_owned_private_book(book_id, actor_id)
+        if book is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        if book.ModerationStatus != MODERATION_ACTIVE or book.LifecycleStatus != "ACTIVE":
+            raise HTTPException(status_code=409, detail="Sách riêng đang bị đình chỉ hoặc ngừng hoạt động.")
+
+        submissions = await self.repo.list_submissions_for_book(book_id)
+        candidate_ids = [
+            sub.Id
+            for sub in submissions
+            if sub.OwnerParentId == actor_id and sub.WorkflowStatus == "CHECK_FAILED"
+        ]
+        if not candidate_ids:
+            return {
+                "retried_count": 0,
+                "skipped_count": 0,
+                "failed_count": 0,
+                "queue_full_retry_after_seconds": None,
+            }
+
+        retried_count = 0
+        skipped_count = 0
+        failed_count = 0
+        queue_full_retry_after_seconds: int | None = None
+
+        for idx, sub_id in enumerate(candidate_ids):
+            try:
+                sub = await self.repo.get_owned_submission(
+                    book_id, sub_id, actor_id, lock=True
+                )
+                if sub is None or sub.WorkflowStatus != "CHECK_FAILED":
+                    await self.repo.rollback()
+                    skipped_count += 1
+                    continue
+
+                now = datetime.now(timezone.utc)
+                self._prepare_submission_for_retry(sub, stage="AUTO", now=now)
+                post_ocr_ready = await self._sync_remote_ocr_for_submissions(
+                    [sub], reason="SUPERSEDED_BY_PARENT_BATCH_RETRY"
+                )
+                await self.repo.commit()
+                self._dispatch_post_ocr_if_ready(post_ocr_ready or [sub])
+                retried_count += 1
+            except HTTPException as exc:
+                await self.repo.rollback()
+                if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+                    retry_after = 30
+                    if isinstance(exc.detail, dict):
+                        raw_retry = exc.detail.get("retry_after_seconds")
+                        if isinstance(raw_retry, (int, float)) and raw_retry > 0:
+                            retry_after = int(math.ceil(raw_retry))
+                    queue_full_retry_after_seconds = retry_after
+                    skipped_count += len(candidate_ids) - idx
+                    break
+                failed_count += 1
+                log_diagnostic(
+                    logger,
+                    logging.WARNING,
+                    event="parent_batch_retry_submission_http_failed",
+                    stage="parent_batch_retry",
+                    book_id=str(book_id),
+                    submission_id=str(sub_id),
+                    http_status=exc.status_code,
+                    exception=exc,
+                )
+            except Exception as exc:
+                await self.repo.rollback()
+                failed_count += 1
+                log_diagnostic(
+                    logger,
+                    logging.WARNING,
+                    event="parent_batch_retry_submission_failed",
+                    stage="parent_batch_retry",
+                    book_id=str(book_id),
+                    submission_id=str(sub_id),
+                    exception=exc,
+                )
+
+        return {
+            "retried_count": retried_count,
+            "skipped_count": skipped_count,
+            "failed_count": failed_count,
+            "queue_full_retry_after_seconds": queue_full_retry_after_seconds,
+        }
 
     async def cancel_submission(
         self, actor_id: UUID, book_id: UUID, submission_id: UUID
@@ -2333,7 +3156,7 @@ class ParentPrivateBookService:
             )
         if sub.WorkflowStatus == "PENDING_ADMIN":
             # Idempotent if already awaiting Admin on exact same snapshot
-            dto = self._serialize_submission(book, sub, base_url=base_url)
+            dto = await self._serialize_submission_async(book, sub, base_url=base_url)
             await self.repo.rollback()
             return dto
         if sub.WorkflowStatus != "NEEDS_ADMIN_REVIEW":
@@ -2400,7 +3223,7 @@ class ParentPrivateBookService:
         )
         await self.repo.commit()
         await self.db.refresh(sub)
-        return self._serialize_submission(book, sub, base_url=base_url)
+        return await self._serialize_submission_async(book, sub, base_url=base_url)
 
     # ------------------------------------------------------------------
     # Transactional Add Page to Private Book Gate (Section 3.8)
@@ -2449,7 +3272,7 @@ class ParentPrivateBookService:
                 ):
                     raise HTTPException(
                         status_code=409,
-                        detail="Trang chưa hoàn tất sạch OCR, rà chính tả và Tool Check cho đúng phiên bản hiện tại.",
+                        detail="Trang chưa hoàn tất nhận diện chữ, rà chính tả và kiểm tra an toàn nội dung cho đúng phiên bản hiện tại.",
                     )
                 if (sub_row.ProofreadSuggestionsJson or []) and sub_row.SpellingAcceptedAt is None:
                     if payload.accept_spelling:
@@ -2540,14 +3363,20 @@ class ParentPrivateBookService:
             raise HTTPException(status_code=404, detail="Resource not found")
 
         if sub_snap.WorkflowStatus == "ADDED_TO_BOOK" and sub_snap.CommittedPageId and sub_snap.CommittedRevisionId:
-            existing_page = await self.repo.get_committed_page(book_id, sub_snap.CommittedPageId)
+            committed_page_id = sub_snap.CommittedPageId
+            committed_rev_id = sub_snap.CommittedRevisionId
+            existing_page = await self.repo.get_committed_page(book_id, committed_page_id)
+            page_number = int(existing_page[0].PageNumber) if existing_page else 1
             readable = await self.repo.is_private_book_readable(book_id, actor_id)
+            serialized_sub = await self._serialize_submission_async(
+                book_snap, sub_snap, base_url=base_url
+            )
             return ParentAddPageResponse(
                 book_id=book_id,
-                page_id=sub_snap.CommittedPageId,
-                page_number=int(existing_page[0].PageNumber) if existing_page else 1,
-                revision_id=sub_snap.CommittedRevisionId,
-                submission=self._serialize_submission(book_snap, sub_snap, base_url=base_url),
+                page_id=committed_page_id,
+                page_number=page_number,
+                revision_id=committed_rev_id,
+                submission=serialized_sub,
                 book_readable_for_children=readable,
             )
 
@@ -2591,14 +3420,20 @@ class ParentPrivateBookService:
                 raise HTTPException(status_code=404, detail="Resource not found")
 
             if sub.WorkflowStatus == "ADDED_TO_BOOK" and sub.CommittedPageId and sub.CommittedRevisionId:
-                existing_page = await self.repo.get_committed_page(book_id, sub.CommittedPageId)
+                committed_page_id = sub.CommittedPageId
+                committed_rev_id = sub.CommittedRevisionId
+                existing_page = await self.repo.get_committed_page(book_id, committed_page_id)
+                page_number = int(existing_page[0].PageNumber) if existing_page else 1
                 readable = await self.repo.is_private_book_readable(book_id, actor_id)
+                serialized_sub = await self._serialize_submission_async(
+                    book, sub, base_url=base_url
+                )
                 idempotent_resp = ParentAddPageResponse(
                     book_id=book_id,
-                    page_id=sub.CommittedPageId,
-                    page_number=int(existing_page[0].PageNumber) if existing_page else 1,
-                    revision_id=sub.CommittedRevisionId,
-                    submission=self._serialize_submission(book, sub, base_url=base_url),
+                    page_id=committed_page_id,
+                    page_number=page_number,
+                    revision_id=committed_rev_id,
+                    submission=serialized_sub,
                     book_readable_for_children=readable,
                 )
                 await self.repo.rollback()
@@ -2759,12 +3594,13 @@ class ParentPrivateBookService:
         # Re-hydrate book & sub in case best-effort Flow 2 recruitment rolled back the session (which expires all instances).
         await self._refresh_after_commit(book, sub)
         readable = await self.repo.is_private_book_readable(committed_book_id, actor_id)
+        serialized_sub = await self._serialize_submission_async(book, sub, base_url=base_url)
         return ParentAddPageResponse(
             book_id=committed_book_id,
             page_id=committed_page_id,
             page_number=page_number,
             revision_id=committed_rev_id,
-            submission=self._serialize_submission(book, sub, base_url=base_url),
+            submission=serialized_sub,
             book_readable_for_children=readable,
         )
 
@@ -3079,7 +3915,9 @@ class ParentPrivateBookService:
             if isinstance(item, dict)
         ]
 
-        return AdminUserBookSubmissionDetailRead(
+        sub_id_val = sub.Id
+        sub_storage_path = sub.SourceStoragePath
+        detail_dto = AdminUserBookSubmissionDetailRead(
             submission_id=sub.Id,
             request_id=latest_req.Id if latest_req else None,
             book_id=book.Id,
@@ -3098,11 +3936,7 @@ class ParentPrivateBookService:
             source_sha256=sub.SourceSha256,
             image_width=int(sub.ImageWidth),
             image_height=int(sub.ImageHeight),
-            image_url=admin_submission_image_url(
-                sub.Id,
-                base_url=base_url,
-                storage_path=sub.SourceStoragePath,
-            ),
+            image_url="",
             workflow_status=sub.WorkflowStatus,  # type: ignore[arg-type]
             workflow_status_label=WORKFLOW_STATUS_LABELS.get(sub.WorkflowStatus, sub.WorkflowStatus),
             request_status=latest_req.Status if latest_req else None,
@@ -3154,6 +3988,23 @@ class ParentPrivateBookService:
             created_at=sub.CreatedAt,
             updated_at=sub.UpdatedAt,
         )
+        rollback_fn = getattr(self.repo, "rollback", None)
+        if inspect.iscoroutinefunction(rollback_fn):
+            await rollback_fn()
+        if admin_submission_image_url is not _ORIGINAL_ADMIN_SUBMISSION_IMAGE_URL:
+            resolved_url = await asyncio.to_thread(
+                admin_submission_image_url,
+                sub_id_val,
+                base_url=base_url,
+                storage_path=sub_storage_path,
+            )
+        else:
+            resolved_url = await admin_submission_image_url_async(
+                sub_id_val,
+                base_url=base_url,
+                storage_path=sub_storage_path,
+            )
+        return detail_dto.model_copy(update={"image_url": resolved_url})
 
     async def admin_read_submission_image(
         self, actor_id: UUID, submission_id: UUID

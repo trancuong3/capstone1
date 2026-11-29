@@ -3,6 +3,7 @@
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { KaraokeChildBoundary } from "@/components/karaoke/karaoke-child-boundary";
 import {
   KaraokeStage,
@@ -20,6 +21,7 @@ import {
   type KaraokePlayback,
 } from "@/lib/api/karaoke-service";
 import { createKaraokePracticeService } from "@/lib/api/karaoke-practice-service";
+import { createAdaptiveLearningService } from "@/lib/api/adaptive-learning-service";
 import { isServiceError } from "@/lib/api/service-error";
 import type { MusicalEvaluationResult } from "@/lib/karaoke/musical-scoring";
 import type { ChildProfileDTO } from "@/types/child";
@@ -27,11 +29,21 @@ import type { ChildProfileDTO } from "@/types/child";
 export function KaraokePlayerScreen({
   songId,
   expectedVersionId,
+  autoPlay,
+  autoScored,
 }: {
   songId: string;
   expectedVersionId?: string;
+  autoPlay?: boolean;
+  autoScored?: boolean;
 }) {
   const isMobile = useIsMobileViewport();
+  const searchParams = useSearchParams();
+  const resolvedAutoPlay = autoPlay ?? searchParams?.get("autoplay") === "1";
+  const scoredParam = searchParams?.get("scored");
+  const resolvedAutoScored =
+    autoScored ??
+    (scoredParam === "1" || (resolvedAutoPlay && scoredParam !== "0"));
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -63,6 +75,8 @@ export function KaraokePlayerScreen({
           isMobile={isMobile}
           songId={songId}
           expectedVersionId={expectedVersionId}
+          autoPlay={resolvedAutoPlay}
+          autoScored={resolvedAutoScored}
         />
       )}
     </KaraokeChildBoundary>
@@ -74,11 +88,15 @@ function Song({
   isMobile,
   songId,
   expectedVersionId,
+  autoPlay,
+  autoScored,
 }: {
   child: ChildProfileDTO;
   isMobile: boolean;
   songId: string;
   expectedVersionId?: string;
+  autoPlay: boolean;
+  autoScored: boolean;
 }) {
   const t = useTranslations("entertainment");
   const [request, setRequest] = useState({
@@ -133,6 +151,8 @@ function Song({
         child={child}
         songId={songId}
         expectedVersionId={request.version}
+        autoPlay={autoPlay}
+        autoScored={autoScored}
         onRefresh={(version) =>
           setRequest({ version, attempt: request.attempt + 1 })
         }
@@ -148,14 +168,57 @@ function Song({
 function ChildKaraokeSession({
   source,
   child,
+  autoPlay,
+  autoScored,
   onReload,
 }: {
   source: KaraokePlayback;
   child: ChildProfileDTO;
+  autoPlay: boolean;
+  autoScored: boolean;
   onReload: () => void;
 }) {
   const t = useTranslations("entertainment");
   const practiceService = useMemo(() => createKaraokePracticeService(), []);
+  const adaptiveService = useMemo(() => createAdaptiveLearningService(), []);
+  const [focusWords, setFocusWords] = useState<string[]>(() => {
+    if (typeof window === "undefined") return [];
+    const params = new URLSearchParams(window.location.search);
+    const raw =
+      params.get("focus") ??
+      params.get("focusWords") ??
+      params.get("targetWords") ??
+      "";
+    return raw
+      .split(",")
+      .map((w) => w.trim())
+      .filter(Boolean)
+      .slice(0, 8);
+  });
+  const initialAutopilot = useMemo(() => {
+    if (typeof window === "undefined") return false;
+    const params = new URLSearchParams(window.location.search);
+    return (
+      params.get("autopilot") === "1" || params.get("autopilot") === "true"
+    );
+  }, []);
+
+  useEffect(() => {
+    if (focusWords.length > 0) return;
+    let active = true;
+    void adaptiveService
+      .getRecommendations(child.id)
+      .then((rec) => {
+        if (active && rec.focus_difficult_words?.length) {
+          setFocusWords(rec.focus_difficult_words.slice(0, 6));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [adaptiveService, child.id, focusWords.length]);
+
   const player = useKaraokePlayer(
     source.audio_url,
     source.duration_ms,
@@ -196,6 +259,7 @@ function ChildKaraokeSession({
         headphoneMode: boolean;
         segmentStartMs: number | null;
         segmentEndMs: number | null;
+        matchedDifficultWords?: string[];
       },
     ) => {
       await practiceService.savePracticeSession({
@@ -208,6 +272,7 @@ function ChildKaraokeSession({
         segmentStartMs: meta.segmentStartMs,
         segmentEndMs: meta.segmentEndMs,
         evaluation,
+        matchedDifficultWords: meta.matchedDifficultWords,
       });
     },
     [child.id, practiceService, source.song_id, source.version_id],
@@ -219,10 +284,14 @@ function ChildKaraokeSession({
       player={player}
       childAlias={child.alias}
       label={t("karaoke.playerScreen.childStageLabel")}
+      focusWords={focusWords}
+      initialAutopilot={initialAutopilot}
       onReload={onReload}
       onLoadMusicalProfile={onLoadMusicalProfile}
       onLoadPracticeHistory={onLoadPracticeHistory}
       onSavePracticeSession={onSavePracticeSession}
+      autoPlay={autoPlay}
+      autoScored={autoScored}
     />
   );
 }
@@ -231,11 +300,15 @@ function Playback({
   child,
   songId,
   expectedVersionId,
+  autoPlay,
+  autoScored,
   onRefresh,
 }: {
   child: ChildProfileDTO;
   songId: string;
   expectedVersionId?: string;
+  autoPlay: boolean;
+  autoScored: boolean;
   onRefresh: (version?: string) => void;
 }) {
   const t = useTranslations("entertainment");
@@ -295,6 +368,8 @@ function Playback({
       key={`${source.version_id}:${source.audio_url}`}
       source={source}
       child={child}
+      autoPlay={autoPlay}
+      autoScored={autoScored}
       onReload={() => onRefresh(source.version_id)}
     />
   );

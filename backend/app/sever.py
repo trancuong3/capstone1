@@ -8,11 +8,12 @@ import re
 import sys
 import threading
 import time
+import weakref
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException as FastAPIHTTPException, Request
+from fastapi import FastAPI, HTTPException as FastAPIHTTPException, Query, Request
 from fastapi.exception_handlers import (
     http_exception_handler as default_http_exception_handler,
     request_validation_exception_handler as default_request_validation_exception_handler,
@@ -32,8 +33,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.router import api_router
 from app.database.config import (
     APP_ENVIRONMENT,
+    CORS_ALLOWED_ORIGIN_REGEX,
     CORS_ALLOWED_ORIGINS,
     DATABASE_CONNECT_TIMEOUT,
+    is_allowed_cors_origin,
 )
 from app.database.integrity import postgres_integrity_error_metadata
 from app.database.session import (
@@ -95,6 +98,7 @@ from app.jobs.admin_ai_workflow_worker import (
     shutdown_scheduled_admin_ai_workflows,
 )
 from app.services.global_tasks_service import shutdown_scheduled_smart_studio_tasks
+from app.services.cron_dispatch_service import shutdown_cron_post_ocr_drain_tasks
 from app.services.remote_ocr_wakeup import shutdown_remote_ocr_wakeup_tasks
 from app.jobs.parent_book_submission_worker import run_worker as run_parent_book_submission_worker
 from app.jobs.parent_email_dispatcher_worker import run_worker as run_parent_email_dispatcher_worker
@@ -284,10 +288,76 @@ async def _shutdown_subprocess(
                 pass
 
 
+async def _run_startup_recovery_once() -> None:
+    """Non-blocking one-shot recovery after startup DB probe succeeds."""
+    try:
+        from app.jobs import admin_ai_workflow_worker
+        from app.services.ocr_inference_job_service import (
+            OcrInferenceJobService,
+            reconcile_orphaned_parent_submissions,
+        )
+
+        try:
+            async with AsyncSessionLocal() as db:
+                svc = OcrInferenceJobService(db)
+                reap_fn = getattr(svc, "reap_expired_leases", None)
+                if callable(reap_fn):
+                    await asyncio.wait_for(reap_fn(), timeout=6.0)
+                    await db.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log_diagnostic(
+                logger,
+                logging.WARNING,
+                event="startup_recovery_reap_leases_failed",
+                stage="lifespan_startup",
+                database_error_type=type(exc).__name__,
+            )
+
+        try:
+            await asyncio.wait_for(
+                reconcile_orphaned_parent_submissions(limit=20),
+                timeout=6.0,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log_diagnostic(
+                logger,
+                logging.WARNING,
+                event="startup_recovery_reconcile_parent_failed",
+                stage="lifespan_startup",
+                database_error_type=type(exc).__name__,
+            )
+
+        try:
+            admin_ai_workflow_worker.schedule_admin_ai_workflow(source="startup_recovery")
+        except Exception as exc:
+            log_diagnostic(
+                logger,
+                logging.WARNING,
+                event="startup_recovery_admin_ai_kick_failed",
+                stage="lifespan_startup",
+                database_error_type=type(exc).__name__,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log_diagnostic(
+            logger,
+            logging.WARNING,
+            event="startup_recovery_failed",
+            stage="lifespan_startup",
+            database_error_type=type(exc).__name__,
+        )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Start lightweight durable workers; OCR models load only on OCR requests."""
     startup_db_probe_task: asyncio.Task[object] | None = None
+    startup_recovery_task: asyncio.Task[object] | None = None
     if APP_ENVIRONMENT != "test":
         app_diag_logger = logging.getLogger("app")
         if app_diag_logger.level == logging.NOTSET:
@@ -300,6 +370,7 @@ async def lifespan(_app: FastAPI):
             app_diag_logger.addHandler(diag_handler)
 
         async def _run_startup_db_probe() -> None:
+            nonlocal startup_recovery_task
             try:
                 db_probe = await probe_database_connection(
                     timeout=min(5.0, DATABASE_CONNECT_TIMEOUT)
@@ -322,6 +393,9 @@ async def lifespan(_app: FastAPI):
                 )
                 if db_probe["ok"]:
                     await _prewarm_tts_public_voice_ids_nonfatal(timeout=6.0)
+                    startup_recovery_task = asyncio.create_task(
+                        _run_startup_recovery_once(), name="startup_ocr_recovery"
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -495,7 +569,11 @@ async def lifespan(_app: FastAPI):
 
     stop_local_voice_bootstrap = asyncio.Event()
     local_voice_bootstrap_task = None
-    if APP_ENVIRONMENT != "test" and not heavy_workers_disabled:
+    if (
+        APP_ENVIRONMENT != "test"
+        and not heavy_workers_disabled
+        and not _is_production_runtime()
+    ):
         arm_local_voice_worker_autostart(True)
         local_voice_bootstrap_task = asyncio.create_task(
             ensure_local_voice_worker_running(stop_event=stop_local_voice_bootstrap),
@@ -557,9 +635,12 @@ async def lifespan(_app: FastAPI):
         stop_smart_studio_worker.set()
         if startup_db_probe_task is not None and not startup_db_probe_task.done():
             startup_db_probe_task.cancel()
+        if startup_recovery_task is not None and not startup_recovery_task.done():
+            startup_recovery_task.cancel()
 
         worker_tasks = (
             startup_db_probe_task,
+            startup_recovery_task,
             local_voice_bootstrap_task,
             smart_studio_worker_task,
             viread_outbox_task,
@@ -575,6 +656,7 @@ async def lifespan(_app: FastAPI):
             await asyncio.gather(
                 _shutdown_subprocess(local_trainer_process),
                 shutdown_post_ocr_tasks(),
+                shutdown_cron_post_ocr_drain_tasks(),
                 shutdown_remote_ocr_wakeup_tasks(),
                 shutdown_scheduled_admin_ai_workflows(),
                 shutdown_scheduled_book_quality_scans(),
@@ -583,6 +665,11 @@ async def lifespan(_app: FastAPI):
                 shutdown_scheduled_smart_studio_tasks(),
                 _shutdown_worker_task(
                     startup_db_probe_task,
+                    asyncio.Event(),
+                    timeout=1.0,
+                ),
+                _shutdown_worker_task(
+                    startup_recovery_task,
                     asyncio.Event(),
                     timeout=1.0,
                 ),
@@ -648,6 +735,20 @@ async def lifespan(_app: FastAPI):
             pass
 
         try:
+            from app.api.deps import aclose_auth_http_clients
+
+            await aclose_auth_http_clients()
+        except (asyncio.CancelledError, Exception):
+            pass
+
+        try:
+            from app.services.ocr_ai.runtime import aclose_ocr_ai_http_clients
+
+            await aclose_ocr_ai_http_clients()
+        except (asyncio.CancelledError, Exception):
+            pass
+
+        try:
             await engine.dispose()
         except asyncio.CancelledError:
             pass
@@ -656,7 +757,8 @@ async def lifespan(_app: FastAPI):
 def _is_production_runtime() -> bool:
     """Return True when running on production/Render runtimes, False in test/dev."""
     env_name = (os.getenv("APP_ENVIRONMENT") or APP_ENVIRONMENT or "").strip().lower()
-    return env_name == "production" or bool((os.getenv("RENDER") or "").strip())
+    render_raw = (os.getenv("RENDER") or "").strip().lower()
+    return env_name == "production" or render_raw not in {"", "0", "false", "no", "off"}
 
 
 _prod_docs_disabled = _is_production_runtime()
@@ -852,7 +954,11 @@ async def database_connection_exception_handler(
 def _cors_error_headers(request: Request) -> dict[str, str]:
     """Attach explicit CORS headers on unhandled 500s that bypass CORSMiddleware."""
     origin = (request.headers.get("origin") or "").strip()
-    if origin and origin in CORS_ALLOWED_ORIGINS:
+    if origin and is_allowed_cors_origin(
+        origin,
+        allowed_origins=CORS_ALLOWED_ORIGINS,
+        origin_regex=CORS_ALLOWED_ORIGIN_REGEX,
+    ):
         return {
             "Access-Control-Allow-Origin": origin,
             "Access-Control-Allow-Credentials": "true",
@@ -945,6 +1051,7 @@ async def database_api_exception_handler(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(CORS_ALLOWED_ORIGINS),
+    allow_origin_regex=CORS_ALLOWED_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -965,6 +1072,30 @@ app.add_middleware(
     ],
 )
 
+_HEALTH_PROBE_CACHE_TTL_SECONDS = 20.0
+_HEALTH_PROBE_DEGRADED_CACHE_TTL_SECONDS = 5.0
+_HEALTH_PROBE_CACHE: (
+    tuple[float, tuple[object, ...], dict[str, object], dict[str, object]] | None
+) = None
+_HEALTH_PROBE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _health_probe_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _HEALTH_PROBE_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _HEALTH_PROBE_LOCKS[loop] = lock
+    return lock
+
+
+def clear_health_probe_cache() -> None:
+    global _HEALTH_PROBE_CACHE
+    _HEALTH_PROBE_CACHE = None
+
+
 def _remote_ocr_health_timeout_seconds() -> float:
     raw = (os.getenv("VIREAD_HEALTH_OCR_TIMEOUT_SECONDS") or "").strip()
     if raw:
@@ -976,8 +1107,13 @@ def _remote_ocr_health_timeout_seconds() -> float:
 
 
 @app.get("/health", tags=["System"])
-async def get_health(request: Request) -> dict[str, object]:
+async def get_health(
+    request: Request,
+    probe: str | None = Query(default=None),
+) -> dict[str, object]:
     """Read-only liveness/readiness check (SELECT 1 + worker states, zero secrets)."""
+    global _HEALTH_PROBE_CACHE
+    probe_mode = probe.strip().lower() if isinstance(probe, str) and probe.strip() else None
     workers = getattr(request.app.state, "background_workers", None) or {}
     active_model_thread = workers.get("active_model_registry")
     local_trainer = workers.get("local_trainer_process")
@@ -1002,6 +1138,28 @@ async def get_health(request: Request) -> dict[str, object]:
             else ("running" if local_trainer.returncode is None else "stopped")
         ),
     }
+
+    if probe_mode == "shallow":
+        ocr_mode = get_ocr_mode()
+        if _is_production_runtime():
+            return {
+                "status": "ok",
+                "version": get_viread_app_version(),
+                "ocr_mode": ocr_mode,
+                "database": {"status": "shallow"},
+                "ocr": {"mode": ocr_mode, "ready": True, "shallow": True},
+            }
+        return {
+            "status": "ok",
+            "version": get_viread_app_version(),
+            "ocr_mode": ocr_mode,
+            "database": {
+                "status": "shallow",
+                "pool_class": type(engine.pool).__name__,
+            },
+            "ocr": {"mode": ocr_mode, "ready": True, "shallow": True},
+            "workers": worker_states,
+        }
 
     ocr_timeout = _remote_ocr_health_timeout_seconds()
 
@@ -1067,33 +1225,83 @@ async def get_health(request: Request) -> dict[str, object]:
             "engines": ocr_engines,
         }
 
-    # Run DB probe and OCR readiness probe concurrently so NullPool handshakes don't stack.
-    db_probe_res, ocr_payload = await asyncio.gather(
-        probe_database_connection(timeout=max(6.0, ocr_timeout)),
-        _probe_remote_ocr() if is_remote_ocr_mode() else _probe_local_ocr(),
-        return_exceptions=True,
+    cache_key = (
+        id(probe_database_connection),
+        id(collect_remote_ocr_health),
+        id(collect_ocr_health),
+        is_remote_ocr_mode(),
+        get_ocr_mode(),
     )
-    if isinstance(db_probe_res, BaseException):
-        db_probe: dict[str, object] = {
-            "ok": False,
-            "dns_resolved": False,
-            "ssl_enabled": False,
-            "pool_class": type(engine.pool).__name__,
-            "pooler_mode": "unknown",
-            "latency_ms": 0,
-        }
+    now = time.monotonic()
+    cached = _HEALTH_PROBE_CACHE
+    if (
+        probe_mode != "fresh"
+        and cached is not None
+        and now < cached[0]
+        and cached[1] == cache_key
+    ):
+        db_probe = dict(cached[2])
+        ocr_payload = dict(cached[3])
     else:
-        db_probe = db_probe_res
-    if isinstance(ocr_payload, BaseException):
-        ocr_payload = {
-            "mode": "remote_worker" if is_remote_ocr_mode() else "local_inprocess",
-            "ready": False,
-            "engines": {},
-            "workers": [],
-            "queue": {},
-            "heartbeat_ttl_seconds": worker_heartbeat_ttl_seconds(),
-            "probe_degraded": True,
-        }
+        # Singleflight per event loop prevents concurrent /health bursts from
+        # exhausting the 8 DB concurrency permits during cold boot or degraded periods.
+        async with _health_probe_lock():
+            now = time.monotonic()
+            cached = _HEALTH_PROBE_CACHE
+            if (
+                probe_mode != "fresh"
+                and cached is not None
+                and now < cached[0]
+                and cached[1] == cache_key
+            ):
+                db_probe = dict(cached[2])
+                ocr_payload = dict(cached[3])
+            else:
+                # Run DB probe and OCR readiness probe concurrently so NullPool handshakes don't stack.
+                db_probe_res, ocr_payload = await asyncio.gather(
+                    probe_database_connection(timeout=max(6.0, ocr_timeout)),
+                    _probe_remote_ocr() if is_remote_ocr_mode() else _probe_local_ocr(),
+                    return_exceptions=True,
+                )
+                if isinstance(db_probe_res, BaseException):
+                    db_probe = {
+                        "ok": False,
+                        "dns_resolved": False,
+                        "ssl_enabled": False,
+                        "pool_class": type(engine.pool).__name__,
+                        "pooler_mode": "unknown",
+                        "latency_ms": 0,
+                    }
+                else:
+                    db_probe = db_probe_res
+                if isinstance(ocr_payload, BaseException):
+                    ocr_payload = {
+                        "mode": "remote_worker" if is_remote_ocr_mode() else "local_inprocess",
+                        "ready": False,
+                        "engines": {},
+                        "workers": [],
+                        "queue": {},
+                        "heartbeat_ttl_seconds": worker_heartbeat_ttl_seconds(),
+                        "probe_degraded": True,
+                    }
+                if db_probe.get("ok") is True and not ocr_payload.get("probe_degraded"):
+                    _HEALTH_PROBE_CACHE = (
+                        time.monotonic() + _HEALTH_PROBE_CACHE_TTL_SECONDS,
+                        cache_key,
+                        dict(db_probe),
+                        dict(ocr_payload),
+                    )
+                elif db_probe.get("ok") is True and ocr_payload.get("probe_degraded"):
+                    # 5-second negative cache prevents degraded OCR probe storms from
+                    # holding DB permits under concurrent /health polling.
+                    _HEALTH_PROBE_CACHE = (
+                        time.monotonic() + _HEALTH_PROBE_DEGRADED_CACHE_TTL_SECONDS,
+                        cache_key,
+                        dict(db_probe),
+                        dict(ocr_payload),
+                    )
+                else:
+                    _HEALTH_PROBE_CACHE = None
 
     if _is_production_runtime():
         ocr_minimal: dict[str, object] = {

@@ -1,6 +1,6 @@
 # Start the standalone ViRead Local Voice Worker on 127.0.0.1:8010 (idempotent, AboveNormal priority).
 param(
-    [string]$VoiceRuntimeDir = "F:\c1\tools\voice-runtime",
+    [string]$VoiceRuntimeDir = "",
     [string]$BindHost = "127.0.0.1",
     [int]$Port = 8010,
     [string]$TtsPrecision = "int8",
@@ -16,6 +16,16 @@ $ErrorActionPreference = "Stop"
 
 $scriptDir = $PSScriptRoot
 $repoRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
+$workspaceParent = Split-Path -Parent $repoRoot
+if ([string]::IsNullOrWhiteSpace($VoiceRuntimeDir)) {
+    $VoiceRuntimeDir = if ($env:VIREAD_VOICE_RUNTIME_DIR) {
+        $env:VIREAD_VOICE_RUNTIME_DIR
+    } elseif ($env:VIREAD_VOICE_RUNTIME_ROOT) {
+        $env:VIREAD_VOICE_RUNTIME_ROOT
+    } else {
+        Join-Path $workspaceParent "tools\voice-runtime"
+    }
+}
 $workerScript = Join-Path $scriptDir "voice_worker.py"
 $pyExe = Join-Path $VoiceRuntimeDir ".venv\Scripts\python.exe"
 $logsDir = Join-Path $VoiceRuntimeDir "logs"
@@ -58,17 +68,26 @@ function Resolve-VoiceWorkerToken([string]$explicitToken) {
     if ($legacyToken -and $legacyToken.Trim()) {
         return $legacyToken.Trim()
     }
-    $backendEnv = Join-Path $repoRoot "backend\.env"
-    if (Test-Path $backendEnv) {
-        foreach ($line in (Get-Content $backendEnv -Encoding UTF8)) {
-            $trimmed = $line.Trim()
-            if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
-            if ($trimmed -match "^VIREAD_VOICE_WORKER_TOKEN\s*=\s*(.*)$") {
-                $val = $Matches[1].Trim()
-                if (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'"))) {
-                    $val = $val.Substring(1, $val.Length - 2)
+    $envFiles = @(
+        (Join-Path $repoRoot "backend\.env"),
+        (Join-Path $workspaceParent "capstone1\backend\.env"),
+        (Join-Path $workspaceParent "tools\viread-workers.env")
+    ) | Select-Object -Unique
+    foreach ($candidateKey in @("VIREAD_VOICE_WORKER_TOKEN", "VIREAD_LOCAL_VOICE_WORKER_TOKEN")) {
+        foreach ($envFile in $envFiles) {
+            if (-not (Test-Path -LiteralPath $envFile)) { continue }
+            foreach ($rawLine in [System.IO.File]::ReadAllLines($envFile, [System.Text.Encoding]::UTF8)) {
+                if ($null -eq $rawLine) { continue }
+                $trimmed = $rawLine.TrimStart([char]0xFEFF).Trim()
+                if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
+                if ($trimmed -match "^(?:export\s+)?$([regex]::Escape($candidateKey))\s*=\s*(.*)$") {
+                    $val = $Matches[1].Trim()
+                    if (($val.StartsWith('"') -and $val.EndsWith('"') -and $val.Length -ge 2) -or
+                        ($val.StartsWith("'") -and $val.EndsWith("'") -and $val.Length -ge 2)) {
+                        $val = $val.Substring(1, $val.Length - 2)
+                    }
+                    if ($val.Trim()) { return $val.Trim() }
                 }
-                if ($val.Trim()) { return $val.Trim() }
             }
         }
     }
@@ -194,7 +213,7 @@ while ((Get-Date) -lt $deadline) {
         exit 5
     }
     try {
-        $health = Invoke-RestMethod -Uri "http://${BindHost}:${Port}/health" -TimeoutSec 3
+        $health = Invoke-RestMethod -Uri "http://${BindHost}:${Port}/health" -Headers $healthHeaders -TimeoutSec 3
         if ($health -and $health.status -eq "ok") {
             $ready = $true
             break

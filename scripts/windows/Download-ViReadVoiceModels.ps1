@@ -1,12 +1,32 @@
 ﻿# Provision isolated ViRead Local Voice Runtime & verify pinned model SHA-256 checksums.
 # Keeps all voice dependencies strictly separate from the backend OCR environment.
 param(
-    [string]$VoiceRuntimeDir = "F:\c1\tools\voice-runtime",
+    [string]$VoiceRuntimeDir = "",
     [string]$BasePython = "python",
     [string]$TtsPrecision = "fp32"
 )
 
 $ErrorActionPreference = "Stop"
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$WorkspaceParent = Split-Path -Parent $RepoRoot
+if ([string]::IsNullOrWhiteSpace($VoiceRuntimeDir)) {
+    $VoiceRuntimeDir = if ($env:VIREAD_VOICE_RUNTIME_DIR) {
+        $env:VIREAD_VOICE_RUNTIME_DIR
+    } elseif ($env:VIREAD_VOICE_RUNTIME_ROOT) {
+        $env:VIREAD_VOICE_RUNTIME_ROOT
+    } else {
+        Join-Path $WorkspaceParent "tools\voice-runtime"
+    }
+}
+if (-not $PSBoundParameters.ContainsKey("BasePython") -and -not (Get-Command $BasePython -ErrorAction SilentlyContinue)) {
+    $pyCand = @(
+        (Join-Path $RepoRoot "backend\.venv\Scripts\python.exe"),
+        (Join-Path $RepoRoot ".venv\Scripts\python.exe"),
+        (Join-Path $WorkspaceParent ".venv\Scripts\python.exe")
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($pyCand) { $BasePython = $pyCand }
+}
 
 $venvDir = Join-Path $VoiceRuntimeDir ".venv"
 $hfCache = Join-Path $VoiceRuntimeDir "hf-cache"
@@ -78,6 +98,29 @@ foreach ($kv in $expectedHashes.GetEnumerator()) {
     }
 }
 Write-Host "  Verified 5/5 Sherpa-ONNX SHA-256 checksums."
+
+$bpeModelPath = Join-Path $sherpaDir "bpe.model"
+$bpeVocabPath = Join-Path $sherpaDir "bpe.vocab"
+if ((Test-Path $bpeModelPath) -and (-not (Test-Path $bpeVocabPath))) {
+    Write-Host "  Checking sentencepiece availability to export bpe.vocab..."
+    @'
+import os, sys
+from pathlib import Path
+bpe_model = Path(sys.argv[1])
+bpe_vocab = Path(sys.argv[2])
+try:
+    import sentencepiece as spm
+except ImportError:
+    print("  sentencepiece not installed; skipping bpe.vocab export (worker will fallback).")
+    sys.exit(0)
+sp = spm.SentencePieceProcessor()
+sp.load(str(bpe_model))
+lines = [f"{sp.id_to_piece(i)}\t{sp.get_score(i)}\n" for i in range(sp.get_piece_size())]
+bpe_vocab.write_text("".join(lines), encoding="utf-8")
+print(f"  Exported bpe.vocab ({len(lines)} pieces) from bpe.model.")
+'@ | & $pyExe - $bpeModelPath $bpeVocabPath
+    if ($LASTEXITCODE -ne 0) { throw "Failed while exporting bpe.vocab from bpe.model." }
+}
 
 Write-Host "[4/4] Pre-caching VieNeu-TTS v3 Turbo ($TtsPrecision) ONNX weights..."
 @'

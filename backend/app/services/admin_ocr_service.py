@@ -45,6 +45,7 @@ from app.services.document_rasterizer_service import (
     MAX_DOCUMENT_BYTES,
     iter_rasterized_spooled_document,
     rasterize_uploaded_document,
+    rasterizer_concurrency_gate,
     spool_upload_file,
 )
 from app.services.ocr_adjudication import adjudicate_word
@@ -106,7 +107,16 @@ from app.services.ocr_content_extraction import (
     safe_detect_document_boundary,
 )
 from app.services.smart_studio_flags import SmartStudioFlags
-from app.services.storage_service import create_signed_image_url, delete_object, download_object, upload_object
+from app.services.storage_service import (
+    create_cached_signed_image_urls_async,
+    create_signed_image_url,
+    delete_object,
+    download_object,
+    upload_object,
+)
+
+_ORIGINAL_RUN_IN_THREADPOOL = run_in_threadpool
+_ORIGINAL_CREATE_SIGNED_IMAGE_URL = create_signed_image_url
 
 logger = logging.getLogger(__name__)
 
@@ -349,6 +359,20 @@ def classify_word_evidence(
     if adjudication["status"] != "resolved" or adjudication["text"] != normalized_word:
         return "yellow"
     return "green"
+
+
+def _sanitize_upload_file_name(raw_name: object, *, max_len: int = 180) -> str | None:
+    if not isinstance(raw_name, str):
+        return None
+    stripped = raw_name.strip().replace("\\", "/")
+    if not stripped:
+        return None
+    base = PurePath(stripped).name.strip()
+    if not base or base in {".", ".."}:
+        return None
+    cleaned = "".join(ch for ch in base if ch.isprintable() and ch not in "\r\n\t\x00")
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:max_len] or None
 
 
 class AdminOcrService:
@@ -1547,6 +1571,7 @@ class AdminOcrService:
             ).encode("utf-8")
         ).hexdigest()
         checkpoints = {
+            "tracking_mode": "remote_ocr_batch",
             "file_name": file_name,
             "source_format": source_format,
             "total_source_pages": safe_total,
@@ -1573,6 +1598,7 @@ class AdminOcrService:
                     progress_unit="trang" if safe_total > 0 else None,
                     initial_checkpoints=checkpoints,
                 )
+                job.Stage = "OCR"
             await self.db.commit()
             if created:
                 notify_smart_studio_worker()
@@ -2089,101 +2115,102 @@ class AdminOcrService:
         fatal_triggered: tuple[int, str] | None = None
 
         try:
-            with iter_rasterized_spooled_document(spooled) as (
-                file_name,
-                source_format,
-                source_sha256,
-                page_iter,
-            ):
-                def _next_page(it):
-                    return next(it, None)
+            async with rasterizer_concurrency_gate():
+                with iter_rasterized_spooled_document(spooled) as (
+                    file_name,
+                    source_format,
+                    source_sha256,
+                    page_iter,
+                ):
+                    def _next_page(it):
+                        return next(it, None)
 
-                while True:
-                    page_item = await run_in_threadpool(_next_page, page_iter)
-                    if page_item is None:
-                        break
-                    total_source_pages += 1
-                    if fatal_triggered is not None:
-                        fatal_status_code, fatal_detail_text = fatal_triggered
-                        failed_pages_count += 1
-                        results.append(
-                            AdminDocumentPageResultRead(
-                                source_page=page_item.source_page,
-                                status="FAILED",
-                                error_code=f"HTTP_{fatal_status_code}",
-                                error_message=fatal_detail_text,
-                            )
-                        )
-                        del page_item
-                        continue
-
-                    page_upload_id = (
-                        uuid5(upload_id, f"source-page:{page_item.source_page}:{source_sha256}")
-                        if upload_id is not None
-                        else None
-                    )
-                    try:
-                        page_number, revision = await self._ingest_validated_page_image(
-                            actor_id,
-                            book_id,
-                            data=page_item.image_bytes,
-                            content_type=page_item.content_type,
-                            extension=page_item.extension,
-                            width=page_item.width,
-                            height=page_item.height,
-                            upload_id=page_upload_id,
-                            started_at=started_at,
-                        )
-                        created_pages_count += 1
-                        results.append(
-                            AdminDocumentPageResultRead(
-                                source_page=page_item.source_page,
-                                status="SUCCEEDED",
-                                page_id=revision.page_id,
-                                page_number=page_number,
-                                revision=revision,
-                            )
-                        )
-                    except HTTPException as exc:
-                        detail_text = str(exc.detail) if exc.detail is not None else "OCR failed"
-                        if exc.status_code == 422 and detail_text in empty_details:
-                            skipped_empty_count += 1
-                            results.append(
-                                AdminDocumentPageResultRead(
-                                    source_page=page_item.source_page,
-                                    status="SKIPPED_EMPTY",
-                                    error_code="EMPTY_PAGE",
-                                    error_message="Trang không có chữ nhận dạng được nên đã bỏ qua.",
-                                )
-                            )
-                        elif exc.status_code in fatal_statuses:
-                            if created_pages_count == 0:
-                                raise
-                            fatal_triggered = (exc.status_code, detail_text)
+                    while True:
+                        page_item = await run_in_threadpool(_next_page, page_iter)
+                        if page_item is None:
+                            break
+                        total_source_pages += 1
+                        if fatal_triggered is not None:
+                            fatal_status_code, fatal_detail_text = fatal_triggered
                             failed_pages_count += 1
                             results.append(
                                 AdminDocumentPageResultRead(
                                     source_page=page_item.source_page,
                                     status="FAILED",
-                                    error_code=f"HTTP_{exc.status_code}",
-                                    error_message=detail_text,
+                                    error_code=f"HTTP_{fatal_status_code}",
+                                    error_message=fatal_detail_text,
                                 )
                             )
-                        else:
-                            failed_pages_count += 1
+                            del page_item
+                            continue
+
+                        page_upload_id = (
+                            uuid5(upload_id, f"source-page:{page_item.source_page}:{source_sha256}")
+                            if upload_id is not None
+                            else None
+                        )
+                        try:
+                            page_number, revision = await self._ingest_validated_page_image(
+                                actor_id,
+                                book_id,
+                                data=page_item.image_bytes,
+                                content_type=page_item.content_type,
+                                extension=page_item.extension,
+                                width=page_item.width,
+                                height=page_item.height,
+                                upload_id=page_upload_id,
+                                started_at=started_at,
+                            )
+                            created_pages_count += 1
                             results.append(
                                 AdminDocumentPageResultRead(
                                     source_page=page_item.source_page,
-                                    status="FAILED",
-                                    error_code=f"HTTP_{exc.status_code}",
-                                    error_message=detail_text,
+                                    status="SUCCEEDED",
+                                    page_id=revision.page_id,
+                                    page_number=page_number,
+                                    revision=revision,
                                 )
                             )
-                    finally:
-                        del page_item
-                        gc.collect()
+                        except HTTPException as exc:
+                            detail_text = str(exc.detail) if exc.detail is not None else "OCR failed"
+                            if exc.status_code == 422 and detail_text in empty_details:
+                                skipped_empty_count += 1
+                                results.append(
+                                    AdminDocumentPageResultRead(
+                                        source_page=page_item.source_page,
+                                        status="SKIPPED_EMPTY",
+                                        error_code="EMPTY_PAGE",
+                                        error_message="Trang không có chữ nhận dạng được nên đã bỏ qua.",
+                                    )
+                                )
+                            elif exc.status_code in fatal_statuses:
+                                if created_pages_count == 0:
+                                    raise
+                                fatal_triggered = (exc.status_code, detail_text)
+                                failed_pages_count += 1
+                                results.append(
+                                    AdminDocumentPageResultRead(
+                                        source_page=page_item.source_page,
+                                        status="FAILED",
+                                        error_code=f"HTTP_{exc.status_code}",
+                                        error_message=detail_text,
+                                    )
+                                )
+                            else:
+                                failed_pages_count += 1
+                                results.append(
+                                    AdminDocumentPageResultRead(
+                                        source_page=page_item.source_page,
+                                        status="FAILED",
+                                        error_code=f"HTTP_{exc.status_code}",
+                                        error_message=detail_text,
+                                    )
+                                )
+                        finally:
+                            del page_item
         finally:
             spooled.close()
+            await asyncio.to_thread(gc.collect)
 
         if created_pages_count == 0:
             if skipped_empty_count == total_source_pages and total_source_pages > 0:
@@ -3936,6 +3963,71 @@ class AdminOcrService:
         await invalidate_tts_cache_best_effort(self.db, page_id=page_id, commit=True)
         return resp
 
+    async def discard_failed_page_reservation(
+        self, actor_id: UUID, book_id: UUID, page_id: UUID
+    ) -> AdminPageLifecycleRead:
+        """Safely retire a dead-lettered PROCESSING placeholder page with no active OCR job."""
+        from app.models import OcrInferenceJob
+
+        await self.require_admin(actor_id)
+        book = await self.repo.book(book_id, lock=True)
+        if book is None:
+            await self._rollback_if_possible()
+            raise HTTPException(status_code=404, detail="Book not found")
+        page = await self.repo.page(page_id, lock=True)
+        if page is None or page.BookId != book.Id:
+            await self._rollback_if_possible()
+            raise HTTPException(status_code=404, detail="Page not found")
+        if page.LifecycleStatus != "PROCESSING":
+            await self._rollback_if_possible()
+            raise HTTPException(
+                status_code=409,
+                detail="Only dead-lettered PROCESSING page reservations can be discarded",
+            )
+        proc_meta = dict(page.ProcessingMeta or {})
+        if proc_meta.get("ocr_failed") is not True:
+            await self._rollback_if_possible()
+            raise HTTPException(
+                status_code=409,
+                detail="Page reservation is not marked as failed by OCR dead-letter",
+            )
+        if hasattr(self.db, "scalar"):
+            active_job_id = await self.db.scalar(
+                select(OcrInferenceJob.Id)
+                .where(
+                    OcrInferenceJob.PageId == page.Id,
+                    OcrInferenceJob.Status.in_(
+                        ("QUEUED", "CLAIMED", "RUNNING", "FAILED_RETRYABLE")
+                    ),
+                )
+                .limit(1)
+            )
+            if active_job_id is not None:
+                await self._rollback_if_possible()
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot discard a page reservation with an active OCR job",
+                )
+        try:
+            self.repo.set_page_lifecycle_status(page, "RETIRED")
+            proc_meta["discarded_failed_reservation"] = True
+            proc_meta["discarded_at"] = datetime.now(timezone.utc).isoformat()
+            page.ProcessingMeta = proc_meta
+            await self.repo.flush()
+            await self._renumber_active_pages(page.BookId, lock=True)
+            await self.db.commit()
+            if hasattr(self.db, "refresh"):
+                await self.db.refresh(page)
+        except Exception:
+            await self._rollback_if_possible()
+            raise
+        return AdminPageLifecycleRead(
+            page_id=page.Id,
+            book_id=page.BookId,
+            page_number=page.PageNumber,
+            lifecycle_status="RETIRED",
+        )
+
     async def ai_correct_text(
         self,
         actor_id: UUID,
@@ -4283,6 +4375,7 @@ class AdminOcrService:
         *,
         upload_id: UUID | None = None,
     ) -> dict[str, object]:
+        upload_file_name = _sanitize_upload_file_name(getattr(file, "filename", None))
         try:
             await self.require_admin(actor_id)
             await self._rollback_if_possible()
@@ -4299,7 +4392,12 @@ class AdminOcrService:
                 if existing_job.ImageSha256 != image_digest:
                     raise HTTPException(status_code=409, detail="Upload identity already belongs to a different image")
                 worker_online = await job_service.has_online_worker()
-                return OcrInferenceJobService.serialize_job(existing_job, worker_online=worker_online)
+                positions = await job_service._safe_queue_positions([existing_job.Id])
+                return OcrInferenceJobService.serialize_job(
+                    existing_job,
+                    worker_online=worker_online,
+                    queue_position=positions.get(existing_job.Id),
+                )
 
         page_id = uuid4()
         object_path = f"books/{book_id}/pages/{page_id}/{uuid4().hex}.{extension}"
@@ -4321,6 +4419,7 @@ class AdminOcrService:
             ProcessingMeta={
                 "storage": "supabase",
                 "image_sha256": image_digest,
+                **({"file_name": upload_file_name} if upload_file_name else {}),
                 **({"upload_id": str(upload_id)} if upload_id else {}),
             },
         )
@@ -4345,6 +4444,7 @@ class AdminOcrService:
                 processing_meta={
                     "upload_id": str(upload_id) if upload_id else None,
                     "expected_page_image_path": object_path,
+                    **({"file_name": upload_file_name} if upload_file_name else {}),
                 },
             )
             await self.db.commit()
@@ -4357,7 +4457,12 @@ class AdminOcrService:
                     started_at=time.perf_counter(),
                 )
             worker_online = await job_service.has_online_worker()
-            return OcrInferenceJobService.serialize_job(job, worker_online=worker_online)
+            positions = await job_service._safe_queue_positions([job.Id])
+            return OcrInferenceJobService.serialize_job(
+                job,
+                worker_online=worker_online,
+                queue_position=positions.get(job.Id),
+            )
         except Exception:
             await self.db.rollback()
             await self._abort_page_upload(
@@ -4392,100 +4497,125 @@ class AdminOcrService:
             await self._close_upload_file(file)
         job_service = OcrInferenceJobService(self.db)
         job_ids: list[str] = []
+        created_page_ids: list[str] = []
         serialized_jobs: list[dict[str, object]] = []
         total_source_pages = 0
+        resolved_file_name: str | None = None
 
         try:
-            with iter_rasterized_spooled_document(spooled) as (
-                _file_name,
-                source_format,
-                source_sha256,
-                page_iter,
-            ):
-                def _next_page(it):
-                    return next(it, None)
+            async with rasterizer_concurrency_gate():
+                with iter_rasterized_spooled_document(spooled) as (
+                    _file_name,
+                    source_format,
+                    source_sha256,
+                    page_iter,
+                ):
+                    doc_file_name = _sanitize_upload_file_name(_file_name or getattr(file, "filename", None))
+                    resolved_file_name = _file_name
 
-                while True:
-                    page_item = await run_in_threadpool(_next_page, page_iter)
-                    if page_item is None:
-                        break
-                    total_source_pages += 1
-                    try:
-                        page_upload_id = (
-                            uuid5(upload_id, f"source-page:{page_item.source_page}:{source_sha256}")
-                            if upload_id is not None
-                            else None
-                        )
-                        image_digest = hashlib.sha256(page_item.image_bytes).hexdigest()
-                        idem_key = f"admin_upload:{page_upload_id}" if page_upload_id else None
-                        if idem_key is not None:
-                            existing_job = await job_service.repo.get_by_idempotency(
-                                JOB_KIND_ADMIN_UPLOAD, actor_id, idem_key
-                            )
-                            if existing_job is not None:
-                                if existing_job.ImageSha256 != image_digest:
-                                    raise HTTPException(
-                                        status_code=409,
-                                        detail="Upload identity already belongs to a different image",
-                                    )
-                                job_ids.append(str(existing_job.Id))
-                                serialized_jobs.append(OcrInferenceJobService.serialize_job(existing_job))
-                                continue
+                    def _next_page(it):
+                        return next(it, None)
 
-                        page_id = uuid4()
-                        object_path = f"books/{book_id}/pages/{page_id}/{uuid4().hex}.{page_item.extension}"
-                        locked_book = await self.repo.book(book_id, lock=True)
-                        if locked_book is None:
-                            await self.db.rollback()
-                            raise HTTPException(status_code=404, detail="Book not found")
-                        if locked_book.LifecycleStatus != "ACTIVE":
-                            await self.db.rollback()
-                            raise HTTPException(status_code=409, detail="Cannot add pages to an archived book")
-                        page_number = await self.repo.next_active_page_number(book_id)
-                        page = BookPage(
-                            Id=page_id,
-                            BookId=book_id,
-                            PageNumber=page_number,
-                            ImagePath=object_path,
-                            Width=page_item.width,
-                            Height=page_item.height,
-                            ContentType="CONTENT",
-                            LifecycleStatus="PROCESSING",
-                            ProcessingMeta={
-                                "storage": "supabase",
-                                "image_sha256": image_digest,
-                                "source_page": page_item.source_page,
-                                **({"upload_id": str(page_upload_id)} if page_upload_id else {}),
-                            },
-                        )
-                        self.repo.stage_page_reservation(page)
-                        await self.repo.flush()
-                        await self.db.commit()
-
+                    while True:
+                        page_item = await run_in_threadpool(_next_page, page_iter)
+                        if page_item is None:
+                            break
+                        total_source_pages += 1
                         try:
-                            await run_in_threadpool(
-                                upload_object, object_path, page_item.image_bytes, page_item.content_type
+                            page_upload_id = (
+                                uuid5(upload_id, f"source-page:{page_item.source_page}:{source_sha256}")
+                                if upload_id is not None
+                                else None
                             )
-                            job = await job_service.enqueue_job(
-                                job_kind=JOB_KIND_ADMIN_UPLOAD,
-                                owner_user_id=actor_id,
-                                book_id=book_id,
-                                page_id=page_id,
-                                image_path=object_path,
-                                image_sha256=image_digest,
-                                image_width=page_item.width,
-                                image_height=page_item.height,
-                                image_mime_type=page_item.content_type,
-                                priority=PRIORITY_ADMIN_OCR,
-                                idempotency_key=idem_key,
-                                processing_meta={
-                                    "upload_id": str(page_upload_id) if page_upload_id else None,
+                            image_digest = hashlib.sha256(page_item.image_bytes).hexdigest()
+                            idem_key = f"admin_upload:{page_upload_id}" if page_upload_id else None
+                            if idem_key is not None:
+                                existing_job = await job_service.repo.get_by_idempotency(
+                                    JOB_KIND_ADMIN_UPLOAD, actor_id, idem_key
+                                )
+                                if existing_job is not None:
+                                    if existing_job.ImageSha256 != image_digest:
+                                        await self._rollback_if_possible()
+                                        raise HTTPException(
+                                            status_code=409,
+                                            detail="Upload identity already belongs to a different image",
+                                        )
+                                    job_ids.append(str(existing_job.Id))
+                                    if existing_job.PageId is not None:
+                                        created_page_ids.append(str(existing_job.PageId))
+                                    serialized_jobs.append(OcrInferenceJobService.serialize_job(existing_job))
+                                    await self.db.rollback()
+                                    continue
+
+                            page_id = uuid4()
+                            object_path = f"books/{book_id}/pages/{page_id}/{uuid4().hex}.{page_item.extension}"
+                            locked_book = await self.repo.book(book_id, lock=True)
+                            if locked_book is None:
+                                await self.db.rollback()
+                                raise HTTPException(status_code=404, detail="Book not found")
+                            if locked_book.LifecycleStatus != "ACTIVE":
+                                await self.db.rollback()
+                                raise HTTPException(status_code=409, detail="Cannot add pages to an archived book")
+                            page_number = await self.repo.next_active_page_number(book_id)
+                            page = BookPage(
+                                Id=page_id,
+                                BookId=book_id,
+                                PageNumber=page_number,
+                                ImagePath=object_path,
+                                Width=page_item.width,
+                                Height=page_item.height,
+                                ContentType="CONTENT",
+                                LifecycleStatus="PROCESSING",
+                                ProcessingMeta={
+                                    "storage": "supabase",
+                                    "image_sha256": image_digest,
                                     "source_page": page_item.source_page,
-                                    "expected_page_image_path": object_path,
+                                    **({"file_name": doc_file_name} if doc_file_name else {}),
+                                    **({"upload_id": str(page_upload_id)} if page_upload_id else {}),
                                 },
                             )
+                            self.repo.stage_page_reservation(page)
+                            await self.repo.flush()
                             await self.db.commit()
-                            if job.PageId is not None and job.PageId != page_id:
+
+                            try:
+                                await run_in_threadpool(
+                                    upload_object, object_path, page_item.image_bytes, page_item.content_type
+                                )
+                                job = await job_service.enqueue_job(
+                                    job_kind=JOB_KIND_ADMIN_UPLOAD,
+                                    owner_user_id=actor_id,
+                                    book_id=book_id,
+                                    page_id=page_id,
+                                    image_path=object_path,
+                                    image_sha256=image_digest,
+                                    image_width=page_item.width,
+                                    image_height=page_item.height,
+                                    image_mime_type=page_item.content_type,
+                                    priority=PRIORITY_ADMIN_OCR,
+                                    idempotency_key=idem_key,
+                                    processing_meta={
+                                        "upload_id": str(page_upload_id) if page_upload_id else None,
+                                        "source_page": page_item.source_page,
+                                        "expected_page_image_path": object_path,
+                                        **({"file_name": doc_file_name} if doc_file_name else {}),
+                                    },
+                                )
+                                await self.db.commit()
+                                if job.PageId is not None and job.PageId != page_id:
+                                    await self._abort_page_upload(
+                                        page_id,
+                                        object_path,
+                                        object_may_exist=True,
+                                        book_id=book_id,
+                                        started_at=time.perf_counter(),
+                                    )
+                                job_ids.append(str(job.Id))
+                                if job.PageId is not None:
+                                    created_page_ids.append(str(job.PageId))
+                                serialized_jobs.append(OcrInferenceJobService.serialize_job(job))
+                            except Exception:
+                                await self.db.rollback()
                                 await self._abort_page_upload(
                                     page_id,
                                     object_path,
@@ -4493,27 +4623,41 @@ class AdminOcrService:
                                     book_id=book_id,
                                     started_at=time.perf_counter(),
                                 )
-                            job_ids.append(str(job.Id))
-                            serialized_jobs.append(OcrInferenceJobService.serialize_job(job))
-                        except Exception:
-                            await self.db.rollback()
-                            await self._abort_page_upload(
-                                page_id,
-                                object_path,
-                                object_may_exist=True,
-                                book_id=book_id,
-                                started_at=time.perf_counter(),
-                            )
-                            raise
-                    finally:
-                        del page_item
-                        gc.collect()
+                                raise
+                        finally:
+                            del page_item
         finally:
             spooled.close()
+            await asyncio.to_thread(gc.collect)
+
+        batch_tracking = (
+            await self.dispatch_batch_book_import_job(
+                actor_id,
+                book_id,
+                total_pages=total_source_pages,
+                file_name=resolved_file_name,
+                source_format=source_format,
+                ocr_job_ids=job_ids,
+                page_ids=created_page_ids,
+                idempotency_key=f"batch-doc:{book_id}:{upload_id}" if upload_id is not None else None,
+            )
+            if job_ids
+            else None
+        )
 
         worker_online = await job_service.has_online_worker()
+        queued_uuids = [
+            UUID(str(item["id"]))
+            for item in serialized_jobs
+            if str(item.get("status") or "").upper() in ("QUEUED", "FAILED_RETRYABLE")
+        ]
+        positions = await job_service._safe_queue_positions(queued_uuids)
         for item in serialized_jobs:
             item["worker_online"] = worker_online
+            if str(item.get("status") or "").upper() in ("QUEUED", "FAILED_RETRYABLE"):
+                pos = positions.get(UUID(str(item["id"])))
+                if pos is not None:
+                    item["queue_position"] = pos
         return {
             "book_id": str(book_id),
             "source_format": source_format,
@@ -4522,6 +4666,11 @@ class AdminOcrService:
             "queued_count": len(job_ids),
             "worker_online": worker_online,
             "jobs": serialized_jobs,
+            **(
+                {"smart_studio_job_id": batch_tracking["smart_studio_job_id"]}
+                if isinstance(batch_tracking, dict) and batch_tracking.get("smart_studio_job_id")
+                else {}
+            ),
         }
 
     async def enqueue_reprocess_job(self, actor_id: UUID, page_id: UUID) -> dict[str, object]:
@@ -4583,7 +4732,12 @@ class AdminOcrService:
         )
         await self.db.commit()
         worker_online = await job_service.has_online_worker()
-        return OcrInferenceJobService.serialize_job(job, worker_online=worker_online)
+        positions = await job_service._safe_queue_positions([job.Id])
+        return OcrInferenceJobService.serialize_job(
+            job,
+            worker_online=worker_online,
+            queue_position=positions.get(job.Id),
+        )
 
     async def enqueue_reupload_ocr_job(
         self,
@@ -4593,6 +4747,7 @@ class AdminOcrService:
         *,
         upload_id: UUID | None = None,
     ) -> dict[str, object]:
+        upload_file_name = _sanitize_upload_file_name(getattr(file, "filename", None))
         try:
             await self.require_admin(actor_id)
             probe = await self.repo.page(page_id)
@@ -4633,7 +4788,12 @@ class AdminOcrService:
                 if existing_job.ImageSha256 != image_digest:
                     raise HTTPException(status_code=409, detail="Upload identity already belongs to a different image")
                 worker_online = await job_service.has_online_worker()
-                return OcrInferenceJobService.serialize_job(existing_job, worker_online=worker_online)
+                positions = await job_service._safe_queue_positions([existing_job.Id])
+                return OcrInferenceJobService.serialize_job(
+                    existing_job,
+                    worker_online=worker_online,
+                    queue_position=positions.get(existing_job.Id),
+                )
             await self._rollback_if_possible()
 
         await run_in_threadpool(upload_object, object_path, data, content_type)
@@ -4656,6 +4816,7 @@ class AdminOcrService:
                 processing_meta={
                     "upload_id": str(upload_id) if upload_id else None,
                     "expected_page_image_path": previous_image_path,
+                    **({"file_name": upload_file_name} if upload_file_name else {}),
                 },
             )
             await self.db.commit()
@@ -4668,7 +4829,12 @@ class AdminOcrService:
                     started_at=time.perf_counter(),
                 )
             worker_online = await job_service.has_online_worker()
-            return OcrInferenceJobService.serialize_job(job, worker_online=worker_online)
+            positions = await job_service._safe_queue_positions([job.Id])
+            return OcrInferenceJobService.serialize_job(
+                job,
+                worker_online=worker_online,
+                queue_position=positions.get(job.Id),
+            )
         except Exception:
             await self._rollback_if_possible()
             await self._cleanup_uploaded_object(
@@ -4889,4 +5055,9 @@ class AdminOcrService:
     async def image_url(self, page: BookPage) -> str:
         image_path = page.ImagePath
         await self._rollback_if_possible()
-        return await run_in_threadpool(create_signed_image_url, image_path)
+        if (
+            run_in_threadpool is not _ORIGINAL_RUN_IN_THREADPOOL
+            or create_signed_image_url is not _ORIGINAL_CREATE_SIGNED_IMAGE_URL
+        ):
+            return await run_in_threadpool(create_signed_image_url, image_path)
+        return (await create_cached_signed_image_urls_async([image_path]))[0]

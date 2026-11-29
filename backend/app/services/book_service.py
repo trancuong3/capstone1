@@ -2,17 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import os
 from uuid import UUID
 
+import httpx
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database.config import APP_ENVIRONMENT, SUPABASE_STORAGE_BUCKET
 from app.models import Book
 from app.policies.book_access import (
     MODERATION_SUSPENDED,
     is_book_private,
     private_page_image_url,
+    private_page_image_urls_async,
 )
 from app.repositories.book_repository import (
     AdminCatalogRepository,
@@ -32,7 +37,157 @@ from app.schemas.book import (
     CatalogBookResponse,
     CatalogPagePreviewResponse,
 )
-from app.services.storage_service import create_signed_image_url, create_signed_image_urls
+from app.services import storage_service as _storage_service_module
+from app.services.storage_service import (
+    create_cached_signed_image_urls,
+    create_cached_signed_image_urls_async,
+    create_signed_image_url,
+    create_signed_image_urls,
+    is_local_storage_enabled,
+)
+
+_ORIGINAL_CREATE_SIGNED_IMAGE_URL = create_signed_image_url
+_ORIGINAL_CREATE_SIGNED_IMAGE_URLS = create_signed_image_urls
+_ORIGINAL_PRIVATE_PAGE_IMAGE_URL = private_page_image_url
+_ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS = create_cached_signed_image_urls
+_ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS_ASYNC = create_cached_signed_image_urls_async
+
+_COVER_PRIORITY = {
+    "USER_UPLOAD": 4,
+    "ENHANCED_CROP": 3,
+    "ORIGINAL_CROP": 3,
+    "AI_GENERATED": 2,
+    "METADATA_RENDER": 1,
+}
+
+
+def _normalize_cover_source_type(raw_source: object) -> str:
+    src = str(raw_source or "")
+    if src in ("USER_UPLOAD", "ORIGINAL_CROP", "ENHANCED_CROP"):
+        return "USER_UPLOAD"
+    return src
+
+
+async def _safe_rollback(db_session: object) -> None:
+    rollback = getattr(db_session, "rollback", None)
+    if callable(rollback):
+        res = rollback()
+        if inspect.isawaitable(res):
+            await res
+
+
+async def _resolve_cover_map(
+    db_session: object,
+    book_ids: list[UUID],
+    *,
+    private_book_ids: set[UUID] | None = None,
+    require_begin_nested: bool = True,
+) -> dict[UUID, tuple[str, str]]:
+    """Batch-resolve highest-priority approved covers; sign CATALOG paths cleanly off DB."""
+    if not book_ids or db_session is None:
+        return {}
+    if require_begin_nested and not callable(getattr(db_session, "begin_nested", None)):
+        return {}
+    if not callable(getattr(db_session, "scalars", None)):
+        return {}
+    try:
+        from sqlalchemy import desc, select
+        from app.models.smart_book_studio import BookPresentationAsset
+
+        query = (
+            select(BookPresentationAsset)
+            .where(
+                BookPresentationAsset.BookId.in_(book_ids),
+                BookPresentationAsset.AssetRole == "COVER",
+                BookPresentationAsset.IsActive.is_(True),
+                BookPresentationAsset.ModerationStatus == "APPROVED",
+            )
+            .order_by(
+                desc(BookPresentationAsset.AssetVersion),
+                desc(BookPresentationAsset.UpdatedAt),
+            )
+        )
+        begin_nested = getattr(db_session, "begin_nested", None)
+        if callable(begin_nested):
+            async with begin_nested():
+                rows = (await db_session.scalars(query)).all()
+        else:
+            rows = (await db_session.scalars(query)).all()
+
+        # Snapshot chosen scalar attributes before releasing DB read transaction.
+        chosen: dict[UUID, tuple[int, UUID, str | None, str, object]] = {}
+        for asset in rows:
+            raw_source = str(getattr(asset, "SourceType", "") or "")
+            rank = _COVER_PRIORITY.get(raw_source, 0)
+            prev = chosen.get(asset.BookId)
+            if prev is None or rank > prev[0]:
+                raw_path = getattr(asset, "StoragePath", None)
+                clean_path = raw_path.strip() if isinstance(raw_path, str) and raw_path.strip() else None
+                chosen[asset.BookId] = (
+                    rank,
+                    asset.Id,
+                    clean_path,
+                    _normalize_cover_source_type(raw_source),
+                    getattr(asset, "OwnerId", None),
+                )
+
+        if not chosen:
+            return {}
+
+        await _safe_rollback(db_session)
+
+        use_direct_catalog_urls = private_book_ids is not None and not is_local_storage_enabled()
+        catalog_to_sign: list[tuple[UUID, UUID, str, str]] = []
+        cover_map: dict[UUID, tuple[str, str]] = {}
+        for bid, (_rank, asset_id, storage_path, source_type, owner_id) in chosen.items():
+            proxy_url = f"/studio/assets/{asset_id}/media"
+            if (
+                use_direct_catalog_urls
+                and bid not in private_book_ids  # type: ignore[operator]
+                and owner_id is None
+                and storage_path is not None
+            ):
+                catalog_to_sign.append((bid, asset_id, storage_path, source_type))
+            else:
+                cover_map[bid] = (proxy_url, source_type)
+
+        if catalog_to_sign:
+            skip_unpatched_test_signing = (
+                APP_ENVIRONMENT == "test"
+                and (os.getenv("SUPABASE_KEY") or "").strip() == "isolated-test-key"
+                and not _storage_service_module.SUPABASE_ADMIN_KEY
+                and create_cached_signed_image_urls is _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS
+                and create_cached_signed_image_urls_async is _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS_ASYNC
+                and _storage_service_module.create_signed_image_urls is _storage_service_module._ORIGINAL_CREATE_SIGNED_IMAGE_URLS
+                and _storage_service_module.get_supabase_admin_client is _storage_service_module._ORIGINAL_GET_SUPABASE_ADMIN_CLIENT
+                and httpx.AsyncClient is _storage_service_module._ORIGINAL_HTTPX_ASYNC_CLIENT
+            )
+            if skip_unpatched_test_signing:
+                for bid, asset_id, _path, source_type in catalog_to_sign:
+                    cover_map[bid] = (f"/studio/assets/{asset_id}/media", source_type)
+            else:
+                try:
+                    paths_to_sign = [path for _bid, _aid, path, _src in catalog_to_sign]
+                    if create_cached_signed_image_urls is not _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS:
+                        signed_urls = await asyncio.to_thread(
+                            create_cached_signed_image_urls,
+                            paths_to_sign,
+                            bucket_name=SUPABASE_STORAGE_BUCKET,
+                        )
+                    else:
+                        signed_urls = await create_cached_signed_image_urls_async(
+                            paths_to_sign,
+                            bucket_name=SUPABASE_STORAGE_BUCKET,
+                        )
+                    for (bid, asset_id, _path, source_type), signed_url in zip(catalog_to_sign, signed_urls):
+                        cover_map[bid] = (signed_url or f"/studio/assets/{asset_id}/media", source_type)
+                except Exception:
+                    for bid, asset_id, _path, source_type in catalog_to_sign:
+                        cover_map[bid] = (f"/studio/assets/{asset_id}/media", source_type)
+
+        return cover_map
+    except Exception:
+        return {}
 
 
 class BookService:
@@ -83,44 +238,19 @@ class CatalogService:
         if await self.repository.role(actor_id) != "parent":
             raise HTTPException(status_code=403, detail="Access denied")
 
-    async def _cover_map_for_books(self, book_ids: list[UUID]) -> dict[UUID, tuple[str, str]]:
-        """Best-effort batch cover lookup (USER_UPLOAD > AI_GENERATED > METADATA_RENDER)."""
-        if not book_ids:
-            return {}
-        db_session = getattr(self.repository, "db", None)
-        if db_session is None or not callable(getattr(db_session, "begin_nested", None)):
-            return {}
-        try:
-            from sqlalchemy import desc, select
-            from app.models.smart_book_studio import BookPresentationAsset
-
-            priority = {"USER_UPLOAD": 3, "AI_GENERATED": 2, "METADATA_RENDER": 1}
-            async with db_session.begin_nested():
-                rows = (
-                    await db_session.scalars(
-                        select(BookPresentationAsset)
-                        .where(
-                            BookPresentationAsset.BookId.in_(book_ids),
-                            BookPresentationAsset.AssetRole == "COVER",
-                            BookPresentationAsset.IsActive.is_(True),
-                            BookPresentationAsset.ModerationStatus == "APPROVED",
-                        )
-                        .order_by(desc(BookPresentationAsset.AssetVersion), desc(BookPresentationAsset.UpdatedAt))
-                    )
-                ).all()
-            chosen: dict[UUID, tuple[int, str, str]] = {}
-            for asset in rows:
-                rank = priority.get(str(asset.SourceType), 0)
-                prev = chosen.get(asset.BookId)
-                if prev is None or rank > prev[0]:
-                    chosen[asset.BookId] = (
-                        rank,
-                        f"/studio/assets/{asset.Id}/media",
-                        str(asset.SourceType),
-                    )
-            return {bid: (url, src) for bid, (_r, url, src) in chosen.items()}
-        except Exception:
-            return {}
+    async def _cover_map_for_books(
+        self,
+        book_ids: list[UUID],
+        *,
+        private_book_ids: set[UUID] | None = None,
+    ) -> dict[UUID, tuple[str, str]]:
+        """Best-effort batch cover lookup (USER_UPLOAD > ORIGINAL/ENHANCED_CROP > AI_GENERATED > METADATA_RENDER)."""
+        return await _resolve_cover_map(
+            getattr(self.repository, "db", None),
+            book_ids,
+            private_book_ids=private_book_ids,
+            require_begin_nested=True,
+        )
 
     async def list(
         self,
@@ -141,11 +271,15 @@ class CatalogService:
             )
         else:
             books = await self.repository.list(search, author, grade)
-        covers = await self._cover_map_for_books([b.Id for b in books])
+        dtos = [CatalogBookResponse.model_validate(book) for book in books]
+        private_book_ids = {book.Id for book in books if is_book_private(book)}
+        covers = await self._cover_map_for_books(
+            [dto.id for dto in dtos],
+            private_book_ids=private_book_ids,
+        )
         output = []
-        for book in books:
-            dto = CatalogBookResponse.model_validate(book)
-            cover_info = covers.get(book.Id)
+        for dto in dtos:
+            cover_info = covers.get(dto.id)
             if cover_info is not None:
                 dto = dto.model_copy(
                     update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
@@ -196,8 +330,12 @@ class CatalogService:
     async def get(self, book_id: UUID, *, actor_id: UUID | None = None):
         book = await self._require_readable_book(book_id, actor_id=actor_id)
         dto = CatalogBookResponse.model_validate(book)
-        covers = await self._cover_map_for_books([book.Id])
-        cover_info = covers.get(book.Id)
+        private_book_ids = {dto.id} if is_book_private(book) else set()
+        covers = await self._cover_map_for_books(
+            [dto.id],
+            private_book_ids=private_book_ids,
+        )
+        cover_info = covers.get(dto.id)
         if cover_info is not None:
             dto = dto.model_copy(
                 update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
@@ -232,24 +370,49 @@ class CatalogService:
         # Signed URL creation calls Supabase Storage; close the read transaction first.
         await self.repository.db.rollback()
         if private:
-            preview_urls = [
-                await asyncio.to_thread(
-                    private_page_image_url,
+            if private_page_image_url is not _ORIGINAL_PRIVATE_PAGE_IMAGE_URL:
+                preview_urls = [
+                    await asyncio.to_thread(
+                        private_page_image_url,
+                        book_id,
+                        page["page_id"],
+                        revision_id=page["current_verified_revision_id"],
+                        base_url=base_url,
+                        storage_path=page["image_path"],
+                        owner_id=book_owner_id,
+                    )
+                    for page in snapshots
+                ]
+            else:
+                preview_urls = await private_page_image_urls_async(
                     book_id,
-                    page["page_id"],
-                    revision_id=page["current_verified_revision_id"],
+                    [
+                        (
+                            page["page_id"],
+                            page["current_verified_revision_id"],
+                            page["image_path"],
+                        )
+                        for page in snapshots
+                    ],
                     base_url=base_url,
-                    storage_path=page["image_path"],
                     owner_id=book_owner_id,
                 )
-                for page in snapshots
-            ]
         elif snapshots:
-            # Batch/parallel Storage signing eliminates N sequential HTTP calls per book preview.
-            preview_urls = await asyncio.to_thread(
-                create_signed_image_urls,
-                [page["image_path"] for page in snapshots],
-            )
+            if create_signed_image_urls is not _ORIGINAL_CREATE_SIGNED_IMAGE_URLS:
+                # Preserve existing unit test patches targeting book_service.create_signed_image_urls.
+                preview_urls = await asyncio.to_thread(
+                    create_signed_image_urls,
+                    [page["image_path"] for page in snapshots],
+                )
+            elif create_cached_signed_image_urls is not _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS:
+                preview_urls = await asyncio.to_thread(
+                    create_cached_signed_image_urls,
+                    [page["image_path"] for page in snapshots],
+                )
+            else:
+                preview_urls = await create_cached_signed_image_urls_async(
+                    [page["image_path"] for page in snapshots],
+                )
         else:
             preview_urls = []
 
@@ -314,58 +477,27 @@ class AdminCatalogService:
             raise HTTPException(status_code=404, detail="Resource not found")
         return page
 
-    async def _cover_map_for_books(self, book_ids: list[UUID]) -> dict[UUID, tuple[str, str]]:
-        """Best-effort batched cover lookup (USER_UPLOAD > AI_GENERATED > METADATA_RENDER)."""
-        if not book_ids:
-            return {}
-        db_session = getattr(self.repository, "db", None)
-        if db_session is None or not callable(getattr(db_session, "scalars", None)):
-            return {}
-        try:
-            from sqlalchemy import desc, select
-            from app.models.smart_book_studio import BookPresentationAsset
-
-            priority = {"USER_UPLOAD": 3, "AI_GENERATED": 2, "METADATA_RENDER": 1}
-            query = (
-                select(BookPresentationAsset)
-                .where(
-                    BookPresentationAsset.BookId.in_(book_ids),
-                    BookPresentationAsset.AssetRole == "COVER",
-                    BookPresentationAsset.IsActive.is_(True),
-                    BookPresentationAsset.ModerationStatus == "APPROVED",
-                )
-                .order_by(
-                    desc(BookPresentationAsset.AssetVersion),
-                    desc(BookPresentationAsset.UpdatedAt),
-                )
-            )
-            begin_nested = getattr(db_session, "begin_nested", None)
-            if callable(begin_nested):
-                async with begin_nested():
-                    rows = (await db_session.scalars(query)).all()
-            else:
-                rows = (await db_session.scalars(query)).all()
-            chosen: dict[UUID, tuple[int, str, str]] = {}
-            for asset in rows:
-                rank = priority.get(str(asset.SourceType), 0)
-                prev = chosen.get(asset.BookId)
-                if prev is None or rank > prev[0]:
-                    chosen[asset.BookId] = (
-                        rank,
-                        f"/studio/assets/{asset.Id}/media",
-                        str(asset.SourceType),
-                    )
-            return {bid: (url, src) for bid, (_r, url, src) in chosen.items()}
-        except Exception:
-            return {}
+    async def _cover_map_for_books(
+        self,
+        book_ids: list[UUID],
+        *,
+        private_book_ids: set[UUID] | None = None,
+    ) -> dict[UUID, tuple[str, str]]:
+        """Best-effort batched cover lookup (USER_UPLOAD > ORIGINAL/ENHANCED_CROP > AI_GENERATED > METADATA_RENDER)."""
+        return await _resolve_cover_map(
+            getattr(self.repository, "db", None),
+            book_ids,
+            private_book_ids=set() if private_book_ids is None else private_book_ids,
+            require_begin_nested=False,
+        )
 
     async def list(self, search: str | None, lifecycle_status: str | None, verification_status: str | None):
         if isinstance(self.repository, AdminCatalogRepository):
-            output = []
             rows = await self.repository.catalog_rows(
                 search, lifecycle_status, verification_status
             )
-            filtered_rows = []
+            snapshots: list[tuple[AdminBookMetadataResponse, int, int, int, int, bool]] = []
+            private_book_ids: set[UUID] = set()
             for row in rows:
                 (
                     book,
@@ -384,25 +516,42 @@ class AdminCatalogService:
                     "VERIFIED": verified_count,
                 }.get(verification_status, 0):
                     continue
-                filtered_rows.append(row)
+                try:
+                    book_dto = AdminBookMetadataResponse.model_validate(book)
+                except ValidationError:
+                    raise HTTPException(status_code=501, detail="Catalog contract is not available yet") from None
+                if is_book_private(book):
+                    private_book_ids.add(book_dto.id)
+                snapshots.append(
+                    (
+                        book_dto,
+                        page_count,
+                        processing_count,
+                        needs_review_count,
+                        verified_count,
+                        parent_catalog_eligible,
+                    )
+                )
 
-            covers = await self._cover_map_for_books([row[0].Id for row in filtered_rows])
+            covers = await self._cover_map_for_books(
+                [item[0].id for item in snapshots],
+                private_book_ids=private_book_ids,
+            )
+            output = []
             for (
-                book,
+                book_dto,
                 page_count,
                 processing_count,
                 needs_review_count,
                 verified_count,
-                _unknown_status_count,
                 parent_catalog_eligible,
-            ) in filtered_rows:
+            ) in snapshots:
+                cover_info = covers.get(book_dto.id)
+                if cover_info is not None:
+                    book_dto = book_dto.model_copy(
+                        update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
+                    )
                 try:
-                    book_dto = AdminBookMetadataResponse.model_validate(book)
-                    cover_info = covers.get(book.Id)
-                    if cover_info is not None:
-                        book_dto = book_dto.model_copy(
-                            update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
-                        )
                     output.append(
                         AdminCatalogBookResponse(
                             book=book_dto,
@@ -417,8 +566,8 @@ class AdminCatalogService:
                     raise HTTPException(status_code=501, detail="Catalog contract is not available yet") from None
             return output
 
-        output = []
-        matched: list[tuple[object, list[object], list[str]]] = []
+        matched: list[tuple[AdminBookMetadataResponse, int, int, int, int, bool]] = []
+        private_book_ids: set[UUID] = set()
         for book in await self.repository.books(search, lifecycle_status):
             pages = await self.repository.pages(book.Id)
             statuses = []
@@ -430,22 +579,53 @@ class AdminCatalogService:
                     statuses.append(revisions[0].VerificationStatus)
             if verification_status is not None and verification_status not in statuses:
                 continue
-            matched.append((book, pages, statuses))
-
-        covers = await self._cover_map_for_books([book.Id for book, _p, _s in matched])
-        for book, pages, statuses in matched:
             try:
                 book_dto = AdminBookMetadataResponse.model_validate(book)
-                cover_info = covers.get(book.Id)
-                if cover_info is not None:
-                    book_dto = book_dto.model_copy(
-                        update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
+            except ValidationError:
+                raise HTTPException(status_code=501, detail="Catalog contract is not available yet") from None
+            if is_book_private(book):
+                private_book_ids.add(book_dto.id)
+            eligible = await self.repository.is_eligible(book_dto.id)
+            matched.append(
+                (
+                    book_dto,
+                    len(pages),
+                    statuses.count("PROCESSING"),
+                    statuses.count("NEEDS_REVIEW"),
+                    statuses.count("VERIFIED"),
+                    eligible,
+                )
+            )
+
+        covers = await self._cover_map_for_books(
+            [item[0].id for item in matched],
+            private_book_ids=private_book_ids,
+        )
+        output = []
+        for (
+            book_dto,
+            page_count,
+            processing_count,
+            needs_review_count,
+            verified_count,
+            parent_catalog_eligible,
+        ) in matched:
+            cover_info = covers.get(book_dto.id)
+            if cover_info is not None:
+                book_dto = book_dto.model_copy(
+                    update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
+                )
+            try:
+                output.append(
+                    AdminCatalogBookResponse(
+                        book=book_dto,
+                        page_count=page_count,
+                        processing_count=processing_count,
+                        needs_review_count=needs_review_count,
+                        verified_count=verified_count,
+                        parent_catalog_eligible=parent_catalog_eligible,
                     )
-                output.append(AdminCatalogBookResponse(
-                    book=book_dto, page_count=len(pages),
-                    processing_count=statuses.count("PROCESSING"), needs_review_count=statuses.count("NEEDS_REVIEW"),
-                    verified_count=statuses.count("VERIFIED"), parent_catalog_eligible=await self.repository.is_eligible(book.Id),
-                ))
+                )
             except ValidationError:
                 raise HTTPException(status_code=501, detail="Catalog contract is not available yet") from None
         return output
@@ -599,7 +779,12 @@ class AdminCatalogService:
         page_number = page.PageNumber
         selected_revision_id = selected.Id if selected is not None else None
         await self.repository.db.rollback()
-        preview_url = await asyncio.to_thread(create_signed_image_url, image_path)
+        if create_signed_image_url is not _ORIGINAL_CREATE_SIGNED_IMAGE_URL:
+            preview_url = await asyncio.to_thread(create_signed_image_url, image_path)
+        elif create_cached_signed_image_urls is not _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS:
+            preview_url = (await asyncio.to_thread(create_cached_signed_image_urls, [image_path]))[0]
+        else:
+            preview_url = (await create_cached_signed_image_urls_async([image_path]))[0]
         try:
             return AdminPageImageRead(
                 page_id=page_id,

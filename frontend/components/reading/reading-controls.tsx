@@ -57,7 +57,7 @@ export function ReadingControls({
         aria-label={t("controls.toolbarAria")}
         data-reading-controls
         className={cn(
-          "grid items-stretch gap-1 sm:gap-2 lg:gap-3",
+          "grid grid-cols-3 gap-1.5 sm:gap-2 lg:gap-3",
           retryMode
             ? voiceSettings
               ? "grid-cols-3 @xs:grid-cols-5 @xl:grid-cols-5"

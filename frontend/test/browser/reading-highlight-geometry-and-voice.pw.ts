@@ -791,19 +791,18 @@ test.describe("Vercel Reading Flow Overhaul: Zero-Layout-Shift Highlighting & Vo
     });
 
     // 1. Under LOCAL_VOICE_UNCONFIGURED + default local_only policy:
-    //    Badge stays honestly at idle (neutral slate, NOT fake green "Offline") and never flaps over time.
+    //    Badge resolves deterministically to on-device offline tiers (never cloud) and never flaps over time.
     const badge = page.getByTestId("voice-engine-status-badge");
-    const sttChip = page.getByTestId("voice-engine-stt-chip");
-    const ttsChip = page.getByTestId("voice-engine-tts-chip");
-    await expect(badge).toHaveAttribute("data-stt-tier", "idle");
-    await expect(badge).toHaveAttribute("data-tts-tier", "idle");
-    await expect(sttChip).not.toContainText("Offline");
-    await expect(ttsChip).not.toContainText("Offline");
+    await expect(badge).toHaveAttribute("data-stt-tier", "browser_wasm");
+    await expect(badge).toHaveAttribute(
+      "data-tts-tier",
+      /^(local_offline|browser_wasm)$/,
+    );
+    const initialTtsTier =
+      (await badge.getAttribute("data-tts-tier")) ?? "local_offline";
     await page.waitForTimeout(1_600);
-    await expect(badge).toHaveAttribute("data-stt-tier", "idle");
-    await expect(badge).toHaveAttribute("data-tts-tier", "idle");
-    await expect(sttChip).not.toContainText("Offline");
-    await expect(ttsChip).not.toContainText("Offline");
+    await expect(badge).toHaveAttribute("data-stt-tier", "browser_wasm");
+    await expect(badge).toHaveAttribute("data-tts-tier", initialTtsTier);
 
     // 2. Open Voice Settings -> enable Google fallback -> close dialog
     await page.getByRole("button", { name: "Giọng đọc", exact: true }).click();
@@ -811,7 +810,9 @@ test.describe("Vercel Reading Flow Overhaul: Zero-Layout-Shift Highlighting & Vo
     await expect(dialog).toBeVisible();
 
     await dialog
-      .getByRole("button", { name: /Máy này \+ Google dự phòng/ })
+      .getByRole("button", {
+        name: /Tự động linh hoạt|Máy này \+ Google dự phòng/,
+      })
       .click();
     await dialog.getByRole("button", { name: "Đóng hộp thoại" }).click();
     await expect(dialog).toBeHidden();
@@ -872,6 +873,21 @@ test.describe("Vercel Reading Flow Overhaul: Zero-Layout-Shift Highlighting & Vo
   test("keeps reading controls interactive (non-blocking tts-error) and skips duplicate short TTS roundtrip on 503 LOCAL_VOICE_UNCONFIGURED", async ({
     page,
   }) => {
+    await page.route("**/workers/sherpa-tts-worker.js", (route) =>
+      route.abort(),
+    );
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "speechSynthesis", {
+        configurable: true,
+        value: {
+          getVoices: () => [],
+          speak: () => {},
+          cancel: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+      });
+    });
     const { metrics } = await installHostedVercelReadingSession(page, {
       hostedUnconfigured: true,
       forceTts503: true,

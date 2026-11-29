@@ -174,12 +174,12 @@ test("Progress latest → load periods → old snapshot → reload → child res
     .selectOption("2026-08-01/2026-08-31");
   await expect(page).toHaveURL(/period_start=2026-08-01&period_end=2026-08-31/);
   await expect(
-    page.getByRole("heading", { name: "Chỉ số định dạng cũ" }),
+    page.getByRole("heading", { name: "Chỉ số lưu trữ trước đây" }),
   ).toBeVisible();
   await expect(page.getByText("0 buổi", { exact: true })).toHaveCount(0);
   await page.reload();
   await expect(
-    page.getByRole("heading", { name: "Chỉ số định dạng cũ" }),
+    page.getByRole("heading", { name: "Chỉ số lưu trữ trước đây" }),
   ).toBeVisible();
   await expect(page.getByLabel("Kỳ báo cáo đã lưu")).toHaveValue(
     "2026-08-01/2026-08-31",
@@ -201,7 +201,7 @@ test("Progress latest → load periods → old snapshot → reload → child res
   await expect(page.getByLabel("Kỳ báo cáo đã lưu")).toHaveValue("latest");
   await page.goBack();
   await expect(
-    page.getByRole("heading", { name: "Chỉ số định dạng cũ" }),
+    page.getByRole("heading", { name: "Chỉ số lưu trữ trước đây" }),
   ).toBeVisible();
   expect(errors).toEqual([]);
   expect(base.unexpected).toEqual([]);

@@ -28,15 +28,15 @@ export function PageHeader({
     >
       <div className="min-w-0 max-w-3xl">
         {eyebrow ? (
-          <p className="text-xs font-semibold text-muted sm:text-sm">
+          <p className="text-xs font-bold uppercase tracking-wide text-primary sm:text-sm sm:normal-case sm:tracking-normal sm:text-muted">
             {eyebrow}
           </p>
         ) : null}
-        <h1 className="book-title mt-1 text-2xl text-ink sm:text-3xl lg:text-[40px]">
+        <h1 className="book-title mt-0.5 text-2xl text-ink sm:mt-1 sm:text-[34px]">
           {title}
         </h1>
         {description ? (
-          <p className="mt-1.5 max-w-2xl text-sm leading-5 text-muted sm:mt-2 sm:text-body sm:leading-6">
+          <p className="mt-1 max-w-2xl text-sm leading-5 text-muted sm:mt-2 sm:text-base sm:leading-6">
             {description}
           </p>
         ) : null}
@@ -44,7 +44,7 @@ export function PageHeader({
       {action ? (
         <div
           className={cn(
-            "flex w-full shrink-0 flex-wrap gap-2 sm:w-auto sm:gap-3 max-sm:[&>a]:min-h-11 max-sm:[&>button]:min-h-11",
+            "flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto sm:gap-3 max-sm:[&>a]:min-h-11 max-sm:[&>button]:min-h-11",
             actionClassName,
           )}
         >

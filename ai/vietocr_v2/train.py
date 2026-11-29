@@ -10,6 +10,7 @@ import re
 import shutil
 import unicodedata
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
@@ -26,9 +27,9 @@ logger = logging.getLogger("viread.vietocr.train")
 PROFILES = {
     "FLOW1_EXTERNAL_TRDG": {"flows": {"FLOW2_EXTERNAL", "FLOW2_TRDG"}, "learning_rate": 1e-4, "weight_decay": 5e-4, "image_aug": True,
                              "sample_volume_limits": {"FLOW2_EXTERNAL": (500, 1_000), "FLOW2_TRDG": (20_000, 50_000)}},
-    "FLOW2_ADMIN_VERIFIED": {"flows": {"FLOW1_VERIFIED"}, "learning_rate": 3e-5, "weight_decay": 1e-3, "image_aug": False, "valid_every": 100},
+    "FLOW2_ADMIN_VERIFIED": {"flows": {"FLOW1_VERIFIED"}, "learning_rate": 3e-5, "weight_decay": 1e-3, "image_aug": False, "valid_every": 200},
     # Read/resume compatibility for runs created before the public flow names were corrected.
-    "FLOW1_VERIFIED": {"flows": {"FLOW1_VERIFIED"}, "learning_rate": 3e-5, "weight_decay": 1e-3, "image_aug": False, "valid_every": 100},
+    "FLOW1_VERIFIED": {"flows": {"FLOW1_VERIFIED"}, "learning_rate": 3e-5, "weight_decay": 1e-3, "image_aug": False, "valid_every": 200},
     "FLOW2_EXTERNAL_TRDG": {"flows": {"FLOW2_EXTERNAL", "FLOW2_TRDG"}, "learning_rate": 1e-4, "weight_decay": 5e-4, "image_aug": True},
 }
 
@@ -142,10 +143,10 @@ def _write_annotations(rows, manifest_dir: Path, root: Path, *, vocabulary: str)
     processed_root = root / "preprocessed" / PREPROCESSING_CONFIG["pipeline"]
     train_path, valid_path = root / "train.tsv", root / "validation.tsv"
     for split, target in (("train", train_path), ("validation", valid_path)):
+        split_rows = [row for row in rows if row.split == split]
+        count = len(split_rows)
         with target.open("w", encoding="utf-8", newline="\n") as stream:
-            for row in rows:
-                if row.split != split:
-                    continue
+            for idx, row in enumerate(split_rows, start=1):
                 image = Path(row.image)
                 if not image.is_absolute():
                     image = (manifest_dir / image).resolve()
@@ -158,6 +159,8 @@ def _write_annotations(rows, manifest_dir: Path, root: Path, *, vocabulary: str)
                     preprocess_line_image(image, processed)
                 label = _label_for_locked_vocabulary(row.label, vocabulary)
                 stream.write(f"{processed.as_posix()}\t{label}\n")
+                if idx % 500 == 0 or idx == count:
+                    print(f"Preprocessed {split} crops: {idx}/{count}", flush=True)
     if not train_path.stat().st_size or not valid_path.stat().st_size:
         raise ValueError("training requires both train and validation groups")
     return train_path, valid_path
@@ -256,6 +259,32 @@ def _install_vietocr_numpy_bytes_compatibility(np, cv2) -> None:
     if not hasattr(Image, "ANTIALIAS"):
         Image.ANTIALIAS = Image.Resampling.LANCZOS
 
+    if os.name == "nt":
+        lmdb_mod = getattr(vietocr_dataset, "lmdb", None)
+        current_lmdb_open = getattr(lmdb_mod, "open", None) if lmdb_mod is not None else None
+        if callable(current_lmdb_open) and not getattr(
+            current_lmdb_open, "_viread_windows_lmdb_map_size_compatibility", False
+        ):
+            def windows_safe_lmdb_open(*args, **kwargs):
+                try:
+                    return current_lmdb_open(*args, **kwargs)
+                except Exception as exc:
+                    fallback_mb = max(64, int(os.getenv("VIREAD_WINDOWS_LMDB_MAP_SIZE_MB", "512")))
+                    fallback_bytes = fallback_mb * 1024 * 1024
+                    requested_map_size = kwargs.get("map_size")
+                    if (
+                        "paging file is too small" in str(exc).lower()
+                        and isinstance(requested_map_size, int)
+                        and requested_map_size > fallback_bytes
+                    ):
+                        retry_kwargs = dict(kwargs)
+                        retry_kwargs["map_size"] = fallback_bytes
+                        return current_lmdb_open(*args, **retry_kwargs)
+                    raise
+
+            windows_safe_lmdb_open._viread_windows_lmdb_map_size_compatibility = True
+            lmdb_mod.open = windows_safe_lmdb_open
+
     current_validator = vietocr_dataset.checkImageIsValid
     if not getattr(current_validator, "_viread_numpy_bytes_compatibility", False):
         def check_image_is_valid(image_bytes):
@@ -342,6 +371,8 @@ def _install_vietocr_numpy_bytes_compatibility(np, cv2) -> None:
     if not getattr(current_data_gen, "_viread_partial_bucket_batches", False):
         def data_gen(trainer, lmdb_path, data_root, annotation,
                      masked_language_model=True, transform=None):
+            if lmdb_path and data_root and not Path(lmdb_path).is_absolute():
+                lmdb_path = str(Path(data_root) / lmdb_path)
             dataset = vietocr_dataloader.OCRDataset(
                 lmdb_path=lmdb_path,
                 root_dir=data_root,
@@ -362,6 +393,66 @@ def _install_vietocr_numpy_bytes_compatibility(np, cv2) -> None:
 
         data_gen._viread_partial_bucket_batches = True
         vietocr_trainer.Trainer.data_gen = data_gen
+
+
+_install_vietocr_compatibility = _install_vietocr_numpy_bytes_compatibility
+
+
+@contextmanager
+def _vietocr_sdpa_math_context(torch: Any, enabled: bool = True):
+    """Force PyTorch 2.x MATH SDPA kernel under CUDA AMP for Turing GPUs (sm_75).
+
+    VietOCR's ``LanguageTransformer.forward`` mixes a ``float32`` ``tgt_mask`` and
+    a ``bool`` ``tgt_key_padding_mask`` under ``torch.autocast`` FP16, which
+    triggers SDPA kernel ``AcceleratorError`` on Turing GPUs unless routed through
+    ``SDPBackend.MATH``.
+    """
+    if not enabled:
+        yield
+        return
+    attention_mod = getattr(getattr(torch, "nn", None), "attention", None)
+    sdpa_kernel = getattr(attention_mod, "sdpa_kernel", None)
+    sdp_backend = getattr(attention_mod, "SDPBackend", None)
+    math_backend = getattr(sdp_backend, "MATH", None)
+    if callable(sdpa_kernel) and math_backend is not None:
+        with sdpa_kernel(math_backend):
+            yield
+        return
+    yield
+
+
+def _is_cuda_accelerator_error(torch: Any, exc: BaseException) -> bool:
+    oom_cls = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
+    if isinstance(oom_cls, type) and issubclass(oom_cls, BaseException) and isinstance(exc, oom_cls):
+        return False
+    accel_cls = getattr(torch, "AcceleratorError", None)
+    if isinstance(accel_cls, type) and issubclass(accel_cls, BaseException) and isinstance(exc, accel_cls):
+        return True
+    if isinstance(exc, RuntimeError):
+        detail = f"{type(exc).__name__}: {exc}".lower()
+        if "acceleratorerror" in detail or "cuda error" in detail:
+            return True
+    return False
+
+
+def _recover_cuda_after_amp_error(torch: Any) -> None:
+    cuda_mod = getattr(torch, "cuda", None)
+    if cuda_mod is None:
+        return
+    is_available = getattr(cuda_mod, "is_available", None)
+    if callable(is_available):
+        try:
+            if not is_available():
+                return
+        except Exception:
+            pass
+    for method_name in ("synchronize", "empty_cache"):
+        fn = getattr(cuda_mod, method_name, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
 
 
 def _store_best_model(torch, model, run_dir: Path) -> tuple[Path, str]:
@@ -393,6 +484,17 @@ def _should_resume(requested: bool, checkpoint_path: Path, run_dir: Path) -> boo
             raise FileNotFoundError("best validation weights exist but the resumable checkpoint is missing")
         return False
     return requested
+
+
+def _parse_version_tuple(raw: str) -> tuple[int, ...]:
+    base = str(raw).split("+", 1)[0].strip()
+    parts: list[int] = []
+    for segment in base.split("."):
+        match = re.match(r"^(\d+)", segment.strip())
+        if not match:
+            break
+        parts.append(int(match.group(1)))
+    return tuple(parts)
 
 
 def prepare_vietocr_training_runtime() -> dict[str, str | bool]:
@@ -439,7 +541,8 @@ def prepare_vietocr_training_runtime() -> dict[str, str | bool]:
     imgaug_version = package_version("imgaug")
     prefetch_generator_version = package_version("prefetch-generator")
     pillow_version = package_version("Pillow")
-    if np.__version__ not in {"1.26.4", "2.3.5", "2.4.6"}:
+    np_ver = _parse_version_tuple(np.__version__)
+    if not ((len(np_ver) >= 2 and np_ver[0] == 1 and np_ver[1] == 26) or (len(np_ver) >= 1 and np_ver[0] == 2)):
         raise RuntimeError(f"COLAB_NUMPY_VERSION_MISMATCH:{np.__version__}")
     if vietocr_version != "0.3.12" or imgaug_version != "0.4.0":
         raise RuntimeError(
@@ -447,11 +550,14 @@ def prepare_vietocr_training_runtime() -> dict[str, str | bool]:
         )
     if prefetch_generator_version != "1.0.1":
         raise RuntimeError(f"PREFETCH_GENERATOR_VERSION_MISMATCH:{prefetch_generator_version}")
-    if torch_version != "2.14.1" or torchvision_version != "0.29.1":
+    torch_ver = _parse_version_tuple(torch_version)
+    tv_ver = _parse_version_tuple(torchvision_version)
+    if torch_ver < (2, 0) or tv_ver < (0, 15):
         raise RuntimeError(
             f"COLAB_TORCH_VERSION_MISMATCH:{torch_version}/{torchvision_version}"
         )
-    if np.__version__ in {"2.3.5", "2.4.6"} and package_version("opencv-python") != "4.13.0.92":
+    cv2_ver = _parse_version_tuple(cv2.__version__)
+    if not cv2_ver or cv2_ver[0] != 4:
         raise RuntimeError(f"COLAB_OPENCV_VERSION_MISMATCH:{cv2.__version__}")
     return {
         "numpy_version": np.__version__,
@@ -586,7 +692,14 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
     train_batches_per_epoch = len(trainer.train_gen)
     if train_batches_per_epoch < 1:
         raise ValueError("VietOCR training dataset produced no width-compatible batches")
-    freeze_steps = min(freeze_epochs * train_batches_per_epoch, total_steps - 1)
+    freeze_steps = max(
+        1,
+        min(
+            freeze_epochs * train_batches_per_epoch,
+            max(200, int(total_steps * 0.20)),
+            total_steps - 1,
+        ),
+    )
     cnn_parameters = list(trainer.model.cnn.parameters())
     cnn_ids = {id(parameter) for parameter in cnn_parameters}
     decoder_parameters = [parameter for parameter in trainer.model.parameters() if id(parameter) not in cnn_ids]
@@ -640,7 +753,10 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
             trainer.scheduler = scheduler
         trainer.optimizer.load_state_dict(saved["optimizer_state"])
         trainer.scheduler.load_state_dict(saved["scheduler_state"])
-        if saved.get("scaler_state"):
+        if saved.get("amp_enabled") is False:
+            amp_enabled = False
+            scaler = torch.amp.GradScaler("cuda", enabled=False)
+        elif saved.get("scaler_state"):
             scaler.load_state_dict(saved["scaler_state"])
         validation_loss = saved.get("validation_loss")
         stored_step0_loss = saved.get("step0_validation_loss")
@@ -675,7 +791,8 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
         else:
             # Older resumable checkpoints did not save a best model. Revalidate
             # the exact resumed weights and use them as the starting best.
-            validation_loss = float(trainer.validate())
+            with _vietocr_sdpa_math_context(torch, enabled=(cfg["device"] == "cuda")):
+                validation_loss = float(trainer.validate())
             if not __import__("math").isfinite(validation_loss):
                 raise ValueError("resumed model validation loss is non-finite")
             best_validation_loss = validation_loss
@@ -692,7 +809,8 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
     if not resume:
         # Evaluate the untouched parent at step=0 so best-checkpoint selection
         # never exports weights worse on validation loss than the parent.
-        validation_loss = float(trainer.validate())
+        with _vietocr_sdpa_math_context(torch, enabled=(cfg["device"] == "cuda")):
+            validation_loss = float(trainer.validate())
         if not __import__("math").isfinite(validation_loss):
             raise ValueError("initial parent model validation loss is non-finite")
         step0_validation_loss = validation_loss
@@ -709,32 +827,58 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
                 trainer.optimizer, T_max=max(1, total_steps - step), eta_min=1e-7,
             )
             stage = "unfreeze_all"
+            evals_without_improvement = 0
         try:
             batch = next(iterator)
         except StopIteration:
             iterator = iter(trainer.train_gen)
             batch = next(iterator)
-        trainer.model.train()
-        if stage == "freeze_vgg":
-            trainer.model.cnn.eval()
         batch = trainer.batch_to_device(batch)
-        with torch.autocast(device_type=cfg["device"], dtype=torch.float16, enabled=amp_enabled):
-            outputs = trainer.model(batch["img"], batch["tgt_input"], tgt_key_padding_mask=batch["tgt_padding_mask"])
-            outputs = outputs.reshape(-1, outputs.size(2))
-            targets = batch["tgt_output"].reshape(-1)
-            loss = trainer.criterion(outputs, targets)
-        trainer.optimizer.zero_grad(set_to_none=True)
-        scaler.scale(loss).backward()
-        scaler.unscale_(trainer.optimizer)
-        torch.nn.utils.clip_grad_norm_((p for p in trainer.model.parameters() if p.requires_grad), 1.0)
-        scaler.step(trainer.optimizer)
-        scaler.update()
+        while True:
+            trainer.model.train()
+            if stage == "freeze_vgg":
+                trainer.model.cnn.eval()
+            trainer.optimizer.zero_grad(set_to_none=True)
+            try:
+                with (
+                    _vietocr_sdpa_math_context(torch, enabled=amp_enabled),
+                    torch.autocast(device_type=cfg["device"], dtype=torch.float16, enabled=amp_enabled),
+                ):
+                    outputs = trainer.model(
+                        batch["img"],
+                        batch["tgt_input"],
+                        tgt_key_padding_mask=batch["tgt_padding_mask"],
+                    )
+                    outputs = outputs.reshape(-1, outputs.size(2))
+                    targets = batch["tgt_output"].reshape(-1)
+                    loss = trainer.criterion(outputs, targets)
+                scaler.scale(loss).backward()
+                scaler.unscale_(trainer.optimizer)
+                torch.nn.utils.clip_grad_norm_(
+                    (p for p in trainer.model.parameters() if p.requires_grad), 1.0
+                )
+                scaler.step(trainer.optimizer)
+                scaler.update()
+                break
+            except BaseException as exc:
+                if not (amp_enabled and _is_cuda_accelerator_error(torch, exc)):
+                    raise
+                logger.warning(
+                    "CUDA AMP FP16 encountered %s (%s); disabling AMP and retrying current batch in FP32",
+                    type(exc).__name__,
+                    exc,
+                )
+                trainer.optimizer.zero_grad(set_to_none=True)
+                amp_enabled = False
+                scaler = torch.amp.GradScaler("cuda", enabled=False)
+                _recover_cuda_after_amp_error(torch)
         trainer.scheduler.step()
         step += 1
         trainer.iter = step
         validated = step % int(cfg["trainer"]["valid_every"]) == 0 or step == total_steps
         if validated:
-            validation_loss = float(trainer.validate())
+            with _vietocr_sdpa_math_context(torch, enabled=(cfg["device"] == "cuda")):
+                validation_loss = float(trainer.validate())
             if not __import__("math").isfinite(validation_loss):
                 raise ValueError("validation loss became non-finite; candidate training stopped")
             if best_validation_loss is None or validation_loss < best_validation_loss:
@@ -744,11 +888,15 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
                 evals_without_improvement = 0
             else:
                 evals_without_improvement += 1
-                if early_stopping_patience > 0 and evals_without_improvement >= early_stopping_patience:
+                if (
+                    stage == "unfreeze_all"
+                    and early_stopping_patience > 0
+                    and evals_without_improvement >= early_stopping_patience
+                ):
                     early_stopped = True
         if step % 100 == 0 or step == total_steps or validated:
             state = {"model_family": ORIGINAL_MODEL_FAMILY, "profile": profile, "step": step,
-                     "stage": stage,
+                     "stage": stage, "amp_enabled": amp_enabled,
                      "parent_checkpoint_sha256": parent_hash, "manifest_sha256": dataset_version_sha256.lower(),
                      "local_manifest_sha256": sha256_file(manifest),
                      "config_sha256": effective_config_sha, "architecture_sha256": architecture_sha,

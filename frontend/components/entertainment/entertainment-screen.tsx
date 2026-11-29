@@ -3,11 +3,16 @@
 import Image from "next/image";
 import {
   ArrowRight,
+  BookHeart,
   BookOpen,
   Brain,
   Coffee,
+  Ear,
+  Flower2,
   HelpCircle,
+  Mic,
   Music2,
+  Play,
   Sparkles,
   Volume2,
   VolumeX,
@@ -18,21 +23,48 @@ import {
   useContext,
   useEffect,
   useId,
+  useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 
+import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
+import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { ToyCannon } from "@/components/entertainment/sentence-shooter/toy-cannon";
+import { TaiThinhEarTrainerModal } from "@/components/entertainment/tai-thinh-ear-trainer-modal";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
-import { AppStoreContext } from "@/components/providers/app-store-provider";
+import {
+  AppStoreContext,
+  areEquivalentChildProfiles,
+} from "@/components/providers/app-store-provider";
+import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
+import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
+import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { createAdaptiveLearningService } from "@/lib/api/adaptive-learning-service";
 import { createChildService } from "@/lib/api/child-service";
+import {
+  createRegionalPhoneticService,
+  type RegionalPhoneticService,
+} from "@/lib/api/regional-phonetics-service";
+import {
+  createVocabularyNotebookService,
+  type VocabularyNotebookListDTO,
+  type VocabularyNotebookService,
+} from "@/lib/api/vocabulary-notebook-service";
+import { appendAutoplayParam } from "@/lib/entertainment/autopilot";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
+import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { cn } from "@/lib/utils/cn";
+import { usePhonemeGardenTranslations } from "@/messages/features/phoneme_garden";
+import { useRegionalDialectTranslations } from "@/messages/features/regional_dialect";
+import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
 import type {
   CrossGameRecommendationDTO,
   EntertainmentRecommendationsDTO,
@@ -44,6 +76,8 @@ const ONBOARDING_STORAGE_KEY = "viread:entertainment-v4-onboarding-done";
 
 interface Props {
   readonly initialRecommendations?: EntertainmentRecommendationsDTO | null;
+  readonly vocabularyService?: VocabularyNotebookService;
+  readonly regionalPhoneticService?: RegionalPhoneticService;
 }
 
 function ViReadMascot({ reducedMotion }: { readonly reducedMotion: boolean }) {
@@ -51,11 +85,11 @@ function ViReadMascot({ reducedMotion }: { readonly reducedMotion: boolean }) {
     <div
       aria-hidden="true"
       className={cn(
-        "relative grid size-14 shrink-0 place-items-center rounded-2xl border-2 border-amber-200 bg-gradient-to-br from-amber-50 via-yellow-50 to-sky-100 shadow-sm sm:size-20 sm:rounded-3xl",
+        "relative grid size-20 shrink-0 place-items-center rounded-3xl border-2 border-amber-200 bg-gradient-to-br from-amber-50 via-yellow-50 to-sky-100 shadow-sm",
         !reducedMotion && "transition-transform duration-300 hover:scale-105",
       )}
     >
-      <svg className="size-11 sm:size-16" viewBox="0 0 80 80" fill="none">
+      <svg className="size-16" viewBox="0 0 80 80" fill="none">
         <circle cx="40" cy="44" r="24" fill="#F59E0B" />
         <ellipse cx="40" cy="52" rx="15" ry="14" fill="#FEF3C7" />
         <polygon points="22,26 30,14 34,27" fill="#D97706" />
@@ -87,10 +121,10 @@ function MemoryPreviewIllustration({
   return (
     <div
       aria-hidden="true"
-      className="flex min-h-32 flex-col items-center justify-center gap-2.5 rounded-card bg-gradient-to-br from-emerald-50 via-teal-50 to-amber-50 p-3.5 sm:min-h-52 sm:gap-4 sm:p-6"
+      className="flex min-h-52 flex-col items-center justify-center gap-4 rounded-card bg-gradient-to-br from-emerald-50 via-teal-50 to-amber-50 p-6"
     >
       <svg
-        className="h-20 w-full max-w-[240px] sm:h-32 sm:max-w-[260px]"
+        className="h-32 w-full max-w-[260px]"
         viewBox="0 0 260 128"
         fill="none"
       >
@@ -180,26 +214,91 @@ function HubSelectedChildSync({
   readonly onChildReady: (child: ChildProfileDTO) => void;
 }) {
   const { state } = useValidatedSelectedChild();
+  const readyChild = state.status === "ready" ? state.child : null;
 
   useEffect(() => {
-    if (state.status === "ready") {
-      onChildReady(state.child);
+    if (readyChild) {
+      onChildReady(readyChild);
     }
-  }, [onChildReady, state]);
+  }, [onChildReady, readyChild]);
 
   return null;
 }
 
 export function EntertainmentScreen({
   initialRecommendations = null,
+  vocabularyService,
+  regionalPhoneticService,
 }: Props = {}) {
-  const t = useTranslations("entertainment");
   const isMobile = useIsMobileViewport();
+  const tRaw = useTranslations("entertainment");
+  const tGlossary = useWordGlossaryTranslations();
+  const tDialect = useRegionalDialectTranslations();
+  const tGarden = usePhonemeGardenTranslations();
+  const resolvedVocabService = useMemo(
+    () => vocabularyService ?? createVocabularyNotebookService(),
+    [vocabularyService],
+  );
+  const resolvedDialectService = useMemo(
+    () => regionalPhoneticService ?? createRegionalPhoneticService(),
+    [regionalPhoneticService],
+  );
+  const [earTrainerOpen, setEarTrainerOpen] = useState(false);
+  const teacherPersona = useTeacherPersona();
+  const t = useCallback(
+    (
+      key: string,
+      params?: Record<string, string | number>,
+      defaultValue?: string,
+    ) =>
+      adaptTextToTeacherPersona(
+        tRaw(key, params, defaultValue),
+        teacherPersona.gender,
+      ),
+    [tRaw, teacherPersona.gender],
+  );
+  const tCommon = useTranslations("common");
   const childSelectId = useId();
   const appStore = useContext(AppStoreContext);
+  const appStoreRef = useRef(appStore);
+  const hasAppStore = appStore !== null;
   const appServices = useContext(AppServicesContext);
-  const { reducedMotion, calmSound, toggleReducedMotion, toggleCalmSound } =
-    useEntertainmentPreferences();
+
+  useEffect(() => {
+    appStoreRef.current = appStore;
+  }, [appStore]);
+  const speechPlayer = useSpeechPlayer();
+  const speechPlayerRef = useRef(speechPlayer);
+  const {
+    reducedMotion,
+    calmSound,
+    autoPlayFlow,
+    autopilotEnabled,
+    toggleReducedMotion,
+    toggleCalmSound,
+    toggleAutoPlayFlow,
+  } = useEntertainmentPreferences();
+
+  useEffect(() => {
+    speechPlayerRef.current = speechPlayer;
+  }, [speechPlayer]);
+
+  useEffect(() => {
+    return () => {
+      speechPlayerRef.current.stop();
+    };
+  }, []);
+
+  function handleSpeakFocusWord(word: string) {
+    const cleaned = word.trim();
+    if (!cleaned || !calmSound) return;
+    void speechPlayer
+      .play(cleaned, {
+        wordSample: true,
+        bypassSessionLock: true,
+      })
+      .catch(() => undefined);
+  }
 
   const [childrenList, setChildrenList] = useState<readonly ChildProfileDTO[]>(
     [],
@@ -210,6 +309,12 @@ export function EntertainmentScreen({
   const [fallbackChildId, setFallbackChildId] = useState<string | null>(null);
   const [fetchedRecommendations, setFetchedRecommendations] =
     useState<EntertainmentRecommendationsDTO | null>(null);
+  const [loadingRecsForChildId, setLoadingRecsForChildId] = useState<
+    string | null
+  >(null);
+  const [notebookData, setNotebookData] =
+    useState<VocabularyNotebookListDTO | null>(null);
+  const [notebookDrawerOpen, setNotebookDrawerOpen] = useState(false);
 
   const storedShowOnboarding = useSyncExternalStore(
     emptySubscribe,
@@ -235,9 +340,11 @@ export function EntertainmentScreen({
 
   const handleValidatedChildReady = useCallback((child: ChildProfileDTO) => {
     setValidatedChild((current) =>
-      current?.id === child.id ? current : child,
+      areEquivalentChildProfiles(current, child) ? current : child,
     );
   }, []);
+
+  const hasInitialRecommendations = initialRecommendations !== null;
 
   useEffect(() => {
     let active = true;
@@ -249,15 +356,24 @@ export function EntertainmentScreen({
         if (!active) return;
         setChildrenList(children);
         if (!children.length) return;
-        const currentSelected = appStore?.selectedChildId ?? null;
+        const store = appStoreRef.current;
+        const currentSelected = store?.selectedChildId ?? null;
         if (currentSelected) {
+          const matchedSelected =
+            children.find((item) => item.id === currentSelected) ?? null;
+          if (matchedSelected) {
+            store?.setValidatedSelectedChild(matchedSelected);
+            hydrateTeacherVoiceFromChildProfile(matchedSelected);
+          }
           return;
         }
-        if (appStore) {
-          appStore.selectChild(children[0].id);
-          appStore.setValidatedSelectedChild(children[0]);
-        } else if (!initialRecommendations) {
+        if (store) {
+          store.selectChild(children[0].id);
+          store.setValidatedSelectedChild(children[0]);
+          hydrateTeacherVoiceFromChildProfile(children[0]);
+        } else if (!hasInitialRecommendations) {
           setFallbackChildId(children[0].id);
+          hydrateTeacherVoiceFromChildProfile(children[0]);
         }
       } catch {
         // Gracefully remain in calm static child-first hub when unauthenticated or offline.
@@ -268,7 +384,7 @@ export function EntertainmentScreen({
     return () => {
       active = false;
     };
-  }, [appServices?.childService, appStore, initialRecommendations]);
+  }, [appServices?.childService, hasAppStore, hasInitialRecommendations]);
 
   useEffect(() => {
     const targetChildId = appStore?.selectedChildId ?? fallbackChildId;
@@ -282,14 +398,23 @@ export function EntertainmentScreen({
 
     let active = true;
     async function loadAdaptiveRecommendations(childId: string) {
+      setLoadingRecsForChildId(childId);
       try {
-        const recs =
-          await createAdaptiveLearningService().getRecommendations(childId);
+        const recs = await createAdaptiveLearningService().getRecommendations(
+          childId,
+          teacherPersona.gender,
+        );
         if (active) {
           setFetchedRecommendations(recs);
         }
       } catch {
         // Gracefully keep static child-first hub if adaptive recommendations are unavailable.
+      } finally {
+        if (active) {
+          setLoadingRecsForChildId((current) =>
+            current === childId ? null : current,
+          );
+        }
       }
     }
 
@@ -297,7 +422,71 @@ export function EntertainmentScreen({
     return () => {
       active = false;
     };
-  }, [appStore?.selectedChildId, fallbackChildId, initialRecommendations]);
+  }, [
+    appStore?.selectedChildId,
+    fallbackChildId,
+    initialRecommendations,
+    teacherPersona.gender,
+  ]);
+
+  useEffect(() => {
+    if (!activeChildId) return;
+    const childId = activeChildId;
+    let active = true;
+    let controller: AbortController | null = null;
+
+    const refreshOnReturn = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      controller?.abort();
+      const nextController = new AbortController();
+      controller = nextController;
+      void createAdaptiveLearningService()
+        .getRecommendations(childId, teacherPersona.gender, {
+          bypassCache: true,
+          signal: nextController.signal,
+        })
+        .then((recs) => {
+          if (active && !nextController.signal.aborted) {
+            setFetchedRecommendations(recs);
+          }
+        })
+        .catch(() => undefined);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        refreshOnReturn();
+      }
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        refreshOnReturn();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      active = false;
+      controller?.abort();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [activeChildId, teacherPersona.gender]);
+
+  useEffect(() => {
+    if (!activeChildId) return;
+    const controller = new AbortController();
+    void resolvedVocabService
+      .listNotebook(activeChildId, 20, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setNotebookData(data);
+        }
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [activeChildId, resolvedVocabService]);
 
   const recommendations =
     fetchedRecommendations &&
@@ -307,6 +496,19 @@ export function EntertainmentScreen({
           (!activeChildId || initialRecommendations.child_id === activeChildId)
         ? initialRecommendations
         : null;
+  const isLoadingRecommendations =
+    Boolean(activeChildId) &&
+    loadingRecsForChildId === activeChildId &&
+    !recommendations;
+  const recommendationsProgress = useAiProgress({
+    active: isLoadingRecommendations,
+    expectedDurationMs: 5_000,
+    stages: [
+      { atPct: 0, label: tCommon("aiProgress.analyzing") },
+      { atPct: 45, label: tCommon("aiProgress.loadingRecommendations") },
+      { atPct: 85, label: tCommon("aiProgress.finalizing") },
+    ],
+  });
 
   function handleSelectChild(nextChildId: string) {
     if (!nextChildId) return;
@@ -322,6 +524,7 @@ export function EntertainmentScreen({
     }
     if (matched) {
       setValidatedChild(matched);
+      hydrateTeacherVoiceFromChildProfile(matched, { force: true });
     }
   }
 
@@ -341,7 +544,114 @@ export function EntertainmentScreen({
       item,
     ]),
   );
+  const activeChildNotebook =
+    notebookData && (!activeChildId || notebookData.child_id === activeChildId)
+      ? notebookData
+      : null;
+  const notebookBonusWords = useMemo(() => {
+    if (!activeChildNotebook) return [];
+    const difficultNormSet = new Set(
+      (recommendations?.focus_difficult_words ?? []).map((w) =>
+        w.trim().toLowerCase(),
+      ),
+    );
+    const candidates = activeChildNotebook.storytelling_words?.length
+      ? activeChildNotebook.storytelling_words
+      : activeChildNotebook.items.map((item) => item.word);
+    return candidates
+      .filter(
+        (w) =>
+          Boolean(w.trim()) && !difficultNormSet.has(w.trim().toLowerCase()),
+      )
+      .slice(0, 3);
+  }, [activeChildNotebook, recommendations?.focus_difficult_words]);
+
   const primaryRec = recommendations?.primary_recommendation ?? null;
+  const dueFocusWords = recommendations?.focus_difficult_words ?? [];
+  const baseFocusWordsForLaunch = primaryRec?.target_words.length
+    ? primaryRec.target_words
+    : dueFocusWords;
+  const focusWordsForLaunch = Array.from(
+    new Set([...baseFocusWordsForLaunch, ...notebookBonusWords]),
+  );
+  const pictureFocusWords = Array.from(
+    new Set([
+      ...(recommendationByGame.get("PICTURE_DESCRIPTION")?.target_words ?? []),
+      ...dueFocusWords,
+      ...notebookBonusWords,
+    ]),
+  ).slice(0, 5);
+  const pictureCardHref = pictureFocusWords.length
+    ? `/entertainment/picture-description?focus=${encodeURIComponent(
+        pictureFocusWords.join(","),
+      )}`
+    : "/entertainment/picture-description";
+  const shooterFocusWords = Array.from(
+    new Set([
+      ...(recommendationByGame.get("SENTENCE_SHOOTER")?.target_words ?? []),
+      ...dueFocusWords,
+    ]),
+  ).slice(0, 5);
+  const shooterCardHref = shooterFocusWords.length
+    ? `/entertainment/sentence-shooter?focus=${encodeURIComponent(
+        shooterFocusWords.join(","),
+      )}`
+    : "/entertainment/sentence-shooter";
+  const karaokeFocusWords = Array.from(
+    new Set([
+      ...(recommendationByGame.get("KARAOKE")?.target_words ?? []),
+      ...dueFocusWords,
+    ]),
+  ).slice(0, 5);
+  const karaokeCardHref = karaokeFocusWords.length
+    ? `/karaoke?focus=${encodeURIComponent(karaokeFocusWords.join(","))}`
+    : "/karaoke";
+  const karaokeMagicChantHref = (() => {
+    const params = new URLSearchParams();
+    params.set("mode", "magic-chant");
+    if (dueFocusWords.length > 0) {
+      params.set("focus", dueFocusWords.slice(0, 5).join(","));
+    }
+    if (autopilotEnabled) {
+      params.set("autopilot", "1");
+    }
+    return `/karaoke?${params.toString()}`;
+  })();
+  const memoryFocusWords = Array.from(
+    new Set([
+      ...(recommendationByGame.get("MEMORY_GAME")?.target_words ?? []),
+      ...dueFocusWords,
+      ...notebookBonusWords,
+    ]),
+  ).slice(0, 5);
+  const memoryCardHref = memoryFocusWords.length
+    ? `/entertainment/memory-game?focus=${encodeURIComponent(
+        memoryFocusWords.join(","),
+      )}`
+    : "/entertainment/memory-game";
+  const magicQuestHref = (() => {
+    const params = new URLSearchParams();
+    params.set("mode", "magic-quest");
+    if (dueFocusWords.length > 0) {
+      params.set("focus", dueFocusWords.slice(0, 5).join(","));
+    }
+    if (autopilotEnabled) {
+      params.set("autopilot", "1");
+    }
+    return `/entertainment/sentence-shooter?${params.toString()}`;
+  })();
+  const autopilotHref = (() => {
+    if (!primaryRec) return null;
+    const baseHref = primaryRec.href;
+    const sep = baseHref.includes("?") ? "&" : "?";
+    const params: string[] = ["autopilot=1"];
+    if (focusWordsForLaunch.length && !baseHref.includes("focus=")) {
+      params.push(
+        `focus=${encodeURIComponent(focusWordsForLaunch.slice(0, 4).join(","))}`,
+      );
+    }
+    return `${baseHref}${sep}${params.join("&")}`;
+  })();
   const activeStep = ONBOARDING_STEP_KEYS[onboardingStep];
   const displayChild =
     childrenList.find((item) => item.id === activeChildId) ??
@@ -357,6 +667,8 @@ export function EntertainmentScreen({
         "activity-library mx-auto flex w-full max-w-[1140px] flex-col gap-3.5 pb-4 sm:gap-5 sm:pb-8",
         reducedMotion && "motion-reduce",
       )}
+      data-auto-play-flow={autoPlayFlow ? "true" : "false"}
+      data-autopilot={autopilotEnabled ? "true" : "false"}
       data-calm-sound={calmSound ? "true" : "false"}
       data-reduced-motion={reducedMotion ? "true" : "false"}
       data-sound-muted={calmSound ? "false" : "true"}
@@ -365,9 +677,9 @@ export function EntertainmentScreen({
         <HubSelectedChildSync onChildReady={handleValidatedChildReady} />
       ) : null}
 
-      <header className="flex flex-col gap-2.5 border-b border-border pb-3.5 sm:flex-row sm:items-end sm:justify-between sm:gap-3 sm:pb-5">
+      <header className="flex flex-col gap-3 border-b border-border pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-xs font-bold tracking-wide text-primary uppercase sm:text-sm">
+          <p className="text-sm font-bold tracking-wide text-primary uppercase">
             {t("hub.eyebrow")}
           </p>
           <h1 className="book-title mt-0.5 text-2xl text-ink sm:mt-1 sm:text-4xl">
@@ -382,7 +694,7 @@ export function EntertainmentScreen({
           }
         >
           {childrenList.length > 1 ? (
-            <div className={isMobile ? "w-full" : "min-w-52"}>
+            <div className={isMobile ? "w-full" : "min-w-0 sm:min-w-52"}>
               <label className="sr-only" htmlFor={childSelectId}>
                 {t("hub.selectChildLabel")}
               </label>
@@ -408,7 +720,23 @@ export function EntertainmentScreen({
 
           <div className="flex flex-wrap items-center gap-2">
             <Button
+              aria-pressed={autoPlayFlow}
+              className="min-h-11 sm:min-h-12 sm:px-4"
+              data-testid="hub-autopilot-toggle"
+              fullWidth={false}
+              onClick={toggleAutoPlayFlow}
+              size={isMobile ? "touch" : "compact"}
+              type="button"
+              variant={autoPlayFlow ? "secondary" : "quiet"}
+            >
+              <Mic aria-hidden="true" className="size-4" />
+              {autoPlayFlow
+                ? t("hub.autoPlayFlowOn")
+                : t("hub.autoPlayFlowOff")}
+            </Button>
+            <Button
               aria-pressed={!calmSound}
+              className="min-h-11 sm:min-h-12 sm:px-4"
               fullWidth={false}
               onClick={toggleCalmSound}
               size={isMobile ? "touch" : "compact"}
@@ -424,6 +752,7 @@ export function EntertainmentScreen({
             </Button>
             <Button
               aria-pressed={reducedMotion}
+              className="min-h-11 sm:min-h-12 sm:px-4"
               fullWidth={false}
               onClick={toggleReducedMotion}
               size={isMobile ? "touch" : "compact"}
@@ -435,7 +764,45 @@ export function EntertainmentScreen({
                 ? t("hub.reducedMotionActive")
                 : t("hub.reduceMotion")}
             </Button>
+            {activeChildId ? (
+              <Button
+                className="min-h-11 sm:min-h-12 sm:px-4"
+                data-testid="hub-open-vocabulary-notebook-btn"
+                fullWidth={false}
+                onClick={() => setNotebookDrawerOpen(true)}
+                size={isMobile ? "touch" : "compact"}
+                type="button"
+                variant="secondary"
+              >
+                <BookHeart
+                  aria-hidden="true"
+                  className="size-4 text-amber-700"
+                />
+                {activeChildNotebook && activeChildNotebook.total > 0
+                  ? tGlossary("hubNotebookButton", {
+                      count: activeChildNotebook.total,
+                    })
+                  : tGlossary("hubNotebookButtonEmpty")}
+              </Button>
+            ) : null}
+            {activeChildId ? (
+              <ButtonLink
+                className="min-h-11 sm:min-h-12 sm:px-4"
+                data-testid="hub-open-phoneme-garden-link"
+                fullWidth={false}
+                href={`/achievements?childId=${encodeURIComponent(activeChildId)}`}
+                size={isMobile ? "touch" : "compact"}
+                variant="secondary"
+              >
+                <Flower2
+                  aria-hidden="true"
+                  className="size-4 text-emerald-700"
+                />
+                {tGarden("hubHeaderBadge")}
+              </ButtonLink>
+            ) : null}
             <Button
+              className="min-h-11 sm:min-h-12 sm:px-4"
               fullWidth={false}
               onClick={() => {
                 setOnboardingStep(0);
@@ -453,132 +820,230 @@ export function EntertainmentScreen({
       </header>
 
       {/* Mascot Guide & Gentle Adaptive Recommendation */}
-      <div className="flex flex-col gap-3.5 rounded-card border border-amber-200 bg-gradient-to-r from-amber-50/90 via-cream to-sky/60 p-4 sm:flex-row sm:items-center sm:gap-4 sm:p-6">
-        <ViReadMascot reducedMotion={reducedMotion} />
-        <div className="min-w-0 flex-1 space-y-1.5 sm:space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-extrabold text-amber-800 shadow-xs">
-              <Sparkles aria-hidden="true" className="size-3.5" />
-              {t("hub.mascotBadge")}
-            </span>
-            {profileBadgeAlias && profileBadgeGrade !== null ? (
-              <span
-                className="rounded-full bg-white/80 px-3 py-1 text-xs font-semibold text-muted"
-                data-testid="hub-active-child-badge"
-              >
-                {t("hub.childProfileBadge", {
-                  alias: profileBadgeAlias,
-                  grade: profileBadgeGrade,
-                })}
+      <div className="flex flex-col gap-3.5 rounded-card border border-amber-200 bg-gradient-to-r from-amber-50/90 via-cream to-sky/60 p-4 sm:gap-4 sm:p-6">
+        <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:gap-4">
+          <ViReadMascot reducedMotion={reducedMotion} />
+          <div className="min-w-0 flex-1 space-y-1.5 sm:space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-extrabold text-amber-800 shadow-xs">
+                <Sparkles aria-hidden="true" className="size-3.5" />
+                {t("hub.mascotBadge")}
               </span>
+              {profileBadgeAlias && profileBadgeGrade !== null ? (
+                <span
+                  className="rounded-full bg-white/80 px-3 py-1 text-xs font-semibold text-muted"
+                  data-testid="hub-active-child-badge"
+                >
+                  {t("hub.childProfileBadge", {
+                    alias: profileBadgeAlias,
+                    grade: profileBadgeGrade,
+                  })}
+                </span>
+              ) : null}
+            </div>
+            <p className="text-lg font-extrabold text-ink">
+              {recommendations?.mascot_greeting_vi ? (
+                <span className="viread-learning-content" dir="ltr" lang="vi">
+                  {adaptTextToTeacherPersona(
+                    recommendations.mascot_greeting_vi,
+                    teacherPersona.gender,
+                  )}
+                </span>
+              ) : (
+                t("hub.defaultGreeting")
+              )}
+            </p>
+            <p className="text-sm leading-6 text-muted">
+              {primaryRec?.reason_vi ? (
+                <span className="viread-learning-content" dir="ltr" lang="vi">
+                  {adaptTextToTeacherPersona(
+                    primaryRec.reason_vi,
+                    teacherPersona.gender,
+                  )}
+                </span>
+              ) : (
+                t("hub.defaultRecommendationReason")
+              )}
+            </p>
+            {isLoadingRecommendations ? (
+              <div className="pt-1">
+                <AiProgressBar
+                  active
+                  label={
+                    recommendationsProgress.stageLabel ??
+                    tCommon("aiProgress.loadingRecommendations")
+                  }
+                  percent={recommendationsProgress.percent}
+                  size="compact"
+                  testId="entertainment-recommendations-progress"
+                />
+              </div>
             ) : null}
           </div>
-          <p className="text-base font-extrabold text-ink sm:text-lg">
-            {recommendations?.mascot_greeting_vi ? (
-              <span className="viread-learning-content" dir="ltr" lang="vi">
-                {recommendations.mascot_greeting_vi}
-              </span>
-            ) : (
-              t("hub.defaultGreeting")
-            )}
-          </p>
-          <p className="text-xs leading-5 text-muted sm:text-sm sm:leading-6">
-            {primaryRec?.reason_vi ? (
-              <span className="viread-learning-content" dir="ltr" lang="vi">
-                {primaryRec.reason_vi}
-              </span>
-            ) : (
-              t("hub.defaultRecommendationReason")
-            )}
-          </p>
-          {recommendations?.focus_difficult_words.length ? (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className="text-xs font-bold text-ink">
-                {t("hub.focusDifficultWordsLabel")}
-              </span>
-              {recommendations.focus_difficult_words.map((word) => (
-                <span
-                  className="viread-learning-content rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-amber-900"
-                  dir="ltr"
-                  key={word}
-                  lang="vi"
-                >
-                  {word}
-                </span>
-              ))}
-            </div>
-          ) : null}
         </div>
-        {primaryRec ? (
-          <ButtonLink
-            className="shrink-0"
-            fullWidth={isMobile}
-            href={primaryRec.href}
-            size="compact"
-          >
-            {t("hub.playSuggestedCta")}{" "}
-            <ArrowRight aria-hidden="true" className="viread-rtl-flip size-4" />
-          </ButtonLink>
+        {(recommendations?.focus_difficult_words.length ?? 0) > 0 ||
+        notebookBonusWords.length > 0 ||
+        primaryRec ||
+        dueFocusWords.length > 0 ? (
+          <div className="flex flex-col gap-3 border-t border-amber-200/70 pt-3">
+            {recommendations?.focus_difficult_words.length ? (
+              <div
+                className="flex flex-wrap items-center gap-2"
+                data-testid="hub-misread-word-chips"
+              >
+                <span className="text-xs font-bold text-ink">
+                  {t("hub.misreadWordsChipTitle")}
+                </span>
+                {recommendations.focus_difficult_words.map((word) => (
+                  <button
+                    aria-label={`Nghe mẫu từ ${word}`}
+                    className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-amber-900 shadow-2xs transition hover:border-amber-500 hover:bg-amber-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    data-testid={`hub-focus-word-${word}`}
+                    key={word}
+                    onClick={() => handleSpeakFocusWord(word)}
+                    type="button"
+                  >
+                    <Volume2
+                      aria-hidden="true"
+                      className="size-3.5 text-amber-700"
+                    />
+                    <span
+                      className="viread-learning-content"
+                      dir="ltr"
+                      lang="vi"
+                    >
+                      {word}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {notebookBonusWords.length > 0 ? (
+              <div
+                className="flex flex-wrap items-center gap-2"
+                data-testid="hub-notebook-bonus-words"
+              >
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-900">
+                  <BookHeart aria-hidden="true" className="size-3.5" />
+                  {tGlossary("bonusStoryWordsLabel")}
+                </span>
+                {notebookBonusWords.map((word) => (
+                  <button
+                    aria-label={`Nghe từ yêu thích ${word}`}
+                    className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50/90 px-3 py-1 text-xs font-bold text-emerald-950 transition hover:border-emerald-500 hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    data-testid={`hub-notebook-word-${word}`}
+                    key={word}
+                    onClick={() => handleSpeakFocusWord(word)}
+                    type="button"
+                  >
+                    <Volume2
+                      aria-hidden="true"
+                      className="size-3.5 text-emerald-700"
+                    />
+                    <span
+                      className="viread-learning-content"
+                      dir="ltr"
+                      lang="vi"
+                    >
+                      {word}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {primaryRec || dueFocusWords.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {dueFocusWords.length > 0 ? (
+                  <ButtonLink
+                    className="min-h-12 w-full sm:w-auto"
+                    data-testid="hub-magic-quest-cta"
+                    href={magicQuestHref}
+                    size={isMobile ? "touch" : "compact"}
+                    variant={primaryRec ? "secondary" : "primary"}
+                  >
+                    {t("hub.magicQuestCta")}{" "}
+                    <ArrowRight
+                      aria-hidden="true"
+                      className="viread-rtl-flip size-4"
+                    />
+                  </ButtonLink>
+                ) : null}
+                {primaryRec ? (
+                  <ButtonLink
+                    className="min-h-12 w-full sm:w-auto"
+                    data-testid="hub-owl-quick-play"
+                    href={
+                      primaryRec.quick_play_href ??
+                      appendAutoplayParam(primaryRec.href)
+                    }
+                    size={isMobile ? "touch" : "compact"}
+                  >
+                    {t("hub.playSuggestedCta")}{" "}
+                    <ArrowRight
+                      aria-hidden="true"
+                      className="viread-rtl-flip size-4"
+                    />
+                  </ButtonLink>
+                ) : null}
+                {autopilotEnabled && autopilotHref ? (
+                  <ButtonLink
+                    className="min-h-12 w-full sm:w-auto"
+                    data-testid="hub-autopilot-cta"
+                    href={autopilotHref}
+                    size={isMobile ? "touch" : "compact"}
+                    variant="secondary"
+                  >
+                    {t("hub.autopilotLaunchCta", undefined, "Vào học vui ngay")}{" "}
+                    <ArrowRight
+                      aria-hidden="true"
+                      className="viread-rtl-flip size-4"
+                    />
+                  </ButtonLink>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
-      {/* Interactive First-Visit Onboarding (Calm, Zero Dark Patterns) */}
-      {showOnboarding ? (
+      <FiveMinuteTrainCtaCard
+        childAlias={profileBadgeAlias}
+        childId={activeChildId}
+        focusWords={recommendations?.focus_difficult_words?.slice(0, 3)}
+        sourceSurface="entertainment"
+      />
+
+      {activeChildId ? (
         <aside
-          aria-label={t("hub.onboardingRegionAria")}
-          className="rounded-card border border-primary/25 bg-white p-4 shadow-xs sm:p-6"
+          aria-label={tDialect("entertainmentCardTitle")}
+          className="flex flex-col justify-between gap-3 rounded-card border border-sky-200/90 bg-gradient-to-r from-sky-50/85 via-white to-amber-50/75 p-4 shadow-xs sm:flex-row sm:items-center sm:p-5"
+          data-testid="hub-tai-thinh-card"
         >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <p className="text-xs font-extrabold tracking-wide text-primary uppercase">
-                {t("hub.onboardingCounter", {
-                  current: onboardingStep + 1,
-                  total: ONBOARDING_STEP_KEYS.length,
-                })}
-              </p>
-              <h2 className="mt-1 text-xl font-extrabold text-ink">
-                <span className="block text-lg font-extrabold leading-snug text-ink sm:text-xl">
-                  {t(activeStep.titleKey)}
-                </span>
-              </h2>
-              <p className="mt-1 text-sm leading-6 text-muted sm:text-body">
-                {t(activeStep.bodyKey)}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {onboardingStep < ONBOARDING_STEP_KEYS.length - 1 ? (
-                <Button
-                  fullWidth={false}
-                  onClick={() => setOnboardingStep((s) => s + 1)}
-                  size={isMobile ? "touch" : "compact"}
-                  type="button"
-                >
-                  {t("hub.onboardingNext")}
-                </Button>
-              ) : (
-                <Button
-                  fullWidth={false}
-                  onClick={finishOnboarding}
-                  size={isMobile ? "touch" : "compact"}
-                  type="button"
-                >
-                  {t("hub.onboardingDone")}
-                </Button>
-              )}
-              <Button
-                fullWidth={false}
-                onClick={finishOnboarding}
-                size={isMobile ? "touch" : "compact"}
-                type="button"
-                variant="quiet"
-              >
-                {t("hub.onboardingClose")}
-              </Button>
-            </div>
+          <div className="min-w-0 flex-1 space-y-1">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-0.5 text-xs font-extrabold text-sky-900 shadow-xs">
+              <Ear aria-hidden="true" className="size-3.5 text-primary" />
+              {tDialect("entertainmentCardBadge")}
+            </span>
+            <h3 className="text-base font-extrabold text-ink sm:text-lg">
+              {tDialect("entertainmentCardTitle")}
+            </h3>
+            <p className="text-xs leading-relaxed text-muted sm:text-sm">
+              {tDialect("entertainmentCardDesc")}
+            </p>
           </div>
+          <Button
+            className="min-h-12 w-full shrink-0 sm:w-auto"
+            data-testid="hub-open-tai-thinh-btn"
+            fullWidth={false}
+            onClick={() => setEarTrainerOpen(true)}
+            size={isMobile ? "touch" : "compact"}
+            type="button"
+          >
+            <Ear aria-hidden="true" className="size-4" />
+            {tDialect("entertainmentCardCta")}
+          </Button>
         </aside>
       ) : null}
-
       {/* 4 Child-First Play & Learn Zones */}
       {isMobile ? (
         <ul className="m-0 flex list-none flex-col gap-4 p-0">
@@ -623,18 +1088,38 @@ export function EntertainmentScreen({
                 </span>
               </p>
             ) : null}
-            <ButtonLink
-              className="mt-auto"
-              fullWidth
-              href="/entertainment/picture-description"
-              size="compact"
-            >
-              {t("hub.pictureCta")}{" "}
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-            </ButtonLink>
+            <div className="mt-auto flex flex-col gap-2">
+              <ButtonLink
+                aria-label={t("hub.quickPlayCardAria", {
+                  title: t("hub.pictureTitle"),
+                })}
+                className="min-h-12"
+                data-testid="quick-play-picture-description"
+                fullWidth
+                href={
+                  recommendationByGame.get("PICTURE_DESCRIPTION")
+                    ?.quick_play_href ??
+                  "/entertainment/picture-description?autoplay=1"
+                }
+                size="touch"
+              >
+                <Play aria-hidden="true" className="size-4" />
+                {t("hub.quickPlayCta")}
+              </ButtonLink>
+              <ButtonLink
+                className="min-h-12"
+                fullWidth
+                href={pictureCardHref}
+                size="touch"
+                variant="secondary"
+              >
+                {t("hub.pictureCta")}{" "}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+              </ButtonLink>
+            </div>
           </li>
 
           {/* Zone 2: Word Adventure */}
@@ -678,18 +1163,38 @@ export function EntertainmentScreen({
             <p className="text-sm leading-5 text-muted">
               {t("hub.shooterDesc")}
             </p>
-            <ButtonLink
-              className="mt-auto"
-              fullWidth
-              href="/entertainment/sentence-shooter"
-              size="compact"
-            >
-              {t("hub.shooterCta")}{" "}
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-            </ButtonLink>
+            <div className="mt-auto flex flex-col gap-2">
+              <ButtonLink
+                aria-label={t("hub.quickPlayCardAria", {
+                  title: t("hub.shooterTitle"),
+                })}
+                className="min-h-12"
+                data-testid="quick-play-sentence-shooter"
+                fullWidth
+                href={
+                  recommendationByGame.get("SENTENCE_SHOOTER")
+                    ?.quick_play_href ??
+                  "/entertainment/sentence-shooter?autoplay=1"
+                }
+                size="touch"
+              >
+                <Play aria-hidden="true" className="size-4" />
+                {t("hub.quickPlayCta")}
+              </ButtonLink>
+              <ButtonLink
+                className="min-h-12"
+                fullWidth
+                href={shooterCardHref}
+                size="touch"
+                variant="secondary"
+              >
+                {t("hub.shooterCta")}{" "}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+              </ButtonLink>
+            </div>
           </li>
 
           {/* Zone 3: Music Stage */}
@@ -732,18 +1237,53 @@ export function EntertainmentScreen({
             <p className="text-sm leading-5 text-muted">
               {t("hub.karaokeDesc")}
             </p>
-            <ButtonLink
-              className="mt-auto"
-              fullWidth
-              href="/karaoke"
-              size="compact"
-            >
-              {t("hub.karaokeCta")}{" "}
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-            </ButtonLink>
+            <div className="mt-auto flex flex-col gap-2">
+              {dueFocusWords.length > 0 ? (
+                <ButtonLink
+                  className="min-h-12"
+                  data-testid="hub-karaoke-magic-chant-cta"
+                  fullWidth
+                  href={karaokeMagicChantHref}
+                  size="touch"
+                  variant="secondary"
+                >
+                  {t("hub.karaokeMagicChantCta")}{" "}
+                  <ArrowRight
+                    aria-hidden="true"
+                    className="viread-rtl-flip size-4"
+                  />
+                </ButtonLink>
+              ) : null}
+              <ButtonLink
+                aria-label={t("hub.quickPlayCardAria", {
+                  title: t("hub.karaokeTitle"),
+                })}
+                className="min-h-12"
+                data-testid="quick-play-karaoke"
+                fullWidth
+                href={
+                  recommendationByGame.get("KARAOKE")?.quick_play_href ??
+                  "/karaoke?autoplay=1"
+                }
+                size="touch"
+              >
+                <Play aria-hidden="true" className="size-4" />
+                {t("hub.quickPlayCta")}
+              </ButtonLink>
+              <ButtonLink
+                className="min-h-12"
+                fullWidth
+                href={karaokeCardHref}
+                size="touch"
+                variant="secondary"
+              >
+                {t("hub.karaokeCta")}{" "}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+              </ButtonLink>
+            </div>
           </li>
 
           {/* Zone 4: Memory Explorer */}
@@ -772,24 +1312,43 @@ export function EntertainmentScreen({
             <p className="text-sm leading-5 text-muted">
               {t("hub.memoryDesc")}
             </p>
-            <ButtonLink
-              className="mt-auto"
-              fullWidth
-              href="/entertainment/memory-game"
-              size="compact"
-            >
-              {t("hub.memoryCta")}{" "}
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-            </ButtonLink>
+            <div className="mt-auto flex flex-col gap-2">
+              <ButtonLink
+                aria-label={t("hub.quickPlayCardAria", {
+                  title: t("hub.memoryTitle"),
+                })}
+                className="min-h-12"
+                data-testid="quick-play-memory-game"
+                fullWidth
+                href={
+                  recommendationByGame.get("MEMORY_GAME")?.quick_play_href ??
+                  "/entertainment/memory-game?autoplay=1"
+                }
+                size="touch"
+              >
+                <Play aria-hidden="true" className="size-4" />
+                {t("hub.quickPlayCta")}
+              </ButtonLink>
+              <ButtonLink
+                className="min-h-12"
+                fullWidth
+                href={memoryCardHref}
+                size="touch"
+                variant="secondary"
+              >
+                {t("hub.memoryCta")}{" "}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+              </ButtonLink>
+            </div>
           </li>
         </ul>
       ) : (
         <div className="grid items-stretch gap-5 md:grid-cols-2">
           {/* Zone 1: Storytelling */}
-          <article className="flex flex-col gap-4 rounded-card border border-border bg-white p-7 shadow-xs">
+          <article className="flex flex-col gap-4 rounded-card border border-border bg-white p-6 shadow-xs sm:p-7">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900">
                 <BookOpen aria-hidden="true" className="size-3.5" />
@@ -827,21 +1386,41 @@ export function EntertainmentScreen({
                 </span>
               </p>
             ) : null}
-            <ButtonLink
-              className="mt-auto"
-              href="/entertainment/picture-description"
-              size="compact"
-            >
-              {t("hub.pictureCta")}{" "}
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-            </ButtonLink>
+            <div className="mt-auto flex flex-wrap gap-2">
+              <ButtonLink
+                aria-label={t("hub.quickPlayCardAria", {
+                  title: t("hub.pictureTitle"),
+                })}
+                className="min-h-12 shrink-0"
+                data-testid="quick-play-picture-description"
+                fullWidth={false}
+                href={
+                  recommendationByGame.get("PICTURE_DESCRIPTION")
+                    ?.quick_play_href ??
+                  "/entertainment/picture-description?autoplay=1"
+                }
+                size="compact"
+              >
+                <Play aria-hidden="true" className="size-4" />
+                {t("hub.quickPlayCta")}
+              </ButtonLink>
+              <ButtonLink
+                className="min-h-12 flex-1"
+                href={pictureCardHref}
+                size="compact"
+                variant="secondary"
+              >
+                {t("hub.pictureCta")}{" "}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+              </ButtonLink>
+            </div>
           </article>
 
           {/* Zone 2: Word Adventure */}
-          <article className="flex flex-col gap-4 rounded-card border border-border bg-white p-7 shadow-xs">
+          <article className="flex flex-col gap-4 rounded-card border border-border bg-white p-6 shadow-xs sm:p-7">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-sky px-3 py-1 text-xs font-extrabold text-primary-hover">
                 <Sparkles aria-hidden="true" className="size-3.5" />
@@ -879,21 +1458,41 @@ export function EntertainmentScreen({
             <p className="text-body leading-6 text-muted">
               {t("hub.shooterDesc")}
             </p>
-            <ButtonLink
-              className="mt-auto"
-              href="/entertainment/sentence-shooter"
-              size="compact"
-            >
-              {t("hub.shooterCta")}{" "}
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-            </ButtonLink>
+            <div className="mt-auto flex flex-wrap gap-2">
+              <ButtonLink
+                aria-label={t("hub.quickPlayCardAria", {
+                  title: t("hub.shooterTitle"),
+                })}
+                className="min-h-12 shrink-0"
+                data-testid="quick-play-sentence-shooter"
+                fullWidth={false}
+                href={
+                  recommendationByGame.get("SENTENCE_SHOOTER")
+                    ?.quick_play_href ??
+                  "/entertainment/sentence-shooter?autoplay=1"
+                }
+                size="compact"
+              >
+                <Play aria-hidden="true" className="size-4" />
+                {t("hub.quickPlayCta")}
+              </ButtonLink>
+              <ButtonLink
+                className="min-h-12 flex-1"
+                href={shooterCardHref}
+                size="compact"
+                variant="secondary"
+              >
+                {t("hub.shooterCta")}{" "}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+              </ButtonLink>
+            </div>
           </article>
 
           {/* Zone 3: Music Stage */}
-          <article className="flex flex-col gap-4 rounded-card border border-border bg-cream p-7 shadow-xs">
+          <article className="flex flex-col gap-4 rounded-card border border-border bg-cream p-6 shadow-xs sm:p-7">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-3 py-1 text-xs font-extrabold text-rose-900">
                 <Music2 aria-hidden="true" className="size-3.5" />
@@ -930,17 +1529,57 @@ export function EntertainmentScreen({
             <p className="text-body leading-6 text-muted">
               {t("hub.karaokeDesc")}
             </p>
-            <ButtonLink className="mt-auto" href="/karaoke" size="compact">
-              {t("hub.karaokeCta")}{" "}
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-            </ButtonLink>
+            <div className="mt-auto flex flex-col gap-2">
+              {dueFocusWords.length > 0 ? (
+                <ButtonLink
+                  className="min-h-11"
+                  data-testid="hub-karaoke-magic-chant-cta"
+                  href={karaokeMagicChantHref}
+                  size="compact"
+                  variant="secondary"
+                >
+                  {t("hub.karaokeMagicChantCta")}{" "}
+                  <ArrowRight
+                    aria-hidden="true"
+                    className="viread-rtl-flip size-4"
+                  />
+                </ButtonLink>
+              ) : null}
+              <div className="flex flex-wrap gap-2">
+                <ButtonLink
+                  aria-label={t("hub.quickPlayCardAria", {
+                    title: t("hub.karaokeTitle"),
+                  })}
+                  className="min-h-12 shrink-0"
+                  data-testid="quick-play-karaoke"
+                  fullWidth={false}
+                  href={
+                    recommendationByGame.get("KARAOKE")?.quick_play_href ??
+                    "/karaoke?autoplay=1"
+                  }
+                  size="compact"
+                >
+                  <Play aria-hidden="true" className="size-4" />
+                  {t("hub.quickPlayCta")}
+                </ButtonLink>
+                <ButtonLink
+                  className="min-h-12 flex-1"
+                  href={karaokeCardHref}
+                  size="compact"
+                  variant="secondary"
+                >
+                  {t("hub.karaokeCta")}{" "}
+                  <ArrowRight
+                    aria-hidden="true"
+                    className="viread-rtl-flip size-4"
+                  />
+                </ButtonLink>
+              </div>
+            </div>
           </article>
 
           {/* Zone 4: Memory Explorer */}
-          <article className="flex flex-col gap-4 rounded-card border border-emerald-200 bg-white p-7 shadow-xs">
+          <article className="flex flex-col gap-4 rounded-card border border-emerald-200 bg-white p-6 shadow-xs sm:p-7">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-900">
                 <Brain aria-hidden="true" className="size-3.5" />
@@ -963,23 +1602,126 @@ export function EntertainmentScreen({
             <p className="text-body leading-6 text-muted">
               {t("hub.memoryDesc")}
             </p>
-            <ButtonLink
-              className="mt-auto"
-              href="/entertainment/memory-game"
-              size="compact"
-            >
-              {t("hub.memoryCta")}{" "}
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-            </ButtonLink>
+            <div className="mt-auto flex flex-wrap gap-2">
+              <ButtonLink
+                aria-label={t("hub.quickPlayCardAria", {
+                  title: t("hub.memoryTitle"),
+                })}
+                className="min-h-12 shrink-0"
+                data-testid="quick-play-memory-game"
+                fullWidth={false}
+                href={
+                  recommendationByGame.get("MEMORY_GAME")?.quick_play_href ??
+                  "/entertainment/memory-game?autoplay=1"
+                }
+                size="compact"
+              >
+                <Play aria-hidden="true" className="size-4" />
+                {t("hub.quickPlayCta")}
+              </ButtonLink>
+              <ButtonLink
+                className="min-h-12 flex-1"
+                href={memoryCardHref}
+                size="compact"
+                variant="secondary"
+              >
+                {t("hub.memoryCta")}{" "}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+              </ButtonLink>
+            </div>
           </article>
         </div>
       )}
 
+      {/* Non-blocking Dismissible Onboarding Strip (never blocks quick-play) */}
+      {showOnboarding ? (
+        <aside
+          aria-label={t("hub.onboardingRegionAria")}
+          className="rounded-card border border-primary/25 bg-white px-4 py-3.5 shadow-xs sm:px-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-extrabold tracking-wide text-primary uppercase">
+                {t("hub.onboardingCounter", {
+                  current: onboardingStep + 1,
+                  total: ONBOARDING_STEP_KEYS.length,
+                })}
+              </p>
+              <h2 className="mt-0.5 text-lg font-extrabold text-ink">
+                {t(activeStep.titleKey)}
+              </h2>
+              <p className="mt-0.5 text-sm text-muted">
+                {adaptTextToTeacherPersona(
+                  t(activeStep.bodyKey),
+                  teacherPersona.gender,
+                )}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {onboardingStep < ONBOARDING_STEP_KEYS.length - 1 ? (
+                <Button
+                  className="min-h-11"
+                  fullWidth={false}
+                  onClick={() => setOnboardingStep((s) => s + 1)}
+                  size="compact"
+                  type="button"
+                >
+                  {t("hub.onboardingNext")}
+                </Button>
+              ) : (
+                <Button
+                  className="min-h-11"
+                  fullWidth={false}
+                  onClick={finishOnboarding}
+                  size="compact"
+                  type="button"
+                >
+                  {t("hub.onboardingDone")}
+                </Button>
+              )}
+              <Button
+                className="min-h-11"
+                fullWidth={false}
+                onClick={finishOnboarding}
+                size="compact"
+                type="button"
+                variant="quiet"
+              >
+                {t("hub.onboardingClose")}
+              </Button>
+            </div>
+          </div>
+        </aside>
+      ) : null}
+
+      {activeChildId ? (
+        <>
+          <VocabularyNotebookDrawer
+            childAlias={profileBadgeAlias}
+            childId={activeChildId}
+            initialNotebook={activeChildNotebook}
+            onClose={() => setNotebookDrawerOpen(false)}
+            onNotebookChange={setNotebookData}
+            open={notebookDrawerOpen}
+            service={resolvedVocabService}
+            speechPlayer={speechPlayer}
+          />
+          <TaiThinhEarTrainerModal
+            childAlias={profileBadgeAlias}
+            childId={activeChildId}
+            isOpen={earTrainerOpen}
+            onClose={() => setEarTrainerOpen(false)}
+            service={resolvedDialectService}
+            speechPlayer={speechPlayer}
+          />
+        </>
+      ) : null}
+
       {/* Healthy Natural Break Cue (Anti-Addiction, Zero Dark Patterns) */}
-      <footer className="flex items-center gap-2.5 rounded-card border border-border bg-white/80 p-3.5 text-xs text-muted sm:gap-3 sm:px-5 sm:py-4 sm:text-sm">
+      <footer className="flex items-center gap-3 rounded-card border border-border bg-white/80 px-5 py-4 text-sm text-muted">
         <Coffee aria-hidden="true" className="size-5 shrink-0 text-primary" />
         <p>
           <strong className="font-bold text-ink">

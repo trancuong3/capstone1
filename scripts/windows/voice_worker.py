@@ -21,10 +21,12 @@ import hmac
 import io
 import json
 import logging
+import math
 import os
 import re
 import struct
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -43,25 +45,32 @@ if _BACKEND_ROOT.is_dir() and str(_BACKEND_ROOT) not in sys.path:
 
 try:
     import av  # type: ignore[import-not-found]
-except ImportError:
+except (ImportError, OSError):
     av = None  # type: ignore[assignment]
 
 try:
     import librosa  # type: ignore[import-not-found]
-except ImportError:
+except (ImportError, OSError):
     librosa = None  # type: ignore[assignment]
 
 import numpy as np
 from scipy import signal as scipy_signal
 
 try:
+    import onnxruntime as ort  # type: ignore[import-not-found]
+except (ImportError, OSError):
+    ort = None  # type: ignore[assignment]
+
+_sherpa_import_err: Exception | None = None
+try:
     import sherpa_onnx  # type: ignore[import-not-found]
-except ImportError:
+except (ImportError, OSError) as _exc:
     sherpa_onnx = None  # type: ignore[assignment]
+    _sherpa_import_err = _exc
 
 try:
     import soundfile as sf  # type: ignore[import-not-found]
-except ImportError:
+except (ImportError, OSError):
     sf = None  # type: ignore[assignment]
 
 from fastapi import (
@@ -80,8 +89,11 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+_WORKSPACE_PARENT = _REPO_ROOT.parent
 VOICE_RUNTIME_ROOT = Path(
-    os.environ.get("VIREAD_VOICE_RUNTIME_DIR", r"F:\c1\tools\voice-runtime")
+    os.environ.get("VIREAD_VOICE_RUNTIME_DIR")
+    or os.environ.get("VIREAD_VOICE_RUNTIME_ROOT")
+    or str(_WORKSPACE_PARENT / "tools" / "voice-runtime")
 )
 HF_CACHE_DIR = Path(
     os.environ.get("HF_HOME", str(VOICE_RUNTIME_ROOT / "hf-cache"))
@@ -201,7 +213,11 @@ TTS_CACHE_DIR = Path(
         "VIREAD_VOICE_TTS_CACHE_DIR", str(VOICE_RUNTIME_ROOT / "tts-cache")
     )
 )
-TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    TTS_CACHE_DIR = Path(tempfile.gettempdir()) / "viread-voice-tts-cache"
+    TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 TTS_CACHE_MAX_BYTES = max(
     1024 * 1024,
     int(os.environ.get("VIREAD_VOICE_TTS_CACHE_MAX_BYTES", str(500 * 1024 * 1024))),
@@ -211,9 +227,18 @@ _TTS_DISK_CACHE_LOCK = threading.Lock()
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
 MAX_TEXT_CHARS = 5000
 QUEUE_WAIT_SECONDS = float(os.environ.get("VIREAD_VOICE_QUEUE_WAIT_SECONDS", "25.0"))
-STT_QUEUE_WAIT_SECONDS = float(os.environ.get("VIREAD_VOICE_STT_QUEUE_WAIT_SECONDS", "15.0"))
+STT_QUEUE_WAIT_SECONDS = float(os.environ.get("VIREAD_VOICE_STT_QUEUE_WAIT_SECONDS", "3.0"))
 TTS_MEM_CACHE_MAX_ENTRIES = 128
 _TTS_MEM_CACHE: OrderedDict[str, tuple[bytes, float]] = OrderedDict()
+PHONICS_MEM_CACHE_MAX_ENTRIES = 128
+_PHONICS_MEM_CACHE: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+_PHONICS_MEM_CACHE_LOCK = threading.Lock()
+
+
+class TtsSynthesisCancelledError(Exception):
+    """Raised when a client disconnects mid-synthesis so tts_semaphore is released promptly."""
+
+
 # Precompute 60Hz high-pass SOS filter once instead of solving filter design per STT call.
 # 60Hz cuts DC drift/table rumble/50Hz hum while preserving Vietnamese low-register tones (huyền/nặng).
 _HIGHPASS_60HZ_SOS = scipy_signal.butter(
@@ -236,6 +261,34 @@ def _mem_cache_put(key: str, value: tuple[bytes, float]) -> None:
     _TTS_MEM_CACHE.move_to_end(key)
     while len(_TTS_MEM_CACHE) > TTS_MEM_CACHE_MAX_ENTRIES:
         _TTS_MEM_CACHE.popitem(last=False)
+
+
+def _phonics_mem_cache_get(
+    cache_key: str, preferred_media_type: str
+) -> dict[str, Any] | None:
+    key = (cache_key, preferred_media_type)
+    with _PHONICS_MEM_CACHE_LOCK:
+        hit = _PHONICS_MEM_CACHE.get(key)
+        if hit is not None:
+            _PHONICS_MEM_CACHE.move_to_end(key)
+            return dict(hit)
+        return None
+
+
+def _phonics_mem_cache_put(
+    cache_key: str, preferred_media_type: str, payload: dict[str, Any]
+) -> None:
+    key = (cache_key, preferred_media_type)
+    with _PHONICS_MEM_CACHE_LOCK:
+        _PHONICS_MEM_CACHE[key] = dict(payload)
+        _PHONICS_MEM_CACHE.move_to_end(key)
+        while len(_PHONICS_MEM_CACHE) > PHONICS_MEM_CACHE_MAX_ENTRIES:
+            _PHONICS_MEM_CACHE.popitem(last=False)
+
+
+def clear_phonics_mem_cache() -> None:
+    with _PHONICS_MEM_CACHE_LOCK:
+        _PHONICS_MEM_CACHE.clear()
 
 
 def _touch_cache_files(*paths: Path) -> None:
@@ -393,6 +446,7 @@ class TtsSynthesisRequest(BaseModel):
     voice_id: str = Field(default=DEFAULT_VOICE_ID, min_length=1, max_length=128)
     speed: float = Field(default=1.0, ge=0.7, le=1.3)
     word_sample: bool = False
+    phonics_step: bool = False
     audio_format: Literal["wav", "mp3", "ogg"] | None = None
 
 
@@ -409,20 +463,422 @@ class PhonicsSynthesisRequest(BaseModel):
     audio_format: Literal["wav", "mp3", "ogg"] | None = None
 
 
+def _ensure_bpe_vocab(model_dir: Path) -> Path | None:
+    """Ensure `bpe.vocab` exists alongside `bpe.model` using SentencePiece when available."""
+    vocab_path = model_dir / "bpe.vocab"
+    try:
+        if vocab_path.is_file() and vocab_path.stat().st_size > 0:
+            return vocab_path
+    except OSError:
+        pass
+    bpe_model = model_dir / "bpe.model"
+    if not bpe_model.is_file():
+        return None
+    try:
+        import sentencepiece as spm  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    try:
+        sp = spm.SentencePieceProcessor()
+        sp.load(str(bpe_model))
+        lines = [
+            f"{sp.id_to_piece(i)}\t{sp.get_score(i)}\n"
+            for i in range(sp.get_piece_size())
+        ]
+        _atomic_write_bytes(vocab_path, "".join(lines).encode("utf-8"))
+        return vocab_path
+    except Exception as exc:
+        logger.warning("bpe_vocab_export_failed error_type=%s", type(exc).__name__)
+        return None
+
+
+def _parse_stt_hotwords(raw_keyterms: list[str] | str | None) -> list[str]:
+    if not raw_keyterms:
+        return []
+    candidates: list[str] = []
+    if isinstance(raw_keyterms, str):
+        stripped = raw_keyterms.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    candidates = [str(item) for item in parsed if isinstance(item, str)]
+            except Exception:
+                candidates = []
+        if not candidates:
+            candidates = re.split(r"[\n,;]+", stripped)
+    else:
+        candidates = [str(item) for item in raw_keyterms if isinstance(item, str)]
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        term = unicodedata.normalize("NFC", raw).strip()[:80]
+        if not term:
+            continue
+        key = term.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(term)
+        if len(out) >= 30:
+            break
+    return out
+
+
+class _OrtOfflineRecognitionResult:
+    __slots__ = ("text", "tokens", "timestamps", "ys_log_probs")
+
+    def __init__(
+        self,
+        *,
+        text: str = "",
+        tokens: list[str] | None = None,
+        timestamps: list[float] | None = None,
+        ys_log_probs: list[float] | None = None,
+    ) -> None:
+        self.text = text
+        self.tokens = tokens if tokens is not None else []
+        self.timestamps = timestamps if timestamps is not None else []
+        self.ys_log_probs = ys_log_probs if ys_log_probs is not None else []
+
+
+class _OrtOfflineStream:
+    __slots__ = ("hotwords", "sample_rate", "samples", "result")
+
+    def __init__(self, hotwords: str = "") -> None:
+        self.hotwords = hotwords
+        self.sample_rate = 16000
+        self.samples = np.zeros(0, dtype=np.float32)
+        self.result = _OrtOfflineRecognitionResult()
+
+    def accept_waveform(self, sample_rate: int, samples: Any) -> None:
+        arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if sample_rate != 16000 and arr.size > 0:
+            if librosa is not None:
+                arr = librosa.resample(arr, orig_sr=int(sample_rate), target_sr=16000)
+            else:
+                target_n = max(1, int(round(arr.size * 16000.0 / float(sample_rate))))
+                arr = scipy_signal.resample(arr, target_n).astype(np.float32)
+        self.sample_rate = 16000
+        self.samples = arr
+
+
+@dataclass(slots=True)
+class _BeamHyp:
+    ys: tuple[int, ...]
+    log_prob: float
+    tokens: list[str]
+    timestamps: list[float]
+    ys_log_probs: list[float]
+
+
+class OrtZipformerOfflineRecognizer:
+    """Pure ONNX Runtime + Kaldi 80-dim Mel-fbank Zipformer2 transducer recognizer.
+
+    Provides 100% offline Vietnamese STT parity on Windows 11 hosts where Smart App
+    Control / WDAC blocks unsigned `_sherpa_onnx.pyd` / `_kaldi_native_fbank.pyd`
+    while Microsoft-signed `onnxruntime` runs natively at full speed.
+    """
+
+    def __init__(
+        self,
+        *,
+        encoder_path: Path,
+        decoder_path: Path,
+        joiner_path: Path,
+        tokens_path: Path,
+        bpe_model_path: Path | None = None,
+        num_threads: int = 4,
+        max_active_paths: int = 4,
+        hotwords_score: float = 1.2,
+    ) -> None:
+        if ort is None:
+            raise RuntimeError("onnxruntime is not available for OrtZipformerOfflineRecognizer")
+        sess_opts = ort.SessionOptions()
+        sess_opts.intra_op_num_threads = max(1, int(num_threads))
+        sess_opts.inter_op_num_threads = 1
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        providers = ["CPUExecutionProvider"]
+
+        self._encoder = ort.InferenceSession(
+            str(encoder_path), sess_options=sess_opts, providers=providers
+        )
+        self._decoder = ort.InferenceSession(
+            str(decoder_path), sess_options=sess_opts, providers=providers
+        )
+        self._joiner = ort.InferenceSession(
+            str(joiner_path), sess_options=sess_opts, providers=providers
+        )
+
+        dec_meta = self._decoder.get_modelmeta().custom_metadata_map
+        self._context_size = int(dec_meta.get("context_size", "2") or 2)
+        self._blank_id = 0
+        self._sos_eos_id = 1
+        self._unk_id = 2
+        self._max_active_paths = max(1, int(max_active_paths))
+        self._hotwords_score = float(hotwords_score)
+
+        self._id_to_token: dict[int, str] = {}
+        for line in tokens_path.read_text(encoding="utf-8").splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2:
+                self._id_to_token[int(parts[-1])] = parts[0]
+            elif len(parts) == 1 and parts[0].isdigit():
+                self._id_to_token[int(parts[0])] = ""
+
+        self._sp: Any | None = None
+        if bpe_model_path is not None and bpe_model_path.is_file():
+            try:
+                import sentencepiece as spm  # type: ignore[import-not-found]
+
+                sp = spm.SentencePieceProcessor()
+                sp.load(str(bpe_model_path))
+                self._sp = sp
+            except Exception:
+                self._sp = None
+
+        self._frame_len = 400
+        self._frame_shift = 160
+        self._n_fft = 512
+        self._n_mels = 80
+        self._povey = np.power(
+            0.5
+            - 0.5
+            * np.cos(
+                2.0 * np.pi * np.arange(self._frame_len, dtype=np.float64) / (self._frame_len - 1)
+            ),
+            0.85,
+        ).astype(np.float32)
+        self._mel_bins_t = self._build_kaldi_mel_bins(
+            sr=16000, n_fft=self._n_fft, n_mels=self._n_mels, low_freq=20.0, high_freq=7600.0
+        )
+
+        # Warm ONNX thread pools & arenas once with 0.25s silence
+        warm_stream = self.create_stream()
+        warm_stream.accept_waveform(16000, np.zeros(4000, dtype=np.float32))
+        self.decode_stream(warm_stream)
+
+    @staticmethod
+    def _build_kaldi_mel_bins(
+        *, sr: int, n_fft: int, n_mels: int, low_freq: float, high_freq: float
+    ) -> np.ndarray:
+        def _hz_to_mel(freq: np.ndarray | float) -> np.ndarray | float:
+            return 1127.0 * np.log(1.0 + np.asarray(freq, dtype=np.float64) / 700.0)
+
+        half_bins = n_fft // 2
+        low_mel = float(_hz_to_mel(low_freq))
+        high_mel = float(_hz_to_mel(high_freq))
+        mel_pts = np.linspace(low_mel, high_mel, n_mels + 2, dtype=np.float64)
+        fft_freqs = np.arange(half_bins, dtype=np.float64) * (float(sr) / float(n_fft))
+        fft_mels = np.asarray(_hz_to_mel(fft_freqs), dtype=np.float64)
+
+        bins = np.zeros((n_mels, half_bins), dtype=np.float32)
+        for m in range(n_mels):
+            left, center, right = mel_pts[m], mel_pts[m + 1], mel_pts[m + 2]
+            up = (fft_mels - left) / max(1e-9, center - left)
+            down = (right - fft_mels) / max(1e-9, right - center)
+            bins[m] = np.maximum(0.0, np.minimum(up, down)).astype(np.float32)
+        return np.ascontiguousarray(bins.T)
+
+    def _extract_fbank_80(self, samples: np.ndarray) -> np.ndarray:
+        x = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if x.size < self._frame_len:
+            return np.zeros((0, self._n_mels), dtype=np.float32)
+        windows = np.lib.stride_tricks.sliding_window_view(x, self._frame_len)[
+            :: self._frame_shift
+        ]
+        frames = np.array(windows, dtype=np.float32, copy=True)
+        frames -= np.mean(frames, axis=1, keepdims=True)
+        frames[:, 1:] -= 0.97 * frames[:, :-1]
+        frames[:, 0] *= 1.0 - 0.97
+        frames *= self._povey[None, :]
+        power_spec = np.abs(np.fft.rfft(frames, n=self._n_fft, axis=1)[:, : self._n_fft // 2]) ** 2
+        mel_energies = np.maximum(power_spec @ self._mel_bins_t, 1.1920929e-7)
+        return np.log(mel_energies).astype(np.float32, copy=False)
+
+    def _build_hotword_token_boost(self, hotwords: str) -> set[int]:
+        boosted: set[int] = set()
+        if not hotwords or self._sp is None:
+            return boosted
+        for phrase in hotwords.split("/"):
+            cleaned = unicodedata.normalize("NFC", phrase).strip().upper()
+            if not cleaned:
+                continue
+            try:
+                ids = self._sp.encode_as_ids(cleaned)
+                for tid in ids:
+                    if int(tid) > self._unk_id:
+                        boosted.add(int(tid))
+            except Exception:
+                continue
+        return boosted
+
+    def create_stream(self, hotwords: str = "") -> _OrtOfflineStream:
+        return _OrtOfflineStream(hotwords=hotwords)
+
+    def decode_stream(self, stream: _OrtOfflineStream) -> None:
+        feats = self._extract_fbank_80(stream.samples)
+        if feats.shape[0] < 4:
+            stream.result = _OrtOfflineRecognitionResult()
+            return
+
+        enc_out, enc_lens = self._encoder.run(
+            None,
+            {
+                "x": feats[None, :, :],
+                "x_lens": np.array([feats.shape[0]], dtype=np.int64),
+            },
+        )
+        t_out = int(enc_lens[0]) if enc_lens is not None and len(enc_lens) > 0 else int(enc_out.shape[1])
+        if t_out <= 0:
+            stream.result = _OrtOfflineRecognitionResult()
+            return
+
+        frame_shift_out_s = 0.04
+        ctx_size = self._context_size
+        k_beam = self._max_active_paths
+        boosted_ids = self._build_hotword_token_boost(stream.hotwords)
+        dec_cache: dict[tuple[int, ...], np.ndarray] = {}
+
+        init_ctx = tuple([self._blank_id] * ctx_size)
+        hyps: list[_BeamHyp] = [
+            _BeamHyp(
+                ys=init_ctx,
+                log_prob=0.0,
+                tokens=[],
+                timestamps=[],
+                ys_log_probs=[],
+            )
+        ]
+
+        for t in range(t_out):
+            missing_ctxs: list[tuple[int, ...]] = []
+            for h in hyps:
+                ctx = h.ys[-ctx_size:]
+                if ctx not in dec_cache and ctx not in missing_ctxs:
+                    missing_ctxs.append(ctx)
+            if missing_ctxs:
+                ctx_arr = np.asarray(missing_ctxs, dtype=np.int64)
+                dec_outs = self._decoder.run(None, {"y": ctx_arr})[0]
+                for idx_c, ctx in enumerate(missing_ctxs):
+                    dec_cache[ctx] = dec_outs[idx_c]
+
+            batch_size = len(hyps)
+            batch_dec = np.stack([dec_cache[h.ys[-ctx_size:]] for h in hyps], axis=0)
+            batch_enc = np.repeat(enc_out[:, t, :], batch_size, axis=0)
+            logits = self._joiner.run(
+                None,
+                {"encoder_out": batch_enc, "decoder_out": batch_dec},
+            )[0]
+
+            # Numerically stable log_softmax
+            max_logits = np.max(logits, axis=-1, keepdims=True)
+            shifted = logits - max_logits
+            log_probs = shifted - np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True))
+
+            merged: dict[tuple[int, ...], _BeamHyp] = {}
+            ts_sec = round(t * frame_shift_out_s, 3)
+            top_n = min(logits.shape[-1], k_beam + 3)
+
+            for b_idx, h in enumerate(hyps):
+                row_lp = log_probs[b_idx]
+                # 1) Blank transition
+                blank_lp = h.log_prob + float(row_lp[self._blank_id])
+                existing_blank = merged.get(h.ys)
+                if existing_blank is None:
+                    merged[h.ys] = _BeamHyp(
+                        ys=h.ys,
+                        log_prob=blank_lp,
+                        tokens=h.tokens,
+                        timestamps=h.timestamps,
+                        ys_log_probs=h.ys_log_probs,
+                    )
+                else:
+                    combined = float(np.logaddexp(existing_blank.log_prob, blank_lp))
+                    if blank_lp > existing_blank.log_prob:
+                        merged[h.ys] = _BeamHyp(
+                            ys=h.ys,
+                            log_prob=combined,
+                            tokens=h.tokens,
+                            timestamps=h.timestamps,
+                            ys_log_probs=h.ys_log_probs,
+                        )
+                    else:
+                        existing_blank.log_prob = combined
+
+                # 2) Top non-blank token transitions
+                cand_ids = np.argpartition(row_lp, -top_n)[-top_n:]
+                for raw_tid in cand_ids:
+                    tid = int(raw_tid)
+                    if tid in (self._blank_id, self._sos_eos_id, self._unk_id):
+                        continue
+                    tok_lp = float(row_lp[tid])
+                    score_bonus = (
+                        self._hotwords_score * 0.25 if tid in boosted_ids else 0.0
+                    )
+                    cand_lp = h.log_prob + tok_lp + score_bonus
+                    next_ys = h.ys + (tid,)
+                    tok_str = self._id_to_token.get(tid, "")
+                    existing = merged.get(next_ys)
+                    if existing is None:
+                        merged[next_ys] = _BeamHyp(
+                            ys=next_ys,
+                            log_prob=cand_lp,
+                            tokens=[*h.tokens, tok_str],
+                            timestamps=[*h.timestamps, ts_sec],
+                            ys_log_probs=[*h.ys_log_probs, tok_lp],
+                        )
+                    else:
+                        combined = float(np.logaddexp(existing.log_prob, cand_lp))
+                        if cand_lp > existing.log_prob:
+                            merged[next_ys] = _BeamHyp(
+                                ys=next_ys,
+                                log_prob=combined,
+                                tokens=[*h.tokens, tok_str],
+                                timestamps=[*h.timestamps, ts_sec],
+                                ys_log_probs=[*h.ys_log_probs, tok_lp],
+                            )
+                        else:
+                            existing.log_prob = combined
+
+            hyps = sorted(merged.values(), key=lambda item: item.log_prob, reverse=True)[
+                :k_beam
+            ]
+
+        best = hyps[0]
+        raw_text = "".join(best.tokens).replace("▁", " ").strip()
+        stream.result = _OrtOfflineRecognitionResult(
+            text=raw_text,
+            tokens=best.tokens,
+            timestamps=best.timestamps,
+            ys_log_probs=best.ys_log_probs,
+        )
+
+
 class VoiceRuntimeEngine:
     def __init__(self) -> None:
         self.stt_recognizer: Any | None = None
+        self.stt_backend: str = "unloaded"
+        self.stt_bpe_vocab_active: bool = False
+        self.stt_load_error: str | None = None
         self.tts_engine: Any | None = None
         self.tts_engine_fp32: Any | None = None
         self.tts_engine_int8: Any | None = None
         self.word_fp32_tts_engine: Any | None = None
+        self.tts_load_error: str | None = None
         self.stt_semaphore = asyncio.Semaphore(2)
         self.tts_semaphore = asyncio.Semaphore(1)
         self._load_lock = asyncio.Lock()
+        self._stt_load_lock = asyncio.Lock()
+        self._tts_load_lock = asyncio.Lock()
         self.active_stt_jobs = 0
         self.active_tts_jobs = 0
         self.tts_waiters = 0
         self._prewarm_task: asyncio.Task[None] | None = None
+        self._speed_stretch_warmed: bool = False
 
     def select_tts_engine(
         self,
@@ -455,41 +911,93 @@ class VoiceRuntimeEngine:
         assert self.tts_engine is not None
         return self.tts_engine, "fp32"
 
-    def load_models_sync(self) -> None:
-        if self.stt_recognizer is None:
-            encoder_path = SHERPA_MODEL_DIR / "encoder.int8.onnx"
-            if not encoder_path.is_file():
-                encoder_path = SHERPA_MODEL_DIR / "encoder.onnx"
-            joiner_path = SHERPA_MODEL_DIR / "joiner.int8.onnx"
-            if not joiner_path.is_file():
-                joiner_path = SHERPA_MODEL_DIR / "joiner.onnx"
-            decoder_path = SHERPA_MODEL_DIR / "decoder.onnx"
-            if not decoder_path.is_file():
-                decoder_path = SHERPA_MODEL_DIR / "decoder.int8.onnx"
-            if not encoder_path.is_file() or not decoder_path.is_file():
-                raise RuntimeError(
-                    f"Missing Sherpa-ONNX Vietnamese STT model at {SHERPA_MODEL_DIR}"
-                )
-            t0 = time.perf_counter()
-            self.stt_recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-                encoder=str(encoder_path),
-                decoder=str(decoder_path),
-                joiner=str(joiner_path),
-                tokens=str(SHERPA_MODEL_DIR / "tokens.txt"),
-                num_threads=4,
-                sample_rate=16000,
-                feature_dim=80,
-                decoding_method="modified_beam_search",
-                max_active_paths=4,
-                blank_penalty=0.0,
+    def load_stt_sync(self) -> None:
+        if self.stt_recognizer is not None:
+            return
+        encoder_path = SHERPA_MODEL_DIR / "encoder.int8.onnx"
+        if not encoder_path.is_file():
+            encoder_path = SHERPA_MODEL_DIR / "encoder.onnx"
+        joiner_path = SHERPA_MODEL_DIR / "joiner.int8.onnx"
+        if not joiner_path.is_file():
+            joiner_path = SHERPA_MODEL_DIR / "joiner.onnx"
+        decoder_path = SHERPA_MODEL_DIR / "decoder.onnx"
+        if not decoder_path.is_file():
+            decoder_path = SHERPA_MODEL_DIR / "decoder.int8.onnx"
+        tokens_path = SHERPA_MODEL_DIR / "tokens.txt"
+        if not encoder_path.is_file() or not decoder_path.is_file() or not tokens_path.is_file():
+            raise RuntimeError(
+                f"Missing Sherpa-ONNX Vietnamese STT model at {SHERPA_MODEL_DIR}"
             )
-            logger.info(
-                "Loaded STT (%s, mode=%s) in %.2fs",
-                STT_MODEL_VERSION,
-                STT_MODE,
-                time.perf_counter() - t0,
-            )
+        t0 = time.perf_counter()
+        bpe_vocab_path = _ensure_bpe_vocab(SHERPA_MODEL_DIR)
+        bpe_model_path = SHERPA_MODEL_DIR / "bpe.model"
 
+        sherpa_err: Exception | None = _sherpa_import_err
+        if sherpa_onnx is not None:
+            try:
+                transducer_kwargs: dict[str, Any] = {
+                    "encoder": str(encoder_path),
+                    "decoder": str(decoder_path),
+                    "joiner": str(joiner_path),
+                    "tokens": str(tokens_path),
+                    "num_threads": 4,
+                    "sample_rate": 16000,
+                    "feature_dim": 80,
+                    "decoding_method": "modified_beam_search",
+                    "max_active_paths": 4,
+                    "blank_penalty": 0.0,
+                }
+                if bpe_vocab_path is not None:
+                    transducer_kwargs["modeling_unit"] = "bpe"
+                    transducer_kwargs["bpe_vocab"] = str(bpe_vocab_path)
+                    transducer_kwargs["hotwords_score"] = 1.2
+                self.stt_recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+                    **transducer_kwargs
+                )
+                self.stt_backend = "sherpa_onnx"
+                self.stt_bpe_vocab_active = bpe_vocab_path is not None
+                self.stt_load_error = None
+                logger.info(
+                    "Loaded STT via sherpa_onnx (%s, mode=%s, bpe_vocab=%s) in %.2fs",
+                    STT_MODEL_VERSION,
+                    STT_MODE,
+                    self.stt_bpe_vocab_active,
+                    time.perf_counter() - t0,
+                )
+                return
+            except Exception as exc:
+                sherpa_err = exc
+                logger.warning(
+                    "sherpa_onnx native recognizer unavailable (%s); falling back to OrtZipformerOfflineRecognizer",
+                    type(exc).__name__,
+                )
+
+        self.stt_recognizer = OrtZipformerOfflineRecognizer(
+            encoder_path=encoder_path,
+            decoder_path=decoder_path,
+            joiner_path=joiner_path,
+            tokens_path=tokens_path,
+            bpe_model_path=bpe_model_path if bpe_model_path.is_file() else None,
+            num_threads=4,
+            max_active_paths=4,
+            hotwords_score=1.2,
+        )
+        self.stt_backend = "onnxruntime_zipformer"
+        self.stt_bpe_vocab_active = bpe_model_path.is_file()
+        self.stt_load_error = None
+        logger.info(
+            "Loaded STT via onnxruntime_zipformer (%s, mode=%s, sherpa_fallback_reason=%s) in %.2fs",
+            STT_MODEL_VERSION,
+            STT_MODE,
+            type(sherpa_err).__name__ if sherpa_err is not None else "sherpa_missing",
+            time.perf_counter() - t0,
+        )
+
+    _load_stt_sync = load_stt_sync
+
+    def load_tts_sync(self) -> None:
+        if Vieneu is None:
+            raise RuntimeError("Vieneu TTS runtime is not installed")
         need_fp32 = TTS_PRECISION in ("hybrid", "fp32") and self.tts_engine_fp32 is None
         need_int8 = TTS_PRECISION in ("hybrid", "int8") and self.tts_engine_int8 is None
         if need_fp32:
@@ -542,6 +1050,31 @@ class VoiceRuntimeEngine:
                 time.perf_counter() - t0,
             )
         self.tts_engine = self.tts_engine_fp32 or self.tts_engine_int8
+        self.tts_load_error = None
+
+        if self.tts_engine is not None and not self._speed_stretch_warmed:
+            try:
+                raw_sr = getattr(self.tts_engine, "sample_rate", 48000)
+                sr = (
+                    int(raw_sr)
+                    if isinstance(raw_sr, (int, float)) and raw_sr > 0
+                    else 48000
+                )
+                t_jit = time.perf_counter()
+                _ = apply_speed_preserve_pitch(
+                    np.zeros(int(sr * 0.25), dtype=np.float32),
+                    0.9,
+                )
+                self._speed_stretch_warmed = True
+                logger.info(
+                    "Warmed pitch-preserving speed stretch (Numba JIT) in %.2fs",
+                    time.perf_counter() - t_jit,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "tts_speed_stretch_warmup_failed error_type=%s",
+                    type(exc).__name__,
+                )
 
         if (
             TTS_HYBRID_WORD_FP32
@@ -568,6 +1101,35 @@ class VoiceRuntimeEngine:
                 )
                 self.word_fp32_tts_engine = None
 
+    _load_tts_sync = load_tts_sync
+
+    def load_models_sync(
+        self, capability: Literal["tts", "stt", "all"] = "all"
+    ) -> None:
+        if capability in ("stt", "all") and self.stt_recognizer is None:
+            try:
+                self.load_stt_sync()
+            except Exception as exc:
+                self.stt_load_error = f"{type(exc).__name__}: {exc}"
+                logger.error(
+                    "stt_model_load_failed error_type=%s",
+                    type(exc).__name__,
+                )
+                if capability == "stt":
+                    raise
+
+        if capability in ("tts", "all") and self.tts_engine is None:
+            try:
+                self.load_tts_sync()
+            except Exception as exc:
+                self.tts_load_error = f"{type(exc).__name__}: {exc}"
+                logger.error(
+                    "tts_model_load_failed error_type=%s",
+                    type(exc).__name__,
+                )
+                if capability == "tts":
+                    raise
+
     def get_tts_engine_for_mode(self, *, crisp: bool) -> tuple[Any, str]:
         if crisp and TTS_HYBRID_WORD_FP32:
             if self.word_fp32_tts_engine is not None:
@@ -576,64 +1138,124 @@ class VoiceRuntimeEngine:
                 return self.tts_engine, "fp32"
         return self.tts_engine, TTS_PRECISION
 
-    async def ensure_loaded(self) -> None:
-        if self.stt_recognizer is not None and self.tts_engine is not None:
+    def _is_capability_ready(
+        self, capability: Literal["tts", "stt", "all"] = "all"
+    ) -> bool:
+        if capability == "tts":
+            return self.tts_engine is not None
+        if capability == "stt":
+            return self.stt_recognizer is not None
+        return self.stt_recognizer is not None and self.tts_engine is not None
+
+    async def ensure_stt_loaded(self) -> None:
+        if "ensure_loaded" in self.__dict__:
+            await self.ensure_loaded()
+            return
+        if self.stt_recognizer is not None:
+            return
+        async with self._stt_load_lock:
+            if self.stt_recognizer is not None:
+                return
+            await asyncio.to_thread(self.load_models_sync, "stt")
+
+    async def ensure_tts_loaded(self) -> None:
+        if "ensure_loaded" in self.__dict__:
+            await self.ensure_loaded()
+            return
+        if self.tts_engine is not None:
+            return
+        async with self._tts_load_lock:
+            if self.tts_engine is not None:
+                return
+            await asyncio.to_thread(self.load_models_sync, "tts")
+
+    async def ensure_loaded(
+        self, capability: Literal["tts", "stt", "all"] = "all"
+    ) -> None:
+        if self._is_capability_ready(capability):
             return
         async with self._load_lock:
-            if self.stt_recognizer is not None and self.tts_engine is not None:
+            if self._is_capability_ready(capability):
                 return
-            await asyncio.to_thread(self.load_models_sync)
+            if "load_models_sync" in self.__dict__:
+                await asyncio.to_thread(self.load_models_sync)
+                return
+            await asyncio.to_thread(self.load_models_sync, capability)
+        if not self._is_capability_ready(capability):
+            raise RuntimeError(f"{capability} runtime not ready")
 
 
 _PREWARM_COACHING_PHRASES: tuple[str, ...] = (
     "Con đọc tốt lắm.",
     "Mình cùng đọc tiếp nhé.",
+    "Đến lượt con đọc nhé.",
     "Bây giờ con nghe câu hỏi nhé.",
     "Con trả lời đúng rồi, giỏi quá!",
     "Con chọn lại câu trả lời khác nhé.",
+    "Con đọc từ trên màn hình nhé.",
+)
+
+_PREWARM_COACHING_PHRASES_BY_VOICE: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "local_north_truc_ly",
+        (
+            "Chào con, hôm nay cô trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
+            *_PREWARM_COACHING_PHRASES,
+        ),
+    ),
+    (
+        "local_north_thien_minh",
+        (
+            "Chào con, hôm nay thầy trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
+            *_PREWARM_COACHING_PHRASES,
+        ),
+    ),
 )
 
 
 async def _prewarm_coaching_phrases() -> None:
-    """Pre-warm top deterministic coaching/quiz phrases in background when idle."""
-    preset = VOICE_BY_ID[DEFAULT_VOICE_ID]
-    for phrase in _PREWARM_COACHING_PHRASES:
-        await asyncio.sleep(0.25)
-        if runtime.tts_engine is None:
-            return
-        while runtime.active_tts_jobs > 0 or runtime.tts_waiters > 0:
-            await asyncio.sleep(0.5)
-        try:
-            await runtime.tts_semaphore.acquire()
+    """Pre-warm top deterministic female & male preview/coaching phrases in background when idle."""
+    for voice_id, phrases in _PREWARM_COACHING_PHRASES_BY_VOICE:
+        preset = VOICE_BY_ID.get(voice_id)
+        if preset is None:
+            continue
+        for phrase in phrases:
+            await asyncio.sleep(0.2)
+            if runtime.tts_engine is None:
+                return
+            while runtime.active_tts_jobs > 0 or runtime.tts_waiters > 0:
+                await asyncio.sleep(0.5)
             try:
-                if runtime.tts_waiters > 0:
-                    continue
-                word_count = len(WORD_TOKEN_RE.findall(phrase))
-                engine, active_prec = runtime.select_tts_engine(
-                    word_sample=False, is_phonics=False, word_count=word_count
-                )
-                wav_bytes, duration_s = await asyncio.to_thread(
-                    synthesize_single_utterance_sync,
-                    engine,
-                    phrase,
-                    preset,
-                    1.0,
-                    False,
-                    precision_override=active_prec,
-                )
-                cache_mode = "word" if word_count <= 3 else "sentence"
-                cache_key = make_cache_key(
-                    voice_id=preset.voice_id,
-                    speed=1.0,
-                    mode=cache_mode,
-                    payload=phrase,
-                    precision=active_prec,
-                )
-                _mem_cache_put(cache_key, (wav_bytes, duration_s))
-            finally:
-                runtime.tts_semaphore.release()
-        except Exception as exc:
-            logger.debug("TTS prewarm skipped: %s", type(exc).__name__)
+                await runtime.tts_semaphore.acquire()
+                try:
+                    if runtime.tts_waiters > 0:
+                        continue
+                    word_count = len(WORD_TOKEN_RE.findall(phrase))
+                    engine, active_prec = runtime.select_tts_engine(
+                        word_sample=False, is_phonics=False, word_count=word_count
+                    )
+                    wav_bytes, duration_s = await asyncio.to_thread(
+                        synthesize_single_utterance_sync,
+                        engine,
+                        phrase,
+                        preset,
+                        1.0,
+                        False,
+                        precision_override=active_prec,
+                    )
+                    cache_mode = "word" if word_count <= 3 else "sentence"
+                    cache_key = make_cache_key(
+                        voice_id=preset.voice_id,
+                        speed=1.0,
+                        mode=cache_mode,
+                        payload=phrase,
+                        precision=active_prec,
+                    )
+                    _mem_cache_put(cache_key, (wav_bytes, duration_s))
+                finally:
+                    runtime.tts_semaphore.release()
+            except Exception as exc:
+                logger.debug("TTS prewarm skipped: %s", type(exc).__name__)
 
 
 runtime = VoiceRuntimeEngine()
@@ -641,7 +1263,10 @@ runtime = VoiceRuntimeEngine()
 
 async def _ensure_capability_loaded(capability: Literal["tts", "stt"]) -> None:
     try:
-        await runtime.ensure_loaded()
+        if capability == "stt":
+            await runtime.ensure_stt_loaded()
+        else:
+            await runtime.ensure_tts_loaded()
     except Exception as exc:
         logger.error("worker_model_load_failed capability=%s error_type=%s", capability, type(exc).__name__)
         code = "LOCAL_TTS_UNAVAILABLE" if capability == "tts" else "LOCAL_STT_UNAVAILABLE"
@@ -1078,24 +1703,43 @@ def encode_audio_bytes_for_media_type(
         return wav_bytes, "audio/wav"
 
 
+def _sniff_magic_audio_format(raw_bytes: bytes) -> str | None:
+    if raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WAVE":
+        return "wav"
+    if raw_bytes.startswith(b"fLaC"):
+        return "flac"
+    if raw_bytes.startswith(b"\x1a\x45\xdf\xa3"):
+        return "webm"
+    if raw_bytes.startswith(b"OggS"):
+        return "ogg_opus" if b"OpusHead" in raw_bytes[:96] else "ogg"
+    if len(raw_bytes) >= 12 and raw_bytes[4:8] == b"ftyp":
+        return "mp4"
+    if raw_bytes.startswith(b"ID3") or (
+        len(raw_bytes) >= 2 and raw_bytes[0] == 0xFF and (raw_bytes[1] & 0xE0) == 0xE0
+    ):
+        return "mp3"
+    return None
+
+
 def _guess_av_format_hints(
     raw_bytes: bytes,
     *,
     filename: str = "",
     content_type: str = "",
 ) -> list[str | None]:
-    hints: list[str | None] = [None]
     candidates: list[str] = []
-
-    if raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WAVE":
+    magic = _sniff_magic_audio_format(raw_bytes)
+    if magic == "wav":
         candidates.append("wav")
-    elif raw_bytes.startswith(b"OggS"):
+    elif magic == "flac":
+        candidates.append("flac")
+    elif magic in ("ogg", "ogg_opus"):
         candidates.append("ogg")
-    elif raw_bytes.startswith(b"\x1a\x45\xdf\xa3"):
+    elif magic == "webm":
         candidates.extend(["webm", "matroska"])
-    elif len(raw_bytes) >= 12 and raw_bytes[4:8] == b"ftyp":
+    elif magic == "mp4":
         candidates.extend(["mp4", "mov"])
-    elif raw_bytes.startswith(b"ID3") or (len(raw_bytes) >= 2 and raw_bytes[0] == 0xFF and (raw_bytes[1] & 0xE0) == 0xE0):
+    elif magic == "mp3":
         candidates.append("mp3")
 
     lower_name = (filename or "").lower()
@@ -1115,9 +1759,12 @@ def _guess_av_format_hints(
         if lower_name.endswith(ext) or ext.lstrip(".") in lower_ct:
             candidates.append(fmt)
 
+    hints: list[str | None] = []
     for c in candidates:
         if c not in hints:
             hints.append(c)
+    # Keep auto-probe (None) as fallback after explicit magic/extension hints.
+    hints.append(None)
     return hints
 
 
@@ -1130,20 +1777,30 @@ def decode_audio_bytes_to_16k_mono(
     if not raw_bytes:
         raise ValueError("Empty audio file")
 
-    # Fast path for WAV / FLAC / OGG Vorbis supported by libsndfile
-    try:
-        wav, sr = sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=False)
-        arr = np.asarray(wav, dtype=np.float32)
-        if arr.ndim > 1:
-            arr = arr.mean(axis=1)
-        if arr.size > 0 and sr > 0:
-            arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
-            if sr != 16000:
-                arr = librosa.resample(arr, orig_sr=sr, target_sr=16000)
-            arr = np.clip(arr, -1.0, 1.0).astype(np.float32)
-            return arr, float(len(arr) / 16000.0)
-    except Exception:
-        pass
+    magic = _sniff_magic_audio_format(raw_bytes)
+    # Fast path for WAV / FLAC / non-Opus OGG supported by libsndfile.
+    # Skip doomed sf.read() attempts on browser WebM/Opus, MP4/M4A, MP3, and Ogg Opus containers.
+    try_sndfile = magic in ("wav", "flac", "ogg") or (
+        magic is None
+        and not any(
+            marker in (filename or "").lower() or marker in (content_type or "").lower()
+            for marker in ("webm", "opus", "mp4", "m4a", "aac", "mp3", "mpeg")
+        )
+    )
+    if try_sndfile:
+        try:
+            wav, sr = sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=False)
+            arr = np.asarray(wav, dtype=np.float32)
+            if arr.ndim > 1:
+                arr = arr.mean(axis=1)
+            if arr.size > 0 and sr > 0:
+                arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+                if sr != 16000:
+                    arr = librosa.resample(arr, orig_sr=sr, target_sr=16000)
+                arr = np.clip(arr, -1.0, 1.0).astype(np.float32)
+                return arr, float(len(arr) / 16000.0)
+        except Exception:
+            pass
 
     # Container path (.webm / .ogg Opus / .mp4 / .m4a / .aac / .mp3 / .wav) via PyAV
     last_exc: Exception | None = None
@@ -1243,14 +1900,28 @@ def build_stt_words_from_sherpa(
     duration_s: float,
     *,
     audio_16k: np.ndarray | None = None,
+    ys_log_probs: list[float] | tuple[float, ...] | None = None,
 ) -> list[dict[str, Any]]:
     words: list[dict[str, Any]] = []
     cur_text = ""
     cur_start: float | None = None
     cur_last_tok: float = 0.0
+    cur_logprobs: list[float] = []
+
+    def _safe_word_logprob(logprobs: list[float]) -> float | None:
+        if not logprobs:
+            return None
+        return round(sum(logprobs), 4)
 
     for idx, raw_tok in enumerate(tokens):
         ts = float(timestamps[idx]) if idx < len(timestamps) else cur_last_tok
+        tok_lp: float | None = None
+        if ys_log_probs is not None and idx < len(ys_log_probs):
+            raw_lp = ys_log_probs[idx]
+            if isinstance(raw_lp, (int, float)) and not isinstance(raw_lp, bool):
+                lp_val = float(raw_lp)
+                if math.isfinite(lp_val):
+                    tok_lp = lp_val
         starts_new = raw_tok.startswith(" ") or raw_tok.startswith("▁")
         piece = raw_tok.replace("▁", " ").strip()
         if not piece:
@@ -1266,16 +1937,20 @@ def build_stt_words_from_sherpa(
                     "start": round(w_start, 3),
                     "end": round(max(w_start + 0.04, w_end), 3),
                     "type": "word",
+                    "logprob": _safe_word_logprob(cur_logprobs),
                 }
             )
             cur_text = piece
             cur_start = ts
             cur_last_tok = ts
+            cur_logprobs = [tok_lp] if tok_lp is not None else []
         else:
             if cur_start is None:
                 cur_start = ts
             cur_text += piece
             cur_last_tok = max(cur_last_tok, ts)
+            if tok_lp is not None:
+                cur_logprobs.append(tok_lp)
 
     if cur_text:
         w_start = max(0.0, cur_start or 0.0)
@@ -1288,6 +1963,7 @@ def build_stt_words_from_sherpa(
                 "start": round(w_start, 3),
                 "end": round(max(w_start, w_end), 3),
                 "type": "word",
+                "logprob": _safe_word_logprob(cur_logprobs),
             }
         )
     return words
@@ -1317,6 +1993,9 @@ def _check_tts_audio_quality(
     """Fast local Sherpa STT self-check to catch trailing hallucinations, stutters, or swallowed choice labels."""
     if runtime.stt_recognizer is None or wav_float32.size < 400:
         return True, "skipped", ""
+    # Never steal CPU or stt_semaphore from active child STT requests.
+    if runtime.active_stt_jobs > 0 or runtime.stt_semaphore.locked():
+        return True, "stt_busy_skipped", ""
     expected_tokens = _tokenize_stt_check(expected_spoken)
     if not expected_tokens:
         return True, "empty_expected", ""
@@ -1336,15 +2015,42 @@ def _check_tts_audio_quality(
 
     acquired_async_sem = False
     if event_loop is not None and event_loop.is_running():
+        handoff_lock = threading.Lock()
+        abandoned = threading.Event()
+        permit_held = False
+
+        async def _try_acquire_idle_stt() -> bool:
+            nonlocal permit_held
+            if abandoned.is_set() or runtime.active_stt_jobs > 0 or runtime.stt_semaphore.locked():
+                return False
+            try:
+                await asyncio.wait_for(runtime.stt_semaphore.acquire(), timeout=0.01)
+            except (asyncio.TimeoutError, TimeoutError, asyncio.CancelledError):
+                return False
+            with handoff_lock:
+                if abandoned.is_set() or runtime.active_stt_jobs > 0:
+                    runtime.stt_semaphore.release()
+                    return False
+                permit_held = True
+                return True
+
+        fut = None
         try:
-            fut = asyncio.run_coroutine_threadsafe(
-                asyncio.wait_for(runtime.stt_semaphore.acquire(), timeout=10.0),
-                event_loop,
-            )
-            fut.result(timeout=11.0)
-            acquired_async_sem = True
-            runtime.active_stt_jobs += 1
+            fut = asyncio.run_coroutine_threadsafe(_try_acquire_idle_stt(), event_loop)
+            acquired_async_sem = bool(fut.result(timeout=0.1))
         except Exception:
+            should_release = False
+            with handoff_lock:
+                abandoned.set()
+                if permit_held:
+                    permit_held = False
+                    should_release = True
+            if fut is not None:
+                fut.cancel()
+            if should_release:
+                event_loop.call_soon_threadsafe(runtime.stt_semaphore.release)
+            return True, "stt_busy_skipped", ""
+        if not acquired_async_sem:
             return True, "stt_busy_skipped", ""
     try:
         stt_text, _words, _ms = decode_stt_window_sync(
@@ -1354,7 +2060,6 @@ def _check_tts_audio_quality(
         )
     finally:
         if acquired_async_sem and event_loop is not None:
-            runtime.active_stt_jobs = max(0, runtime.active_stt_jobs - 1)
             event_loop.call_soon_threadsafe(runtime.stt_semaphore.release)
 
     stt_tokens = _tokenize_stt_check(stt_text)
@@ -1399,15 +2104,20 @@ def synthesize_single_utterance_sync(
     speed: float,
     word_sample: bool,
     *,
+    phonics_step: bool = False,
     precision_override: str | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> tuple[bytes, float]:
     syllable_estimate = len(text_nfc.split())
-    use_crisp_temp = word_sample or syllable_estimate <= 3
+    use_crisp_temp = bool(phonics_step or word_sample or syllable_estimate <= 3)
     temp = 0.22 if use_crisp_temp else 0.55
     top_k = 15 if use_crisp_temp else 25
 
-    cache_mode = "word" if use_crisp_temp else "sentence"
+    cache_mode = (
+        "phonics_step"
+        if phonics_step
+        else ("word" if use_crisp_temp else "sentence")
+    )
     precision = precision_override or TTS_PRECISION
     norm_speed = normalize_speed(speed)
     key = make_cache_key(
@@ -1432,18 +2142,26 @@ def synthesize_single_utterance_sync(
         payload=text_nfc,
         precision=precision,
     )
-    quiz_choice_match = _QUIZ_CHOICE_LABEL_RE.match(text_nfc)
+    quiz_choice_match = None if phonics_step else _QUIZ_CHOICE_LABEL_RE.match(text_nfc)
     is_quiz_choice = bool(quiz_choice_match)
     base_hit = _base_wav_cache_get(base_key)
     if base_hit is not None:
         base_wav, sr = base_hit
     else:
         normalized_text = (
-            normalize_vietnamese_tts_text(text_nfc, expand_ranges_and_codes=True)
+            normalize_vietnamese_tts_text(
+                text_nfc,
+                expand_ranges_and_codes=True,
+                for_phonics_step=bool(phonics_step),
+            )
             or text_nfc
         )
         spoken_input = ensure_tts_terminal_punctuation(normalized_text)
-        should_guard = word_sample or syllable_estimate <= 8 or is_quiz_choice
+        should_guard = (
+            False
+            if phonics_step
+            else (word_sample or syllable_estimate <= 8 or is_quiz_choice)
+        )
 
         def _infer_base_once(
             cand_text: str, cand_temp: float, cand_top_k: int, attempt_idx: int = 0
@@ -1579,6 +2297,7 @@ def synthesize_timed_passage_sync(
     *,
     precision_override: str | None = None,
     preferred_media_type: str = "audio/wav",
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     precision = precision_override or TTS_PRECISION
     norm_speed = normalize_speed(speed)
@@ -1609,6 +2328,9 @@ def synthesize_timed_passage_sync(
             "words": meta["words"],
         }
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsSynthesisCancelledError("tts_timed_cancelled")
+
     sr = int(tts_engine.sample_rate)
     spoken_passage = (
         normalize_vietnamese_tts_text(text_nfc, expand_ranges_and_codes=True)
@@ -1628,6 +2350,8 @@ def synthesize_timed_passage_sync(
     chunk_spans: list[tuple[str, float, float]] = []
 
     for idx, chunk_text in enumerate(chunks):
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsSynthesisCancelledError("tts_timed_cancelled")
         chunk_base_key = make_cache_key(
             voice_id=preset.voice_id,
             speed=1.0,
@@ -1651,6 +2375,9 @@ def synthesize_timed_passage_sync(
             )
             _base_wav_cache_put(chunk_base_key, raw_chunk, sr)
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsSynthesisCancelledError("tts_timed_cancelled")
+
         stretched = apply_speed_preserve_pitch(raw_chunk, norm_speed)
         rel_start_s, rel_end_s = _detect_chunk_speech_bounds(stretched, sr)
         chunk_offset_s = cursor_samples / float(sr)
@@ -1665,6 +2392,9 @@ def synthesize_timed_passage_sync(
             gap_samples = int(sr * gap_s)
             assembled.append(np.zeros(gap_samples, dtype=np.float32))
             cursor_samples += gap_samples
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsSynthesisCancelledError("tts_timed_cancelled")
 
     assembled.append(np.zeros(tail_samples, dtype=np.float32))
     full_wav = np.concatenate(assembled).astype(np.float32)
@@ -1702,15 +2432,13 @@ def synthesize_timed_passage_sync(
     }
 
 
-def synthesize_phonics_steps_sync(
-    tts_engine: Any,
+def _make_phonics_cache_key(
     steps: list[PhonicsStepRequestItem],
-    preset: LocalVoicePreset,
-    speed: float,
     *,
-    precision_override: str | None = None,
-    preferred_media_type: str = "audio/wav",
-) -> dict[str, Any]:
+    voice_id: str,
+    speed: float,
+    precision: str,
+) -> str:
     serialized_steps = json.dumps(
         [
             {
@@ -1722,13 +2450,56 @@ def synthesize_phonics_steps_sync(
         ],
         ensure_ascii=False,
     )
-    precision = precision_override or TTS_PRECISION
-    norm_speed = normalize_speed(speed)
-    key = make_cache_key(
-        voice_id=preset.voice_id,
-        speed=norm_speed,
+    return make_cache_key(
+        voice_id=voice_id,
+        speed=normalize_speed(speed),
         mode="phonics_steps",
         payload=serialized_steps,
+        precision=precision,
+    )
+
+
+def _build_phonics_response_from_wav(
+    wav_bytes: bytes,
+    *,
+    preset: LocalVoicePreset,
+    norm_speed: float,
+    duration_seconds: float,
+    step_timings: list[dict[str, Any]],
+    preferred_media_type: str,
+) -> dict[str, Any]:
+    out_bytes, out_media_type = encode_audio_bytes_for_media_type(
+        wav_bytes, preferred_media_type
+    )
+    return {
+        "audio_base64": base64.b64encode(out_bytes).decode("ascii"),
+        "media_type": out_media_type,
+        "provider": "local",
+        "voice_id": preset.voice_id,
+        "region": preset.region,
+        "model_version": TTS_MODEL_VERSION,
+        "speed": norm_speed,
+        "duration_seconds": float(duration_seconds),
+        "step_timings": step_timings,
+    }
+
+
+def synthesize_phonics_steps_sync(
+    tts_engine: Any,
+    steps: list[PhonicsStepRequestItem],
+    preset: LocalVoicePreset,
+    speed: float,
+    *,
+    precision_override: str | None = None,
+    preferred_media_type: str = "audio/wav",
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    precision = precision_override or TTS_PRECISION
+    norm_speed = normalize_speed(speed)
+    key = _make_phonics_cache_key(
+        steps,
+        voice_id=preset.voice_id,
+        speed=norm_speed,
         precision=precision,
     )
     wav_cache = TTS_CACHE_DIR / f"{key}.wav"
@@ -1736,20 +2507,17 @@ def synthesize_phonics_steps_sync(
     disk_hit = _read_disk_cache_entry(wav_cache, meta_cache)
     if disk_hit is not None:
         cached_wav, meta = disk_hit
-        out_bytes, out_media_type = encode_audio_bytes_for_media_type(
-            cached_wav, preferred_media_type
+        return _build_phonics_response_from_wav(
+            cached_wav,
+            preset=preset,
+            norm_speed=norm_speed,
+            duration_seconds=float(meta["duration_seconds"]),
+            step_timings=meta["step_timings"],
+            preferred_media_type=preferred_media_type,
         )
-        return {
-            "audio_base64": base64.b64encode(out_bytes).decode("ascii"),
-            "media_type": out_media_type,
-            "provider": "local",
-            "voice_id": preset.voice_id,
-            "region": preset.region,
-            "model_version": TTS_MODEL_VERSION,
-            "speed": norm_speed,
-            "duration_seconds": float(meta["duration_seconds"]),
-            "step_timings": meta["step_timings"],
-        }
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsSynthesisCancelledError("tts_phonics_cancelled")
 
     sr = int(tts_engine.sample_rate)
     lead_samples = int(sr * 0.08)
@@ -1758,6 +2526,8 @@ def synthesize_phonics_steps_sync(
     step_timings: list[dict[str, Any]] = []
 
     for idx, step in enumerate(steps):
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsSynthesisCancelledError("tts_phonics_cancelled")
         clean_step = (
             normalize_vietnamese_tts_text(
                 step.spoken_text,
@@ -1790,6 +2560,9 @@ def synthesize_phonics_steps_sync(
             )
             _base_wav_cache_put(step_base_key, raw_wav, sr)
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsSynthesisCancelledError("tts_phonics_cancelled")
+
         stretched = apply_speed_preserve_pitch(raw_wav, norm_speed)
         start_s = round(cursor_samples / sr, 3)
         end_s = round((cursor_samples + len(stretched)) / sr, 3)
@@ -1808,6 +2581,9 @@ def synthesize_phonics_steps_sync(
         assembled.append(np.zeros(pause_samples, dtype=np.float32))
         cursor_samples += pause_samples
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsSynthesisCancelledError("tts_phonics_cancelled")
+
     full_wav = np.concatenate(assembled).astype(np.float32)
     duration_seconds = round(float(len(full_wav) / sr), 3)
     wav_bytes = encode_wav_bytes(full_wav, sr)
@@ -1818,20 +2594,14 @@ def synthesize_phonics_steps_sync(
         {"duration_seconds": duration_seconds, "step_timings": step_timings},
     )
     prune_tts_cache_dir()
-    out_bytes, out_media_type = encode_audio_bytes_for_media_type(
-        wav_bytes, preferred_media_type
+    return _build_phonics_response_from_wav(
+        wav_bytes,
+        preset=preset,
+        norm_speed=norm_speed,
+        duration_seconds=duration_seconds,
+        step_timings=step_timings,
+        preferred_media_type=preferred_media_type,
     )
-    return {
-        "audio_base64": base64.b64encode(out_bytes).decode("ascii"),
-        "media_type": out_media_type,
-        "provider": "local",
-        "voice_id": preset.voice_id,
-        "region": preset.region,
-        "model_version": TTS_MODEL_VERSION,
-        "speed": norm_speed,
-        "duration_seconds": duration_seconds,
-        "step_timings": step_timings,
-    }
 
 
 @app.get("/health")
@@ -1845,10 +2615,12 @@ async def get_health() -> dict[str, Any]:
         "auth_required": bool(_expected_voice_token()),
         "stt": {
             "ready": stt_ready,
+            "backend": runtime.stt_backend,
             "model_version": STT_MODEL_VERSION,
             "mode": STT_MODE,
-            "ws_stream_supported": STT_MODE == "ws",
+            "ws_stream_supported": STT_MODE == "ws" and stt_ready,
             "active_jobs": runtime.active_stt_jobs,
+            "error": runtime.stt_load_error,
         },
         "tts": {
             "ready": tts_ready,
@@ -1860,6 +2632,7 @@ async def get_health() -> dict[str, Any]:
             "active_voices": [v.voice_id for v in CURATED_VOICES],
             "regions": ["north", "central", "south"],
             "active_jobs": runtime.active_tts_jobs,
+            "error": runtime.tts_load_error,
         },
     }
 
@@ -1923,6 +2696,37 @@ def _float32_to_pcm16_bytes(wav: np.ndarray) -> bytes:
     return (clipped * 32767.0).astype("<i2").tobytes()
 
 
+async def _is_request_disconnected(request: Request) -> bool:
+    checker = getattr(request, "is_disconnected", None)
+    if not callable(checker):
+        return False
+    try:
+        res = checker()
+        if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+            return bool(await res)
+        return bool(res)
+    except Exception:
+        return False
+
+
+async def _watch_client_disconnect(
+    request: Request,
+    cancel_event: threading.Event,
+    *,
+    poll_interval: float = 0.08,
+) -> None:
+    try:
+        while not cancel_event.is_set():
+            if await _is_request_disconnected(request):
+                cancel_event.set()
+                return
+            await asyncio.sleep(poll_interval)
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        return
+
+
 @app.post("/tts", dependencies=[Depends(require_voice_worker_token)])
 async def post_tts(req: TtsSynthesisRequest, request: Request) -> Response:
     await _ensure_capability_loaded("tts")
@@ -1930,11 +2734,16 @@ async def post_tts(req: TtsSynthesisRequest, request: Request) -> Response:
     text_nfc = normalize_nfc_text(req.text)
     speed = normalize_speed(req.speed)
     word_count = len(WORD_TOKEN_RE.findall(text_nfc))
-    use_crisp_temp = bool(req.word_sample or word_count <= 3)
-    cache_mode = "word" if use_crisp_temp else "sentence"
+    is_phonics_step = bool(req.phonics_step)
+    use_crisp_temp = bool(is_phonics_step or req.word_sample or word_count <= 3)
+    cache_mode = (
+        "phonics_step"
+        if is_phonics_step
+        else ("word" if use_crisp_temp else "sentence")
+    )
     tts_engine, used_precision = runtime.select_tts_engine(
         word_sample=bool(req.word_sample),
-        is_phonics=False,
+        is_phonics=is_phonics_step,
         word_count=word_count,
     )
     preferred_media_type = resolve_preferred_audio_media_type(
@@ -1986,6 +2795,7 @@ async def post_tts(req: TtsSynthesisRequest, request: Request) -> Response:
                 preset,
                 speed,
                 req.word_sample,
+                phonics_step=is_phonics_step,
                 precision_override=used_precision,
                 event_loop=asyncio.get_running_loop(),
             )
@@ -2038,6 +2848,16 @@ async def post_tts_timed(req: TtsSynthesisRequest, request: Request) -> dict[str
         request.headers.get("accept"), req.audio_format
     )
 
+    if await _is_request_disconnected(request):
+        raise HTTPException(
+            status_code=499,
+            detail={
+                "code": "TTS_CLIENT_DISCONNECTED",
+                "message": "Yêu cầu đọc đã bị hủy do ngắt kết nối.",
+            },
+        )
+
+    runtime.tts_waiters += 1
     try:
         await asyncio.wait_for(
             runtime.tts_semaphore.acquire(), timeout=QUEUE_WAIT_SECONDS
@@ -2051,18 +2871,46 @@ async def post_tts_timed(req: TtsSynthesisRequest, request: Request) -> dict[str
                 "message": "Bộ đọc giọng nói trên máy đang bận xử lý câu trước.",
             },
         ) from exc
+    finally:
+        runtime.tts_waiters = max(0, runtime.tts_waiters - 1)
 
     runtime.active_tts_jobs += 1
+    cancel_event = threading.Event()
+    watcher: asyncio.Task[None] | None = None
     try:
-        result = await asyncio.to_thread(
-            synthesize_timed_passage_sync,
-            tts_engine,
-            text_nfc,
-            preset,
-            speed,
-            precision_override=used_precision,
-            preferred_media_type=preferred_media_type,
-        )
+        if await _is_request_disconnected(request):
+            raise HTTPException(
+                status_code=499,
+                detail={
+                    "code": "TTS_CLIENT_DISCONNECTED",
+                    "message": "Yêu cầu đọc đã bị hủy do ngắt kết nối.",
+                },
+            )
+        watcher = asyncio.create_task(_watch_client_disconnect(request, cancel_event))
+        try:
+            result = await asyncio.to_thread(
+                synthesize_timed_passage_sync,
+                tts_engine,
+                text_nfc,
+                preset,
+                speed,
+                precision_override=used_precision,
+                preferred_media_type=preferred_media_type,
+                cancel_event=cancel_event,
+            )
+        except TtsSynthesisCancelledError:
+            logger.info(
+                "tts_timed_cancelled_disconnect voice=%s region=%s",
+                preset.voice_id,
+                preset.region,
+            )
+            raise HTTPException(
+                status_code=499,
+                detail={
+                    "code": "TTS_CLIENT_DISCONNECTED",
+                    "message": "Yêu cầu đọc đã bị hủy do ngắt kết nối.",
+                },
+            ) from None
         logger.info(
             "tts_timed_ok voice=%s region=%s speed=%.2f words=%d duration_s=%.3f",
             preset.voice_id,
@@ -2073,6 +2921,13 @@ async def post_tts_timed(req: TtsSynthesisRequest, request: Request) -> dict[str
         )
         return result
     finally:
+        cancel_event.set()
+        if watcher is not None:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
         runtime.active_tts_jobs -= 1
         runtime.tts_semaphore.release()
 
@@ -2090,7 +2945,64 @@ async def post_tts_phonics(req: PhonicsSynthesisRequest, request: Request) -> di
     preferred_media_type = resolve_preferred_audio_media_type(
         request.headers.get("accept"), req.audio_format
     )
+    cache_key = _make_phonics_cache_key(
+        req.steps,
+        voice_id=preset.voice_id,
+        speed=speed,
+        precision=used_precision,
+    )
 
+    # 1) In-memory encoded LRU hit (<5ms, zero PyAV re-encode, NEVER blocks on tts_semaphore)
+    mem_hit = _phonics_mem_cache_get(cache_key, preferred_media_type)
+    if mem_hit is not None:
+        logger.info(
+            "tts_phonics_mem_cache_hit voice=%s region=%s speed=%.2f steps=%d duration_s=%.3f",
+            preset.voice_id,
+            preset.region,
+            speed,
+            len(req.steps),
+            float(mem_hit.get("duration_seconds") or 0.0),
+        )
+        return mem_hit
+
+    # 2) Disk cache hit BEFORE tts_semaphore so cached phonics never waits behind /tts/timed
+    wav_cache = TTS_CACHE_DIR / f"{cache_key}.wav"
+    meta_cache = TTS_CACHE_DIR / f"{cache_key}.json"
+    disk_hit = await asyncio.to_thread(_read_disk_cache_entry, wav_cache, meta_cache)
+    if disk_hit is not None:
+        cached_wav, meta = disk_hit
+        step_timings = meta.get("step_timings")
+        if isinstance(step_timings, list):
+            result = await asyncio.to_thread(
+                _build_phonics_response_from_wav,
+                cached_wav,
+                preset=preset,
+                norm_speed=speed,
+                duration_seconds=float(meta["duration_seconds"]),
+                step_timings=step_timings,
+                preferred_media_type=preferred_media_type,
+            )
+            _phonics_mem_cache_put(cache_key, preferred_media_type, result)
+            logger.info(
+                "tts_phonics_disk_cache_hit voice=%s region=%s speed=%.2f steps=%d duration_s=%.3f",
+                preset.voice_id,
+                preset.region,
+                speed,
+                len(req.steps),
+                float(result.get("duration_seconds") or 0.0),
+            )
+            return result
+
+    if await _is_request_disconnected(request):
+        raise HTTPException(
+            status_code=499,
+            detail={
+                "code": "TTS_CLIENT_DISCONNECTED",
+                "message": "Yêu cầu đánh vần đã bị hủy do ngắt kết nối.",
+            },
+        )
+
+    runtime.tts_waiters += 1
     try:
         await asyncio.wait_for(
             runtime.tts_semaphore.acquire(), timeout=QUEUE_WAIT_SECONDS
@@ -2104,18 +3016,51 @@ async def post_tts_phonics(req: PhonicsSynthesisRequest, request: Request) -> di
                 "message": "Bộ đánh vần trên máy đang bận xử lý câu trước.",
             },
         ) from exc
+    finally:
+        runtime.tts_waiters = max(0, runtime.tts_waiters - 1)
 
     runtime.active_tts_jobs += 1
+    cancel_event = threading.Event()
+    watcher: asyncio.Task[None] | None = None
     try:
-        result = await asyncio.to_thread(
-            synthesize_phonics_steps_sync,
-            tts_engine,
-            req.steps,
-            preset,
-            speed,
-            precision_override=used_precision,
-            preferred_media_type=preferred_media_type,
-        )
+        # Re-check memory cache in case another concurrent request just populated it
+        mem_hit = _phonics_mem_cache_get(cache_key, preferred_media_type)
+        if mem_hit is not None:
+            return mem_hit
+        if await _is_request_disconnected(request):
+            raise HTTPException(
+                status_code=499,
+                detail={
+                    "code": "TTS_CLIENT_DISCONNECTED",
+                    "message": "Yêu cầu đánh vần đã bị hủy do ngắt kết nối.",
+                },
+            )
+        watcher = asyncio.create_task(_watch_client_disconnect(request, cancel_event))
+        try:
+            result = await asyncio.to_thread(
+                synthesize_phonics_steps_sync,
+                tts_engine,
+                req.steps,
+                preset,
+                speed,
+                precision_override=used_precision,
+                preferred_media_type=preferred_media_type,
+                cancel_event=cancel_event,
+            )
+        except TtsSynthesisCancelledError:
+            logger.info(
+                "tts_phonics_cancelled_disconnect voice=%s region=%s",
+                preset.voice_id,
+                preset.region,
+            )
+            raise HTTPException(
+                status_code=499,
+                detail={
+                    "code": "TTS_CLIENT_DISCONNECTED",
+                    "message": "Yêu cầu đánh vần đã bị hủy do ngắt kết nối.",
+                },
+            ) from None
+        _phonics_mem_cache_put(cache_key, preferred_media_type, result)
         logger.info(
             "tts_phonics_ok voice=%s region=%s speed=%.2f steps=%d duration_s=%.3f",
             preset.voice_id,
@@ -2126,41 +3071,123 @@ async def post_tts_phonics(req: PhonicsSynthesisRequest, request: Request) -> di
         )
         return result
     finally:
+        cancel_event.set()
+        if watcher is not None:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
         runtime.active_tts_jobs -= 1
         runtime.tts_semaphore.release()
 
 
-def preprocess_audio_for_stt(samples16: np.ndarray) -> np.ndarray:
-    """Apply DC offset removal, 60Hz high-pass filter, and gentle child-voice AGC."""
+def _speech_window_from_frame_rms(
+    frame_rms: np.ndarray,
+    total_samples: int,
+    *,
+    frame_len: int = 320,
+    sample_rate: float = 16000.0,
+) -> tuple[float, float, float]:
+    n_frames = int(frame_rms.size)
+    if n_frames == 0:
+        return 0.0, 0.0, 0.0
+    max_rms = float(np.max(frame_rms))
+    full_dur = float(total_samples / sample_rate)
+    if max_rms < 0.002:
+        return 0.0, full_dur, full_dur
+    thresh = max(0.004, max_rms * 0.15)
+    active = np.flatnonzero(frame_rms >= thresh)
+    if active.size == 0:
+        return 0.0, full_dur, full_dur
+    first_idx = int(active[0])
+    last_idx = int(active[-1])
+    voiced_s = float(((last_idx - first_idx + 1) * frame_len) / sample_rate)
+    lead_s = float((first_idx * frame_len) / sample_rate)
+    tail_s = float((max(0, n_frames - 1 - last_idx) * frame_len) / sample_rate)
+    return voiced_s, lead_s, tail_s
+
+
+def _preprocess_audio_for_stt_with_stats(
+    samples16: np.ndarray,
+) -> tuple[np.ndarray, float, tuple[float, float, float]]:
+    """Preprocess 16kHz audio and return (arr, pre_trimmed_lead_s, (voiced_s, lead_s, tail_s)) in one RMS pass."""
     arr = samples16.astype(np.float32, copy=True)
     if arr.size == 0:
-        return arr
+        return arr, 0.0, (0.0, 0.0, 0.0)
     arr = arr - float(np.mean(arr))
     if arr.size > 32:
         arr = scipy_signal.sosfilt(_HIGHPASS_60HZ_SOS, arr).astype(np.float32)
 
+    sr = 16000
     frame_len = 320
     n_frames = arr.size // frame_len
+    start_sample = 0
+    post_frame_rms: np.ndarray | None = None
     if n_frames > 0:
         frames = arr[: n_frames * frame_len].reshape(n_frames, frame_len)
         frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
-        max_frame_rms = float(np.max(frame_rms))
-        active_thresh = max(0.002, max_frame_rms * 0.2)
-        active_frames = frame_rms[frame_rms >= active_thresh]
-        rms = (
-            float(np.sqrt(np.mean(active_frames * active_frames)))
-            if active_frames.size > 0
-            else float(np.sqrt(np.mean(arr * arr)))
-        )
+        sorted_desc = np.sort(frame_rms)[::-1]
+        ref_rms = float(sorted_desc[min(1, sorted_desc.size - 1)])
+        active_thresh = max(0.002, ref_rms * 0.15)
+        active_indices = np.flatnonzero(frame_rms >= active_thresh)
+        if active_indices.size > 0:
+            first_idx = int(active_indices[0])
+            last_idx = int(active_indices[-1])
+            lead_samples = first_idx * frame_len
+            last_active_end = min(arr.size, (last_idx + 1) * frame_len)
+            trail_samples = arr.size - last_active_end
+            max_dead_samples = int(sr * 0.35)
+            lead_keep = int(sr * 0.18)
+            trail_keep = int(sr * 0.22)
+            start_sample = (
+                max(0, lead_samples - lead_keep)
+                if lead_samples > max_dead_samples
+                else 0
+            )
+            end_sample = (
+                min(arr.size, last_active_end + trail_keep)
+                if trail_samples > max_dead_samples
+                else arr.size
+            )
+            if end_sample > start_sample:
+                arr = arr[start_sample:end_sample]
+                start_frame = start_sample // frame_len
+                end_frame = min(n_frames, end_sample // frame_len)
+                post_frame_rms = frame_rms[start_frame:end_frame]
+            else:
+                start_sample = 0
+                post_frame_rms = frame_rms
+            voiced_frames = frame_rms[active_indices]
+            rms = float(np.percentile(voiced_frames, 90))
+        else:
+            post_frame_rms = frame_rms
+            rms = float(np.sqrt(np.mean(arr * arr)))
     else:
         rms = float(np.sqrt(np.mean(arr * arr)))
-    peak = float(np.max(np.abs(arr)))
-    if rms > 0.0004 and peak > 0.0015:
-        gain_rms = 0.08 / rms
-        gain_peak = 0.92 / peak
-        gain = min(15.0, gain_rms, gain_peak)
+
+    gain_applied = False
+    peak = float(np.max(np.abs(arr))) if arr.size > 0 else 0.0
+    if 0.0004 < rms < 0.065 and peak > 0.0015:
+        gain = min(15.0, 0.08 / rms)
         if gain > 1.0:
-            arr = np.clip(arr * gain, -0.98, 0.98).astype(np.float32)
+            scaled = arr * gain
+            arr = (0.95 * np.tanh(scaled / 0.95)).astype(np.float32)
+            gain_applied = True
+
+    pre_trimmed_lead_s = float(start_sample / float(sr))
+    if not gain_applied and post_frame_rms is not None:
+        window_stats = _speech_window_from_frame_rms(
+            post_frame_rms, arr.size, frame_len=frame_len, sample_rate=float(sr)
+        )
+    else:
+        window_stats = analyze_speech_window_s(arr, sample_rate=sr)
+    return arr, pre_trimmed_lead_s, window_stats
+
+
+def preprocess_audio_for_stt(samples16: np.ndarray) -> np.ndarray:
+    """Apply DC removal, 60Hz HPF, dead-air trim (>350ms -> 180ms/220ms), voiced p90 AGC, and tanh soft-limiter."""
+    arr, _pre_trimmed_lead_s, _stats = _preprocess_audio_for_stt_with_stats(samples16)
     return arr
 
 
@@ -2178,20 +3205,9 @@ def analyze_speech_window_s(
         return 0.0, 0.0, 0.0
     frames = arr[: n_frames * frame_len].reshape(n_frames, frame_len)
     frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
-    max_rms = float(np.max(frame_rms))
-    full_dur = float(arr.size / sr)
-    if max_rms < 0.002:
-        return 0.0, full_dur, full_dur
-    thresh = max(0.004, max_rms * 0.15)
-    active = np.flatnonzero(frame_rms >= thresh)
-    if active.size == 0:
-        return 0.0, full_dur, full_dur
-    first_idx = int(active[0])
-    last_idx = int(active[-1])
-    voiced_s = float(((last_idx - first_idx + 1) * frame_len) / sr)
-    lead_s = float((first_idx * frame_len) / sr)
-    tail_s = float((max(0, n_frames - 1 - last_idx) * frame_len) / sr)
-    return voiced_s, lead_s, tail_s
+    return _speech_window_from_frame_rms(
+        frame_rms, arr.size, frame_len=frame_len, sample_rate=sr
+    )
 
 
 def estimate_voiced_duration_s(samples16: np.ndarray, sample_rate: int = 16000) -> float:
@@ -2218,6 +3234,7 @@ def decode_stt_window_sync(
     voiced_duration_ms: float | None = None,
     cap_lead_silence: bool = True,
     cap_trail_silence: bool = True,
+    keyterms: list[str] | str | None = None,
 ) -> tuple[str, list[dict[str, Any]], float]:
     """Decode one 16kHz float32 audio window using Sherpa-ONNX Zipformer."""
     assert runtime.stt_recognizer is not None
@@ -2227,9 +3244,8 @@ def decode_stt_window_sync(
     if float(np.max(np.abs(samples16))) <= 0.0008:
         return "", [], (time.perf_counter() - t_d0) * 1000.0
     duration_s = float(samples16.size / 16000.0)
-    arr = preprocess_audio_for_stt(samples16)
-    estimated_voiced_s, existing_lead_s, existing_tail_s = analyze_speech_window_s(
-        arr, sample_rate=16000
+    arr, pre_trimmed_lead_s, (estimated_voiced_s, existing_lead_s, existing_tail_s) = (
+        _preprocess_audio_for_stt_with_stats(samples16)
     )
     # Never decode filtered silence (e.g. 20-50Hz desk rumble removed by 60Hz HPF)
     # even if unfiltered client VAD reported a non-zero voiced_duration_ms.
@@ -2243,7 +3259,7 @@ def decode_stt_window_sync(
         else estimated_voiced_s
     )
     target_lead_s = max(0.0, float(lead_pad_s))
-    trimmed_lead_s = 0.0
+    trimmed_lead_s = pre_trimmed_lead_s
     arr_for_decode = arr
     if cap_lead_silence:
         # Avoid double-stacking leading silence (e.g. 0.45s pre-roll + 0.18s pad -> 0.63s),
@@ -2252,7 +3268,7 @@ def decode_stt_window_sync(
             trim_samples = int((existing_lead_s - target_lead_s) * 16000)
             if 0 < trim_samples < arr_for_decode.size:
                 arr_for_decode = arr_for_decode[trim_samples:]
-                trimmed_lead_s = trim_samples / 16000.0
+                trimmed_lead_s += trim_samples / 16000.0
             effective_lead_s = 0.0
         else:
             effective_lead_s = max(0.0, target_lead_s - existing_lead_s)
@@ -2277,7 +3293,16 @@ def decode_stt_window_sync(
             np.zeros(int(16000 * effective_trail_pad), dtype=np.float32),
         ]
     )
-    stream = runtime.stt_recognizer.create_stream()
+    hotwords_list = _parse_stt_hotwords(keyterms)
+    stream = None
+    if hotwords_list and getattr(runtime, "stt_bpe_vocab_active", False):
+        hotwords_str = "/".join(hotwords_list)
+        try:
+            stream = runtime.stt_recognizer.create_stream(hotwords=hotwords_str)
+        except Exception:
+            stream = None
+    if stream is None:
+        stream = runtime.stt_recognizer.create_stream()
     stream.accept_waveform(16000, padded)
     runtime.stt_recognizer.decode_stream(stream)
     res = stream.result
@@ -2285,11 +3310,18 @@ def decode_stt_window_sync(
     adjusted_timestamps = [
         max(0.0, float(t) + trimmed_lead_s - effective_lead_s) for t in list(res.timestamps)
     ]
+    raw_ys_log_probs = getattr(res, "ys_log_probs", None)
+    ys_log_probs = (
+        list(raw_ys_log_probs)
+        if isinstance(raw_ys_log_probs, (list, tuple))
+        else None
+    )
     words = build_stt_words_from_sherpa(
         list(res.tokens),
         adjusted_timestamps,
         duration_s,
         audio_16k=arr,
+        ys_log_probs=ys_log_probs,
     )
     return txt, words, (time.perf_counter() - t_d0) * 1000.0
 
@@ -2300,6 +3332,7 @@ async def post_stt(
     response: Response,
     audio_file: UploadFile = File(...),
     language: str = Form(default="vi"),
+    keyterms: str = Form(default=""),
     source: str = Form(default=""),
     session_id: str = Form(default=""),
     turn_id: str = Form(default=""),
@@ -2335,6 +3368,68 @@ async def post_stt(
         my_interim_seq = _INTERIM_COUNTER
         _LATEST_INTERIM_SEQ_BY_SESSION[session_key] = my_interim_seq
 
+    def _empty_superseded_payload() -> dict[str, Any]:
+        return {
+            "text": "",
+            "words": [],
+            "language_code": "vi",
+            "language_probability": None,
+            "duration_seconds": 0.0,
+            "provider": "local",
+            "model_version": STT_MODEL_VERSION,
+            "fallback_used": False,
+            "superseded": True,
+        }
+
+    if await request.is_disconnected() or (
+        is_interim
+        and session_key
+        and my_interim_seq < _LATEST_INTERIM_SEQ_BY_SESSION.get(session_key, 0)
+    ):
+        return _empty_superseded_payload()
+
+    # Decode container/audio bytes OUTSIDE stt_semaphore so decode I/O never blocks Sherpa inference slots.
+    try:
+        samples16, duration_s = await asyncio.to_thread(
+            decode_audio_bytes_to_16k_mono,
+            raw,
+            filename=audio_file.filename or "",
+            content_type=audio_file.content_type or "",
+        )
+    except Exception as exc:
+        logger.warning(
+            "stt_decode_failed audio_bytes=%d error_type=%s",
+            len(raw),
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "STT_INVALID_AUDIO",
+                "message": "Định dạng âm thanh không đọc được.",
+            },
+        ) from exc
+
+    if samples16.size < 400:
+        logger.info("stt_short_audio audio_bytes=%d duration_s=%.3f", len(raw), duration_s)
+        return {
+            "text": "",
+            "words": [],
+            "language_code": "vi",
+            "language_probability": None,
+            "duration_seconds": round(duration_s, 3),
+            "provider": "local",
+            "model_version": STT_MODEL_VERSION,
+            "fallback_used": False,
+        }
+
+    if await request.is_disconnected() or (
+        is_interim
+        and session_key
+        and my_interim_seq < _LATEST_INTERIM_SEQ_BY_SESSION.get(session_key, 0)
+    ):
+        return _empty_superseded_payload()
+
     t_q0 = time.perf_counter()
     try:
         await asyncio.wait_for(
@@ -2353,55 +3448,12 @@ async def post_stt(
 
     runtime.active_stt_jobs += 1
     try:
-        if is_interim:
-            if await request.is_disconnected() or (
-                session_key
-                and my_interim_seq < _LATEST_INTERIM_SEQ_BY_SESSION.get(session_key, 0)
-            ):
-                return {
-                    "text": "",
-                    "words": [],
-                    "language_code": "vi",
-                    "language_probability": None,
-                    "duration_seconds": 0.0,
-                    "provider": "local",
-                    "model_version": STT_MODEL_VERSION,
-                    "fallback_used": False,
-                    "superseded": True,
-                }
-        try:
-            samples16, duration_s = await asyncio.to_thread(
-                decode_audio_bytes_to_16k_mono,
-                raw,
-                filename=audio_file.filename or "",
-                content_type=audio_file.content_type or "",
-            )
-        except Exception as exc:
-            logger.warning(
-                "stt_decode_failed audio_bytes=%d error_type=%s",
-                len(raw),
-                type(exc).__name__,
-            )
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "code": "STT_INVALID_AUDIO",
-                    "message": "Định dạng âm thanh không đọc được.",
-                },
-            ) from exc
-
-        if samples16.size < 400:
-            logger.info("stt_short_audio audio_bytes=%d duration_s=%.3f", len(raw), duration_s)
-            return {
-                "text": "",
-                "words": [],
-                "language_code": "vi",
-                "language_probability": None,
-                "duration_seconds": round(duration_s, 3),
-                "provider": "local",
-                "model_version": STT_MODEL_VERSION,
-                "fallback_used": False,
-            }
+        if await request.is_disconnected() or (
+            is_interim
+            and session_key
+            and my_interim_seq < _LATEST_INTERIM_SEQ_BY_SESSION.get(session_key, 0)
+        ):
+            return _empty_superseded_payload()
 
         text_out, words_out, decode_ms = await asyncio.to_thread(
             decode_stt_window_sync,
@@ -2410,6 +3462,7 @@ async def post_stt(
             trail_pad_s=0.35,
             voiced_duration_ms=voiced_duration_ms,
             cap_lead_silence=True,
+            keyterms=keyterms,
         )
         total_ms = (time.perf_counter() - t_req_start) * 1000.0
         response.headers["X-STT-Queue-Ms"] = f"{queue_ms:.2f}"
@@ -2436,7 +3489,7 @@ _WS_MAX_ACTIVE_WINDOW_SAMPLES = int(_WS_TARGET_SR * 1.7)
 _WS_ADVANCE_TRIGGER_SAMPLES = int(_WS_TARGET_SR * 1.35)
 _WS_ACOUSTIC_OVERLAP_SAMPLES = int(_WS_TARGET_SR * 0.24)
 _WS_INTERIM_MIN_SPEECH_SAMPLES = int(_WS_TARGET_SR * 0.12)
-_WS_INTERIM_STEP_SAMPLES = int(_WS_TARGET_SR * 0.12)
+_WS_INTERIM_STEP_SAMPLES = int(_WS_TARGET_SR * 0.28)
 _WS_SILENCE_FLUSH_SAMPLES = int(_WS_TARGET_SR * 0.42)
 _WS_MIN_FLUSH_SAMPLES = int(_WS_TARGET_SR * 0.12)
 _WS_CLIENT_VAD_MAX_SAMPLES = int(_WS_TARGET_SR * 18.0)
@@ -2843,9 +3896,9 @@ class _WsSttSession:
         active_samples = self.seg_total_samples - self.silence_samples
         delta_samples = self.seg_total_samples - self.last_interim_sample
         is_pause_trigger = (
-            self.silence_samples >= int(_WS_TARGET_SR * 0.06)
+            self.silence_samples >= int(_WS_TARGET_SR * 0.12)
             and active_samples >= _WS_INTERIM_MIN_SPEECH_SAMPLES
-            and delta_samples >= int(_WS_TARGET_SR * 0.06)
+            and delta_samples >= int(_WS_TARGET_SR * 0.14)
         )
         is_step_trigger = (
             active_samples >= _WS_INTERIM_MIN_SPEECH_SAMPLES
@@ -2878,7 +3931,19 @@ async def stt_stream(websocket: WebSocket) -> None:
         await websocket.close(code=4503)
         return
 
-    await runtime.ensure_loaded()
+    try:
+        await _ensure_capability_loaded("stt")
+    except HTTPException:
+        await websocket.send_json(
+            {
+                "type": "error",
+                "code": "LOCAL_STT_UNAVAILABLE",
+                "message": "Bộ nhận diện giọng nói trên máy chưa sẵn sàng.",
+                "retryable": True,
+            }
+        )
+        await websocket.close(code=4503)
+        return
     session = _WsSttSession()
 
     async def _decode_and_emit_loop() -> None:
@@ -2986,7 +4051,12 @@ async def stt_stream(websocket: WebSocket) -> None:
             if session.stopped:
                 break
 
-            # 2. Decode latest rolling interim (coalesced; stale interims superseded automatically)
+            # 2. Decode latest rolling interim (coalesced; stale interims superseded automatically).
+            # Always prioritize pending finalized flushes ahead of rolling interim decodes.
+            if session.pending_flushes:
+                session.decode_event.set()
+                continue
+
             target_seq = session.latest_interim_seq
             if (
                 target_seq > session.last_decoded_interim_seq
@@ -3008,6 +4078,10 @@ async def stt_stream(websocket: WebSocket) -> None:
                 await runtime.stt_semaphore.acquire()
                 runtime.active_stt_jobs += 1
                 try:
+                    if session.pending_flushes or not session.in_speech or session.segment_id != seg_id:
+                        if session.pending_flushes:
+                            session.decode_event.set()
+                        continue
                     _txt, win_words, decode_ms = await asyncio.to_thread(
                         decode_stt_window_sync,
                         win_audio,

@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.database.session import AsyncSessionLocal
 from app.jobs import (
@@ -31,6 +33,8 @@ from app.models.admin_ai_workflow import AdminAiWorkflow
 from app.models.book_content_quality import BookQualityScanRun
 from app.repositories.admin_ai_workflow_repository import AdminAiWorkflowRepository
 from app.repositories.book_content_quality_repository import BookContentQualityRepository
+from app.repositories.ocr_inference_job_repository import OcrInferenceJobRepository
+from app.repositories.tts_audio_cache_repository import TtsAudioCacheRepository
 from app.services import local_ocr_scan_service
 from app.services.ocr_inference_job_service import (
     OcrInferenceJobService,
@@ -41,6 +45,7 @@ from app.services.remote_ocr_wakeup import (
     maybe_keep_warm_hf_space_from_cron,
     maybe_nudge_ocr_wakeup_for_stale_queued_job,
 )
+from app.services.tts_audio_cache_service import delete_stale_tts_objects
 from app.services.worker_telemetry import (
     persist_worker_heartbeat_with_factory,
     persist_worker_heartbeats_batch_with_factory,
@@ -54,11 +59,251 @@ DEFAULT_CRON_TOTAL_BUDGET_SECONDS = 50.0
 DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS = 6.0
 REMINDERS_ALERTS_TIMEOUT_SECONDS = 20.0
 ENGAGEMENT_TIMEOUT_SECONDS = 12.0
+TRAINING_MAINTENANCE_TIMEOUT_SECONDS = 12.0
 HEARTBEAT_PERSIST_TIMEOUT_SECONDS = 5.0
 DEFAULT_SWEEP_MAX_ITEMS = 5
 DEFAULT_ORPHAN_RECONCILE_LIMIT = 20
 DEFAULT_STALE_HEARTBEAT_MAX_AGE_HOURS = 24
 DEFAULT_LOCAL_SCAN_MAX_AGE_HOURS = 24
+DEFAULT_TTS_CACHE_PRUNE_AGE_DAYS = 14
+DEFAULT_TTS_DAILY_USAGE_RETAIN_DAYS = 90
+DEFAULT_OCR_TERMINAL_JOB_PRUNE_AGE_DAYS = 30
+DEFAULT_ABANDONED_OCR_PAGE_MAX_AGE_HOURS = 24
+DEFAULT_PARENT_POST_OCR_BACKGROUND_MAX_ITEMS = 25
+
+_CRON_POST_OCR_DRAIN_TASKS: set[asyncio.Task[Any]] = set()
+
+
+async def shutdown_cron_post_ocr_drain_tasks(*, timeout_seconds: float = 5.0) -> None:
+    if not _CRON_POST_OCR_DRAIN_TASKS:
+        return
+    pending = [task for task in list(_CRON_POST_OCR_DRAIN_TASKS) if not task.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.wait(pending, timeout=timeout_seconds)
+
+
+async def _count_pending_parent_post_ocr(now: datetime) -> int:
+    from app.models import ParentBookPageSubmission
+
+    try:
+        async with AsyncSessionLocal() as session:
+            if not inspect.iscoroutinefunction(getattr(session, "scalar", None)):
+                return 0
+            count = await session.scalar(
+                select(func.count(ParentBookPageSubmission.Id)).where(
+                    ParentBookPageSubmission.WorkflowStatus == "CHECKING",
+                    ParentBookPageSubmission.OcrStatus.in_(("COMPLETED", "NO_TEXT_DETECTED")),
+                    or_(
+                        ParentBookPageSubmission.ProofreadStatus.in_(("PENDING", "RUNNING")),
+                        ParentBookPageSubmission.ToolCheckStatus.in_(("PENDING", "RUNNING")),
+                    ),
+                    or_(
+                        ParentBookPageSubmission.RetryAfter.is_(None),
+                        ParentBookPageSubmission.RetryAfter <= now,
+                    ),
+                    or_(
+                        ParentBookPageSubmission.LeaseExpiresAt.is_(None),
+                        ParentBookPageSubmission.LeaseExpiresAt <= now,
+                    ),
+                )
+            )
+            return max(0, int(count or 0))
+    except (OperationalError, ProgrammingError):
+        return 0
+
+
+async def _drain_cron_parent_post_ocr(
+    *,
+    max_items: int,
+    runner: Callable[..., Awaitable[bool]],
+) -> None:
+    """Drain due parent post-OCR submissions sequentially outside the 6s cron HTTP cap."""
+    from app.services.ocr_inference_job_service import _post_ocr_semaphore
+
+    await asyncio.sleep(0)
+    processed = 0
+    had_error: str | None = None
+    sem = _post_ocr_semaphore()
+    try:
+        for _ in range(max(1, int(max_items))):
+            async with sem:
+                did_work = await runner(worker_id="cron-post-ocr-sweeper")
+            if not did_work:
+                break
+            processed += 1
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        had_error = type(exc).__name__
+        record_worker_error("parent_book_submission", exc)
+        logger.warning("cron_post_ocr_background_drain_failed error=%s", had_error)
+    else:
+        record_worker_success("parent_book_submission")
+    await _persist_cron_heartbeat(
+        "parent_book_submission",
+        ok=had_error is None,
+        items_processed=processed,
+        error_code=had_error,
+        execution_mode="on_demand",
+        source="cron",
+    )
+
+
+def _schedule_parent_post_ocr_background_drain(
+    *,
+    max_items: int,
+    runner: Callable[..., Awaitable[bool]],
+) -> asyncio.Task[Any] | None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    active = [task for task in list(_CRON_POST_OCR_DRAIN_TASKS) if not task.done()]
+    if len(active) >= 2:
+        return active[-1]
+    task = loop.create_task(
+        _drain_cron_parent_post_ocr(max_items=max_items, runner=runner),
+        name="cron_parent_post_ocr_drain",
+    )
+    _CRON_POST_OCR_DRAIN_TASKS.add(task)
+    task.add_done_callback(_CRON_POST_OCR_DRAIN_TASKS.discard)
+    return task
+
+
+async def _sweep_parent_post_ocr(
+    *,
+    max_items: int,
+    deadline: float,
+    now: datetime,
+    parent_post_ocr_runner: Callable[..., Awaitable[bool]] | None = None,
+) -> tuple[int, bool]:
+    """Kick non-cancelling background drain in hosted mode, or run bounded inline sweep."""
+    effective_post_ocr = (
+        parent_post_ocr_runner or parent_book_submission_worker.run_once
+    )
+    if parent_post_ocr_runner is None and _should_kick_background_drain():
+        budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
+        if budget <= 0.25:
+            return 0, False
+        pending = await asyncio.wait_for(
+            _count_pending_parent_post_ocr(now),
+            timeout=min(budget, 3.0),
+        )
+        if pending <= 0:
+            return 0, True
+        _schedule_parent_post_ocr_background_drain(
+            max_items=max(max_items, DEFAULT_PARENT_POST_OCR_BACKGROUND_MAX_ITEMS),
+            runner=effective_post_ocr,
+        )
+        return min(pending, max_items), True
+
+    swept = 0
+    executed = False
+    for _ in range(max_items):
+        budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
+        if budget <= 0.25:
+            break
+        executed = True
+        did_work = await asyncio.wait_for(
+            effective_post_ocr(worker_id="cron-post-ocr-sweeper"),
+            timeout=budget,
+        )
+        if not did_work:
+            break
+        swept += 1
+    return swept, executed
+
+
+def _is_ocr_failed_meta(raw_meta: object) -> bool:
+    meta = raw_meta
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except Exception:
+            return False
+    if not isinstance(meta, dict):
+        return False
+    flag = meta.get("ocr_failed")
+    if isinstance(flag, bool):
+        return flag
+    return str(flag or "").strip().lower() == "true"
+
+
+async def _sweep_abandoned_dead_letter_ocr_pages(
+    *,
+    now: datetime,
+    deadline: float,
+    max_age_hours: int = DEFAULT_ABANDONED_OCR_PAGE_MAX_AGE_HOURS,
+    limit: int = 50,
+) -> int:
+    """Retire abandoned DEAD_LETTER Admin BookPage placeholders older than 24h safely."""
+    from app.models import BookPage, OcrInferenceJob
+    from app.repositories.ocr_inference_job_repository import ACTIVE_JOB_STATUSES
+
+    budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
+    if budget <= 0.25:
+        return 0
+    cutoff = now - timedelta(hours=max(1, int(max_age_hours)))
+
+    async def _run_cleanup() -> int:
+        try:
+            async with AsyncSessionLocal() as db:
+                if not (
+                    inspect.iscoroutinefunction(getattr(db, "execute", None))
+                    and inspect.iscoroutinefunction(getattr(db, "scalars", None))
+                ):
+                    return 0
+                active_job_exists = exists(
+                    select(OcrInferenceJob.Id).where(
+                        OcrInferenceJob.PageId == BookPage.Id,
+                        OcrInferenceJob.Status.in_(ACTIVE_JOB_STATUSES),
+                    )
+                )
+                query = (
+                    select(BookPage)
+                    .where(
+                        BookPage.LifecycleStatus == "PROCESSING",
+                        BookPage.CurrentVerifiedRevisionId.is_(None),
+                        BookPage.CreatedAt < cutoff,
+                        ~active_job_exists,
+                    )
+                    .order_by(BookPage.CreatedAt.asc(), BookPage.Id.asc())
+                    .limit(max(1, min(int(limit), 200)))
+                    .with_for_update(skip_locked=True)
+                )
+                candidates = list((await db.scalars(query)).all())
+                retired = 0
+                for page in candidates:
+                    if not _is_ocr_failed_meta(page.ProcessingMeta):
+                        continue
+                    raw_meta = page.ProcessingMeta
+                    if isinstance(raw_meta, str):
+                        try:
+                            meta_dict = json.loads(raw_meta)
+                        except Exception:
+                            meta_dict = {}
+                    elif isinstance(raw_meta, dict):
+                        meta_dict = dict(raw_meta)
+                    else:
+                        meta_dict = {}
+                    meta_dict["retired_by"] = "cron_dead_letter_cleanup"
+                    meta_dict["retired_at"] = now.isoformat()
+                    # PostgreSQL CHECK constraint allows only ('PROCESSING', 'ACTIVE', 'RETIRED').
+                    page.LifecycleStatus = "RETIRED"
+                    page.ProcessingMeta = meta_dict
+                    retired += 1
+                if retired > 0:
+                    await db.commit()
+                else:
+                    await db.rollback()
+                return retired
+        except (OperationalError, ProgrammingError):
+            # Degrade safely if schema/tables are unavailable during rollouts or slim tests.
+            return 0
+
+    return await asyncio.wait_for(_run_cleanup(), timeout=budget)
 
 
 def _remaining_budget(deadline: float, cap_seconds: float) -> float:
@@ -165,6 +410,28 @@ async def _count_pending_book_quality_scans(now: datetime) -> int:
         return max(0, int(count or 0))
 
 
+async def _count_pending_smart_studio_jobs(now: datetime) -> int:
+    from app.models import SmartStudioJob
+
+    try:
+        async with AsyncSessionLocal() as session:
+            expired_running = and_(
+                SmartStudioJob.Status == "RUNNING",
+                or_(
+                    SmartStudioJob.LeaseExpiresAt.is_(None),
+                    SmartStudioJob.LeaseExpiresAt <= now,
+                ),
+            )
+            count = await session.scalar(
+                select(func.count(SmartStudioJob.Id)).where(
+                    or_(SmartStudioJob.Status == "QUEUED", expired_running)
+                )
+            )
+            return max(0, int(count or 0))
+    except Exception:
+        return 0
+
+
 async def _sweep_ocr_leases_and_heartbeats(*, max_age_hours: int) -> tuple[int, int, int]:
     """Reap expired OCR inference leases and prune stale worker heartbeats if supported."""
     requeued = 0
@@ -222,6 +489,80 @@ async def _sweep_ocr_leases_and_heartbeats(*, max_age_hours: int) -> tuple[int, 
         )
 
     return requeued, dead_lettered, heartbeats_pruned
+
+
+async def _sweep_phase1_db_pruning(*, now: datetime, deadline: float) -> dict[str, int]:
+    """Bounded Phase 1 DB cleanup for aged TTS cache rows/usage and terminal OCR jobs."""
+    counts = {
+        "tts_cache_entries_pruned": 0,
+        "tts_daily_usage_pruned": 0,
+        "ocr_jobs_pruned": 0,
+    }
+    budget = max(0.0, min(DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS, deadline - time.monotonic()))
+    if budget <= 0.25:
+        return counts
+
+    stale_objects: list[tuple[str, str]] = []
+
+    async def _run_db_prune() -> None:
+        nonlocal stale_objects
+        async with AsyncSessionLocal() as db:
+            if not inspect.iscoroutinefunction(getattr(db, "execute", None)):
+                return
+            tts_repo = TtsAudioCacheRepository(db)
+            ocr_repo = OcrInferenceJobRepository(db)
+            if await tts_repo.is_storage_ready():
+                pruned_entries, unreferenced_stale = await tts_repo.prune_inactive_entries(
+                    older_than_days=DEFAULT_TTS_CACHE_PRUNE_AGE_DAYS,
+                    limit=200,
+                    now=now,
+                )
+                pruned_usage = await tts_repo.prune_daily_usage(
+                    retain_days=DEFAULT_TTS_DAILY_USAGE_RETAIN_DAYS,
+                    limit=500,
+                    now=now,
+                )
+                counts["tts_cache_entries_pruned"] = max(0, int(pruned_entries))
+                counts["tts_daily_usage_pruned"] = max(0, int(pruned_usage))
+                stale_objects = list(unreferenced_stale)
+            if await ocr_repo.is_storage_ready():
+                counts["ocr_jobs_pruned"] = max(
+                    0,
+                    int(
+                        await ocr_repo.prune_terminal_jobs(
+                            older_than_days=DEFAULT_OCR_TERMINAL_JOB_PRUNE_AGE_DAYS,
+                            limit=200,
+                            now=now,
+                        )
+                    ),
+                )
+            if (
+                counts["tts_cache_entries_pruned"]
+                or counts["tts_daily_usage_pruned"]
+                or counts["ocr_jobs_pruned"]
+            ):
+                await db.commit()
+            else:
+                await db.rollback()
+
+    await asyncio.wait_for(_run_db_prune(), timeout=budget)
+
+    if stale_objects:
+        storage_budget = max(
+            0.0, min(DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS, deadline - time.monotonic())
+        )
+        if storage_budget > 0.25:
+            try:
+                await asyncio.wait_for(
+                    delete_stale_tts_objects(stale_objects[:25]),
+                    timeout=storage_budget,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "cron_tts_stale_object_delete_skipped error=%s",
+                    type(exc).__name__,
+                )
+    return counts
 
 
 async def _sweep_admin_ai_workflows(
@@ -497,6 +838,10 @@ async def run_scheduled_cron_dispatch(
     book_quality_scans_swept = 0
     ocr_outbox_swept = 0
     local_scan_objects_cleaned = 0
+    tts_cache_entries_pruned = 0
+    tts_daily_usage_pruned = 0
+    ocr_jobs_pruned = 0
+    abandoned_ocr_pages_retired = 0
     hf_space_keepwarm_pinged = False
     ocr_training_maintenance_ran = False
     sweep_errors: list[str] = []
@@ -526,9 +871,6 @@ async def run_scheduled_cron_dispatch(
         effective_temp_cleanup = (
             temp_cleanup_runner
             or parent_book_submission_worker.cleanup_expired_temp_submissions
-        )
-        effective_post_ocr = (
-            parent_post_ocr_runner or parent_book_submission_worker.run_once
         )
 
         # 1. Reap expired OCR leases & prune stale worker heartbeats
@@ -595,20 +937,17 @@ async def run_scheduled_cron_dispatch(
                 sweep_errors.append("temp_submissions")
                 logger.warning("cron_temp_cleanup_skipped error=%s", type(exc).__name__)
 
-        # 4. Parent private book Stage 2/3 post-OCR sweeper (up to 5)
+        # 4. Parent private book Stage 2/3 post-OCR sweeper (non-cancelling background kick in hosted mode)
         try:
-            for _ in range(max_items_per_sweep):
-                budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
-                if budget <= 0.25:
-                    break
+            swept_count, step4_executed = await _sweep_parent_post_ocr(
+                max_items=max_items_per_sweep,
+                deadline=deadline,
+                now=current,
+                parent_post_ocr_runner=parent_post_ocr_runner,
+            )
+            if step4_executed:
                 parent_sweep_executed = True
-                did_work = await asyncio.wait_for(
-                    effective_post_ocr(worker_id="cron-post-ocr-sweeper"),
-                    timeout=budget,
-                )
-                if not did_work:
-                    break
-                post_ocr_swept += 1
+            post_ocr_swept += swept_count
         except Exception as exc:
             parent_sweep_error = parent_sweep_error or type(exc).__name__
             sweep_errors.append("parent_post_ocr")
@@ -720,7 +1059,7 @@ async def run_scheduled_cron_dispatch(
                 )
 
         # 8. Lightweight Flow 2 OCR training maintenance (lease expiry + Colab poll/dispatch, zero PyTorch)
-        budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
+        budget = _remaining_budget(deadline, TRAINING_MAINTENANCE_TIMEOUT_SECONDS)
         if budget > 0.25:
             try:
                 ocr_training_maintenance_ran, training_items = await asyncio.wait_for(
@@ -763,6 +1102,42 @@ async def run_scheduled_cron_dispatch(
                     "cron_local_scan_cleanup_skipped error=%s",
                     type(exc).__name__,
                 )
+
+        # 9b. Bounded Phase 1 DB pruning (aged TTS cache rows/usage & terminal OCR jobs)
+        try:
+            prune_counts = await _sweep_phase1_db_pruning(
+                now=current,
+                deadline=deadline,
+            )
+            tts_cache_entries_pruned = int(
+                prune_counts.get("tts_cache_entries_pruned") or 0
+            )
+            tts_daily_usage_pruned = int(
+                prune_counts.get("tts_daily_usage_pruned") or 0
+            )
+            ocr_jobs_pruned = int(prune_counts.get("ocr_jobs_pruned") or 0)
+        except Exception as exc:
+            sweep_errors.append("phase1_db_pruning")
+            logger.warning(
+                "cron_phase1_db_pruning_skipped error=%s",
+                type(exc).__name__,
+            )
+
+        # 9c. Retire abandoned >24h DEAD_LETTER Admin BookPage placeholders cleanly
+        try:
+            abandoned_ocr_pages_retired = int(
+                await _sweep_abandoned_dead_letter_ocr_pages(
+                    now=current,
+                    deadline=deadline,
+                    max_age_hours=DEFAULT_ABANDONED_OCR_PAGE_MAX_AGE_HOURS,
+                )
+            )
+        except Exception as exc:
+            sweep_errors.append("abandoned_ocr_pages")
+            logger.warning(
+                "cron_abandoned_ocr_pages_cleanup_skipped error=%s",
+                type(exc).__name__,
+            )
 
     # ── Phase 2: Outbound HTTP / email delivery sweeps ────────────────────────
     # 10. Isolated reading reminders runner (15.0s cap)
@@ -881,6 +1256,26 @@ async def run_scheduled_cron_dispatch(
     # ── Phase 3: Persist all worker heartbeats in 1 single SQL UPSERT RTT ─────
     await _persist_cron_heartbeats_batch(list(pending_heartbeats.values()))
 
+    # 14. Non-blocking Smart Studio worker wake/drain for queued or stale-lease jobs
+    if run_remote_sweeps:
+        budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
+        if budget > 0.25:
+            try:
+                from app.services.global_tasks_service import notify_smart_studio_worker
+
+                pending_studio = await asyncio.wait_for(
+                    _count_pending_smart_studio_jobs(current),
+                    timeout=min(budget, 2.0),
+                )
+                if pending_studio > 0:
+                    notify_smart_studio_worker()
+            except Exception as exc:
+                sweep_errors.append("smart_studio")
+                logger.warning(
+                    "cron_smart_studio_notify_skipped error=%s",
+                    type(exc).__name__,
+                )
+
     return {
         "ok": True,
         "dispatched_at": current.isoformat(),
@@ -898,6 +1293,10 @@ async def run_scheduled_cron_dispatch(
         "book_quality_scans_swept": book_quality_scans_swept,
         "ocr_outbox_swept": ocr_outbox_swept,
         "local_scan_objects_cleaned": local_scan_objects_cleaned,
+        "tts_cache_entries_pruned": tts_cache_entries_pruned,
+        "tts_daily_usage_pruned": tts_daily_usage_pruned,
+        "ocr_jobs_pruned": ocr_jobs_pruned,
+        "abandoned_ocr_pages_retired": abandoned_ocr_pages_retired,
         "hf_space_keepwarm_pinged": hf_space_keepwarm_pinged,
         "ocr_training_maintenance_ran": ocr_training_maintenance_ran,
         "sweep_errors": sweep_errors,

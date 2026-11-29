@@ -35,10 +35,17 @@ export interface SpeechPlayer {
       readonly coaching?: boolean;
       readonly wordSample?: boolean;
       readonly speedScale?: number;
+      readonly bypassSessionLock?: boolean;
+      readonly cacheScope?: SpeechPlayOptions["cacheScope"];
+      readonly ephemeral?: boolean;
       readonly signal?: AbortSignal;
     },
   ): Promise<void>;
   playPhonicsLesson(
+    lesson: SupportedPhonicsLessonPlan,
+    options?: PhonicsPlayOptions,
+  ): Promise<void>;
+  prefetchPhonics?(
     lesson: SupportedPhonicsLessonPlan,
     options?: PhonicsPlayOptions,
   ): Promise<void>;
@@ -82,6 +89,9 @@ export function useSpeechPlayer(): SpeechPlayer {
           readonly coaching?: boolean;
           readonly wordSample?: boolean;
           readonly speedScale?: number;
+          readonly bypassSessionLock?: boolean;
+          readonly cacheScope?: SpeechPlayOptions["cacheScope"];
+          readonly ephemeral?: boolean;
           readonly signal?: AbortSignal;
         },
       ) =>
@@ -95,6 +105,13 @@ export function useSpeechPlayer(): SpeechPlayer {
           : Promise.reject(
               new DOMException("Audio player is not ready", "AbortError"),
             ),
+      prefetchPhonics: (
+        lesson: SupportedPhonicsLessonPlan,
+        options?: PhonicsPlayOptions,
+      ) =>
+        mounted.current
+          ? player.prefetchPhonics(lesson, options)
+          : Promise.resolve(),
       playWithWordTimings: (
         words: readonly string[],
         options: WordTimedPlayOptions,

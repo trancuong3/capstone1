@@ -19,7 +19,9 @@ import { ReadingProgress } from "@/components/reading/reading-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import type { ReadingPageDTO, ReadingPageWordDTO } from "@/types/reading";
 import type { ComparisonResult } from "@/lib/api/comparison-service";
+import type { LucBatWordAnnotation } from "@/lib/reading/luc-bat-cadence";
 import type { RealtimeAlignmentSnapshot } from "@/lib/reading/realtime-alignment";
+import { cn } from "@/lib/utils/cn";
 
 interface ReadingLayoutProps {
   selfCorrectedWordIds?: ReadonlySet<string>;
@@ -47,6 +49,7 @@ interface ReadingLayoutProps {
   isMicRecording?: boolean;
   isPageTransitioning?: boolean;
   retryMode?: boolean;
+  retryFocusKey?: string | null;
   onSkipRetryWord?: () => void;
   retryWordPosition?: number;
   retryWordCount?: number;
@@ -96,8 +99,10 @@ interface ReadingLayoutProps {
   assistedWordIds?: ReadonlySet<string>;
   companionBubble?: CompanionBubbleState | null;
   isCompanionSpeaking?: boolean;
+  onDismissCompanion?: () => void;
   readingMode?: ReadingDisplayMode | null;
   onReadingModeChange?: (mode: ReadingDisplayMode) => void;
+  lucBatAnnotations?: ReadonlyMap<string, LucBatWordAnnotation> | null;
   /** Optional compact page-range / navigation strip rendered inside the top band. */
   topBar?: ReactNode;
   /** Single-row mobile (< 768px) top bar replacing desktop header + topBar. */
@@ -130,6 +135,7 @@ export function ReadingLayout({
   isMicRecording = false,
   isPageTransitioning = false,
   retryMode = false,
+  retryFocusKey = null,
   onSkipRetryWord,
   retryWordPosition = 0,
   retryWordCount = 0,
@@ -165,8 +171,10 @@ export function ReadingLayout({
   assistedWordIds,
   companionBubble = null,
   isCompanionSpeaking = false,
+  onDismissCompanion,
   readingMode,
   onReadingModeChange,
+  lucBatAnnotations = null,
   previewSnapshot,
   topBar,
   mobileTopBar,
@@ -186,23 +194,39 @@ export function ReadingLayout({
   const resolvedInitialReadingMode: ReadingDisplayMode | undefined =
     activeReadingMode ??
     (pageHasVerifiedIllustration ? "ILLUSTRATED" : undefined);
+  const suppressSecondaryBanners = Boolean(phonicsPanel) && !retryMode;
+  const showCompanionBubble =
+    !retryMode &&
+    !suppressSecondaryBanners &&
+    Boolean(companionBubble) &&
+    !sentenceReinforcementPanel;
   const hasStatusBanner =
     retryMode ||
     countdown !== null ||
     isPlayingSample ||
     isReadingWord ||
-    (isMicRecording &&
-      (isCurrentWordMispronounced || Boolean(latestTranscript))) ||
-    Boolean(latestTranscript);
+    (!suppressSecondaryBanners &&
+      !showCompanionBubble &&
+      isMicRecording &&
+      isCurrentWordMispronounced);
   const hasFeedbackPanel =
     hasStatusBanner ||
     Boolean(feedbackBanner) ||
     Boolean(sentenceReinforcementPanel) ||
     Boolean(phonicsPanel) ||
-    Boolean(!retryMode && companionBubble);
+    showCompanionBubble;
+  const isReadingFocusActive =
+    isMicRecording &&
+    !phonicsPanel &&
+    !retryMode &&
+    !sentenceReinforcementPanel;
 
   return (
-    <section className="relative mx-auto flex min-h-0 w-full max-w-[1200px] flex-1 flex-col gap-1 px-2.5 pt-1 sm:gap-3 sm:px-6 sm:pt-3">
+    <section
+      data-latest-transcript={latestTranscript ?? undefined}
+      data-reading-focus={isReadingFocusActive ? "active" : "idle"}
+      className="relative mx-auto flex min-h-0 w-full max-w-[1200px] flex-1 flex-col gap-1 px-2.5 pt-1 sm:gap-2 sm:px-5 sm:pt-2"
+    >
       {isMobile ? (
         <header
           data-reading-topbar="true"
@@ -268,7 +292,7 @@ export function ReadingLayout({
         </header>
       ) : (
         <>
-          <header className="flex h-10 shrink-0 flex-nowrap items-center gap-1.5 sm:h-auto sm:gap-3">
+          <header className="flex h-10 shrink-0 flex-nowrap items-center gap-1.5 sm:h-auto sm:gap-2.5">
             <div className="flex shrink-0 items-center">
               <Link
                 aria-label={t("layout.exitAria")}
@@ -378,27 +402,37 @@ export function ReadingLayout({
           onWordClick={onWordClick}
           page={page}
           previewSnapshot={previewSnapshot}
+          retryMode={retryMode}
+          retryFocusKey={retryFocusKey}
           spokenWords={spokenWords}
           skippedWordIds={skippedWordIds}
           repeatedWordIds={repeatedWordIds}
           hesitationWordIds={hesitationWordIds}
           assistedWordIds={assistedWordIds}
           comparisonResult={comparisonResult}
+          lucBatAnnotations={lucBatAnnotations}
         />
       </section>
 
       <div
         data-reading-dock="true"
-        className="reading-dock relative -mx-2.5 px-2.5 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom))] sm:-mx-6 sm:px-6 sm:pt-2.5 sm:pb-2"
+        className="reading-dock relative -mx-2.5 px-2.5 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom))] sm:-mx-5 sm:px-5 sm:pt-2 sm:pb-1.5"
       >
         {hasFeedbackPanel ? (
           <div
             data-reading-feedback="true"
-            className="mx-auto mb-1 max-h-[24dvh] w-full max-w-[1104px] space-y-1 overflow-y-auto overscroll-contain sm:mb-2 sm:max-h-[26dvh] sm:space-y-2"
+            className={cn(
+              "mx-auto mb-1 w-full max-w-[1104px] space-y-1 overflow-y-auto overscroll-contain sm:mb-1.5 sm:space-y-1.5",
+              retryMode
+                ? "max-h-[24dvh] sm:max-h-[30dvh]"
+                : phonicsPanel || sentenceReinforcementPanel
+                  ? "max-h-[32dvh] sm:max-h-[34dvh]"
+                  : "max-h-[14dvh] sm:max-h-[18dvh]",
+            )}
           >
             {retryMode ? (
               <div
-                className="mx-auto flex w-full max-w-[1008px] flex-wrap items-center gap-2 rounded-card border border-border bg-white px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5"
+                className="mx-auto flex w-full max-w-[1008px] flex-wrap items-center gap-2 rounded-card border border-border bg-white px-3 py-1.5 sm:gap-3 sm:px-4 sm:py-2"
                 aria-live="polite"
               >
                 <div className="min-w-0 flex-1">
@@ -442,7 +476,7 @@ export function ReadingLayout({
                   </p>
 
                   <p
-                    className="viread-learning-content mt-1.5 w-fit max-w-full break-words rounded-control bg-warning-surface px-3 py-1 text-xl font-extrabold text-ink"
+                    className="viread-learning-content mt-1 w-fit max-w-full break-words rounded-control bg-warning-surface px-2.5 py-0.5 text-lg font-extrabold text-ink sm:px-3 sm:py-1 sm:text-xl"
                     dir="ltr"
                     lang="vi"
                   >
@@ -454,7 +488,7 @@ export function ReadingLayout({
 
                   {retryContextPhrase ? (
                     <p
-                      className="viread-learning-content mt-1.5 break-words text-base font-bold text-ink sm:text-lg"
+                      className="viread-learning-content mt-1 break-words text-sm font-bold text-ink sm:mt-1.5 sm:text-lg"
                       dir="ltr"
                       lang="vi"
                     >
@@ -572,72 +606,52 @@ export function ReadingLayout({
                 </div>
               </div>
             ) : isReadingWord ? (
-              <div className="mx-auto flex w-full max-w-[1008px] items-center gap-3 rounded-card border border-purple/50 bg-purple px-4 py-2.5">
-                <span className="shrink-0 text-sm font-semibold text-purple-ink">
+              <div className="mx-auto flex w-full max-w-[1008px] items-center gap-2.5 rounded-xl border border-purple/50 bg-purple px-3 py-1.5">
+                <span className="shrink-0 text-xs font-semibold text-purple-ink sm:text-sm">
                   {t("layout.sampleWordButton")}
                 </span>
                 <p
-                  className="viread-learning-content min-w-0 flex-1 truncate text-lg font-semibold text-purple-900"
+                  className="viread-learning-content min-w-0 flex-1 truncate text-base font-semibold text-purple-900 sm:text-lg"
                   dir="ltr"
                   lang="vi"
                 >
                   &ldquo;{currentWordText || latestTranscript}&rdquo;
                 </p>
               </div>
-            ) : isMicRecording ? (
+            ) : !suppressSecondaryBanners &&
+              isMicRecording &&
               isCurrentWordMispronounced ? (
-                <div className="mx-auto flex w-full max-w-[1008px] items-center justify-between gap-3 rounded-card border border-danger/30 bg-danger-surface px-4 py-2.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <span className="size-2.5 shrink-0 rounded-full bg-danger" />
-                    <span className="shrink-0 text-sm font-semibold text-danger">
-                      {t("layout.incorrectWordBannerLabel")}
-                    </span>
-                    <p className="min-w-0 flex-1 truncate text-base font-semibold text-rose-950">
-                      {t("layout.retryWordPromptPrefix")}
-                      <span
-                        className="viread-learning-content underline decoration-2 underline-offset-2"
-                        dir="ltr"
-                        lang="vi"
-                      >
-                        {currentWordText}
-                      </span>
-                      {t("layout.retryWordPromptSuffix")}
-                    </p>
-                  </div>
-                  {currentWordText && onReadWord ? (
-                    <button
-                      type="button"
-                      onClick={onReadWord}
-                      className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-control border border-danger/30 bg-white px-3 py-1.5 text-sm font-semibold text-danger hover:bg-danger-surface"
-                      title={t("layout.listenTargetWordTitle")}
-                    >
-                      <>
-                        <Volume2 aria-hidden="true" className="size-4" />{" "}
-                        {t("controls.samplePage")}
-                      </>
-                    </button>
-                  ) : null}
-                </div>
-              ) : latestTranscript ? (
-                <p className="mx-auto line-clamp-1 w-full max-w-[1008px] rounded-control border border-border/70 bg-white px-2.5 py-0.5 text-[11px] text-muted sm:px-3 sm:py-1 sm:text-sm">
-                  {t("layout.childJustReadPrefix")}{" "}
-                  <span className="viread-learning-content" dir="ltr" lang="vi">
-                    “{latestTranscript}”
+              <div className="mx-auto flex w-full max-w-[1008px] items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger-surface px-3.5 py-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <span className="size-2.5 shrink-0 rounded-full bg-danger" />
+                  <span className="shrink-0 text-xs font-semibold text-danger sm:text-sm">
+                    {t("layout.incorrectWordBannerLabel")}
                   </span>
-                </p>
-              ) : null
-            ) : latestTranscript ? (
-              <div className="mx-auto flex w-full max-w-[1008px] items-center gap-2 rounded-card border border-purple/50 bg-purple/40 px-2.5 py-0.5 sm:gap-3 sm:px-4 sm:py-1.5">
-                <span className="shrink-0 text-[11px] font-semibold text-purple-ink sm:text-sm">
-                  {t("layout.latestRecording")}
-                </span>
-                <p
-                  className="viread-learning-content min-w-0 flex-1 truncate text-[11px] font-semibold italic text-ink sm:text-sm"
-                  dir="ltr"
-                  lang="vi"
-                >
-                  &ldquo;{latestTranscript}&rdquo;
-                </p>
+                  <p className="min-w-0 flex-1 truncate text-sm font-semibold text-rose-950 sm:text-base">
+                    {t("layout.retryWordPromptPrefix")}
+                    <span
+                      className="viread-learning-content underline decoration-2 underline-offset-2"
+                      dir="ltr"
+                      lang="vi"
+                    >
+                      {currentWordText}
+                    </span>
+                    {t("layout.retryWordPromptSuffix")}
+                  </p>
+                </div>
+                {currentWordText && onReadWord ? (
+                  <button
+                    type="button"
+                    onClick={onReadWord}
+                    className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-control border border-danger/30 bg-white px-3 py-1 text-xs font-semibold text-danger hover:bg-danger-surface sm:text-sm"
+                    title={t("layout.listenTargetWordTitle")}
+                  >
+                    <>
+                      <Volume2 aria-hidden="true" className="size-4" />{" "}
+                      {t("controls.samplePage")}
+                    </>
+                  </button>
+                ) : null}
               </div>
             ) : null}
 
@@ -648,14 +662,18 @@ export function ReadingLayout({
             ) : null}
 
             {phonicsPanel ? (
-              <div className="mx-auto w-full max-w-[1008px]">
+              <div
+                data-reading-phonics-stage="true"
+                className="mx-auto w-full max-w-[1008px]"
+              >
                 {phonicsPanel}
               </div>
             ) : null}
 
-            {!retryMode && companionBubble ? (
+            {showCompanionBubble && companionBubble ? (
               <ReadingCompanionBubble
                 isSpeaking={isCompanionSpeaking}
+                onDismiss={onDismissCompanion}
                 state={companionBubble}
               />
             ) : null}
@@ -691,7 +709,7 @@ export function ReadingLayout({
 
         <div
           data-reading-progress-wrap="true"
-          className="mt-1 [&>div]:flex [&>div]:flex-nowrap [&>div]:items-center [&>div]:justify-between [&>div]:gap-x-2 [&>div]:border-t [&>div]:border-border/70 [&>div]:pt-1 [&>div]:text-[11px] [&>div>span:first-child]:shrink-0 [&>div>span:last-child]:min-w-0 [&>div>span:last-child]:truncate [&>div>span:last-child]:text-[11px] sm:mt-1 sm:[&>div]:flex-wrap sm:[&>div]:pt-1 sm:[&>div]:text-sm sm:[&>div>span:last-child]:text-sm"
+          className="mt-0.5 [&>div]:flex [&>div]:flex-wrap [&>div]:items-center [&>div]:justify-between [&>div]:gap-x-2 [&>div]:gap-y-0.5 [&>div]:pt-0.5 [&>div]:text-[11px] sm:mt-1 sm:[&>div]:pt-1 sm:[&>div]:text-sm"
         >
           <ReadingProgress
             isListening={isListening}
@@ -705,6 +723,11 @@ export function ReadingLayout({
               ).length
             }
             currentWord={currentWordText}
+            latestTranscript={
+              !retryMode && !suppressSecondaryBanners && !isReadingWord
+                ? latestTranscript
+                : null
+            }
           />
         </div>
       </div>

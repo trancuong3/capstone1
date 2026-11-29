@@ -4,6 +4,18 @@ import {
   getBrowserAccessToken,
   invalidateBrowserTokenCache,
 } from "@/lib/api/browser-auth";
+import {
+  COLD_START_RETRY_DELAY_MS,
+  COLD_START_RETRY_STATUSES,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  cancelResponseBodyQuietly,
+  delayWithSignal,
+  getAbortReason,
+  isAbortOrTimeoutError,
+  raceWithSignal,
+  resolveTimeoutMs,
+} from "@/lib/api/cold-start-retry";
+import { invalidateApiReadCache } from "@/lib/api/read-cache";
 import { ServiceError } from "@/lib/api/service-error";
 import {
   buildSpeechServiceError,
@@ -12,12 +24,26 @@ import {
 } from "@/lib/api/speech-error";
 import { withRequestDeadline } from "@/lib/api/request-deadline";
 import {
+  approveSessionVoiceSwitch,
+  clearPendingSessionVoiceSwitch,
   DEFAULT_LOCAL_VOICE_ID,
   getActiveSessionVoiceLock,
+  getEffectiveVoiceId,
   getVoicePolicyPreferences,
   hasPendingSessionVoiceSwitch,
   inferModelVersionForVoiceId,
+  isSyntheticClientVoiceSessionId,
+  STATIC_LOCAL_VOICES,
 } from "@/lib/reading/session-voice-lock";
+import {
+  getBrowserOnlineStatus,
+  recordTtsEngineUsage,
+} from "@/lib/reading/voice-engine-status";
+import {
+  DEFAULT_SPEED,
+  getSpeechPreferences,
+  getSpeechPreferencesMeta,
+} from "@/lib/reading/speech-preferences";
 import { setSynthesizedAudioMeta } from "@/lib/reading/synthesized-audio-meta";
 import {
   buildTtsBrowserCacheKey,
@@ -30,7 +56,6 @@ import {
   getPreferredJsonTtsAcceptHeader,
   type TtsAudioFormat,
 } from "@/lib/reading/tts-audio-format";
-import { recordTtsEngineUsage } from "@/lib/reading/voice-engine-status";
 import { resolveVoiceGender } from "@/lib/reading/voice-persona";
 import { getApiBaseUrl } from "@/lib/supabase/config";
 
@@ -108,6 +133,7 @@ export interface TimedSpeechOptions {
   readonly pageRevisionId?: string | null;
   readonly cacheScope?: TtsCacheScope | null;
   readonly isPrivateBook?: boolean;
+  readonly ephemeral?: boolean;
   readonly bypassSessionLock?: boolean;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
@@ -143,12 +169,19 @@ function failure(
   });
 }
 
-async function accessToken(): Promise<string> {
+async function accessToken(signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) {
+    throw getAbortReason(signal);
+  }
   try {
     return await getBrowserAccessToken({
+      signal,
       onUnauthorized: () => failure(401),
     });
   } catch (error) {
+    if (signal?.aborted || isAbortOrTimeoutError(error)) {
+      throw error;
+    }
     if (error instanceof ServiceError) throw error;
     throw failure(401);
   }
@@ -164,31 +197,90 @@ async function requestWithHeaders(
   path: string,
   init: RequestInit,
   signal?: AbortSignal,
-  timeoutMs = 30_000,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
 ): Promise<{ readonly payload: unknown; readonly headers: Headers }> {
+  const effectiveTimeoutMs = resolveTimeoutMs(
+    timeoutMs,
+    DEFAULT_REQUEST_TIMEOUT_MS,
+  );
+  const deadlineAt = Date.now() + effectiveTimeoutMs;
+  const method = (init.method ?? "GET").toUpperCase();
+  const canColdStartRetry = method === "GET";
+  const maxAttempts = canColdStartRetry ? 2 : 1;
+
   try {
     return await withRequestDeadline(
       async (requestSignal) => {
-        const token = await accessToken();
+        const token = await accessToken(requestSignal);
         requestSignal.throwIfAborted();
         const requestHeaders = new Headers(init.headers);
-        const response = await fetch(`${getApiBaseUrl()}${path}`, {
-          ...init,
-          headers: {
-            Accept: requestHeaders.get("Accept") ?? "application/json",
-            Authorization: `Bearer ${token}`,
-            ...(init.body ? { "Content-Type": "application/json" } : {}),
-          },
-          cache: "no-store",
-          credentials: "omit",
-          redirect: "error",
-          signal: requestSignal,
-        });
+        let response!: Response;
+
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          requestSignal.throwIfAborted();
+          try {
+            response = await raceWithSignal(
+              fetch(`${getApiBaseUrl()}${path}`, {
+                ...init,
+                headers: {
+                  Accept: requestHeaders.get("Accept") ?? "application/json",
+                  Authorization: `Bearer ${token}`,
+                  ...(init.body ? { "Content-Type": "application/json" } : {}),
+                },
+                cache: "no-store",
+                credentials: "omit",
+                redirect: "error",
+                signal: requestSignal,
+              }),
+              requestSignal,
+            );
+          } catch (error) {
+            if (requestSignal.aborted || isAbortOrTimeoutError(error)) {
+              throw error;
+            }
+            if (
+              attempt === 0 &&
+              canColdStartRetry &&
+              deadlineAt - Date.now() > COLD_START_RETRY_DELAY_MS
+            ) {
+              await delayWithSignal(COLD_START_RETRY_DELAY_MS, requestSignal);
+              continue;
+            }
+            throw error;
+          }
+
+          if (
+            attempt === 0 &&
+            canColdStartRetry &&
+            COLD_START_RETRY_STATUSES.has(response.status) &&
+            !requestSignal.aborted
+          ) {
+            const providerCode = await extractSpeechProviderCode(
+              response,
+              requestSignal,
+            );
+            if (
+              !providerCode &&
+              deadlineAt - Date.now() > COLD_START_RETRY_DELAY_MS
+            ) {
+              await cancelResponseBodyQuietly(response, requestSignal);
+              await delayWithSignal(COLD_START_RETRY_DELAY_MS, requestSignal);
+              continue;
+            }
+          }
+          break;
+        }
+
         if (!response.ok) {
           if (response.status === 401) {
             invalidateBrowserTokenCache();
+            invalidateApiReadCache();
           }
-          const providerCode = await extractSpeechProviderCode(response);
+          const providerCode = await extractSpeechProviderCode(
+            response,
+            requestSignal,
+          );
+          await cancelResponseBodyQuietly(response, requestSignal);
           throw failure(
             response.status,
             response.status === 429 || response.status >= 500,
@@ -196,12 +288,15 @@ async function requestWithHeaders(
             providerCode,
           );
         }
-        const payload: unknown = await response.json();
+        const payload: unknown = await raceWithSignal(
+          response.json(),
+          requestSignal,
+        );
         requestSignal.throwIfAborted();
         return { payload, headers: response.headers };
       },
       signal,
-      timeoutMs,
+      effectiveTimeoutMs,
     );
   } catch (error) {
     if (error instanceof ServiceError || signal?.aborted) throw error;
@@ -234,18 +329,46 @@ function base64ToBlob(base64: string, contentType: string): Blob {
 export function createVoiceStudioService(): VoiceStudioService {
   return {
     async listVoices(signal) {
+      if (signal?.aborted) {
+        throw getAbortReason(signal);
+      }
+      const buildStaticFallback = (): VoiceList => ({
+        voices: [...STATIC_LOCAL_VOICES],
+        default_voice_id: DEFAULT_LOCAL_VOICE_ID,
+        local_worker_ready: false,
+        google_tts_available: false,
+        cached_voice_ids: ["local_north_truc_ly", "local_north_thien_minh"],
+      });
+      if (!getBrowserOnlineStatus()) {
+        return buildStaticFallback();
+      }
       const policy = getVoicePolicyPreferences();
       const query =
         policy.providerMode === "local_with_google_fallback" &&
         policy.allowGoogleTtsFallback
           ? "?provider_mode=local_with_google_fallback&allow_google_tts=true"
           : "";
-      const payload = await request(
-        `/voice/voices${query}`,
-        { method: "GET" },
-        signal,
-        15_000,
-      );
+      let payload: unknown;
+      try {
+        payload = await request(
+          `/voice/voices${query}`,
+          { method: "GET" },
+          signal,
+          4_000,
+        );
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (
+          isTimeoutError(error) ||
+          (error instanceof ServiceError &&
+            (error.status === 0 ||
+              error.status === 503 ||
+              error.status === 504))
+        ) {
+          return buildStaticFallback();
+        }
+        throw error;
+      }
       const parsed = voiceListSchema.safeParse(payload);
       if (!parsed.success) throw failure(502);
       const seen = new Set<string>();
@@ -262,7 +385,13 @@ export function createVoiceStudioService(): VoiceStudioService {
     async updateSessionVoiceLock({ sessionId, voiceId, signal }) {
       const cleanSessionId = sessionId.trim();
       const cleanVoiceId = voiceId.trim();
-      if (!cleanSessionId || !cleanVoiceId) return;
+      if (
+        !cleanSessionId ||
+        !cleanVoiceId ||
+        isSyntheticClientVoiceSessionId(cleanSessionId)
+      ) {
+        return;
+      }
       const policy = getVoicePolicyPreferences();
       await request(
         "/voice/session-lock",
@@ -285,25 +414,56 @@ export function createVoiceStudioService(): VoiceStudioService {
     },
 
     async synthesizeTimed(words, options = {}) {
+      if (options.signal?.aborted) {
+        throw getAbortReason(options.signal);
+      }
       const policy = getVoicePolicyPreferences();
       const activeLock = options.bypassSessionLock
         ? null
         : getActiveSessionVoiceLock();
+      const sessionId =
+        activeLock?.sessionId &&
+        !isSyntheticClientVoiceSessionId(activeLock.sessionId)
+          ? activeLock.sessionId
+          : null;
+      const isEphemeral = Boolean(options.ephemeral);
       const cacheScope: TtsCacheScope =
         options.cacheScope ?? (options.isPrivateBook ? "PRIVATE" : "CATALOG");
       const canUseBrowserCache =
+        !isEphemeral &&
         typeof indexedDB !== "undefined" &&
         shouldPersistTtsCacheEntry({
           scope: cacheScope,
           isPrivateBook: options.isPrivateBook,
         });
+      const speechPrefs = getSpeechPreferences();
+      const speechMeta = getSpeechPreferencesMeta();
+      const hasExplicitGlobalSpeed =
+        speechPrefs.speed !== DEFAULT_SPEED || speechMeta.updatedAt > 0;
+      const resolvedRequestSpeed =
+        options.speed ??
+        activeLock?.speed ??
+        (hasExplicitGlobalSpeed ? speechPrefs.speed : undefined);
+      const effectiveVoiceId = getEffectiveVoiceId();
+      const defaultVoiceOverride =
+        effectiveVoiceId !== DEFAULT_LOCAL_VOICE_ID ||
+        policy.region !== "north" ||
+        speechMeta.gender === "male"
+          ? effectiveVoiceId
+          : null;
+      const resolvedRequestVoiceId =
+        options.voiceId ??
+        activeLock?.voiceId ??
+        (options.voiceId === null
+          ? defaultVoiceOverride
+          : (speechPrefs.voiceId ?? defaultVoiceOverride));
       const cacheVoiceId =
-        options.voiceId ?? activeLock?.voiceId ?? DEFAULT_LOCAL_VOICE_ID;
+        resolvedRequestVoiceId ?? effectiveVoiceId ?? DEFAULT_LOCAL_VOICE_ID;
       const cacheModelVersion =
         activeLock && activeLock.voiceId === cacheVoiceId
           ? activeLock.modelVersion
-          : inferModelVersionForVoiceId(cacheVoiceId);
-      const cacheSpeed = options.speed ?? activeLock?.speed ?? 1;
+          : inferModelVersionForVoiceId(cacheVoiceId, policy.modelVersion);
+      const cacheSpeed = resolvedRequestSpeed ?? speechPrefs.speed;
       const browserCacheKey = canUseBrowserCache
         ? buildTtsBrowserCacheKey({
             kind: "timed",
@@ -348,43 +508,67 @@ export function createVoiceStudioService(): VoiceStudioService {
         }
       }
 
-      const { payload, headers } = await requestWithHeaders(
-        "/voice/text-to-speech/timed",
-        {
-          method: "POST",
-          headers: {
-            Accept: getPreferredJsonTtsAcceptHeader(options.audioFormat),
-            ...(hasPendingSessionVoiceSwitch(activeLock?.sessionId)
-              ? { "X-Voice-Lock-Update": "1" }
-              : {}),
+      const timedBody = JSON.stringify({
+        words,
+        ...(resolvedRequestVoiceId ? { voice_id: resolvedRequestVoiceId } : {}),
+        ...(resolvedRequestSpeed !== undefined
+          ? { speed: resolvedRequestSpeed }
+          : {}),
+        ...(options.audioFormat ? { audio_format: options.audioFormat } : {}),
+        ...(policy.providerMode !== "local_only"
+          ? { provider_mode: policy.providerMode }
+          : {}),
+        ...(policy.allowGoogleTtsFallback ? { allow_google_tts: true } : {}),
+        ...(sessionId ? { session_id: sessionId } : {}),
+        ...(!isEphemeral && options.bookId ? { book_id: options.bookId } : {}),
+        ...(!isEphemeral && options.pageId ? { page_id: options.pageId } : {}),
+        ...(!isEphemeral && options.pageRevisionId
+          ? { page_revision_id: options.pageRevisionId }
+          : {}),
+        ...(!isEphemeral && options.cacheScope
+          ? { cache_scope: options.cacheScope }
+          : {}),
+      });
+      const sendTimedTts = (sendLockUpdate: boolean) =>
+        requestWithHeaders(
+          "/voice/text-to-speech/timed",
+          {
+            method: "POST",
+            headers: {
+              Accept: getPreferredJsonTtsAcceptHeader(options.audioFormat),
+              ...(sendLockUpdate ? { "X-Voice-Lock-Update": "1" } : {}),
+            },
+            body: timedBody,
           },
-          body: JSON.stringify({
-            words,
-            ...(options.voiceId ? { voice_id: options.voiceId } : {}),
-            ...(options.speed !== undefined ? { speed: options.speed } : {}),
-            ...(options.audioFormat
-              ? { audio_format: options.audioFormat }
-              : {}),
-            ...(policy.providerMode !== "local_only"
-              ? { provider_mode: policy.providerMode }
-              : {}),
-            ...(policy.allowGoogleTtsFallback
-              ? { allow_google_tts: true }
-              : {}),
-            ...(activeLock?.sessionId
-              ? { session_id: activeLock.sessionId }
-              : {}),
-            ...(options.bookId ? { book_id: options.bookId } : {}),
-            ...(options.pageId ? { page_id: options.pageId } : {}),
-            ...(options.pageRevisionId
-              ? { page_revision_id: options.pageRevisionId }
-              : {}),
-            ...(options.cacheScope ? { cache_scope: options.cacheScope } : {}),
-          }),
-        },
-        options.signal,
-        options.timeoutMs,
-      );
+          options.signal,
+          options.timeoutMs,
+        );
+      let sentLockUpdate = hasPendingSessionVoiceSwitch(sessionId);
+      let payload: unknown;
+      let headers: Headers;
+      try {
+        ({ payload, headers } = await sendTimedTts(sentLockUpdate));
+      } catch (error) {
+        const targetVoiceId = resolvedRequestVoiceId ?? DEFAULT_LOCAL_VOICE_ID;
+        if (
+          sessionId &&
+          !sentLockUpdate &&
+          speechMeta.globalSelectionUpdatedAt > 0 &&
+          targetVoiceId === effectiveVoiceId &&
+          error instanceof ServiceError &&
+          error.status === 409 &&
+          error.provider_code === "SESSION_VOICE_LOCKED"
+        ) {
+          approveSessionVoiceSwitch(sessionId);
+          sentLockUpdate = true;
+          ({ payload, headers } = await sendTimedTts(true));
+        } else {
+          throw error;
+        }
+      }
+      if (sentLockUpdate && sessionId) {
+        clearPendingSessionVoiceSwitch(sessionId);
+      }
       const parsed = timedSpeechSchema.safeParse(payload);
       if (!parsed.success || parsed.data.words.length !== words.length) {
         throw failure(502);
@@ -417,8 +601,14 @@ export function createVoiceStudioService(): VoiceStudioService {
       }
       if (!audio.size) throw failure(502);
       const timedProvider = parsed.data.provider ?? "local";
+      const isElevenLabsTimed = timedProvider
+        .toLowerCase()
+        .startsWith("elevenlabs");
       const resolvedId =
-        parsed.data.resolved_voice_id ?? options.voiceId ?? null;
+        parsed.data.resolved_voice_id ??
+        resolvedRequestVoiceId ??
+        options.voiceId ??
+        null;
       const usedFallbackVoice = Boolean(parsed.data.used_fallback_voice);
       const cachedSpeed =
         parsed.data.cached_speed ??
@@ -436,9 +626,13 @@ export function createVoiceStudioService(): VoiceStudioService {
         fallbackUsed:
           usedFallbackVoice ||
           (timedProvider === "google" &&
-            !options.voiceId?.startsWith("google_")),
+            !resolvedRequestVoiceId?.startsWith("google_")),
         voiceId: resolvedId,
-        voiceGender: resolveVoiceGender(resolvedId),
+        voiceGender: resolveVoiceGender(
+          isElevenLabsTimed
+            ? (resolvedRequestVoiceId ?? resolvedId)
+            : resolvedId,
+        ),
       });
       const headerScopeRaw = headers.get("x-tts-scope")?.trim().toUpperCase();
       const effectiveScope: TtsCacheScope =
@@ -450,6 +644,7 @@ export function createVoiceStudioService(): VoiceStudioService {
       if (
         browserCacheKey &&
         !usedFallbackVoice &&
+        !isElevenLabsTimed &&
         shouldPersistTtsCacheEntry({
           scope: effectiveScope,
           cacheControl: headers.get("cache-control"),

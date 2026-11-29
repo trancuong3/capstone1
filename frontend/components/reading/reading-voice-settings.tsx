@@ -1,8 +1,9 @@
 "use client";
 
-import { RefreshCw, SlidersHorizontal, Volume2 } from "lucide-react";
+import { Check, RefreshCw, SlidersHorizontal, Volume2 } from "lucide-react";
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -10,25 +11,38 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
+import { AppServicesContext } from "@/components/providers/app-services-provider";
+import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { ReadingAutomationSettings } from "@/components/reading/reading-automation-settings";
 import { READING_DOCK_BUTTON_CLASS } from "@/components/reading/reading-controls";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
+import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPreferences } from "@/hooks/use-speech-preferences";
+import { useTeacherPersona } from "@/hooks/use-teacher-persona";
+import { createChildService } from "@/lib/api/child-service";
 import {
   createVoiceStudioService,
   type VoiceList,
   type VoiceOption,
 } from "@/lib/api/voice-studio-service";
 import {
+  applyGlobalTeacherVoiceSelection,
+  DEFAULT_LOCAL_VOICE_ID,
   getActiveSessionVoiceLock,
+  getDefaultLocalVoiceIdForRegionAndGender,
+  getDefaultVoiceIdForRegionAndGender,
   getDefaultVoicePolicyPreferences,
+  getEffectiveTeacherPersona,
+  getEffectiveVoiceId,
   getVoicePolicyPreferences,
   inferRegionFromVoiceId,
-  lockSessionVoice,
+  isSyntheticClientVoiceSessionId,
   setVoicePolicyPreferences,
+  STATIC_LOCAL_VOICES,
   subscribeVoiceLock,
   subscribeVoicePolicy,
   type VoiceProviderMode,
@@ -40,19 +54,43 @@ import {
   SPEED_MIN,
   SPEED_STEP,
   getSpeechPreferences,
+  type setSpeechPreferences,
 } from "@/lib/reading/speech-preferences";
+import { detectBrowserWasmTtsSupport } from "@/lib/reading/browser-wasm-tts";
+import { warmWasmTtsIfNeeded } from "@/lib/reading/voice-preloader";
 import {
   fetchVoiceEngineHealth,
   getBrowserOnlineStatus,
   getCachedVoiceEngineHealth,
+  isPermanentlyHostedLocalUnconfigured,
   subscribeBrowserOnlineStatus,
   subscribeVoiceEngineHealth,
+  type VoiceEngineHealthSnapshot,
 } from "@/lib/reading/voice-engine-status";
 import {
   adaptTextToTeacherPersona,
   resolveVoiceGender,
+  type VoiceGender,
 } from "@/lib/reading/voice-persona";
+import { isAndroidNativeSpeechAvailable } from "@/lib/reading/native-speech-bridge";
 import { cn } from "@/lib/utils/cn";
+
+const OFFLINE_LOCAL_VOICE_HEALTH_SNAPSHOT: VoiceEngineHealthSnapshot = {
+  default_mode: "local_only",
+  default_voice_id: "local_north_truc_ly",
+  local: {
+    available: false,
+    stt_ready: false,
+    tts_ready: false,
+    tts_error_code: "LOCAL_TTS_UNAVAILABLE",
+  },
+  google: {
+    stt_configured: false,
+    tts_configured: false,
+    stt_cooldown: false,
+    tts_cooldown: false,
+  },
+};
 
 const PREVIEW_TEXT =
   "Chào con, hôm nay cô trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.";
@@ -81,12 +119,14 @@ type LoadState =
 
 interface ReadingVoiceSettingsProps {
   buttonClassName?: string;
+  childId?: string | null;
   disabled?: boolean;
   isPreviewing?: boolean;
   fallbackNotice?: string | null;
   /** Speaks a short sample with the currently chosen voice and speed. */
   onPreview: (sample: string) => void | Promise<void>;
   onStopPreview: () => void;
+  onOpen?: () => void;
 }
 
 function voiceTitle(voice: VoiceOption): string {
@@ -152,18 +192,29 @@ function voiceDetails(voice: VoiceOption, t: SpeechTranslateFn): string {
 
 export function ReadingVoiceSettings({
   buttonClassName,
+  childId = null,
   disabled = false,
   isPreviewing = false,
   fallbackNotice = null,
   onPreview,
   onStopPreview,
+  onOpen,
 }: ReadingVoiceSettingsProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("speech");
+  const tCommon = useTranslations("common");
   const formatSpeed = (speed: number): string =>
     `${formatNumber(speed, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}×`;
   const voiceStudio = useMemo(() => createVoiceStudioService(), []);
-  const { preferences, update } = useSpeechPreferences();
+  const appStore = useContext(AppStoreContext);
+  const appServices = useContext(AppServicesContext);
+  const childService = useMemo(
+    () => appServices?.childService ?? createChildService(),
+    [appServices?.childService],
+  );
+  const selectedChildId = childId ?? appStore?.selectedChildId ?? null;
+  const { preferences } = useSpeechPreferences();
+  const teacherPersona = useTeacherPersona();
   const policy = useSyncExternalStore(
     subscribeVoicePolicy,
     getVoicePolicyPreferences,
@@ -186,12 +237,32 @@ export function ReadingVoiceSettings({
   );
   const [isOpen, setIsOpen] = useState(false);
   const [loadState, setLoadState] = useState<LoadState>({ status: "idle" });
+  const [showOptimisticStaticVoices, setShowOptimisticStaticVoices] =
+    useState(false);
   const [regionTab, setRegionTab] = useState<"all" | VoiceRegion>("all");
   const [filter, setFilter] = useState("all");
   const [removedVoiceNotice, setRemovedVoiceNotice] = useState<string | null>(
     null,
   );
   const [previewError, setPreviewError] = useState(false);
+  const [isSynthesizingPreview, setIsSynthesizingPreview] = useState(false);
+  const voiceListProgress = useAiProgress({
+    active: isOpen && loadState.status === "loading",
+    stages: [
+      { atPct: 0, label: tCommon("aiProgress.connecting") },
+      { atPct: 60, label: tCommon("aiProgress.processing") },
+      { atPct: 88, label: tCommon("aiProgress.finalizing") },
+    ],
+    expectedDurationMs: 4_000,
+  });
+  const previewVoiceProgress = useAiProgress({
+    active: isSynthesizingPreview && !isPreviewing,
+    stages: [
+      { atPct: 0, label: tCommon("aiProgress.synthesizingVoice") },
+      { atPct: 70, label: tCommon("aiProgress.finalizing") },
+    ],
+    expectedDurationMs: 4_000,
+  });
   const mountedRef = useRef(true);
   const previewGenerationRef = useRef(0);
   const loadControllerRef = useRef<AbortController | null>(null);
@@ -207,6 +278,18 @@ export function ReadingVoiceSettings({
     };
   }, []);
 
+  useEffect(() => {
+    if (!isOpen || loadState.status !== "loading") {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setShowOptimisticStaticVoices(true);
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, loadState.status]);
+
   const loadVoiceHealth = useCallback(() => {
     healthControllerRef.current?.abort();
     const controller = new AbortController();
@@ -214,41 +297,10 @@ export function ReadingVoiceSettings({
     void fetchVoiceEngineHealth(controller.signal);
   }, []);
 
-  const syncPausedSessionLock = useCallback(
-    (nextVoiceId?: string | null, nextSpeed?: number, modelVer?: string) => {
-      const activeLock = getActiveSessionVoiceLock();
-      if (!activeLock) return;
-      const updatedLock = lockSessionVoice(activeLock.sessionId, {
-        voiceId:
-          nextVoiceId !== undefined
-            ? nextVoiceId
-            : getSpeechPreferences().voiceId,
-        speed:
-          nextSpeed !== undefined ? nextSpeed : getSpeechPreferences().speed,
-        modelVersion: modelVer,
-        forceUpdate: true,
-      });
-      // Explicitly resync server-side SessionVoiceLock so subsequent playback
-      // never hits 409 SESSION_VOICE_LOCKED after an intentional paused voice change.
-      if (
-        updatedLock.voiceId !== activeLock.voiceId &&
-        typeof voiceStudio.updateSessionVoiceLock === "function"
-      ) {
-        void voiceStudio
-          .updateSessionVoiceLock({
-            sessionId: activeLock.sessionId,
-            voiceId: updatedLock.voiceId,
-          })
-          .catch(() => undefined);
-      }
-    },
-    [voiceStudio],
-  );
-
   const buildVoiceContextKey = useCallback(
     (healthSnap = getCachedVoiceEngineHealth()) => {
       const currentPolicy = getVoicePolicyPreferences();
-      return `${currentPolicy.providerMode}:${currentPolicy.allowGoogleTtsFallback}:${healthSnap?.local.available ?? "u"}:${healthSnap?.google.tts_configured ?? "u"}`;
+      return `${currentPolicy.providerMode}:${currentPolicy.allowGoogleTtsFallback}:${healthSnap?.local.available ?? "u"}:${healthSnap?.google.tts_configured ?? "u"}:${healthSnap?.elevenlabs?.tts_configured ?? "u"}:${healthSnap?.elevenlabs?.male_tts_configured ?? "u"}`;
     },
     [],
   );
@@ -258,6 +310,7 @@ export function ReadingVoiceSettings({
     const controller = new AbortController();
     loadControllerRef.current = controller;
     const contextKey = buildVoiceContextKey();
+    setShowOptimisticStaticVoices(false);
     setLoadState({ status: "loading" });
     voiceStudio
       .listVoices(controller.signal)
@@ -270,8 +323,67 @@ export function ReadingVoiceSettings({
           !data.voices.some((voice) => voice.voice_id === storedVoice)
         ) {
           setRemovedVoiceNotice(t("settings.savedVoiceResetNotice"));
-          update({ voiceId: null });
-          syncPausedSessionLock(null);
+          const preservedGender = resolveVoiceGender(
+            storedVoice,
+            getEffectiveTeacherPersona().gender,
+          );
+          const preservedRegion = inferRegionFromVoiceId(
+            storedVoice,
+            getVoicePolicyPreferences().region,
+          );
+          const fallbackVoice =
+            data.voices.find(
+              (v) =>
+                resolveVoiceRegion(v) === preservedRegion &&
+                resolveVoiceGender(v.voice_id, v.gender) === preservedGender,
+            ) ??
+            data.voices.find(
+              (v) =>
+                resolveVoiceGender(v.voice_id, v.gender) === preservedGender,
+            ) ??
+            null;
+          const fallbackVoiceId =
+            fallbackVoice && fallbackVoice.voice_id !== data.default_voice_id
+              ? fallbackVoice.voice_id
+              : null;
+          const persistRemovedFallback =
+            selectedChildId &&
+            typeof childService.updateVoicePreferences === "function"
+              ? (
+                  cid: string,
+                  payload: Parameters<
+                    NonNullable<typeof childService.updateVoicePreferences>
+                  >[1],
+                ) => childService.updateVoicePreferences!(cid, payload)
+              : undefined;
+          const syncRemovedSessionLock =
+            typeof voiceStudio.updateSessionVoiceLock === "function"
+              ? (lockInput: {
+                  readonly sessionId: string;
+                  readonly voiceId: string;
+                }) => voiceStudio.updateSessionVoiceLock!(lockInput)
+              : undefined;
+          if (fallbackVoice) {
+            applyGlobalTeacherVoiceSelection({
+              voiceId: fallbackVoice.voice_id,
+              storedVoiceId: fallbackVoiceId,
+              gender: preservedGender,
+              region: resolveVoiceRegion(fallbackVoice) ?? preservedRegion,
+              childId: selectedChildId,
+              persistToBackend: persistRemovedFallback,
+              syncActiveServerSessionLock: syncRemovedSessionLock,
+            });
+          } else {
+            applyGlobalTeacherVoiceSelection({
+              voiceId: data.default_voice_id,
+              storedVoiceId: null,
+              gender: "female",
+              region: "north",
+              childId: selectedChildId,
+              persistToBackend: persistRemovedFallback,
+              syncActiveServerSessionLock: syncRemovedSessionLock,
+            });
+          }
         }
         setLoadState({ status: "ready", data });
       })
@@ -279,31 +391,152 @@ export function ReadingVoiceSettings({
         if (mountedRef.current && !controller.signal.aborted)
           setLoadState({ status: "error" });
       });
-  }, [voiceStudio, update, syncPausedSessionLock, t, buildVoiceContextKey]);
+  }, [voiceStudio, selectedChildId, childService, t, buildVoiceContextKey]);
+
+  function triggerPreviewPlayback(targetGender: VoiceGender) {
+    const generation = ++previewGenerationRef.current;
+    setPreviewError(false);
+    setIsSynthesizingPreview(true);
+    const previewText = adaptTextToTeacherPersona(PREVIEW_TEXT, targetGender);
+    void Promise.resolve()
+      .then(() => onPreview(previewText))
+      .catch((error: unknown) => {
+        const isAbortError =
+          typeof error === "object" &&
+          error !== null &&
+          "name" in error &&
+          (error as { name?: unknown }).name === "AbortError";
+        if (
+          mountedRef.current &&
+          generation === previewGenerationRef.current &&
+          !isAbortError
+        ) {
+          setPreviewError(true);
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && generation === previewGenerationRef.current) {
+          setIsSynthesizingPreview(false);
+        }
+      });
+  }
 
   function change(
-    value: Parameters<typeof update>[0],
+    value: Parameters<typeof setSpeechPreferences>[0],
     selectedOption?: VoiceOption,
   ) {
     previewGenerationRef.current += 1;
+    setIsSynthesizingPreview(false);
     onStopPreview();
     setPreviewError(false);
     setRemovedVoiceNotice(null);
-    update(value);
-    if (selectedOption) {
-      const reg = resolveVoiceRegion(selectedOption);
-      setVoicePolicyPreferences({
-        ...(reg ? { region: reg } : {}),
-        ...(selectedOption.model_version
-          ? { modelVersion: selectedOption.model_version }
+    const resolvedRegion = selectedOption
+      ? (resolveVoiceRegion(selectedOption) ?? undefined)
+      : undefined;
+    const isDefaultOrReset = value.voiceId === null;
+    const preservedResetGender: VoiceGender =
+      hasRegionalMetadata && !selectedOption ? teacherPersona.gender : "female";
+    const explicitVoiceId =
+      value.voiceId !== undefined
+        ? value.voiceId === null
+          ? hasRegionalMetadata && !selectedOption
+            ? getDefaultVoiceIdForRegionAndGender("north", preservedResetGender)
+            : activeVoiceData
+              ? activeVoiceData.default_voice_id
+              : "local_north_truc_ly"
+          : value.voiceId
+        : undefined;
+    const storedVoiceId =
+      value.voiceId !== undefined
+        ? value.voiceId
+        : getSpeechPreferences().voiceId;
+
+    applyGlobalTeacherVoiceSelection({
+      ...(explicitVoiceId !== undefined ? { voiceId: explicitVoiceId } : {}),
+      storedVoiceId: isDefaultOrReset ? null : storedVoiceId,
+      ...(selectedOption
+        ? {
+            gender: resolveVoiceGender(
+              selectedOption.voice_id,
+              selectedOption.gender,
+            ),
+          }
+        : value.voiceId === null
+          ? { gender: preservedResetGender }
           : {}),
-      });
+      ...(resolvedRegion ? { region: resolvedRegion } : {}),
+      ...(value.speed !== undefined ? { speed: value.speed } : {}),
+      ...(selectedOption?.model_version
+        ? { modelVersion: selectedOption.model_version }
+        : {}),
+      childId: selectedChildId,
+      persistToBackend:
+        selectedChildId &&
+        typeof childService.updateVoicePreferences === "function"
+          ? (childId, payload) =>
+              childService.updateVoicePreferences!(childId, payload)
+          : undefined,
+      syncActiveServerSessionLock:
+        typeof voiceStudio.updateSessionVoiceLock === "function"
+          ? (lockInput) => voiceStudio.updateSessionVoiceLock!(lockInput)
+          : undefined,
+    });
+    const targetGender = selectedOption
+      ? resolveVoiceGender(selectedOption.voice_id, selectedOption.gender)
+      : value.voiceId === null
+        ? preservedResetGender
+        : resolveVoiceGender(explicitVoiceId ?? storedVoiceId);
+    void warmWasmTtsIfNeeded(targetGender, resolveOfflineAwareHealth());
+  }
+
+  function selectTeacherGender(nextGender: VoiceGender) {
+    previewGenerationRef.current += 1;
+    setIsSynthesizingPreview(false);
+    onStopPreview();
+    setPreviewError(false);
+    setRemovedVoiceNotice(null);
+    const targetRegion: VoiceRegion =
+      regionTab !== "all" ? regionTab : activeRegionKey;
+    let pickedVoice: VoiceOption | undefined;
+    if (activeVoiceData) {
+      const sameRegionSameGender = activeVoiceData.voices.filter(
+        (v) =>
+          resolveVoiceRegion(v) === targetRegion &&
+          resolveVoiceGender(v.voice_id, v.gender) === nextGender,
+      );
+      const defaultForPair = getDefaultVoiceIdForRegionAndGender(
+        targetRegion,
+        nextGender,
+      );
+      pickedVoice =
+        sameRegionSameGender.find((v) => v.voice_id === defaultForPair) ??
+        sameRegionSameGender[0] ??
+        activeVoiceData.voices.find(
+          (v) => resolveVoiceGender(v.voice_id, v.gender) === nextGender,
+        );
     }
-    syncPausedSessionLock(
-      value.voiceId,
-      value.speed,
-      selectedOption?.model_version ?? undefined,
-    );
+    const nextVoiceId =
+      pickedVoice?.voice_id ??
+      getDefaultVoiceIdForRegionAndGender(targetRegion, nextGender);
+    applyGlobalTeacherVoiceSelection({
+      voiceId: nextVoiceId,
+      gender: nextGender,
+      region: targetRegion,
+      modelVersion: pickedVoice?.model_version ?? undefined,
+      childId: selectedChildId,
+      persistToBackend:
+        selectedChildId &&
+        typeof childService.updateVoicePreferences === "function"
+          ? (childId, payload) =>
+              childService.updateVoicePreferences!(childId, payload)
+          : undefined,
+      syncActiveServerSessionLock:
+        typeof voiceStudio.updateSessionVoiceLock === "function"
+          ? (lockInput) => voiceStudio.updateSessionVoiceLock!(lockInput)
+          : undefined,
+    });
+    void warmWasmTtsIfNeeded(nextGender, resolveOfflineAwareHealth());
+    triggerPreviewPlayback(nextGender);
   }
 
   function changeProviderPolicy(
@@ -314,18 +547,49 @@ export function ReadingVoiceSettings({
     }>,
   ) {
     previewGenerationRef.current += 1;
+    setIsSynthesizingPreview(false);
     onStopPreview();
     setPreviewError(false);
     const updated = setVoicePolicyPreferences(nextPolicy);
-    // If Google TTS was disabled while a Google voice was chosen, reset cleanly to local voice
+    // If Google TTS was disabled while a Google voice was chosen, downgrade
+    // cleanly to the matching region+gender local voice (treating default as null).
     const currentVoiceId = getSpeechPreferences().voiceId;
     if (
       currentVoiceId?.startsWith("google_") &&
       (updated.providerMode !== "local_with_google_fallback" ||
         !updated.allowGoogleTtsFallback)
     ) {
-      update({ voiceId: null });
-      syncPausedSessionLock(null);
+      const preservedGender = resolveVoiceGender(currentVoiceId);
+      const preservedRegion = inferRegionFromVoiceId(
+        currentVoiceId,
+        updated.region,
+      );
+      const localFallbackId = getDefaultLocalVoiceIdForRegionAndGender(
+        preservedRegion,
+        preservedGender,
+      );
+      const defaultVoice =
+        loadState.status === "ready"
+          ? loadState.data.default_voice_id
+          : "local_north_truc_ly";
+      applyGlobalTeacherVoiceSelection({
+        voiceId: localFallbackId,
+        storedVoiceId:
+          localFallbackId === defaultVoice ? null : localFallbackId,
+        gender: preservedGender,
+        region: preservedRegion,
+        childId: selectedChildId,
+        persistToBackend:
+          selectedChildId &&
+          typeof childService.updateVoicePreferences === "function"
+            ? (childId, payload) =>
+                childService.updateVoicePreferences!(childId, payload)
+            : undefined,
+        syncActiveServerSessionLock:
+          typeof voiceStudio.updateSessionVoiceLock === "function"
+            ? (lockInput) => voiceStudio.updateSessionVoiceLock!(lockInput)
+            : undefined,
+      });
     }
     if (isOpen) {
       loadVoices();
@@ -337,34 +601,48 @@ export function ReadingVoiceSettings({
     if (nextTab === "all") return;
     // During an active locked reading session, switching region tabs ONLY filters
     // the visible list so browsing regions never silently alters the locked voice.
-    if (getActiveSessionVoiceLock() !== null) {
+    const currentLock = getActiveSessionVoiceLock();
+    if (
+      currentLock !== null &&
+      !isSyntheticClientVoiceSessionId(currentLock.sessionId)
+    ) {
       return;
     }
+    const previousVoiceId = preferences.voiceId ?? getEffectiveVoiceId();
     setVoicePolicyPreferences({ region: nextTab });
-    if (loadState.status === "ready") {
-      const regionVoices = loadState.data.voices.filter(
+    if (activeVoiceData) {
+      const regionVoices = activeVoiceData.voices.filter(
         (v) => resolveVoiceRegion(v) === nextTab,
       );
       if (regionVoices.length > 0) {
-        const currentId =
-          preferences.voiceId ?? loadState.data.default_voice_id;
-        if (!regionVoices.some((v) => v.voice_id === currentId)) {
-          const pick = regionVoices[0];
-          change(
-            {
-              voiceId:
-                pick.voice_id === loadState.data.default_voice_id
-                  ? null
-                  : pick.voice_id,
-            },
-            pick,
+        const currentGender = resolveVoiceGender(
+          previousVoiceId,
+          teacherPersona.gender,
+        );
+        if (
+          preferences.voiceId === null ||
+          !regionVoices.some((v) => v.voice_id === previousVoiceId)
+        ) {
+          // ALWAYS preserve the active gender when changing region tabs!
+          const sameGenderVoices = regionVoices.filter(
+            (v) => resolveVoiceGender(v.voice_id, v.gender) === currentGender,
           );
+          const defaultForPair = getDefaultVoiceIdForRegionAndGender(
+            nextTab,
+            currentGender,
+          );
+          const pick =
+            sameGenderVoices.find((v) => v.voice_id === defaultForPair) ??
+            sameGenderVoices[0] ??
+            regionVoices[0];
+          change({ voiceId: pick.voice_id }, pick);
         }
       }
     }
   }
 
   function open() {
+    onOpen?.();
     setIsOpen(true);
     loadVoiceHealth();
     const currentKey = buildVoiceContextKey();
@@ -379,6 +657,7 @@ export function ReadingVoiceSettings({
 
   function close() {
     previewGenerationRef.current += 1;
+    setIsSynthesizingPreview(false);
     setPreviewError(false);
     onStopPreview();
     loadControllerRef.current?.abort();
@@ -387,19 +666,70 @@ export function ReadingVoiceSettings({
     setIsOpen(false);
   }
 
-  const defaultVoiceId =
-    loadState.status === "ready" ? loadState.data.default_voice_id : null;
-  const selectedVoiceId = preferences.voiceId ?? defaultVoiceId;
+  const hasOnDeviceOfflineTts =
+    detectBrowserWasmTtsSupport().supported || isAndroidNativeSpeechAvailable();
+
+  const resolveOfflineAwareHealth = useCallback(():
+    VoiceEngineHealthSnapshot | undefined => {
+    const cachedHealth = voiceHealth ?? getCachedVoiceEngineHealth();
+    if (
+      loadState.status === "ready" &&
+      loadState.data.local_worker_ready === false
+    ) {
+      return cachedHealth &&
+        !cachedHealth.local.available &&
+        !cachedHealth.local.tts_ready
+        ? cachedHealth
+        : OFFLINE_LOCAL_VOICE_HEALTH_SNAPSHOT;
+    }
+    return cachedHealth ?? undefined;
+  }, [loadState, voiceHealth]);
+
+  const optimisticStaticData = useMemo<VoiceList>(
+    () => ({
+      voices: [...STATIC_LOCAL_VOICES],
+      default_voice_id: DEFAULT_LOCAL_VOICE_ID,
+      local_worker_ready: false,
+      google_tts_available: false,
+      cached_voice_ids: ["local_north_truc_ly", "local_north_thien_minh"],
+    }),
+    [],
+  );
+  const activeVoiceData: VoiceList | null =
+    loadState.status === "ready"
+      ? loadState.data
+      : loadState.status === "loading" && showOptimisticStaticVoices
+        ? optimisticStaticData
+        : null;
+
+  const hasRegionalMetadata = Boolean(
+    activeVoiceData?.voices.some((v) => resolveVoiceRegion(v) !== null),
+  );
+  const defaultVoiceId = activeVoiceData
+    ? activeVoiceData.default_voice_id
+    : null;
+  const effectiveVoiceId = getEffectiveVoiceId();
+  const selectedVoiceId =
+    preferences.voiceId ??
+    (activeVoiceData &&
+    activeVoiceData.voices.some((v) => v.voice_id === effectiveVoiceId)
+      ? effectiveVoiceId
+      : hasRegionalMetadata && teacherPersona.gender === "male"
+        ? getDefaultVoiceIdForRegionAndGender(
+            policy.region,
+            teacherPersona.gender,
+          )
+        : (defaultVoiceId ?? effectiveVoiceId));
+  const hasRealReadingSessionLock = Boolean(
+    activeSessionLock &&
+    !isSyntheticClientVoiceSessionId(activeSessionLock.sessionId),
+  );
   const isYouthful = (voice: VoiceOption) =>
     ["young", "young_adult", "youthful"].includes(
       voice.age?.toLowerCase() ?? "",
     );
   const isChildVoice = (voice: VoiceOption) =>
     voice.age?.toLowerCase() === "child";
-
-  const hasRegionalMetadata =
-    loadState.status === "ready" &&
-    loadState.data.voices.some((v) => resolveVoiceRegion(v) !== null);
 
   const matchesFilter = (voice: VoiceOption) => {
     if (regionTab !== "all" && hasRegionalMetadata) {
@@ -415,16 +745,34 @@ export function ReadingVoiceSettings({
     );
   };
 
-  const selectedVoice =
-    loadState.status === "ready"
-      ? loadState.data.voices.find(
-          (voice) => voice.voice_id === selectedVoiceId,
-        )
-      : undefined;
-  const filteredVoices =
-    loadState.status === "ready"
-      ? loadState.data.voices.filter(matchesFilter)
-      : [];
+  const selectedVoice = activeVoiceData
+    ? activeVoiceData.voices.find((voice) => voice.voice_id === selectedVoiceId)
+    : undefined;
+
+  useEffect(() => {
+    if (
+      loadState.status !== "ready" ||
+      loadState.data.local_worker_ready !== false
+    ) {
+      return;
+    }
+    const warmupGender = resolveVoiceGender(
+      selectedVoiceId,
+      selectedVoice?.gender ?? teacherPersona.gender,
+    );
+    void warmWasmTtsIfNeeded(warmupGender, resolveOfflineAwareHealth());
+  }, [
+    isOpen,
+    loadState,
+    resolveOfflineAwareHealth,
+    selectedVoice?.gender,
+    selectedVoiceId,
+    teacherPersona.gender,
+  ]);
+
+  const filteredVoices = activeVoiceData
+    ? activeVoiceData.voices.filter(matchesFilter)
+    : [];
 
   const activeRegionKey = selectedVoice
     ? (resolveVoiceRegion(selectedVoice) ??
@@ -458,7 +806,10 @@ export function ReadingVoiceSettings({
               <Button
                 fullWidth={false}
                 size="compact"
-                onClick={() => change({ voiceId: null })}
+                onClick={() => {
+                  setVoicePolicyPreferences({ region: "north" });
+                  change({ voiceId: null });
+                }}
                 variant="quiet"
               >
                 {t("settings.useDefaultVoice")}
@@ -467,35 +818,39 @@ export function ReadingVoiceSettings({
                 fullWidth={false}
                 size="compact"
                 onClick={() => {
-                  const generation = ++previewGenerationRef.current;
-                  if (isPreviewing) {
+                  if (isPreviewing || isSynthesizingPreview) {
+                    previewGenerationRef.current += 1;
+                    setIsSynthesizingPreview(false);
                     onStopPreview();
                     return;
                   }
-                  setPreviewError(false);
-                  const previewText = adaptTextToTeacherPersona(
-                    PREVIEW_TEXT,
-                    resolveVoiceGender(selectedVoiceId, selectedVoice?.gender),
+                  triggerPreviewPlayback(
+                    resolveVoiceGender(
+                      selectedVoiceId,
+                      selectedVoice?.gender ?? teacherPersona.gender,
+                    ),
                   );
-                  void Promise.resolve()
-                    .then(() => onPreview(previewText))
-                    .catch((error: unknown) => {
-                      if (
-                        mountedRef.current &&
-                        generation === previewGenerationRef.current &&
-                        !(error instanceof Error && error.name === "AbortError")
-                      )
-                        setPreviewError(true);
-                    });
                 }}
                 variant="primary"
               >
                 <Volume2 aria-hidden="true" className="size-5" />
-                {isPreviewing
+                {isPreviewing || isSynthesizingPreview
                   ? t("settings.stopPreview")
                   : t("settings.preview")}
               </Button>
             </footer>
+            {isSynthesizingPreview && !isPreviewing ? (
+              <AiProgressBar
+                active
+                label={
+                  previewVoiceProgress.stageLabel ??
+                  tCommon("aiProgress.synthesizingVoice")
+                }
+                percent={previewVoiceProgress.percent}
+                size="compact"
+                testId="voice-preview-progress"
+              />
+            ) : null}
             {previewError ? (
               <p role="alert" className="text-body text-muted">
                 {t("settings.previewFailed")}
@@ -512,14 +867,56 @@ export function ReadingVoiceSettings({
         }
         isOpen={isOpen}
         onClose={close}
-        title={t("settings.modalTitle")}
+        title={`${t("settings.modalTitle")} · ${teacherPersona.title}`}
       >
-        <div className="space-y-4">
+        <div className="space-y-4 pb-4">
+          <div
+            aria-label={t("settings.teacherPersonaAria")}
+            className="grid grid-cols-2 gap-2"
+            role="group"
+          >
+            {(
+              [
+                {
+                  gender: "female" as const,
+                  label: t("settings.femaleTeacherQuickBtn"),
+                },
+                {
+                  gender: "male" as const,
+                  label: t("settings.maleTeacherQuickBtn"),
+                },
+              ] as const
+            ).map((option) => {
+              const active = teacherPersona.gender === option.gender;
+              return (
+                <button
+                  aria-pressed={active}
+                  className={cn(
+                    "inline-flex min-h-12 items-center justify-center gap-1.5 rounded-control border-2 px-3 py-2 text-sm font-extrabold transition focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                    active
+                      ? "border-primary bg-primary text-white shadow-xs"
+                      : "border-border bg-white text-ink hover:border-primary/60 hover:bg-cream",
+                  )}
+                  data-testid={`voice-modal-teacher-${option.gender}`}
+                  key={option.gender}
+                  onClick={() => selectTeacherGender(option.gender)}
+                  type="button"
+                >
+                  {active ? (
+                    <Check aria-hidden="true" className="size-4 shrink-0" />
+                  ) : null}
+                  <span>{option.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
           <div
             className="rounded-control bg-sky px-3 py-2 text-sm font-semibold text-primary"
             aria-live="polite"
           >
             <div>
+              {teacherPersona.title} ·{" "}
               {selectedVoice
                 ? voiceTitle(selectedVoice)
                 : preferences.voiceId
@@ -530,14 +927,24 @@ export function ReadingVoiceSettings({
                 ? t("settings.localOnlyMode")
                 : t("settings.localWithGoogleMode")}
             </div>
-            {activeSessionLock || !isBrowserOnline ? (
+            {hasRealReadingSessionLock ||
+            !isBrowserOnline ||
+            isAndroidNativeSpeechAvailable() ? (
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-                {activeSessionLock ? (
+                {hasRealReadingSessionLock ? (
                   <span
                     data-testid="session-voice-lock-badge"
                     className="inline-flex items-center rounded-full border border-primary/20 bg-white/80 px-2 py-0.5 text-primary"
                   >
                     {t("settings.sessionLockedBadge")}
+                  </span>
+                ) : null}
+                {isAndroidNativeSpeechAvailable() ? (
+                  <span
+                    data-testid="android-native-speech-badge"
+                    className="inline-flex items-center rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-emerald-900"
+                  >
+                    Android TTS/STT (vi-VN)
                   </span>
                 ) : null}
                 {!isBrowserOnline ? (
@@ -649,8 +1056,7 @@ export function ReadingVoiceSettings({
               </div>
             ) : null}
 
-            {loadState.status === "ready" &&
-            loadState.data.voices.length > 0 ? (
+            {activeVoiceData && activeVoiceData.voices.length > 0 ? (
               <select
                 aria-label={t("settings.filterAria")}
                 className="min-h-11 w-full rounded-control border border-border bg-white px-3 text-body"
@@ -658,29 +1064,44 @@ export function ReadingVoiceSettings({
                 onChange={(event) => setFilter(event.target.value)}
               >
                 <option value="all">{t("settings.allVoices")}</option>
-                {loadState.data.voices.some(
+                {activeVoiceData.voices.some(
                   (voice) => voice.gender?.toLowerCase() === "male",
                 ) ? (
                   <option value="male">{t("settings.maleVoice")}</option>
                 ) : null}
-                {loadState.data.voices.some(
+                {activeVoiceData.voices.some(
                   (voice) => voice.gender?.toLowerCase() === "female",
                 ) ? (
                   <option value="female">{t("settings.femaleVoice")}</option>
                 ) : null}
-                {loadState.data.voices.some(isYouthful) ? (
+                {activeVoiceData.voices.some(isYouthful) ? (
                   <option value="young">{t("settings.youngVoice")}</option>
                 ) : null}
-                {loadState.data.voices.some(isChildVoice) ? (
+                {activeVoiceData.voices.some(isChildVoice) ? (
                   <option value="child">{t("settings.childVoice")}</option>
                 ) : null}
               </select>
             ) : null}
 
-            {loadState.status === "loading" || loadState.status === "idle" ? (
-              <p className="text-body text-muted">
-                {t("settings.loadingVoices")}
-              </p>
+            {(loadState.status === "loading" || loadState.status === "idle") &&
+            !activeVoiceData ? (
+              <div className="space-y-2">
+                <p className="text-body text-muted">
+                  {t("settings.loadingVoices")}
+                </p>
+                {loadState.status === "loading" ? (
+                  <AiProgressBar
+                    active
+                    label={
+                      voiceListProgress.stageLabel ??
+                      tCommon("aiProgress.connecting")
+                    }
+                    percent={voiceListProgress.percent}
+                    size="compact"
+                    testId="voice-list-loading-progress"
+                  />
+                ) : null}
+              </div>
             ) : loadState.status === "error" ? (
               <div className="space-y-2">
                 <p className="text-body text-muted">
@@ -691,94 +1112,110 @@ export function ReadingVoiceSettings({
                   {t("settings.retry")}
                 </Button>
               </div>
-            ) : loadState.data.voices.length === 0 ? (
+            ) : !activeVoiceData || activeVoiceData.voices.length === 0 ? (
               <p className="text-body text-muted">
                 {t("settings.emptyVoices")}
               </p>
             ) : (
-              <div
-                aria-labelledby="voice-choice-heading"
-                className="max-h-[min(24dvh,220px)] divide-y divide-border overflow-y-auto overscroll-contain rounded-control border border-border bg-white p-1"
-                role="radiogroup"
-              >
-                {filteredVoices.length === 0 ? (
-                  <p className="px-3 py-2 text-sm text-muted">
-                    {t("settings.emptyFiltered")}
-                  </p>
+              <div className="space-y-2">
+                {loadState.status === "loading" ? (
+                  <AiProgressBar
+                    active
+                    label={
+                      voiceListProgress.stageLabel ??
+                      tCommon("aiProgress.connecting")
+                    }
+                    percent={voiceListProgress.percent}
+                    size="compact"
+                    testId="voice-list-loading-progress"
+                  />
                 ) : null}
-                {filteredVoices.map((voice) => {
-                  const selected = voice.voice_id === selectedVoiceId;
-                  const cachedVoiceIds =
-                    loadState.status === "ready"
-                      ? loadState.data.cached_voice_ids !== undefined
-                        ? loadState.data.cached_voice_ids
+                <div
+                  aria-labelledby="voice-choice-heading"
+                  className="max-h-[min(24dvh,220px)] divide-y divide-border overflow-y-auto overscroll-contain rounded-control border border-border bg-white p-1"
+                  role="radiogroup"
+                >
+                  {filteredVoices.length === 0 ? (
+                    <p className="px-3 py-2 text-sm text-muted">
+                      {t("settings.emptyFiltered")}
+                    </p>
+                  ) : null}
+                  {filteredVoices.map((voice) => {
+                    const selected = voice.voice_id === selectedVoiceId;
+                    const cachedVoiceIds =
+                      activeVoiceData.cached_voice_ids !== undefined
+                        ? activeVoiceData.cached_voice_ids
                         : defaultVoiceId
                           ? [defaultVoiceId]
-                          : []
-                      : [];
-                  const isLocalWorkerOffline = voiceHealth
-                    ? !voiceHealth.local.available
-                    : loadState.status === "ready" &&
-                      loadState.data.local_worker_ready === false;
-                  const isCachedOffline =
-                    isLocalWorkerOffline &&
-                    cachedVoiceIds.includes(voice.voice_id);
-                  return (
-                    <label
-                      key={voice.voice_id}
-                      className={cn(
-                        "flex min-h-12 cursor-pointer items-center gap-3 px-3 py-2",
-                        selected ? "bg-sky" : "bg-white hover:bg-cream",
-                      )}
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="flex flex-wrap items-center gap-1.5 break-words text-sm font-bold text-ink">
-                          <span>{voiceTitle(voice)}</span>
-                          {isCachedOffline ? (
-                            <span
-                              className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
-                              data-testid={`voice-wifi-ready-badge-${voice.voice_id}`}
-                            >
-                              {t("settings.wifiReadyBadge")}
+                          : [];
+                    const isLocalWorkerOffline = voiceHealth
+                      ? !voiceHealth.local.available
+                      : activeVoiceData.local_worker_ready === false;
+                    const isCachedOffline =
+                      isLocalWorkerOffline &&
+                      cachedVoiceIds.includes(voice.voice_id);
+                    return (
+                      <label
+                        key={voice.voice_id}
+                        className={cn(
+                          "flex min-h-12 cursor-pointer items-center gap-3 px-3 py-2",
+                          selected ? "bg-sky" : "bg-white hover:bg-cream",
+                        )}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-1.5 break-words text-sm font-bold text-ink">
+                            <span>{voiceTitle(voice)}</span>
+                            {isCachedOffline ? (
+                              <span
+                                className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
+                                data-testid={`voice-wifi-ready-badge-${voice.voice_id}`}
+                              >
+                                {t("settings.wifiReadyBadge")}
+                              </span>
+                            ) : null}
+                          </span>
+                          {voiceDetails(voice, t) ? (
+                            <span className="block break-words text-sm text-muted">
+                              {voiceDetails(voice, t)}
                             </span>
                           ) : null}
                         </span>
-                        {voiceDetails(voice, t) ? (
-                          <span className="block break-words text-sm text-muted">
-                            {voiceDetails(voice, t)}
-                          </span>
-                        ) : null}
-                      </span>
-                      <input
-                        type="radio"
-                        name="viread-voice"
-                        className="size-4 shrink-0 accent-primary"
-                        checked={selected}
-                        onChange={() =>
-                          change(
-                            {
-                              voiceId:
-                                voice.voice_id === defaultVoiceId
-                                  ? null
-                                  : voice.voice_id,
-                            },
-                            voice,
-                          )
-                        }
-                      />
-                    </label>
-                  );
-                })}
+                        <input
+                          type="radio"
+                          name="viread-voice"
+                          className="size-4 shrink-0 accent-primary"
+                          checked={selected}
+                          onChange={() =>
+                            change(
+                              {
+                                voiceId:
+                                  voice.voice_id === defaultVoiceId
+                                    ? null
+                                    : voice.voice_id,
+                              },
+                              voice,
+                            )
+                          }
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
             )}
             {loadState.status === "ready" &&
+            !hasOnDeviceOfflineTts &&
             !(
-              voiceHealth?.elevenlabs?.tts_configured ||
-              voiceHealth?.elevenlabs?.stt_configured
+              policy.providerMode === "local_with_google_fallback" &&
+              ((policy.allowGoogleTtsFallback &&
+                voiceHealth?.elevenlabs?.tts_configured) ||
+                (policy.allowGoogleSttFallback &&
+                  voiceHealth?.elevenlabs?.stt_configured))
             ) &&
-            (voiceHealth
-              ? !voiceHealth.local.available
-              : loadState.data.local_worker_ready === false)
+            (isPermanentlyHostedLocalUnconfigured(voiceHealth) ||
+              (voiceHealth
+                ? !voiceHealth.local.available
+                : loadState.data.local_worker_ready === false))
               ? (() => {
                   const cachedIds =
                     loadState.data.cached_voice_ids !== undefined
@@ -819,7 +1256,7 @@ export function ReadingVoiceSettings({
             >
               {t("settings.parentModeTitle")}
             </h3>
-            <VoiceEngineBadge />
+            <VoiceEngineBadge testIdPrefix="voice-modal-engine" />
             {voiceHealth ? (
               <div
                 data-testid="voice-health-status-pills"
@@ -841,7 +1278,7 @@ export function ReadingVoiceSettings({
                 <span
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5",
-                    voiceHealth.local.available
+                    voiceHealth.local.available || hasOnDeviceOfflineTts
                       ? "border-emerald-200 bg-emerald-50 text-emerald-900"
                       : voiceHealth.elevenlabs?.tts_configured ||
                           voiceHealth.elevenlabs?.stt_configured
@@ -852,7 +1289,7 @@ export function ReadingVoiceSettings({
                   <span
                     className={cn(
                       "h-1.5 w-1.5 rounded-full",
-                      voiceHealth.local.available
+                      voiceHealth.local.available || hasOnDeviceOfflineTts
                         ? "bg-emerald-500"
                         : voiceHealth.elevenlabs?.tts_configured ||
                             voiceHealth.elevenlabs?.stt_configured
@@ -862,7 +1299,7 @@ export function ReadingVoiceSettings({
                     aria-hidden="true"
                   />
                   {t("settings.localWorkerLabel")}{" "}
-                  {voiceHealth.local.available
+                  {voiceHealth.local.available || hasOnDeviceOfflineTts
                     ? t("settings.localAvailable")
                     : t("settings.localUnavailable")}
                 </span>

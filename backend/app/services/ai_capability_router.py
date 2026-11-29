@@ -31,6 +31,13 @@ from urllib.parse import urlparse
 
 import httpx
 
+from app.services.cloud_ai_defaults import (
+    DEFAULT_GEMINI_ALIAS_MODEL,
+    DEFAULT_GEMINI_FALLBACK_MODEL,
+    DEFAULT_GEMINI_PRIMARY_MODEL,
+    DEFAULT_GROQ_MULTIMODAL_MODEL,
+    strip_env_value,
+)
 from app.services.smart_studio_flags import SmartStudioFlags
 
 logger = logging.getLogger(__name__)
@@ -238,6 +245,7 @@ class CircuitBreakerRegistry:
         auth_cooldown_seconds: float = 3600.0,
         limit_zero_cooldown_seconds: float = 21600.0,
         deprecated_cooldown_seconds: float = 86400.0,
+        transient_failure_threshold: int = 2,
     ) -> None:
         self._clock = clock
         self._base_cooldown = max(0.01, float(base_cooldown_seconds))
@@ -245,6 +253,7 @@ class CircuitBreakerRegistry:
         self._auth_cooldown = max(self._base_cooldown, float(auth_cooldown_seconds))
         self._limit_zero_cooldown = max(self._base_cooldown, float(limit_zero_cooldown_seconds))
         self._deprecated_cooldown = max(self._base_cooldown, float(deprecated_cooldown_seconds))
+        self._transient_failure_threshold = max(1, int(transient_failure_threshold))
         self._lock = threading.Lock()
         self._entries: dict[str, _CircuitEntry] = {}
 
@@ -314,11 +323,26 @@ class CircuitBreakerRegistry:
         now = self._clock()
         with self._lock:
             entry = self._entry(key)
+            was_half_open = entry.state == CircuitState.HALF_OPEN
             entry.consecutive_failures += 1
             entry.last_error_kind = kind
             entry.last_http_status = http_status
             entry.last_failure_at = now
             entry.half_open_probe_in_flight = False
+
+            is_transient = (
+                not limit_zero
+                and http_status != 404
+                and kind in (AiErrorKind.TIMEOUT, AiErrorKind.NETWORK_ERROR)
+            )
+            if (
+                is_transient
+                and not was_half_open
+                and entry.consecutive_failures < self._transient_failure_threshold
+            ):
+                entry.state = CircuitState.CLOSED
+                entry.open_until = 0.0
+                return 0.0
 
             if limit_zero:
                 cooldown = self._limit_zero_cooldown
@@ -327,7 +351,9 @@ class CircuitBreakerRegistry:
             elif kind == AiErrorKind.UNSUPPORTED_CAPABILITY or http_status == 404:
                 cooldown = self._deprecated_cooldown
             else:
-                exp_cooldown = self._base_cooldown * (2 ** max(0, entry.consecutive_failures - 1))
+                threshold_offset = self._transient_failure_threshold if is_transient else 1
+                exp_step = max(0, entry.consecutive_failures - threshold_offset)
+                exp_cooldown = self._base_cooldown * (2 ** exp_step)
                 cooldown = min(self._max_cooldown, exp_cooldown)
                 if retry_after_seconds is not None and retry_after_seconds > 0:
                     cooldown = max(cooldown, min(self._max_cooldown, float(retry_after_seconds)))
@@ -335,6 +361,43 @@ class CircuitBreakerRegistry:
             entry.state = CircuitState.OPEN
             entry.open_until = now + cooldown
             return cooldown
+
+    def remaining_cooldown_seconds(self, key: str) -> float:
+        now = self._clock()
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None or entry.state != CircuitState.OPEN:
+                return 0.0
+            return max(0.0, entry.open_until - now)
+
+    def max_cloud_cooldown_seconds(
+        self,
+        keys: Sequence[str] | None = None,
+        *,
+        cap_seconds: float | None = None,
+    ) -> float:
+        """Return longest active short-term cloud cooldown (excludes local providers and multi-hour locks)."""
+        now = self._clock()
+        max_remaining = 0.0
+        with self._lock:
+            target_keys = tuple(keys) if keys is not None else tuple(self._entries.keys())
+            for key in target_keys:
+                if keys is None and (
+                    key.startswith("provider:ollama")
+                    or key.startswith("provider:local_")
+                ):
+                    continue
+                entry = self._entries.get(key)
+                if entry is None or entry.state != CircuitState.OPEN:
+                    continue
+                remaining = max(0.0, entry.open_until - now)
+                if keys is None and remaining > self._max_cooldown:
+                    continue
+                if remaining > max_remaining:
+                    max_remaining = remaining
+        if cap_seconds is not None:
+            return min(max(0.0, float(cap_seconds)), max_remaining)
+        return max_remaining
 
     def reset(self, key: str | None = None) -> None:
         with self._lock:
@@ -520,7 +583,7 @@ def _env_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
 
 
 def _has_secret(env: Mapping[str, str], key: str) -> bool:
-    return bool((env.get(key) or "").strip())
+    return bool(strip_env_value(env.get(key)))
 
 
 _MAX_IMAGE_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB hard cap on generated image responses
@@ -529,12 +592,37 @@ _MAX_IMAGE_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB hard cap on generated ima
 def build_default_provider_registry(
     env: Mapping[str, str] | None = None,
 ) -> tuple[ProviderSpec, ...]:
-    """Build the capability matrix grounded in empirical 2025/2026 zero-cost probe findings."""
+    """Build the capability matrix grounded in empirical 2026 zero-cost probe findings."""
+    from app.services.ocr_ai.config import OcrCorrectionConfig
+    from app.services.ocr_ai.exceptions import OcrConfigurationError
+
     source_env: Mapping[str, str] = os.environ if env is None else env
-    cloud_ocr_enabled = _env_bool(source_env, "OCR_CLOUD_CORRECTION_ENABLED", False)
-    ai_image_enabled = _env_bool(source_env, "SMART_AI_IMAGE_GEN_ENABLED", True)
     gemini_key_present = _has_secret(source_env, "GEMINI_API_KEY")
     groq_key_present = _has_secret(source_env, "GROQ_API_KEY")
+    if env is None:
+        ollama_local_enabled = OcrCorrectionConfig.local_ollama_enabled()
+        try:
+            cloud_ocr_enabled = OcrCorrectionConfig.from_environment().cloud_enabled
+        except OcrConfigurationError:
+            cloud_ocr_enabled = _env_bool(source_env, "OCR_CLOUD_CORRECTION_ENABLED", False)
+    else:
+        raw_local = source_env.get("LOCAL_OCR_ENABLED")
+        if raw_local is not None and raw_local.strip():
+            ollama_local_enabled = _env_bool(source_env, "LOCAL_OCR_ENABLED", True)
+        else:
+            ollama_local_enabled = not (
+                _env_bool(source_env, "RENDER", False)
+                or _env_bool(source_env, "VIREAD_WEB_DISABLE_HEAVY_WORKERS", False)
+                or (source_env.get("VIREAD_OCR_MODE") or "").strip().lower() == "remote_worker"
+            )
+        raw_cloud = source_env.get("OCR_CLOUD_CORRECTION_ENABLED")
+        if raw_cloud is not None and raw_cloud.strip():
+            cloud_ocr_enabled = _env_bool(source_env, "OCR_CLOUD_CORRECTION_ENABLED", False)
+        else:
+            cloud_ocr_enabled = (not ollama_local_enabled) and (
+                gemini_key_present or groq_key_present
+            )
+    ai_image_enabled = _env_bool(source_env, "SMART_AI_IMAGE_GEN_ENABLED", True)
     cloudflare_ready = (
         ai_image_enabled
         and _has_secret(source_env, "CLOUDFLARE_ACCOUNT_ID")
@@ -547,19 +635,33 @@ def build_default_provider_registry(
         source_env, "GEMINI_IMAGE_GEN_PAID_OPT_IN", False
     ) or _env_bool(source_env, "GEMINI_IMAGE_BILLING_ENABLED", False)
 
-    gemini_primary = (source_env.get("GEMINI_OCR_PRIMARY_MODEL") or "gemini-2.5-flash-lite").strip()
-    gemini_fallback = (source_env.get("GEMINI_OCR_FALLBACK_MODEL") or "gemini-2.5-flash").strip()
-    groq_model = (source_env.get("GROQ_OCR_MODEL") or "llama-3.3-70b-versatile").strip()
-    ollama_model = (source_env.get("LOCAL_OCR_MODEL") or "qwen3-vl:4b-instruct-q4_K_M").strip()
+    gemini_primary = (
+        strip_env_value(source_env.get("GEMINI_OCR_PRIMARY_MODEL"))
+        or strip_env_value(source_env.get("GEMINI_PRIMARY_MODEL"))
+        or DEFAULT_GEMINI_PRIMARY_MODEL
+    )
+    gemini_fallback = (
+        strip_env_value(source_env.get("GEMINI_OCR_FALLBACK_MODEL"))
+        or strip_env_value(source_env.get("GEMINI_FALLBACK_MODEL"))
+        or DEFAULT_GEMINI_FALLBACK_MODEL
+    )
+    groq_model = (
+        strip_env_value(source_env.get("GROQ_OCR_MODEL"))
+        or strip_env_value(source_env.get("GROQ_PRIMARY_MODEL"))
+        or DEFAULT_GROQ_MULTIMODAL_MODEL
+    )
+    ollama_model = strip_env_value(source_env.get("LOCAL_OCR_MODEL")) or "qwen3-vl:4b-instruct-q4_K_M"
     cloudflare_model = (
-        source_env.get("CLOUDFLARE_IMAGE_MODEL") or "@cf/black-forest-labs/flux-1-schnell"
-    ).strip()
+        strip_env_value(source_env.get("CLOUDFLARE_IMAGE_MODEL"))
+        or "@cf/black-forest-labs/flux-1-schnell"
+    )
     local_diffusers_model = (
-        source_env.get("LOCAL_IMAGE_GEN_MODEL") or "Lykon/dreamshaper-8+lcm-lora-sdv1-5"
-    ).strip()
+        strip_env_value(source_env.get("LOCAL_IMAGE_GEN_MODEL"))
+        or "Lykon/dreamshaper-8+lcm-lora-sdv1-5"
+    )
     gemini_image_model = (
-        source_env.get("GEMINI_IMAGE_MODEL") or "gemini-2.5-flash-image"
-    ).strip()
+        strip_env_value(source_env.get("GEMINI_IMAGE_MODEL")) or "gemini-2.5-flash-image"
+    )
 
     return (
         ProviderSpec(
@@ -589,7 +691,7 @@ def build_default_provider_registry(
         ProviderSpec(
             provider_id="gemini_alias",
             family="google",
-            model_id="gemini-flash-lite-latest",
+            model_id=DEFAULT_GEMINI_ALIAS_MODEL,
             capabilities=ALL_TEXT_VISION_CAPABILITIES,
             quota_group="gemini_free_shared",
             is_local=False,
@@ -617,7 +719,7 @@ def build_default_provider_registry(
             capabilities=ALL_TEXT_VISION_CAPABILITIES,
             quota_group=None,
             is_local=True,
-            enabled=True,
+            enabled=ollama_local_enabled,
             max_attempt_timeout_seconds=45.0,
             priority_order=40,
             notes="100% local loopback privacy fallback for text/vision/JSON.",
@@ -1139,25 +1241,25 @@ class AiCapabilityRouter:
                 quota_tripped = False
 
                 if classified.kind in PROVIDER_CIRCUIT_TRIPPING_ERRORS:
-                    self.circuit_breaker.record_failure(
+                    cooldown = self.circuit_breaker.record_failure(
                         provider_key,
                         kind=classified.kind,
                         http_status=classified.http_status,
                         limit_zero=classified.limit_zero,
                         retry_after_seconds=classified.retry_after_seconds,
                     )
-                    circuit_tripped = True
+                    circuit_tripped = cooldown > 0.0
                     prov_finalized = True
 
                 if quota_key is not None and classified.trips_quota_group:
-                    self.circuit_breaker.record_failure(
+                    quota_cooldown = self.circuit_breaker.record_failure(
                         quota_key,
                         kind=classified.kind,
                         http_status=classified.http_status,
                         limit_zero=classified.limit_zero,
                         retry_after_seconds=classified.retry_after_seconds,
                     )
-                    quota_tripped = True
+                    quota_tripped = quota_cooldown > 0.0
                     quota_finalized = True
 
                 attempts.append(
@@ -1569,15 +1671,46 @@ class AiCapabilityRouter:
         }
 
 
+_SHARED_CIRCUIT_BREAKER_LOCK = threading.Lock()
+_SHARED_CIRCUIT_BREAKER: CircuitBreakerRegistry | None = None
+
 _DEFAULT_ROUTER_LOCK = threading.Lock()
 _DEFAULT_ROUTER: AiCapabilityRouter | None = None
+
+
+def get_shared_ai_circuit_breaker() -> CircuitBreakerRegistry:
+    global _SHARED_CIRCUIT_BREAKER
+    with _SHARED_CIRCUIT_BREAKER_LOCK:
+        if _SHARED_CIRCUIT_BREAKER is None:
+            _SHARED_CIRCUIT_BREAKER = CircuitBreakerRegistry()
+        return _SHARED_CIRCUIT_BREAKER
+
+
+def reset_shared_ai_circuit_breaker() -> None:
+    global _SHARED_CIRCUIT_BREAKER
+    with _SHARED_CIRCUIT_BREAKER_LOCK:
+        if _SHARED_CIRCUIT_BREAKER is not None:
+            _SHARED_CIRCUIT_BREAKER.reset()
+        _SHARED_CIRCUIT_BREAKER = None
+
+
+def max_cloud_cooldown_seconds(
+    registry: CircuitBreakerRegistry | None = None,
+    *,
+    cap_seconds: float | None = None,
+) -> float:
+    """Return longest active short-term cloud cooldown from the shared or given registry."""
+    cb = registry if registry is not None else get_shared_ai_circuit_breaker()
+    return cb.max_cloud_cooldown_seconds(cap_seconds=cap_seconds)
 
 
 def get_default_ai_router() -> AiCapabilityRouter:
     global _DEFAULT_ROUTER
     with _DEFAULT_ROUTER_LOCK:
         if _DEFAULT_ROUTER is None:
-            _DEFAULT_ROUTER = AiCapabilityRouter()
+            _DEFAULT_ROUTER = AiCapabilityRouter(
+                circuit_breaker=get_shared_ai_circuit_breaker()
+            )
         return _DEFAULT_ROUTER
 
 
@@ -1585,3 +1718,4 @@ def reset_default_ai_router() -> None:
     global _DEFAULT_ROUTER
     with _DEFAULT_ROUTER_LOCK:
         _DEFAULT_ROUTER = None
+    reset_shared_ai_circuit_breaker()

@@ -25,6 +25,7 @@ import { useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -35,27 +36,29 @@ import { BookCover } from "@/components/books/book-cover";
 import { BookCoverStudio } from "@/components/books/book-cover-studio";
 import { PageIllustrationStudio } from "@/components/books/page-illustration-studio";
 import { ParentOcrContributionCard } from "@/components/books/parent-ocr-contribution-card";
+import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { AuthenticatedImage } from "@/components/common/authenticated-image";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { Modal } from "@/components/common/modal";
+import { OcrServiceStatusBanner } from "@/components/common/ocr-service-status-banner";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
+import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import { useOcrWorkerStatus } from "@/hooks/use-ocr-worker-status";
 import { useParentPrivateBookService } from "@/hooks/use-parent-private-book-service";
 import { clearPrivateMediaMemoryCache } from "@/lib/api/api-client";
 import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
-import {
-  fetchOcrWorkerHealth,
-  type OcrWorkerHealthSnapshot,
-} from "@/lib/api/page-match-service";
 import { isServiceError } from "@/lib/api/service-error";
 import { preprocessScanImage } from "@/lib/reading/scan-image-preprocess";
 import { CHILD_GRADES } from "@/types/child";
 import type { BookPresentationAssetDTO } from "@/types/book-assets";
+import type { GlobalTaskStatus } from "@/types/global-tasks";
 import {
   SOURCE_USAGE_OPTIONS,
   type ParentPageSubmissionDTO,
@@ -84,6 +87,7 @@ const WORKFLOW_BADGE_STYLES: Record<SubmissionWorkflowStatus, string> = {
 
 const STAGE_LABEL_KEYS: Record<string, string> = {
   PENDING: "privateManager.statusLabels.PENDING",
+  PENDING_POST_OCR: "privateManager.statusLabels.PENDING_POST_OCR",
   RUNNING: "privateManager.statusLabels.RUNNING",
   COMPLETED: "privateManager.statusLabels.COMPLETED",
   PASSED: "privateManager.statusLabels.PASSED",
@@ -92,6 +96,30 @@ const STAGE_LABEL_KEYS: Record<string, string> = {
   SKIPPED: "privateManager.statusLabels.SKIPPED",
   FAILED: "privateManager.statusLabels.FAILED",
 };
+
+function mapSubmissionStatusToGlobalTaskStatus(
+  status: SubmissionWorkflowStatus | undefined,
+): GlobalTaskStatus | undefined {
+  switch (status) {
+    case "PASSED_READY_TO_ADD":
+    case "APPROVED_READY_TO_ADD":
+    case "ADDED_TO_BOOK":
+      return "SUCCEEDED";
+    case "NEEDS_ADMIN_REVIEW":
+    case "PENDING_ADMIN":
+    case "NEEDS_RECHECK":
+      return "WAITING_FOR_REVIEW";
+    case "CHECK_FAILED":
+    case "REJECTED":
+      return "FAILED";
+    case "CANCELLED":
+      return "CANCELLED";
+    case "CHECKING":
+      return "RUNNING";
+    default:
+      return undefined;
+  }
+}
 
 function generateClientKey(): string {
   if (
@@ -108,6 +136,75 @@ function errorText(error: unknown, fallback: string): string {
     return error.message;
   }
   return fallback;
+}
+
+function isOcrQueueFullError(error: unknown): boolean {
+  if (!isServiceError(error)) return false;
+  return error.status === 429 || error.provider_code === "OCR_QUEUE_FULL";
+}
+
+function extractRetryAfterSeconds(error: unknown): number {
+  if (typeof error === "object" && error !== null) {
+    const record = error as Record<string, unknown>;
+    for (const key of ["retry_after_seconds", "retryAfterSeconds"]) {
+      const val = record[key];
+      if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+        return Math.ceil(val);
+      }
+    }
+  }
+  if (isServiceError(error) && error.message) {
+    const match = error.message.match(/(\d+)\s*(?:s|sec|giây)/i);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return 30;
+}
+
+function formatActionError(
+  error: unknown,
+  fallback: string,
+  t: BooksTranslateFn,
+): string {
+  if (isOcrQueueFullError(error)) {
+    return t("privateManager.queueFullNotice", {
+      seconds: extractRetryAfterSeconds(error),
+    });
+  }
+  return errorText(error, fallback);
+}
+
+function buildSubmissionTransitionSignature(
+  data: ParentPrivateBookDetailDTO,
+): string {
+  const subs = data.submissions
+    .map((s) => `${s.id}:${s.workflow_status}:${s.committed_page_id ?? ""}`)
+    .join(",");
+  return `${data.pages.length}|${subs}`;
+}
+
+function mergeSummaryOnlyDetail(
+  prev: ParentPrivateBookDetailDTO | null,
+  next: ParentPrivateBookDetailDTO,
+): ParentPrivateBookDetailDTO {
+  if (!prev || prev.book.id !== next.book.id) return next;
+  const prevPageReadability = new Map(
+    prev.pages.map((p) => [p.page_id, p.readability ?? null]),
+  );
+  return {
+    ...next,
+    book: {
+      ...next.book,
+      readability: next.book.readability ?? prev.book.readability ?? null,
+    },
+    pages: next.pages.map((page) => ({
+      ...page,
+      readability:
+        page.readability ?? prevPageReadability.get(page.page_id) ?? null,
+    })),
+  };
 }
 
 const VALID_SOURCE_TYPES = new Set<string>(
@@ -206,30 +303,18 @@ function describeToolCheckScope(
   if (scope.modality === "TEXT_ONLY") {
     parts.push(t("privateManager.toolScopeBase"));
   } else {
-    parts.push(
-      t("privateManager.toolScopeModality", { modality: scope.modality }),
-    );
+    parts.push(t("privateManager.toolScopeModality"));
   }
   if (scope.local_ai_enforced) {
     parts.push(t("privateManager.toolScopeLocalModel"));
   } else {
-    parts.push(
-      "soát chính tả & kiểm tra an toàn qua dịch vụ AI đám mây bảo mật",
-    );
+    parts.push(t("privateManager.toolScopeCloudAi"));
   }
   if (!scope.image_visual_safety_checked) {
     parts.push(t("privateManager.toolScopeNoImage"));
   }
   if (scope.copyright_scanner_status === "NOT_CONFIGURED") {
     parts.push(t("privateManager.toolScopeNoCopyright"));
-  }
-  if (scope.total_chunks > 0) {
-    parts.push(
-      t("privateManager.toolScopeChunks", {
-        checked: scope.chunks_checked,
-        total: scope.total_chunks,
-      }),
-    );
   }
   return `${parts.join("; ")}.`;
 }
@@ -320,7 +405,9 @@ function describeStageErrorHint(
   if (
     upper.includes("BUSY") ||
     upper.includes("RATE") ||
-    upper.includes("429")
+    upper.includes("429") ||
+    upper.includes("QUOTA") ||
+    upper.includes("ALL_PROVIDERS_SKIPPED")
   ) {
     return t("privateManager.workerErrorOverloaded");
   }
@@ -330,8 +417,111 @@ function describeStageErrorHint(
   return null;
 }
 
+const OVERVIEW_CHIPS_PAGE_SIZE = 16;
 const SUBMISSIONS_PAGE_SIZE = 10;
 const COMMITTED_PAGES_PAGE_SIZE = 12;
+
+interface AccountScopeState {
+  boundUserId: string;
+  epoch: number;
+}
+
+function resolveNextAccountScope(
+  prev: AccountScopeState,
+  currentUserId: string,
+): AccountScopeState | null {
+  if (!currentUserId) {
+    if (prev.boundUserId) {
+      return { boundUserId: "", epoch: prev.epoch + 1 };
+    }
+    return null;
+  }
+  if (!prev.boundUserId) {
+    return { boundUserId: currentUserId, epoch: prev.epoch };
+  }
+  if (prev.boundUserId !== currentUserId) {
+    return { boundUserId: currentUserId, epoch: prev.epoch + 1 };
+  }
+  return null;
+}
+
+function isStageDone(status: string): boolean {
+  return (
+    status === "COMPLETED" ||
+    status === "PASSED" ||
+    status === "FLAGGED" ||
+    status === "NO_TEXT_DETECTED" ||
+    status === "SKIPPED"
+  );
+}
+
+function SubmissionCheckingProgressBar({
+  submission,
+  isQueuedOffline,
+}: {
+  submission: ParentPageSubmissionDTO;
+  isQueuedOffline: boolean;
+}) {
+  const tCommon = useTranslations("common");
+  const isChecking = submission.workflow_status === "CHECKING";
+
+  const derivedPercent = useMemo(() => {
+    if (!isChecking) return null;
+    if (isQueuedOffline) return 2;
+    if (
+      typeof submission.progress_pct === "number" &&
+      Number.isFinite(submission.progress_pct)
+    ) {
+      return submission.progress_pct;
+    }
+    if (!isStageDone(submission.ocr_status)) {
+      return submission.ocr_status === "RUNNING" ? 22 : 10;
+    }
+    if (!isStageDone(submission.proofread_status)) {
+      return submission.proofread_status === "RUNNING" ? 54 : 38;
+    }
+    if (!isStageDone(submission.tool_check_status)) {
+      return submission.tool_check_status === "RUNNING" ? 82 : 70;
+    }
+    return 94;
+  }, [
+    isChecking,
+    isQueuedOffline,
+    submission.ocr_status,
+    submission.progress_pct,
+    submission.proofread_status,
+    submission.tool_check_status,
+  ]);
+
+  const stageLabel = isQueuedOffline
+    ? tCommon("aiProgress.waitingWorker")
+    : !isStageDone(submission.ocr_status)
+      ? tCommon("aiProgress.ocrExtracting")
+      : !isStageDone(submission.proofread_status)
+        ? tCommon("aiProgress.proofreading")
+        : tCommon("aiProgress.safetyChecking");
+
+  const progress = useAiProgress({
+    active: isChecking,
+    realPercent: derivedPercent,
+    progressMode: isQueuedOffline ? "measured" : "staged",
+    expectedDurationMs: 16_000,
+  });
+
+  if (!isChecking) return null;
+
+  return (
+    <AiProgressBar
+      active={!isQueuedOffline}
+      elapsedSeconds={isQueuedOffline ? undefined : progress.elapsedSeconds}
+      label={stageLabel}
+      percent={progress.percent}
+      size="sm"
+      testId={`submission-progress-${submission.id}`}
+      tone={isQueuedOffline ? "warning" : "primary"}
+    />
+  );
+}
 
 interface ParentPrivateBookManagerProps {
   bookId: string;
@@ -344,9 +534,17 @@ export function ParentPrivateBookManager({
 }: ParentPrivateBookManagerProps) {
   const authRuntime = useAuthRuntime();
   const currentUserId = authRuntime.session?.user?.id ?? "";
+  const [accountScope, setAccountScope] = useState<AccountScopeState>(() => ({
+    boundUserId: currentUserId,
+    epoch: 0,
+  }));
+  const nextAccountScope = resolveNextAccountScope(accountScope, currentUserId);
+  if (nextAccountScope) {
+    setAccountScope(nextAccountScope);
+  }
   return (
     <ParentPrivateBookManagerContent
-      key={`${currentUserId}:${bookId}`}
+      key={`account-${accountScope.epoch}:${bookId}`}
       bookId={bookId}
       currentUserId={currentUserId}
       returnPage={returnPage}
@@ -361,25 +559,32 @@ function ParentPrivateBookManagerContent({
 }: ParentPrivateBookManagerProps & { currentUserId: string }) {
   const { formatNumber } = useI18n();
   const t = useTranslations("books");
+  const tCommon = useTranslations("common");
   const isMobile = useIsMobileViewport();
   const service = useParentPrivateBookService();
+  const taskCenter = useOptionalAiTaskCenter();
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const detailRequestIdRef = useRef(0);
+  const submissionSignatureRef = useRef<string | null>(null);
   const backHref =
     returnPage > 1 ? `/my-books?page=${Math.floor(returnPage)}` : "/my-books";
 
   const [detail, setDetail] = useState<ParentPrivateBookDetailDTO | null>(null);
-  const [ocrWorkerHealth, setOcrWorkerHealth] =
-    useState<OcrWorkerHealthSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [retryingAllFailed, setRetryingAllFailed] = useState(false);
+  const retryAllProgress = useAiProgress({
+    active: retryingAllFailed,
+    expectedDurationMs: 6_000,
+  });
   const [statusFilter, setStatusFilter] =
     useState<SubmissionFilterGroup>("ALL");
+  const [overviewPage, setOverviewPage] = useState(1);
   const [submissionsPage, setSubmissionsPage] = useState(1);
   const [committedPage, setCommittedPage] = useState(1);
 
@@ -393,6 +598,20 @@ function ParentPrivateBookManagerContent({
   );
   const [uploadSourceNote, setUploadSourceNote] = useState("");
   const [uploading, setUploading] = useState(false);
+  const uploadProgressStages = useMemo(
+    () => [
+      { atPct: 0, label: tCommon("aiProgress.preparing") },
+      { atPct: 24, label: tCommon("aiProgress.uploading") },
+      { atPct: 62, label: tCommon("aiProgress.ocrExtracting") },
+      { atPct: 86, label: tCommon("aiProgress.finalizing") },
+    ],
+    [tCommon],
+  );
+  const uploadProgress = useAiProgress({
+    active: uploading,
+    stages: uploadProgressStages,
+    expectedDurationMs: 12_000,
+  });
 
   // Per-submission UI state
   const [editingSubId, setEditingSubId] = useState<string | null>(null);
@@ -441,7 +660,7 @@ function ParentPrivateBookManagerContent({
   const [smartOcrPageId, setSmartOcrPageId] = useState<string | null>(null);
 
   const loadDetail = useCallback(
-    async (silent = false) => {
+    async (silent = false, options?: { readonly summaryOnly?: boolean }) => {
       const requestId = ++detailRequestIdRef.current;
       if (!silent) {
         setLoading(true);
@@ -449,9 +668,29 @@ function ParentPrivateBookManagerContent({
       setLoadError(null);
       setNotFound(false);
       try {
-        const data = await service.get(bookId);
+        const useSummaryOnly = Boolean(options?.summaryOnly);
+        const data = await service.get(
+          bookId,
+          undefined,
+          useSummaryOnly ? { summaryOnly: true } : undefined,
+        );
         if (requestId !== detailRequestIdRef.current) return;
-        setDetail(data);
+        const nextSignature = buildSubmissionTransitionSignature(data);
+        const transitioned =
+          useSummaryOnly &&
+          submissionSignatureRef.current !== null &&
+          submissionSignatureRef.current !== nextSignature;
+        submissionSignatureRef.current = nextSignature;
+        setDetail((prev) =>
+          useSummaryOnly ? mergeSummaryOnlyDetail(prev, data) : data,
+        );
+        if (transitioned) {
+          const fullData = await service.get(bookId);
+          if (requestId !== detailRequestIdRef.current) return;
+          submissionSignatureRef.current =
+            buildSubmissionTransitionSignature(fullData);
+          setDetail(fullData);
+        }
       } catch (error) {
         if (requestId !== detailRequestIdRef.current) return;
         if (isServiceError(error) && error.status === 404) {
@@ -470,13 +709,21 @@ function ParentPrivateBookManagerContent({
   );
 
   useEffect(() => {
-    clearPrivateMediaMemoryCache();
+    return () => {
+      clearPrivateMediaMemoryCache();
+    };
+  }, []);
+
+  useEffect(() => {
+    submissionSignatureRef.current = null;
     const requestId = ++detailRequestIdRef.current;
     const controller = new AbortController();
     void service
       .get(bookId, controller.signal)
       .then((data) => {
         if (requestId !== detailRequestIdRef.current) return;
+        submissionSignatureRef.current =
+          buildSubmissionTransitionSignature(data);
         setDetail(data);
         setNotFound(false);
         setLoadError(null);
@@ -504,39 +751,26 @@ function ParentPrivateBookManagerContent({
     };
   }, [bookId, currentUserId, service, t]);
 
+  const ocrWorker = useOcrWorkerStatus({
+    onRecovered: () => {
+      void loadDetail(true);
+    },
+  });
+  const ocrWorkerOffline = ocrWorker.isUnavailable;
+
   // Auto-poll while any submission is CHECKING with exponential backoff (3s -> 15s),
-  // in-flight overlap guard, tab-visibility pause, and throttled /health checks (<= 1/30s).
+  // in-flight overlap guard, tab-visibility pause, and gentle >=12s cadence when OCR is offline.
   const hasCheckingSubmission = Boolean(
     detail?.submissions.some((sub) => sub.workflow_status === "CHECKING"),
   );
   const pollInFlightRef = useRef(false);
-  const lastHealthCheckAtRef = useRef(0);
-  const workerOnlineRef = useRef<boolean | null>(null);
+  const workerOfflineRef = useRef<boolean>(ocrWorkerOffline);
   useEffect(() => {
-    workerOnlineRef.current = ocrWorkerHealth?.workerOnline ?? null;
-  }, [ocrWorkerHealth]);
-
-  // Probe OCR worker health once on book view so parents immediately see reassuring
-  // offline-queue guidance even before uploading new pages.
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    void fetchOcrWorkerHealth(controller.signal)
-      .then((snapshot) => {
-        if (active && snapshot) {
-          lastHealthCheckAtRef.current = Date.now();
-          setOcrWorkerHealth(snapshot);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [bookId]);
+    workerOfflineRef.current = ocrWorkerOffline;
+  }, [ocrWorkerOffline]);
 
   useEffect(() => {
-    if (!hasCheckingSubmission) return;
+    if (!hasCheckingSubmission || ocrWorker.isChecking) return;
     let active = true;
     let timerId: number | null = null;
     let idleTicks = 0;
@@ -544,7 +778,6 @@ function ParentPrivateBookManagerContent({
     const ONLINE_MAX_POLL_MS = 6_000;
     const OFFLINE_MIN_POLL_MS = 12_000;
     const OFFLINE_MAX_POLL_MS = 15_000;
-    const HEALTH_POLL_MIN_INTERVAL_MS = 30_000;
 
     const clearTimer = () => {
       if (timerId !== null) {
@@ -552,24 +785,9 @@ function ParentPrivateBookManagerContent({
         timerId = null;
       }
     };
-    const maybePollWorkerHealth = async (force = false) => {
-      const now = Date.now();
-      if (
-        !force &&
-        now - lastHealthCheckAtRef.current < HEALTH_POLL_MIN_INTERVAL_MS
-      ) {
-        return;
-      }
-      lastHealthCheckAtRef.current = now;
-      const snapshot = await fetchOcrWorkerHealth();
-      if (active && snapshot) {
-        setOcrWorkerHealth(snapshot);
-      }
-    };
 
     const nextDelayMs = () => {
-      const offline = workerOnlineRef.current === false;
-      if (offline) {
+      if (workerOfflineRef.current) {
         // Gentle 12-15s cadence while laptop OCR worker is offline to protect Render DB.
         return idleTicks <= 1 ? OFFLINE_MIN_POLL_MS : OFFLINE_MAX_POLL_MS;
       }
@@ -608,8 +826,7 @@ function ParentPrivateBookManagerContent({
       }
       pollInFlightRef.current = true;
       try {
-        void maybePollWorkerHealth(false).catch(() => undefined);
-        await loadDetail(true);
+        await loadDetail(true, { summaryOnly: true });
         idleTicks += 1;
       } finally {
         pollInFlightRef.current = false;
@@ -627,11 +844,8 @@ function ParentPrivateBookManagerContent({
       }
     };
 
-    void maybePollWorkerHealth(true);
     scheduleNext(
-      workerOnlineRef.current === false
-        ? OFFLINE_MIN_POLL_MS
-        : ONLINE_BASE_POLL_MS,
+      workerOfflineRef.current ? OFFLINE_MIN_POLL_MS : ONLINE_BASE_POLL_MS,
     );
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibilityChange);
@@ -644,7 +858,7 @@ function ParentPrivateBookManagerContent({
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [hasCheckingSubmission, loadDetail]);
+  }, [hasCheckingSubmission, loadDetail, ocrWorker.isChecking]);
 
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -670,16 +884,21 @@ function ParentPrivateBookManagerContent({
       }
       setUploadIdempotencyKey(generateClientKey());
       setActionNotice(
-        t("privateManager.uploadAcceptedNotice", {
-          total: response.total_pages,
-          format: response.source_format,
-        }),
+        ocrWorkerOffline
+          ? t("privateManager.uploadQueuedOfflineNotice", {
+              total: response.total_pages,
+              format: response.source_format,
+            })
+          : t("privateManager.uploadAcceptedNotice", {
+              total: response.total_pages,
+              format: response.source_format,
+            }),
       );
-      emitStudioTasksChanged();
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(
-        errorText(error, t("privateManager.uploadFailedFallback")),
+        formatActionError(error, t("privateManager.uploadFailedFallback"), t),
       );
     } finally {
       setUploading(false);
@@ -692,7 +911,7 @@ function ParentPrivateBookManagerContent({
     setActionError(null);
     setActionNotice(null);
     try {
-      await service.acceptSpelling(
+      const updated = await service.acceptSpelling(
         bookId,
         sub.id,
         sub.submission_version,
@@ -703,6 +922,19 @@ function ParentPrivateBookManagerContent({
           page: sub.source_page_number,
         }),
       );
+      taskCenter?.markTaskAlertSeen(sub.id, {
+        includeNextSync: true,
+        optimisticTask: updated?.updated_at
+          ? {
+              source: "parent_submission",
+              status: mapSubmissionStatusToGlobalTaskStatus(
+                updated.workflow_status,
+              ),
+              updated_at: updated.updated_at,
+            }
+          : undefined,
+      });
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(
@@ -733,7 +965,21 @@ function ParentPrivateBookManagerContent({
               page: result.page_number,
             }),
       );
-      emitStudioTasksChanged();
+      taskCenter?.markTaskAlertSeen(sub.id, {
+        includeNextSync: true,
+        optimisticTask: result.submission?.updated_at
+          ? {
+              source: "parent_submission",
+              status:
+                mapSubmissionStatusToGlobalTaskStatus(
+                  result.submission.workflow_status,
+                ) ?? "SUCCEEDED",
+              updated_at: result.submission.updated_at,
+              completed_at: result.submission.updated_at,
+            }
+          : undefined,
+      });
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(errorText(error, t("privateManager.commitErrorFallback")));
@@ -749,7 +995,7 @@ function ParentPrivateBookManagerContent({
     setActionError(null);
     setActionNotice(null);
     try {
-      await service.requestAdminReview(bookId, sub.id, {
+      const updated = await service.requestAdminReview(bookId, sub.id, {
         expected_submission_version: sub.submission_version,
         expected_candidate_hash: sub.candidate_hash,
         source_type: reviewSourceType,
@@ -763,7 +1009,20 @@ function ParentPrivateBookManagerContent({
           version: sub.submission_version,
         }),
       );
-      emitStudioTasksChanged();
+      taskCenter?.markTaskAlertSeen(sub.id, {
+        includeNextSync: true,
+        optimisticTask: updated?.updated_at
+          ? {
+              source: "parent_submission",
+              status:
+                mapSubmissionStatusToGlobalTaskStatus(
+                  updated.workflow_status,
+                ) ?? "WAITING_FOR_REVIEW",
+              updated_at: updated.updated_at,
+            }
+          : undefined,
+      });
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(
@@ -780,12 +1039,109 @@ function ParentPrivateBookManagerContent({
     setActionNotice(null);
     try {
       await service.retrySubmission(bookId, sub.id, "AUTO");
-      setActionNotice(t("privateManager.retriedNotice"));
-      emitStudioTasksChanged();
+      setActionNotice(
+        ocrWorkerOffline
+          ? t("privateManager.retriedQueuedOfflineNotice")
+          : t("privateManager.retriedNotice"),
+      );
+      taskCenter?.markTaskAlertSeen(sub.id);
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
-      setActionError(errorText(error, t("privateManager.retryErrorFallback")));
+      setActionError(
+        formatActionError(error, t("privateManager.retryErrorFallback"), t),
+      );
     } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleRetryAllFailed(
+    retryableSubs: readonly ParentPageSubmissionDTO[],
+  ) {
+    if (retryableSubs.length === 0) return;
+    setRetryingAllFailed(true);
+    setBusyKey("retry:all");
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      let result: {
+        readonly retried_count: number;
+        readonly skipped_count: number;
+        readonly failed_count: number;
+        readonly queue_full_retry_after_seconds: number | null;
+      };
+      if (service.retryAllFailedSubmissions) {
+        result = await service.retryAllFailedSubmissions(bookId);
+      } else {
+        let retried = 0;
+        let failed = 0;
+        for (const sub of retryableSubs) {
+          try {
+            await service.retrySubmission(bookId, sub.id, "AUTO");
+            retried += 1;
+          } catch {
+            failed += 1;
+          }
+        }
+        result = {
+          retried_count: retried,
+          skipped_count: 0,
+          failed_count: failed,
+          queue_full_retry_after_seconds: null,
+        };
+      }
+
+      if (result.retried_count > 0) {
+        for (const sub of retryableSubs) {
+          taskCenter?.markTaskAlertSeen(sub.id);
+        }
+        emitStudioTasksChanged({ portal: "parent" });
+      }
+
+      if (result.queue_full_retry_after_seconds !== null) {
+        if (result.retried_count > 0) {
+          setActionNotice(
+            t("privateManager.retryAllPartialQueueFullNotice", {
+              retried: result.retried_count,
+              skipped: result.skipped_count,
+              seconds: result.queue_full_retry_after_seconds,
+            }),
+          );
+        } else {
+          setActionError(
+            t("privateManager.queueFullNotice", {
+              seconds: result.queue_full_retry_after_seconds,
+            }),
+          );
+        }
+      } else if (result.failed_count > 0) {
+        setActionNotice(
+          t("privateManager.retryAllPartialFailedNotice", {
+            retried: result.retried_count,
+            failed: result.failed_count,
+          }),
+        );
+      } else if (result.retried_count > 0) {
+        setActionNotice(
+          ocrWorkerOffline
+            ? t("privateManager.retryAllQueuedOfflineNotice", {
+                count: result.retried_count,
+              })
+            : t("privateManager.retryAllSuccessNotice", {
+                count: result.retried_count,
+              }),
+        );
+      } else {
+        setActionNotice(t("privateManager.retryAllNoneNotice"));
+      }
+      await loadDetail(true);
+    } catch (error) {
+      setActionError(
+        formatActionError(error, t("privateManager.retryErrorFallback"), t),
+      );
+    } finally {
+      setRetryingAllFailed(false);
       setBusyKey(null);
     }
   }
@@ -795,7 +1151,7 @@ function ParentPrivateBookManagerContent({
     setActionError(null);
     setActionNotice(null);
     try {
-      await service.editSubmission(bookId, sub.id, {
+      const updated = await service.editSubmission(bookId, sub.id, {
         candidate_text: editText,
         source_type: editSourceType,
         source_note: editSourceNote.trim() || null,
@@ -804,7 +1160,24 @@ function ParentPrivateBookManagerContent({
       });
       setEditingSubId(null);
       setActionNotice(t("privateManager.editedSubmissionNotice"));
-      emitStudioTasksChanged();
+      taskCenter?.markTaskAlertSeen(
+        sub.id,
+        updated?.workflow_status === "CHECKING"
+          ? undefined
+          : {
+              includeNextSync: true,
+              optimisticTask: updated?.updated_at
+                ? {
+                    source: "parent_submission",
+                    status: mapSubmissionStatusToGlobalTaskStatus(
+                      updated.workflow_status,
+                    ),
+                    updated_at: updated.updated_at,
+                  }
+                : undefined,
+            },
+      );
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(
@@ -862,6 +1235,10 @@ function ParentPrivateBookManagerContent({
             })
           : t("myBooks.updatedNotice", { title: updated.title }),
       );
+      if (updated.pending_submission_count > 0) {
+        taskCenter?.markTargetAlertsSeen({ bookId });
+        emitStudioTasksChanged({ portal: "parent" });
+      }
       await loadDetail(true);
     } catch (error) {
       setActionError(errorText(error, t("myBooks.updateErrorFallback")));
@@ -876,6 +1253,8 @@ function ParentPrivateBookManagerContent({
     setActionNotice(null);
     try {
       await service.delete(bookId);
+      taskCenter?.markTargetAlertsSeen({ bookId });
+      emitStudioTasksChanged({ portal: "parent" });
       router.push(backHref);
     } catch (error) {
       setActionError(errorText(error, t("myBooks.deleteErrorFallback")));
@@ -903,7 +1282,7 @@ function ParentPrivateBookManagerContent({
     setActionError(null);
     setActionNotice(null);
     try {
-      await service.editCommittedPage(bookId, page.page_id, {
+      const updated = await service.editCommittedPage(bookId, page.page_id, {
         candidate_text: editPageText,
         page_number: editPageNumber,
         source_type: editPageSourceType,
@@ -914,7 +1293,27 @@ function ParentPrivateBookManagerContent({
       setActionNotice(
         t("privateManager.editedPageNotice", { page: page.page_number }),
       );
-      emitStudioTasksChanged();
+      taskCenter?.markTargetAlertsSeen({ bookId, bookPageId: page.page_id });
+      if (updated?.id) {
+        taskCenter?.markTaskAlertSeen(
+          updated.id,
+          updated.workflow_status === "CHECKING"
+            ? undefined
+            : {
+                includeNextSync: true,
+                optimisticTask: updated.updated_at
+                  ? {
+                      source: "parent_submission",
+                      status: mapSubmissionStatusToGlobalTaskStatus(
+                        updated.workflow_status,
+                      ),
+                      updated_at: updated.updated_at,
+                    }
+                  : undefined,
+              },
+        );
+      }
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(
@@ -933,18 +1332,34 @@ function ParentPrivateBookManagerContent({
     setActionError(null);
     setActionNotice(null);
     try {
-      await service.replaceCommittedPageFile(bookId, page.page_id, file);
+      const updated = await service.replaceCommittedPageFile(
+        bookId,
+        page.page_id,
+        file,
+      );
       setEditingPageId(null);
       setActionNotice(
-        t("privateManager.replacedPageImageNotice", {
-          page: page.page_number,
-        }),
+        ocrWorkerOffline
+          ? t("privateManager.replacedPageImageQueuedOfflineNotice", {
+              page: page.page_number,
+            })
+          : t("privateManager.replacedPageImageNotice", {
+              page: page.page_number,
+            }),
       );
-      emitStudioTasksChanged();
+      taskCenter?.markTargetAlertsSeen({ bookId, bookPageId: page.page_id });
+      if (updated?.id) {
+        taskCenter?.markTaskAlertSeen(updated.id);
+      }
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(
-        errorText(error, t("privateManager.replaceImageErrorFallback")),
+        formatActionError(
+          error,
+          t("privateManager.replaceImageErrorFallback"),
+          t,
+        ),
       );
     } finally {
       setBusyKey(null);
@@ -964,6 +1379,8 @@ function ParentPrivateBookManagerContent({
       setActionNotice(
         t("privateManager.deletedPageNotice", { page: page.page_number }),
       );
+      taskCenter?.markTargetAlertsSeen({ bookId, bookPageId: page.page_id });
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(
@@ -987,14 +1404,20 @@ function ParentPrivateBookManagerContent({
         sub.source_type,
         sub.source_note,
       );
-      setActionNotice(t("privateManager.replacedSubmissionImageNotice"));
-      emitStudioTasksChanged();
+      setActionNotice(
+        ocrWorkerOffline
+          ? t("privateManager.replacedSubmissionImageQueuedOfflineNotice")
+          : t("privateManager.replacedSubmissionImageNotice"),
+      );
+      taskCenter?.markTaskAlertSeen(sub.id);
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(
-        errorText(
+        formatActionError(
           error,
           t("privateManager.replaceSubmissionImageErrorFallback"),
+          t,
         ),
       );
     } finally {
@@ -1009,6 +1432,8 @@ function ParentPrivateBookManagerContent({
     try {
       await service.cancelSubmission(bookId, sub.id);
       setActionNotice(t("privateManager.cancelledSubmissionNotice"));
+      taskCenter?.markTaskAlertSeen(sub.id);
+      emitStudioTasksChanged({ portal: "parent" });
       await loadDetail(true);
     } catch (error) {
       setActionError(
@@ -1095,8 +1520,6 @@ function ParentPrivateBookManagerContent({
     (item) =>
       item.workflow_status === "CHECKING" && item.ocr_status === "RUNNING",
   ).length;
-  const ocrWorkerOffline =
-    ocrWorkerHealth !== null && !ocrWorkerHealth.workerOnline;
   const workerFailureCount = activeSubmissions.filter(
     (item) =>
       Boolean(item.ocr_error_code) ||
@@ -1104,17 +1527,36 @@ function ParentPrivateBookManagerContent({
       Boolean(item.tool_check_error_code) ||
       item.workflow_status === "CHECK_FAILED",
   ).length;
+  const retryableFailedSubmissions = activeSubmissions.filter(
+    (item) => item.workflow_status === "CHECK_FAILED" && item.can_retry,
+  );
   const filteredSubmissions =
     statusFilter === "ALL"
       ? activeSubmissions
       : activeSubmissions.filter(
           (item) => submissionFilterGroup(item) === statusFilter,
         );
+  const overviewTotalPages = Math.max(
+    1,
+    Math.ceil(activeSubmissions.length / OVERVIEW_CHIPS_PAGE_SIZE),
+  );
+  const safeOverviewPage = Math.min(
+    Math.max(1, overviewPage),
+    overviewTotalPages,
+  );
+  const overviewStartIndex = (safeOverviewPage - 1) * OVERVIEW_CHIPS_PAGE_SIZE;
+  const visibleOverviewSubmissions = activeSubmissions.slice(
+    overviewStartIndex,
+    overviewStartIndex + OVERVIEW_CHIPS_PAGE_SIZE,
+  );
   const submissionsTotalPages = Math.max(
     1,
     Math.ceil(filteredSubmissions.length / SUBMISSIONS_PAGE_SIZE),
   );
-  const safeSubmissionsPage = Math.min(submissionsPage, submissionsTotalPages);
+  const safeSubmissionsPage = Math.min(
+    Math.max(1, submissionsPage),
+    submissionsTotalPages,
+  );
   const visibleSubmissions = filteredSubmissions.slice(
     (safeSubmissionsPage - 1) * SUBMISSIONS_PAGE_SIZE,
     safeSubmissionsPage * SUBMISSIONS_PAGE_SIZE,
@@ -1123,7 +1565,10 @@ function ParentPrivateBookManagerContent({
     1,
     Math.ceil(committedPages.length / COMMITTED_PAGES_PAGE_SIZE),
   );
-  const safeCommittedPage = Math.min(committedPage, committedTotalPages);
+  const safeCommittedPage = Math.min(
+    Math.max(1, committedPage),
+    committedTotalPages,
+  );
   const visibleCommittedPages = committedPages.slice(
     (safeCommittedPage - 1) * COMMITTED_PAGES_PAGE_SIZE,
     safeCommittedPage * COMMITTED_PAGES_PAGE_SIZE,
@@ -1458,7 +1903,7 @@ function ParentPrivateBookManagerContent({
               href="/studio/tasks"
             >
               <Sparkles aria-hidden="true" className="size-3.5" />
-              Trung tâm tác vụ
+              {t("privateManager.taskCenterLink")}
             </Link>
             <Button
               className="min-h-11 w-full px-3 py-2 text-xs sm:w-auto"
@@ -1472,7 +1917,9 @@ function ParentPrivateBookManagerContent({
               variant="secondary"
             >
               <ImageIcon aria-hidden="true" className="size-3.5" />
-              {showCoverStudio ? "Đóng ảnh bìa" : "Đổi ảnh bìa"}
+              {showCoverStudio
+                ? t("privateManager.closeCoverStudio")
+                : t("privateManager.changeCoverAction")}
             </Button>
             <Button
               className="min-h-11 w-full px-3 py-2 text-xs sm:w-auto"
@@ -1710,12 +2157,22 @@ function ParentPrivateBookManagerContent({
             {t("privateManager.uploadSubtitle")}
           </p>
           <p className="mt-1 text-xs text-muted">
-            Minh bạch quyền riêng tư: Sách riêng chỉ hiển thị trong tài khoản
-            gia đình; văn bản trang sách tải lên được rà soát chính tả và an
-            toàn trẻ em tự động (mô hình cục bộ hoặc dịch vụ AI đám mây bảo mật
-            tùy cấu hình máy chủ) và mặc định không dùng để huấn luyện OCR.
+            {t("privateManager.uploadPrivacyTransparency")}
           </p>
         </div>
+
+        <OcrServiceStatusBanner
+          isChecking={ocrWorker.isChecking}
+          justRecovered={ocrWorker.justRecovered}
+          onDismissRecovered={ocrWorker.dismissRecoveredNotice}
+          onRecheck={() => void ocrWorker.recheckNow()}
+          queuedCount={
+            pendingOcrCount > 0 ? pendingOcrCount : ocrWorker.queueDepth
+          }
+          status={ocrWorker.status}
+          testId="private-book-worker-offline-notice"
+          variant="parent"
+        />
 
         <div className="grid min-w-0 gap-4 md:grid-cols-2">
           <label className="flex min-w-0 flex-col gap-1.5 text-label font-semibold text-ink">
@@ -1776,16 +2233,6 @@ function ParentPrivateBookManagerContent({
           />
         </label>
 
-        {ocrWorkerOffline ? (
-          <div
-            className="rounded-control border border-amber-300 bg-amber-50/80 px-3.5 py-2.5 text-xs font-medium text-amber-950"
-            data-testid="private-book-worker-offline-notice"
-            role="status"
-          >
-            {t("privateManager.workerOfflineUploadNotice")}
-          </div>
-        ) : null}
-
         <div className="flex flex-wrap items-center gap-3">
           <Button
             className="w-full sm:w-auto"
@@ -1796,7 +2243,9 @@ function ParentPrivateBookManagerContent({
             <FileUp aria-hidden="true" className="size-4" />
             {uploading
               ? t("privateManager.uploadingButton")
-              : t("privateManager.uploadButton")}
+              : ocrWorker.status === "unavailable"
+                ? t("privateManager.uploadOfflineQueueButton")
+                : t("privateManager.uploadButton")}
           </Button>
           {hasCheckingSubmission ? (
             ocrWorkerOffline && pendingOcrCount > 0 ? (
@@ -1812,6 +2261,16 @@ function ParentPrivateBookManagerContent({
             )
           ) : null}
         </div>
+        {uploading ? (
+          <AiProgressBar
+            active
+            elapsedSeconds={uploadProgress.elapsedSeconds}
+            label={uploadProgress.stageLabel ?? tCommon("aiProgress.uploading")}
+            percent={uploadProgress.percent}
+            size="sm"
+            testId="private-book-upload-progress"
+          />
+        ) : null}
       </form>
 
       {/* Staged Submissions Queue */}
@@ -1958,52 +2417,64 @@ function ParentPrivateBookManagerContent({
                   </div>
                 </details>
               ) : (
-                <div
-                  aria-label={t("privateManager.overviewAria")}
-                  className="flex flex-wrap gap-1.5 border-t border-border pt-3"
-                >
-                  {activeSubmissions.map((sub, index) => {
-                    const isChipQueuedOffline =
-                      ocrWorkerOffline &&
-                      sub.workflow_status === "CHECKING" &&
-                      sub.ocr_status === "PENDING";
-                    const chipStyle = isChipQueuedOffline
-                      ? "border-amber-300 bg-amber-50 text-amber-950"
-                      : (WORKFLOW_BADGE_STYLES[sub.workflow_status] ??
-                        "border-border bg-canvas text-ink");
-                    const chipLabel = isChipQueuedOffline
-                      ? t("privateManager.queuedWaitingWorkerBadge")
-                      : sub.workflow_status_label;
-                    return (
-                      <button
-                        key={`map-${sub.id}`}
-                        className={`inline-flex min-h-11 items-center gap-1 rounded-control border px-2.5 py-1.5 text-[11px] font-bold ${chipStyle}`}
-                        onClick={() => {
-                          setStatusFilter("ALL");
-                          setSubmissionsPage(
-                            Math.floor(index / SUBMISSIONS_PAGE_SIZE) + 1,
-                          );
-                          requestAnimationFrame(() => {
-                            const target = document.querySelector(
-                              `[data-submission-id="${sub.id}"]`,
+                <div className="flex flex-col gap-2 border-t border-border pt-3">
+                  <div
+                    aria-label={t("privateManager.overviewAria")}
+                    className="flex flex-wrap gap-1.5"
+                  >
+                    {visibleOverviewSubmissions.map((sub, offsetIndex) => {
+                      const index = overviewStartIndex + offsetIndex;
+                      const isChipQueuedOffline =
+                        ocrWorkerOffline &&
+                        sub.workflow_status === "CHECKING" &&
+                        sub.ocr_status === "PENDING";
+                      const chipStyle = isChipQueuedOffline
+                        ? "border-amber-300 bg-amber-50 text-amber-950"
+                        : (WORKFLOW_BADGE_STYLES[sub.workflow_status] ??
+                          "border-border bg-canvas text-ink");
+                      const chipLabel = isChipQueuedOffline
+                        ? t("privateManager.queuedWaitingWorkerBadge")
+                        : sub.workflow_status_label;
+                      return (
+                        <button
+                          key={`map-${sub.id}`}
+                          className={`inline-flex min-h-11 items-center gap-1 rounded-control border px-2.5 py-1.5 text-[11px] font-bold sm:min-h-8 sm:px-2 sm:py-1 ${chipStyle}`}
+                          onClick={() => {
+                            setStatusFilter("ALL");
+                            setSubmissionsPage(
+                              Math.floor(index / SUBMISSIONS_PAGE_SIZE) + 1,
                             );
-                            target?.scrollIntoView?.({
-                              behavior: "smooth",
-                              block: "nearest",
+                            requestAnimationFrame(() => {
+                              const target = document.querySelector(
+                                `[data-submission-id="${sub.id}"]`,
+                              );
+                              target?.scrollIntoView?.({
+                                behavior: "smooth",
+                                block: "nearest",
+                              });
                             });
-                          });
-                        }}
-                        title={t("privateManager.overviewChipTitle", {
-                          page: sub.source_page_number,
-                          status: chipLabel,
-                        })}
-                        type="button"
-                      >
-                        <span>Tr.{sub.source_page_number}</span>
-                        <span className="font-normal">· {chipLabel}</span>
-                      </button>
-                    );
-                  })}
+                          }}
+                          title={t("privateManager.overviewChipTitle", {
+                            page: sub.source_page_number,
+                            status: chipLabel,
+                          })}
+                          type="button"
+                        >
+                          <span>Tr.{sub.source_page_number}</span>
+                          <span className="font-normal">· {chipLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <PaginationBar
+                    ariaLabel={t("privateManager.overviewAria")}
+                    compact
+                    itemLabel={t("privateManager.pageItemLabel")}
+                    onPageChange={setOverviewPage}
+                    page={safeOverviewPage}
+                    pageSize={OVERVIEW_CHIPS_PAGE_SIZE}
+                    total={activeSubmissions.length}
+                  />
                 </div>
               )
             ) : null}
@@ -2014,11 +2485,48 @@ function ParentPrivateBookManagerContent({
                 data-testid="private-book-ocr-queue-banner"
               >
                 {workerFailureCount > 0 ? (
-                  <p className="font-semibold">
-                    {t("privateManager.workerFailuresSummary", {
-                      count: workerFailureCount,
-                    })}
-                  </p>
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold">
+                        {t("privateManager.workerFailuresSummary", {
+                          count: workerFailureCount,
+                        })}
+                      </p>
+                      {retryableFailedSubmissions.length >= 1 &&
+                      !isSuspended ? (
+                        <Button
+                          className="min-h-9 w-auto px-3 text-xs"
+                          data-testid="retry-all-failed-submissions"
+                          disabled={busyKey !== null || retryingAllFailed}
+                          isLoading={retryingAllFailed}
+                          onClick={() =>
+                            void handleRetryAllFailed(
+                              retryableFailedSubmissions,
+                            )
+                          }
+                          type="button"
+                          variant="secondary"
+                        >
+                          <RotateCcw aria-hidden="true" className="size-3.5" />
+                          {retryingAllFailed
+                            ? t("privateManager.retryingAllFailedButton")
+                            : t("privateManager.retryAllFailedAction", {
+                                count: retryableFailedSubmissions.length,
+                              })}
+                        </Button>
+                      ) : null}
+                    </div>
+                    {retryingAllFailed ? (
+                      <AiProgressBar
+                        active
+                        elapsedSeconds={retryAllProgress.elapsedSeconds}
+                        label={t("privateManager.retryingAllFailedButton")}
+                        percent={retryAllProgress.percent}
+                        size="sm"
+                        testId="private-book-retry-all-progress"
+                      />
+                    ) : null}
+                  </div>
                 ) : ocrWorkerOffline && pendingOcrCount > 0 ? (
                   <p className="font-semibold">
                     {t("privateManager.windowsOcrQueueWaiting", {
@@ -2087,6 +2595,11 @@ function ParentPrivateBookManagerContent({
                   sub.tool_check_error_code,
                   t,
                 );
+                const parentNotice =
+                  sub.tool_check_parent_notice ||
+                  sub.tool_check_findings_count > 0
+                    ? parentNoticeMeta(sub, t)
+                    : null;
 
                 return (
                   <article
@@ -2113,14 +2626,6 @@ function ParentPrivateBookManagerContent({
                             file: sub.source_file_name,
                             page: `${sub.source_page_number}/${sub.batch_total_pages}`,
                           })}
-                        </p>
-                        <p className="text-[11px] font-mono text-muted">
-                          {t("privateManager.versionBadge", {
-                            version: sub.submission_version,
-                          })}
-                          {sub.candidate_hash
-                            ? ` · #${sub.candidate_hash.slice(0, 8)}`
-                            : ""}
                         </p>
                       </div>
 
@@ -2170,6 +2675,11 @@ function ParentPrivateBookManagerContent({
                           ) : null}
                         </div>
 
+                        <SubmissionCheckingProgressBar
+                          isQueuedOffline={isQueuedOffline}
+                          submission={sub}
+                        />
+
                         {/* 3-Stage Status Strip */}
                         <div
                           aria-label={t("privateManager.pipelineAria")}
@@ -2183,7 +2693,7 @@ function ParentPrivateBookManagerContent({
                               {sub.ocr_status === "PENDING" && ocrWorkerOffline
                                 ? t("privateManager.waitingWindowsOcrShort")
                                 : stageStatusLabel(sub.ocr_status, "ocr", t)}
-                              {sub.ocr_error_code
+                              {sub.ocr_error_code && !ocrHint
                                 ? ` (${sub.ocr_error_code})`
                                 : ""}
                             </p>
@@ -2211,7 +2721,7 @@ function ParentPrivateBookManagerContent({
                                     },
                                   )
                                 : ""}
-                              {sub.proofread_error_code
+                              {sub.proofread_error_code && !proofreadHint
                                 ? ` (${sub.proofread_error_code})`
                                 : ""}
                             </p>
@@ -2236,7 +2746,7 @@ function ParentPrivateBookManagerContent({
                                     count: sub.tool_check_findings_count,
                                   })
                                 : ""}
-                              {sub.tool_check_error_code
+                              {sub.tool_check_error_code && !toolCheckHint
                                 ? ` (${sub.tool_check_error_code})`
                                 : ""}
                             </p>
@@ -2257,41 +2767,52 @@ function ParentPrivateBookManagerContent({
                         </p>
 
                         {/* Parent Notice from Tool Check (non-sensitive summary) */}
-                        {sub.tool_check_parent_notice ||
-                        sub.tool_check_findings_count > 0
-                          ? (() => {
-                              const notice = parentNoticeMeta(sub, t);
-                              return (
-                                <div
-                                  className={`rounded-control border p-3 text-xs ${notice.className}`}
+                        {parentNotice ? (
+                          <div
+                            className={`rounded-control border p-3 text-xs ${parentNotice.className}`}
+                          >
+                            <p className="flex items-center gap-1.5 font-bold">
+                              {sub.workflow_status === "PASSED_READY_TO_ADD" ||
+                              sub.workflow_status === "APPROVED_READY_TO_ADD" ||
+                              sub.workflow_status === "ADDED_TO_BOOK" ? (
+                                <ShieldCheck
+                                  aria-hidden="true"
+                                  className="size-4 shrink-0"
+                                />
+                              ) : (
+                                <AlertTriangle
+                                  aria-hidden="true"
+                                  className="size-4 shrink-0"
+                                />
+                              )}
+                              {parentNotice.title}
+                            </p>
+                            {sub.tool_check_parent_notice ? (
+                              <p className="mt-1">
+                                {sub.tool_check_parent_notice}
+                              </p>
+                            ) : null}
+                            {sub.workflow_status === "CHECK_FAILED" &&
+                            sub.can_retry ? (
+                              <div className="mt-2.5">
+                                <Button
+                                  className="min-h-10 w-auto px-3.5 text-xs"
+                                  disabled={isSubBusy || isSuspended}
+                                  isLoading={busyKey === `retry:${sub.id}`}
+                                  onClick={() => void handleRetry(sub)}
+                                  type="button"
+                                  variant="secondary"
                                 >
-                                  <p className="flex items-center gap-1.5 font-bold">
-                                    {sub.workflow_status ===
-                                      "PASSED_READY_TO_ADD" ||
-                                    sub.workflow_status ===
-                                      "APPROVED_READY_TO_ADD" ||
-                                    sub.workflow_status === "ADDED_TO_BOOK" ? (
-                                      <ShieldCheck
-                                        aria-hidden="true"
-                                        className="size-4 shrink-0"
-                                      />
-                                    ) : (
-                                      <AlertTriangle
-                                        aria-hidden="true"
-                                        className="size-4 shrink-0"
-                                      />
-                                    )}
-                                    {notice.title}
-                                  </p>
-                                  {sub.tool_check_parent_notice ? (
-                                    <p className="mt-1">
-                                      {sub.tool_check_parent_notice}
-                                    </p>
-                                  ) : null}
-                                </div>
-                              );
-                            })()
-                          : null}
+                                  <RotateCcw
+                                    aria-hidden="true"
+                                    className="size-3.5"
+                                  />
+                                  {t("privateManager.retryCheckAction")}
+                                </Button>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
 
                         {/* Candidate Text Preview */}
                         {sub.candidate_text ? (
@@ -2482,9 +3003,7 @@ function ParentPrivateBookManagerContent({
                         {isReviewFormOpen ? (
                           <div className="rounded-control border border-amber-400 bg-amber-50/70 p-3">
                             <p className="text-xs font-bold text-amber-950">
-                              {t("privateManager.submitAdminTitle", {
-                                version: sub.submission_version,
-                              })}
+                              {t("privateManager.submitAdminTitle")}
                             </p>
                             <div className="mt-2 grid gap-2 sm:grid-cols-2">
                               <label className="flex flex-col gap-1 text-xs font-semibold text-ink">
@@ -2613,8 +3132,13 @@ function ParentPrivateBookManagerContent({
                             </Button>
                           ) : null}
 
-                          {/* Stage-preserving Retry */}
-                          {sub.can_retry ? (
+                          {/* Stage-preserving Retry (avoid duplicating when already shown in the top error notice) */}
+                          {sub.can_retry &&
+                          !(
+                            sub.workflow_status === "CHECK_FAILED" &&
+                            (sub.tool_check_parent_notice ||
+                              sub.tool_check_findings_count > 0)
+                          ) ? (
                             <Button
                               className="min-h-11 w-full px-4 py-2 text-sm sm:w-auto"
                               disabled={isSubBusy || isSuspended}
@@ -2821,7 +3345,13 @@ function ParentPrivateBookManagerContent({
                         </>
                       ) : null}
                       <button
-                        aria-label={`Mở tranh minh họa trang ${page.page_number}`}
+                        aria-expanded={isIllustrationStudioOpen}
+                        aria-label={t(
+                          isIllustrationStudioOpen
+                            ? "privateManager.closePageIllustrationAria"
+                            : "privateManager.openPageIllustrationAria",
+                          { page: page.page_number },
+                        )}
                         className="inline-flex min-h-11 items-center justify-center gap-1 rounded-control border border-primary/30 bg-sky/50 px-2.5 text-xs font-semibold text-primary-hover hover:bg-sky disabled:opacity-50"
                         disabled={isSuspended || isPageBusy || busyKey !== null}
                         onClick={() => {
@@ -2834,11 +3364,17 @@ function ParentPrivateBookManagerContent({
                       >
                         <ImageIcon aria-hidden="true" className="size-3.5" />
                         {isIllustrationStudioOpen
-                          ? "Đóng minh họa"
-                          : "Minh họa trang"}
+                          ? t("privateManager.closePageIllustrationAction")
+                          : t("privateManager.pageIllustrationAction")}
                       </button>
                       <button
-                        aria-label={`Xem khối chữ OCR trang ${page.page_number}`}
+                        aria-expanded={isSmartOcrOpen}
+                        aria-label={t(
+                          isSmartOcrOpen
+                            ? "privateManager.closePageOcrBlocksAria"
+                            : "privateManager.openPageOcrBlocksAria",
+                          { page: page.page_number },
+                        )}
                         className="inline-flex min-h-11 items-center gap-1 rounded-control border border-border bg-white px-2.5 text-xs font-semibold text-ink hover:bg-canvas disabled:opacity-50"
                         disabled={isPageBusy || busyKey !== null}
                         onClick={() => {
@@ -2850,7 +3386,9 @@ function ParentPrivateBookManagerContent({
                         type="button"
                       >
                         <FileSearch aria-hidden="true" className="size-3.5" />
-                        {isSmartOcrOpen ? "Đóng khối OCR" : "Khối chữ OCR"}
+                        {isSmartOcrOpen
+                          ? t("privateManager.closePageOcrBlocksAction")
+                          : t("privateManager.openPageOcrBlocksAction")}
                       </button>
                       <button
                         aria-label={t(

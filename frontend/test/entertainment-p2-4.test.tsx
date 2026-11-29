@@ -15,6 +15,7 @@ import {
   setEntertainmentPreferences,
   useEntertainmentPreferences,
 } from "@/hooks/use-entertainment-preferences";
+import type { EntertainmentRecommendationsDTO } from "@/types/adaptive-learning";
 import type { ChildProfileDTO } from "@/types/child";
 import type { MemoryThemesCatalogDTO, SceneSpecDTO } from "@/types/memory-game";
 import {
@@ -158,35 +159,39 @@ const memoryCatalog: MemoryThemesCatalogDTO = {
   total_sprites: 10,
 };
 
-function makeRecommendationPayload(child: ChildProfileDTO) {
+function makeRecommendationPayload(
+  child: ChildProfileDTO,
+): EntertainmentRecommendationsDTO {
+  const focusWord = child.id === CHILD_TWO_ID ? "bình minh" : "nắng mai";
   return {
     child_id: child.id,
     child_alias: child.alias,
     child_grade: child.grade,
     mascot_greeting_vi: `Chào ${child.alias}! Hôm nay mình học vui nhé!`,
-    recommended_daily_minutes: 15,
-    break_reminder_vi: "Nghỉ mắt nhẹ sau 15 phút nhé!",
-    focus_difficult_words: [
-      child.id === CHILD_TWO_ID ? "bình minh" : "nắng mai",
-    ],
+    natural_break_reminder_vi: "Nghỉ mắt nhẹ sau 15 phút nhé!",
+    today_activities_count: 1,
+    focus_difficult_words: [focusWord],
     primary_recommendation: {
       game_key: "PICTURE_DESCRIPTION",
-      title_vi: "Kể chuyện qua tranh",
-      href: "/entertainment/picture-description",
+      zone_title_vi: "Góc kể chuyện",
+      game_title_vi: "Kể chuyện qua tranh",
       reason_vi: `Gợi ý dành riêng cho ${child.alias}`,
-      priority_score: 90,
-      suggested_words: [child.id === CHILD_TWO_ID ? "bình minh" : "nắng mai"],
-      suggested_difficulty: "easy",
-      suggested_theme: "sunny-garden",
+      suggested_mode: "GUIDED_STORY",
+      suggested_difficulty: 1,
+      target_words: [focusWord],
+      href: "/entertainment/picture-description",
+      priority: 1,
     },
     recommendations: [],
   };
 }
 
 function PreferenceProbe() {
-  const { reducedMotion, calmSound } = useEntertainmentPreferences();
+  const { reducedMotion, calmSound, autoPlayFlow } =
+    useEntertainmentPreferences();
   return (
     <div
+      data-auto-play-flow={String(autoPlayFlow)}
       data-calm-sound={String(calmSound)}
       data-reduced-motion={String(reducedMotion)}
       data-testid="pref-probe"
@@ -268,6 +273,8 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
     expect(getEntertainmentPreferences()).toEqual({
       reducedMotion: true,
       calmSound: true,
+      autoPlayFlow: true,
+      autopilotEnabled: true,
     });
 
     render(<PreferenceProbe />);
@@ -279,9 +286,17 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
       "data-calm-sound",
       "true",
     );
+    expect(screen.getByTestId("pref-probe")).toHaveAttribute(
+      "data-auto-play-flow",
+      "true",
+    );
 
     act(() => {
-      setEntertainmentPreferences({ reducedMotion: false, calmSound: false });
+      setEntertainmentPreferences({
+        reducedMotion: false,
+        calmSound: false,
+        autoPlayFlow: false,
+      });
     });
 
     await waitFor(() => {
@@ -293,6 +308,10 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
         "data-calm-sound",
         "false",
       );
+      expect(screen.getByTestId("pref-probe")).toHaveAttribute(
+        "data-auto-play-flow",
+        "false",
+      );
     });
 
     expect(
@@ -300,12 +319,21 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
         window.localStorage.getItem(ENTERTAINMENT_PREFERENCES_STORAGE_KEY) ||
           "{}",
       ),
-    ).toEqual({ reducedMotion: false, calmSound: false });
+    ).toEqual({
+      reducedMotion: false,
+      calmSound: false,
+      autoPlayFlow: false,
+      autopilotEnabled: false,
+    });
 
     act(() => {
       window.localStorage.setItem(
         ENTERTAINMENT_PREFERENCES_STORAGE_KEY,
-        JSON.stringify({ reducedMotion: true, calmSound: true }),
+        JSON.stringify({
+          reducedMotion: true,
+          calmSound: true,
+          autoPlayFlow: true,
+        }),
       );
       window.dispatchEvent(
         new StorageEvent("storage", {
@@ -321,6 +349,10 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
       );
       expect(screen.getByTestId("pref-probe")).toHaveAttribute(
         "data-calm-sound",
+        "true",
+      );
+      expect(screen.getByTestId("pref-probe")).toHaveAttribute(
+        "data-auto-play-flow",
         "true",
       );
     });

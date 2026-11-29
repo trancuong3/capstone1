@@ -19,6 +19,10 @@ from app.models import (
     MemoryGameSession,
     PictureDescriptionSession,
 )
+from app.services.child_difficult_word_feed import (
+    ChildDifficultWordFeed,
+    DifficultWordTarget,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +126,17 @@ class AdaptiveLearningRepository:
         *,
         window_days: int = 90,
         limit: int = 200,
-    ) -> list[DifficultWordPracticeAttempt]:
+    ) -> list[Any]:
+        from app.services.active_weak_words import load_unified_weak_word_attempts
+
+        unified = await load_unified_weak_word_attempts(
+            self.db,
+            child_id,
+            window_days=window_days,
+        )
+        if unified:
+            return unified[: max(limit, 300)]
+
         since = datetime.now(timezone.utc) - timedelta(days=window_days)
         try:
             async with self.db.begin_nested():
@@ -140,6 +154,19 @@ class AdaptiveLearningRepository:
             if _is_missing_table_error(exc):
                 return []
             raise
+
+    async def list_difficult_word_targets(
+        self,
+        child_id: UUID,
+        parent_id: UUID,
+        *,
+        limit: int = 12,
+    ) -> list[DifficultWordTarget]:
+        return await ChildDifficultWordFeed(self.db).list_targets(
+            child_id,
+            parent_id,
+            limit=limit,
+        )
 
     async def list_picture_sessions(
         self,

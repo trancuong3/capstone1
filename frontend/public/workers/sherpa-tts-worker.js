@@ -1,0 +1,1606 @@
+/**
+ * Dedicated Web Worker for On-Device Vietnamese Neural TTS using sherpa-onnx WASM
+ * + piper-phonemize (eSpeak-NG Vietnamese phonemizer, 22,050 Hz, 6 tones preserved).
+ *
+ * Security & correctness invariants:
+ * - Self-hosted WASM runtimes loaded from `/wasm/sherpa-tts/` (Apache-2.0, zero eval).
+ * - Model weights downloaded on-demand per requested gender ("female" | "male") from
+ *   CORS-safe Hugging Face Hub, SHA-256 verified, and cached in IndexedDB (`0` Vercel/Supabase egress).
+ * - Strict gender isolation: Female and Male are separate physical ONNX models
+ *   (vais1000-medium F0 ~235 Hz vs diemdam-medium F0 ~143 Hz), switching models explicitly
+ *   when the requested gender changes.
+ */
+
+const IDB_NAME = "viread-wasm-tts-v1";
+const IDB_STORE = "files";
+const FETCH_TIMEOUT_MS = 60_000;
+const ESPEAK_HF_BASE_URL =
+  "https://huggingface.co/csukuangfj/vits-piper-vi_VN-vivos-x_low/resolve/main/espeak-ng-data";
+
+const ESPEAK_FILES = [
+  {
+    rel: "phontab",
+    expectedBytes: 55796,
+    sha256: "886f3fa402cb0ba73d483aa8ad000af47a6b7cc06293c75a97913fba68a530f6",
+  },
+  {
+    rel: "phonindex",
+    expectedBytes: 39074,
+    sha256: "3ca7b8fa3b42624e4b0f152707e7a39245fce569aa99ea47c055d9e622fcf0c4",
+  },
+  {
+    rel: "phondata",
+    expectedBytes: 550424,
+    sha256: "4e0288957874029a8c3c9f41a8f517ad4bf18127046decbdd4b9d1d6807ce3a3",
+  },
+  {
+    rel: "intonations",
+    expectedBytes: 2040,
+    sha256: "3f8af65fd3eda9759a10f021d61361c120871f463515229c925995c7f90918cc",
+  },
+  {
+    rel: "vi_dict",
+    expectedBytes: 52608,
+    sha256: "bbf7cab4ba733b2f5d9d3b61eb1194ef745232fa3adebb4bc92456e948cb3722",
+  },
+  {
+    rel: "en_dict",
+    expectedBytes: 166944,
+    sha256: "71bd330ba8a2e3e8076e631508208ef49449d6147c17b7bd2b4b1e1468292e35",
+  },
+  {
+    rel: "lang/aav/vi",
+    expectedBytes: 111,
+    sha256: "3199c980f9e23a88a2aa693cd631bf4fcb0f3408c4272bc01b7ac0ff8e79d778",
+  },
+  {
+    rel: "lang/aav/vi-VN-x-central",
+    expectedBytes: 143,
+    sha256: "b351f13c6ed0da37561df25f45579872ff9863920ad66b94e27327a2c611755b",
+  },
+  {
+    rel: "lang/aav/vi-VN-x-south",
+    expectedBytes: 142,
+    sha256: "c0a0a2c894cd57b0bbacf9ef4efb8d89bfaf9feb164830e1539f599e7cc4e021",
+  },
+];
+
+const VOICE_MODEL_CONFIGS = {
+  female: {
+    version: "vits-piper-vi_VN-vais1000-medium",
+    baseUrl:
+      "https://huggingface.co/csukuangfj/vits-piper-vi_VN-vais1000-medium/resolve/main",
+    noiseScale: 0.45,
+    noiseScaleW: 0.35,
+    files: [
+      {
+        remoteName: "vi_VN-vais1000-medium.onnx",
+        localName: "female_model.onnx",
+        expectedBytes: 63201425,
+        sha256:
+          "7264e130a2f2e62c2dd586e3790ba054b669f9f72a2bdb2c0d60207136611576",
+      },
+      {
+        remoteName: "tokens.txt",
+        localName: "female_tokens.txt",
+        expectedBytes: 921,
+        sha256:
+          "87c8ef66eae5473ed0cc0366b3964c736ca6c5f676c979522ea31234e47430b9",
+      },
+    ],
+  },
+  male: {
+    version: "vits-piper-vi_VN-diemdam-medium",
+    baseUrl:
+      "https://huggingface.co/vnhellboy/vietnamese-piper-voices/resolve/main/vits-piper-vi_VN-diemdam-medium",
+    noiseScale: 0.45,
+    noiseScaleW: 0.35,
+    files: [
+      {
+        remoteName: "vi_VN-diemdam-medium.onnx",
+        localName: "male_model.onnx",
+        expectedBytes: 63516182,
+        sha256:
+          "821096ee1f6d424fd9d1a0ff83fd851637e5ff880e8aaf3c5b53be87269a6e26",
+      },
+      {
+        remoteName: "tokens.txt",
+        localName: "male_tokens.txt",
+        expectedBytes: 968,
+        sha256:
+          "e8a50ae0c75612d18cfcf3f90800dca79f961e3ed97f9574f3535194469187fd",
+      },
+    ],
+  },
+};
+
+let scriptsLoaded = false;
+let piperPromise = null;
+let piperModule = null;
+let ttsRuntimePromise = null;
+let ttsRuntimeModule = null;
+const ttsInstancesByGender = { female: null, male: null };
+const loadPromisesByGender = { female: null, male: null };
+let espeakAssetsPromise = null;
+let wasmCreateChain = Promise.resolve();
+let callbackSupported = true;
+let loadEpoch = 0;
+const activeFetchControllers = new Set();
+const cancelledIds = new Set();
+let activeHighPriorityCount = 0;
+let highPriorityEpoch = 0;
+const PHONICS_UNIT_CACHE_MAX = 320;
+const PHONICS_UNIT_CACHE = new Map();
+
+function buildPhonicsUnitCacheKey(
+  gender,
+  espeakVoice,
+  unitSpeed,
+  isFinalBlend,
+  unitText,
+) {
+  return `${gender}|${espeakVoice}|${unitSpeed.toFixed(2)}|${isFinalBlend ? 1 : 0}|${unitText}`;
+}
+
+function getCachedPhonicsUnit(cacheKey) {
+  if (!PHONICS_UNIT_CACHE.has(cacheKey)) return null;
+  const cached = PHONICS_UNIT_CACHE.get(cacheKey);
+  PHONICS_UNIT_CACHE.delete(cacheKey);
+  PHONICS_UNIT_CACHE.set(cacheKey, cached);
+  return cached;
+}
+
+function setCachedPhonicsUnit(cacheKey, samples) {
+  if (PHONICS_UNIT_CACHE.has(cacheKey)) {
+    PHONICS_UNIT_CACHE.delete(cacheKey);
+  }
+  PHONICS_UNIT_CACHE.set(cacheKey, samples);
+  while (PHONICS_UNIT_CACHE.size > PHONICS_UNIT_CACHE_MAX) {
+    const oldestKey = PHONICS_UNIT_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    PHONICS_UNIT_CACHE.delete(oldestKey);
+  }
+}
+
+function yieldToWorkerEventLoop(delayMs = 0) {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+function trackCancel(id) {
+  if (!id) return;
+  cancelledIds.add(id);
+  if (cancelledIds.size > 256) {
+    const first = cancelledIds.values().next().value;
+    if (first !== undefined) cancelledIds.delete(first);
+  }
+}
+
+function normalizeGender(gender) {
+  return String(gender || "").toLowerCase() === "male" ? "male" : "female";
+}
+
+function resolveEspeakVoiceForRegion(region) {
+  const norm = String(region || "").toLowerCase();
+  if (norm === "central" || norm === "trung") return "vi-vn-x-central";
+  if (norm === "south" || norm === "nam") return "vi-vn-x-south";
+  return "vi";
+}
+
+async function sha256Hex(arrayBuffer) {
+  const digest = await self.crypto.subtle.digest("SHA-256", arrayBuffer);
+  const bytes = new Uint8Array(digest);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function openModelsDb() {
+  if (typeof self.indexedDB === "undefined") {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = self.indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: "key" });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readCachedRecord(db, key) {
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
+      tx.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeCachedFile(db, key, modelVersion, buffer, verifiedSha256) {
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).put({
+        key,
+        modelVersion,
+        byteLength: buffer.byteLength,
+        verifiedSha256: verifiedSha256 || null,
+        updatedAt: Date.now(),
+        buffer,
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function writeVerifiedManifest(db, version, specs) {
+  if (!db) return;
+  const files = {};
+  for (const spec of specs) {
+    files[spec.name] = {
+      byteLength: spec.expectedBytes,
+      sha256: spec.sha256,
+      verified: true,
+    };
+  }
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).put({
+        key: `${version}/__manifest__`,
+        modelVersion: version,
+        updatedAt: Date.now(),
+        files,
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function deleteCachedFile(db, key) {
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function loadOrFetchVerifiedFile(
+  db,
+  cacheKey,
+  modelVersion,
+  fetchUrl,
+  expectedBytes,
+  expectedSha256,
+  epoch,
+) {
+  if (epoch !== loadEpoch) {
+    throw new Error("WASM TTS init disposed");
+  }
+  const cachedRec = await readCachedRecord(db, cacheKey);
+  if (epoch !== loadEpoch) {
+    throw new Error("WASM TTS init disposed");
+  }
+  const cached = cachedRec && cachedRec.buffer ? cachedRec.buffer : null;
+  if (cached && cached.byteLength === expectedBytes) {
+    if (cachedRec.verifiedSha256 === expectedSha256) {
+      return new Uint8Array(cached);
+    }
+    const hash = await sha256Hex(cached);
+    if (hash === expectedSha256) {
+      await writeCachedFile(db, cacheKey, modelVersion, cached, expectedSha256);
+      return new Uint8Array(cached);
+    }
+    await deleteCachedFile(db, cacheKey);
+  }
+
+  const controller =
+    typeof AbortController === "function" ? new AbortController() : null;
+  let timeoutId = null;
+  let timedOut = false;
+  if (controller) {
+    activeFetchControllers.add(controller);
+    if (typeof setTimeout === "function") {
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, FETCH_TIMEOUT_MS);
+    }
+  }
+  let buffer;
+  try {
+    const fetchOpts = { mode: "cors", credentials: "omit" };
+    if (controller) fetchOpts.signal = controller.signal;
+    const resp = await fetch(fetchUrl, fetchOpts);
+    if (!resp.ok) {
+      throw new Error(
+        `TTS asset fetch failed (${cacheKey}): HTTP ${resp.status}`,
+      );
+    }
+    buffer = await resp.arrayBuffer();
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`TTS asset fetch timed out (${cacheKey})`);
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== null && typeof clearTimeout === "function") {
+      clearTimeout(timeoutId);
+    }
+    if (controller) {
+      activeFetchControllers.delete(controller);
+    }
+  }
+  if (epoch !== loadEpoch) {
+    throw new Error("WASM TTS init disposed");
+  }
+  if (buffer.byteLength !== expectedBytes) {
+    throw new Error(
+      `TTS asset size mismatch (${cacheKey}): got ${buffer.byteLength}, expected ${expectedBytes}`,
+    );
+  }
+  const actualSha = await sha256Hex(buffer);
+  if (actualSha !== expectedSha256) {
+    throw new Error(`TTS asset SHA-256 mismatch for ${cacheKey}`);
+  }
+  await writeCachedFile(db, cacheKey, modelVersion, buffer, actualSha);
+  return new Uint8Array(buffer);
+}
+
+function ensureRuntimeScriptsLoaded() {
+  if (scriptsLoaded) return;
+  importScripts(
+    "/wasm/sherpa-tts/piper-phonemize-wasm-main-clean.js",
+    "/wasm/sherpa-tts/sherpa-onnx-wasm-main-tts-clean.js",
+    "/wasm/sherpa-tts/sherpa-onnx-tts.js",
+  );
+  scriptsLoaded = true;
+}
+
+async function ensurePiperReady(espeakAssets, epoch) {
+  if (piperModule) return piperModule;
+  if (piperPromise) return piperPromise;
+
+  ensureRuntimeScriptsLoaded();
+  piperPromise = new Promise((resolve, reject) => {
+    try {
+      let mod = null;
+      mod = self.initPiperPhonemizeRuntime({
+        locateFile: (file) => `/wasm/sherpa-tts/${file}`,
+        preRun: [
+          () => {
+            const FS = mod.__exposeFS || mod.FS;
+            FS.mkdirTree("/usr/share/espeak-ng-data/lang/aav");
+            for (const { rel, bytes } of espeakAssets) {
+              FS.writeFile(`/usr/share/espeak-ng-data/${rel}`, bytes);
+            }
+          },
+        ],
+        onRuntimeInitialized: () => {
+          if (epoch !== loadEpoch) {
+            reject(new Error("WASM TTS init disposed"));
+            return;
+          }
+          try {
+            const ret = mod.initialize();
+            if (ret < 0) {
+              reject(new Error(`espeak-ng init failed: ${ret}`));
+              return;
+            }
+            piperModule = mod;
+            resolve(mod);
+          } catch (err) {
+            reject(err);
+          }
+        },
+        onAbort: (reason) =>
+          reject(new Error(`Piper WASM aborted: ${String(reason || "")}`)),
+      });
+    } catch (err) {
+      piperPromise = null;
+      reject(err);
+    }
+  }).catch((err) => {
+    piperPromise = null;
+    throw err;
+  });
+
+  return piperPromise;
+}
+
+async function ensureTtsRuntimeReady(epoch) {
+  if (ttsRuntimeModule) return ttsRuntimeModule;
+  if (ttsRuntimePromise) return ttsRuntimePromise;
+
+  ensureRuntimeScriptsLoaded();
+  ttsRuntimePromise = new Promise((resolve, reject) => {
+    try {
+      const mod = self.initSherpaOnnxTtsRuntime({
+        locateFile: (file) => `/wasm/sherpa-tts/${file}`,
+        onRuntimeInitialized: () => {
+          if (epoch !== loadEpoch) {
+            reject(new Error("WASM TTS init disposed"));
+            return;
+          }
+          ttsRuntimeModule = mod;
+          resolve(mod);
+        },
+        onAbort: (reason) =>
+          reject(new Error(`Sherpa TTS WASM aborted: ${String(reason || "")}`)),
+      });
+    } catch (err) {
+      ttsRuntimePromise = null;
+      reject(err);
+    }
+  }).catch((err) => {
+    ttsRuntimePromise = null;
+    throw err;
+  });
+
+  return ttsRuntimePromise;
+}
+
+async function ensureSharedEspeakAssets(epoch, genderForProgress) {
+  if (piperModule) return [];
+  if (espeakAssetsPromise) return espeakAssetsPromise;
+  const p = (async () => {
+    const db = await openModelsDb();
+    try {
+      let idx = 0;
+      const assets = await Promise.all(
+        ESPEAK_FILES.map(async (ef) => {
+          const bytes = await loadOrFetchVerifiedFile(
+            db,
+            `espeak-ng-data/${ef.rel}`,
+            "espeak-ng-data-vi-v1",
+            `${ESPEAK_HF_BASE_URL}/${ef.rel}`,
+            ef.expectedBytes,
+            ef.sha256,
+            epoch,
+          );
+          self.postMessage({
+            type: "progress",
+            stage: "loading-tts-model",
+            gender: genderForProgress,
+            file: ef.rel,
+            index: Math.min(idx++, ESPEAK_FILES.length),
+            total: ESPEAK_FILES.length + 2,
+          });
+          return { rel: ef.rel, bytes };
+        }),
+      );
+      if (epoch === loadEpoch) {
+        await writeVerifiedManifest(
+          db,
+          "espeak-ng-data-vi-v1",
+          ESPEAK_FILES.map((f) => ({
+            name: f.rel,
+            expectedBytes: f.expectedBytes,
+            sha256: f.sha256,
+          })),
+        );
+      }
+      return assets;
+    } finally {
+      if (db && typeof db.close === "function") {
+        try {
+          db.close();
+        } catch {
+          // Ignore close error
+        }
+      }
+    }
+  })().finally(() => {
+    if (espeakAssetsPromise === p) {
+      espeakAssetsPromise = null;
+    }
+  });
+  espeakAssetsPromise = p;
+  return p;
+}
+
+async function ensureTtsReadyForGender(rawGender) {
+  const gender = normalizeGender(rawGender);
+  if (ttsInstancesByGender[gender] && piperModule) {
+    const readyGenders = ["female", "male"].filter((g) =>
+      Boolean(ttsInstancesByGender[g]),
+    );
+    return {
+      piper: piperModule,
+      tts: ttsInstancesByGender[gender],
+      gender,
+      readyGenders,
+    };
+  }
+  if (loadPromisesByGender[gender]) {
+    return loadPromisesByGender[gender];
+  }
+
+  const epoch = loadEpoch;
+  const spec = VOICE_MODEL_CONFIGS[gender];
+
+  const pending = (async () => {
+    const db = await openModelsDb();
+    let espeakAssets = [];
+    let modelAssets = [];
+    try {
+      const totalSteps =
+        (!piperModule ? ESPEAK_FILES.length : 0) + spec.files.length;
+      let progressIndex = !piperModule ? ESPEAK_FILES.length : 0;
+
+      const modelPromise = Promise.all(
+        spec.files.map(async (mf) => {
+          self.postMessage({
+            type: "progress",
+            stage: "loading-tts-model",
+            gender,
+            file: mf.remoteName,
+            index: Math.min(progressIndex++, totalSteps),
+            total: totalSteps,
+          });
+          // Cache bytes under version/model.onnx to preserve existing IndexedDB warm entries.
+          const bytes = await loadOrFetchVerifiedFile(
+            db,
+            `${spec.version}/${mf.localName.replace(/^(female|male)_/, "")}`,
+            spec.version,
+            `${spec.baseUrl}/${mf.remoteName}`,
+            mf.expectedBytes,
+            mf.sha256,
+            epoch,
+          );
+          return { spec: mf, bytes };
+        }),
+      );
+
+      [espeakAssets, modelAssets] = await Promise.all([
+        ensureSharedEspeakAssets(epoch, gender),
+        modelPromise,
+      ]);
+
+      if (epoch !== loadEpoch) {
+        throw new Error("WASM TTS init disposed");
+      }
+
+      await writeVerifiedManifest(
+        db,
+        spec.version,
+        spec.files.map((f) => ({
+          name: f.localName.replace(/^(female|male)_/, ""),
+          expectedBytes: f.expectedBytes,
+          sha256: f.sha256,
+        })),
+      );
+    } finally {
+      if (db && typeof db.close === "function") {
+        try {
+          db.close();
+        } catch {
+          // Ignore close error
+        }
+      }
+    }
+
+    if (epoch !== loadEpoch) {
+      throw new Error("WASM TTS init disposed");
+    }
+
+    const [piper, M] = await Promise.all([
+      ensurePiperReady(espeakAssets, epoch),
+      ensureTtsRuntimeReady(epoch),
+    ]);
+
+    if (epoch !== loadEpoch) {
+      throw new Error("WASM TTS init disposed");
+    }
+
+    let releaseLock = null;
+    const prevChain = wasmCreateChain;
+    wasmCreateChain = new Promise((resolve) => {
+      releaseLock = resolve;
+    });
+    await prevChain;
+
+    let instance = null;
+    try {
+      if (epoch !== loadEpoch) {
+        throw new Error("WASM TTS init disposed");
+      }
+      if (ttsInstancesByGender[gender]) {
+        const readyGenders = ["female", "male"].filter((g) =>
+          Boolean(ttsInstancesByGender[g]),
+        );
+        return {
+          piper,
+          tts: ttsInstancesByGender[gender],
+          gender,
+          readyGenders,
+        };
+      }
+      const FS = M.__exposeFS || M.FS;
+      const modelMemPath = `./model-${gender}.onnx`;
+      const tokensMemPath = `./tokens-${gender}.txt`;
+      for (const { spec: mf, bytes } of modelAssets) {
+        const targetMemPath = mf.localName.endsWith(".onnx")
+          ? modelMemPath
+          : tokensMemPath;
+        try {
+          FS.unlink(targetMemPath);
+        } catch {
+          // Ignore if missing
+        }
+        FS.writeFile(targetMemPath, bytes);
+      }
+
+      const emptyModelPart = {
+        model: "",
+        voices: "",
+        tokens: "",
+        dataDir: "",
+        lexicon: "",
+        acousticModel: "",
+        vocoder: "",
+        encoder: "",
+        decoder: "",
+        lmFlow: "",
+        lmMain: "",
+        textConditioner: "",
+        vocabJson: "",
+        tokenScoresJson: "",
+        durationPredictor: "",
+        textEncoder: "",
+        vectorEstimator: "",
+        ttsJson: "",
+        unicodeIndexer: "",
+        voiceStyle: "",
+        noiseScale: 0.667,
+        noiseScaleW: 0.8,
+        lengthScale: 1.0,
+        featScale: 0.1,
+        tShift: 0.5,
+        targetRMS: 0.1,
+        guidanceScale: 1.0,
+        lang: "",
+        voiceEmbeddingCacheCapacity: 50,
+      };
+
+      const customConfig = {
+        offlineTtsModelConfig: {
+          offlineTtsVitsModelConfig: {
+            model: modelMemPath,
+            lexicon: "",
+            tokens: tokensMemPath,
+            dataDir: "",
+            noiseScale: spec.noiseScale,
+            noiseScaleW: spec.noiseScaleW,
+            lengthScale: 1.0,
+          },
+          offlineTtsMatchaModelConfig: emptyModelPart,
+          offlineTtsKokoroModelConfig: emptyModelPart,
+          offlineTtsKittenModelConfig: emptyModelPart,
+          offlineTtsZipVoiceModelConfig: emptyModelPart,
+          offlineTtsPocketModelConfig: emptyModelPart,
+          offlineTtsSupertonicModelConfig: emptyModelPart,
+          numThreads: 1,
+          debug: 0,
+          provider: "cpu",
+        },
+        ruleFsts: "",
+        ruleFars: "",
+        maxNumSentences: 1,
+      };
+
+      try {
+        instance = self.createOfflineTts(M, customConfig);
+      } catch (allocErr) {
+        // Low-memory fallback: evict opposite gender ONNX session if resident and retry once.
+        const otherGender = gender === "male" ? "female" : "male";
+        if (ttsInstancesByGender[otherGender]) {
+          try {
+            ttsInstancesByGender[otherGender].free();
+          } catch {
+            // Ignore free error
+          }
+          ttsInstancesByGender[otherGender] = null;
+          self.postMessage({ type: "evicted", gender: otherGender });
+          instance = self.createOfflineTts(M, customConfig);
+        } else {
+          throw allocErr;
+        }
+      } finally {
+        // Free ~63 MB weights copy from MEMFS immediately after ONNX Runtime session loads them.
+        for (const memPath of [modelMemPath, tokensMemPath]) {
+          try {
+            FS.unlink(memPath);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
+      }
+
+      if (epoch !== loadEpoch) {
+        try {
+          instance.free();
+        } catch {
+          // Ignore cleanup failure
+        }
+        throw new Error("WASM TTS init disposed");
+      }
+
+      ttsInstancesByGender[gender] = instance;
+      const readyGenders = ["female", "male"].filter((g) =>
+        Boolean(ttsInstancesByGender[g]),
+      );
+      return { piper, tts: instance, gender, readyGenders };
+    } finally {
+      if (releaseLock) releaseLock();
+    }
+  })().finally(() => {
+    if (loadPromisesByGender[gender] === pending) {
+      loadPromisesByGender[gender] = null;
+    }
+  });
+
+  loadPromisesByGender[gender] = pending;
+  return pending;
+}
+
+function generateSamplesWithCancel(tts, phonemeCodepoints, speed, reqId) {
+  if (reqId && cancelledIds.has(reqId)) {
+    throw new Error("WASM TTS cancelled");
+  }
+  if (callbackSupported) {
+    try {
+      const out = tts.generateWithConfig("", {
+        phonemeCodepoints,
+        sid: 0,
+        speed,
+        callback: () => (reqId && cancelledIds.has(reqId) ? 0 : 1),
+      });
+      if (reqId && cancelledIds.has(reqId)) {
+        throw new Error("WASM TTS cancelled");
+      }
+      return out;
+    } catch (err) {
+      if (reqId && cancelledIds.has(reqId)) {
+        throw new Error("WASM TTS cancelled");
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/failed to generate audio/i.test(msg)) {
+        throw err;
+      }
+      callbackSupported = false;
+    }
+  }
+  const fallbackOut = tts.generateWithConfig("", {
+    phonemeCodepoints,
+    sid: 0,
+    speed,
+  });
+  if (reqId && cancelledIds.has(reqId)) {
+    throw new Error("WASM TTS cancelled");
+  }
+  return fallbackOut;
+}
+
+function trimAndNormalizeFloat32(rawSamples, sampleRate, options = {}) {
+  const sr = sampleRate > 0 ? sampleRate : 22050;
+  const threshold =
+    typeof options.threshold === "number" ? options.threshold : 0.0025;
+  const leadSec = typeof options.leadSec === "number" ? options.leadSec : 0.035;
+  const tailSec = typeof options.tailSec === "number" ? options.tailSec : 0.055;
+  const fadeSec = typeof options.fadeSec === "number" ? options.fadeSec : 0.008;
+  const targetPeak =
+    typeof options.targetPeak === "number" ? options.targetPeak : 0.82;
+  const maxGain = typeof options.maxGain === "number" ? options.maxGain : 2.6;
+  const extraGain =
+    typeof options.extraGain === "number" ? options.extraGain : 1.0;
+
+  let firstActive = 0;
+  while (
+    firstActive < rawSamples.length &&
+    Math.abs(rawSamples[firstActive]) < threshold
+  ) {
+    firstActive += 1;
+  }
+  let lastActive = rawSamples.length - 1;
+  while (
+    lastActive > firstActive &&
+    Math.abs(rawSamples[lastActive]) < threshold
+  ) {
+    lastActive -= 1;
+  }
+
+  const startIdx = firstActive < lastActive ? firstActive : 0;
+  const endIdx = firstActive < lastActive ? lastActive + 1 : rawSamples.length;
+  const activeLen = Math.max(0, endIdx - startIdx);
+  const leadSamples = Math.max(0, Math.round(sr * leadSec));
+  const tailSamples = Math.max(0, Math.round(sr * tailSec));
+  const totalSamples = Math.max(1, leadSamples + activeLen + tailSamples);
+  const out = new Float32Array(totalSamples);
+  if (activeLen === 0) {
+    return out;
+  }
+
+  let sum = 0;
+  for (let i = 0; i < activeLen; i += 1) {
+    sum += rawSamples[startIdx + i];
+  }
+  const dcMean = sum / activeLen;
+  let maxAbs = 0;
+  for (let i = 0; i < activeLen; i += 1) {
+    const centered = Math.abs(rawSamples[startIdx + i] - dcMean);
+    if (centered > maxAbs) maxAbs = centered;
+  }
+  const gain =
+    maxAbs > 0.005 ? Math.min(maxGain, (targetPeak / maxAbs) * extraGain) : 1.0;
+  const fadeSamples = Math.min(
+    Math.max(1, Math.round(sr * fadeSec)),
+    Math.floor(activeLen / 4),
+  );
+
+  for (let i = 0; i < activeLen; i += 1) {
+    let s = (rawSamples[startIdx + i] - dcMean) * gain;
+    if (fadeSamples > 0) {
+      if (i < fadeSamples) {
+        s *= 0.5 * (1 - Math.cos((Math.PI * (i + 1)) / fadeSamples));
+      } else if (i >= activeLen - fadeSamples) {
+        s *= 0.5 * (1 - Math.cos((Math.PI * (activeLen - i)) / fadeSamples));
+      }
+    }
+    if (s >= 1) s = 1;
+    else if (s <= -1) s = -1;
+    out[leadSamples + i] = s;
+  }
+  return out;
+}
+
+function encodeWavFromFloat32(rawSamples, sampleRate, normalizeOpts = {}) {
+  const sr = sampleRate > 0 ? sampleRate : 22050;
+  const normalizedSamples = normalizeOpts.preNormalized
+    ? rawSamples
+    : trimAndNormalizeFloat32(rawSamples, sr, normalizeOpts);
+  const totalSamples = Math.max(1, normalizedSamples.length);
+  const pcm = new Int16Array(totalSamples);
+  for (let i = 0; i < totalSamples; i += 1) {
+    let s = i < normalizedSamples.length ? normalizedSamples[i] : 0;
+    if (s >= 1) s = 1;
+    else if (s <= -1) s = -1;
+    pcm[i] = Math.round(s * 32767);
+  }
+
+  const buffer = new ArrayBuffer(44 + totalSamples * 2);
+  const view = new DataView(buffer);
+  view.setUint32(0, 0x46464952, true); // RIFF
+  view.setUint32(4, 36 + totalSamples * 2, true);
+  view.setUint32(8, 0x45564157, true); // WAVE
+  view.setUint32(12, 0x20746d66, true); // fmt
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sr, true);
+  view.setUint32(28, sr * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  view.setUint32(36, 0x61746164, true); // data
+  view.setUint32(40, totalSamples * 2, true);
+
+  let offset = 44;
+  for (let i = 0; i < totalSamples; i += 1) {
+    view.setInt16(offset, pcm[i], true);
+    offset += 2;
+  }
+  return {
+    wavBuffer: buffer,
+    durationSeconds: Number((totalSamples / sr).toFixed(3)),
+  };
+}
+
+function splitPhonicsStepUnits(step) {
+  const cleanedStepText = String((step && step.spokenText) || "")
+    .normalize("NFC")
+    .replace(/[.!?…]+$/g, "")
+    .trim();
+  return cleanedStepText
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function synthesizePhonicsUnitFloat32(
+  piper,
+  tts,
+  espeakVoice,
+  gender,
+  unitText,
+  unitSpeed,
+  isFinalBlend,
+  sr,
+  reqId,
+) {
+  const normalizedUnit = String(unitText || "")
+    .normalize("NFC")
+    .trim();
+  if (!normalizedUnit) {
+    return null;
+  }
+  const cacheKey = buildPhonicsUnitCacheKey(
+    gender,
+    espeakVoice,
+    unitSpeed,
+    isFinalBlend,
+    normalizedUnit,
+  );
+  const cached = getCachedPhonicsUnit(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  if (reqId && cancelledIds.has(reqId)) {
+    throw new Error("WASM TTS cancelled");
+  }
+  const sentences = piper.phonemize(normalizedUnit, espeakVoice) || [];
+  const phonemeCodepoints = sentences.filter(
+    (s) => Array.isArray(s) && s.length > 0,
+  );
+  if (phonemeCodepoints.length === 0) {
+    return null;
+  }
+  const generated = generateSamplesWithCancel(
+    tts,
+    phonemeCodepoints,
+    unitSpeed,
+    reqId,
+  );
+  const normSamples = trimAndNormalizeFloat32(
+    generated.samples,
+    generated.sampleRate || sr,
+    isFinalBlend
+      ? {
+          leadSec: 0.02,
+          tailSec: 0.045,
+          fadeSec: 0.01,
+          targetPeak: 0.84,
+          maxGain: 2.6,
+        }
+      : {
+          leadSec: 0.012,
+          tailSec: 0.018,
+          fadeSec: 0.008,
+          targetPeak: 0.76,
+          maxGain: 2.4,
+        },
+  );
+  setCachedPhonicsUnit(cacheKey, normSamples);
+  return normSamples;
+}
+
+function buildPhonicsStepSegments(
+  piper,
+  tts,
+  espeakVoice,
+  gender,
+  step,
+  speed,
+  sr,
+  reqId,
+) {
+  const units = splitPhonicsStepUnits(step);
+  const speedScaleFactor = Math.sqrt(speed);
+  const segments = [];
+  let sampleCount = 0;
+
+  for (let uIdx = 0; uIdx < units.length; uIdx += 1) {
+    if (reqId && cancelledIds.has(reqId)) {
+      throw new Error("WASM TTS cancelled");
+    }
+    const unitText = units[uIdx];
+    const isFinalBlend = uIdx === units.length - 1;
+    const unitSpeed = isFinalBlend
+      ? Math.max(0.72, Math.min(1.35, speed * 0.92))
+      : Math.min(1.42, Math.max(0.75, speed * 1.06));
+    const normSamples = synthesizePhonicsUnitFloat32(
+      piper,
+      tts,
+      espeakVoice,
+      gender,
+      unitText,
+      unitSpeed,
+      isFinalBlend,
+      sr,
+      reqId,
+    );
+    if (!normSamples) {
+      continue;
+    }
+    segments.push(normSamples);
+    sampleCount += normSamples.length;
+
+    if (uIdx < units.length - 1) {
+      const isBeforeBlend = units.length >= 2 && uIdx + 1 === units.length - 1;
+      const gapSec = (isBeforeBlend ? 0.21 : 0.115) / speedScaleFactor;
+      const gapSamples = Math.max(1, Math.round(sr * gapSec));
+      segments.push(new Float32Array(gapSamples));
+      sampleCount += gapSamples;
+    }
+  }
+
+  return { segments, sampleCount };
+}
+
+function synthesizePhonicsStepWav(
+  piper,
+  tts,
+  espeakVoice,
+  gender,
+  step,
+  sIdx,
+  totalSteps,
+  speed,
+  sr,
+  reqId,
+) {
+  const lead = new Float32Array(Math.round(sr * (sIdx === 0 ? 0.02 : 0.012)));
+  const { segments, sampleCount } = buildPhonicsStepSegments(
+    piper,
+    tts,
+    espeakVoice,
+    gender,
+    step,
+    speed,
+    sr,
+    reqId,
+  );
+  const tail = new Float32Array(
+    Math.round(sr * (sIdx === totalSteps - 1 ? 0.05 : 0.02)),
+  );
+  const totalSamples = Math.max(1, lead.length + sampleCount + tail.length);
+  const combined = new Float32Array(totalSamples);
+  let writeOffset = 0;
+  combined.set(lead, writeOffset);
+  writeOffset += lead.length;
+  for (const seg of segments) {
+    combined.set(seg, writeOffset);
+    writeOffset += seg.length;
+  }
+  combined.set(tail, writeOffset);
+  return encodeWavFromFloat32(combined, sr, { preNormalized: true });
+}
+
+self.onmessage = async (event) => {
+  const msg = event.data;
+  if (!msg || typeof msg !== "object") return;
+
+  if (msg.type === "cancel") {
+    trackCancel(msg.id);
+    return;
+  }
+
+  if (msg.type === "dispose") {
+    loadEpoch += 1;
+    activeHighPriorityCount = 0;
+    highPriorityEpoch += 1;
+    PHONICS_UNIT_CACHE.clear();
+    for (const controller of activeFetchControllers) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore
+      }
+    }
+    activeFetchControllers.clear();
+    for (const gKey of ["female", "male"]) {
+      if (ttsInstancesByGender[gKey]) {
+        try {
+          ttsInstancesByGender[gKey].free();
+        } catch {
+          // Ignore
+        }
+        ttsInstancesByGender[gKey] = null;
+      }
+    }
+    loadPromisesByGender.female = null;
+    loadPromisesByGender.male = null;
+    espeakAssetsPromise = null;
+    self.postMessage({ type: "disposed", id: msg.id });
+    return;
+  }
+
+  if (msg.type === "init") {
+    const id = msg.id;
+    try {
+      const { gender, readyGenders } = await ensureTtsReadyForGender(
+        msg.gender,
+      );
+      self.postMessage({ type: "ready", id, gender, readyGenders });
+    } catch (err) {
+      self.postMessage({
+        type: "error",
+        id,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return;
+  }
+
+  if (msg.type === "warm_phonics_units") {
+    const id = msg.id;
+    const warmStartEpoch = highPriorityEpoch;
+    if (cancelledIds.has(id) || activeHighPriorityCount > 0) {
+      cancelledIds.delete(id);
+      self.postMessage({
+        type: "warm_done",
+        id,
+        warmedCount: 0,
+        completed: false,
+      });
+      return;
+    }
+    let warmedCount = 0;
+    let completed = true;
+    try {
+      const rawUnits = Array.isArray(msg.units) ? msg.units : [];
+      const uniqueUnits = Array.from(
+        new Set(
+          rawUnits
+            .map((u) =>
+              String(u || "")
+                .normalize("NFC")
+                .trim(),
+            )
+            .filter(Boolean),
+        ),
+      );
+      if (uniqueUnits.length === 0) {
+        self.postMessage({
+          type: "warm_done",
+          id,
+          warmedCount: 0,
+          completed: true,
+        });
+        return;
+      }
+      const speedRaw = Number(msg.speed);
+      const speed =
+        Number.isFinite(speedRaw) && speedRaw >= 0.65 && speedRaw <= 1.5
+          ? speedRaw
+          : 1.0;
+      const { piper, tts, gender } = await ensureTtsReadyForGender(msg.gender);
+      const sr = tts.sampleRate || 22050;
+      const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
+      const unitSpeed = Math.min(1.42, Math.max(0.75, speed * 1.06));
+
+      for (let i = 0; i < uniqueUnits.length; i += 1) {
+        if (
+          cancelledIds.has(id) ||
+          activeHighPriorityCount > 0 ||
+          highPriorityEpoch !== warmStartEpoch
+        ) {
+          completed = false;
+          break;
+        }
+        const unitText = uniqueUnits[i];
+        const cacheKey = buildPhonicsUnitCacheKey(
+          gender,
+          espeakVoice,
+          unitSpeed,
+          false,
+          unitText,
+        );
+        const alreadyCached = PHONICS_UNIT_CACHE.has(cacheKey);
+        const samples = synthesizePhonicsUnitFloat32(
+          piper,
+          tts,
+          espeakVoice,
+          gender,
+          unitText,
+          unitSpeed,
+          false,
+          sr,
+          id,
+        );
+        if (samples && !alreadyCached) {
+          warmedCount += 1;
+        }
+        if (i < uniqueUnits.length - 1) {
+          await yieldToWorkerEventLoop(0);
+        }
+      }
+    } catch {
+      completed = false;
+    } finally {
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        completed = false;
+      }
+    }
+    self.postMessage({
+      type: "warm_done",
+      id,
+      warmedCount,
+      completed,
+    });
+    return;
+  }
+
+  if (msg.type === "synthesize_phonics_stream") {
+    const id = msg.id;
+    if (cancelledIds.has(id)) {
+      cancelledIds.delete(id);
+      return;
+    }
+    const isHighPriority = msg.priority !== "low";
+    if (isHighPriority) {
+      activeHighPriorityCount += 1;
+      highPriorityEpoch += 1;
+    }
+    try {
+      const steps = Array.isArray(msg.steps) ? msg.steps : [];
+      if (steps.length === 0) {
+        throw new Error("Phonics steps are empty");
+      }
+      const speedRaw = Number(msg.speed);
+      const speed =
+        Number.isFinite(speedRaw) && speedRaw >= 0.65 && speedRaw <= 1.5
+          ? speedRaw
+          : 1.0;
+
+      const { piper, tts, gender, readyGenders } =
+        await ensureTtsReadyForGender(msg.gender);
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+
+      const sr = tts.sampleRate || 22050;
+      const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
+
+      for (let sIdx = 0; sIdx < steps.length; sIdx += 1) {
+        while (
+          !isHighPriority &&
+          activeHighPriorityCount > 0 &&
+          !cancelledIds.has(id)
+        ) {
+          await yieldToWorkerEventLoop(15);
+        }
+        if (cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          return;
+        }
+        const step = steps[sIdx] || {};
+        const stepT0 = self.performance ? self.performance.now() : Date.now();
+        const { wavBuffer, durationSeconds } = synthesizePhonicsStepWav(
+          piper,
+          tts,
+          espeakVoice,
+          gender,
+          step,
+          sIdx,
+          steps.length,
+          speed,
+          sr,
+          id,
+        );
+        if (cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          return;
+        }
+        const synthMs = Number(
+          (
+            (self.performance ? self.performance.now() : Date.now()) - stepT0
+          ).toFixed(2),
+        );
+        const pauseAfterMs =
+          typeof step.pauseAfterMs === "number" &&
+          Number.isFinite(step.pauseAfterMs)
+            ? step.pauseAfterMs
+            : 380;
+        self.postMessage(
+          {
+            type: "phonics_step",
+            id,
+            stepIndex: typeof step.index === "number" ? step.index : sIdx,
+            sequenceIndex: sIdx,
+            totalSteps: steps.length,
+            gender,
+            readyGenders,
+            sampleRate: sr,
+            durationSeconds,
+            pauseAfterMs,
+            synthMs,
+            wavBuffer,
+          },
+          [wavBuffer],
+        );
+        if (sIdx < steps.length - 1) {
+          await yieldToWorkerEventLoop(0);
+        }
+      }
+
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+      self.postMessage({
+        type: "phonics_stream_done",
+        id,
+        gender,
+        readyGenders,
+      });
+    } catch (err) {
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+      self.postMessage({
+        type: "error",
+        id,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (isHighPriority) {
+        activeHighPriorityCount = Math.max(0, activeHighPriorityCount - 1);
+      }
+    }
+    return;
+  }
+
+  if (msg.type === "synthesize_phonics") {
+    const id = msg.id;
+    if (cancelledIds.has(id)) {
+      cancelledIds.delete(id);
+      return;
+    }
+    const isHighPriority = msg.priority !== "low";
+    if (isHighPriority) {
+      activeHighPriorityCount += 1;
+      highPriorityEpoch += 1;
+    }
+    try {
+      const steps = Array.isArray(msg.steps) ? msg.steps : [];
+      if (steps.length === 0) {
+        throw new Error("Phonics steps are empty");
+      }
+      const speedRaw = Number(msg.speed);
+      const speed =
+        Number.isFinite(speedRaw) && speedRaw >= 0.65 && speedRaw <= 1.5
+          ? speedRaw
+          : 1.0;
+
+      const { piper, tts, gender, readyGenders } =
+        await ensureTtsReadyForGender(msg.gender);
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+
+      const sr = tts.sampleRate || 22050;
+      const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
+      const speedScaleFactor = Math.sqrt(speed);
+      const initialLead = new Float32Array(Math.round(sr * 0.035));
+      const segments = [initialLead];
+      let totalSampleCount = initialLead.length;
+      const stepTimings = [];
+      const t0 = self.performance ? self.performance.now() : Date.now();
+
+      for (let sIdx = 0; sIdx < steps.length; sIdx += 1) {
+        if (cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          return;
+        }
+        const step = steps[sIdx] || {};
+        const stepStartSample = totalSampleCount;
+        const { segments: stepSegs, sampleCount: stepSamples } =
+          buildPhonicsStepSegments(
+            piper,
+            tts,
+            espeakVoice,
+            gender,
+            step,
+            speed,
+            sr,
+            id,
+          );
+        for (const seg of stepSegs) {
+          segments.push(seg);
+        }
+        totalSampleCount += stepSamples;
+
+        const stepEndSample = totalSampleCount;
+        stepTimings.push({
+          index: typeof step.index === "number" ? step.index : sIdx,
+          startSec: Number((stepStartSample / sr).toFixed(3)),
+          endSec: Number((stepEndSample / sr).toFixed(3)),
+        });
+
+        if (sIdx < steps.length - 1) {
+          const pauseMs = Math.max(
+            260,
+            Math.min(520, Number(step.pauseAfterMs) || 380),
+          );
+          const pauseSamples = Math.max(
+            1,
+            Math.round((pauseMs / 1000 / speedScaleFactor) * sr),
+          );
+          segments.push(new Float32Array(pauseSamples));
+          totalSampleCount += pauseSamples;
+        } else {
+          const endTail = new Float32Array(Math.round(sr * 0.06));
+          segments.push(endTail);
+          totalSampleCount += endTail.length;
+        }
+      }
+
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+
+      const combined = new Float32Array(Math.max(1, totalSampleCount));
+      let writeOffset = 0;
+      for (const seg of segments) {
+        combined.set(seg, writeOffset);
+        writeOffset += seg.length;
+      }
+
+      const { wavBuffer, durationSeconds } = encodeWavFromFloat32(
+        combined,
+        sr,
+        { preNormalized: true },
+      );
+      const synthMs = Number(
+        ((self.performance ? self.performance.now() : Date.now()) - t0).toFixed(
+          2,
+        ),
+      );
+      self.postMessage(
+        {
+          type: "phonics_result",
+          id,
+          gender,
+          readyGenders,
+          sampleRate: sr,
+          durationSeconds,
+          synthMs,
+          stepTimings,
+          wavBuffer,
+        },
+        [wavBuffer],
+      );
+    } catch (err) {
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+      self.postMessage({
+        type: "error",
+        id,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (isHighPriority) {
+        activeHighPriorityCount = Math.max(0, activeHighPriorityCount - 1);
+      }
+    }
+    return;
+  }
+
+  if (msg.type === "synthesize") {
+    const id = msg.id;
+    if (cancelledIds.has(id)) {
+      cancelledIds.delete(id);
+      return;
+    }
+    const isHighPriority = msg.priority !== "low";
+    if (isHighPriority) {
+      activeHighPriorityCount += 1;
+      highPriorityEpoch += 1;
+    }
+    try {
+      const rawText = typeof msg.text === "string" ? msg.text.trim() : "";
+      if (!rawText) {
+        throw new Error("TTS text is empty");
+      }
+      const speedRaw = Number(msg.speed);
+      const speed =
+        Number.isFinite(speedRaw) && speedRaw >= 0.65 && speedRaw <= 1.5
+          ? speedRaw
+          : 1.0;
+
+      const { piper, tts, gender, readyGenders } =
+        await ensureTtsReadyForGender(msg.gender);
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+
+      const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
+      const sentences = piper.phonemize(rawText, espeakVoice) || [];
+      const phonemeCodepoints = sentences.filter(
+        (s) => Array.isArray(s) && s.length > 0,
+      );
+      if (phonemeCodepoints.length === 0) {
+        throw new Error("Vietnamese phonemization produced no phonemes");
+      }
+
+      const t0 = self.performance ? self.performance.now() : Date.now();
+      const generated = generateSamplesWithCancel(
+        tts,
+        phonemeCodepoints,
+        speed,
+        id,
+      );
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+      const { wavBuffer, durationSeconds } = encodeWavFromFloat32(
+        generated.samples,
+        generated.sampleRate || tts.sampleRate || 22050,
+      );
+      const synthMs = Number(
+        ((self.performance ? self.performance.now() : Date.now()) - t0).toFixed(
+          2,
+        ),
+      );
+      self.postMessage(
+        {
+          type: "result",
+          id,
+          gender,
+          readyGenders,
+          sampleRate: generated.sampleRate || tts.sampleRate || 22050,
+          durationSeconds,
+          synthMs,
+          wavBuffer,
+        },
+        [wavBuffer],
+      );
+    } catch (err) {
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+      self.postMessage({
+        type: "error",
+        id,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (isHighPriority) {
+        activeHighPriorityCount = Math.max(0, activeHighPriorityCount - 1);
+      }
+    }
+  }
+};

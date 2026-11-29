@@ -9,8 +9,10 @@ import math
 import os
 import random
 import re
+import threading
+import time
 import unicodedata
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any
@@ -35,6 +37,7 @@ from app.services.training_storage import (
     drive_file_id_from_reference,
     flow2_storage_provider_setting,
     is_gdrive_ref,
+    parse_vpack_ref,
     sign_worker_artifact_token,
     validate_logical_path,
 )
@@ -49,11 +52,38 @@ from app.services.viread_training_storage_quota import ensure_database_capacity,
 
 logger = logging.getLogger(__name__)
 
-_OVERVIEW_MANIFEST_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_OVERVIEW_MANIFEST_CACHE_MAXSIZE = 16
+_OVERVIEW_MANIFEST_CACHE_TTL_SECONDS = 300.0
+_OVERVIEW_MANIFEST_CACHE_LOCK = threading.Lock()
+_OVERVIEW_MANIFEST_CACHE: OrderedDict[tuple[str, str], tuple[float, dict[str, Any]]] = OrderedDict()
 
 
 def invalidate_overview_manifest_cache() -> None:
-    _OVERVIEW_MANIFEST_CACHE.clear()
+    with _OVERVIEW_MANIFEST_CACHE_LOCK:
+        _OVERVIEW_MANIFEST_CACHE.clear()
+
+
+def _get_cached_overview_manifest(cache_key: tuple[str, str]) -> dict[str, Any] | None:
+    now = time.monotonic()
+    with _OVERVIEW_MANIFEST_CACHE_LOCK:
+        entry = _OVERVIEW_MANIFEST_CACHE.get(cache_key)
+        if entry is None:
+            return None
+        expires_at, meta = entry
+        if now >= expires_at:
+            _OVERVIEW_MANIFEST_CACHE.pop(cache_key, None)
+            return None
+        _OVERVIEW_MANIFEST_CACHE.move_to_end(cache_key)
+        return dict(meta)
+
+
+def _set_cached_overview_manifest(cache_key: tuple[str, str], meta: dict[str, Any]) -> None:
+    expires_at = time.monotonic() + _OVERVIEW_MANIFEST_CACHE_TTL_SECONDS
+    with _OVERVIEW_MANIFEST_CACHE_LOCK:
+        _OVERVIEW_MANIFEST_CACHE[cache_key] = (expires_at, dict(meta))
+        _OVERVIEW_MANIFEST_CACHE.move_to_end(cache_key)
+        while len(_OVERVIEW_MANIFEST_CACHE) > _OVERVIEW_MANIFEST_CACHE_MAXSIZE:
+            _OVERVIEW_MANIFEST_CACHE.popitem(last=False)
 
 ORIGINAL_SHA256 = "380512193a8b6cbf6fad80deacdc9b6939d10d473d199892fc6408d13775ea59"
 ORIGINAL_VOCAB_SHA256 = "b4ec9437ef82d952a65c101ea7ec6748a7168777c2d84cdb6a1bba7540bd163d"
@@ -95,6 +125,33 @@ def _jsonl_bytes(rows: list[dict[str, Any]]) -> bytes:
 
 def _is_flow2_profile(profile: str | None) -> bool:
     return str(profile or "") in {"FLOW2_ADMIN_VERIFIED", "FLOW1_VERIFIED"}
+
+
+def _collect_unique_pack_shards(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        prov = row.get("provenance")
+        if isinstance(prov, str):
+            try:
+                prov = json.loads(prov)
+            except Exception:
+                prov = None
+        if not isinstance(prov, dict):
+            continue
+        shard = prov.get("pack_shard")
+        if not isinstance(shard, dict):
+            continue
+        storage_ref = str(shard.get("storage_ref") or "").strip()
+        if not storage_ref:
+            continue
+        shard_sha = str(shard.get("sha256") or "").strip().lower()
+        key = (storage_ref, shard_sha)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(dict(shard))
+    return unique
 
 
 def _storage_http_error(exc: TrainingStorageError) -> HTTPException:
@@ -704,6 +761,13 @@ class VireadOcrTrainingService:
             LEFT JOIN public.viread_ocr_training_runs AS training_run ON training_run.id=job.run_id
             ORDER BY job.created_at DESC LIMIT 30
         """)
+        from app.services.ai_task_progress import compute_training_job_progress
+
+        for job_row in jobs:
+            job_row["progress_pct"] = compute_training_job_progress(
+                status=job_row.get("status"),
+                progress=job_row.get("progress"),
+            )
         benchmarks = await self.repo.all("""
             SELECT id AS benchmark_id, run_id, gate_status, sample_count, group_count,
                    candidate_checkpoint_sha256, locked_test_manifest_sha256, evaluation_type, created_at
@@ -726,7 +790,7 @@ class VireadOcrTrainingService:
                 active["source"] = "original_default"
             else:
                 cache_key = (str(active.get("checkpoint_sha256")), str(active.get("storage_path")))
-                cached_meta = _OVERVIEW_MANIFEST_CACHE.get(cache_key)
+                cached_meta = _get_cached_overview_manifest(cache_key)
                 if cached_meta is None:
                     try:
                         active_router = (
@@ -749,7 +813,7 @@ class VireadOcrTrainingService:
                             "comparison_summary": m_json.get("comparison_summary"),
                             "source": m_json.get("source"),
                         }
-                        _OVERVIEW_MANIFEST_CACHE[cache_key] = cached_meta
+                        _set_cached_overview_manifest(cache_key, cached_meta)
                     except Exception as exc:
                         logger.warning("Could not read active model manifest metadata: %s", exc)
                         cached_meta = {
@@ -1020,23 +1084,23 @@ class VireadOcrTrainingService:
         flow2_blockers: list[str] = []
         if flow2_storage_provider_setting() == StorageProvider.GOOGLE_DRIVE:
             if not google_drive or not google_drive.get("connected"):
-                flow2_blockers.append("Google Drive cho Luồng 2 chưa kết nối hoặc phiên bridge không hợp lệ.")
+                flow2_blockers.append("Google Drive cho dữ liệu xác minh chưa kết nối hoặc phiên cầu nối không hợp lệ.")
             elif google_drive.get("connection_mode") == "drive_desktop_sync" and web_heavy_disabled:
-                flow2_blockers.append("Đang dùng Google Drive Desktop trên máy cá nhân; Cloud server cần Apps Script Bridge.")
+                flow2_blockers.append("Đang dùng Google Drive trên máy cá nhân; máy chủ đám mây cần kết nối qua Apps Script Bridge.")
         if flow2_legacy_count > 0:
             flow2_blockers.append(
-                f"Còn {flow2_legacy_count} mẫu chưa đồng bộ lên Cloud Google Drive (cần Apps Script Bridge & migrate)."
+                f"Còn {flow2_legacy_count} mẫu chưa đồng bộ lên Google Drive (cần kết nối Apps Script Bridge và đồng bộ)."
             )
         if not (flow2_train_count > 0 and flow2_validation_count > 0):
             flow2_blockers.append(
-                f"Pool sạch Luồng 2 cần mẫu ở cả train ({flow2_train_count}) và validation ({flow2_validation_count}); có thể bấm kích hoạt tạo snapshot nếu đã có ít nhất 2 nhóm sách."
+                f"Kho dữ liệu sạch cần có mẫu ở cả tập huấn luyện ({flow2_train_count}) và tập kiểm thử ({flow2_validation_count}); có thể bấm tạo bản tổng hợp nếu đã có ít nhất 2 nhóm sách."
             )
         if web_heavy_disabled and not any(
             str(j.get("profile") or "") in {"FLOW2_ADMIN_VERIFIED", "FLOW1_VERIFIED"}
             and str(j.get("status") or "") in {"WAITING_FOR_COLAB_WORKER", "COLAB_RUNNING", "QUEUED"}
             for j in jobs
         ):
-            flow2_blockers.append("Worker nền trên Web bị tắt (VIREAD_WEB_DISABLE_HEAVY_WORKERS=true); hãy bấm 'Tạo snapshot & Xếp hàng train Luồng 2' để đẩy job cho Colab.")
+            flow2_blockers.append("Tác vụ huấn luyện nền trên máy chủ web đang tắt; hãy bấm 'Tạo bản tổng hợp & Xếp hàng huấn luyện' để gửi tác vụ cho máy chủ xử lý.")
 
         storage_summary = {
             "flow2_write_provider": flow2_storage_provider_setting().value,
@@ -1652,7 +1716,9 @@ class VireadOcrTrainingService:
                     status_code=422,
                     detail="Verified holdout image format is unsupported for Locked Test",
                 )
-            if use_drive:
+            if use_drive and is_gdrive_ref(row["image_storage_path"]) and _sha(digest):
+                object_path = str(row["image_storage_path"]).strip()
+            elif use_drive:
                 try:
                     stored = await asyncio.to_thread(
                         router.put,
@@ -1750,24 +1816,34 @@ class VireadOcrTrainingService:
         await self._release_read_txn()
         semaphore = asyncio.Semaphore(4 if use_drive else 8)
         supabase_quota_lock = asyncio.Lock()
+        grouped_indices: dict[str | None, list[tuple[int, dict[str, Any]]]] = {}
+        for orig_idx, row in enumerate(selected):
+            vpack = parse_vpack_ref(row.get("image_storage_path"))
+            pack_key = vpack[0] if vpack is not None else None
+            grouped_indices.setdefault(pack_key, []).append((orig_idx, row))
+        prepared: list[tuple[DatasetSampleInput, tuple[str, str]] | None] = [None] * len(selected)
         try:
-            prepared = await asyncio.gather(
-                *(
-                    self._prepare_locked_test_row(
-                        row,
-                        router=router,
-                        use_drive=use_drive,
-                        semaphore=semaphore,
-                        supabase_quota_lock=supabase_quota_lock,
+            for group in grouped_indices.values():
+                group_results = await asyncio.gather(
+                    *(
+                        self._prepare_locked_test_row(
+                            row,
+                            router=router,
+                            use_drive=use_drive,
+                            semaphore=semaphore,
+                            supabase_quota_lock=supabase_quota_lock,
+                        )
+                        for _idx, row in group
                     )
-                    for row in selected
                 )
-            )
+                for (orig_idx, _row), res_pair in zip(group, group_results, strict=True):
+                    prepared[orig_idx] = res_pair
         except Exception:
             await self.repo.rollback()
             raise
-        locked_samples = [pair[0] for pair in prepared]
-        preverified_refs = {pair[1] for pair in prepared}
+        prepared_items = [pair for pair in prepared if pair is not None]
+        locked_samples = [pair[0] for pair in prepared_items]
+        preverified_refs = {pair[1] for pair in prepared_items}
 
         await self.repo.execute("SELECT pg_advisory_xact_lock(hashtext('viread_ocr_locked_test_autocreate'))")
         latest_readiness = await self._locked_test_readiness()
@@ -1780,17 +1856,23 @@ class VireadOcrTrainingService:
             await self.repo.commit()
             return latest_readiness
 
+        pack_shards = _collect_unique_pack_shards(selected)
+        locked_provenance: dict[str, Any] = {
+            "auto_created": True,
+            "policy": "verified_holdout_excluding_all_train_validation_and_prior_locked_test",
+            "minimum_samples": MIN_LOCKED_PAIRS,
+            "minimum_groups": MIN_LOCKED_GROUPS,
+            "eligible_source_flows": ["FLOW1_VERIFIED", "FLOW2_EXTERNAL"],
+        }
+        if pack_shards:
+            locked_provenance["pack_shards"] = pack_shards
         imported = await self.register_dataset(
             actor_id,
             DatasetImport(
                 source_flow="LOCKED_TEST",
                 samples=locked_samples,
                 split_seed="viread-locked-test-admin-verified-v1",
-                provenance={"auto_created": True,
-                            "policy": "verified_holdout_excluding_all_train_validation_and_prior_locked_test",
-                            "minimum_samples": MIN_LOCKED_PAIRS,
-                            "minimum_groups": MIN_LOCKED_GROUPS,
-                            "eligible_source_flows": ["FLOW1_VERIFIED", "FLOW2_EXTERNAL"]},
+                provenance=locked_provenance,
             ),
             commit=False,
             preverified_storage_refs=preverified_refs,
@@ -1814,13 +1896,15 @@ class VireadOcrTrainingService:
             SELECT sample.id::text AS sample_id,
                    COALESCE(page.bookid::text, sample.source_group_id) AS group_id,
                    sample.split, sample.image_storage_path, sample.image_sha256, sample.label,
-                   sample.source_page_id, sample.source_revision_id, sample.provenance
+                   sample.source_page_id, sample.source_revision_id, sample.provenance,
+                   COALESCE(to_jsonb(sample)->>'sync_status', 'SYNCED') AS sync_status
             FROM public.viread_ocr_samples sample
             LEFT JOIN public.bookpages page ON page.id=sample.source_page_id
             LEFT JOIN public.books book ON book.id=page.bookid
             WHERE sample.source_flow='FLOW1_VERIFIED'
               AND sample.split IN ('train','validation') AND sample.dataset_version_id IS NULL
               AND COALESCE(to_jsonb(sample)->>'training_eligibility', 'ELIGIBLE') = 'ELIGIBLE'
+              AND COALESCE(to_jsonb(sample)->>'sync_status', 'SYNCED') = 'SYNCED'
               AND sample.provenance->>'verified_by_admin' = 'true'
               AND COALESCE(sample.provenance->>'ai_review_required', 'false') <> 'true'
               AND COALESCE(sample.provenance->>'verification_source', 'admin') = 'admin'
@@ -1853,13 +1937,14 @@ class VireadOcrTrainingService:
               )
             ORDER BY group_id, sample.created_at, sample.id
         """)
-        # Defense-in-depth Python filter: never admit AI-only auto-verified rows into Flow 2 datasets.
+        # Defense-in-depth Python filter: never admit AI-only auto-verified or unsynced rows into Flow 2 datasets.
         source_rows = [
             row for row in source_rows
             if isinstance(row.get("provenance"), dict)
             and row["provenance"].get("verified_by_admin") is True
             and not row["provenance"].get("ai_review_required")
             and str(row["provenance"].get("verification_source") or "admin") == "admin"
+            and str(row.get("sync_status") or "SYNCED") == "SYNCED"
         ]
         # Recheck #3: for any parent-contributed sample, re-verify live consent, active book/page,
         # and active revision right before snapshotting into a new manifest.
@@ -2142,6 +2227,15 @@ class VireadOcrTrainingService:
                 await ensure_storage_capacity(self.db, len(manifest_bytes), existing_object_path=manifest_path)
                 await asyncio.to_thread(upload_object, manifest_path, manifest_bytes, "application/json", upsert=True)
 
+            pack_shards = _collect_unique_pack_shards(source_rows)
+            dataset_provenance: dict[str, Any] = {
+                "snapshot": "admin_verified_outbox",
+                "storage_provider": manifest_provider,
+                "drive_file_id": manifest_drive_id,
+                "split_manifests": split_manifests,
+            }
+            if pack_shards:
+                dataset_provenance["pack_shards"] = pack_shards
             dataset = await self.repo.one("""
                 INSERT INTO public.viread_ocr_dataset_versions
                     (source_flow, version_sha256, manifest_storage_path, sample_count, is_locked_test,
@@ -2152,12 +2246,7 @@ class VireadOcrTrainingService:
                 RETURNING id, manifest_storage_path
             """, {"version_sha": version_sha, "manifest_path": manifest_path,
                   "sample_count": len(source_rows),
-                  "provenance": json.dumps({
-                      "snapshot": "admin_verified_outbox",
-                      "storage_provider": manifest_provider,
-                      "drive_file_id": manifest_drive_id,
-                      "split_manifests": split_manifests,
-                  })})
+                  "provenance": json.dumps(dataset_provenance)})
             if manifest_provider == StorageProvider.GOOGLE_DRIVE.value and dataset:
                 await self._exec_optional_column_update("""
                     UPDATE public.viread_ocr_dataset_versions
@@ -2299,11 +2388,12 @@ class VireadOcrTrainingService:
     ) -> dict[str, Any]:
         await self._admin(actor_id)
         dataset = await self.repo.one("""
-            SELECT id, source_flow, version_sha256, sample_count, is_locked_test, manifest_storage_path
+            SELECT id, source_flow, version_sha256, sample_count, is_locked_test, manifest_storage_path, provenance
             FROM public.viread_ocr_dataset_versions WHERE id=:id
         """, {"id": dataset_id})
         if not dataset:
             raise HTTPException(status_code=404, detail="Dataset version not found")
+        dataset = dict(dataset)
         items = await self.repo.all("""
             SELECT COALESCE(sample.source_annotation_id, sample.id::text) AS sample_id,
                    sample.source_annotation_id, sample.source_flow,
@@ -2329,6 +2419,29 @@ class VireadOcrTrainingService:
             else StorageProvider.SUPABASE_LEGACY.value
         )
         dataset["drive_file_id"] = drive_file_id_from_reference(dataset["manifest_storage_path"])
+        raw_prov = dataset.get("provenance")
+        if isinstance(raw_prov, str):
+            try:
+                raw_prov = json.loads(raw_prov)
+            except Exception:
+                raw_prov = None
+        if isinstance(raw_prov, dict) and isinstance(raw_prov.get("pack_shards"), list) and raw_prov["pack_shards"]:
+            signed_shards: list[dict[str, Any]] = []
+            for shard in raw_prov["pack_shards"]:
+                if not isinstance(shard, dict) or not shard.get("storage_ref"):
+                    continue
+                shard_copy = dict(shard)
+                download_url = await self._artifact_download_url_async(
+                    str(shard_copy["storage_ref"]),
+                    expected_sha256=shard_copy.get("sha256"),
+                    job_id=job_id,
+                    worker_id=worker_id,
+                )
+                if download_url:
+                    shard_copy["download_url"] = download_url
+                signed_shards.append(shard_copy)
+            if signed_shards:
+                dataset["pack_shards"] = signed_shards
         for item in items:
             item["image_url"] = await self._artifact_download_url_async(
                 item["image_storage_path"],

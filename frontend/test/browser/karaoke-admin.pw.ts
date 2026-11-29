@@ -292,7 +292,7 @@ test("upgrades a draft to syllables, marks/undoes, saves/reloads and previews be
     [2500, 3000],
   ]);
   await page
-    .getByRole("button", { name: "Tải lại từ máy chủ", exact: true })
+    .getByRole("button", { name: "Tải lại bản đã lưu", exact: true })
     .click();
   await page
     .getByRole("button", { name: "Kiểm tra điều kiện xuất bản", exact: true })
@@ -373,7 +373,7 @@ test("v2 export reimports losslessly and validation focuses a syllable on anothe
   await page.goto(`/admin/karaoke/${songId}/edit`);
   const downloadPromise = page.waitForEvent("download");
   await page
-    .getByRole("button", { name: "Xuất lời và mốc JSON", exact: true })
+    .getByRole("button", { name: "Xuất lời và mốc thời gian", exact: true })
     .click();
   const download = await downloadPromise;
   const stream = await download.createReadStream();
@@ -433,11 +433,14 @@ test("imports UTF-8 LRC as editable suggested timing and saves it", async ({
   );
   await expect(page.getByLabel("Bắt đầu dòng 1 (ms)")).toHaveValue("1000");
   await expect(page.getByLabel("Kết thúc dòng 1 (ms)")).toHaveValue("5000");
-  await expect(page.getByText(/Mốc kết thúc LRC chỉ là gợi ý/)).toBeVisible();
+  await expect(page.getByText(/Mốc kết thúc chỉ là gợi ý/)).toBeVisible();
   await page
     .getByRole("button", { name: "Lưu lời và thời gian", exact: true })
     .click();
-  await expect(page.getByText("Revision 2", { exact: false })).toBeVisible();
+  await expect(
+    page.getByText("Trạng thái: Đã đồng bộ", { exact: true }),
+  ).toBeVisible();
+  expect(state.data.revision).toBe(2);
   expect(state.data.draft!.lyrics.lines.map((l) => l.text)).toEqual([
     "Bé hát vui",
     "Cả nhà hát",
@@ -482,7 +485,10 @@ test("save, validate and listen using native audio before explicit publication",
     page.getByRole("button", { name: "Thay nhạc MP3" }),
   ).toBeDisabled();
   await page.getByRole("button", { name: "Lưu bản nháp", exact: true }).click();
-  await expect(page.getByText("Revision 2", { exact: false })).toBeVisible();
+  await expect(
+    page.getByText("Trạng thái: Đã đồng bộ", { exact: true }),
+  ).toBeVisible();
+  expect(state.data.revision).toBe(2);
   await page
     .getByRole("button", { name: "Kiểm tra điều kiện xuất bản" })
     .click();
@@ -530,7 +536,7 @@ test("keeps unsaved text on conflict and requires reload approval", async ({
   await expect(page.getByLabel("Tên bài hát", { exact: true })).toHaveValue(
     "Nội dung chưa được lưu",
   );
-  await page.getByRole("button", { name: "Tải lại từ máy chủ" }).click();
+  await page.getByRole("button", { name: "Tải lại bản đã lưu" }).click();
   await page
     .getByRole("alertdialog")
     .getByRole("button", { name: "Hủy", exact: true })
@@ -559,7 +565,7 @@ test("edits and previews the 300-line limit with a throttled CPU", async ({
   const cdp = await context.newCDPSession(page);
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
   await page
-    .getByRole("button", { name: "Tải lại từ máy chủ", exact: true })
+    .getByRole("button", { name: "Tải lại bản đã lưu", exact: true })
     .click();
   await page.getByLabel("Trang chỉnh lời", { exact: true }).selectOption("11");
   await expect(page.getByLabel("Lời dòng 300", { exact: true })).toHaveValue(

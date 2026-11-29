@@ -24,11 +24,17 @@ import {
   installAndroidAudioUnlock,
 } from "@/lib/reading/android-audio-unlock";
 import {
+  getCachedAndroidSpeechCapabilities,
   isAndroidNativeSpeechAvailable,
-  notifyAndroidWebAudioEnded,
   speakWithAndroidNativeTts,
   stopAndroidNativeTts,
 } from "@/lib/reading/native-speech-bridge";
+import {
+  detectBrowserWasmTtsSupport,
+  getBrowserWasmTtsClient,
+  normalizePhonicsSpeechTextForTts,
+  type PhonicsStepTiming as WasmPhonicsStepTiming,
+} from "@/lib/reading/browser-wasm-tts";
 import type {
   PhonicsLessonStep,
   SupportedPhonicsLessonPlan,
@@ -37,25 +43,42 @@ import {
   approveSessionVoiceSwitch,
   DEFAULT_LOCAL_VOICE_ID,
   getActiveSessionVoiceLock,
+  getDefaultVoiceIdForRegionAndGender,
+  getEffectiveVoiceId,
+  getSessionDeviceTransport,
   getVoicePolicyPreferences,
   GOOGLE_TTS_MODEL_VERSION,
+  hasSessionServerAudioServedKey,
   inferModelVersionForVoiceId,
   inferProviderFromVoiceId,
   inferRegionFromVoiceId,
+  markSessionServerAudioServedKey,
+  pinSessionDeviceTransport,
   recordSessionUtteranceVoice,
   REGION_DEFAULT_VOICE_ID,
+  registerVoiceCacheInvalidator,
+  type SessionDeviceTtsTransport,
   type VoiceProviderKind,
   type VoiceRegion,
 } from "@/lib/reading/session-voice-lock";
 import { prepareWordSampleAudio } from "@/lib/reading/short-word-audio";
 import {
   clampSpeed,
+  getGlobalVoiceSelectionUpdatedAt,
   getSpeechPreferences,
+  getSpeechPreferencesMeta,
 } from "@/lib/reading/speech-preferences";
 import {
   getSynthesizedAudioMeta,
   setSynthesizedAudioMeta,
 } from "@/lib/reading/synthesized-audio-meta";
+import {
+  fetchStaticVoicePreviewBlob,
+  isStaticVoicePreviewEnabled,
+  resolveStaticVoicePreview,
+  STATIC_VOICE_PREVIEW_RACE_MS,
+  type StaticVoicePreviewEntry,
+} from "@/lib/reading/static-voice-previews";
 import type { TtsCacheScope } from "@/lib/reading/tts-audio-cache";
 import {
   isWavAudioBlob,
@@ -68,9 +91,15 @@ import {
 } from "@/lib/reading/tts-text";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
 import {
-  getFreshVoiceEngineHealth,
+  getBrowserOnlineStatus,
+  getCachedVoiceEngineHealth,
+  getVoiceEngineHealthForRouting,
+  isLocalVoiceConfirmedUnavailable,
+  isPermanentlyHostedLocalUnconfigured,
   mapLocalVoiceToGoogleBackup,
+  markHostedLocalUnconfigured,
   recordTtsEngineUsage,
+  type VoiceEngineHealthSnapshot,
 } from "@/lib/reading/voice-engine-status";
 import {
   resolveVoiceGender,
@@ -110,6 +139,8 @@ export interface SpeechPlayOptions {
   pageRevisionId?: string | null;
   cacheScope?: TtsCacheScope | null;
   isPrivateBook?: boolean;
+  /** Ephemeral mode: skip all client/IndexedDB/server TTS caches ("chơi xong rồi xóa"). */
+  ephemeral?: boolean;
   onPlay?: (duration: number) => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
   onWordChange?: (index: number) => void;
@@ -127,11 +158,14 @@ export interface WordTimedPlayOptions {
   precomputedCachedSpeed?: number | null;
   /** Preview mode: omit active session lock so voice preview never triggers 409. */
   bypassSessionLock?: boolean;
+  /** Utterance category for session voice-consistency auditing & preview fallback. */
+  utteranceKind?: string;
   bookId?: string | null;
   pageId?: string | null;
   pageRevisionId?: string | null;
   cacheScope?: TtsCacheScope | null;
   isPrivateBook?: boolean;
+  ephemeral?: boolean;
   onPlay?: () => void;
   /** -1 clears the cursor if text and OCR words cannot be safely mapped. */
   onWordChange?: (index: number) => void;
@@ -146,6 +180,10 @@ export interface PhonicsPlayOptions {
   pageRevisionId?: string | null;
   cacheScope?: TtsCacheScope | null;
   isPrivateBook?: boolean;
+  ephemeral?: boolean;
+  /** Restrict proactive prefetch to on-device WASM warmup (no unsolicited server POSTs on passive page load). */
+  deviceWasmOnly?: boolean;
+  signal?: AbortSignal;
   onPlay?: (duration: number) => void;
   onStepChange?: (stepIndex: number, step: PhonicsLessonStep) => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
@@ -157,11 +195,14 @@ export interface TtsPlaybackCacheContext {
   readonly pageId?: string | null;
   readonly pageRevisionId?: string | null;
   readonly isPrivateBook?: boolean;
+  readonly ephemeral?: boolean;
+  readonly bypassSessionLock?: boolean;
 }
 
 interface ResolvedOperationVoice {
   readonly sessionId: string | null;
   readonly bypassSessionLock?: boolean;
+  readonly utteranceKind?: string;
   readonly provider: VoiceProviderKind;
   readonly requestedVoiceId: string | null;
   readonly cacheVoiceId: string;
@@ -277,6 +318,12 @@ function canUseBrowserSpeechSynthesis(): boolean {
   );
 }
 
+function isAuthOrValidationError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const status = (error as { status?: unknown }).status;
+  return status === 401 || status === 403 || status === 422;
+}
+
 function isLocalVoiceUnconfiguredError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const rec = error as {
@@ -289,98 +336,401 @@ function isLocalVoiceUnconfiguredError(error: unknown): boolean {
   return combined.includes("LOCAL_VOICE_UNCONFIGURED");
 }
 
-function isLocalVoiceUnconfiguredHealth(): boolean {
-  const health = getFreshVoiceEngineHealth();
-  if (!health) return false;
-  return (
-    health.local.tts_error_code === "LOCAL_VOICE_UNCONFIGURED" ||
-    health.local.error_code === "LOCAL_VOICE_UNCONFIGURED"
+function isLocalVoiceOutageError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if (isLocalVoiceUnconfiguredError(error)) return true;
+  const rec = error as {
+    code?: unknown;
+    providerCode?: unknown;
+    provider_code?: unknown;
+    message?: unknown;
+  };
+  const combined = `${String(rec.code ?? "")} ${String(rec.providerCode ?? "")} ${String(rec.provider_code ?? "")} ${error instanceof Error ? error.message : String(rec.message ?? "")}`;
+  return /LOCAL_VOICE_UNCONFIGURED|LOCAL_VOICE_UNAVAILABLE|LOCAL_TTS_UNAVAILABLE|LOCAL_TTS_TIMEOUT|LOCAL_VOICE_TIMEOUT/i.test(
+    combined,
   );
 }
+
+function recordIfLocalUnconfiguredError(error: unknown): boolean {
+  if (!isLocalVoiceUnconfiguredError(error)) return false;
+  markHostedLocalUnconfigured();
+  return true;
+}
+
+function isLocalVoiceUnconfiguredHealth(): boolean {
+  const health = getVoiceEngineHealthForRouting();
+  return (
+    isPermanentlyHostedLocalUnconfigured(health) ||
+    health?.local.tts_error_code === "LOCAL_VOICE_UNCONFIGURED"
+  );
+}
+
+function isLocalVoiceUnavailableHealth(): boolean {
+  const health = getVoiceEngineHealthForRouting();
+  if (!health) return false;
+  return (
+    isLocalVoiceConfirmedUnavailable(health) ||
+    health.local.tts_error_code === "LOCAL_VOICE_UNAVAILABLE" ||
+    health.local.tts_error_code === "LOCAL_VOICE_TIMEOUT" ||
+    health.local.tts_error_code === "LOCAL_TTS_UNAVAILABLE" ||
+    (!health.local.available && !health.local.tts_ready)
+  );
+}
+
+function resolveVoicePreviewTimeoutMs(): number {
+  return isLocalVoiceUnconfiguredHealth() || isLocalVoiceUnavailableHealth()
+    ? 4_500
+    : 12_000;
+}
+
+/**
+ * Dynamic/uncached practice prompts (e.g. interpolated per-word prompts, private
+ * book cues, or plain non-catalog prompts without explicit cache targets) are
+ * never served from backend precomputed catalog/coaching cache and can fast-skip
+ * dead backend TTS when device fallback is allowed by policy.
+ */
+function isDynamicUncachedPrompt(
+  spokenText: string,
+  options: SpeechPlayOptions,
+): boolean {
+  if (options.precomputedAudioUrl) return false;
+  if (options.cacheScope === "PRIVATE" || options.isPrivateBook === true) {
+    return true;
+  }
+  if (
+    !options.wordSample &&
+    !options.bookId &&
+    !options.pageId &&
+    !options.pageRevisionId &&
+    !options.coaching &&
+    options.cacheScope !== "CATALOG" &&
+    options.cacheScope !== "COACHING"
+  ) {
+    return true;
+  }
+  if (
+    options.coaching &&
+    !options.wordSample &&
+    /(?:hãy đọc từ|đọc lại từ|đọc theo nhé:|đọc thử từ|luyện từ)/i.test(
+      spokenText,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function hasWasmVietnameseTts(): boolean {
+  return detectBrowserWasmTtsSupport().supported;
+}
+
+function isElevenLabsLiveTtsUsable(
+  health: VoiceEngineHealthSnapshot | null,
+  voice?: ResolvedOperationVoice,
+): boolean {
+  if (!health?.elevenlabs?.tts_configured || health.elevenlabs.tts_cooldown) {
+    return false;
+  }
+  // Enforce strict offline `local_only` policy across BOTH Web & Android APK:
+  // only route to ElevenLabs when cloud fallback is explicitly permitted.
+  if (!canUseGoogleTtsFallback()) {
+    return false;
+  }
+  if (voice) {
+    const gender = resolveVoiceGender(
+      voice.requestedVoiceId ?? voice.cacheVoiceId,
+    );
+    if (gender === "male" && health.elevenlabs.male_tts_configured !== true) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasPermittedCloudServerTts(
+  health: VoiceEngineHealthSnapshot | null,
+  voice?: ResolvedOperationVoice,
+): boolean {
+  if (isElevenLabsLiveTtsUsable(health, voice)) {
+    return true;
+  }
+  if (
+    canUseGoogleTtsFallback() &&
+    health?.google.tts_configured &&
+    !health.google.tts_cooldown
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isHostedNoLiveServerTts(
+  error?: unknown,
+  voice?: ResolvedOperationVoice,
+): boolean {
+  const errUnconfigured = recordIfLocalUnconfiguredError(error);
+  const unconfigured = errUnconfigured || isLocalVoiceUnconfiguredHealth();
+  if (!unconfigured) return false;
+  const health =
+    getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+  return !hasPermittedCloudServerTts(health, voice);
+}
+
+function isNoLiveServerTtsAvailable(
+  error?: unknown,
+  voice?: ResolvedOperationVoice,
+): boolean {
+  recordIfLocalUnconfiguredError(error);
+  const localOutage =
+    isLocalVoiceUnconfiguredHealth() ||
+    isLocalVoiceUnavailableHealth() ||
+    isLocalVoiceOutageError(error);
+  if (!localOutage) return false;
+  const health =
+    getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+  return !hasPermittedCloudServerTts(health, voice);
+}
+
+function isNoLiveServerTtsKnown(voice?: ResolvedOperationVoice): boolean {
+  const health = getVoiceEngineHealthForRouting();
+  if (!health) return isPermanentlyHostedLocalUnconfigured(null);
+  if (health.local.available && health.local.tts_ready) {
+    return false;
+  }
+  if (isElevenLabsLiveTtsUsable(health, voice)) {
+    return false;
+  }
+  if (
+    canUseGoogleTtsFallback() &&
+    health.google.tts_configured &&
+    !health.google.tts_cooldown
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function hasVietnameseBrowserVoice(): boolean {
+  if (!canUseBrowserSpeechSynthesis()) return false;
+  try {
+    const voices = window.speechSynthesis.getVoices?.() ?? [];
+    return voices.some((v) => (v.lang ?? "").toLowerCase().startsWith("vi"));
+  } catch {
+    return false;
+  }
+}
+
+function isTransientBusyTtsError(err: unknown): boolean {
+  if (!err) return false;
+  const rec = typeof err === "object" ? (err as Record<string, unknown>) : {};
+  const status = typeof rec.status === "number" ? rec.status : NaN;
+  const combined = `${String(rec.code ?? "")} ${String(rec.providerCode ?? "")} ${String(rec.provider_code ?? "")} ${err instanceof Error ? err.message : String(err)}`;
+  if (status === 409 && !/SESSION_VOICE_LOCKED/i.test(combined)) {
+    return true;
+  }
+  return /VOICE_WORKER_BUSY|LOCAL_VOICE_BUSY|LOCAL_TTS_BUSY|LOCAL_STT_BUSY/i.test(
+    combined,
+  );
+}
+
+function isTechnicalServerOutage(err: unknown): boolean {
+  if (!err || isAbort(err) || isTransientBusyTtsError(err)) return false;
+  if (isLocalVoiceUnconfiguredError(err)) return true;
+  if (err instanceof TypeError) return true;
+  if (
+    typeof err === "object" &&
+    "name" in err &&
+    (err as { name?: unknown }).name === "TimeoutError"
+  ) {
+    return true;
+  }
+  const rec = typeof err === "object" ? (err as Record<string, unknown>) : {};
+  const hasNumericStatus = typeof rec.status === "number";
+  const status = hasNumericStatus ? (rec.status as number) : NaN;
+  if (status === 401 || status === 403 || status === 422) {
+    return false;
+  }
+  if ((hasNumericStatus && status === 0) || status === 429 || status >= 500) {
+    return true;
+  }
+  const code = typeof rec.code === "string" ? rec.code : "";
+  const providerCode =
+    typeof rec.provider_code === "string"
+      ? rec.provider_code
+      : typeof rec.providerCode === "string"
+        ? rec.providerCode
+        : "";
+  if (
+    code === "TTS_UNAVAILABLE" ||
+    code === "NETWORK_ERROR" ||
+    /LOCAL_TTS_UNAVAILABLE|LOCAL_TTS_TIMEOUT|TTS_TIMEOUT|GOOGLE_TTS_UNAVAILABLE|GOOGLE_TTS_TIMEOUT|TTS_QUOTA_EXCEEDED/i.test(
+      providerCode,
+    )
+  ) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /500|502|503|504|429|timeout|network|failed to fetch|unavailable|offline|econnrefused/i.test(
+    msg,
+  );
+}
+
+const BUNDLED_PREVIEW_GREETING_RE =
+  /^chào con,\s*hôm nay (?:cô|thầy) trò mình cùng đọc sách bài hai mươi mốt bông hoa nhé\.?$/iu;
 
 function canUseAllowedDeviceFallbackTts(
   voiceOrOp?: Operation | ResolvedOperationVoice,
   error?: unknown,
 ): boolean {
+  recordIfLocalUnconfiguredError(error);
+  // Enforce SessionVoiceLock ("Một buổi, một giọng"):
+  // never silently jump to OS/Android/browser voice mid-session unless:
+  // (a) parent opted into `local_with_google_fallback` + `allowGoogleTtsFallback`
+  //     and the local worker is unconfigured/outaged, OR
+  // (b) `/voice/status` confirmed hosted `LOCAL_VOICE_UNCONFIGURED` with no
+  //     active ElevenLabs/Google server TTS, allowing 100% on-device
+  //     Android Native / WASM Vietnamese Neural TTS fallback.
   const voice = voiceOrOp && "voice" in voiceOrOp ? voiceOrOp.voice : voiceOrOp;
   const isSessionLocked = voice?.bypassSessionLock
     ? false
     : Boolean(voice?.sessionId ?? getActiveSessionVoiceLock());
-  const isTransientBusyError = (err: unknown): boolean => {
-    if (!err) return false;
-    const rec = typeof err === "object" ? (err as Record<string, unknown>) : {};
-    const combined = `${String(rec.code ?? "")} ${String(rec.providerCode ?? "")} ${String(rec.provider_code ?? "")} ${err instanceof Error ? err.message : String(err)}`;
-    return /VOICE_WORKER_BUSY|LOCAL_VOICE_BUSY|LOCAL_TTS_BUSY|LOCAL_STT_BUSY/i.test(
-      combined,
-    );
-  };
-  // Android Native TTS (`android_native`) is 100% on-device/offline (NOT Google
-  // cloud). Never leave an Android APK child in total silence when backend TTS
-  // is offline/unconfigured (even under `local_only` + active SessionVoiceLock);
-  // only refrain during transient worker-busy errors.
-  if (isAndroidNativeSpeechAvailable()) {
-    return !isTransientBusyError(error);
-  }
-  const isTechnicalServerOutage = (err: unknown): boolean => {
-    if (!err) return false;
-    if (isTransientBusyError(err)) return false;
-    if (isLocalVoiceUnconfiguredError(err)) return true;
-    const status =
-      typeof err === "object" && "status" in err
-        ? Number((err as { status?: unknown }).status)
-        : NaN;
-    if (status === 502 || status === 503 || status === 504 || status === 429) {
-      return true;
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    return /502|503|504|429|timeout|network|failed to fetch|unavailable|offline/i.test(
-      msg,
-    );
-  };
-  // Enforce SessionVoiceLock ("Một buổi, một giọng") on web:
-  // never silently jump to browser OS voice mid-session unless parent opted into
-  // `local_with_google_fallback` + `allowGoogleTtsFallback` during a technical
-  // server outage / LOCAL_VOICE_UNCONFIGURED.
   const optedInUnconfiguredFallback =
     canUseGoogleTtsFallback() &&
-    (isTechnicalServerOutage(error) || isLocalVoiceUnconfiguredHealth());
-  if (isSessionLocked && !optedInUnconfiguredFallback) {
+    (isTechnicalServerOutage(error) ||
+      isLocalVoiceUnconfiguredHealth() ||
+      isLocalVoiceUnavailableHealth());
+
+  // Hosted deployment with NO live server TTS engine (`LOCAL_VOICE_UNCONFIGURED`,
+  // no ElevenLabs/Google Cloud TTS permitted): on-device WASM Vietnamese Neural TTS,
+  // Android Native TTS, or local Vietnamese Browser TTS keeps guidance, reading,
+  // phonics, comprehension, and difficult words on ONE consistent gender-locked
+  // voice + exact user speed instead of failing with "Giọng đánh vần đã khóa đang tạm bận".
+  const wasmAvailable = hasWasmVietnameseTts();
+  const androidAvailable = isAndroidNativeSpeechAvailable();
+  const sessionKey =
+    voice && !voice.bypassSessionLock && voice.sessionId
+      ? `${voice.sessionId}::${voice.cacheVoiceId}`
+      : null;
+  const alreadyPinnedDevice = sessionKey
+    ? getSessionDeviceTransport(sessionKey)
+    : null;
+  const hostedOnDeviceFallback =
+    isHostedNoLiveServerTts(error, voice) &&
+    (androidAvailable || wasmAvailable || hasVietnameseBrowserVoice());
+  const wasmBusyFallback =
+    wasmAvailable && !androidAvailable && isTransientBusyTtsError(error);
+  // When local server TTS is unavailable (`local.available === false`) without
+  // `LOCAL_VOICE_UNCONFIGURED`, allow locked `local_only` device fallback ONLY
+  // for real on-device neural engines (`wasmAvailable || androidAvailable`) —
+  // never `window.speechSynthesis` in JSDOM (`wasmAvailable === false`).
+  const offlineWasmOutageFallback =
+    (wasmAvailable || androidAvailable) &&
+    (isNoLiveServerTtsAvailable(error, voice) ||
+      isTechnicalServerOutage(error) ||
+      wasmBusyFallback ||
+      Boolean(alreadyPinnedDevice === "wasm_tts") ||
+      isNoLiveServerTtsKnown(voice));
+
+  if (
+    isSessionLocked &&
+    !optedInUnconfiguredFallback &&
+    !hostedOnDeviceFallback &&
+    !offlineWasmOutageFallback
+  ) {
     return false;
+  }
+  if (androidAvailable) {
+    return true;
+  }
+  if (offlineWasmOutageFallback) {
+    return true;
+  }
+  if (
+    voice?.bypassSessionLock &&
+    voice?.utteranceKind === "voice_preview" &&
+    error !== undefined &&
+    isTechnicalServerOutage(error) &&
+    canUseBrowserSpeechSynthesis()
+  ) {
+    return true;
+  }
+  if (hostedOnDeviceFallback) {
+    return wasmAvailable || canUseBrowserSpeechSynthesis();
   }
   const policy = getVoicePolicyPreferences();
   if (policy.providerMode === "local_only") {
     return false;
   }
-  return canUseGoogleTtsFallback() && canUseBrowserSpeechSynthesis();
+  return (
+    canUseGoogleTtsFallback() &&
+    (wasmAvailable || canUseBrowserSpeechSynthesis())
+  );
 }
 
 function shouldSkipBackendTtsForVoice(
   voice: ResolvedOperationVoice,
   hasBackendCacheTarget = false,
+  routingOptions?: {
+    readonly isPrivateBook?: boolean;
+    readonly isPhonics?: boolean;
+  },
 ): boolean {
-  if (
-    hasBackendCacheTarget ||
-    !canUseAllowedDeviceFallbackTts(voice) ||
-    voice.provider !== "local"
-  ) {
+  if (!canUseAllowedDeviceFallbackTts(voice) || voice.provider !== "local") {
     return false;
   }
-  const health = getFreshVoiceEngineHealth();
-  if (!health) return false;
-  if (health.elevenlabs?.tts_configured) return false;
-  const localUnavailable = !health.local.available || !health.local.tts_ready;
-  if (!localUnavailable) return false;
-  if (isAndroidNativeSpeechAvailable() && !canUseGoogleTtsFallback()) {
-    return true;
+  const permanentlyUnconfigured = isPermanentlyHostedLocalUnconfigured();
+  const health =
+    getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+  if (!health && !permanentlyUnconfigured) return false;
+  if (isElevenLabsLiveTtsUsable(health, voice)) {
+    return false;
   }
-  return !health.google.tts_configured || health.google.tts_cooldown;
+  const googleUsable =
+    canUseGoogleTtsFallback() &&
+    Boolean(health?.google.tts_configured) &&
+    !Boolean(health?.google.tts_cooldown);
+  const noLiveServerTts =
+    (!health?.local.available || !health?.local.tts_ready) && !googleUsable;
+  if (!noLiveServerTts) return false;
+  if (hasBackendCacheTarget) {
+    // Once on-device WASM TTS is already warm for the exact locked gender and no
+    // live server engine exists, skip Render HTTP completely (including COACHING/
+    // CATALOG/wordSample/precomputed targets) so TTS starts in <250ms with one voice.
+    const requestedGender = resolveVoiceGender(
+      voice.requestedVoiceId ?? voice.cacheVoiceId,
+    );
+    if (!isAndroidNativeSpeechAvailable() && hasWasmVietnameseTts()) {
+      if (getBrowserWasmTtsClient().isReady(requestedGender)) {
+        return true;
+      }
+      // For phonics on private books (never precomputed on Render) or when the
+      // hosted backend is permanently local-unconfigured, skip the Render HTTP
+      // waterfall immediately even before WASM finishes warming.
+      if (
+        routingOptions?.isPhonics &&
+        (routingOptions.isPrivateBook || permanentlyUnconfigured)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return true;
 }
 
 function shouldSkipBackendTtsForBrowserFallback(
   operation: Operation,
   hasBackendCacheTarget = false,
+  routingOptions?: {
+    readonly isPrivateBook?: boolean;
+    readonly isPhonics?: boolean;
+  },
 ): boolean {
-  return shouldSkipBackendTtsForVoice(operation.voice, hasBackendCacheTarget);
+  return shouldSkipBackendTtsForVoice(
+    operation.voice,
+    hasBackendCacheTarget,
+    routingOptions,
+  );
 }
 
 function isCacheablePublicCatalogTtsUrl(rawUrl: string): boolean {
@@ -489,47 +839,309 @@ function shouldRetryBackendWithGoogleTts(
   if (!canUseGoogleTtsFallback() || operation.voice.provider !== "local") {
     return false;
   }
-  const health = getFreshVoiceEngineHealth();
+  const health = getVoiceEngineHealthForRouting();
   if (!health) return true;
   return health.google.tts_configured && !health.google.tts_cooldown;
 }
 
+// Unicode-safe Vietnamese voice gender matching.
+// Note: Windows "Microsoft An - Vietnamese" is FEMALE (must NOT match male!).
 const MALE_BROWSER_VOICE_RE =
-  /\b(nam|minh|son|sơn|hung|hùng|tuan|tuấn|an|male|namminh)\b/i;
+  /(?:^|[\s\-_()])(namminh|nam\s+minh|nam|minh|son|sơn|hung|hùng|tuan|tuấn|thien|thiện|quang|huy|duc|đức|khanh|khánh|male|man|vi-vn-x-vid)(?:$|[\s\-_()])/iu;
 const FEMALE_BROWSER_VOICE_RE =
-  /\b(hoai|hoài|my|mỹ|hoaimy|linh|lan|mai|nu|nữ|female|chi)\b/i;
+  /(?:^|[\s\-_()])(microsoft\s+an|hoaimy|hoai\s+my|hoài\s+mỹ|hoai|hoài|my|mỹ|linh|lan|mai|chi|truc|trúc|ngoc|ngọc|thuc|thục|nhu|như|thao|thảo|vy|nu|nữ|female|woman|vi-vn-x-gft|vi-vn-x-vie|vi-vn-x-vif|vi-vn-x-vic)(?:$|[\s\-_()])/iu;
+
+const pinnedBrowserVoiceUris = new Map<string, string>();
+
+const MAX_SHARED_WASM_PHONICS_LESSONS = 48;
+const MAX_SHARED_BACKEND_PHONICS_LESSONS = 32;
+
+interface SharedWasmPhonicsStepBlob {
+  readonly stepIndex: number;
+  readonly blob: Blob;
+  readonly durationSeconds: number;
+  readonly pauseAfterMs: number;
+}
+
+interface SharedWasmPhonicsStepsEntry {
+  readonly steps: Array<SharedWasmPhonicsStepBlob | undefined>;
+  complete: boolean;
+}
+
+interface WasmPhonicsStepStreamEventLike {
+  readonly stepIndex: number;
+  readonly sequenceIndex: number;
+  readonly totalSteps: number;
+  readonly wavBuffer: ArrayBuffer;
+  readonly sampleRate: number;
+  readonly durationSeconds: number;
+  readonly pauseAfterMs: number;
+  readonly synthMs: number;
+  readonly gender: VoiceGender;
+}
+
+interface WasmPhonicsStreamClientLike {
+  synthesizePhonicsStream?(
+    steps: readonly {
+      readonly index: number;
+      readonly kind?: string;
+      readonly spokenText: string;
+      readonly pauseAfterMs: number;
+    }[],
+    options: {
+      readonly gender?: VoiceGender;
+      readonly region?: VoiceRegion;
+      readonly speed?: number;
+      readonly signal?: AbortSignal;
+      readonly stepTimeoutMs?: number;
+      readonly initTimeoutMs?: number;
+      readonly priority?: "high" | "low";
+      readonly onStepReady: (step: WasmPhonicsStepStreamEventLike) => void;
+    },
+  ): Promise<void>;
+}
+
+const SHARED_WASM_PHONICS_STEPS_CACHE = new Map<
+  string,
+  SharedWasmPhonicsStepsEntry
+>();
+const SHARED_BACKEND_PHONICS_CACHE = new Map<
+  string,
+  SynthesizedPhonicsSpeech
+>();
+const SHARED_IN_FLIGHT_PHONICS_PREFETCH = new Map<string, Promise<void>>();
+
+function buildWasmPhonicsStepsCacheKey(
+  gender: VoiceGender,
+  region: VoiceRegion,
+  speed: number,
+  steps: readonly PhonicsLessonStep[],
+): string {
+  return JSON.stringify([
+    "wasm_phonics_steps",
+    gender,
+    region,
+    speed,
+    steps.map((s) => [s.id, s.spokenText.normalize("NFC"), s.pauseAfterMs]),
+  ]);
+}
+
+function buildBackendPhonicsCacheKey(
+  voice: ResolvedOperationVoice,
+  steps: readonly PhonicsLessonStep[],
+): string {
+  return JSON.stringify([
+    voice.provider,
+    voice.cacheVoiceId,
+    voice.modelVersion,
+    voice.speed,
+    steps.map((s) => [s.id, s.spokenText.normalize("NFC"), s.pauseAfterMs]),
+  ]);
+}
+
+function getSharedWasmPhonicsEntry(
+  key: string,
+): SharedWasmPhonicsStepsEntry | null {
+  const entry = SHARED_WASM_PHONICS_STEPS_CACHE.get(key);
+  if (!entry) return null;
+  SHARED_WASM_PHONICS_STEPS_CACHE.delete(key);
+  SHARED_WASM_PHONICS_STEPS_CACHE.set(key, entry);
+  return entry;
+}
+
+function upsertSharedWasmPhonicsStep(
+  key: string,
+  totalSteps: number,
+  sequenceIndex: number,
+  step: SharedWasmPhonicsStepBlob,
+): SharedWasmPhonicsStepsEntry {
+  let entry = SHARED_WASM_PHONICS_STEPS_CACHE.get(key);
+  if (!entry || entry.steps.length !== totalSteps) {
+    entry = {
+      steps: new Array<SharedWasmPhonicsStepBlob | undefined>(totalSteps),
+      complete: false,
+    };
+  } else {
+    SHARED_WASM_PHONICS_STEPS_CACHE.delete(key);
+  }
+  if (sequenceIndex >= 0 && sequenceIndex < totalSteps) {
+    entry.steps[sequenceIndex] = step;
+  }
+  entry.complete =
+    totalSteps > 0 &&
+    entry.steps.length === totalSteps &&
+    entry.steps.every((item) => item !== undefined);
+  SHARED_WASM_PHONICS_STEPS_CACHE.set(key, entry);
+  while (
+    SHARED_WASM_PHONICS_STEPS_CACHE.size > MAX_SHARED_WASM_PHONICS_LESSONS
+  ) {
+    const oldestKey = SHARED_WASM_PHONICS_STEPS_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    SHARED_WASM_PHONICS_STEPS_CACHE.delete(oldestKey);
+  }
+  return entry;
+}
+
+function getSharedBackendPhonics(
+  key: string,
+): SynthesizedPhonicsSpeech | undefined {
+  const entry = SHARED_BACKEND_PHONICS_CACHE.get(key);
+  if (!entry) return undefined;
+  SHARED_BACKEND_PHONICS_CACHE.delete(key);
+  SHARED_BACKEND_PHONICS_CACHE.set(key, entry);
+  return entry;
+}
+
+function setSharedBackendPhonics(
+  key: string,
+  speech: SynthesizedPhonicsSpeech,
+): void {
+  if (speech.audio.size > 6 * 1024 * 1024) return;
+  SHARED_BACKEND_PHONICS_CACHE.delete(key);
+  SHARED_BACKEND_PHONICS_CACHE.set(key, speech);
+  while (
+    SHARED_BACKEND_PHONICS_CACHE.size > MAX_SHARED_BACKEND_PHONICS_LESSONS
+  ) {
+    const oldestKey = SHARED_BACKEND_PHONICS_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    SHARED_BACKEND_PHONICS_CACHE.delete(oldestKey);
+  }
+}
+
+function deleteSharedBackendPhonics(key: string): void {
+  SHARED_BACKEND_PHONICS_CACHE.delete(key);
+}
+
+export function resetSharedPhonicsCachesForTests(): void {
+  SHARED_WASM_PHONICS_STEPS_CACHE.clear();
+  SHARED_BACKEND_PHONICS_CACHE.clear();
+  SHARED_IN_FLIGHT_PHONICS_PREFETCH.clear();
+}
+
+export function clearPinnedBrowserVoices(): void {
+  pinnedBrowserVoiceUris.clear();
+}
+
+registerVoiceCacheInvalidator(clearPinnedBrowserVoices);
+registerVoiceCacheInvalidator(resetSharedPhonicsCachesForTests);
+
+function stripRegionTokensForGenderMatch(raw: string): string {
+  return raw
+    .normalize("NFC")
+    .replace(/\b(?:miền|mien)\s+(?:bắc|bac|trung|nam)\b/giu, " ")
+    .replace(/\b(?:việt\s*nam|viet\s*nam|vietnam|vietnamese)\b/giu, " ");
+}
+
+function inferBrowserVoiceGender(
+  voice: SpeechSynthesisVoice,
+): VoiceGender | null {
+  const raw = `${voice.name ?? ""} ${voice.voiceURI ?? ""}`.normalize("NFC");
+  const forMaleMatch = stripRegionTokensForGenderMatch(raw);
+  const isMale = MALE_BROWSER_VOICE_RE.test(forMaleMatch);
+  const isFemale = FEMALE_BROWSER_VOICE_RE.test(raw);
+  if (isMale && !isFemale) return "male";
+  if (isFemale && !isMale) return "female";
+  return null;
+}
 
 function pickVietnameseBrowserVoice(
   synth: SpeechSynthesis,
   preferredGender?: VoiceGender,
-): SpeechSynthesisVoice | null {
+  pinKey?: string | null,
+): {
+  readonly voice: SpeechSynthesisVoice | null;
+  readonly genderMismatch: boolean;
+} {
   try {
     const voices = synth.getVoices?.() ?? [];
     const viVoices = voices.filter((v) =>
       (v.lang ?? "").toLowerCase().startsWith("vi"),
     );
-    if (!viVoices.length) return null;
+    if (!viVoices.length) return { voice: null, genderMismatch: false };
+
+    const resolvedPinKey =
+      pinKey ?? (preferredGender ? `gender::${preferredGender}` : null);
+    if (resolvedPinKey) {
+      const pinnedUri = pinnedBrowserVoiceUris.get(resolvedPinKey);
+      if (pinnedUri) {
+        const pinned = viVoices.find(
+          (v) => (v.voiceURI || v.name) === pinnedUri,
+        );
+        if (pinned) {
+          const inferred = inferBrowserVoiceGender(pinned);
+          const mismatch = Boolean(
+            preferredGender &&
+            inferred !== null &&
+            inferred !== preferredGender,
+          );
+          if (!mismatch) {
+            return {
+              voice: pinned,
+              genderMismatch: false,
+            };
+          }
+          pinnedBrowserVoiceUris.delete(resolvedPinKey);
+        }
+      }
+    }
+
+    const strictGenderPool = preferredGender
+      ? viVoices.filter((v) => {
+          const g = inferBrowserVoiceGender(v);
+          return g === preferredGender;
+        })
+      : [];
+    const nonOppositeGenderPool = preferredGender
+      ? viVoices.filter((v) => {
+          const g = inferBrowserVoiceGender(v);
+          return g === null || g === preferredGender;
+        })
+      : viVoices;
+    const candidateVoices =
+      strictGenderPool.length > 0
+        ? strictGenderPool
+        : nonOppositeGenderPool.length > 0
+          ? nonOppositeGenderPool
+          : viVoices;
+
     const scoreVoice = (voice: SpeechSynthesisVoice): number => {
-      const name = voice.name ?? "";
+      const name = `${voice.name ?? ""} ${voice.voiceURI ?? ""}`.normalize(
+        "NFC",
+      );
       let score = 0;
       if (/google/i.test(name)) score += 4;
       if (/natural|neural|online/i.test(name)) score += 2;
+      if (voice.localService) score += 1;
+      const inferred = inferBrowserVoiceGender(voice);
       if (preferredGender === "male") {
-        if (MALE_BROWSER_VOICE_RE.test(name)) score += 10;
-        if (FEMALE_BROWSER_VOICE_RE.test(name)) score -= 6;
+        if (inferred === "male") score += 14;
+        if (inferred === "female") score -= 24;
       } else if (preferredGender === "female") {
-        if (FEMALE_BROWSER_VOICE_RE.test(name)) score += 10;
-        if (MALE_BROWSER_VOICE_RE.test(name)) score -= 6;
+        if (inferred === "female") score += 14;
+        if (inferred === "male") score -= 24;
       }
       return score;
     };
-    return (
-      [...viVoices].sort((a, b) => scoreVoice(b) - scoreVoice(a))[0] ??
-      viVoices[0] ??
-      null
+    const chosen =
+      [...candidateVoices].sort((a, b) => scoreVoice(b) - scoreVoice(a))[0] ??
+      candidateVoices[0] ??
+      null;
+    const inferred = chosen ? inferBrowserVoiceGender(chosen) : null;
+    const genderMismatch = Boolean(
+      chosen &&
+      preferredGender &&
+      inferred !== null &&
+      inferred !== preferredGender,
     );
+    if (chosen && resolvedPinKey && !genderMismatch) {
+      pinnedBrowserVoiceUris.set(
+        resolvedPinKey,
+        chosen.voiceURI || chosen.name,
+      );
+    }
+    return { voice: chosen, genderMismatch };
   } catch {
-    return null;
+    return { voice: null, genderMismatch: false };
   }
 }
 
@@ -537,18 +1149,25 @@ async function resolveVietnameseBrowserVoice(
   synth: SpeechSynthesis,
   signal: AbortSignal,
   preferredGender?: VoiceGender,
-): Promise<SpeechSynthesisVoice | null> {
-  const existing = pickVietnameseBrowserVoice(synth, preferredGender);
-  if (existing) return existing;
+  pinKey?: string | null,
+): Promise<{
+  readonly voice: SpeechSynthesisVoice | null;
+  readonly genderMismatch: boolean;
+}> {
+  const existing = pickVietnameseBrowserVoice(synth, preferredGender, pinKey);
+  if (existing.voice) return existing;
   try {
     const voices = synth.getVoices?.() ?? [];
     if (voices.length > 0 || typeof synth.addEventListener !== "function") {
-      return null;
+      return { voice: null, genderMismatch: false };
     }
   } catch {
-    return null;
+    return { voice: null, genderMismatch: false };
   }
-  return new Promise<SpeechSynthesisVoice | null>((resolve) => {
+  return new Promise<{
+    readonly voice: SpeechSynthesisVoice | null;
+    readonly genderMismatch: boolean;
+  }>((resolve) => {
     let settled = false;
     const done = () => {
       if (settled) return;
@@ -560,7 +1179,7 @@ async function resolveVietnameseBrowserVoice(
       } catch {
         // Ignore cleanup errors
       }
-      resolve(pickVietnameseBrowserVoice(synth, preferredGender));
+      resolve(pickVietnameseBrowserVoice(synth, preferredGender, pinKey));
     };
     const onVoicesChanged = () => done();
     signal.addEventListener("abort", done, { once: true });
@@ -612,10 +1231,21 @@ function resolveOperationVoice(
   speedLimit = Infinity,
   speedScale = 1,
   bypassSessionLock = false,
+  utteranceKind?: string,
 ): ResolvedOperationVoice {
-  const activeLock = bypassSessionLock ? null : getActiveSessionVoiceLock();
+  const rawActiveLock = bypassSessionLock ? null : getActiveSessionVoiceLock();
   const prefs = getSpeechPreferences();
+  const prefsUpdatedAt = getGlobalVoiceSelectionUpdatedAt();
   const policy = getVoicePolicyPreferences();
+  const lockTimestampMs = rawActiveLock
+    ? Date.parse(rawActiveLock.lockedAt)
+    : 0;
+  const prefsNewerThanLock =
+    Boolean(rawActiveLock) &&
+    prefsUpdatedAt > 0 &&
+    Number.isFinite(lockTimestampMs) &&
+    prefsUpdatedAt > lockTimestampMs;
+  const activeLock = prefsNewerThanLock ? null : rawActiveLock;
 
   const baseSpeed = activeLock ? activeLock.speed : prefs.speed;
   const limited = Math.min(baseSpeed, speedLimit);
@@ -626,6 +1256,7 @@ function resolveOperationVoice(
     return {
       sessionId: activeLock.sessionId,
       bypassSessionLock: false,
+      utteranceKind,
       provider: activeLock.provider,
       requestedVoiceId: activeLock.voiceId,
       cacheVoiceId: activeLock.voiceId,
@@ -637,6 +1268,10 @@ function resolveOperationVoice(
 
   const requestedVoiceId =
     prefs.voiceId ??
+    getDefaultVoiceIdForRegionAndGender(
+      policy.region,
+      getSpeechPreferencesMeta().gender,
+    ) ??
     REGION_DEFAULT_VOICE_ID[policy.region] ??
     DEFAULT_LOCAL_VOICE_ID;
   const cacheVoiceId = requestedVoiceId;
@@ -648,8 +1283,10 @@ function resolveOperationVoice(
   );
 
   return {
-    sessionId: null,
+    sessionId:
+      rawActiveLock && !bypassSessionLock ? rawActiveLock.sessionId : null,
     bypassSessionLock,
+    utteranceKind,
     provider,
     requestedVoiceId,
     cacheVoiceId,
@@ -717,6 +1354,199 @@ function findActivePhonicsStepIndex(
   return timings.length > 0 ? 0 : -1;
 }
 
+function buildProportionalWordTimings(
+  words: readonly string[],
+  durationSeconds: number,
+  wordOffset = 0,
+): WordTiming[] {
+  if (!words.length) return [];
+  const totalSec = Math.max(0.25, durationSeconds);
+  const weights = words.map(
+    (w) => Math.max(2, w.replace(/[^\p{L}\p{N}]/gu, "").length) + 1,
+  );
+  const sumWeights = weights.reduce((acc, n) => acc + n, 0) || words.length;
+  let cursor = 0;
+  return words.map((word, idx) => {
+    const share = (weights[idx] / sumWeights) * totalSec;
+    const start = cursor;
+    const end =
+      idx === words.length - 1 ? totalSec : Math.min(totalSec, start + share);
+    cursor = end;
+    return {
+      start: Number(start.toFixed(3)),
+      end: Number(end.toFixed(3)),
+      index: wordOffset + idx,
+    };
+  });
+}
+
+interface WasmStreamingClause {
+  readonly text: string;
+  readonly words?: readonly string[];
+  readonly wordStartIndex: number;
+}
+
+function splitSpokenIntoStreamingClauses(
+  text: string,
+  words?: readonly string[],
+): WasmStreamingClause[] {
+  const CLAUSE_END_RE = /[.!?;:,…]$/u;
+  if (words && words.length > 14) {
+    const clauses: WasmStreamingClause[] = [];
+    let cursor = 0;
+    while (cursor < words.length) {
+      const isFirst = clauses.length === 0;
+      const minWords = isFirst ? 4 : 8;
+      const maxWords = isFirst ? 10 : 18;
+      let end = Math.min(words.length, cursor + maxWords);
+      for (
+        let probe = cursor + minWords - 1;
+        probe < end && probe < words.length;
+        probe += 1
+      ) {
+        if (CLAUSE_END_RE.test(words[probe].trim())) {
+          end = probe + 1;
+          break;
+        }
+      }
+      const slice = words.slice(cursor, end);
+      clauses.push({
+        text: slice.join(" ").trim(),
+        words: slice,
+        wordStartIndex: cursor,
+      });
+      cursor = end;
+    }
+    return clauses.filter((c) => c.text.length > 0);
+  }
+
+  if (text.length > 120) {
+    const sentences = text
+      .split(/(?<=[.!?;:,…])\s+/u)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const clauses: WasmStreamingClause[] = [];
+    let buffer = "";
+    const pushBuffer = () => {
+      if (buffer.trim()) {
+        clauses.push({ text: buffer.trim(), wordStartIndex: 0 });
+      }
+      buffer = "";
+    };
+    const pushOversized = (segment: string, maxChars: number) => {
+      const tokens = segment.split(/\s+/).filter(Boolean);
+      let part = "";
+      for (const tok of tokens) {
+        if (part && part.length + 1 + tok.length > maxChars) {
+          clauses.push({ text: part, wordStartIndex: 0 });
+          part = tok;
+        } else {
+          part = part ? `${part} ${tok}` : tok;
+        }
+      }
+      if (part) clauses.push({ text: part, wordStartIndex: 0 });
+    };
+    for (const seg of sentences) {
+      const maxChars = clauses.length === 0 ? 80 : 140;
+      if (seg.length > maxChars) {
+        pushBuffer();
+        pushOversized(seg, maxChars);
+      } else if (buffer && buffer.length + 1 + seg.length > maxChars) {
+        pushBuffer();
+        buffer = seg;
+      } else {
+        buffer = buffer ? `${buffer} ${seg}` : seg;
+      }
+    }
+    pushBuffer();
+    if (clauses.length > 0) return clauses;
+  }
+
+  return [{ text, words, wordStartIndex: 0 }];
+}
+
+function encodeAudioBufferSliceToWavBlob(
+  buffer: AudioBuffer,
+  startSec: number,
+  endSec: number,
+): Blob | null {
+  const sampleRate = buffer.sampleRate;
+  if (!sampleRate || buffer.length <= 0) return null;
+  const clampedStart = Math.max(0, startSec - 0.03);
+  const clampedEnd = Math.min(buffer.duration, endSec + 0.05);
+  const startSample = Math.max(0, Math.floor(clampedStart * sampleRate));
+  const endSample = Math.min(buffer.length, Math.ceil(clampedEnd * sampleRate));
+  const frameCount = endSample - startSample;
+  if (frameCount < Math.round(sampleRate * 0.05)) return null;
+
+  const numChannels = Math.min(2, Math.max(1, buffer.numberOfChannels));
+  const fadeSamples = Math.min(
+    Math.round(sampleRate * 0.008),
+    Math.floor(frameCount / 4),
+  );
+  const bytesPerSample = 2;
+  const blockAlign = numChannels * bytesPerSample;
+  const dataBytes = frameCount * blockAlign;
+  const wav = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(wav);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i += 1) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+
+  let pos = 44;
+  const channels = Array.from({ length: numChannels }, (_, c) =>
+    buffer.getChannelData(c),
+  );
+  for (let i = 0; i < frameCount; i += 1) {
+    let gain = 1;
+    if (fadeSamples > 0) {
+      if (i < fadeSamples) {
+        gain = i / fadeSamples;
+      } else if (i >= frameCount - fadeSamples) {
+        gain = Math.max(0, (frameCount - 1 - i) / fadeSamples);
+      }
+    }
+    for (let c = 0; c < numChannels; c += 1) {
+      const sample = Math.max(
+        -1,
+        Math.min(1, channels[c][startSample + i] * gain),
+      );
+      view.setInt16(
+        pos,
+        sample < 0 ? Math.round(sample * 32768) : Math.round(sample * 32767),
+        true,
+      );
+      pos += 2;
+    }
+  }
+  return new Blob([wav], { type: "audio/wav" });
+}
+
+interface PageSampleAudioSegment {
+  readonly pageId: string | null;
+  readonly voiceId: string;
+  readonly speed: number;
+  readonly blob: Blob;
+  readonly timings: readonly WordTiming[];
+  readonly normalizedWords: readonly string[];
+  decodedBuffer: AudioBuffer | null;
+}
+
 /**
  * Owns one synthesis operation, ordered chunk queue and media clock.
  * Strictly enforces "Một buổi, một giọng" (never switches to browser OS voice
@@ -772,18 +1602,415 @@ export class TtsPlayback {
   >();
   private shortCacheBytes = 0;
   private readonly phonicsCache = new Map<string, SynthesizedPhonicsSpeech>();
+  private readonly wasmPhonicsCache = new Map<
+    string,
+    {
+      readonly blob: Blob;
+      readonly durationSeconds: number;
+      readonly stepTimings: readonly WasmPhonicsStepTiming[];
+    }
+  >();
   private phonicsCacheBytes = 0;
   private timedCooldownUntil = 0;
   private defaultCacheContext: TtsPlaybackCacheContext | null = null;
+  private readonly sessionDeviceTransport = new Map<
+    string,
+    SessionDeviceTtsTransport
+  >();
+  private readonly sessionServerAudioServed = new Set<string>();
+  private pageSampleSegments: PageSampleAudioSegment[] = [];
+  private lastPreferencesVoiceKey: string | null = null;
+
+  private computePreferencesVoiceKey(): string {
+    const policy = getVoicePolicyPreferences();
+    const effectiveGender = getSpeechPreferencesMeta().gender ?? "";
+    const effectiveVoice =
+      getActiveSessionVoiceLock()?.voiceId ?? getEffectiveVoiceId();
+    return `${policy.providerMode}::${policy.allowGoogleTtsFallback}::${effectiveVoice}::${effectiveGender}`;
+  }
+
+  private sessionTransportKey(operation: Operation): string | null {
+    if (operation.voice.bypassSessionLock) return null;
+    const sid =
+      operation.voice.sessionId ??
+      getActiveSessionVoiceLock()?.sessionId ??
+      null;
+    if (!sid) return null;
+    return `${sid}::${operation.voice.cacheVoiceId}`;
+  }
+
+  private isSessionPinnedToDeviceTts(operation: Operation): boolean {
+    const key = this.sessionTransportKey(operation);
+    if (!key) return false;
+    const pinned =
+      getSessionDeviceTransport(key) ?? this.sessionDeviceTransport.get(key);
+    if (!pinned) return false;
+    if (canUseAllowedDeviceFallbackTts(operation)) return true;
+    const health =
+      getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+    const serverLocalHealthy = Boolean(
+      health?.local.available && health.local.tts_ready,
+    );
+    return Boolean(
+      !serverLocalHealthy &&
+      !hasPermittedCloudServerTts(health) &&
+      ((pinned === "wasm_tts" && hasWasmVietnameseTts()) ||
+        (pinned === "android_native" && isAndroidNativeSpeechAvailable())),
+    );
+  }
+
+  private findShortCacheEntry(
+    voice: ResolvedOperationVoice,
+    normalizedText: string,
+    wordSample: boolean,
+  ): {
+    readonly audio: Blob;
+    readonly usedFallbackVoice: boolean;
+    readonly cachedSpeed: number | null;
+    readonly key: string;
+  } | null {
+    const exactKey = JSON.stringify([
+      voice.provider,
+      voice.cacheVoiceId,
+      voice.modelVersion,
+      voice.speed,
+      normalizedText,
+      wordSample,
+    ]);
+    const exact = this.shortCache.get(exactKey);
+    if (exact) {
+      return {
+        audio: exact.audio,
+        usedFallbackVoice: exact.usedFallbackVoice,
+        cachedSpeed: exact.cachedSpeed,
+        key: exactKey,
+      };
+    }
+    for (const [candidateKey, candidate] of this.shortCache.entries()) {
+      const resolvedSpeed =
+        candidate.cachedSpeed ??
+        getSynthesizedAudioMeta(candidate.audio)?.cachedSpeed ??
+        null;
+      if (
+        typeof resolvedSpeed !== "number" ||
+        !Number.isFinite(resolvedSpeed) ||
+        resolvedSpeed <= 0
+      ) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(candidateKey) as unknown[];
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === 6 &&
+          parsed[0] === voice.provider &&
+          parsed[1] === voice.cacheVoiceId &&
+          parsed[2] === voice.modelVersion &&
+          parsed[4] === normalizedText &&
+          parsed[5] === wordSample
+        ) {
+          return {
+            audio: candidate.audio,
+            usedFallbackVoice: candidate.usedFallbackVoice,
+            cachedSpeed: resolvedSpeed,
+            key: candidateKey,
+          };
+        }
+      } catch {
+        // Ignore malformed cache key
+      }
+    }
+    return null;
+  }
+
+  private findTimedCacheEntry(
+    voice: ResolvedOperationVoice,
+    chunkWords: readonly string[],
+  ): {
+    readonly speech: TimedSpeech;
+    readonly key: string;
+  } | null {
+    const exactKey = JSON.stringify([
+      voice.provider,
+      voice.cacheVoiceId,
+      voice.modelVersion,
+      voice.speed,
+      chunkWords,
+    ]);
+    const exact = this.cache.get(exactKey);
+    if (exact) {
+      return { speech: exact, key: exactKey };
+    }
+    for (const [candidateKey, candidate] of this.cache.entries()) {
+      const resolvedSpeed =
+        candidate.cachedSpeed ??
+        getSynthesizedAudioMeta(candidate.audio)?.cachedSpeed ??
+        null;
+      if (
+        typeof resolvedSpeed !== "number" ||
+        !Number.isFinite(resolvedSpeed) ||
+        resolvedSpeed <= 0
+      ) {
+        continue;
+      }
+      try {
+        const parsed = JSON.parse(candidateKey) as unknown[];
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === 5 &&
+          parsed[0] === voice.provider &&
+          parsed[1] === voice.cacheVoiceId &&
+          parsed[2] === voice.modelVersion &&
+          Array.isArray(parsed[4]) &&
+          parsed[4].length === chunkWords.length &&
+          parsed[4].every((word, idx) => word === chunkWords[idx])
+        ) {
+          return {
+            speech:
+              candidate.cachedSpeed === resolvedSpeed
+                ? candidate
+                : { ...candidate, cachedSpeed: resolvedSpeed },
+            key: candidateKey,
+          };
+        }
+      } catch {
+        // Ignore malformed cache key
+      }
+    }
+    return null;
+  }
+
+  private shouldUseImmediateOfflineStaticPreview(
+    voice: ResolvedOperationVoice,
+  ): boolean {
+    if (isLocalVoiceUnconfiguredHealth()) {
+      return true;
+    }
+    if (!isLocalVoiceUnavailableHealth()) {
+      return false;
+    }
+    const routingHealth =
+      getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+    const requestedGender = resolveVoiceGender(
+      voice.requestedVoiceId ?? voice.cacheVoiceId,
+    );
+    const hasElevenLabsPreviewRoute = Boolean(
+      routingHealth?.elevenlabs?.tts_configured &&
+      !routingHealth.elevenlabs.tts_cooldown &&
+      (requestedGender !== "male" ||
+        routingHealth.elevenlabs.male_tts_configured === true),
+    );
+    return !hasElevenLabsPreviewRoute;
+  }
+
+  private raceBackendWithStaticPreview<T>(
+    backendPromise: Promise<T>,
+    signal: AbortSignal,
+  ): Promise<
+    | { readonly kind: "backend"; readonly value: T }
+    | { readonly kind: "backend_error"; readonly error: unknown }
+    | { readonly kind: "timeout" }
+  > {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (
+        outcome:
+          | { readonly kind: "backend"; readonly value: T }
+          | { readonly kind: "backend_error"; readonly error: unknown }
+          | { readonly kind: "timeout" },
+      ) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        signal.removeEventListener("abort", onAbort);
+        resolve(outcome);
+      };
+      const onAbort = () => {
+        finish({ kind: "backend_error", error: stopped() });
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      timer = setTimeout(() => {
+        timer = null;
+        finish({ kind: "timeout" });
+      }, STATIC_VOICE_PREVIEW_RACE_MS);
+      void backendPromise.then(
+        (value) => finish({ kind: "backend", value }),
+        (error: unknown) => finish({ kind: "backend_error", error }),
+      );
+    });
+  }
+
+  private pinSessionToDeviceTts(
+    operation: Operation,
+    transport?: SessionDeviceTtsTransport,
+  ): void {
+    const key = this.sessionTransportKey(operation);
+    if (!key) return;
+    const resolvedTransport: SessionDeviceTtsTransport =
+      transport ??
+      (hasWasmVietnameseTts() && !isAndroidNativeSpeechAvailable()
+        ? "wasm_tts"
+        : isAndroidNativeSpeechAvailable()
+          ? "android_native"
+          : "browser");
+    this.sessionDeviceTransport.set(key, resolvedTransport);
+    pinSessionDeviceTransport(key, resolvedTransport);
+    this.lastPreferencesVoiceKey = this.computePreferencesVoiceKey();
+  }
+
+  private markSessionServerAudioServed(operation: Operation): void {
+    const key = this.sessionTransportKey(operation);
+    if (!key) return;
+    this.sessionServerAudioServed.add(key);
+    markSessionServerAudioServedKey(key);
+    this.lastPreferencesVoiceKey = this.computePreferencesVoiceKey();
+  }
+
+  private hasPriorServerAudioInSession(operation: Operation): boolean {
+    const key = this.sessionTransportKey(operation);
+    return key
+      ? hasSessionServerAudioServedKey(key) ||
+          this.sessionServerAudioServed.has(key)
+      : false;
+  }
+
+  private recordPageSampleSegment(
+    operation: Operation,
+    blob: Blob,
+    words: readonly string[],
+    timings: readonly WordTiming[] | undefined,
+  ): void {
+    if (
+      operation.voice.bypassSessionLock ||
+      !timings?.length ||
+      !words.length
+    ) {
+      return;
+    }
+    const pageId = this.defaultCacheContext?.pageId ?? null;
+    const normalizedWords = words.map((w) => normalizeVietnameseWord(w));
+    const entry: PageSampleAudioSegment = {
+      pageId,
+      voiceId: operation.voice.cacheVoiceId,
+      speed: operation.voice.speed,
+      blob,
+      timings,
+      normalizedWords,
+      decodedBuffer: null,
+    };
+    this.pageSampleSegments = [
+      entry,
+      ...this.pageSampleSegments.filter(
+        (seg) =>
+          seg.pageId === pageId &&
+          seg.voiceId === entry.voiceId &&
+          Math.abs(seg.speed - entry.speed) <= 0.01 &&
+          seg.blob !== blob,
+      ),
+    ].slice(0, 4);
+  }
+
+  private async tryPlayTier0WordSlice(
+    operation: Operation,
+    wordText: string,
+    options: SpeechPlayOptions,
+  ): Promise<boolean> {
+    if (!options.wordSample || operation.voice.bypassSessionLock) return false;
+    const normalizedTarget = normalizeVietnameseWord(wordText);
+    if (!normalizedTarget || normalizedTarget.includes(" ")) return false;
+    const AudioCtxCtor =
+      typeof window !== "undefined"
+        ? (window.AudioContext ??
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext)
+        : undefined;
+    if (typeof AudioCtxCtor !== "function") return false;
+
+    const pageId = this.defaultCacheContext?.pageId ?? null;
+    const candidate = this.pageSampleSegments.find(
+      (seg) =>
+        (seg.pageId === null || pageId === null || seg.pageId === pageId) &&
+        seg.voiceId === operation.voice.cacheVoiceId &&
+        Math.abs(seg.speed - operation.voice.speed) <= 0.01 &&
+        seg.normalizedWords.includes(normalizedTarget),
+    );
+    if (!candidate) return false;
+
+    const wordIdx = candidate.normalizedWords.findIndex(
+      (w) => w === normalizedTarget,
+    );
+    if (wordIdx < 0) return false;
+    const timing =
+      candidate.timings.find((t) => t.index === wordIdx) ??
+      candidate.timings[wordIdx];
+    if (!timing || timing.end <= timing.start) return false;
+
+    try {
+      if (!candidate.decodedBuffer) {
+        const ctx = new AudioCtxCtor();
+        try {
+          const arr = await this.wait(operation, candidate.blob.arrayBuffer());
+          this.ensure(operation);
+          candidate.decodedBuffer = await this.wait(
+            operation,
+            ctx.decodeAudioData(arr),
+          );
+          this.ensure(operation);
+        } finally {
+          void ctx.close().catch(() => undefined);
+        }
+      }
+      const slicedBlob = encodeAudioBufferSliceToWavBlob(
+        candidate.decodedBuffer,
+        timing.start,
+        timing.end,
+      );
+      if (!slicedBlob) return false;
+      this.setFallbackNotice(null);
+      await this.playAudio(
+        operation,
+        slicedBlob,
+        undefined,
+        0,
+        (duration) => this.started(operation, () => options.onPlay?.(duration)),
+        undefined,
+        (time, duration) => options.onTimeUpdate?.(time, duration),
+        1,
+      );
+      this.ensure(operation);
+      options.onEnded?.();
+      return true;
+    } catch (error) {
+      this.ensure(operation);
+      if (isAbort(error) || isNotAllowedError(error)) {
+        throw error;
+      }
+      return false;
+    }
+  }
 
   constructor(
     private readonly speech: SpeechService,
     private readonly studio: VoiceStudioService,
   ) {
     installAndroidAudioUnlock();
+    this.lastPreferencesVoiceKey = this.computePreferencesVoiceKey();
   }
 
   setCacheContext = (context: TtsPlaybackCacheContext | null): void => {
+    const prevPageId = this.defaultCacheContext?.pageId ?? null;
+    const nextPageId = context?.pageId ?? null;
+    if (prevPageId !== nextPageId) {
+      this.pageSampleSegments = [];
+    }
     this.defaultCacheContext = context;
   };
 
@@ -794,6 +2021,7 @@ export class TtsPlayback {
       readonly pageRevisionId?: string | null;
       readonly cacheScope?: TtsCacheScope | null;
       readonly isPrivateBook?: boolean;
+      readonly ephemeral?: boolean;
       readonly wordSample?: boolean;
       readonly coaching?: boolean;
     },
@@ -805,6 +2033,7 @@ export class TtsPlayback {
     readonly pageRevisionId?: string;
     readonly cacheScope?: TtsCacheScope;
     readonly isPrivateBook?: boolean;
+    readonly ephemeral?: boolean;
   };
   private resolveCacheMeta(
     options: {
@@ -813,6 +2042,7 @@ export class TtsPlayback {
       readonly pageRevisionId?: string | null;
       readonly cacheScope?: TtsCacheScope | null;
       readonly isPrivateBook?: boolean;
+      readonly ephemeral?: boolean;
       readonly wordSample?: boolean;
       readonly coaching?: boolean;
     },
@@ -823,6 +2053,7 @@ export class TtsPlayback {
     readonly pageId?: string;
     readonly pageRevisionId?: string;
     readonly cacheScope?: TtsCacheScope;
+    readonly ephemeral?: boolean;
   };
   private resolveCacheMeta(
     options: {
@@ -831,6 +2062,7 @@ export class TtsPlayback {
       readonly pageRevisionId?: string | null;
       readonly cacheScope?: TtsCacheScope | null;
       readonly isPrivateBook?: boolean;
+      readonly ephemeral?: boolean;
       readonly wordSample?: boolean;
       readonly coaching?: boolean;
     },
@@ -842,7 +2074,11 @@ export class TtsPlayback {
     readonly pageRevisionId?: string;
     readonly cacheScope?: TtsCacheScope;
     readonly isPrivateBook?: boolean;
+    readonly ephemeral?: boolean;
   } {
+    if (options.ephemeral || this.defaultCacheContext?.ephemeral) {
+      return { ephemeral: true };
+    }
     const bookId = options.bookId ?? this.defaultCacheContext?.bookId ?? null;
     const pageId = options.pageId ?? this.defaultCacheContext?.pageId ?? null;
     const pageRevisionId =
@@ -872,7 +2108,18 @@ export class TtsPlayback {
   }
 
   handlePreferencesChange = (): void => {
+    const nextVoiceKey = this.computePreferencesVoiceKey();
+    const voiceOrPolicyChanged =
+      this.lastPreferencesVoiceKey !== null &&
+      nextVoiceKey !== this.lastPreferencesVoiceKey;
+    this.lastPreferencesVoiceKey = nextVoiceKey;
     this.timedCooldownUntil = 0;
+    if (voiceOrPolicyChanged) {
+      this.sessionDeviceTransport.clear();
+      this.sessionServerAudioServed.clear();
+    }
+    this.pageSampleSegments = [];
+    clearPinnedBrowserVoices();
     this.setFallbackNotice(null);
     this.stop();
   };
@@ -893,7 +2140,11 @@ export class TtsPlayback {
     this.inFlightShortPrefetch.clear();
     this.shortCacheBytes = 0;
     this.phonicsCache.clear();
+    this.wasmPhonicsCache.clear();
     this.phonicsCacheBytes = 0;
+    this.sessionDeviceTransport.clear();
+    this.sessionServerAudioServed.clear();
+    this.pageSampleSegments = [];
   };
 
   pause = (): void => {
@@ -954,11 +2205,17 @@ export class TtsPlayback {
     speedLimit = Infinity,
     speedScale = 1,
     bypassSessionLock = false,
+    utteranceKind?: string,
   ): Promise<void> {
     this.stop();
     const operation: Operation = {
       controller: new AbortController(),
-      voice: resolveOperationVoice(speedLimit, speedScale, bypassSessionLock),
+      voice: resolveOperationVoice(
+        speedLimit,
+        speedScale,
+        bypassSessionLock,
+        utteranceKind,
+      ),
       paused: false,
       started: false,
     };
@@ -1109,17 +2366,27 @@ export class TtsPlayback {
         let approxIdx = startWordIdx;
 
         try {
+          const targetVoiceId =
+            operation.voice.requestedVoiceId ?? operation.voice.cacheVoiceId;
           const elapsedSec = await speakWithAndroidNativeTts(remainingSlice, {
             rate: operation.voice.speed,
             pitch: 1.0,
-            gender: resolveVoiceGender(operation.voice.requestedVoiceId),
+            voiceId: targetVoiceId,
+            voiceGender: resolveVoiceGender(targetVoiceId),
             signal: operation.controller.signal,
-            onStart: () => {
+            onStart: (meta) => {
               if (
                 this.current !== operation ||
                 operation.controller.signal.aborted
               )
                 return;
+              if (meta?.voiceGenderMismatch) {
+                this.setFallbackNotice(
+                  tSpeechPlayback(
+                    "speech.playback.deviceVoiceGenderMismatchNotice",
+                  ),
+                );
+              }
               this.onState("playing");
               if (!emittedStart) {
                 emittedStart = true;
@@ -1195,32 +2462,314 @@ export class TtsPlayback {
     }
   }
 
-  private async playDeviceFallbackSpeech(
+  private async playWasmSpeech(
     operation: Operation,
     text: string,
     options: {
+      readonly wordSample?: boolean;
       readonly words?: readonly string[];
       readonly onStart?: (duration: number) => void;
       readonly onWord?: (index: number) => void;
       readonly onTime?: (time: number, duration: number) => void;
     } = {},
   ): Promise<number> {
-    if (isAndroidNativeSpeechAvailable()) {
-      try {
-        return await this.playAndroidNativeSpeech(operation, text, options);
-      } catch (error) {
-        this.ensure(operation);
-        if (isAbort(error)) throw error;
-        if (!canUseGoogleTtsFallback() || !canUseBrowserSpeechSynthesis()) {
-          throw unavailable();
+    this.ensure(operation);
+    if (!hasWasmVietnameseTts()) throw unavailable();
+    await this.waitIfPaused(operation);
+    this.ensure(operation);
+
+    const preferredGender = resolveVoiceGender(
+      operation.voice.requestedVoiceId,
+    );
+    const normalizedSpoken = normalizePhonicsSpeechTextForTts(text);
+    if (!normalizedSpoken.trim()) throw unavailable();
+
+    const isUnconfiguredHosted = isPermanentlyHostedLocalUnconfigured();
+    const markWasmUsage = () => {
+      recordTtsEngineUsage({
+        provider: "wasm_tts",
+        fallbackUsed: !isUnconfiguredHosted,
+        fallbackReason: isUnconfiguredHosted ? null : "LOCAL_TTS_UNAVAILABLE",
+        voiceId: operation.voice.requestedVoiceId,
+        voiceGender: preferredGender,
+      });
+      this.setFallbackNotice(null);
+    };
+
+    const clauses = options.wordSample
+      ? [
+          {
+            text: normalizedSpoken,
+            words: options.words,
+            wordStartIndex: 0,
+          },
+        ]
+      : splitSpokenIntoStreamingClauses(normalizedSpoken, options.words);
+
+    const synthesizeClause = async (clause: WasmStreamingClause) => {
+      const clauseText = clause.text.trim();
+      const clauseKey = JSON.stringify([
+        "wasm_tts",
+        preferredGender,
+        operation.voice.speed,
+        clauseText,
+        Boolean(options.wordSample),
+      ]);
+      const cached = this.shortCache.get(clauseKey)?.audio ?? null;
+      if (cached) {
+        return {
+          blob: cached,
+          durationSeconds: Math.max(0.25, (cached.size - 44) / (22_050 * 2)),
+        };
+      }
+      const synthesized = await this.wait(
+        operation,
+        getBrowserWasmTtsClient().synthesize(clauseText, {
+          gender: preferredGender,
+          region: operation.voice.region,
+          speed: operation.voice.speed,
+          signal: operation.controller.signal,
+        }),
+      );
+      this.ensure(operation);
+      let wavBlob = new Blob([synthesized.wavBuffer], { type: "audio/wav" });
+      if (options.wordSample) {
+        wavBlob = await this.wait(operation, prepareWordSampleAudio(wavBlob));
+      }
+      this.cacheShort(clauseKey, {
+        audio: wavBlob,
+        usedFallbackVoice: false,
+        cachedSpeed: operation.voice.speed,
+      });
+      return {
+        blob: wavBlob,
+        durationSeconds:
+          synthesized.durationSeconds > 0
+            ? synthesized.durationSeconds
+            : Math.max(0.25, (wavBlob.size - 44) / (22_050 * 2)),
+      };
+    };
+
+    if (clauses.length <= 1) {
+      const single = clauses[0] ?? {
+        text: normalizedSpoken,
+        words: options.words,
+        wordStartIndex: 0,
+      };
+      const wav = await synthesizeClause(single);
+      const timings = options.words?.length
+        ? buildProportionalWordTimings(options.words, wav.durationSeconds)
+        : undefined;
+      if (options.words?.length && timings?.length) {
+        this.recordPageSampleSegment(
+          operation,
+          wav.blob,
+          options.words,
+          timings,
+        );
+      }
+      markWasmUsage();
+
+      return this.playAudio(
+        operation,
+        wav.blob,
+        timings,
+        0,
+        (duration) => options.onStart?.(duration),
+        options.onWord,
+        options.onTime,
+        1,
+      );
+    }
+
+    markWasmUsage();
+
+    let totalElapsedSec = 0;
+    let nextClausePromise: ReturnType<typeof synthesizeClause> | null =
+      synthesizeClause(clauses[0]);
+    nextClausePromise.catch(() => undefined);
+
+    for (let cIdx = 0; cIdx < clauses.length; cIdx += 1) {
+      const clause = clauses[cIdx];
+      const currentWav = await this.wait(operation, nextClausePromise!);
+      this.ensure(operation);
+      if (cIdx + 1 < clauses.length) {
+        nextClausePromise = synthesizeClause(clauses[cIdx + 1]);
+        nextClausePromise.catch(() => undefined);
+      } else {
+        nextClausePromise = null;
+      }
+
+      await this.waitIfPaused(operation);
+      this.ensure(operation);
+
+      const clauseTimings = clause.words?.length
+        ? buildProportionalWordTimings(clause.words, currentWav.durationSeconds)
+        : undefined;
+      if (clause.words?.length && clauseTimings?.length) {
+        this.recordPageSampleSegment(
+          operation,
+          currentWav.blob,
+          clause.words,
+          clauseTimings,
+        );
+      }
+
+      const elapsedBeforeChunk = totalElapsedSec;
+      const chunkElapsed = await this.playAudio(
+        operation,
+        currentWav.blob,
+        clauseTimings,
+        0,
+        (duration) => {
+          if (cIdx === 0) {
+            options.onStart?.(duration);
+          }
+        },
+        clause.words?.length && options.onWord
+          ? (localIdx) => options.onWord?.(clause.wordStartIndex + localIdx)
+          : undefined,
+        options.onTime
+          ? (t, d) =>
+              options.onTime?.(elapsedBeforeChunk + t, elapsedBeforeChunk + d)
+          : undefined,
+        1,
+      );
+      totalElapsedSec += chunkElapsed;
+    }
+
+    return totalElapsedSec;
+  }
+
+  private async playDeviceFallbackSpeech(
+    operation: Operation,
+    text: string,
+    options: {
+      readonly wordSample?: boolean;
+      readonly words?: readonly string[];
+      readonly onStart?: (duration: number) => void;
+      readonly onWord?: (index: number) => void;
+      readonly onTime?: (time: number, duration: number) => void;
+      readonly onTransportChosen?: (
+        transport: SessionDeviceTtsTransport,
+      ) => void;
+    } = {},
+  ): Promise<number> {
+    const transportKey = this.sessionTransportKey(operation);
+    const pinnedTransport = transportKey
+      ? (getSessionDeviceTransport(transportKey) ??
+        this.sessionDeviceTransport.get(transportKey) ??
+        null)
+      : null;
+    const preferredGender = resolveVoiceGender(
+      operation.voice.requestedVoiceId,
+    );
+    const isAndroid = isAndroidNativeSpeechAvailable();
+    const androidCaps = isAndroid ? getCachedAndroidSpeechCapabilities() : null;
+    const wasmSupported = hasWasmVietnameseTts();
+    const androidGenderMismatch = Boolean(
+      androidCaps &&
+      ((preferredGender === "male" && androidCaps.hasMaleViVoice === false) ||
+        (preferredGender === "female" &&
+          androidCaps.hasFemaleViVoice === false)),
+    );
+    const tryOrder: SessionDeviceTtsTransport[] =
+      pinnedTransport === "wasm_tts"
+        ? [
+            "wasm_tts",
+            ...(isAndroid ? ["android_native" as const] : []),
+            "browser",
+          ]
+        : pinnedTransport === "android_native" &&
+            isAndroid &&
+            !androidGenderMismatch
+          ? [
+              "android_native",
+              ...(wasmSupported ? ["wasm_tts" as const] : []),
+              "browser",
+            ]
+          : isAndroid && !androidGenderMismatch
+            ? [
+                "android_native",
+                ...(wasmSupported ? ["wasm_tts" as const] : []),
+                "browser",
+              ]
+            : [
+                ...(wasmSupported ? ["wasm_tts" as const] : []),
+                ...(isAndroid ? ["android_native" as const] : []),
+                "browser",
+              ];
+
+    const allowBrowserFallback =
+      canUseGoogleTtsFallback() ||
+      (isHostedNoLiveServerTts() && hasVietnameseBrowserVoice()) ||
+      Boolean(
+        operation.voice.bypassSessionLock &&
+        operation.voice.utteranceKind === "voice_preview",
+      );
+
+    let lastError: unknown = null;
+    for (const candidate of tryOrder) {
+      this.ensure(operation);
+      if (candidate === "wasm_tts") {
+        if (!wasmSupported) continue;
+        try {
+          const elapsedSec = await this.playWasmSpeech(
+            operation,
+            text,
+            options,
+          );
+          this.pinSessionToDeviceTts(operation, "wasm_tts");
+          options.onTransportChosen?.("wasm_tts");
+          return elapsedSec;
+        } catch (error) {
+          this.ensure(operation);
+          if (
+            isAbort(error) ||
+            isNotAllowedError(error) ||
+            error instanceof PartialPlaybackError
+          ) {
+            if (isNotAllowedError(error)) {
+              this.setFallbackNotice(AUTOPLAY_BLOCKED_NOTICE);
+            }
+            throw error;
+          }
+          lastError = error;
         }
+        continue;
+      }
+      if (candidate === "android_native") {
+        if (!isAndroid) continue;
+        try {
+          const elapsedSec = await this.playAndroidNativeSpeech(
+            operation,
+            text,
+            options,
+          );
+          this.pinSessionToDeviceTts(operation, "android_native");
+          options.onTransportChosen?.("android_native");
+          return elapsedSec;
+        } catch (error) {
+          this.ensure(operation);
+          if (isAbort(error)) throw error;
+          lastError = error;
+        }
+        continue;
+      }
+      if (canUseBrowserSpeechSynthesis() && allowBrowserFallback) {
+        const elapsedSec = await this.playBrowserSpeech(
+          operation,
+          text,
+          options,
+        );
+        this.pinSessionToDeviceTts(operation, "browser");
+        options.onTransportChosen?.("browser");
+        return elapsedSec;
       }
     }
-    if (!canUseGoogleTtsFallback()) {
-      this.setFallbackNotice(getLockedVoiceUnavailableNotice());
-      throw unavailable();
-    }
-    return this.playBrowserSpeech(operation, text, options);
+    if (lastError && isNotAllowedError(lastError)) throw lastError;
+    this.setFallbackNotice(getLockedVoiceUnavailableNotice());
+    throw unavailable();
   }
 
   private async playBrowserSpeech(
@@ -1242,24 +2791,33 @@ export class TtsPlayback {
     const preferredGender = resolveVoiceGender(
       operation.voice.requestedVoiceId,
     );
-    const resolvedVoice = await resolveVietnameseBrowserVoice(
-      synth,
-      operation.controller.signal,
-      preferredGender,
-    );
+    const pinKey = `${operation.voice.sessionId ?? "__global__"}::${operation.voice.cacheVoiceId}::${preferredGender}`;
+    const { voice: resolvedVoice, genderMismatch } =
+      await resolveVietnameseBrowserVoice(
+        synth,
+        operation.controller.signal,
+        preferredGender,
+        pinKey,
+      );
     this.ensure(operation);
-    if (!resolvedVoice) {
+    if (!resolvedVoice || (genderMismatch && hasWasmVietnameseTts())) {
       this.setFallbackNotice(getLockedVoiceUnavailableNotice());
       throw unavailable();
     }
     recordTtsEngineUsage({
       provider: "browser",
       fallbackUsed: true,
-      fallbackReason: "LOCAL_TTS_UNAVAILABLE",
+      fallbackReason: genderMismatch
+        ? "BROWSER_VOICE_GENDER_MISMATCH"
+        : "LOCAL_TTS_UNAVAILABLE",
       voiceId: operation.voice.requestedVoiceId,
       voiceGender: preferredGender,
     });
-    this.setFallbackNotice(getBrowserFallbackVoiceNotice());
+    this.setFallbackNotice(
+      genderMismatch
+        ? tSpeechPlayback("speech.playback.deviceVoiceGenderMismatchNotice")
+        : getBrowserFallbackVoiceNotice(),
+    );
 
     const wordList =
       options.words && options.words.length > 0
@@ -1268,6 +2826,14 @@ export class TtsPlayback {
     const charOffsets = options.words
       ? computeWordCharOffsets(text, options.words)
       : [];
+    const allWordOffsets =
+      charOffsets.length > 0
+        ? charOffsets
+        : computeWordCharOffsets(text, wordList);
+    const finalWordCharOffset =
+      allWordOffsets.length > 0
+        ? (allWordOffsets[allWordOffsets.length - 1] ?? 0)
+        : 0;
     const msPerWord = Math.max(
       140,
       Math.round(340 / Math.max(0.5, operation.voice.speed)),
@@ -1286,6 +2852,10 @@ export class TtsPlayback {
       let startedEmitted = false;
       let speakDispatched = false;
       let sawBoundary = false;
+      let sawAnyBoundary = false;
+      let observedSynthBusy = false;
+      let postBusyIdleTicks = 0;
+      let lastBoundaryAt = 0;
       let lastWordIdx = -1;
       let lastBoundaryCharIndex = 0;
       let currentOffsetBase = 0;
@@ -1391,12 +2961,22 @@ export class TtsPlayback {
         u.rate = operation.voice.speed;
         u.voice = resolvedVoice;
         u.onstart = () => {
+          if (synth.speaking || synth.pending) {
+            observedSynthBusy = true;
+            postBusyIdleTicks = 0;
+          }
           ensureStarted();
         };
         u.onboundary = (event) => {
           if (!active()) return;
+          if (synth.speaking || synth.pending) {
+            observedSynthBusy = true;
+            postBusyIdleTicks = 0;
+          }
           ensureStarted();
           if (typeof event.charIndex === "number") {
+            sawAnyBoundary = true;
+            lastBoundaryAt = Date.now();
             const globalCharIndex = baseOffset + Math.max(0, event.charIndex);
             lastBoundaryCharIndex = Math.max(
               lastBoundaryCharIndex,
@@ -1518,7 +3098,21 @@ export class TtsPlayback {
         speakDispatched = true;
         lastWatchdogTickAt = Date.now();
         try {
+          if (
+            !operation.paused &&
+            Boolean((synth as { paused?: boolean }).paused)
+          ) {
+            try {
+              synth.resume?.();
+            } catch {
+              // Ignore browser resume error before speak
+            }
+          }
           synth.speak(activeUtterance);
+          if (synth.speaking || synth.pending) {
+            observedSynthBusy = true;
+            postBusyIdleTicks = 0;
+          }
           // If voice was paused right before speak, respect pause state
           if (operation.paused) {
             synth.pause?.();
@@ -1527,8 +3121,8 @@ export class TtsPlayback {
           finish(unavailable());
           return;
         }
-        // Watchdog guards Chrome & Android WebView bugs where `onend` (or `onstart`)
-        // is silently swallowed so reading & Quiz flows never hang permanently.
+        // Watchdog guards Chrome, Edge & Android WebView bugs where `onend` (or `onstart`)
+        // is silently swallowed so preview buttons, reading & Quiz flows never stay stuck.
         watchdogTimer = window.setInterval(() => {
           if (!active()) {
             clearTimers();
@@ -1541,6 +3135,11 @@ export class TtsPlayback {
           activeElapsedMs += delta;
 
           const synthStillBusy = Boolean(synth.speaking || synth.pending);
+          const synthPaused = Boolean((synth as { paused?: boolean }).paused);
+          if (synthStillBusy) {
+            observedSynthBusy = true;
+            postBusyIdleTicks = 0;
+          }
           if (activeElapsedMs >= maxWatchdogMs) {
             try {
               synth.cancel?.();
@@ -1548,6 +3147,38 @@ export class TtsPlayback {
               // Ignore cancel error
             }
             ensureStarted();
+            finish();
+            return;
+          }
+          // Real browser SpeechSynthesis: once speaking/pending was observed true and
+          // returns to false (unpaused), finish promptly instead of waiting several seconds.
+          if (
+            speakDispatched &&
+            observedSynthBusy &&
+            !synthStillBusy &&
+            !synthPaused
+          ) {
+            postBusyIdleTicks += 1;
+            if (postBusyIdleTicks >= 2) {
+              ensureStarted();
+              finish();
+              return;
+            }
+          }
+          // Chromium SAPI/Natural voice bug where `synth.speaking` sticks true after the
+          // final word boundary was already spoken.
+          if (
+            startedEmitted &&
+            sawAnyBoundary &&
+            lastBoundaryCharIndex >= finalWordCharOffset &&
+            lastBoundaryAt > 0 &&
+            now - lastBoundaryAt >= Math.max(900, Math.round(msPerWord * 2.5))
+          ) {
+            try {
+              synth.cancel?.();
+            } catch {
+              // Ignore cancel error
+            }
             finish();
             return;
           }
@@ -1569,7 +3200,7 @@ export class TtsPlayback {
             ensureStarted();
             finish();
           }
-        }, 250);
+        }, 150);
       };
 
       try {
@@ -1605,9 +3236,12 @@ export class TtsPlayback {
     }
     const expectedVoiceId =
       options.precomputedVoiceId?.trim() || DEFAULT_LOCAL_VOICE_ID;
+    const expectedGender = resolveVoiceGender(expectedVoiceId);
+    const activeGender = resolveVoiceGender(operation.voice.cacheVoiceId);
     if (
       operation.voice.provider !== "local" ||
-      operation.voice.cacheVoiceId !== expectedVoiceId
+      operation.voice.cacheVoiceId !== expectedVoiceId ||
+      expectedGender !== activeGender
     ) {
       return false;
     }
@@ -1694,20 +3328,36 @@ export class TtsPlayback {
       readonly coaching?: boolean;
       readonly wordSample?: boolean;
       readonly speedScale?: number;
+      readonly bypassSessionLock?: boolean;
+      readonly cacheScope?: TtsCacheScope | null;
+      readonly ephemeral?: boolean;
       readonly signal?: AbortSignal;
     } = {},
   ): Promise<void> => {
     if (typeof this.speech.synthesize !== "function") return;
     if (options.signal?.aborted) return;
+    const isEphemeral = Boolean(
+      options.ephemeral || this.defaultCacheContext?.ephemeral,
+    );
+    if (isEphemeral) return;
     const wordSample = Boolean(options.wordSample);
     const spokenText = wordSample
       ? normalizeVietnameseWord(text)
       : text.normalize("NFC");
     if (!spokenText.trim()) return;
-    const voice = resolveOperationVoice(Infinity, options.speedScale ?? 1);
+    const voice = resolveOperationVoice(
+      Infinity,
+      options.speedScale ?? 1,
+      Boolean(
+        options.bypassSessionLock ||
+        this.defaultCacheContext?.bypassSessionLock,
+      ),
+    );
     const hasCacheTarget = Boolean(
       options.coaching ||
       options.wordSample ||
+      options.cacheScope === "CATALOG" ||
+      options.cacheScope === "COACHING" ||
       this.defaultCacheContext?.bookId ||
       this.defaultCacheContext?.pageId ||
       this.defaultCacheContext?.pageRevisionId,
@@ -1751,6 +3401,7 @@ export class TtsPlayback {
             voiceId: voice.requestedVoiceId ?? undefined,
             speed: voice.speed,
             wordSample,
+            ...(voice.bypassSessionLock ? { bypassSessionLock: true } : {}),
             ...cacheMeta,
             signal: options.signal,
           });
@@ -1787,6 +3438,298 @@ export class TtsPlayback {
     }
   };
 
+  prefetchPhonics = async (
+    lesson: SupportedPhonicsLessonPlan,
+    options: PhonicsPlayOptions = {},
+  ): Promise<void> => {
+    if (!lesson.steps.length) return;
+    if (options.signal?.aborted) return;
+    const isEphemeral = Boolean(
+      options.ephemeral || this.defaultCacheContext?.ephemeral,
+    );
+    if (isEphemeral) return;
+
+    const voice = resolveOperationVoice(
+      Infinity,
+      options.speedScale ?? 1,
+      Boolean(
+        options.bypassSessionLock ||
+        this.defaultCacheContext?.bypassSessionLock,
+      ),
+      "phonics_lesson",
+    );
+    const preferredGender = resolveVoiceGender(
+      voice.requestedVoiceId ?? voice.cacheVoiceId,
+    );
+    const isPrivateBook = Boolean(
+      options.isPrivateBook ?? this.defaultCacheContext?.isPrivateBook,
+    );
+    const hasPhonicsCacheTarget =
+      !isPrivateBook &&
+      Boolean(
+        options.bookId ||
+        options.pageId ||
+        options.pageRevisionId ||
+        options.cacheScope === "CATALOG" ||
+        options.cacheScope === "COACHING" ||
+        this.defaultCacheContext?.bookId ||
+        this.defaultCacheContext?.pageId ||
+        this.defaultCacheContext?.pageRevisionId,
+      );
+
+    const activeSid = !voice.bypassSessionLock
+      ? (voice.sessionId ?? getActiveSessionVoiceLock()?.sessionId ?? null)
+      : null;
+    const transportKey = activeSid
+      ? `${activeSid}::${voice.cacheVoiceId}`
+      : null;
+    const pinnedTransport = transportKey
+      ? (getSessionDeviceTransport(transportKey) ??
+        this.sessionDeviceTransport.get(transportKey) ??
+        null)
+      : null;
+
+    const health =
+      getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+    const hasLiveServerTts = Boolean(
+      (health?.local.available && health?.local.tts_ready) ||
+      hasPermittedCloudServerTts(health, voice),
+    );
+
+    const wasmAvailable =
+      !isAndroidNativeSpeechAvailable() &&
+      hasWasmVietnameseTts() &&
+      pinnedTransport !== "browser" &&
+      pinnedTransport !== "android_native";
+    const wasmClient = wasmAvailable ? getBrowserWasmTtsClient() : null;
+    const wasmReady = Boolean(wasmClient?.isReady(preferredGender));
+
+    const useDeviceWasmPath =
+      Boolean(pinnedTransport) ||
+      shouldSkipBackendTtsForVoice(voice, hasPhonicsCacheTarget, {
+        isPrivateBook,
+        isPhonics: true,
+      }) ||
+      (!hasLiveServerTts && wasmReady);
+
+    if (useDeviceWasmPath) {
+      if (!wasmClient || !wasmReady) return;
+      const streamClient = wasmClient as unknown as WasmPhonicsStreamClientLike;
+      if (typeof streamClient.synthesizePhonicsStream !== "function") return;
+      const wasmStepsKey = buildWasmPhonicsStepsCacheKey(
+        preferredGender,
+        voice.region,
+        voice.speed,
+        lesson.steps,
+      );
+      const existingCached = getSharedWasmPhonicsEntry(wasmStepsKey);
+      if (existingCached?.complete) return;
+
+      const inFlightKey = `wasm::${wasmStepsKey}`;
+      const existingTask = SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey);
+      if (existingTask) {
+        await existingTask;
+        return;
+      }
+
+      const task = (async () => {
+        try {
+          await streamClient.synthesizePhonicsStream!(
+            lesson.steps.map((s) => ({
+              index: s.index,
+              kind: s.kind,
+              spokenText: s.spokenText.normalize("NFC"),
+              pauseAfterMs: s.pauseAfterMs,
+            })),
+            {
+              gender: preferredGender,
+              region: voice.region,
+              speed: voice.speed,
+              priority: "low",
+              signal: options.signal,
+              onStepReady: (evt) => {
+                if (options.signal?.aborted) return;
+                upsertSharedWasmPhonicsStep(
+                  wasmStepsKey,
+                  lesson.steps.length,
+                  evt.sequenceIndex,
+                  {
+                    stepIndex: evt.stepIndex,
+                    blob: new Blob([evt.wavBuffer], { type: "audio/wav" }),
+                    durationSeconds: evt.durationSeconds,
+                    pauseAfterMs: evt.pauseAfterMs,
+                  },
+                );
+              },
+            },
+          );
+        } catch {
+          // Best-effort warmup only; never disturb active playback.
+        }
+      })();
+      SHARED_IN_FLIGHT_PHONICS_PREFETCH.set(inFlightKey, task);
+      try {
+        await task;
+      } finally {
+        if (SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey) === task) {
+          SHARED_IN_FLIGHT_PHONICS_PREFETCH.delete(inFlightKey);
+        }
+      }
+      return;
+    }
+
+    if (options.deviceWasmOnly) return;
+    if (typeof this.speech.synthesizePhonics !== "function") return;
+    if (!hasLiveServerTts) return;
+
+    const phonicsKey = buildBackendPhonicsCacheKey(voice, lesson.steps);
+    if (
+      this.phonicsCache.has(phonicsKey) ||
+      getSharedBackendPhonics(phonicsKey)
+    ) {
+      return;
+    }
+
+    const inFlightKey = `backend::${phonicsKey}`;
+    const existingTask = SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey);
+    if (existingTask) {
+      await existingTask;
+      return;
+    }
+
+    const normalizedSteps = lesson.steps.map((s) => ({
+      id: s.id,
+      spokenText: s.spokenText.normalize("NFC"),
+      pauseAfterMs: s.pauseAfterMs,
+    }));
+    const hasPrivateContextStep = lesson.steps.some(
+      (s) => s.kind === "context_phrase",
+    );
+    const phonicsCacheMeta = this.resolveCacheMeta(
+      hasPrivateContextStep
+        ? options
+        : {
+            ...options,
+            coaching: true,
+            cacheScope: "COACHING",
+            isPrivateBook: false,
+          },
+      options.cacheScope ?? "COACHING",
+      true,
+    );
+
+    const task = (async () => {
+      try {
+        const synthesized = await this.speech.synthesizePhonics!(
+          normalizedSteps,
+          {
+            voiceId: voice.requestedVoiceId ?? undefined,
+            speed: voice.speed,
+            ...(voice.bypassSessionLock ? { bypassSessionLock: true } : {}),
+            ...phonicsCacheMeta,
+            signal: options.signal,
+          },
+        );
+        if (options.signal?.aborted) return;
+        this.cachePhonics(phonicsKey, synthesized);
+        setSharedBackendPhonics(phonicsKey, synthesized);
+      } catch {
+        // Best-effort warmup only; never disturb active playback.
+      }
+    })();
+    SHARED_IN_FLIGHT_PHONICS_PREFETCH.set(inFlightKey, task);
+    try {
+      await task;
+    } finally {
+      if (SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey) === task) {
+        SHARED_IN_FLIGHT_PHONICS_PREFETCH.delete(inFlightKey);
+      }
+    }
+  };
+
+  private async tryPlayBundledStaticVoicePreview(
+    operation: Operation,
+    options: {
+      readonly utteranceKind?: string;
+      readonly bypassSessionLock?: boolean;
+      readonly onPlay?: (duration: number) => void;
+      readonly onTimeUpdate?: (currentTime: number, duration: number) => void;
+      readonly onWordChange?: (index: number) => void;
+      readonly onEnded?: () => void;
+    },
+    words?: readonly string[],
+    canMapWords = false,
+  ): Promise<boolean> {
+    if (
+      options.utteranceKind !== "voice_preview" ||
+      !operation.voice.bypassSessionLock ||
+      operation.voice.provider !== "local" ||
+      !/^local_(?:north|central|south)_[a-z_]+$/.test(
+        operation.voice.cacheVoiceId,
+      ) ||
+      typeof window === "undefined" ||
+      typeof fetch !== "function" ||
+      (process.env.NODE_ENV === "test" &&
+        typeof (fetch as { mock?: unknown }).mock === "undefined")
+    ) {
+      return false;
+    }
+    try {
+      const origin = window.location?.origin ?? "";
+      if (!origin.startsWith("http://") && !origin.startsWith("https://")) {
+        return false;
+      }
+      const previewUrl = `${origin}/audio/voice-previews/${operation.voice.cacheVoiceId}.mp3`;
+      const blob = await fetchPrecomputedCatalogAudio(
+        previewUrl,
+        operation.controller.signal,
+      );
+      this.ensure(operation);
+      if (!blob) return false;
+      recordTtsEngineUsage({
+        provider: "catalog_cache",
+        fallbackUsed: false,
+        fallbackReason: null,
+        voiceId: operation.voice.requestedVoiceId,
+        voiceGender: resolveVoiceGender(operation.voice.requestedVoiceId),
+      });
+      this.setFallbackNotice(null);
+      const rate = computeEffectivePlaybackRate(operation.voice.speed, 1.0);
+      const timings =
+        words && words.length > 0
+          ? buildProportionalWordTimings(
+              words,
+              Math.max(1.2, (blob.size * 8) / 64_000),
+            )
+          : undefined;
+      await this.playAudio(
+        operation,
+        blob,
+        timings,
+        0,
+        (duration) => this.started(operation, () => options.onPlay?.(duration)),
+        timings
+          ? (index) => {
+              if (canMapWords) options.onWordChange?.(index);
+            }
+          : undefined,
+        options.onTimeUpdate
+          ? (time, duration) => options.onTimeUpdate?.(time, duration)
+          : undefined,
+        rate,
+      );
+      this.ensure(operation);
+      options.onEnded?.();
+      return true;
+    } catch (err) {
+      this.ensure(operation);
+      if (isAbort(err) || isNotAllowedError(err)) {
+        throw err;
+      }
+      return false;
+    }
+  }
+
   play = (text: string, options: SpeechPlayOptions = {}): Promise<void> =>
     this.run(
       async (operation) => {
@@ -1814,8 +3757,62 @@ export class TtsPlayback {
           this.auditUtterance(operation, kind, spokenText, served);
         };
 
-        // Tier 1: Precomputed verified-catalog MP3 URL (gated strictly to DEFAULT_LOCAL_VOICE_ID & public books).
-        if (this.canUsePrecomputedCatalogUrl(operation, options, false)) {
+        const isEphemeral = Boolean(
+          options.ephemeral || this.defaultCacheContext?.ephemeral,
+        );
+        if (
+          !isEphemeral &&
+          options.wordSample &&
+          (await this.tryPlayTier0WordSlice(operation, spokenText, options))
+        ) {
+          recordActualUtterance({
+            provider: operation.voice.provider,
+            voiceId: operation.voice.cacheVoiceId,
+          });
+          return;
+        }
+
+        if (
+          !isStaticVoicePreviewEnabled() &&
+          (!getBrowserOnlineStatus() ||
+            isPermanentlyHostedLocalUnconfigured()) &&
+          BUNDLED_PREVIEW_GREETING_RE.test(spokenText.trim()) &&
+          (await this.tryPlayBundledStaticVoicePreview(operation, options))
+        ) {
+          recordActualUtterance({
+            provider: "local",
+            voiceId: operation.voice.cacheVoiceId,
+          });
+          return;
+        }
+
+        const dynamicUncached = isDynamicUncachedPrompt(spokenText, options);
+        const hasCacheTarget =
+          !isEphemeral &&
+          !dynamicUncached &&
+          Boolean(
+            options.precomputedAudioUrl ||
+            options.bookId ||
+            options.pageId ||
+            options.pageRevisionId ||
+            options.coaching ||
+            options.wordSample ||
+            options.cacheScope === "CATALOG" ||
+            options.cacheScope === "COACHING" ||
+            this.defaultCacheContext?.bookId ||
+            this.defaultCacheContext?.pageId ||
+            this.defaultCacheContext?.pageRevisionId,
+          );
+        let useBrowserFallback =
+          this.isSessionPinnedToDeviceTts(operation) ||
+          shouldSkipBackendTtsForBrowserFallback(operation, hasCacheTarget);
+
+        // Tier 1: Precomputed verified-catalog MP3 URL (gated strictly to matching locked voice & public books
+        // and skipped when the session is pinned to on-device TTS so voice never mismatches phonics/guidance).
+        if (
+          !useBrowserFallback &&
+          this.canUsePrecomputedCatalogUrl(operation, options, false)
+        ) {
           const precomputedBlob = await fetchPrecomputedCatalogAudio(
             options.precomputedAudioUrl!,
             operation.controller.signal,
@@ -1834,6 +3831,7 @@ export class TtsPlayback {
               voiceId:
                 options.precomputedVoiceId?.trim() || DEFAULT_LOCAL_VOICE_ID,
             });
+            this.markSessionServerAudioServed(operation);
             this.setFallbackNotice(null);
             try {
               const precomputedPlaybackRate = computeEffectivePlaybackRate(
@@ -1872,20 +3870,8 @@ export class TtsPlayback {
           }
         }
 
-        const hasCacheTarget = Boolean(
-          options.bookId ||
-          options.pageId ||
-          options.pageRevisionId ||
-          options.coaching ||
-          options.wordSample ||
-          options.cacheScope === "CATALOG" ||
-          options.cacheScope === "COACHING" ||
-          this.defaultCacheContext?.bookId ||
-          this.defaultCacheContext?.pageId ||
-          this.defaultCacheContext?.pageRevisionId,
-        );
-
         let elapsed = 0;
+        let completedChunks = 0;
         const chunks = this.splitShortChunks(
           spokenText,
           operation.voice,
@@ -1914,19 +3900,23 @@ export class TtsPlayback {
             ]);
           const shortKey = makeKey();
           const cachedShort =
-            audioFormat === undefined
-              ? this.shortCache.get(shortKey)
-              : undefined;
+            !isEphemeral && audioFormat === undefined
+              ? this.findShortCacheEntry(
+                  operation.voice,
+                  normalized,
+                  Boolean(options.wordSample),
+                )
+              : null;
           if (cachedShort) {
             return {
               audio: cachedShort.audio,
               usedFallbackVoice: cachedShort.usedFallbackVoice,
               cachedSpeed: cachedShort.cachedSpeed,
-              key: shortKey,
+              key: cachedShort.key,
             };
           }
           const pendingPrefetch =
-            audioFormat === undefined
+            !isEphemeral && audioFormat === undefined
               ? this.inFlightShortPrefetch.get(shortKey)
               : undefined;
           if (pendingPrefetch) {
@@ -1946,78 +3936,126 @@ export class TtsPlayback {
             options.wordSample ? "CATALOG" : "COACHING",
             true,
           );
+          const sharedInFlightResolver: {
+            resolve:
+              | ((
+                  val: {
+                    readonly audio: Blob;
+                    readonly usedFallbackVoice: boolean;
+                    readonly cachedSpeed: number | null;
+                  } | null,
+                ) => void)
+              | null;
+          } = { resolve: null };
+          let sharedInFlightPromise: Promise<{
+            readonly audio: Blob;
+            readonly usedFallbackVoice: boolean;
+            readonly cachedSpeed: number | null;
+          } | null> | null = null;
+          if (audioFormat === undefined) {
+            sharedInFlightPromise = new Promise((resolve) => {
+              sharedInFlightResolver.resolve = resolve;
+            });
+            this.inFlightShortPrefetch.set(shortKey, sharedInFlightPromise);
+          }
           let source: Blob;
           let forcedFallbackVoice = false;
           try {
-            source = await this.wait(
-              operation,
-              this.speech.synthesize(normalized, {
-                voiceId: operation.voice.requestedVoiceId ?? undefined,
-                speed: operation.voice.speed,
-                wordSample: Boolean(options.wordSample),
-                ...(audioFormat ? { audioFormat } : {}),
-                ...(operation.voice.bypassSessionLock
-                  ? { bypassSessionLock: true }
-                  : {}),
-                ...cacheMeta,
-                signal: operation.controller.signal,
-              }),
-            );
-          } catch (error) {
-            this.ensure(operation);
-            if (isAbort(error)) throw error;
-            if (shouldRetryBackendWithGoogleTts(operation, error)) {
-              if (operation.voice.sessionId) {
-                approveSessionVoiceSwitch(operation.voice.sessionId);
-              }
-              const googleVoiceId = mapLocalVoiceToGoogleBackup(
-                operation.voice.requestedVoiceId,
-                operation.voice.region,
-              );
+            try {
               source = await this.wait(
                 operation,
                 this.speech.synthesize(normalized, {
-                  voiceId: googleVoiceId,
+                  voiceId: operation.voice.requestedVoiceId ?? undefined,
                   speed: operation.voice.speed,
                   wordSample: Boolean(options.wordSample),
                   ...(audioFormat ? { audioFormat } : {}),
                   ...(operation.voice.bypassSessionLock
                     ? { bypassSessionLock: true }
                     : {}),
+                  ...(operation.voice.utteranceKind === "voice_preview"
+                    ? { timeoutMs: resolveVoicePreviewTimeoutMs() }
+                    : {}),
                   ...cacheMeta,
                   signal: operation.controller.signal,
                 }),
               );
+            } catch (error) {
               this.ensure(operation);
-              this.promoteOperationToGoogleVoice(operation, googleVoiceId);
-              forcedFallbackVoice = true;
-            } else {
-              throw error;
+              if (isAbort(error)) throw error;
+              if (
+                completedChunks === 0 &&
+                shouldRetryBackendWithGoogleTts(operation, error)
+              ) {
+                if (operation.voice.sessionId) {
+                  approveSessionVoiceSwitch(operation.voice.sessionId);
+                }
+                const googleVoiceId = mapLocalVoiceToGoogleBackup(
+                  operation.voice.requestedVoiceId,
+                  operation.voice.region,
+                );
+                source = await this.wait(
+                  operation,
+                  this.speech.synthesize(normalized, {
+                    voiceId: googleVoiceId,
+                    speed: operation.voice.speed,
+                    wordSample: Boolean(options.wordSample),
+                    ...(audioFormat ? { audioFormat } : {}),
+                    ...(operation.voice.bypassSessionLock
+                      ? { bypassSessionLock: true }
+                      : {}),
+                    ...cacheMeta,
+                    signal: operation.controller.signal,
+                  }),
+                );
+                this.ensure(operation);
+                this.promoteOperationToGoogleVoice(operation, googleVoiceId);
+                forcedFallbackVoice = true;
+              } else {
+                throw error;
+              }
+            }
+            this.ensure(operation);
+            const resolvedKey = makeKey();
+            const sourceMeta = getSynthesizedAudioMeta(source);
+            const cachedSpeed = sourceMeta?.cachedSpeed ?? null;
+            const usedFallbackVoice =
+              forcedFallbackVoice || Boolean(sourceMeta?.usedFallbackVoice);
+            if (options.wordSample) {
+              source = await this.wait(
+                operation,
+                prepareWordSampleAudio(source),
+              );
+              if (sourceMeta) {
+                setSynthesizedAudioMeta(source, sourceMeta);
+              }
+            }
+            const cachedEntry = {
+              audio: source,
+              usedFallbackVoice,
+              cachedSpeed,
+            };
+            if (!isEphemeral) {
+              this.cacheShort(resolvedKey, cachedEntry);
+            }
+            sharedInFlightResolver.resolve?.(
+              !isEphemeral && resolvedKey === shortKey ? cachedEntry : null,
+            );
+            sharedInFlightResolver.resolve = null;
+            return {
+              audio: source,
+              usedFallbackVoice,
+              cachedSpeed,
+              key: resolvedKey,
+            };
+          } finally {
+            sharedInFlightResolver.resolve?.(null);
+            if (
+              sharedInFlightPromise &&
+              this.inFlightShortPrefetch.get(shortKey) === sharedInFlightPromise
+            ) {
+              this.inFlightShortPrefetch.delete(shortKey);
             }
           }
-          this.ensure(operation);
-          const resolvedKey = makeKey();
-          const sourceMeta = getSynthesizedAudioMeta(source);
-          const cachedSpeed = sourceMeta?.cachedSpeed ?? null;
-          const usedFallbackVoice =
-            forcedFallbackVoice || Boolean(sourceMeta?.usedFallbackVoice);
-          if (options.wordSample) {
-            source = await this.wait(operation, prepareWordSampleAudio(source));
-            if (sourceMeta) {
-              setSynthesizedAudioMeta(source, sourceMeta);
-            }
-          }
-          this.cacheShort(resolvedKey, {
-            audio: source,
-            usedFallbackVoice,
-            cachedSpeed,
-          });
-          return {
-            audio: source,
-            usedFallbackVoice,
-            cachedSpeed,
-            key: resolvedKey,
-          };
         };
 
         let nextPrefetch: Promise<{
@@ -2026,10 +4064,126 @@ export class TtsPlayback {
           cachedSpeed: number | null;
           key: string;
         }> | null = null;
-        let useBrowserFallback = shouldSkipBackendTtsForBrowserFallback(
-          operation,
-          hasCacheTarget,
-        );
+
+        const staticPreview: StaticVoicePreviewEntry | null =
+          !isEphemeral &&
+          !options.wordSample &&
+          operation.voice.provider === "local" &&
+          isStaticVoicePreviewEnabled()
+            ? resolveStaticVoicePreview(
+                operation.voice.requestedVoiceId ??
+                  operation.voice.cacheVoiceId,
+                spokenText,
+              )
+            : null;
+        if (
+          staticPreview &&
+          !this.findShortCacheEntry(
+            operation.voice,
+            spokenText.normalize("NFC"),
+            false,
+          )
+        ) {
+          const playStaticPreviewBlob = async (blob: Blob): Promise<void> => {
+            recordTtsEngineUsage({
+              provider: "local",
+              fallbackUsed: false,
+              fallbackReason: null,
+              voiceId: staticPreview.voiceId,
+              voiceGender: resolveVoiceGender(staticPreview.voiceId),
+            });
+            recordActualUtterance({
+              provider: "local",
+              voiceId: staticPreview.voiceId,
+              region: staticPreview.region,
+              modelVersion: staticPreview.modelVersion,
+            });
+            this.setFallbackNotice(null);
+            const playbackRate = computeEffectivePlaybackRate(
+              operation.voice.speed,
+              staticPreview.cachedSpeed,
+            );
+            await this.playAudio(
+              operation,
+              blob,
+              undefined,
+              0,
+              (duration) =>
+                this.started(operation, () => options.onPlay?.(duration)),
+              undefined,
+              (time, duration) => options.onTimeUpdate?.(time, duration),
+              playbackRate,
+            );
+            this.ensure(operation);
+            options.onEnded?.();
+          };
+
+          if (this.shouldUseImmediateOfflineStaticPreview(operation.voice)) {
+            const staticBlob = await this.wait(
+              operation,
+              fetchStaticVoicePreviewBlob(
+                staticPreview,
+                operation.controller.signal,
+              ),
+            );
+            this.ensure(operation);
+            if (staticBlob) {
+              await playStaticPreviewBlob(staticBlob);
+              return;
+            }
+          } else {
+            const staticBlobPromise =
+              fetchStaticVoicePreviewBlob(staticPreview);
+            const backendPreviewPromise = fetchChunk(spokenText);
+            backendPreviewPromise.catch(() => undefined);
+            const raceOutcome = await this.raceBackendWithStaticPreview(
+              backendPreviewPromise,
+              operation.controller.signal,
+            );
+            this.ensure(operation);
+            if (raceOutcome.kind === "backend") {
+              const servedMeta = getSynthesizedAudioMeta(
+                raceOutcome.value.audio,
+              );
+              if (!servedMeta) {
+                recordTtsEngineUsage({
+                  provider: "local",
+                  fallbackUsed: raceOutcome.value.usedFallbackVoice,
+                  fallbackReason: null,
+                  voiceId: staticPreview.voiceId,
+                  voiceGender: resolveVoiceGender(staticPreview.voiceId),
+                });
+              }
+              useBrowserFallback = false;
+              nextPrefetch = Promise.resolve(raceOutcome.value);
+            } else if (raceOutcome.kind === "backend_error") {
+              if (
+                isAbort(raceOutcome.error) ||
+                isAuthOrValidationError(raceOutcome.error)
+              ) {
+                throw raceOutcome.error;
+              }
+              recordIfLocalUnconfiguredError(raceOutcome.error);
+              const staticBlob = await this.wait(operation, staticBlobPromise);
+              this.ensure(operation);
+              if (staticBlob) {
+                await playStaticPreviewBlob(staticBlob);
+                return;
+              }
+              nextPrefetch = Promise.reject(raceOutcome.error);
+              nextPrefetch.catch(() => undefined);
+            } else {
+              const staticBlob = await this.wait(operation, staticBlobPromise);
+              this.ensure(operation);
+              if (staticBlob) {
+                await playStaticPreviewBlob(staticBlob);
+                return;
+              }
+              nextPrefetch = backendPreviewPromise;
+              useBrowserFallback = false;
+            }
+          }
+        }
 
         for (let idx = 0; idx < chunks.length; idx += 1) {
           const chunk = chunks[idx];
@@ -2041,22 +4195,38 @@ export class TtsPlayback {
             options.onTimeUpdate?.(elapsed + time, elapsed + duration);
 
           if (useBrowserFallback) {
-            recordActualUtterance({
-              provider: isAndroidNativeSpeechAvailable()
-                ? "android_native"
-                : "browser",
-              voiceId: isAndroidNativeSpeechAvailable()
-                ? "android_vi_vn"
-                : operation.voice.cacheVoiceId,
-            });
+            if (
+              completedChunks === 0 &&
+              (await this.tryPlayBundledStaticVoicePreview(operation, options))
+            ) {
+              return;
+            }
             elapsed += await this.playDeviceFallbackSpeech(
               operation,
               chunk.text,
               {
+                wordSample: Boolean(options.wordSample),
                 onStart,
                 onTime,
+                onTransportChosen: (transport) => {
+                  recordActualUtterance({
+                    provider:
+                      transport === "wasm_tts"
+                        ? "wasm_tts"
+                        : transport === "android_native"
+                          ? "android_native"
+                          : transport === "browser"
+                            ? "browser"
+                            : operation.voice.provider,
+                    voiceId:
+                      transport === "android_native"
+                        ? "android_vi_vn"
+                        : operation.voice.cacheVoiceId,
+                  });
+                },
               },
             );
+            completedChunks += 1;
             continue;
           }
 
@@ -2074,24 +4244,49 @@ export class TtsPlayback {
             nextPrefetch = null;
             this.ensure(operation);
             if (isAbort(error)) throw error;
+            recordIfLocalUnconfiguredError(error);
+            if (
+              completedChunks === 0 &&
+              Boolean(options.bypassSessionLock) &&
+              BUNDLED_PREVIEW_GREETING_RE.test(spokenText.trim()) &&
+              isTechnicalServerOutage(error) &&
+              (await this.tryPlayBundledStaticVoicePreview(operation, options))
+            ) {
+              recordActualUtterance({
+                provider: "local",
+                voiceId: operation.voice.cacheVoiceId,
+              });
+              return;
+            }
             if (canUseAllowedDeviceFallbackTts(operation, error)) {
               useBrowserFallback = true;
-              recordActualUtterance({
-                provider: isAndroidNativeSpeechAvailable()
-                  ? "android_native"
-                  : "browser",
-                voiceId: isAndroidNativeSpeechAvailable()
-                  ? "android_vi_vn"
-                  : operation.voice.cacheVoiceId,
-              });
+              this.pinSessionToDeviceTts(operation);
               elapsed += await this.playDeviceFallbackSpeech(
                 operation,
                 chunk.text,
                 {
+                  wordSample: Boolean(options.wordSample),
                   onStart,
                   onTime,
+                  onTransportChosen: (transport) => {
+                    recordActualUtterance({
+                      provider:
+                        transport === "wasm_tts"
+                          ? "wasm_tts"
+                          : transport === "android_native"
+                            ? "android_native"
+                            : transport === "browser"
+                              ? "browser"
+                              : operation.voice.provider,
+                      voiceId:
+                        transport === "android_native"
+                          ? "android_vi_vn"
+                          : operation.voice.cacheVoiceId,
+                    });
+                  },
                 },
               );
+              completedChunks += 1;
               continue;
             }
             this.setFallbackNotice(getLockedVoiceUnavailableNotice());
@@ -2099,6 +4294,7 @@ export class TtsPlayback {
           }
 
           const servedMeta = getSynthesizedAudioMeta(fetched.audio);
+          this.markSessionServerAudioServed(operation);
           recordActualUtterance({
             provider: servedMeta?.provider ?? operation.voice.provider,
             voiceId:
@@ -2133,6 +4329,7 @@ export class TtsPlayback {
               onTime,
               playbackRate,
             );
+            completedChunks += 1;
           } catch (error) {
             this.ensure(operation);
             if (isAbort(error) || error instanceof PartialPlaybackError)
@@ -2179,6 +4376,7 @@ export class TtsPlayback {
                   onTime,
                   wavPlaybackRate,
                 );
+                completedChunks += 1;
                 continue;
               } catch (wavError) {
                 this.ensure(operation);
@@ -2205,7 +4403,11 @@ export class TtsPlayback {
       },
       Infinity,
       options.speedScale,
-      Boolean(options.bypassSessionLock),
+      Boolean(
+        options.bypassSessionLock ||
+        this.defaultCacheContext?.bypassSessionLock,
+      ),
+      options.utteranceKind,
     );
 
   playPhonicsLesson = (
@@ -2233,19 +4435,544 @@ export class TtsPlayback {
           );
         };
 
+        const isEphemeral = Boolean(
+          options.ephemeral || this.defaultCacheContext?.ephemeral,
+        );
         const playPhonicsViaBrowser = async () => {
-          recordPhonicsUtterance({
-            provider: isAndroidNativeSpeechAvailable()
-              ? "android_native"
-              : "browser",
-            voiceId: isAndroidNativeSpeechAvailable()
-              ? "android_vi_vn"
-              : operation.voice.cacheVoiceId,
-          });
+          const preferredGender = resolveVoiceGender(
+            operation.voice.requestedVoiceId,
+          );
+          const transportKey = this.sessionTransportKey(operation);
+          const pinnedTransport = transportKey
+            ? (getSessionDeviceTransport(transportKey) ??
+              this.sessionDeviceTransport.get(transportKey) ??
+              null)
+            : null;
+          const canTrySingleWavWasm =
+            !isAndroidNativeSpeechAvailable() &&
+            hasWasmVietnameseTts() &&
+            pinnedTransport !== "browser" &&
+            pinnedTransport !== "android_native";
+
+          if (canTrySingleWavWasm) {
+            const wasmClient = getBrowserWasmTtsClient();
+            const streamClient =
+              wasmClient as unknown as WasmPhonicsStreamClientLike;
+            const wasmStepsKey = buildWasmPhonicsStepsCacheKey(
+              preferredGender,
+              operation.voice.region,
+              operation.voice.speed,
+              lesson.steps,
+            );
+            const coreWasmSteps = lesson.steps.filter(
+              (s) => s.kind !== "context_phrase",
+            );
+            const hasTrailingContextStep =
+              coreWasmSteps.length > 0 &&
+              coreWasmSteps.length < lesson.steps.length &&
+              lesson.steps
+                .slice(coreWasmSteps.length)
+                .every((s) => s.kind === "context_phrase");
+            const coreWasmStepsKey = hasTrailingContextStep
+              ? buildWasmPhonicsStepsCacheKey(
+                  preferredGender,
+                  operation.voice.region,
+                  operation.voice.speed,
+                  coreWasmSteps,
+                )
+              : null;
+            const recordWasmPhonicsUsage = () => {
+              const isUnconfiguredHosted =
+                isPermanentlyHostedLocalUnconfigured();
+              this.pinSessionToDeviceTts(operation, "wasm_tts");
+              recordTtsEngineUsage({
+                provider: "wasm_tts",
+                fallbackUsed: !isUnconfiguredHosted,
+                fallbackReason: isUnconfiguredHosted
+                  ? null
+                  : "LOCAL_TTS_UNAVAILABLE",
+                voiceId: operation.voice.requestedVoiceId,
+                voiceGender: preferredGender,
+              });
+              recordPhonicsUtterance({
+                provider: "wasm_tts",
+                voiceId: operation.voice.cacheVoiceId,
+              });
+              this.setFallbackNotice(null);
+            };
+            const waitCancellableStepPause = async (pauseAfterMs: number) => {
+              const pauseMs = Math.min(240, Math.max(100, pauseAfterMs));
+              await this.wait(
+                operation,
+                new Promise<void>((resolve) => {
+                  window.setTimeout(resolve, pauseMs);
+                }),
+              );
+              await this.waitIfPaused(operation);
+              this.ensure(operation);
+            };
+
+            const cachedStepsEntry = isEphemeral
+              ? null
+              : getSharedWasmPhonicsEntry(wasmStepsKey);
+
+            // Fast path 1: Complete lesson already in SHARED_WASM_PHONICS_STEPS_CACHE (<20ms start)
+            if (
+              cachedStepsEntry &&
+              cachedStepsEntry.complete &&
+              cachedStepsEntry.steps.length === lesson.steps.length &&
+              cachedStepsEntry.steps.every((item) => item !== undefined)
+            ) {
+              try {
+                recordWasmPhonicsUsage();
+                const totalEstimatedDuration = cachedStepsEntry.steps.reduce(
+                  (sum, item) => sum + (item?.durationSeconds ?? 0),
+                  0,
+                );
+                let cachedElapsed = 0;
+                let playNotified = false;
+                for (let sIdx = 0; sIdx < lesson.steps.length; sIdx += 1) {
+                  await this.waitIfPaused(operation);
+                  this.ensure(operation);
+                  const step = lesson.steps[sIdx];
+                  const stepAudio = cachedStepsEntry.steps[sIdx]!;
+                  options.onStepChange?.(step.index, step);
+                  const playedDur = await this.playAudio(
+                    operation,
+                    stepAudio.blob,
+                    undefined,
+                    0,
+                    (duration) =>
+                      this.started(operation, () => {
+                        if (!playNotified) {
+                          playNotified = true;
+                          options.onPlay?.(
+                            totalEstimatedDuration > 0
+                              ? totalEstimatedDuration
+                              : duration,
+                          );
+                        }
+                      }),
+                    undefined,
+                    (currentTime, duration) => {
+                      options.onTimeUpdate?.(
+                        cachedElapsed + currentTime,
+                        Math.max(
+                          totalEstimatedDuration,
+                          cachedElapsed + duration,
+                        ),
+                      );
+                    },
+                    1,
+                  );
+                  cachedElapsed +=
+                    playedDur > 0 ? playedDur : stepAudio.durationSeconds;
+                  if (sIdx < lesson.steps.length - 1) {
+                    await waitCancellableStepPause(step.pauseAfterMs);
+                  }
+                }
+                this.ensure(operation);
+                options.onEnded?.();
+                return;
+              } catch (cachedWasmErr) {
+                this.ensure(operation);
+                if (
+                  isAbort(cachedWasmErr) ||
+                  isNotAllowedError(cachedWasmErr) ||
+                  cachedWasmErr instanceof PartialPlaybackError
+                ) {
+                  throw cachedWasmErr;
+                }
+                // Evict corrupted cached entry and fall through to live synthesis.
+                SHARED_WASM_PHONICS_STEPS_CACHE.delete(wasmStepsKey);
+              }
+            }
+
+            // Fast path 2: Streaming step-by-step WASM synthesis (plays Step 0 the millisecond it arrives!)
+            if (typeof streamClient.synthesizePhonicsStream === "function") {
+              let anyAudioPlayed = false;
+              try {
+                interface StepDeferred {
+                  readonly promise: Promise<SharedWasmPhonicsStepBlob>;
+                  resolve: (value: SharedWasmPhonicsStepBlob) => void;
+                  reject: (reason: unknown) => void;
+                  settled: boolean;
+                }
+                const stepDeferreds: StepDeferred[] = lesson.steps.map(() => {
+                  let resolveFn!: (value: SharedWasmPhonicsStepBlob) => void;
+                  let rejectFn!: (reason: unknown) => void;
+                  const promise = new Promise<SharedWasmPhonicsStepBlob>(
+                    (res, rej) => {
+                      resolveFn = res;
+                      rejectFn = rej;
+                    },
+                  );
+                  // Prevent unhandled rejection if playback aborts before later steps are awaited.
+                  promise.catch(() => undefined);
+                  return {
+                    promise,
+                    resolve: resolveFn,
+                    reject: rejectFn,
+                    settled: false,
+                  };
+                });
+
+                // Pre-seed any already-cached contiguous prefix steps (from full-lesson
+                // cache OR from core-steps cache warmed by prefetchPhonics / ReadingScreen).
+                const cachedCoreStepsEntry =
+                  !isEphemeral && coreWasmStepsKey
+                    ? getSharedWasmPhonicsEntry(coreWasmStepsKey)
+                    : null;
+                let cachedPrefixCount = 0;
+                if (!isEphemeral) {
+                  while (cachedPrefixCount < lesson.steps.length) {
+                    const preSeeded =
+                      cachedStepsEntry?.steps[cachedPrefixCount] ??
+                      (cachedPrefixCount < coreWasmSteps.length
+                        ? cachedCoreStepsEntry?.steps[cachedPrefixCount]
+                        : undefined);
+                    if (!preSeeded) break;
+                    const deferred = stepDeferreds[cachedPrefixCount];
+                    deferred.settled = true;
+                    deferred.resolve(preSeeded);
+                    cachedPrefixCount += 1;
+                  }
+                }
+
+                const remainingSteps = lesson.steps.slice(cachedPrefixCount);
+                const streamPromise = remainingSteps.length
+                  ? streamClient.synthesizePhonicsStream(
+                      remainingSteps.map((s) => ({
+                        index: s.index,
+                        kind: s.kind,
+                        spokenText: s.spokenText.normalize("NFC"),
+                        pauseAfterMs: s.pauseAfterMs,
+                      })),
+                      {
+                        gender: preferredGender,
+                        region: operation.voice.region,
+                        speed: operation.voice.speed,
+                        priority: "high",
+                        signal: operation.controller.signal,
+                        onStepReady: (evt) => {
+                          const targetSeqIdx =
+                            cachedPrefixCount + evt.sequenceIndex;
+                          if (
+                            targetSeqIdx < 0 ||
+                            targetSeqIdx >= lesson.steps.length
+                          ) {
+                            return;
+                          }
+                          const stepBlob: SharedWasmPhonicsStepBlob = {
+                            stepIndex: evt.stepIndex,
+                            blob: new Blob([evt.wavBuffer], {
+                              type: "audio/wav",
+                            }),
+                            durationSeconds: evt.durationSeconds,
+                            pauseAfterMs: evt.pauseAfterMs,
+                          };
+                          if (!isEphemeral) {
+                            upsertSharedWasmPhonicsStep(
+                              wasmStepsKey,
+                              lesson.steps.length,
+                              targetSeqIdx,
+                              stepBlob,
+                            );
+                            if (
+                              coreWasmStepsKey &&
+                              targetSeqIdx < coreWasmSteps.length
+                            ) {
+                              upsertSharedWasmPhonicsStep(
+                                coreWasmStepsKey,
+                                coreWasmSteps.length,
+                                targetSeqIdx,
+                                stepBlob,
+                              );
+                            }
+                          }
+                          const deferred = stepDeferreds[targetSeqIdx];
+                          if (deferred && !deferred.settled) {
+                            deferred.settled = true;
+                            deferred.resolve(stepBlob);
+                          }
+                        },
+                      },
+                    )
+                  : Promise.resolve();
+
+                const guardedStreamPromise = streamPromise.then(
+                  () => {
+                    for (const deferred of stepDeferreds) {
+                      if (!deferred.settled) {
+                        deferred.settled = true;
+                        deferred.reject(
+                          new Error("WASM phonics stream ended early"),
+                        );
+                      }
+                    }
+                  },
+                  (err) => {
+                    for (const deferred of stepDeferreds) {
+                      if (!deferred.settled) {
+                        deferred.settled = true;
+                        deferred.reject(err);
+                      }
+                    }
+                    throw err;
+                  },
+                );
+                guardedStreamPromise.catch(() => undefined);
+
+                let streamElapsed = 0;
+                let playNotified = false;
+                for (let sIdx = 0; sIdx < lesson.steps.length; sIdx += 1) {
+                  await this.waitIfPaused(operation);
+                  this.ensure(operation);
+                  const step = lesson.steps[sIdx];
+                  const stepAudio = await this.wait(
+                    operation,
+                    stepDeferreds[sIdx].promise,
+                  );
+                  this.ensure(operation);
+                  if (sIdx === 0) {
+                    recordWasmPhonicsUsage();
+                  }
+                  options.onStepChange?.(step.index, step);
+                  const playedDur = await this.playAudio(
+                    operation,
+                    stepAudio.blob,
+                    undefined,
+                    0,
+                    (duration) =>
+                      this.started(operation, () => {
+                        if (!playNotified) {
+                          playNotified = true;
+                          options.onPlay?.(duration);
+                        }
+                      }),
+                    undefined,
+                    (currentTime, duration) => {
+                      options.onTimeUpdate?.(
+                        streamElapsed + currentTime,
+                        streamElapsed + duration,
+                      );
+                    },
+                    1,
+                  );
+                  anyAudioPlayed = true;
+                  streamElapsed +=
+                    playedDur > 0 ? playedDur : stepAudio.durationSeconds;
+                  if (sIdx < lesson.steps.length - 1) {
+                    await waitCancellableStepPause(step.pauseAfterMs);
+                  }
+                }
+                await this.wait(operation, guardedStreamPromise).catch(
+                  (err) => {
+                    if (isAbort(err)) throw err;
+                  },
+                );
+                this.ensure(operation);
+                options.onEnded?.();
+                return;
+              } catch (streamError) {
+                this.ensure(operation);
+                if (
+                  isAbort(streamError) ||
+                  isNotAllowedError(streamError) ||
+                  streamError instanceof PartialPlaybackError
+                ) {
+                  throw streamError;
+                }
+                if (anyAudioPlayed) {
+                  throw new PartialPlaybackError();
+                }
+                // Before any audio plays, fall back cleanly to single-WAV WASM or per-step fallback.
+              }
+            }
+
+            const wasmPhonicsKey = JSON.stringify([
+              "wasm_phonics",
+              preferredGender,
+              operation.voice.region,
+              operation.voice.speed,
+              lesson.steps.map((s) => [
+                s.id,
+                s.spokenText.normalize("NFC"),
+                s.pauseAfterMs,
+              ]),
+            ]);
+            if (typeof wasmClient.synthesizePhonics === "function") {
+              try {
+                let cachedWasmPhonics = isEphemeral
+                  ? null
+                  : (this.wasmPhonicsCache.get(wasmPhonicsKey) ?? null);
+                if (!cachedWasmPhonics) {
+                  const synthesized = await this.wait(
+                    operation,
+                    wasmClient.synthesizePhonics(
+                      lesson.steps.map((s) => ({
+                        index: s.index,
+                        kind: s.kind,
+                        spokenText: s.spokenText.normalize("NFC"),
+                        pauseAfterMs: s.pauseAfterMs,
+                      })),
+                      {
+                        gender: preferredGender,
+                        region: operation.voice.region,
+                        speed: operation.voice.speed,
+                        signal: operation.controller.signal,
+                      },
+                    ),
+                  );
+                  this.ensure(operation);
+                  cachedWasmPhonics = {
+                    blob: new Blob([synthesized.wavBuffer], {
+                      type: "audio/wav",
+                    }),
+                    durationSeconds: synthesized.durationSeconds,
+                    stepTimings: synthesized.stepTimings,
+                  };
+                  if (!isEphemeral) {
+                    if (this.wasmPhonicsCache.size >= 32) {
+                      const oldestKey = this.wasmPhonicsCache
+                        .keys()
+                        .next().value;
+                      if (oldestKey !== undefined) {
+                        this.wasmPhonicsCache.delete(oldestKey);
+                      }
+                    }
+                    this.wasmPhonicsCache.set(
+                      wasmPhonicsKey,
+                      cachedWasmPhonics,
+                    );
+                  }
+                }
+
+                recordWasmPhonicsUsage();
+
+                const stepTimings = cachedWasmPhonics.stepTimings;
+                let lastEmittedStep = -1;
+                const emitWasmStepAt = (tSec: number) => {
+                  let matchedIdx = 0;
+                  for (let i = stepTimings.length - 1; i >= 0; i -= 1) {
+                    if (tSec + 0.02 >= stepTimings[i].startSec) {
+                      matchedIdx = stepTimings[i].index;
+                      break;
+                    }
+                  }
+                  const matchedStep =
+                    lesson.steps.find((s) => s.index === matchedIdx) ??
+                    lesson.steps[matchedIdx];
+                  if (matchedStep && matchedStep.index !== lastEmittedStep) {
+                    lastEmittedStep = matchedStep.index;
+                    options.onStepChange?.(matchedStep.index, matchedStep);
+                  }
+                };
+
+                const backupTimers: number[] = [];
+                const clearBackupTimers = () => {
+                  for (const id of backupTimers) {
+                    window.clearTimeout(id);
+                  }
+                  backupTimers.length = 0;
+                };
+
+                emitWasmStepAt(0);
+                try {
+                  await this.playAudio(
+                    operation,
+                    cachedWasmPhonics.blob,
+                    undefined,
+                    0,
+                    (duration) =>
+                      this.started(operation, () => {
+                        options.onPlay?.(duration);
+                        for (const timing of stepTimings) {
+                          if (timing.startSec > 0) {
+                            const timer = window.setTimeout(
+                              () => {
+                                if (
+                                  this.current !== operation ||
+                                  operation.controller.signal.aborted
+                                ) {
+                                  return;
+                                }
+                                emitWasmStepAt(timing.startSec);
+                              },
+                              Math.round(timing.startSec * 1000),
+                            );
+                            backupTimers.push(timer);
+                          }
+                        }
+                      }),
+                    undefined,
+                    (currentTime, duration) => {
+                      emitWasmStepAt(currentTime);
+                      options.onTimeUpdate?.(currentTime, duration);
+                    },
+                    1,
+                  );
+                } finally {
+                  clearBackupTimers();
+                }
+                this.ensure(operation);
+                options.onEnded?.();
+                return;
+              } catch (wasmPhonicsError) {
+                this.ensure(operation);
+                if (
+                  isAbort(wasmPhonicsError) ||
+                  isNotAllowedError(wasmPhonicsError) ||
+                  wasmPhonicsError instanceof PartialPlaybackError
+                ) {
+                  throw wasmPhonicsError;
+                }
+                // Fall back cleanly to per-step browser/device speech when single-WAV fails.
+              }
+            }
+          }
+
+          const warmupNextPhonicsStepViaWasm = (nextIdx: number) => {
+            if (!hasWasmVietnameseTts() || nextIdx >= lesson.steps.length) {
+              return;
+            }
+            const nextStep = lesson.steps[nextIdx];
+            const nextSpoken = normalizePhonicsSpeechTextForTts(
+              nextStep.spokenText,
+            );
+            if (!nextSpoken.trim()) return;
+            const nextKey = JSON.stringify([
+              "wasm_tts",
+              preferredGender,
+              operation.voice.speed,
+              nextSpoken,
+              false,
+            ]);
+            if (this.shortCache.has(nextKey)) return;
+            void getBrowserWasmTtsClient()
+              .synthesize(nextSpoken, {
+                gender: preferredGender,
+                region: operation.voice.region,
+                speed: operation.voice.speed,
+                signal: operation.controller.signal,
+              })
+              .then((res) => {
+                if (operation.controller.signal.aborted) return;
+                this.cacheShort(nextKey, {
+                  audio: new Blob([res.wavBuffer], { type: "audio/wav" }),
+                  usedFallbackVoice: false,
+                  cachedSpeed: operation.voice.speed,
+                });
+              })
+              .catch(() => undefined);
+          };
+
           let browserElapsed = 0;
-          for (const step of lesson.steps) {
+          for (let sIdx = 0; sIdx < lesson.steps.length; sIdx += 1) {
+            const step = lesson.steps[sIdx];
             await this.waitIfPaused(operation);
             this.ensure(operation);
+            warmupNextPhonicsStepViaWasm(sIdx + 1);
             options.onStepChange?.(step.index, step);
             browserElapsed += await this.playDeviceFallbackSpeech(
               operation,
@@ -2258,6 +4985,22 @@ export class TtsPlayback {
                     browserElapsed + time,
                     browserElapsed + duration,
                   ),
+                onTransportChosen: (transport) => {
+                  recordPhonicsUtterance({
+                    provider:
+                      transport === "wasm_tts"
+                        ? "wasm_tts"
+                        : transport === "android_native"
+                          ? "android_native"
+                          : transport === "browser"
+                            ? "browser"
+                            : operation.voice.provider,
+                    voiceId:
+                      transport === "android_native"
+                        ? "android_vi_vn"
+                        : operation.voice.cacheVoiceId,
+                  });
+                },
               },
             );
             await this.wait(
@@ -2271,37 +5014,34 @@ export class TtsPlayback {
           options.onEnded?.();
         };
 
-        const hasPhonicsCacheTarget = Boolean(
-          options.bookId ||
-          options.pageId ||
-          options.pageRevisionId ||
-          options.cacheScope === "CATALOG" ||
-          options.cacheScope === "COACHING" ||
-          this.defaultCacheContext?.bookId ||
-          this.defaultCacheContext?.pageId ||
-          this.defaultCacheContext?.pageRevisionId,
+        const isPrivateBook = Boolean(
+          options.isPrivateBook ?? this.defaultCacheContext?.isPrivateBook,
         );
+        const hasPhonicsCacheTarget =
+          !isEphemeral &&
+          !isPrivateBook &&
+          Boolean(
+            options.bookId ||
+            options.pageId ||
+            options.pageRevisionId ||
+            options.cacheScope === "CATALOG" ||
+            options.cacheScope === "COACHING" ||
+            this.defaultCacheContext?.bookId ||
+            this.defaultCacheContext?.pageId ||
+            this.defaultCacheContext?.pageRevisionId,
+          );
         if (
+          this.isSessionPinnedToDeviceTts(operation) ||
           shouldSkipBackendTtsForBrowserFallback(
             operation,
             hasPhonicsCacheTarget,
+            { isPrivateBook, isPhonics: true },
           )
         ) {
+          this.pinSessionToDeviceTts(operation);
           await playPhonicsViaBrowser();
           return;
         }
-
-        const phonicsKey = JSON.stringify([
-          operation.voice.provider,
-          operation.voice.cacheVoiceId,
-          operation.voice.modelVersion,
-          operation.voice.speed,
-          lesson.steps.map((s) => [
-            s.id,
-            s.spokenText.normalize("NFC"),
-            s.pauseAfterMs,
-          ]),
-        ]);
 
         const tryPlayPhonicsViaCachedWordSynthesize =
           async (): Promise<boolean> => {
@@ -2343,7 +5083,9 @@ export class TtsPlayback {
                 word,
                 true,
               ]);
-              const cached = this.shortCache.get(stepKey);
+              const cached = isEphemeral
+                ? undefined
+                : this.shortCache.get(stepKey);
               if (cached) {
                 return {
                   audio: cached.audio,
@@ -2372,11 +5114,13 @@ export class TtsPlayback {
                 if (meta) {
                   setSynthesizedAudioMeta(blob, meta);
                 }
-                this.cacheShort(stepKey, {
-                  audio: blob,
-                  usedFallbackVoice: Boolean(meta?.usedFallbackVoice),
-                  cachedSpeed,
-                });
+                if (!isEphemeral) {
+                  this.cacheShort(stepKey, {
+                    audio: blob,
+                    usedFallbackVoice: Boolean(meta?.usedFallbackVoice),
+                    cachedSpeed,
+                  });
+                }
                 return { audio: blob, cachedSpeed, key: stepKey };
               } catch (err) {
                 this.ensure(operation);
@@ -2469,29 +5213,79 @@ export class TtsPlayback {
 
         // Preferred path: single combined step-timed WAV from `/voice/text-to-speech/phonics`
         if (this.speech.synthesizePhonics) {
+          const coreSteps = lesson.steps.filter(
+            (s) => s.kind !== "context_phrase",
+          );
+          const trailingContextSteps =
+            coreSteps.length > 0 &&
+            coreSteps.length < lesson.steps.length &&
+            lesson.steps
+              .slice(coreSteps.length)
+              .every((s) => s.kind === "context_phrase")
+              ? lesson.steps.slice(coreSteps.length)
+              : [];
+          const corePhonicsKey =
+            trailingContextSteps.length > 0
+              ? buildBackendPhonicsCacheKey(operation.voice, coreSteps)
+              : "";
+          const hasCachedCorePhonics = Boolean(
+            corePhonicsKey &&
+            (this.phonicsCache.has(corePhonicsKey) ||
+              getSharedBackendPhonics(corePhonicsKey) ||
+              SHARED_IN_FLIGHT_PHONICS_PREFETCH.has(
+                `backend::${corePhonicsKey}`,
+              )),
+          );
+          const decoupleTrailingContext =
+            !isEphemeral &&
+            trailingContextSteps.length > 0 &&
+            hasCachedCorePhonics &&
+            typeof this.speech.synthesize === "function";
+          const phonicsStepsForEndpoint = decoupleTrailingContext
+            ? coreSteps
+            : lesson.steps;
           const makePhonicsKey = () =>
-            JSON.stringify([
-              operation.voice.provider,
-              operation.voice.cacheVoiceId,
-              operation.voice.modelVersion,
-              operation.voice.speed,
-              lesson.steps.map((s) => [
-                s.id,
-                s.spokenText.normalize("NFC"),
-                s.pauseAfterMs,
-              ]),
-            ]);
-          const normalizedSteps = lesson.steps.map((s) => ({
+            buildBackendPhonicsCacheKey(
+              operation.voice,
+              phonicsStepsForEndpoint,
+            );
+          const effectivePhonicsKey = makePhonicsKey();
+          const normalizedSteps = phonicsStepsForEndpoint.map((s) => ({
             id: s.id,
             spokenText: s.spokenText.normalize("NFC"),
             pauseAfterMs: s.pauseAfterMs,
           }));
+          const hasPrivateContextStep = phonicsStepsForEndpoint.some(
+            (s) => s.kind === "context_phrase",
+          );
           const phonicsCacheMeta = this.resolveCacheMeta(
-            options,
+            hasPrivateContextStep
+              ? options
+              : {
+                  ...options,
+                  coaching: true,
+                  cacheScope: "COACHING",
+                  isPrivateBook: false,
+                },
             options.cacheScope ?? "COACHING",
             true,
           );
-          let synthesized = this.phonicsCache.get(phonicsKey);
+          let synthesized = isEphemeral
+            ? undefined
+            : (this.phonicsCache.get(effectivePhonicsKey) ??
+              getSharedBackendPhonics(effectivePhonicsKey));
+          if (!synthesized && !isEphemeral) {
+            const pendingPrefetch = SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(
+              `backend::${effectivePhonicsKey}`,
+            );
+            if (pendingPrefetch) {
+              await this.wait(operation, pendingPrefetch);
+              this.ensure(operation);
+              synthesized =
+                this.phonicsCache.get(effectivePhonicsKey) ??
+                getSharedBackendPhonics(effectivePhonicsKey);
+            }
+          }
           if (!synthesized) {
             try {
               synthesized = await this.wait(
@@ -2507,7 +5301,10 @@ export class TtsPlayback {
                 }),
               );
               this.ensure(operation);
-              this.cachePhonics(phonicsKey, synthesized);
+              if (!isEphemeral) {
+                this.cachePhonics(effectivePhonicsKey, synthesized);
+                setSharedBackendPhonics(effectivePhonicsKey, synthesized);
+              }
             } catch (error) {
               this.ensure(operation);
               if (isAbort(error)) throw error;
@@ -2538,7 +5335,11 @@ export class TtsPlayback {
                       operation,
                       googleVoiceId,
                     );
-                    this.cachePhonics(makePhonicsKey(), synthesized);
+                    if (!isEphemeral) {
+                      const googleKey = makePhonicsKey();
+                      this.cachePhonics(googleKey, synthesized);
+                      setSharedBackendPhonics(googleKey, synthesized);
+                    }
                   } catch (googleError) {
                     this.ensure(operation);
                     if (isAbort(googleError)) throw googleError;
@@ -2546,25 +5347,192 @@ export class TtsPlayback {
                 }
               }
               if (!synthesized) {
-                const isSessionLocked = operation.voice.bypassSessionLock
-                  ? false
-                  : Boolean(
-                      operation.voice.sessionId ?? getActiveSessionVoiceLock(),
+                const healthForPhonics =
+                  getVoiceEngineHealthForRouting() ??
+                  getCachedVoiceEngineHealth();
+                const isLocalOutageNoCloud =
+                  (isLocalVoiceOutageError(error) ||
+                    isLocalVoiceUnconfiguredHealth() ||
+                    isLocalVoiceUnavailableHealth()) &&
+                  !hasPermittedCloudServerTts(
+                    healthForPhonics,
+                    operation.voice,
+                  );
+                const hasCatalogWordCacheTarget =
+                  !isEphemeral &&
+                  Boolean(
+                    options.bookId ||
+                    options.pageId ||
+                    options.pageRevisionId ||
+                    options.cacheScope === "CATALOG" ||
+                    this.defaultCacheContext?.bookId ||
+                    this.defaultCacheContext?.pageId ||
+                    this.defaultCacheContext?.pageRevisionId,
+                  );
+                // If live server TTS is configured (not a local worker outage
+                // without permitted cloud TTS) and only `/text-to-speech/phonics`
+                // failed transiently, spell every step sequentially through
+                // `speech.synthesize` in the EXACT same locked voice & speed!
+                if (
+                  !isLocalVoiceUnconfiguredError(error) &&
+                  !isLocalOutageNoCloud
+                ) {
+                  let stepSeqStarted = false;
+                  let stepSeqElapsed = 0;
+                  let stepSeqFailed = false;
+                  const stepCacheMeta = this.resolveCacheMeta(
+                    options,
+                    options.cacheScope ?? "COACHING",
+                    true,
+                  );
+                  for (const step of lesson.steps) {
+                    await this.waitIfPaused(operation);
+                    this.ensure(operation);
+                    const stepText = step.spokenText.normalize("NFC");
+                    const stepKey = JSON.stringify([
+                      operation.voice.provider,
+                      operation.voice.cacheVoiceId,
+                      operation.voice.modelVersion,
+                      operation.voice.speed,
+                      stepText,
+                      true,
+                    ]);
+                    const cachedStep = isEphemeral
+                      ? undefined
+                      : this.shortCache.get(stepKey);
+                    let stepBlob = cachedStep?.audio ?? null;
+                    let stepCachedSpeed = cachedStep?.cachedSpeed ?? null;
+                    if (!stepBlob) {
+                      try {
+                        stepBlob = await this.wait(
+                          operation,
+                          this.speech.synthesize(stepText, {
+                            voiceId:
+                              operation.voice.requestedVoiceId ?? undefined,
+                            speed: operation.voice.speed,
+                            wordSample: true,
+                            phonicsStep: true,
+                            ...(operation.voice.bypassSessionLock
+                              ? { bypassSessionLock: true }
+                              : {}),
+                            ...stepCacheMeta,
+                            signal: operation.controller.signal,
+                          }),
+                        );
+                        this.ensure(operation);
+                        stepCachedSpeed =
+                          getSynthesizedAudioMeta(stepBlob)?.cachedSpeed ??
+                          null;
+                        if (!isEphemeral) {
+                          this.cacheShort(stepKey, {
+                            audio: stepBlob,
+                            usedFallbackVoice: false,
+                            cachedSpeed: stepCachedSpeed,
+                          });
+                        }
+                      } catch (stepErr) {
+                        this.ensure(operation);
+                        if (isAbort(stepErr)) throw stepErr;
+                        stepSeqFailed = true;
+                        break;
+                      }
+                    }
+                    stepSeqStarted = true;
+                    this.setFallbackNotice(null);
+                    recordPhonicsUtterance({
+                      provider: operation.voice.provider,
+                      voiceId: operation.voice.cacheVoiceId,
+                      region: operation.voice.region,
+                      modelVersion: operation.voice.modelVersion,
+                    });
+                    options.onStepChange?.(step.index, step);
+                    stepSeqElapsed += await this.playAudio(
+                      operation,
+                      stepBlob,
+                      undefined,
+                      0,
+                      (duration) =>
+                        this.started(operation, () =>
+                          options.onPlay?.(duration),
+                        ),
+                      undefined,
+                      (time, duration) =>
+                        options.onTimeUpdate?.(
+                          stepSeqElapsed + time,
+                          stepSeqElapsed + duration,
+                        ),
+                      computeEffectivePlaybackRate(
+                        operation.voice.speed,
+                        stepCachedSpeed,
+                      ),
                     );
-                if (isSessionLocked) {
+                    await this.wait(
+                      operation,
+                      new Promise<void>((resolve) => {
+                        window.setTimeout(
+                          resolve,
+                          Math.min(220, step.pauseAfterMs),
+                        );
+                      }),
+                    );
+                  }
+                  if (!stepSeqFailed && stepSeqStarted) {
+                    this.ensure(operation);
+                    options.onEnded?.();
+                    return;
+                  }
+                  if (stepSeqStarted) {
+                    throw unavailable();
+                  }
+                }
+                // If this session has ALREADY served Offline VieNeu / server audio,
+                // keep the exact same locked voice via cached whole-word fallback
+                // BEFORE falling back to on-device Browser/Android TTS so we never
+                // mix two different voices in one session!
+                if (this.hasPriorServerAudioInSession(operation)) {
                   if (await tryPlayPhonicsViaCachedWordSynthesize()) {
                     return;
                   }
                   if (canUseAllowedDeviceFallbackTts(operation, error)) {
+                    this.pinSessionToDeviceTts(operation);
+                    await playPhonicsViaBrowser();
+                    return;
+                  }
+                  if (
+                    hasWasmVietnameseTts() &&
+                    !isAndroidNativeSpeechAvailable()
+                  ) {
+                    this.pinSessionToDeviceTts(operation, "wasm_tts");
                     await playPhonicsViaBrowser();
                     return;
                   }
                 } else {
                   if (canUseAllowedDeviceFallbackTts(operation, error)) {
+                    const servedCachedWords =
+                      !isHostedNoLiveServerTts(error) &&
+                      !isLocalOutageNoCloud &&
+                      (await tryPlayPhonicsViaCachedWordSynthesize());
+                    if (servedCachedWords) {
+                      return;
+                    }
+                    this.pinSessionToDeviceTts(operation);
                     await playPhonicsViaBrowser();
                     return;
                   }
-                  if (await tryPlayPhonicsViaCachedWordSynthesize()) {
+                  if (
+                    (!isLocalOutageNoCloud ||
+                      (isLocalVoiceUnconfiguredError(error) &&
+                        hasCatalogWordCacheTarget)) &&
+                    (await tryPlayPhonicsViaCachedWordSynthesize())
+                  ) {
+                    return;
+                  }
+                  if (
+                    hasWasmVietnameseTts() &&
+                    !isAndroidNativeSpeechAvailable()
+                  ) {
+                    this.pinSessionToDeviceTts(operation, "wasm_tts");
+                    await playPhonicsViaBrowser();
                     return;
                   }
                 }
@@ -2575,6 +5543,7 @@ export class TtsPlayback {
           }
 
           const activePhonics = synthesized;
+          this.markSessionServerAudioServed(operation);
           recordPhonicsUtterance({
             provider: activePhonics.provider,
             voiceId: activePhonics.resolvedVoiceId,
@@ -2630,14 +5599,15 @@ export class TtsPlayback {
               playErr instanceof CompressedAudioDecodeError &&
               this.speech.synthesizePhonics
             ) {
-              const stale = this.phonicsCache.get(phonicsKey);
+              const stale = this.phonicsCache.get(effectivePhonicsKey);
               if (stale) {
                 this.phonicsCacheBytes = Math.max(
                   0,
                   this.phonicsCacheBytes - stale.audio.size,
                 );
-                this.phonicsCache.delete(phonicsKey);
+                this.phonicsCache.delete(effectivePhonicsKey);
               }
+              deleteSharedBackendPhonics(effectivePhonicsKey);
               const wavPhonics = await this.wait(
                 operation,
                 this.speech.synthesizePhonics(normalizedSteps, {
@@ -2658,7 +5628,11 @@ export class TtsPlayback {
               ) {
                 throw unavailable();
               }
-              this.cachePhonics(makePhonicsKey(), wavPhonics);
+              if (!isEphemeral) {
+                const wavKey = makePhonicsKey();
+                this.cachePhonics(wavKey, wavPhonics);
+                setSharedBackendPhonics(wavKey, wavPhonics);
+              }
               const wavPhonicsPlaybackRate = computeEffectivePlaybackRate(
                 operation.voice.speed,
                 wavPhonics.cachedSpeed ??
@@ -2685,6 +5659,76 @@ export class TtsPlayback {
               throw playErr;
             }
           }
+          if (decoupleTrailingContext) {
+            const contextCacheMeta = this.resolveCacheMeta(
+              options,
+              options.cacheScope ?? "CATALOG",
+              true,
+            );
+            let ctxElapsed = activePhonics.durationSeconds;
+            for (const contextStep of trailingContextSteps) {
+              await this.waitIfPaused(operation);
+              this.ensure(operation);
+              const ctxText = contextStep.spokenText.normalize("NFC");
+              const ctxKey = JSON.stringify([
+                operation.voice.provider,
+                operation.voice.cacheVoiceId,
+                operation.voice.modelVersion,
+                operation.voice.speed,
+                ctxText,
+                false,
+              ]);
+              const cachedCtx = this.shortCache.get(ctxKey);
+              let ctxBlob = cachedCtx?.audio ?? null;
+              let ctxCachedSpeed = cachedCtx?.cachedSpeed ?? null;
+              if (!ctxBlob) {
+                try {
+                  ctxBlob = await this.wait(
+                    operation,
+                    this.speech.synthesize(ctxText, {
+                      voiceId: operation.voice.requestedVoiceId ?? undefined,
+                      speed: operation.voice.speed,
+                      ...(operation.voice.bypassSessionLock
+                        ? { bypassSessionLock: true }
+                        : {}),
+                      ...contextCacheMeta,
+                      signal: operation.controller.signal,
+                    }),
+                  );
+                  this.ensure(operation);
+                  ctxCachedSpeed =
+                    getSynthesizedAudioMeta(ctxBlob)?.cachedSpeed ?? null;
+                  this.cacheShort(ctxKey, {
+                    audio: ctxBlob,
+                    usedFallbackVoice: false,
+                    cachedSpeed: ctxCachedSpeed,
+                  });
+                } catch (ctxErr) {
+                  this.ensure(operation);
+                  if (isAbort(ctxErr)) throw ctxErr;
+                  break;
+                }
+              }
+              options.onStepChange?.(contextStep.index, contextStep);
+              ctxElapsed += await this.playAudio(
+                operation,
+                ctxBlob,
+                undefined,
+                0,
+                () => undefined,
+                undefined,
+                (time, duration) =>
+                  options.onTimeUpdate?.(
+                    ctxElapsed + time,
+                    ctxElapsed + duration,
+                  ),
+                computeEffectivePlaybackRate(
+                  operation.voice.speed,
+                  ctxCachedSpeed,
+                ),
+              );
+            }
+          }
           this.ensure(operation);
           options.onEnded?.();
           return;
@@ -2704,7 +5748,9 @@ export class TtsPlayback {
             step.spokenText.normalize("NFC"),
             true,
           ]);
-          const cachedStep = this.shortCache.get(stepKey);
+          const cachedStep = isEphemeral
+            ? undefined
+            : this.shortCache.get(stepKey);
           let stepBlob = cachedStep?.audio ?? null;
           let stepCachedSpeed = cachedStep?.cachedSpeed ?? null;
           if (!stepBlob) {
@@ -2720,6 +5766,7 @@ export class TtsPlayback {
                   voiceId: operation.voice.requestedVoiceId ?? undefined,
                   speed: operation.voice.speed,
                   wordSample: true,
+                  phonicsStep: true,
                   ...(operation.voice.bypassSessionLock
                     ? { bypassSessionLock: true }
                     : {}),
@@ -2730,11 +5777,13 @@ export class TtsPlayback {
               this.ensure(operation);
               stepCachedSpeed =
                 getSynthesizedAudioMeta(stepBlob)?.cachedSpeed ?? null;
-              this.cacheShort(stepKey, {
-                audio: stepBlob,
-                usedFallbackVoice: false,
-                cachedSpeed: stepCachedSpeed,
-              });
+              if (!isEphemeral) {
+                this.cacheShort(stepKey, {
+                  audio: stepBlob,
+                  usedFallbackVoice: false,
+                  cachedSpeed: stepCachedSpeed,
+                });
+              }
             } catch (error) {
               this.ensure(operation);
               if (isAbort(error)) throw error;
@@ -2798,7 +5847,11 @@ export class TtsPlayback {
       },
       Infinity,
       options.speedScale,
-      Boolean(options.bypassSessionLock),
+      Boolean(
+        options.bypassSessionLock ||
+        this.defaultCacheContext?.bypassSessionLock,
+      ),
+      "phonics_lesson",
     );
 
   playWithWordTimings = (
@@ -2824,13 +5877,58 @@ export class TtsPlayback {
 
         const canMap = hasMatchingSpeechWords(text, words);
         if (!canMap) options.onWordChange?.(-1);
+
+        if (
+          (!getBrowserOnlineStatus() ||
+            isPermanentlyHostedLocalUnconfigured()) &&
+          BUNDLED_PREVIEW_GREETING_RE.test(text.trim()) &&
+          (await this.tryPlayBundledStaticVoicePreview(
+            operation,
+            options,
+            words,
+            canMap,
+          ))
+        ) {
+          recordTimedUtterance({
+            provider: "local",
+            voiceId: operation.voice.cacheVoiceId,
+          });
+          return;
+        }
+
         const requireWordTimings =
           Boolean(options.onWordChange) &&
           !options.precomputedWordTimings?.length;
 
+        const isEphemeral = Boolean(
+          options.ephemeral || this.defaultCacheContext?.ephemeral,
+        );
+        const hasTimedCacheTarget =
+          !isEphemeral &&
+          Boolean(
+            options.precomputedAudioUrl ||
+            options.bookId ||
+            options.pageId ||
+            options.pageRevisionId ||
+            options.cacheScope === "CATALOG" ||
+            options.cacheScope === "COACHING" ||
+            this.defaultCacheContext?.bookId ||
+            this.defaultCacheContext?.pageId ||
+            this.defaultCacheContext?.pageRevisionId,
+          );
+        let useBrowserFallback =
+          this.isSessionPinnedToDeviceTts(operation) ||
+          shouldSkipBackendTtsForBrowserFallback(
+            operation,
+            hasTimedCacheTarget,
+          );
+
         // Tier 1: Precomputed verified-catalog MP3 URL — strictly gated on
-        // exact DEFAULT_LOCAL_VOICE_ID, public catalog book, and !requireWordTimings.
+        // matching locked voice, public catalog book, !requireWordTimings,
+        // and skipped when the session is pinned to on-device TTS so reading voice
+        // never mismatches phonics or guidance.
         if (
+          !useBrowserFallback &&
           this.canUsePrecomputedCatalogUrl(
             operation,
             options,
@@ -2855,6 +5953,7 @@ export class TtsPlayback {
               voiceId:
                 options.precomputedVoiceId?.trim() || DEFAULT_LOCAL_VOICE_ID,
             });
+            this.markSessionServerAudioServed(operation);
             this.setFallbackNotice(null);
             try {
               const precomputedPlaybackRate = computeEffectivePlaybackRate(
@@ -2862,6 +5961,14 @@ export class TtsPlayback {
                 options.precomputedCachedSpeed ??
                   inferPrecomputedCatalogUrlSpeed(options.precomputedAudioUrl),
               );
+              if (options.precomputedWordTimings?.length) {
+                this.recordPageSampleSegment(
+                  operation,
+                  precomputedBlob,
+                  words,
+                  options.precomputedWordTimings,
+                );
+              }
               await this.playAudio(
                 operation,
                 precomputedBlob,
@@ -2905,20 +6012,6 @@ export class TtsPlayback {
 
         let elapsed = 0;
         let completedChunks = 0;
-        const hasTimedCacheTarget = Boolean(
-          options.bookId ||
-          options.pageId ||
-          options.pageRevisionId ||
-          options.cacheScope === "CATALOG" ||
-          options.cacheScope === "COACHING" ||
-          this.defaultCacheContext?.bookId ||
-          this.defaultCacheContext?.pageId ||
-          this.defaultCacheContext?.pageRevisionId,
-        );
-        let useBrowserFallback = shouldSkipBackendTtsForBrowserFallback(
-          operation,
-          hasTimedCacheTarget,
-        );
         const chunks = splitSpeechText(text);
         const timedCacheMeta = this.resolveCacheMeta(options, "CATALOG", true);
         const makeTimedKeyForWords = (chunkWords: readonly string[]) =>
@@ -2933,10 +6026,12 @@ export class TtsPlayback {
           chunkWords: readonly string[],
           audioFormat?: TtsAudioFormat,
         ): Promise<TimedSpeech> => {
-          const key = makeTimedKeyForWords(chunkWords);
-          if (audioFormat === undefined) {
-            const cached = this.cache.get(key);
-            if (cached) return cached;
+          if (!isEphemeral && audioFormat === undefined) {
+            const cachedHit = this.findTimedCacheEntry(
+              operation.voice,
+              chunkWords,
+            );
+            if (cachedHit) return cachedHit.speech;
           }
           let timed: TimedSpeech;
           try {
@@ -2949,6 +6044,9 @@ export class TtsPlayback {
                 ...(operation.voice.bypassSessionLock
                   ? { bypassSessionLock: true }
                   : {}),
+                ...(operation.voice.utteranceKind === "voice_preview"
+                  ? { timeoutMs: resolveVoicePreviewTimeoutMs() }
+                  : {}),
                 ...timedCacheMeta,
                 signal: operation.controller.signal,
               }),
@@ -2956,7 +6054,10 @@ export class TtsPlayback {
           } catch (synthError) {
             this.ensure(operation);
             if (isAbort(synthError)) throw synthError;
-            if (shouldRetryBackendWithGoogleTts(operation, synthError)) {
+            if (
+              completedChunks === 0 &&
+              shouldRetryBackendWithGoogleTts(operation, synthError)
+            ) {
               if (operation.voice.sessionId) {
                 approveSessionVoiceSwitch(operation.voice.sessionId);
               }
@@ -2985,11 +6086,139 @@ export class TtsPlayback {
           }
           this.ensure(operation);
           this.timedCooldownUntil = 0;
-          this.cacheTimed(makeTimedKeyForWords(chunkWords), timed);
+          if (!isEphemeral) {
+            this.cacheTimed(makeTimedKeyForWords(chunkWords), timed);
+          }
           return timed;
         };
 
         let nextTimedPrefetch: Promise<TimedSpeech> | null = null;
+
+        const staticTimedPreview: StaticVoicePreviewEntry | null =
+          !isEphemeral &&
+          operation.voice.provider === "local" &&
+          isStaticVoicePreviewEnabled()
+            ? resolveStaticVoicePreview(
+                operation.voice.requestedVoiceId ??
+                  operation.voice.cacheVoiceId,
+                text,
+              )
+            : null;
+        if (
+          staticTimedPreview &&
+          chunks.length === 1 &&
+          !this.findTimedCacheEntry(operation.voice, chunks[0].words)
+        ) {
+          const playStaticTimedPreviewBlob = async (
+            blob: Blob,
+          ): Promise<void> => {
+            recordTtsEngineUsage({
+              provider: "local",
+              fallbackUsed: false,
+              fallbackReason: null,
+              voiceId: staticTimedPreview.voiceId,
+              voiceGender: resolveVoiceGender(staticTimedPreview.voiceId),
+            });
+            recordTimedUtterance({
+              provider: "local",
+              voiceId: staticTimedPreview.voiceId,
+              region: staticTimedPreview.region,
+              modelVersion: staticTimedPreview.modelVersion,
+            });
+            this.setFallbackNotice(null);
+            const playbackRate = computeEffectivePlaybackRate(
+              operation.voice.speed,
+              staticTimedPreview.cachedSpeed,
+            );
+            await this.playAudio(
+              operation,
+              blob,
+              staticTimedPreview.words,
+              0,
+              () =>
+                this.started(operation, () => {
+                  options.onPlay?.();
+                  if (!canMap && options.onPlay) {
+                    options.onWordChange?.(-1);
+                  }
+                }),
+              (index) => {
+                if (canMap) options.onWordChange?.(index);
+              },
+              undefined,
+              playbackRate,
+            );
+            this.ensure(operation);
+            options.onEnded?.();
+          };
+
+          if (this.shouldUseImmediateOfflineStaticPreview(operation.voice)) {
+            const staticBlob = await this.wait(
+              operation,
+              fetchStaticVoicePreviewBlob(
+                staticTimedPreview,
+                operation.controller.signal,
+              ),
+            );
+            this.ensure(operation);
+            if (staticBlob) {
+              await playStaticTimedPreviewBlob(staticBlob);
+              return;
+            }
+          } else {
+            const staticBlobPromise =
+              fetchStaticVoicePreviewBlob(staticTimedPreview);
+            const backendTimedPromise = fetchTimedChunk(chunks[0].words);
+            backendTimedPromise.catch(() => undefined);
+            const raceOutcome = await this.raceBackendWithStaticPreview(
+              backendTimedPromise,
+              operation.controller.signal,
+            );
+            this.ensure(operation);
+            if (raceOutcome.kind === "backend") {
+              const timedMeta = getSynthesizedAudioMeta(
+                raceOutcome.value.audio,
+              );
+              if (!timedMeta && !raceOutcome.value.provider) {
+                recordTtsEngineUsage({
+                  provider: "local",
+                  fallbackUsed: Boolean(raceOutcome.value.usedFallbackVoice),
+                  fallbackReason: null,
+                  voiceId: staticTimedPreview.voiceId,
+                  voiceGender: resolveVoiceGender(staticTimedPreview.voiceId),
+                });
+              }
+              useBrowserFallback = false;
+              nextTimedPrefetch = Promise.resolve(raceOutcome.value);
+            } else if (raceOutcome.kind === "backend_error") {
+              if (
+                isAbort(raceOutcome.error) ||
+                isAuthOrValidationError(raceOutcome.error)
+              ) {
+                throw raceOutcome.error;
+              }
+              recordIfLocalUnconfiguredError(raceOutcome.error);
+              const staticBlob = await this.wait(operation, staticBlobPromise);
+              this.ensure(operation);
+              if (staticBlob) {
+                await playStaticTimedPreviewBlob(staticBlob);
+                return;
+              }
+              nextTimedPrefetch = Promise.reject(raceOutcome.error);
+              nextTimedPrefetch.catch(() => undefined);
+            } else {
+              const staticBlob = await this.wait(operation, staticBlobPromise);
+              this.ensure(operation);
+              if (staticBlob) {
+                await playStaticTimedPreviewBlob(staticBlob);
+                return;
+              }
+              nextTimedPrefetch = backendTimedPromise;
+              useBrowserFallback = false;
+            }
+          }
+        }
+
         for (let idx = 0; idx < chunks.length; idx += 1) {
           const chunk = chunks[idx];
           await this.waitIfPaused(operation);
@@ -3004,6 +6233,21 @@ export class TtsPlayback {
           };
           if (useBrowserFallback) {
             nextTimedPrefetch = null;
+            if (
+              completedChunks === 0 &&
+              (await this.tryPlayBundledStaticVoicePreview(
+                operation,
+                options,
+                words,
+                canMap,
+              ))
+            ) {
+              recordTimedUtterance({
+                provider: "local",
+                voiceId: operation.voice.cacheVoiceId,
+              });
+              return;
+            }
             elapsed += await this.playDeviceFallbackSpeech(
               operation,
               chunk.words.join(" "),
@@ -3011,15 +6255,38 @@ export class TtsPlayback {
                 words: chunk.words,
                 onStart: () => onStart(),
                 onWord,
+                onTransportChosen: (transport) => {
+                  recordTimedUtterance({
+                    provider:
+                      transport === "wasm_tts"
+                        ? "wasm_tts"
+                        : transport === "android_native"
+                          ? "android_native"
+                          : transport === "browser"
+                            ? "browser"
+                            : operation.voice.provider,
+                    voiceId:
+                      transport === "android_native"
+                        ? "android_vi_vn"
+                        : operation.voice.cacheVoiceId,
+                  });
+                },
               },
             );
             completedChunks += 1;
             continue;
           }
           const key = makeTimedKeyForWords(chunk.words);
+          let matchedCacheKey = key;
           let synthesizedTimedOk = false;
           try {
-            let timed = this.cache.get(key);
+            const cachedHit = !isEphemeral
+              ? this.findTimedCacheEntry(operation.voice, chunk.words)
+              : null;
+            let timed = cachedHit?.speech;
+            if (cachedHit) {
+              matchedCacheKey = cachedHit.key;
+            }
             if (!timed) {
               if (
                 !nextTimedPrefetch &&
@@ -3035,6 +6302,15 @@ export class TtsPlayback {
             nextTimedPrefetch = null;
             this.ensure(operation);
             synthesizedTimedOk = true;
+            this.markSessionServerAudioServed(operation);
+            if (timed.words?.length) {
+              this.recordPageSampleSegment(
+                operation,
+                timed.audio,
+                chunk.words,
+                timed.words,
+              );
+            }
             const timedMeta = getSynthesizedAudioMeta(timed.audio);
             recordTimedUtterance({
               provider: timedMeta?.provider ?? operation.voice.provider,
@@ -3100,13 +6376,13 @@ export class TtsPlayback {
                 throw playErr;
               }
               if (playErr instanceof CompressedAudioDecodeError) {
-                const stale = this.cache.get(key);
+                const stale = this.cache.get(matchedCacheKey);
                 if (stale) {
                   this.cacheBytes = Math.max(
                     0,
                     this.cacheBytes - stale.audio.size,
                   );
-                  this.cache.delete(key);
+                  this.cache.delete(matchedCacheKey);
                 }
                 const wavTimed = await fetchTimedChunk(chunk.words, "wav");
                 this.ensure(operation);
@@ -3144,13 +6420,13 @@ export class TtsPlayback {
               this.setFallbackNotice(AUTOPLAY_BLOCKED_NOTICE);
               throw error;
             }
-            const invalid = this.cache.get(key);
+            const invalid = this.cache.get(matchedCacheKey);
             if (invalid) {
               this.cacheBytes = Math.max(
                 0,
                 this.cacheBytes - invalid.audio.size,
               );
-              this.cache.delete(key);
+              this.cache.delete(matchedCacheKey);
             }
             const errProviderCode =
               typeof error === "object" && error !== null
@@ -3163,24 +6439,48 @@ export class TtsPlayback {
                   (error as { providerCode?: unknown }).providerCode)
                 : undefined;
             const isUnconfiguredLocalErr =
+              recordIfLocalUnconfiguredError(error) ||
               errProviderCode === "LOCAL_VOICE_UNCONFIGURED";
+            const healthForFallback =
+              getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+            const isDeadLocalWorkerNoCloud =
+              isUnconfiguredLocalErr ||
+              isPermanentlyHostedLocalUnconfigured() ||
+              ((isLocalVoiceOutageError(error) ||
+                isLocalVoiceUnavailableHealth()) &&
+                !hasPermittedCloudServerTts(healthForFallback));
             // Prefer the same locked voice via the short endpoint before
-            // switching providers, unless local worker is unconfigured without
-            // a precomputed public catalog URL (avoiding a duplicate 503 roundtrip).
+            // switching providers, unless local worker is unconfigured or dead
+            // with no permitted cloud TTS (avoiding a duplicate 503/timeout
+            // roundtrip and preserving word timings via WASM/device TTS).
             if (
-              !completedChunks &&
-              fallback &&
-              !(isUnconfiguredLocalErr && !options.precomputedAudioUrl)
+              completedChunks === 0 &&
+              Boolean(options.bypassSessionLock) &&
+              isTechnicalServerOutage(error) &&
+              (await this.tryPlayBundledStaticVoicePreview(
+                operation,
+                options,
+                words,
+                canMap,
+              ))
             ) {
+              recordTimedUtterance({
+                provider: "local",
+                voiceId: operation.voice.cacheVoiceId,
+              });
+              return;
+            }
+            if (!completedChunks && fallback && !isDeadLocalWorkerNoCloud) {
               this.timedCooldownUntil = Date.now() + 15_000;
               await fallback();
               return;
             }
             if (
-              (!synthesizedTimedOk || !fallback) &&
+              (!synthesizedTimedOk || !fallback || isDeadLocalWorkerNoCloud) &&
               canUseAllowedDeviceFallbackTts(operation, error)
             ) {
               useBrowserFallback = true;
+              this.pinSessionToDeviceTts(operation);
               elapsed += await this.playDeviceFallbackSpeech(
                 operation,
                 chunk.words.join(" "),
@@ -3188,6 +6488,22 @@ export class TtsPlayback {
                   words: chunk.words,
                   onStart: () => onStart(),
                   onWord,
+                  onTransportChosen: (transport) => {
+                    recordTimedUtterance({
+                      provider:
+                        transport === "wasm_tts"
+                          ? "wasm_tts"
+                          : transport === "android_native"
+                            ? "android_native"
+                            : transport === "browser"
+                              ? "browser"
+                              : operation.voice.provider,
+                      voiceId:
+                        transport === "android_native"
+                          ? "android_vi_vn"
+                          : operation.voice.cacheVoiceId,
+                    });
+                  },
                 },
               );
               completedChunks += 1;
@@ -3204,7 +6520,11 @@ export class TtsPlayback {
       },
       Infinity,
       1,
-      Boolean(options.bypassSessionLock),
+      Boolean(
+        options.bypassSessionLock ||
+        this.defaultCacheContext?.bypassSessionLock,
+      ),
+      options.utteranceKind,
     );
 
   private cacheShort(
@@ -3367,6 +6687,7 @@ export class TtsPlayback {
         if (this.media === media) this.media = null;
         audio.onended =
           audio.onerror =
+          audio.onpause =
           audio.ontimeupdate =
           audio.onloadedmetadata =
           audio.onstalled =
@@ -3376,10 +6697,17 @@ export class TtsPlayback {
         audio.src = "";
         borrowedAudio?.release();
         releaseUrl();
-        notifyAndroidWebAudioEnded();
         if (error) reject(error);
         else resolve(duration);
       };
+      const hasReachedNaturalAudioEnd = () =>
+        audio.ended ||
+        (!operation.paused &&
+          audio.paused &&
+          lastObservedAudioTime > 0 &&
+          Number.isFinite(audio.duration) &&
+          audio.duration > 0 &&
+          audio.currentTime >= Math.max(0, audio.duration - 0.08));
       const fail = () => {
         if (
           audio.currentTime <= 0 &&
@@ -3448,9 +6776,13 @@ export class TtsPlayback {
         }
       };
       const tick = () => {
-        if (!active() || operation.paused || audio.paused || audio.ended)
-          return;
+        if (!active() || operation.paused) return;
         recordAudioProgress();
+        if (hasReachedNaturalAudioEnd()) {
+          finish();
+          return;
+        }
+        if (audio.paused) return;
         validate();
         if (!active()) return;
         if (absolute && validated) {
@@ -3486,22 +6818,26 @@ export class TtsPlayback {
           }
           this.onState("playing");
           onStart(audio.duration);
+          if (audio.ended) {
+            finish();
+            return;
+          }
           if (stallWatchdogTimer === null) {
             stallWatchdogTimer = window.setInterval(() => {
               if (!active()) return;
-              if (operation.paused || audio.paused || audio.ended) {
+              if (operation.paused) {
                 lastProgressAt = Date.now();
                 return;
               }
-              if (audio.currentTime > lastObservedAudioTime + 0.005) {
-                lastObservedAudioTime = audio.currentTime;
-                lastProgressAt = Date.now();
+              recordAudioProgress();
+              if (hasReachedNaturalAudioEnd()) {
+                finish();
                 return;
               }
               if (Date.now() - lastProgressAt >= 12_000) {
                 fail();
               }
-            }, 1_500);
+            }, 500);
           }
           this.cancelFrame();
           this.frame = requestAnimationFrame(tick);
@@ -3563,6 +6899,14 @@ export class TtsPlayback {
       };
       audio.onended = () => {
         if (active()) finish();
+      };
+      audio.onpause = () => {
+        if (active()) {
+          recordAudioProgress();
+          if (hasReachedNaturalAudioEnd()) {
+            finish();
+          }
+        }
       };
       audio.onerror = () => {
         if (active()) fail();

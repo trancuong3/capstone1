@@ -49,11 +49,15 @@ function getTierStyles(tier: VoiceEngineTier): {
 type SpeechTranslateFn = ReturnType<typeof useTranslations>;
 
 function buildTooltip(
-  kind: "STT" | "TTS",
+  kind: "listen" | "speak",
   snap: EngineSourceSnapshot,
   t: SpeechTranslateFn,
 ): string {
-  const base = `${kind}: ${snap.engineLabel}`;
+  const prefix =
+    kind === "listen"
+      ? t("engineBadge.listenPrefix")
+      : t("engineBadge.speakPrefix");
+  const base = `${prefix}: ${snap.engineLabel}`;
   if (snap.fallbackReason) {
     return t("engineBadge.fallbackDetail", {
       base,
@@ -90,6 +94,7 @@ function resolveShortLabel(
     case "browser_wasm":
     case "catalog_cache":
     case "android_native":
+    case "elevenlabs_cloud":
     case "google_cloud":
     case "browser_default":
     case "idle":
@@ -102,11 +107,13 @@ function resolveShortLabel(
 export interface VoiceEngineBadgeProps {
   compact?: boolean;
   className?: string;
+  testIdPrefix?: string;
 }
 
 export function VoiceEngineBadge({
   compact = false,
   className = "",
+  testIdPrefix = "voice-engine",
 }: VoiceEngineBadgeProps) {
   const t = useTranslations("speech");
   const status = useSyncExternalStore(
@@ -120,7 +127,7 @@ export function VoiceEngineBadge({
 
   return (
     <div
-      data-testid="voice-engine-status-badge"
+      data-testid={`${testIdPrefix}-status-badge`}
       data-stt-tier={status.stt.tier}
       data-tts-tier={status.tts.tier}
       className={`inline-flex flex-wrap items-center gap-1.5 ${className}`}
@@ -130,8 +137,8 @@ export function VoiceEngineBadge({
       })}
     >
       <span
-        data-testid="voice-engine-stt-chip"
-        title={buildTooltip("STT", status.stt, t)}
+        data-testid={`${testIdPrefix}-stt-chip`}
+        title={buildTooltip("listen", status.stt, t)}
         className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-tight ${sttStyles.chip}`}
       >
         <span
@@ -139,14 +146,14 @@ export function VoiceEngineBadge({
           aria-hidden="true"
         />
         <span>
-          STT:{" "}
+          {t("engineBadge.listenPrefix")}:{" "}
           {compact ? resolveShortLabel(status.stt, t) : status.stt.engineLabel}
         </span>
       </span>
 
       <span
-        data-testid="voice-engine-tts-chip"
-        title={buildTooltip("TTS", status.tts, t)}
+        data-testid={`${testIdPrefix}-tts-chip`}
+        title={buildTooltip("speak", status.tts, t)}
         className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-tight ${ttsStyles.chip}`}
       >
         <span
@@ -154,7 +161,7 @@ export function VoiceEngineBadge({
           aria-hidden="true"
         />
         <span>
-          TTS:{" "}
+          {t("engineBadge.speakPrefix")}:{" "}
           {compact ? resolveShortLabel(status.tts, t) : status.tts.engineLabel}
         </span>
       </span>

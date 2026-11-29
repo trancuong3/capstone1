@@ -141,7 +141,7 @@ const sizeClassParts: Record<
   admin: {
     height: "min-h-11 sm:min-h-10",
     padding: "px-3 py-1.5",
-    text: "text-sm leading-5",
+    text: "text-sm leading-5 sm:whitespace-nowrap",
   },
 };
 

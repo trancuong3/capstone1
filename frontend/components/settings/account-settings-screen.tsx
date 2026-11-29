@@ -24,6 +24,7 @@ import {
 import { PasswordField } from "@/components/settings/password-field";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useI18n } from "@/hooks/use-i18n";
+import { useOptionalProfileService } from "@/hooks/use-profile-service";
 import { AuthServiceError } from "@/lib/api/auth-service";
 import { createProfileService } from "@/lib/api/profile-service";
 import { getLocaleMetadata, type SupportedLocale } from "@/lib/i18n/locales";
@@ -54,7 +55,12 @@ type NoticeState = {
 export function AccountSettingsScreen() {
   const { t } = useI18n();
   const authService = useAuthService();
-  const profileService = useMemo(() => createProfileService(), []);
+  const contextProfileService = useOptionalProfileService();
+  const fallbackProfileService = useMemo(
+    () => (contextProfileService ? null : createProfileService()),
+    [contextProfileService],
+  );
+  const profileService = contextProfileService ?? fallbackProfileService!;
   const isMobile = useIsMobileViewport();
   const [state, setState] = useState<SettingsState>({ status: "loading" });
   const [currentPassword, setCurrentPassword] = useState("");
