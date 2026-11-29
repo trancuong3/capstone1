@@ -20,6 +20,7 @@ import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
 import { useTranslations } from "@/hooks/use-i18n";
 import type { SpeechPlayer } from "@/hooks/use-speech-player";
+import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { createSpeechService } from "@/lib/api/speech-service";
 import {
   buildLocalPreviewExplanation,
@@ -30,6 +31,7 @@ import {
 import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
 import type { PhonicsLessonPlan } from "@/lib/reading/phonics-lesson";
 import { TtsPlayback } from "@/lib/reading/tts-playback";
+import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { cn } from "@/lib/utils/cn";
 import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
 
@@ -98,6 +100,7 @@ export function PhonicsLessonCard({
   const t = useTranslations("reading");
   const tCommon = useTranslations("common");
   const tGlossary = useWordGlossaryTranslations();
+  const teacherPersona = useTeacherPersona();
   const appStore = useContext(AppStoreContext);
 
   const effectiveChildId =
@@ -333,9 +336,13 @@ export function PhonicsLessonCard({
     onStopAudio?.();
     stopMeaningAudio();
     setIsPlayingMeaning(true);
+    const spokenExplanation = adaptTextToTeacherPersona(
+      currentExplanation.spoken_tts_text,
+      teacherPersona.gender,
+    );
     try {
       if (glossarySpeechPlayer) {
-        await glossarySpeechPlayer.play(currentExplanation.spoken_tts_text, {
+        await glossarySpeechPlayer.play(spokenExplanation, {
           coaching: true,
           bypassSessionLock: true,
         });
@@ -346,7 +353,7 @@ export function PhonicsLessonCard({
             createVoiceStudioService(),
           );
         }
-        await lazyPlayerRef.current.play(currentExplanation.spoken_tts_text, {
+        await lazyPlayerRef.current.play(spokenExplanation, {
           coaching: true,
           bypassSessionLock: true,
         });
@@ -651,7 +658,7 @@ export function PhonicsLessonCard({
         aria-live="polite"
         className={cn(
           "viread-learning-content flex flex-wrap items-baseline justify-center gap-1 rounded-xl border border-border bg-white text-center",
-          compact ? "mt-2 px-3 py-1.5" : "mt-3 px-4 py-3",
+          compact ? "mt-1.5 px-2.5 py-1" : "mt-3 px-4 py-3",
         )}
         data-testid="phonics-focus-display"
         dir="ltr"
@@ -879,7 +886,10 @@ export function PhonicsLessonCard({
                   dir="ltr"
                   lang="vi"
                 >
-                  {currentExplanation.definition_vi}
+                  {adaptTextToTeacherPersona(
+                    currentExplanation.definition_vi,
+                    teacherPersona.gender,
+                  )}
                 </p>
               </div>
 
@@ -897,7 +907,10 @@ export function PhonicsLessonCard({
                     dir="ltr"
                     lang="vi"
                   >
-                    {currentExplanation.nuance_note_vi}
+                    {adaptTextToTeacherPersona(
+                      currentExplanation.nuance_note_vi,
+                      teacherPersona.gender,
+                    )}
                   </p>
                 </div>
               ) : null}
@@ -912,7 +925,12 @@ export function PhonicsLessonCard({
                   dir="ltr"
                   lang="vi"
                 >
-                  “{currentExplanation.example_sentence_vi}”
+                  “
+                  {adaptTextToTeacherPersona(
+                    currentExplanation.example_sentence_vi,
+                    teacherPersona.gender,
+                  )}
+                  ”
                 </p>
               </div>
 

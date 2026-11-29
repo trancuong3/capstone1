@@ -89,7 +89,9 @@
     "offlineBrowserBadge": "Browser is offline",
     "teacherPersonaAria": "Quick switch Female or Male AI Teacher",
     "femaleTeacherQuickBtn": "Female AI Teacher",
-    "maleTeacherQuickBtn": "Male AI Teacher"
+    "maleTeacherQuickBtn": "Male AI Teacher",
+    "volumeLabel": "Voice volume",
+    "offlineWasmVoiceNote": "On-device offline mode (WASM) uses 2 gender-matched voices (Female / Male) with regional pronunciation tuning; previews and reading share the same offline voice."
   },
   "engineBadge": {
     "ariaLabel": "Voice status: Listen {stt}, Speak {tts}",

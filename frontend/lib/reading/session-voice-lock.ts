@@ -34,6 +34,7 @@ export type VoiceProviderMode = "local_only" | "local_with_google_fallback";
 export type VoiceProviderKind = "local" | "google";
 
 export const DEFAULT_LOCAL_VOICE_ID = "local_north_truc_ly";
+const PENDING_VOICE_PERSIST_STORAGE_KEY = "viread.pending-voice-persist.v1";
 export const DEFAULT_LOCAL_TTS_MODEL_VERSION =
   "vieneu-v3-turbo-onnx-fp32-3.8.5";
 export const GOOGLE_TTS_MODEL_VERSION = "google-cloud-tts-v1";
@@ -1107,17 +1108,27 @@ export function applyGlobalTeacherVoiceSelection(
       .catch(() => undefined);
   }
 
-  // 6. Persist to backend child profile settings (fire-and-forget safe)
+  // 6. Persist to backend child profile settings (queue retryable failures durably)
   if (input.childId && typeof input.persistToBackend === "function") {
-    void Promise.resolve(
-      input.persistToBackend(input.childId, {
-        voice_id: targetVoiceId,
-        gender: targetGender,
-        region: finalRegion,
-        speed: finalSpeed,
-        updated_at: finalUpdatedAt,
-      }),
-    ).catch(() => undefined);
+    const targetChildId = input.childId;
+    const persistPayload: PendingTeacherVoicePersistPayload = {
+      voice_id: targetVoiceId,
+      gender: targetGender,
+      region: finalRegion,
+      speed: finalSpeed,
+      updated_at: finalUpdatedAt,
+    };
+    void Promise.resolve(input.persistToBackend(targetChildId, persistPayload))
+      .then(() => {
+        removePendingTeacherVoicePersist(targetChildId);
+      })
+      .catch((error: unknown) => {
+        if (isPermanentVoicePersistError(error)) {
+          removePendingTeacherVoicePersist(targetChildId);
+          return;
+        }
+        enqueuePendingTeacherVoicePersist(targetChildId, persistPayload);
+      });
   }
 
   return {
@@ -1359,6 +1370,7 @@ export function resetTeacherVoiceForActorSwitch(): void {
   utteranceAudits.clear();
   if (typeof window !== "undefined") {
     try {
+      window.localStorage.removeItem(PENDING_VOICE_PERSIST_STORAGE_KEY);
       const keysToRemove: string[] = [];
       for (let i = 0; i < window.sessionStorage.length; i += 1) {
         const k = window.sessionStorage.key(i);
@@ -1447,6 +1459,155 @@ export function hasPendingSessionVoiceSwitch(
 
 let pendingUnboundVoicePersistForChildId: string | null = null;
 
+export interface PendingTeacherVoicePersistPayload {
+  readonly voice_id: string;
+  readonly gender: VoiceGender;
+  readonly region: VoiceRegion;
+  readonly speed: number;
+  readonly updated_at: number;
+}
+
+function isPermanentVoicePersistError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const status = (error as { status?: unknown }).status;
+  return (
+    typeof status === "number" &&
+    (status === 400 ||
+      status === 401 ||
+      status === 403 ||
+      status === 404 ||
+      status === 422)
+  );
+}
+
+function readPendingTeacherVoicePersists(): Record<
+  string,
+  PendingTeacherVoicePersistPayload
+> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(PENDING_VOICE_PERSIST_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: Record<string, PendingTeacherVoicePersistPayload> = {};
+    for (const [cId, val] of Object.entries(parsed)) {
+      if (!cId || !val || typeof val !== "object") continue;
+      const rec = val as Record<string, unknown>;
+      if (
+        typeof rec.voice_id === "string" &&
+        (rec.gender === "female" || rec.gender === "male") &&
+        (rec.region === "north" ||
+          rec.region === "central" ||
+          rec.region === "south") &&
+        typeof rec.speed === "number" &&
+        typeof rec.updated_at === "number"
+      ) {
+        clean[cId] = {
+          voice_id: rec.voice_id,
+          gender: rec.gender,
+          region: rec.region,
+          speed: clampSpeed(rec.speed),
+          updated_at: rec.updated_at,
+        };
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writePendingTeacherVoicePersists(
+  entries: Record<string, PendingTeacherVoicePersistPayload>,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const keys = Object.keys(entries);
+    if (keys.length === 0) {
+      window.localStorage.removeItem(PENDING_VOICE_PERSIST_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        PENDING_VOICE_PERSIST_STORAGE_KEY,
+        JSON.stringify(entries),
+      );
+    }
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+function enqueuePendingTeacherVoicePersist(
+  childId: string,
+  payload: PendingTeacherVoicePersistPayload,
+): void {
+  const cleanId = childId.trim();
+  if (!cleanId) return;
+  const current = readPendingTeacherVoicePersists();
+  const prev = current[cleanId];
+  if (prev && prev.updated_at > payload.updated_at) return;
+  current[cleanId] = payload;
+  writePendingTeacherVoicePersists(current);
+}
+
+function removePendingTeacherVoicePersist(childId: string): void {
+  const cleanId = childId.trim();
+  if (!cleanId) return;
+  const current = readPendingTeacherVoicePersists();
+  if (!(cleanId in current)) return;
+  delete current[cleanId];
+  writePendingTeacherVoicePersists(current);
+}
+
+export async function flushPendingTeacherVoicePersists(
+  persistFn: (
+    childId: string,
+    payload: PendingTeacherVoicePersistPayload,
+  ) => Promise<unknown>,
+): Promise<number> {
+  const queued = readPendingTeacherVoicePersists();
+  if (pendingUnboundVoicePersistForChildId) {
+    const unboundChildId = pendingUnboundVoicePersistForChildId.trim();
+    if (unboundChildId && !(unboundChildId in queued)) {
+      const voiceId = getEffectiveVoiceId();
+      const policy = getVoicePolicyPreferences();
+      const prefs = getSpeechPreferences();
+      const meta = getSpeechPreferencesMeta();
+      queued[unboundChildId] = {
+        voice_id: voiceId,
+        gender: resolveVoiceGender(voiceId, meta.gender),
+        region: inferRegionFromVoiceId(voiceId, policy.region),
+        speed: clampSpeed(prefs.speed),
+        updated_at:
+          meta.updatedAt || meta.globalSelectionUpdatedAt || Date.now(),
+      };
+    }
+  }
+  const entries = Object.entries(queued);
+  if (entries.length === 0) return 0;
+  let flushedCount = 0;
+  for (const [childId, payload] of entries) {
+    try {
+      await persistFn(childId, payload);
+      flushedCount += 1;
+      removePendingTeacherVoicePersist(childId);
+      if (pendingUnboundVoicePersistForChildId === childId) {
+        pendingUnboundVoicePersistForChildId = null;
+      }
+    } catch (error) {
+      if (isPermanentVoicePersistError(error)) {
+        removePendingTeacherVoicePersist(childId);
+        if (pendingUnboundVoicePersistForChildId === childId) {
+          pendingUnboundVoicePersistForChildId = null;
+        }
+      }
+    }
+  }
+  return flushedCount;
+}
+
 export function consumePendingUnboundVoicePersist(
   childId: string | null | undefined,
 ): boolean {
@@ -1468,4 +1629,11 @@ export function resetVoiceLockAndPolicyForTests(): void {
   voiceSwitchedSessions.clear();
   utteranceAudits.clear();
   clearSessionDeviceTransports();
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.removeItem(PENDING_VOICE_PERSIST_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures
+    }
+  }
 }

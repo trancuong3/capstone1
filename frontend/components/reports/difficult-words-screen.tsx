@@ -15,6 +15,7 @@ import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { SelectField } from "@/components/common/select-field";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
@@ -526,6 +527,7 @@ export function DifficultWordsScreen({
         <ReportPageHeader
           action={
             <div className="flex flex-wrap items-center gap-2">
+              <VoiceEngineBadge compact />
               {!selectedPracticeWord ? (
                 <ReadingVoiceSettings
                   childId={state.child.id}

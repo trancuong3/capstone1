@@ -46,6 +46,7 @@ export interface AndroidNativeTtsSpeakOptions {
   readonly pitch?: number;
   readonly voiceGender?: "male" | "female" | null;
   readonly voiceId?: string | null;
+  readonly voiceRegion?: "north" | "central" | "south" | null;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
   readonly onStart?: (meta?: {
@@ -562,6 +563,7 @@ export async function speakWithAndroidNativeTts(
       pitch,
       ...(opts.voiceGender ? { voiceGender: opts.voiceGender } : {}),
       ...(opts.voiceId ? { voiceId: opts.voiceId } : {}),
+      ...(opts.voiceRegion ? { voiceRegion: opts.voiceRegion } : {}),
     });
     if (!sent.ok) {
       finish(new Error("Failed to dispatch Android native TTS command."));

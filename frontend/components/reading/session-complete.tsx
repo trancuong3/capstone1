@@ -25,6 +25,7 @@ import { Button, ButtonLink } from "@/components/common/button";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { ReadingPassportPanel } from "@/components/dashboard/reading-passport-panel";
 import { ProsodyAssessmentCard } from "@/components/reading/prosody-assessment-card";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { SessionReadingReports } from "@/components/reports/session-reading-reports";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
 import { StatusMessage } from "@/components/common/status-message";
@@ -222,6 +223,9 @@ export function SessionComplete({
     <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-3.5 px-4 py-3.5 sm:gap-4 sm:px-6 sm:py-4">
       <BookChildHeader child={child} mobileLabel={t("session.mobileLabel")} />
       <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-3.5">
+        <div className="flex justify-end">
+          <VoiceEngineBadge compact />
+        </div>
         <div className="flex flex-col justify-between gap-3.5 rounded-card border border-border bg-cream p-3.5 sm:flex-row sm:items-center sm:p-4">
           <div className="flex min-w-0 items-center gap-3.5">
             <Image

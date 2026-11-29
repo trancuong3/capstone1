@@ -237,6 +237,7 @@ class VoicePolicyContext:
     page_revision_id: UUID | None = None
     cache_scope: str | None = None
     allow_voice_switch: bool = False
+    requested_gender: str | None = None
 
 
 _TURN_CACHE_MAX = 512
@@ -312,7 +313,10 @@ async def _call_local_with_busy_retry(call_fn: Any) -> Any:
         return await call_fn()
 
 
-def _resolve_local_voice_region_gender(voice_id: str) -> tuple[str, str]:
+def _resolve_local_voice_region_gender(
+    voice_id: str,
+    explicit_gender: str | None = None,
+) -> tuple[str, str]:
     region = "north"
     gender = "female"
     for item in STATIC_LOCAL_VOICES:
@@ -341,9 +345,14 @@ def _resolve_local_voice_region_gender(voice_id: str) -> tuple[str, str]:
             "neural2_d",
             "wavenet_b",
             "_male",
+            "-male",
+            "male_",
+            "thay_",
         )
     ):
         gender = "male"
+    elif explicit_gender in ("male", "female"):
+        gender = explicit_gender
     return region, gender
 
 
@@ -693,7 +702,10 @@ class VoiceOrchestrator:
             or not policy.allow_google_tts
         ):
             return None
-        _region, gender = _resolve_local_voice_region_gender(requested_voice_id)
+        _region, gender = _resolve_local_voice_region_gender(
+            requested_voice_id,
+            explicit_gender=policy.requested_gender,
+        )
         return self.elevenlabs.get_voice_id_for_gender(gender)
 
     def _can_use_elevenlabs_stt(self, policy: VoicePolicyContext) -> bool:
@@ -979,7 +991,10 @@ class VoiceOrchestrator:
                 el_voice_id = self._resolve_elevenlabs_tts_voice(ctx, voice_id)
                 if el_voice_id:
                     t_el = time.perf_counter()
-                    _el_region, req_gender = _resolve_local_voice_region_gender(voice_id)
+                    _el_region, req_gender = _resolve_local_voice_region_gender(
+                        voice_id,
+                        explicit_gender=ctx.requested_gender,
+                    )
                     el_kwargs: dict[str, Any] = {
                         "text": text,
                         "requested_voice_id": el_voice_id,
@@ -1346,7 +1361,10 @@ class VoiceOrchestrator:
                 el_voice_id = self._resolve_elevenlabs_tts_voice(ctx, voice_id)
                 if el_voice_id:
                     t_el = time.perf_counter()
-                    _el_region, el_expected_gender = _resolve_local_voice_region_gender(voice_id)
+                    _el_region, el_expected_gender = _resolve_local_voice_region_gender(
+                        voice_id,
+                        explicit_gender=ctx.requested_gender,
+                    )
                     req_gender = el_expected_gender
                     el_timed_kwargs: dict[str, Any] = {
                         "words": words,
@@ -1631,7 +1649,10 @@ class VoiceOrchestrator:
                 el_voice_id = self._resolve_elevenlabs_tts_voice(ctx, voice_id)
                 if el_voice_id:
                     t_el = time.perf_counter()
-                    _el_region, el_expected_gender = _resolve_local_voice_region_gender(voice_id)
+                    _el_region, el_expected_gender = _resolve_local_voice_region_gender(
+                        voice_id,
+                        explicit_gender=ctx.requested_gender,
+                    )
                     req_gender = el_expected_gender
                     el_phonics_kwargs: dict[str, Any] = {
                         "steps": steps,

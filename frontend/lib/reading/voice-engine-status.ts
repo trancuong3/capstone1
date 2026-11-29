@@ -10,6 +10,10 @@ import {
   raceWithSignal,
 } from "@/lib/api/cold-start-retry";
 import {
+  detectBrowserWasmTtsSupport,
+  getBrowserWasmTtsClient,
+} from "@/lib/reading/browser-wasm-tts";
+import {
   getEffectiveVoiceId,
   getVoicePolicyPreferences,
   inferRegionFromVoiceId,
@@ -105,6 +109,8 @@ export const VOICE_UNAVAILABLE_ROUTING_TTL_MS = 2 * 60_000;
 export const VOICE_UNCONFIGURED_ROUTING_TTL_MS = 10 * 60_000;
 export const VOICE_LOCAL_DOWN_ROUTING_TTL_MS = 2 * 60_000;
 const BACKGROUND_HEALTH_REFRESH_COOLDOWN_MS = 15_000;
+const ROUTING_CACHE_STORAGE_KEY = "viread.voice-health-routing.v1";
+const ROUTING_CACHE_TTL_MS = 30 * 60_000;
 
 let state: VoiceEngineStatusState = {
   stt: createIdleSnapshot("stt"),
@@ -118,6 +124,75 @@ let inFlightHealthPromise: Promise<VoiceEngineHealthSnapshot | null> | null =
   null;
 let permanentlyHostedLocalUnconfigured = false;
 let lastPolicyRoutingKey = "";
+let routingHydrated = false;
+
+function persistRoutingSnapshot(): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!permanentlyHostedLocalUnconfigured) {
+      window.sessionStorage.removeItem(ROUTING_CACHE_STORAGE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(
+      ROUTING_CACHE_STORAGE_KEY,
+      JSON.stringify({
+        hostedLocalUnconfigured: true,
+        health: cachedHealth,
+        fetchedAt: cachedHealthFetchedAt,
+        savedAt: Date.now(),
+      }),
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+
+function hydratePersistedRoutingSnapshot(): void {
+  if (routingHydrated || typeof window === "undefined") return;
+  routingHydrated = true;
+  if (cachedHealth !== null || permanentlyHostedLocalUnconfigured) return;
+  try {
+    const raw = window.sessionStorage.getItem(ROUTING_CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as {
+      hostedLocalUnconfigured?: unknown;
+      health?: VoiceEngineHealthSnapshot | null;
+      fetchedAt?: unknown;
+      savedAt?: unknown;
+    } | null;
+    if (!parsed || typeof parsed !== "object") return;
+    const savedAt =
+      typeof parsed.savedAt === "number" && Number.isFinite(parsed.savedAt)
+        ? parsed.savedAt
+        : 0;
+    if (
+      savedAt <= 0 ||
+      Date.now() - savedAt > ROUTING_CACHE_TTL_MS ||
+      parsed.hostedLocalUnconfigured !== true
+    ) {
+      window.sessionStorage.removeItem(ROUTING_CACHE_STORAGE_KEY);
+      return;
+    }
+    permanentlyHostedLocalUnconfigured = true;
+    if (
+      parsed.health &&
+      typeof parsed.health === "object" &&
+      typeof parsed.health.local === "object" &&
+      typeof parsed.health.google === "object" &&
+      isHostedLocalVoiceUnconfigured(parsed.health)
+    ) {
+      cachedHealth = parsed.health;
+      cachedHealthFetchedAt =
+        typeof parsed.fetchedAt === "number" &&
+        Number.isFinite(parsed.fetchedAt)
+          ? parsed.fetchedAt
+          : savedAt;
+      seedIdleStatusFromHealth(parsed.health);
+    }
+  } catch {
+    // Ignore malformed persisted routing cache.
+  }
+}
 
 function getPolicyRoutingKey(): string {
   const policy = getVoicePolicyPreferences();
@@ -142,21 +217,27 @@ function emitHealth(): void {
 export function isHostedLocalVoiceUnconfigured(
   health: VoiceEngineHealthSnapshot | null = cachedHealth,
 ): boolean {
-  if (!health) return false;
+  hydratePersistedRoutingSnapshot();
+  const effectiveHealth = health ?? cachedHealth;
+  if (!effectiveHealth) return false;
   return (
-    health.local.configured === false ||
-    health.local.error_code === "LOCAL_VOICE_UNCONFIGURED"
+    effectiveHealth.local.configured === false ||
+    effectiveHealth.local.error_code === "LOCAL_VOICE_UNCONFIGURED"
   );
 }
 
 export function isLocalVoiceConfirmedUnavailable(
   health: VoiceEngineHealthSnapshot | null = cachedHealth,
 ): boolean {
-  if (!health || isHostedLocalVoiceUnconfigured(health)) return false;
+  hydratePersistedRoutingSnapshot();
+  const effectiveHealth = health ?? cachedHealth;
+  if (!effectiveHealth || isHostedLocalVoiceUnconfigured(effectiveHealth)) {
+    return false;
+  }
   const codes = [
-    health.local.error_code,
-    health.local.stt_error_code,
-    health.local.tts_error_code,
+    effectiveHealth.local.error_code,
+    effectiveHealth.local.stt_error_code,
+    effectiveHealth.local.tts_error_code,
   ];
   if (
     codes.some(
@@ -171,18 +252,21 @@ export function isLocalVoiceConfirmedUnavailable(
   ) {
     return true;
   }
-  return !health.local.available && !health.local.stt_ready;
+  return !effectiveHealth.local.available && !effectiveHealth.local.stt_ready;
 }
 
 export function markHostedLocalUnconfigured(): void {
+  routingHydrated = true;
   if (permanentlyHostedLocalUnconfigured) return;
   permanentlyHostedLocalUnconfigured = true;
+  persistRoutingSnapshot();
   emitHealth();
 }
 
 export function isPermanentlyHostedLocalUnconfigured(
   health: VoiceEngineHealthSnapshot | null = cachedHealth,
 ): boolean {
+  hydratePersistedRoutingSnapshot();
   return (
     permanentlyHostedLocalUnconfigured || isHostedLocalVoiceUnconfigured(health)
   );
@@ -327,6 +411,7 @@ export function recordSttEngineUsage(input: {
 }
 
 export function getVoiceEngineStatus(): VoiceEngineStatusState {
+  hydratePersistedRoutingSnapshot();
   return state;
 }
 
@@ -338,12 +423,14 @@ export function subscribeVoiceEngineStatus(listener: () => void): () => void {
 }
 
 export function getCachedVoiceEngineHealth(): VoiceEngineHealthSnapshot | null {
+  hydratePersistedRoutingSnapshot();
   return cachedHealth;
 }
 
 export function getFreshVoiceEngineHealth(
   maxAgeMs = VOICE_HEALTH_FRESHNESS_MS,
 ): VoiceEngineHealthSnapshot | null {
+  hydratePersistedRoutingSnapshot();
   if (!cachedHealth || cachedHealthFetchedAt <= 0) return null;
   if (Date.now() - cachedHealthFetchedAt > maxAgeMs) return null;
   return cachedHealth;
@@ -404,6 +491,9 @@ function seedIdleStatusFromHealth(
       (effectiveGender !== "male" ||
         health.elevenlabs.male_tts_configured === true),
     );
+    const wasmTtsWarmForGender =
+      detectBrowserWasmTtsSupport().supported &&
+      getBrowserWasmTtsClient().isReady(effectiveGender);
     const ttsProvider =
       health.local.available && health.local.tts_ready
         ? "local"
@@ -413,7 +503,9 @@ function seedIdleStatusFromHealth(
               health.google.tts_configured &&
               !health.google.tts_cooldown
             ? "google"
-            : "precomputed_cache";
+            : wasmTtsWarmForGender
+              ? "wasm_tts"
+              : "precomputed_cache";
     nextTts = mapProviderToEngineSnapshot({
       kind: "tts",
       provider: ttsProvider,
@@ -450,6 +542,7 @@ subscribeVoicePolicy(() => {
 export function getVoiceEngineHealthForRouting(
   maxAgeMs = VOICE_HEALTH_FRESHNESS_MS,
 ): VoiceEngineHealthSnapshot | null {
+  hydratePersistedRoutingSnapshot();
   const fresh = getFreshVoiceEngineHealth(maxAgeMs);
   if (fresh) return fresh;
   if (!cachedHealth || cachedHealthFetchedAt <= 0) return null;
@@ -484,6 +577,7 @@ export function setCachedVoiceEngineHealth(
   health: VoiceEngineHealthSnapshot | null,
   fetchedAt = Date.now(),
 ): void {
+  routingHydrated = true;
   cachedHealth = health;
   cachedHealthFetchedAt = health ? fetchedAt : 0;
   lastBackgroundRefreshAt = 0;
@@ -496,7 +590,14 @@ export function setCachedVoiceEngineHealth(
     } else if (health.local.configured === true && health.local.available) {
       permanentlyHostedLocalUnconfigured = false;
     }
+    persistRoutingSnapshot();
     seedIdleStatusFromHealth(health);
+  } else if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.removeItem(ROUTING_CACHE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
   }
   emitHealth();
 }
@@ -508,6 +609,14 @@ export function resetVoiceEngineStatus(): void {
   inFlightHealthPromise = null;
   permanentlyHostedLocalUnconfigured = false;
   lastPolicyRoutingKey = "";
+  routingHydrated = false;
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.removeItem(ROUTING_CACHE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
   state = {
     stt: createIdleSnapshot("stt"),
     tts: createIdleSnapshot("tts"),

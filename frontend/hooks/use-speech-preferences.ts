@@ -3,8 +3,11 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 import {
+  DEFAULT_VOLUME,
   getSpeechPreferences,
+  getSpeechVolume,
   setSpeechPreferences,
+  setSpeechVolume,
   subscribeSpeechPreferences,
   type SpeechPreferences,
 } from "@/lib/reading/speech-preferences";
@@ -28,4 +31,20 @@ export function useSpeechPreferences(): {
     [],
   );
   return { preferences, update };
+}
+
+/** Unified speech & playback volume (0.2–1.0) synchronized across ViRead modules. */
+export function useSpeechVolume(): {
+  volume: number;
+  setVolume: (nextVolume: number) => void;
+} {
+  const volume = useSyncExternalStore(
+    subscribeSpeechPreferences,
+    getSpeechVolume,
+    () => DEFAULT_VOLUME,
+  );
+  const setVolume = useCallback((nextVolume: number) => {
+    setSpeechVolume(nextVolume);
+  }, []);
+  return { volume, setVolume };
 }

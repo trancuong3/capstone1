@@ -50,6 +50,7 @@ class TimedSpeechRequest(BaseModel):
 
     words: list[str] = Field(min_length=1, max_length=MAX_TIMED_WORDS)
     voice_id: str | None = Field(default=None, min_length=1, max_length=100)
+    gender: Literal["female", "male"] | None = None
     speed: float = Field(
         default=1.0, ge=MIN_SPEED, le=MAX_SPEED, allow_inf_nan=False
     )

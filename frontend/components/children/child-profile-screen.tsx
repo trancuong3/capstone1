@@ -22,6 +22,7 @@ import { RegionalPhoneticProfileCard } from "@/components/profiles/regional-phon
 import { useChildService } from "@/hooks/use-child-service";
 import { useI18n } from "@/hooks/use-i18n";
 import { ServiceError } from "@/lib/api/service-error";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import type { ChildProfileCreateDTO, ChildProfileDTO } from "@/types/child";
 
 type ChildLoadState =
@@ -109,6 +110,7 @@ export function ChildProfileScreen({
           return;
         }
 
+        hydrateTeacherVoiceFromChildProfile(child);
         setLoadState({
           status: "ready",
           child,

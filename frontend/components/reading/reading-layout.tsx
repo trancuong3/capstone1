@@ -349,7 +349,7 @@ export function ReadingLayout({
               retryMode
                 ? "max-h-[24dvh] sm:max-h-[30dvh]"
                 : phonicsPanel || sentenceReinforcementPanel
-                  ? "max-h-[32dvh] sm:max-h-[34dvh]"
+                  ? "max-h-[26dvh] sm:max-h-[27dvh]"
                   : "max-h-[14dvh] sm:max-h-[18dvh]",
             )}
           >

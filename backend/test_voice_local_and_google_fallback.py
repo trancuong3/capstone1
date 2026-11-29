@@ -1337,9 +1337,64 @@ class LocalFirstAndFallbackPolicyTests(unittest.TestCase):
                 phonics_json = phonics_resp.json()
                 self.assertEqual(phonics_json["provider"], "elevenlabs")
                 self.assertEqual(phonics_json["region"], "central")
+                self.assertEqual(tts_resp.headers.get("x-voice-region-approximate"), "1")
+                self.assertEqual(timed_resp.headers.get("x-voice-region-approximate"), "1")
+                self.assertEqual(phonics_resp.headers.get("x-voice-region-approximate"), "1")
 
             # CRITICAL: ElevenLabs fallback audio must NEVER be stored under local_* cache keys!
             mock_store_cache.assert_not_called()
+
+    def test_unknown_voice_id_honors_explicit_gender_without_female_default(self) -> None:
+        from app.providers.elevenlabs_voice_provider import (
+            ElevenLabsVoiceProvider,
+            SynthesizedAudio,
+        )
+        from app.services.tts_audio_cache_service import TtsAudioCacheService
+
+        orch = VoiceOrchestrator(
+            local_provider=LocalVoiceProvider(base_url=""),
+            google_provider=GoogleCloudVoiceProvider(stt_api_key="", tts_api_key=""),
+            elevenlabs_provider=ElevenLabsVoiceProvider(api_key="sk_test_el_gender"),
+        )
+        fake_audio = SynthesizedAudio(
+            content=b"ID3" + b"\x00" * 32,
+            content_type="audio/mpeg",
+            resolved_voice_id="el_custom_unlisted_id",
+            used_fallback_voice=False,
+        )
+        orch.elevenlabs.synthesize = AsyncMock(return_value=fake_audio)  # type: ignore[method-assign]
+        with patch.dict(
+            os.environ,
+            {
+                "ELEVENLABS_MALE_VOICE_ID": "el_male_voice_test",
+                "ELEVENLABS_FEMALE_VOICE_ID": "el_female_voice_test",
+            },
+        ), patch.object(
+            TtsAudioCacheService,
+            "lookup_cached_audio",
+            AsyncMock(return_value=None),
+        ), patch.object(
+            TtsAudioCacheService,
+            "schedule_store_cached_audio",
+        ):
+            with _make_app(orch) as client:
+                resp = client.post(
+                    "/voice/text-to-speech",
+                    json={
+                        "text": "Thầy chào con.",
+                        "voice_id": "custom_external_voice",
+                        "gender": "male",
+                        "provider_mode": "local_with_google_fallback",
+                        "allow_google_tts": True,
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.headers["x-voice-gender"], "male")
+                self.assertEqual(resp.headers.get("x-voice-region-approximate"), "1")
+                self.assertEqual(
+                    orch.elevenlabs.synthesize.await_args.kwargs.get("expected_gender"),
+                    "male",
+                )
 
     def test_get_status_reports_elevenlabs_configuration_and_cooldown(self) -> None:
         import asyncio

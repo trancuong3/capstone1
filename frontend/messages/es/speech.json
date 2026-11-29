@@ -89,7 +89,9 @@
     "offlineBrowserBadge": "El navegador está sin conexión",
     "teacherPersonaAria": "Cambio rápido entre Maestra IA y Maestro IA",
     "femaleTeacherQuickBtn": "Maestra IA (Femenina)",
-    "maleTeacherQuickBtn": "Maestro IA (Masculina)"
+    "maleTeacherQuickBtn": "Maestro IA (Masculina)",
+    "volumeLabel": "Volumen de voz",
+    "offlineWasmVoiceNote": "El modo sin conexión en el dispositivo (WASM) usa 2 voces estándar por género (Mujer / Hombre) con ajuste de pronunciación regional; la vista previa y la lectura usan la misma voz."
   },
   "engineBadge": {
     "ariaLabel": "Estado de voz: Escucha {stt}, Voz {tts}",

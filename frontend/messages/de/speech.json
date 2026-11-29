@@ -89,7 +89,9 @@
     "offlineBrowserBadge": "Browser ist offline",
     "teacherPersonaAria": "Schnellwechsel KI-Lehrerin oder KI-Lehrer",
     "femaleTeacherQuickBtn": "KI-Lehrerin (Weiblich)",
-    "maleTeacherQuickBtn": "KI-Lehrer (Männlich)"
+    "maleTeacherQuickBtn": "KI-Lehrer (Männlich)",
+    "volumeLabel": "Sprachlautstärke",
+    "offlineWasmVoiceNote": "Der Offline-Modus auf dem Gerät (WASM) nutzt 2 geschlechtsspezifische Standardstimmen (Weiblich / Männlich) mit regionaler Ausspracheanpassung; Vorschau und Vorlesen teilen dieselbe Stimme."
   },
   "engineBadge": {
     "ariaLabel": "Sprachstatus: Hören {stt}, Sprechen {tts}",

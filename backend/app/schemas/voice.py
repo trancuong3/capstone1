@@ -31,6 +31,7 @@ class TextToSpeechRequest(BaseModel):
 
     text: str = Field(min_length=1, max_length=2_500)
     voice_id: str | None = Field(default=None, min_length=1, max_length=100)
+    gender: Literal["female", "male"] | None = None
     speed: float = Field(default=1.0, ge=0.7, le=1.2, allow_inf_nan=False)
     word_sample: bool = False
     phonics_step: bool = False
@@ -87,6 +88,7 @@ class PhonicsStepInput(BaseModel):
 class PhonicsSpeechRequest(BaseModel):
     steps: list[PhonicsStepInput] = Field(min_length=1, max_length=12)
     voice_id: str | None = Field(default=None, min_length=1, max_length=100)
+    gender: Literal["female", "male"] | None = None
     speed: float = Field(default=1.0, ge=0.7, le=1.2, allow_inf_nan=False)
     provider_mode: VoiceProviderMode = "local_only"
     allow_google_tts: bool = False

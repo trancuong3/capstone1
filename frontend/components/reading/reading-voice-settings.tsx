@@ -20,7 +20,10 @@ import { ReadingAutomationSettings } from "@/components/reading/reading-automati
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
-import { useSpeechPreferences } from "@/hooks/use-speech-preferences";
+import {
+  useSpeechPreferences,
+  useSpeechVolume,
+} from "@/hooks/use-speech-preferences";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { createChildService } from "@/lib/api/child-service";
 import {
@@ -49,9 +52,13 @@ import {
 } from "@/lib/reading/session-voice-lock";
 import {
   clampSpeed,
+  clampVolume,
   SPEED_MAX,
   SPEED_MIN,
   SPEED_STEP,
+  VOLUME_MAX,
+  VOLUME_MIN,
+  VOLUME_STEP,
   getSpeechPreferences,
   type setSpeechPreferences,
 } from "@/lib/reading/speech-preferences";
@@ -211,6 +218,7 @@ export function ReadingVoiceSettings({
   );
   const selectedChildId = childId ?? appStore?.selectedChildId ?? null;
   const { preferences } = useSpeechPreferences();
+  const { volume, setVolume } = useSpeechVolume();
   const teacherPersona = useTeacherPersona();
   const policy = useSyncExternalStore(
     subscribeVoicePolicy,
@@ -781,7 +789,7 @@ export function ReadingVoiceSettings({
     <>
       <Button
         aria-haspopup="dialog"
-        className="min-h-11 min-w-0 flex-col gap-0.5 px-1.5 py-1 text-xs leading-snug lg:min-h-11 lg:flex-row lg:gap-1.5 lg:px-2.5 lg:py-1.5 lg:text-sm"
+        className="w-auto! min-h-11 min-w-0 flex-col gap-0.5 px-1.5 py-1 text-xs leading-snug lg:min-h-11 lg:flex-row lg:gap-1.5 lg:px-2.5 lg:py-1.5 lg:text-sm"
         disabled={disabled}
         onClick={open}
         size="compact"
@@ -1015,6 +1023,37 @@ export function ReadingVoiceSettings({
                 );
               })}
             </div>
+          </section>
+
+          <section aria-labelledby="voice-volume-heading" className="space-y-2">
+            <div className="flex items-baseline justify-between gap-3">
+              <h3
+                className="text-label font-semibold text-ink"
+                id="voice-volume-heading"
+              >
+                {t("settings.volumeLabel")}
+              </h3>
+              <output
+                aria-live="polite"
+                className="text-label font-semibold text-primary"
+              >
+                {formatNumber(Math.round(volume * 100))}%
+              </output>
+            </div>
+            <input
+              aria-labelledby="voice-volume-heading"
+              aria-valuetext={`${Math.round(volume * 100)}%`}
+              className="w-full accent-primary"
+              data-testid="voice-volume-slider"
+              max={VOLUME_MAX}
+              min={VOLUME_MIN}
+              onChange={(event) =>
+                setVolume(clampVolume(Number(event.target.value)))
+              }
+              step={VOLUME_STEP}
+              type="range"
+              value={volume}
+            />
           </section>
 
           <section aria-labelledby="voice-choice-heading" className="space-y-3">
@@ -1300,6 +1339,17 @@ export function ReadingVoiceSettings({
                     ? t("settings.localAvailable")
                     : t("settings.localUnavailable")}
                 </span>
+                {hasOnDeviceOfflineTts &&
+                !(
+                  voiceHealth.local.available && voiceHealth.local.tts_ready
+                ) ? (
+                  <p
+                    className="w-full rounded-control border border-sky-200 bg-sky-50/75 px-2.5 py-1.5 text-[11px] leading-relaxed text-sky-950"
+                    data-testid="voice-settings-offline-wasm-note"
+                  >
+                    {t("settings.offlineWasmVoiceNote")}
+                  </p>
+                ) : null}
                 {!(
                   voiceHealth.elevenlabs?.tts_configured ||
                   voiceHealth.elevenlabs?.stt_configured

@@ -89,7 +89,9 @@
     "offlineBrowserBadge": "浏览器当前离线",
     "teacherPersonaAria": "快速切换 AI 女老师或男老师",
     "femaleTeacherQuickBtn": "AI 女老师（女声）",
-    "maleTeacherQuickBtn": "AI 男老师（男声）"
+    "maleTeacherQuickBtn": "AI 男老师（男声）",
+    "volumeLabel": "朗读音量",
+    "offlineWasmVoiceNote": "本地离线模式（WASM）采用按性别区分的 2 种标准音色（女声 / 男声）并结合地区发音微调，试听与正文朗读均使用同一离线音色。"
   },
   "engineBadge": {
     "ariaLabel": "语音状态：听读 {stt}，朗读 {tts}",

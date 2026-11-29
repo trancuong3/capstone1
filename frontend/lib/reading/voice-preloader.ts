@@ -473,7 +473,7 @@ function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
   return req;
 }
 
-function isHostedBrowserOrigin(): boolean {
+export function isHostedBrowserOrigin(): boolean {
   return (
     typeof window !== "undefined" &&
     Boolean(window.location?.hostname) &&
@@ -757,7 +757,17 @@ export function preloadReadingVoiceEngines(
     const initialUnconfigured =
       isPermanentlyHostedLocalUnconfigured(initialHealth);
 
+    const isCompactMobileDevice =
+      typeof window !== "undefined" &&
+      (/android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent ?? "") ||
+        (typeof navigator !== "undefined" &&
+          typeof (navigator as { deviceMemory?: number }).deviceMemory ===
+            "number" &&
+          ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) <= 4) ||
+        window.innerWidth < 768);
+
     let earlyWasmStarted = false;
+    let sttWarmupPromise: Promise<void> | null = null;
     if (wasmSupported) {
       if (
         initialUnconfigured ||
@@ -765,7 +775,7 @@ export function preloadReadingVoiceEngines(
         isHostedOrigin
       ) {
         earlyWasmStarted = true;
-        void startWasmSttWarmup();
+        sttWarmupPromise = startWasmSttWarmup().then(() => undefined);
       } else {
         void getWasmModelCacheStatus()
           .then((cacheStatus) => {
@@ -782,9 +792,32 @@ export function preloadReadingVoiceEngines(
     }
 
     let earlyWasmTtsStarted = false;
+    const warmTtsAfterOptionalStt = () => {
+      const targetGender = resolveVoiceGender(getEffectiveVoiceId());
+      return startWasmTtsWarmup(targetGender).then((ok) => {
+        if (ok) {
+          const latestHealth =
+            getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+          if (!hasLiveServerTts(latestHealth)) {
+            recordTtsEngineUsage({
+              provider: "wasm_tts",
+              fallbackUsed: false,
+              fallbackReason: null,
+              voiceId: getEffectiveVoiceId(),
+              voiceGender: targetGender,
+            });
+          }
+        }
+        return ok;
+      });
+    };
     if (wasmTtsSupported && shouldWarmWasmTts(initialHealth)) {
       earlyWasmTtsStarted = true;
-      void startWasmTtsWarmup(resolveVoiceGender(getEffectiveVoiceId()));
+      if (isCompactMobileDevice && sttWarmupPromise) {
+        void sttWarmupPromise.then(() => warmTtsAfterOptionalStt());
+      } else {
+        void warmTtsAfterOptionalStt();
+      }
     }
 
     const [, fetchedHealth, androidCaps] = await Promise.all([
@@ -1015,22 +1048,86 @@ export function shouldPreferWarmWasmBatchStt(): boolean {
   ) {
     return false;
   }
-  const health = getFreshVoiceEngineHealth();
+  const health = getVoiceEngineHealthForRouting();
   const permanentlyUnconfigured = isPermanentlyHostedLocalUnconfigured(health);
-  if (!permanentlyUnconfigured) {
-    if (!health) return false;
-    if (health.local.available && health.local.stt_ready) return false;
-  }
   const policy = getVoicePolicyPreferences();
   const cloudAllowed =
     policy.providerMode === "local_with_google_fallback" &&
     policy.allowGoogleSttFallback;
+  if (!permanentlyUnconfigured) {
+    if (!health) {
+      if (isHostedBrowserOrigin() && !cloudAllowed) {
+        void fetchVoiceEngineHealth().catch(() => null);
+        return true;
+      }
+      return false;
+    }
+    if (health.local.available && health.local.stt_ready) return false;
+  }
   const liveCloudStt = Boolean(
     cloudAllowed &&
     ((health?.google.stt_configured && !health.google.stt_cooldown) ||
       (health?.elevenlabs?.stt_configured && !health.elevenlabs.stt_cooldown)),
   );
   return !liveCloudStt;
+}
+
+/**
+ * Transcribes a recorded audio blob with warm on-device WASM STT before
+ * hitting hosted backend STT when local worker is unavailable/unconfigured.
+ */
+export async function tryTranscribeWithWarmWasm(
+  audioBlob: Blob,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly voicedDurationMs?: number;
+    readonly allowEmptyBypass?: boolean;
+  } = {},
+): Promise<{ readonly handled: boolean; readonly text: string }> {
+  if (!shouldPreferWarmWasmBatchStt()) {
+    return { handled: false, text: "" };
+  }
+  const health = getVoiceEngineHealthForRouting();
+  const permanentlyUnconfigured = isPermanentlyHostedLocalUnconfigured(health);
+  const policy = getVoicePolicyPreferences();
+  const cloudAllowed =
+    policy.providerMode === "local_with_google_fallback" &&
+    policy.allowGoogleSttFallback;
+  const hasLiveCloud = Boolean(
+    cloudAllowed &&
+    ((health?.google.stt_configured && !health.google.stt_cooldown) ||
+      (health?.elevenlabs?.stt_configured && !health.elevenlabs.stt_cooldown)),
+  );
+  try {
+    const res = await getBrowserWasmSttClient().transcribeBlob(audioBlob, {
+      signal: options.signal,
+      initTimeoutMs: 4_000,
+      timeoutMs: 8_000,
+      voicedDurationMs: options.voicedDurationMs,
+    });
+    const text = res.text.normalize("NFC").trim();
+    if (text) {
+      recordSttEngineUsage({
+        provider: "wasm",
+        fallbackUsed:
+          !permanentlyUnconfigured && health?.local.configured !== false,
+        fallbackReason:
+          permanentlyUnconfigured || health?.local.configured === false
+            ? null
+            : "LOCAL_STT_UNAVAILABLE",
+      });
+      return { handled: true, text };
+    }
+    if (
+      options.allowEmptyBypass !== false &&
+      (permanentlyUnconfigured || (isHostedBrowserOrigin() && !hasLiveCloud))
+    ) {
+      return { handled: true, text: "" };
+    }
+  } catch {
+    // Fall back to caller's backend STT when WASM decode errors or aborts.
+  }
+  return { handled: false, text: "" };
 }
 
 export function resetVoicePreloaderForTests(): void {

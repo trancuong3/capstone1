@@ -360,6 +360,7 @@ export interface AdaptiveLearningService {
   getDailyFiveMinuteTrain(
     childId: string,
     teacherGender?: "female" | "male",
+    signal?: AbortSignal,
   ): Promise<DailyFiveMinuteTrainDTO>;
   completeDailyFiveMinuteTrain(
     childId: string,
@@ -426,6 +427,7 @@ export function createAdaptiveLearningService(): AdaptiveLearningService {
     async getDailyFiveMinuteTrain(
       childId: string,
       teacherGender?: "female" | "male",
+      signal?: AbortSignal,
     ) {
       const normalizedChildId = assertNonEmptyChildId(childId);
       const suffix = teacherGender
@@ -434,7 +436,7 @@ export function createAdaptiveLearningService(): AdaptiveLearningService {
       return requestApi(
         `/learning/children/${encodeURIComponent(normalizedChildId)}/daily-five-minute-train${suffix}`,
         dailyFiveMinuteTrainSchema,
-        undefined,
+        signal,
         { bypassCache: true },
       );
     },

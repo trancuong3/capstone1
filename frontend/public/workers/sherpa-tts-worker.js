@@ -760,6 +760,18 @@ async function ensureTtsReadyForGender(rawGender) {
       }
 
       ttsInstancesByGender[gender] = instance;
+      // Warm up WebAssembly/ONNX execution kernels right after model load so
+      // the user's very first utterance does not pay cold +300-800ms JIT lag.
+      try {
+        const warmupPhonemes = (piper.phonemize("a", "vi") || []).filter(
+          (s) => Array.isArray(s) && s.length > 0,
+        );
+        if (warmupPhonemes.length > 0) {
+          generateSamplesWithCancel(instance, warmupPhonemes, 1.0, null);
+        }
+      } catch {
+        // Ignore warmup failure cleanly; real synthesis path remains intact.
+      }
       const readyGenders = ["female", "male"].filter((g) =>
         Boolean(ttsInstancesByGender[g]),
       );

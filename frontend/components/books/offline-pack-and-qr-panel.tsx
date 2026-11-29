@@ -18,9 +18,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { renderQrCodeSvg } from "@/lib/books/qr-code-svg";
+import {
+  getSpeechPreferences,
+  getSpeechVolume,
+} from "@/lib/reading/speech-preferences";
 import {
   enqueueOfflineReadingSession,
   fetchAndSaveOfflineReadingPack,
@@ -512,7 +517,8 @@ export function OfflinePackAndQrPanel({
                   {storedPack.pack.book.title}
                 </h3>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <VoiceEngineBadge compact />
                 {storedPack.cachedAudioByPageId[activeOfflinePage.page_id] ||
                 activeOfflinePage.tts_audio_url ? (
                   <Button
@@ -527,7 +533,11 @@ export function OfflinePackAndQrPanel({
                       if (!audioRef.current) {
                         audioRef.current = new Audio();
                       }
+                      const prefs = getSpeechPreferences();
                       audioRef.current.src = src;
+                      audioRef.current.playbackRate = prefs.speed;
+                      audioRef.current.preservesPitch = true;
+                      audioRef.current.volume = getSpeechVolume();
                       void audioRef.current.play().catch(() => undefined);
                     }}
                     size="compact"

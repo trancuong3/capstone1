@@ -9,6 +9,11 @@ import {
 } from "react";
 
 import { translateRuntime } from "@/lib/i18n/runtime";
+import {
+  getSpeechVolume,
+  setSpeechVolume,
+  subscribeSpeechPreferences,
+} from "@/lib/reading/speech-preferences";
 
 const ALLOWED_RATES = [0.75, 0.85, 1] as const;
 // Throttle React tree state updates during continuous 60fps rAF playback (~15 Hz)
@@ -37,7 +42,7 @@ export function useKaraokePlayer(
   }, []);
   const blocked = useRef(false);
   const playPending = useRef(false);
-  const volumeRef = useRef(0.6);
+  const volumeRef = useRef(getSpeechVolume());
   const rateRef = useRef(1);
   const [currentMs, setCurrentMs] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -47,7 +52,19 @@ export function useKaraokePlayer(
   const [waiting, setWaiting] = useState(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
-  const [volume, setVolumeState] = useState(0.6);
+  const [volume, setVolumeState] = useState(() => getSpeechVolume());
+
+  useEffect(() => {
+    const syncGlobalVolume = () => {
+      const next = getSpeechVolume();
+      if (Math.abs(next - volumeRef.current) < 0.001) return;
+      volumeRef.current = next;
+      if (audioRef.current) audioRef.current.volume = next;
+      setVolumeState(next);
+    };
+    syncGlobalVolume();
+    return subscribeSpeechPreferences(syncGlobalVolume);
+  }, []);
   const [rate, setRateState] = useState(1);
   const [keyShift, setKeyShiftState] = useState(0);
 
@@ -333,7 +350,7 @@ export function useKaraokePlayer(
   );
   const setVolume = useCallback((value: number) => {
     if (!Number.isFinite(value)) return;
-    const next = Math.max(0, Math.min(1, value));
+    const next = setSpeechVolume(value);
     volumeRef.current = next;
     if (audioRef.current) audioRef.current.volume = next;
     setVolumeState(next);

@@ -210,7 +210,7 @@ describe("reading voice settings", () => {
       "true",
     );
 
-    const slider = screen.getByRole("slider");
+    const slider = screen.getByRole("slider", { name: /Tốc độ đọc/i });
     expect(slider).toHaveAttribute("min", "0.7");
     expect(slider).toHaveAttribute("max", "1.2");
 

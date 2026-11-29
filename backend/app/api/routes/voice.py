@@ -267,7 +267,7 @@ def lookup_voice_gender(candidate_voice_id: str | None) -> str | None:
     if female_elevenlabs and clean == female_elevenlabs:
         return "female"
     lowered = clean.lower()
-    if "male" in lowered and "female" not in lowered:
+    if ("male" in lowered and "female" not in lowered) or "thay_" in lowered:
         return "male"
     return None
 
@@ -357,6 +357,7 @@ async def text_to_speech(
         page_revision_id=payload.page_revision_id,
         cache_scope=payload.cache_scope,
         allow_voice_switch=_wants_voice_lock_update(request),
+        requested_gender=payload.gender,
     )
     orchestrator = get_voice_orchestrator()
     synth_kwargs: dict[str, Any] = {
@@ -380,6 +381,7 @@ async def text_to_speech(
     voice_gender = (
         lookup_voice_gender(audio.resolved_voice_id)
         or lookup_voice_gender(payload.voice_id)
+        or payload.gender
         or "female"
     )
 
@@ -393,6 +395,8 @@ async def text_to_speech(
         "X-Voice-Model-Version": audio.model_version,
         "X-Voice-Fallback": "1" if audio.used_fallback_voice else "0",
     }
+    if audio.provider == "elevenlabs":
+        headers["X-Voice-Region-Approximate"] = "1"
     fallback_reason = getattr(audio, "fallback_reason", None)
     if audio.used_fallback_voice and fallback_reason:
         headers["X-Voice-Fallback-Reason"] = str(fallback_reason)
@@ -429,6 +433,7 @@ async def phonics_text_to_speech(
         page_revision_id=payload.page_revision_id,
         cache_scope=payload.cache_scope,
         allow_voice_switch=_wants_voice_lock_update(request),
+        requested_gender=payload.gender,
     )
     orchestrator = get_voice_orchestrator()
     phonics_kwargs: dict[str, Any] = {
@@ -458,8 +463,11 @@ async def phonics_text_to_speech(
     response.headers["X-Voice-Gender"] = (
         lookup_voice_gender(speech.resolved_voice_id)
         or lookup_voice_gender(payload.voice_id)
+        or payload.gender
         or "female"
     )
+    if speech.provider == "elevenlabs":
+        response.headers["X-Voice-Region-Approximate"] = "1"
     fallback_reason = getattr(speech, "fallback_reason", None)
     if getattr(speech, "used_fallback_voice", False) and fallback_reason:
         response.headers["X-Voice-Fallback-Reason"] = str(fallback_reason)

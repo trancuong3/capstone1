@@ -264,7 +264,7 @@ export function BookLibraryScreen() {
   }
 
   return (
-    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-3 px-3.5 pt-0 pb-24 sm:gap-6 sm:px-8 sm:py-8">
+    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-3 px-3.5 pt-0 pb-28 sm:gap-6 sm:px-8 sm:pt-8 sm:pb-28 xl:py-8">
       <BookChildHeader
         child={child}
         fullBleedDesktop

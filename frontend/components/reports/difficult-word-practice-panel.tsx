@@ -2707,6 +2707,7 @@ export function DifficultWordPracticePanel({
       <div ref={phonicsCardRef}>
         <PhonicsLessonCard
           activeStepIndex={activePhonicsStep}
+          glossarySpeechPlayer={speechPlayer}
           isAnalyzingAi={isAnalyzingPhonicsAi}
           isListeningRetry={flowState === "LISTENING"}
           isPlayingPhonics={isPlayingPhonics}

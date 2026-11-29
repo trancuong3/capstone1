@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { PhonicsLessonCard } from "@/components/reading/phonics-lesson-card";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n } from "@/hooks/use-i18n";
 import { useSpeechPlayer, type SpeechPlayer } from "@/hooks/use-speech-player";
 import {
@@ -27,6 +28,10 @@ import {
   type SpeechService,
 } from "@/lib/api/speech-service";
 import {
+  resolveLocalFirstSpeechRecognitionConstructor,
+  type SegmentSpeechRecognitionLike,
+} from "@/lib/reading/local-segment-speech-recognition";
+import {
   buildPhonicsLesson,
   type PhonicsLessonPlan,
   type SupportedPhonicsLessonPlan,
@@ -37,6 +42,10 @@ import {
 } from "@/lib/reading/realtime-alignment";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
+import {
+  preloadReadingVoiceEngines,
+  tryTranscribeWithWarmWasm,
+} from "@/lib/reading/voice-preloader";
 import { cn } from "@/lib/utils/cn";
 import type { ChildProfileDTO } from "@/types/child";
 import type { ReadingPageWordDTO } from "@/types/reading";
@@ -45,33 +54,7 @@ export interface ScannedReadAlongWord extends ReadingPageWordDTO {
   readonly line_index: number;
 }
 
-interface LiveSpeechRecognitionResultAlternative {
-  readonly transcript?: string;
-  readonly confidence?: number;
-}
-
-interface LiveSpeechRecognitionEvent {
-  readonly resultIndex: number;
-  readonly results: ArrayLike<{
-    readonly isFinal: boolean;
-    readonly 0?: LiveSpeechRecognitionResultAlternative;
-  }>;
-}
-
-interface LiveSpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  maxAlternatives?: number;
-  onresult: ((event: LiveSpeechRecognitionEvent) => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start(track?: MediaStreamTrack): void;
-  stop(): void;
-  abort?(): void;
-}
-
-type LiveSpeechRecognitionConstructor = new () => LiveSpeechRecognitionLike;
+type LiveSpeechRecognitionConstructor = new () => SegmentSpeechRecognitionLike;
 
 interface WindowWithSpeechRecognition {
   SpeechRecognition?: LiveSpeechRecognitionConstructor;
@@ -205,8 +188,12 @@ export function InstantScanReadAlongPanel({
     },
     [wordsKey],
   );
-  const liveRecognitionRef = useRef<LiveSpeechRecognitionLike | null>(null);
+  const liveRecognitionRef = useRef<SegmentSpeechRecognitionLike | null>(null);
   const hadLiveFinalSegmentRef = useRef(false);
+
+  useEffect(() => {
+    preloadReadingVoiceEngines();
+  }, []);
 
   // Respect the child's configured AI teacher voice preference
   useEffect(() => {
@@ -549,10 +536,22 @@ export function InstantScanReadAlongPanel({
       return;
     }
 
-    // Attach real-time browser/local SpeechRecognition when available alongside MediaRecorder
+    // Attach local-first real-time SpeechRecognition alongside MediaRecorder
     if (typeof window !== "undefined") {
-      const win = window as unknown as WindowWithSpeechRecognition;
-      const RecCtor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+      const win = window as unknown as WindowWithSpeechRecognition & {
+        AudioContext?: typeof AudioContext;
+        webkitAudioContext?: typeof AudioContext;
+      };
+      const keyterms = words
+        .map((w) => w.text.normalize("NFC").trim())
+        .filter(Boolean)
+        .slice(0, 120);
+      const RecCtor = resolveLocalFirstSpeechRecognitionConstructor(
+        win,
+        speechService,
+        () => ({ sessionId: "instant_scan_readalong", keyterms }),
+        () => speechRecorder.getStream()?.getAudioTracks?.()[0],
+      );
       if (RecCtor) {
         try {
           const rec = new RecCtor();
@@ -598,8 +597,9 @@ export function InstantScanReadAlongPanel({
     handleStopAudio,
     isTranscribing,
     speechRecorder,
+    speechService,
     t,
-    words.length,
+    words,
   ]);
 
   const handleStopMic = useCallback(async () => {
@@ -634,12 +634,20 @@ export function InstantScanReadAlongPanel({
       const keyterms = Array.from(
         new Set(words.map((w) => w.text.normalize("NFC").trim())),
       ).slice(0, 120);
-      const transcript = await speechService.transcribe(recordedBlob, {
-        languageCode: "vi",
-        keyterms,
-        source: "instant_scan_readalong",
-      });
-      const cleanTranscript = (transcript.text ?? "").normalize("NFC").trim();
+      const wasmAttempt = await tryTranscribeWithWarmWasm(recordedBlob);
+      const cleanTranscript = (
+        wasmAttempt.handled
+          ? wasmAttempt.text
+          : ((
+              await speechService.transcribe(recordedBlob, {
+                languageCode: "vi",
+                keyterms,
+                source: "instant_scan_readalong",
+              })
+            ).text ?? "")
+      )
+        .normalize("NFC")
+        .trim();
       if (!cleanTranscript) {
         setMicNotice({
           tone: "info",
@@ -705,6 +713,7 @@ export function InstantScanReadAlongPanel({
               <Sparkles aria-hidden="true" className="size-3.5" />
               {t("scanInstant.panel.badge")}
             </span>
+            <VoiceEngineBadge compact />
             {isTextEdited ? (
               <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-950">
                 {t("scanInstant.editedBadge")}
@@ -1007,6 +1016,7 @@ export function InstantScanReadAlongPanel({
           activeStepIndex={phonicsStepIndex}
           autoHideDurationMs={PHONICS_AUTO_HIDE_DELAY_MS}
           compact
+          glossarySpeechPlayer={speechPlayer}
           isAnalyzingAi={isAnalyzingPhonicsAi}
           isAutoHiding={isPhonicsAutoHiding}
           isPlayingPhonics={ttsMode === "phonics" && speechPlayer.isPlaying}

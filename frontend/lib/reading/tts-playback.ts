@@ -67,6 +67,7 @@ import {
   getGlobalVoiceSelectionUpdatedAt,
   getSpeechPreferences,
   getSpeechPreferencesMeta,
+  getSpeechVolume,
 } from "@/lib/reading/speech-preferences";
 import {
   getSynthesizedAudioMeta,
@@ -79,7 +80,11 @@ import {
   STATIC_VOICE_PREVIEW_RACE_MS,
   type StaticVoicePreviewEntry,
 } from "@/lib/reading/static-voice-previews";
-import type { TtsCacheScope } from "@/lib/reading/tts-audio-cache";
+import {
+  getCachedPhonicsTts,
+  putCachedPhonicsTts,
+  type TtsCacheScope,
+} from "@/lib/reading/tts-audio-cache";
 import {
   isWavAudioBlob,
   type TtsAudioFormat,
@@ -91,6 +96,7 @@ import {
 } from "@/lib/reading/tts-text";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
 import {
+  fetchVoiceEngineHealth,
   getBrowserOnlineStatus,
   getCachedVoiceEngineHealth,
   getVoiceEngineHealthForRouting,
@@ -667,6 +673,15 @@ function canUseAllowedDeviceFallbackTts(
   );
 }
 
+function isHostedOriginNow(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    Boolean(window.location?.hostname) &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1"
+  );
+}
+
 function shouldSkipBackendTtsForVoice(
   voice: ResolvedOperationVoice,
   hasBackendCacheTarget = false,
@@ -681,7 +696,24 @@ function shouldSkipBackendTtsForVoice(
   const permanentlyUnconfigured = isPermanentlyHostedLocalUnconfigured();
   const health =
     getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
-  if (!health && !permanentlyUnconfigured) return false;
+  const requestedGender = resolveVoiceGender(
+    voice.requestedVoiceId ?? voice.cacheVoiceId,
+  );
+  const wasmReadyForGender =
+    !isAndroidNativeSpeechAvailable() &&
+    hasWasmVietnameseTts() &&
+    getBrowserWasmTtsClient().isReady(requestedGender);
+  if (!health && !permanentlyUnconfigured) {
+    if (
+      isHostedOriginNow() &&
+      wasmReadyForGender &&
+      !canUseGoogleTtsFallback()
+    ) {
+      void fetchVoiceEngineHealth().catch(() => null);
+      return true;
+    }
+    return false;
+  }
   if (isElevenLabsLiveTtsUsable(health, voice)) {
     return false;
   }
@@ -696,11 +728,8 @@ function shouldSkipBackendTtsForVoice(
     // Once on-device WASM TTS is already warm for the exact locked gender and no
     // live server engine exists, skip Render HTTP completely (including COACHING/
     // CATALOG/wordSample/precomputed targets) so TTS starts in <250ms with one voice.
-    const requestedGender = resolveVoiceGender(
-      voice.requestedVoiceId ?? voice.cacheVoiceId,
-    );
     if (!isAndroidNativeSpeechAvailable() && hasWasmVietnameseTts()) {
-      if (getBrowserWasmTtsClient().isReady(requestedGender)) {
+      if (wasmReadyForGender) {
         return true;
       }
       // For phonics on private books (never precomputed on Render) or when the
@@ -849,7 +878,7 @@ function shouldRetryBackendWithGoogleTts(
 const MALE_BROWSER_VOICE_RE =
   /(?:^|[\s\-_()])(namminh|nam\s+minh|nam|minh|son|sơn|hung|hùng|tuan|tuấn|thien|thiện|quang|huy|duc|đức|khanh|khánh|male|man|vi-vn-x-vid)(?:$|[\s\-_()])/iu;
 const FEMALE_BROWSER_VOICE_RE =
-  /(?:^|[\s\-_()])(microsoft\s+an|hoaimy|hoai\s+my|hoài\s+mỹ|hoai|hoài|my|mỹ|linh|lan|mai|chi|truc|trúc|ngoc|ngọc|thuc|thục|nhu|như|thao|thảo|vy|nu|nữ|female|woman|vi-vn-x-gft|vi-vn-x-vie|vi-vn-x-vif|vi-vn-x-vic)(?:$|[\s\-_()])/iu;
+  /(?:^|[\s\-_()])(microsoft\s+an|google\s+ti[eế]ng\s+vi[eệ]t|hoaimy|hoai\s+my|hoài\s+mỹ|hoai|hoài|my|mỹ|linh|lan|mai|chi|truc|trúc|ngoc|ngọc|thuc|thục|nhu|như|thao|thảo|vy|nu|nữ|female|woman|vi-vn-x-gft|vi-vn-x-vie|vi-vn-x-vif|vi-vn-x-vic)(?:$|[\s\-_()])/iu;
 
 const pinnedBrowserVoiceUris = new Map<string, string>();
 
@@ -2276,6 +2305,7 @@ export class TtsPlayback {
       readonly onStart?: (duration: number) => void;
       readonly onWord?: (index: number) => void;
       readonly onTime?: (time: number, duration: number) => void;
+      readonly onGenderMismatch?: () => void;
     } = {},
   ): Promise<number> {
     this.ensure(operation);
@@ -2373,6 +2403,7 @@ export class TtsPlayback {
             pitch: 1.0,
             voiceId: targetVoiceId,
             voiceGender: resolveVoiceGender(targetVoiceId),
+            voiceRegion: operation.voice.region,
             signal: operation.controller.signal,
             onStart: (meta) => {
               if (
@@ -2381,6 +2412,7 @@ export class TtsPlayback {
               )
                 return;
               if (meta?.voiceGenderMismatch) {
+                options.onGenderMismatch?.();
                 this.setFallbackNotice(
                   tSpeechPlayback(
                     "speech.playback.deviceVoiceGenderMismatchNotice",
@@ -2511,6 +2543,7 @@ export class TtsPlayback {
       const clauseKey = JSON.stringify([
         "wasm_tts",
         preferredGender,
+        operation.voice.region,
         operation.voice.speed,
         clauseText,
         Boolean(options.wordSample),
@@ -2667,6 +2700,9 @@ export class TtsPlayback {
     const isAndroid = isAndroidNativeSpeechAvailable();
     const androidCaps = isAndroid ? getCachedAndroidSpeechCapabilities() : null;
     const wasmSupported = hasWasmVietnameseTts();
+    const androidCapsUnresolvedMale = Boolean(
+      isAndroid && !androidCaps && preferredGender === "male" && wasmSupported,
+    );
     const androidGenderMismatch = Boolean(
       androidCaps &&
       ((preferredGender === "male" && androidCaps.hasMaleViVoice === false) ||
@@ -2688,7 +2724,7 @@ export class TtsPlayback {
               ...(wasmSupported ? ["wasm_tts" as const] : []),
               "browser",
             ]
-          : isAndroid && !androidGenderMismatch
+          : isAndroid && !androidGenderMismatch && !androidCapsUnresolvedMale
             ? [
                 "android_native",
                 ...(wasmSupported ? ["wasm_tts" as const] : []),
@@ -2741,12 +2777,20 @@ export class TtsPlayback {
       if (candidate === "android_native") {
         if (!isAndroid) continue;
         try {
+          let androidReportedMismatch = false;
           const elapsedSec = await this.playAndroidNativeSpeech(
             operation,
             text,
-            options,
+            {
+              ...options,
+              onGenderMismatch: () => {
+                androidReportedMismatch = true;
+              },
+            },
           );
-          this.pinSessionToDeviceTts(operation, "android_native");
+          if (!androidReportedMismatch || !wasmSupported) {
+            this.pinSessionToDeviceTts(operation, "android_native");
+          }
           options.onTransportChosen?.("android_native");
           return elapsedSec;
         } catch (error) {
@@ -3660,7 +3704,16 @@ export class TtsPlayback {
     words?: readonly string[],
     canMapWords = false,
   ): Promise<boolean> {
+    const preferWarmWasmPreview =
+      shouldSkipBackendTtsForVoice(operation.voice, false) &&
+      hasWasmVietnameseTts() &&
+      getBrowserWasmTtsClient().isReady(
+        resolveVoiceGender(
+          operation.voice.requestedVoiceId ?? operation.voice.cacheVoiceId,
+        ),
+      );
     if (
+      preferWarmWasmPreview ||
       options.utteranceKind !== "voice_preview" ||
       !operation.voice.bypassSessionLock ||
       operation.voice.provider !== "local" ||
@@ -4065,9 +4118,19 @@ export class TtsPlayback {
           key: string;
         }> | null = null;
 
+        const preferWarmWasmPreview =
+          operation.voice.utteranceKind === "voice_preview" &&
+          shouldSkipBackendTtsForVoice(operation.voice, false) &&
+          hasWasmVietnameseTts() &&
+          getBrowserWasmTtsClient().isReady(
+            resolveVoiceGender(
+              operation.voice.requestedVoiceId ?? operation.voice.cacheVoiceId,
+            ),
+          );
         const staticPreview: StaticVoicePreviewEntry | null =
           !isEphemeral &&
           !options.wordSample &&
+          !preferWarmWasmPreview &&
           operation.voice.provider === "local" &&
           isStaticVoicePreviewEnabled()
             ? resolveStaticVoicePreview(
@@ -4806,6 +4869,30 @@ export class TtsPlayback {
                 let cachedWasmPhonics = isEphemeral
                   ? null
                   : (this.wasmPhonicsCache.get(wasmPhonicsKey) ?? null);
+                if (!cachedWasmPhonics && !isEphemeral) {
+                  const persistedWasmPhonics = await this.wait(
+                    operation,
+                    getCachedPhonicsTts(wasmPhonicsKey).catch(() => null),
+                  );
+                  this.ensure(operation);
+                  if (persistedWasmPhonics) {
+                    cachedWasmPhonics = {
+                      blob: persistedWasmPhonics.audio,
+                      durationSeconds: persistedWasmPhonics.durationSeconds,
+                      stepTimings: persistedWasmPhonics.stepTimings.map(
+                        (t) => ({
+                          index: t.index,
+                          startSec: t.start,
+                          endSec: t.end,
+                        }),
+                      ),
+                    };
+                    this.wasmPhonicsCache.set(
+                      wasmPhonicsKey,
+                      cachedWasmPhonics,
+                    );
+                  }
+                }
                 if (!cachedWasmPhonics) {
                   const synthesized = await this.wait(
                     operation,
@@ -4845,6 +4932,22 @@ export class TtsPlayback {
                       wasmPhonicsKey,
                       cachedWasmPhonics,
                     );
+                    void putCachedPhonicsTts({
+                      key: wasmPhonicsKey,
+                      audio: cachedWasmPhonics.blob,
+                      durationSeconds: synthesized.durationSeconds,
+                      stepTimings: synthesized.stepTimings.map((t) => ({
+                        id: `step-${t.index}`,
+                        index: t.index,
+                        start: t.startSec,
+                        end: t.endSec,
+                      })),
+                      scope: "COACHING",
+                      resolvedVoiceId: operation.voice.cacheVoiceId,
+                      region: operation.voice.region,
+                      provider: "wasm_tts",
+                      cachedSpeed: operation.voice.speed,
+                    }).catch(() => false);
                   }
                 }
 
@@ -6094,8 +6197,18 @@ export class TtsPlayback {
 
         let nextTimedPrefetch: Promise<TimedSpeech> | null = null;
 
+        const preferWarmWasmTimedPreview =
+          operation.voice.utteranceKind === "voice_preview" &&
+          shouldSkipBackendTtsForVoice(operation.voice, false) &&
+          hasWasmVietnameseTts() &&
+          getBrowserWasmTtsClient().isReady(
+            resolveVoiceGender(
+              operation.voice.requestedVoiceId ?? operation.voice.cacheVoiceId,
+            ),
+          );
         const staticTimedPreview: StaticVoicePreviewEntry | null =
           !isEphemeral &&
+          !preferWarmWasmTimedPreview &&
           operation.voice.provider === "local" &&
           isStaticVoicePreviewEnabled()
             ? resolveStaticVoicePreview(
@@ -6235,6 +6348,7 @@ export class TtsPlayback {
             nextTimedPrefetch = null;
             if (
               completedChunks === 0 &&
+              !preferWarmWasmTimedPreview &&
               (await this.tryPlayBundledStaticVoicePreview(
                 operation,
                 options,
@@ -6650,7 +6764,7 @@ export class TtsPlayback {
         audio = new Audio(url);
       }
       applyPlaybackRate(audio);
-      audio.volume = 1;
+      audio.volume = getSpeechVolume();
       this.ensure(operation);
     } catch (error) {
       borrowedAudio?.release();
