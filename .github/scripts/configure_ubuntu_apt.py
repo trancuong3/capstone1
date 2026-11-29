@@ -9,20 +9,22 @@ from urllib.request import urlopen
 ARCHIVE = "https://archive.ubuntu.com/ubuntu/"
 SECURITY = "https://security.ubuntu.com/ubuntu/"
 # Registered Ubuntu archive mirrors; APT still verifies Ubuntu's signing key.
+# Prefer CDN-backed HTTPS mirrors over archive.ubuntu.com:443, which frequently
+# drops parallel HTTPS apt-get connections on GitHub-hosted runners.
 # https://launchpad.net/ubuntu/+archivemirrors
 ARCHIVE_MIRRORS = (
-    ARCHIVE,
     "https://mirrors.kernel.org/ubuntu/",
     "https://mirror.math.princeton.edu/pub/ubuntu/",
+    ARCHIVE,
 )
 SOURCE_URI = re.compile(
     r"(?<!\S)(?:mirror\+file:/etc/apt/apt-mirrors(?:-security)?\.txt"
     r"|https?://(?:azure\.archive|archive|security)\.ubuntu\.com/ubuntu/?"
-    + "".join("|" + re.escape(uri.rstrip("/")) + "/?" for uri in ARCHIVE_MIRRORS[1:])
+    + "".join("|" + re.escape(uri.rstrip("/")) + "/?" for uri in ARCHIVE_MIRRORS if uri != ARCHIVE)
     + r")(?=\s|$)"
 )
 NETWORK_OPTIONS = (
-    'Acquire::Retries "2";\n'
+    'Acquire::Retries "3";\n'
     'Acquire::http::Timeout "30";\n'
     'Acquire::https::Timeout "30";\n'
     'APT::Update::Error-Mode "any";\n'
