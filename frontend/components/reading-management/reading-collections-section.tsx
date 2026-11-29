@@ -123,7 +123,7 @@ export function ReadingCollectionsSection({
               type="button"
               aria-pressed={filter === tab.key}
               onClick={() => onFilterChange(tab.key)}
-              className={`inline-flex min-h-11 items-center rounded-full border px-3 text-xs font-bold tabular-nums transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-7 sm:px-2.5 ${
+              className={`inline-flex min-h-11 items-center rounded-full border px-3 text-xs font-bold tabular-nums transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary xl:min-h-9 xl:px-2.5 ${
                 filter === tab.key
                   ? "border-primary bg-sky text-primary-hover"
                   : "border-border bg-white text-ink hover:bg-canvas"
@@ -176,7 +176,7 @@ export function ReadingCollectionsSection({
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   {entry.book.lifecycle_status === "ACTIVE" ? (
                     <Link
-                      className="inline-flex min-h-11 items-center rounded-control px-2.5 text-xs font-bold text-primary hover:bg-sky hover:underline sm:h-7 sm:min-h-7 sm:px-2"
+                      className="inline-flex min-h-11 items-center rounded-control px-2.5 text-xs font-bold text-primary hover:bg-sky hover:underline xl:h-9 xl:min-h-9 xl:px-2"
                       href={`/books/${encodeURIComponent(entry.book_id)}?childId=${encodeURIComponent(childId)}`}
                     >
                       {t("readingManagement.openBook")}

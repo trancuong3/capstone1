@@ -2363,7 +2363,7 @@ export function PictureDescriptionScreen({
           <div>
             {!isMobile ? (
               <Link
-                className="inline-flex min-h-11 items-center gap-2 text-xs font-extrabold text-primary hover:underline sm:min-h-0 sm:text-sm"
+                className="inline-flex min-h-11 items-center gap-2 text-xs font-extrabold text-primary hover:underline sm:text-sm"
                 href="/entertainment"
               >
                 <ArrowLeft

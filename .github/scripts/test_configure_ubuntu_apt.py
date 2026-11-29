@@ -83,20 +83,22 @@ class ConfigureUbuntuAptTests(unittest.TestCase):
 
     def test_primary_dns_failure_selects_fallback_only_after_all_suites_pass(self):
         seen = []
+        primary = ARCHIVE_MIRRORS[0]
         def probe(url):
             seen.append(url)
-            if url.startswith(ARCHIVE):
-                raise URLError("Temporary failure resolving archive.ubuntu.com")
+            if url.startswith(primary):
+                raise URLError("Temporary failure resolving primary Ubuntu mirror")
         selected = select_archive("noble", probe)
         self.assertEqual(selected, ARCHIVE_MIRRORS[1])
-        self.assertEqual(seen, [ARCHIVE + "dists/noble/InRelease"] + [
+        self.assertEqual(seen, [primary + "dists/noble/InRelease"] + [
             selected + f"dists/{suite}/InRelease"
             for suite in ("noble", "noble-updates", "noble-backports", "noble-security")
         ])
 
     def test_missing_security_pocket_rejects_otherwise_available_archive(self):
+        primary = ARCHIVE_MIRRORS[0]
         def probe(url):
-            if url == ARCHIVE + "dists/noble-security/InRelease":
+            if url == primary + "dists/noble-security/InRelease":
                 raise URLError("missing security metadata")
         self.assertEqual(select_archive("noble", probe), ARCHIVE_MIRRORS[1])
 
@@ -108,8 +110,13 @@ class ConfigureUbuntuAptTests(unittest.TestCase):
 
     def test_reachable_primary_is_kept(self):
         probe = MagicMock()
-        self.assertEqual(select_archive("noble", probe), ARCHIVE)
+        self.assertEqual(select_archive("noble", probe), ARCHIVE_MIRRORS[0])
         self.assertEqual(probe.call_count, 4)
+
+    def test_start_index_rotates_preferred_mirror_order(self):
+        probe = MagicMock()
+        self.assertEqual(select_archive("noble", probe, start_index=1), ARCHIVE_MIRRORS[1])
+        self.assertEqual(select_archive("noble", probe, start_index=2), ARCHIVE_MIRRORS[2])
 
     def test_probe_rejects_html_or_https_downgrade_and_accepts_release_metadata(self):
         payload = b"-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nOrigin: Ubuntu\n"

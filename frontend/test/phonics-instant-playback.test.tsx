@@ -376,6 +376,7 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
       async (
         steps: readonly {
           readonly index: number;
+          readonly kind?: string;
           readonly pauseAfterMs: number;
         }[],
         opts: {
@@ -475,13 +476,17 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
     expect(onPlay).toHaveBeenCalledTimes(1);
     expect(mockSpeech.synthesizePhonics).not.toHaveBeenCalled();
 
-    // Release Steps 1..N and confirm all steps finish in order
+    // Release Steps 1..N and confirm all steps finish in order.
+    // Cold Step 0 for "nhìn" ("i, nờ, in.") is micro-split into a lead_unit
+    // audio slot + the remaining Step 0 units, so 5 audio blobs play across
+    // the 4 logical phonics steps without emitting duplicate step highlights.
     releaseRemainingSteps();
     await playPromise;
 
-    const [streamedSteps] = synthesizePhonicsStreamMock.mock.calls[0]!;
-    expect(streamedSteps).toHaveLength(lesson.steps.length + 1);
-    expect(playedBlobs).toHaveLength(streamedSteps.length);
+    const requestedSteps = synthesizePhonicsStreamMock.mock.calls[0]?.[0] ?? [];
+    expect(requestedSteps).toHaveLength(lesson.steps.length + 1);
+    expect(requestedSteps[0]?.kind).toBe("lead_unit");
+    expect(playedBlobs).toHaveLength(lesson.steps.length + 1);
     expect(stepChanges).toEqual(lesson.steps.map((s) => s.index));
     expect(onEnded).toHaveBeenCalledTimes(1);
     expect(synthesizePhonicsStreamMock).toHaveBeenCalledWith(
@@ -516,6 +521,7 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
       async (
         steps: readonly {
           readonly index: number;
+          readonly kind?: string;
           readonly pauseAfterMs: number;
         }[],
         opts: {

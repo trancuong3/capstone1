@@ -220,7 +220,7 @@ export function ReadingRemindersSection({
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center justify-end gap-1.5">
-                    <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-control px-1.5 text-xs font-semibold text-ink hover:bg-canvas sm:h-8 sm:min-h-8">
+                    <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-control px-1.5 text-xs font-semibold text-ink hover:bg-canvas xl:h-9 xl:min-h-9">
                       <input
                         type="checkbox"
                         className="size-3.5 accent-primary"

@@ -2438,7 +2438,7 @@ function ParentPrivateBookManagerContent({
                       return (
                         <button
                           key={`map-${sub.id}`}
-                          className={`inline-flex min-h-11 items-center gap-1 rounded-control border px-2.5 py-1.5 text-[11px] font-bold sm:min-h-8 sm:px-2 sm:py-1 ${chipStyle}`}
+                          className={`inline-flex min-h-11 items-center gap-1 rounded-control border px-2.5 py-1.5 text-[11px] font-bold sm:px-2 sm:py-1 ${chipStyle}`}
                           onClick={() => {
                             setStatusFilter("ALL");
                             setSubmissionsPage(

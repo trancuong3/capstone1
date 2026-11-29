@@ -1036,10 +1036,17 @@ export async function installE2eSuiteFixture(
     }
 
     // 4. Studio Tasks & Assets
-    if (pathname === "/studio/tasks" && method === "GET") {
+    if (
+      (pathname === "/studio/tasks" ||
+        pathname === "/studio/parent/tasks" ||
+        pathname === "/studio/admin/tasks") &&
+      method === "GET"
+    ) {
+      const portal = pathname === "/studio/admin/tasks" ? "admin" : "parent";
       return respondJson(route, {
         actor_id: ids.parent,
-        actor_role: "parent",
+        actor_role: portal,
+        portal,
         active_count: 0,
         waiting_review_count: 0,
         failed_count: 0,
@@ -3479,6 +3486,101 @@ export async function installE2eSuiteFixture(
       };
       state.karaokeSessionsSaved.unshift(saved);
       return respondJson(route, saved, 201);
+    }
+
+    const dialectProfileMatch = /^\/dialect\/children\/([^/]+)\/profile$/.exec(
+      pathname,
+    );
+    if (dialectProfileMatch && (method === "GET" || method === "PUT")) {
+      const body =
+        method === "PUT"
+          ? ((request.postDataJSON() ?? {}) as Record<string, unknown>)
+          : {};
+      return respondJson(route, {
+        child_id: dialectProfileMatch[1],
+        phonetic_profile:
+          (body.phonetic_profile as string | undefined) ?? "STRICT_SGK",
+        visibility: "PARENT_PRIVATE",
+      });
+    }
+
+    const dialectEvalMatch =
+      /^\/dialect\/children\/([^/]+)\/evaluate-alignment$/.exec(pathname);
+    if (dialectEvalMatch && method === "POST") {
+      const body = (request.postDataJSON() ?? {}) as Record<string, unknown>;
+      return respondJson(route, {
+        phonetic_profile:
+          (body.phonetic_profile_override as string | undefined) ??
+          "STRICT_SGK",
+        strict_sgk_accuracy: 0.85,
+        regional_tolerant_accuracy: 0.92,
+        total_reference_words: 7,
+        regional_variant_matches: [],
+        true_error_words: [],
+        visibility: "PARENT_PRIVATE",
+      });
+    }
+
+    const phonemeGardenMatch =
+      /^\/phoneme-garden\/children\/([^/]+)\/summary$/.exec(pathname);
+    if (phonemeGardenMatch && method === "GET") {
+      const gardenBeds = [
+        ["l_n", "Âm l / n", "Hoa sen", "lotus"],
+        ["s_x", "Âm s / x", "Hoa mai", "apricot"],
+        ["tr_ch", "Âm tr / ch", "Cây tre", "bamboo"],
+        ["r_d_gi", "Âm r / d / gi", "Hướng dương", "sunflower"],
+        ["hoi_nga", "Thanh hỏi / ngã", "Hoa cúc", "chrysanthemum"],
+        ["coda_n_ng_t_c", "Vần cuối n/ng, t/c", "Hoa đào", "peach"],
+        [
+          "compound_reduplicative",
+          "Từ láy & từ ghép",
+          "Hoa phượng",
+          "flamboyant",
+        ],
+      ] as const;
+      return respondJson(route, {
+        visibility: "PARENT_PRIVATE",
+        child_id: phonemeGardenMatch[1],
+        child_alias: "Bé An",
+        child_grade: 2,
+        beds: gardenBeds.map(([bedKey, labelVi, plantVi, plantSymbol]) => ({
+          bed_key: bedKey,
+          phonics_label_vi: labelVi,
+          plant_name_vi: plantVi,
+          plant_symbol: plantSymbol,
+          stage: "SEED",
+          stage_index: 0,
+          practiced_words_count: 0,
+          mastered_words_count: 0,
+          mastered_words: [],
+          practiced_words: [],
+          next_stage: "SPROUT",
+          words_to_next_stage: 3,
+          encouragement_vi: "Cùng gieo hạt mới nhé!",
+        })),
+        book_stamps: [],
+        milestone_stamps: [],
+        bloomed_beds_count: 0,
+        total_practiced_words: 0,
+        total_mastered_words: 0,
+        total_completed_books: 0,
+        total_completed_sessions: 1,
+        unlocked_milestone_stamps_count: 0,
+        gentle_message_vi: "Khu vườn âm vần đang sẵn sàng đón bé.",
+        calm_pedagogy_note_vi:
+          "Mỗi ngày đọc một chút giúp bé tiến bộ tự nhiên.",
+      });
+    }
+
+    const vocabNotebookMatch =
+      /^\/vocabulary\/children\/([^/]+)\/notebook$/.exec(pathname);
+    if (vocabNotebookMatch && method === "GET") {
+      return respondJson(route, {
+        child_id: vocabNotebookMatch[1],
+        total: 0,
+        storytelling_words: [],
+        items: [],
+      });
     }
 
     // Any unhandled backend path fails loudly!

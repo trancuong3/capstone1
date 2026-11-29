@@ -1,5 +1,6 @@
 """Use direct, signed Ubuntu archives on disposable GitHub-hosted runners."""
 
+import argparse
 from pathlib import Path
 import re
 from urllib.error import URLError
@@ -9,20 +10,23 @@ from urllib.request import urlopen
 ARCHIVE = "https://archive.ubuntu.com/ubuntu/"
 SECURITY = "https://security.ubuntu.com/ubuntu/"
 # Registered Ubuntu archive mirrors; APT still verifies Ubuntu's signing key.
+# Prefer CDN-backed HTTPS mirrors over archive.ubuntu.com:443, which frequently
+# drops parallel HTTPS apt-get connections on GitHub-hosted runners.
 # https://launchpad.net/ubuntu/+archivemirrors
 ARCHIVE_MIRRORS = (
-    ARCHIVE,
     "https://mirrors.kernel.org/ubuntu/",
     "https://mirror.math.princeton.edu/pub/ubuntu/",
+    ARCHIVE,
 )
 SOURCE_URI = re.compile(
     r"(?<!\S)(?:mirror\+file:/etc/apt/apt-mirrors(?:-security)?\.txt"
     r"|https?://(?:azure\.archive|archive|security)\.ubuntu\.com/ubuntu/?"
-    + "".join("|" + re.escape(uri.rstrip("/")) + "/?" for uri in ARCHIVE_MIRRORS[1:])
+    + "".join("|" + re.escape(uri.rstrip("/")) + "/?" for uri in ARCHIVE_MIRRORS if uri != ARCHIVE)
     + r")(?=\s|$)"
 )
 NETWORK_OPTIONS = (
-    'Acquire::Retries "2";\n'
+    'Acquire::ForceIPv4 "true";\n'
+    'Acquire::Retries "3";\n'
     'Acquire::http::Timeout "30";\n'
     'Acquire::https::Timeout "30";\n'
     'APT::Update::Error-Mode "any";\n'
@@ -38,10 +42,12 @@ def probe_release(url: str) -> None:
             raise ValueError("Archive probe did not return Ubuntu InRelease metadata")
 
 
-def select_archive(codename: str, probe=probe_release) -> str:
+def select_archive(codename: str, probe=probe_release, start_index: int = 0) -> str:
     if not re.fullmatch(r"[a-z][a-z0-9]*", codename):
         raise ValueError("Invalid Ubuntu codename")
-    for archive in ARCHIVE_MIRRORS:
+    offset = start_index % len(ARCHIVE_MIRRORS)
+    ordered_mirrors = ARCHIVE_MIRRORS[offset:] + ARCHIVE_MIRRORS[:offset]
+    for archive in ordered_mirrors:
         try:
             for suite in (codename, f"{codename}-updates", f"{codename}-backports", f"{codename}-security"):
                 probe(f"{archive}dists/{suite}/InRelease")
@@ -98,6 +104,9 @@ def configure(apt_directory: Path, archive: str = ARCHIVE) -> list[Path]:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Configure direct HTTPS Ubuntu APT archives.")
+    parser.add_argument("--start-index", type=int, default=0, help="Rotate preferred mirror list by offset.")
+    args = parser.parse_args()
     release = dict(
         line.split("=", 1)
         for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines()
@@ -105,7 +114,7 @@ if __name__ == "__main__":
     )
     if release.get("ID", "").strip('"') != "ubuntu":
         raise RuntimeError("This CI helper requires an Ubuntu runner")
-    archive = select_archive(release["VERSION_CODENAME"].strip('"'))
+    archive = select_archive(release["VERSION_CODENAME"].strip('"'), start_index=args.start_index)
     changed = configure(Path("/etc/apt"), archive)
     print(f"Configured direct HTTPS Ubuntu archives; {len(changed)} source files updated")
     print("APT retries/timeouts are bounded; incomplete index updates remain fatal")
