@@ -125,6 +125,7 @@ vi.mock("@/hooks/use-book-content-report-service", () => ({
 }));
 vi.mock("@/hooks/use-profile-service", () => ({
   useProfileService: () => profileServiceMock,
+  useOptionalProfileService: () => null,
 }));
 vi.mock("@/hooks/use-reading-services", () => ({
   useReadingServices: servicesHook,
@@ -610,7 +611,7 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
     );
 
     const user = userEvent.setup();
-    render(
+    const firstRender = render(
       React.createElement(ComprehensionQuestion, {
         child: childFixture,
         onComplete: vi.fn(),
@@ -618,7 +619,7 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
       }),
     );
 
-    // 1. Voice mistake path (wait for speech recognition to start after question TTS)
+    // 1. Voice mistake #1 path (wait for speech recognition to start after question TTS)
     await waitFor(() =>
       expect(Tier5QuizRecognition.instances.length).toBeGreaterThan(0),
     );
@@ -645,7 +646,33 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
       false,
     );
 
-    // 2. Touch mistake path
+    // 2. Touch mistake #2 path (progressive scaffold preserves storyHint verbatim)
+    spokenTexts.length = 0;
+    await user.click(await screen.findByRole("button", { name: /Chú Cuội/ }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Cô Tấm bước ra từ quả thị và gặp cô tiên\./),
+      ).toBeInTheDocument();
+      expect(
+        spokenTexts.some(
+          (txt) => txt.includes("Cô Tấm") && txt.includes("cô tiên"),
+        ),
+      ).toBe(true);
+    });
+    expect(screen.queryByText(/Thầy Tấm|thầy tiên/)).toBeNull();
+    expect(spokenTexts.some((txt) => /Thầy Tấm|thầy tiên/.test(txt))).toBe(
+      false,
+    );
+    firstRender.unmount();
+
+    // 3. Touch mistake #1 on fresh question renders exact storyHint verbatim
+    render(
+      React.createElement(ComprehensionQuestion, {
+        child: childFixture,
+        onComplete: vi.fn(),
+        sessionId: TEST_SESSION_ID,
+      }),
+    );
     spokenTexts.length = 0;
     await user.click(await screen.findByRole("button", { name: /Chú Cuội/ }));
     await waitFor(() => {
@@ -1342,43 +1369,43 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
       "#parent-account-menu",
     );
     expect(accountMenu).not.toBeNull();
-    expect(accountMenu!.hidden).toBe(false);
+    expect(accountMenu?.getAttribute("role")).toBe("menu");
 
     const menuLangTrigger = within(accountMenu!).getByRole("button", {
       name: /Chọn ngôn ngữ giao diện/i,
     });
     await user.click(menuLangTrigger);
 
-    const sheet = document.body.querySelector<HTMLElement>(
-      '[data-language-sheet="true"]',
+    const inlinePanel = accountMenu!.querySelector<HTMLElement>(
+      '[data-language-inline="true"]',
     );
-    expect(sheet).not.toBeNull();
-    expect(sheet?.parentElement).toBe(document.body);
-    expect(container.contains(sheet)).toBe(false);
-    expect(
-      (window.history.state as { vireadLanguageSheet?: boolean } | null)
-        ?.vireadLanguageSheet,
-    ).toBe(true);
-
-    // Move focus to Close button inside the mobile sheet dialog and press Escape
-    const sheetDialog = within(sheet!).getByRole("dialog", {
-      name: "Chọn ngôn ngữ",
-    });
-    const closeBtn = within(sheetDialog).getByRole("button", {
-      name: "Đóng danh sách ngôn ngữ",
-    });
-    closeBtn.focus();
-    await user.keyboard("{Escape}");
-
+    expect(inlinePanel).not.toBeNull();
+    expect(accountMenu?.getAttribute("role")).toBe("dialog");
     expect(
       document.body.querySelector('[data-language-sheet="true"]'),
     ).toBeNull();
-    expect(accountMenu!.hidden).toBe(false);
-    expect(menuLangTrigger).toHaveFocus();
+
+    // Move focus to Back button inside InlineLanguagePanel and press Escape -> returns to Main View
+    const backBtn = within(accountMenu!).getByRole("button", {
+      name: "Quay lại",
+    });
+    backBtn.focus();
+    await user.keyboard("{Escape}");
+
+    expect(
+      accountMenu!.querySelector('[data-language-inline="true"]'),
+    ).toBeNull();
+    expect(container.querySelector("#parent-account-menu")).not.toBeNull();
+    expect(accountMenu?.getAttribute("role")).toBe("menu");
+    expect(
+      within(accountMenu!).getByRole("button", {
+        name: /Chọn ngôn ngữ giao diện/i,
+      }),
+    ).toHaveFocus();
 
     // Second Escape closes #parent-account-menu and restores focus to avatar button
     await user.keyboard("{Escape}");
-    expect(accountMenu!.hidden).toBe(true);
+    expect(container.querySelector("#parent-account-menu")).toBeNull();
     expect(avatarBtn).toHaveFocus();
 
     unmount();
@@ -1744,46 +1771,64 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
     const accountMenu = shell.container.querySelector<HTMLElement>(
       "#parent-account-menu",
     );
-    expect(accountMenu?.hidden).toBe(false);
+    expect(accountMenu).not.toBeNull();
 
     const menuLangTrigger = within(accountMenu!).getByRole("button", {
       name: /Chọn ngôn ngữ giao diện/i,
     });
     await user.click(menuLangTrigger);
 
-    const portaledSheet = document.body.querySelector<HTMLElement>(
-      '[data-language-sheet="true"]',
+    const inlinePanel = accountMenu!.querySelector<HTMLElement>(
+      '[data-language-inline="true"]',
     );
-    expect(portaledSheet).not.toBeNull();
-    expect(portaledSheet?.parentElement).toBe(document.body);
-    expect(
-      shell.container.querySelector("header")?.contains(portaledSheet!),
-    ).toBe(false);
+    expect(inlinePanel).not.toBeNull();
+    expect(accountMenu?.getAttribute("role")).toBe("dialog");
 
-    // Typing inside portaled sheet search input does NOT close #parent-account-menu
-    const sheetSearch = within(portaledSheet!).getByRole("searchbox", {
+    // Typing inside inline language search input keeps #parent-account-menu open
+    const inlineSearch = within(inlinePanel!).getByRole("searchbox", {
       name: "Tìm ngôn ngữ",
     });
-    await user.click(sheetSearch);
-    await user.type(sheetSearch, "English");
-    expect(accountMenu?.hidden).toBe(false);
+    await user.click(inlineSearch);
+    await user.type(inlineSearch, "English");
     expect(
-      document.body.querySelector('[data-language-sheet="true"]'),
+      shell.container.querySelector("#parent-account-menu"),
+    ).not.toBeNull();
+    expect(
+      accountMenu!.querySelector('[data-language-inline="true"]'),
     ).not.toBeNull();
 
-    // Backdrop click inside portaled sheet closes sheet cleanly while keeping #parent-account-menu open
-    const sheetBackdrop = portaledSheet!.querySelector<HTMLButtonElement>(
-      "button.fixed.inset-0",
+    // Back button closes InlineLanguagePanel cleanly while keeping #parent-account-menu open and restoring focus
+    await user.click(
+      within(inlinePanel!).getByRole("button", { name: "Quay lại" }),
     );
-    expect(sheetBackdrop).not.toBeNull();
-    await user.click(sheetBackdrop!);
     expect(
-      document.body.querySelector('[data-language-sheet="true"]'),
+      accountMenu!.querySelector('[data-language-inline="true"]'),
     ).toBeNull();
-    expect(accountMenu?.hidden).toBe(false);
+    expect(accountMenu?.getAttribute("role")).toBe("menu");
+    expect(
+      within(accountMenu!).getByRole("button", {
+        name: /Chọn ngôn ngữ giao diện/i,
+      }),
+    ).toHaveFocus();
 
-    // 3. Resize across 640px while LanguageSelector is open does NOT overwrite previouslyFocusedRef
-    await user.click(menuLangTrigger);
+    // Clicking outside #parent-account-menu closes #parent-account-menu
+    await user.click(screen.getByRole("button", { name: "Shell Body" }));
+    expect(shell.container.querySelector("#parent-account-menu")).toBeNull();
+    shell.unmount();
+
+    // 3. Resize across 640px while standalone LanguageSelector sheet is open does NOT overwrite previouslyFocusedRef
+    currentIsMobile639 = true;
+    const standalone = render(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(LanguageSelector, { variant: "settings" }),
+      ),
+    );
+    const standaloneLangTrigger = screen.getByRole("button", {
+      name: /Chọn ngôn ngữ giao diện/i,
+    });
+    await user.click(standaloneLangTrigger);
     await waitFor(() =>
       expect(
         document.body.querySelector('[data-language-sheet="true"]'),
@@ -1805,20 +1850,16 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
       }
     });
     expect(
-      shell.container.querySelector('[data-language-popover="true"]'),
+      standalone.container.querySelector('[data-language-popover="true"]'),
     ).not.toBeNull();
 
-    // Escape restores focus to menuLangTrigger (NOT lost on unmounted sheet or searchInputRef)
+    // Escape restores focus to standaloneLangTrigger (NOT lost on unmounted sheet or searchInputRef)
     await user.keyboard("{Escape}");
     expect(
-      shell.container.querySelector('[data-language-popover="true"]'),
+      standalone.container.querySelector('[data-language-popover="true"]'),
     ).toBeNull();
-    expect(menuLangTrigger).toHaveFocus();
-
-    // Clicking outside #parent-account-menu closes #parent-account-menu
-    await user.click(screen.getByRole("button", { name: "Shell Body" }));
-    expect(accountMenu?.hidden).toBe(true);
-    shell.unmount();
+    expect(standaloneLangTrigger).toHaveFocus();
+    standalone.unmount();
   });
 
   it("Iteration 5 Gap 1: ArrowDown/ArrowUp/Home/End inside LanguageSelector (mobile sheet & desktop popover) hosted in AppShell #parent-account-menu and AccountAvatarMenu never leak focus to /profile [role=menuitem]", async () => {
@@ -1944,29 +1985,72 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
       const accountMenu = shell.container.querySelector<HTMLElement>(
         "#parent-account-menu",
       );
-      expect(accountMenu?.hidden).toBe(false);
+      expect(accountMenu).not.toBeNull();
 
       const langTrigger = within(accountMenu!).getByRole("button", {
         name: /Chọn ngôn ngữ giao diện/i,
       });
       await user.click(langTrigger);
 
-      await assertKeyboardNavigationContained(
-        isMobile
-          ? '[data-language-sheet="true"]'
-          : '[data-language-popover="true"]',
-        accountMenu!,
-        langTrigger,
+      const inlineRoot = accountMenu!.querySelector<HTMLElement>(
+        '[data-language-inline="true"]',
       );
-      expect(accountMenu?.hidden).toBe(false);
+      expect(inlineRoot).not.toBeNull();
+      const searchbox = within(inlineRoot!).getByRole<HTMLInputElement>(
+        "searchbox",
+        {
+          name: "Tìm ngôn ngữ",
+        },
+      );
+      await waitFor(() => expect(searchbox).toHaveFocus());
+
+      await user.type(searchbox, "Ti");
+      await user.keyboard("{Home}");
+      expect(searchbox).toHaveFocus();
+      expect(searchbox.selectionStart).toBe(0);
+      await user.keyboard("{End}");
+      expect(searchbox).toHaveFocus();
+      expect(searchbox.selectionStart).toBe(2);
+      await user.clear(searchbox);
+
+      const options = within(inlineRoot!).getAllByRole("option");
+      expect(options.length).toBeGreaterThan(2);
+
+      await user.keyboard("{ArrowDown}");
+      expect(options[0]).toHaveFocus();
+      await user.keyboard("{ArrowDown}");
+      expect(options[1]).toHaveFocus();
+      await user.keyboard("{End}");
+      expect(options[options.length - 1]).toHaveFocus();
+      await user.keyboard("{Home}");
+      expect(options[0]).toHaveFocus();
+      await user.keyboard("{ArrowUp}");
+      expect(searchbox).toHaveFocus();
+      await user.keyboard("{ArrowUp}");
+      expect(options[options.length - 1]).toHaveFocus();
+      expect(inlineRoot!.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement?.getAttribute("role")).toBe("option");
 
       await user.keyboard("{Escape}");
-      expect(accountMenu?.hidden).toBe(true);
+      expect(
+        accountMenu!.querySelector('[data-language-inline="true"]'),
+      ).toBeNull();
+      expect(
+        within(accountMenu!).getByRole("button", {
+          name: /Chọn ngôn ngữ giao diện/i,
+        }),
+      ).toHaveFocus();
+      expect(
+        within(accountMenu!).getByRole("menuitem", { name: "Hồ sơ ba mẹ" }),
+      ).toHaveAttribute("href", "/profile");
+
+      await user.keyboard("{Escape}");
+      expect(shell.container.querySelector("#parent-account-menu")).toBeNull();
       expect(avatarBtn).toHaveFocus();
       shell.unmount();
     }
 
-    // AccountAvatarMenu + LanguageSelector (both mobile sheet & desktop popover) + registerOverlayLayer LIFO Escape
+    // AccountAvatarMenu + InlineLanguagePanel (mobile & desktop) + registerOverlayLayer LIFO Escape
     for (const isMobile of [true, false]) {
       Object.defineProperty(window, "matchMedia", {
         configurable: true,
@@ -2007,19 +2091,88 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
       });
       await user.click(langTrigger);
 
-      await assertKeyboardNavigationContained(
-        isMobile
-          ? '[data-language-sheet="true"]'
-          : '[data-language-popover="true"]',
-        menuEl,
-        langTrigger,
+      const languageDialog = screen.getByRole("dialog", {
+        name: "Chọn ngôn ngữ",
+      });
+      const inlineRoot = languageDialog.querySelector<HTMLElement>(
+        '[data-language-inline="true"]',
       );
+      expect(inlineRoot).not.toBeNull();
+      const searchbox = within(inlineRoot!).getByRole<HTMLInputElement>(
+        "searchbox",
+        { name: "Tìm ngôn ngữ" },
+      );
+      await waitFor(() => expect(searchbox).toHaveFocus());
+      const options = within(inlineRoot!).getAllByRole("option");
+      expect(options.length).toBeGreaterThan(2);
+      await user.keyboard("{ArrowDown}");
+      expect(options[0]).toHaveFocus();
+      await user.keyboard("{End}");
+      expect(options[options.length - 1]).toHaveFocus();
+      await user.keyboard("{Home}");
+      expect(options[0]).toHaveFocus();
+      await user.keyboard("{Escape}");
       expect(screen.getByRole("menu")).toBeInTheDocument();
+      expect(
+        screen.getByRole("menu").querySelector('[data-language-inline="true"]'),
+      ).toBeNull();
+      expect(
+        within(screen.getByRole("menu")).getByRole("button", {
+          name: /Chọn ngôn ngữ giao diện/i,
+        }),
+      ).toHaveFocus();
 
       await user.keyboard("{Escape}");
       expect(screen.queryByRole("menu")).not.toBeInTheDocument();
       expect(avatarBtn).toHaveFocus();
       avatarMenuRender.unmount();
+    }
+
+    // Standalone LanguageSelector (sheet & popover) preserves keyboard containment against sibling menuitems
+    for (const isMobile of [true, false]) {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: vi.fn((query: string) => ({
+          matches: query.includes("639px") ? isMobile : false,
+          media: query,
+          onchange: null,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })),
+      });
+      const hostedRender = render(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            "div",
+            { role: "menu" },
+            React.createElement(
+              "a",
+              { href: "/profile", role: "menuitem" },
+              "Hồ sơ ba mẹ",
+            ),
+            React.createElement(LanguageSelector, { variant: "settings" }),
+          ),
+        ),
+      );
+      const hostedMenu = screen.getByRole("menu");
+      const settingsTrigger = within(hostedMenu).getByRole("button", {
+        name: /Chọn ngôn ngữ giao diện/i,
+      });
+      await user.click(settingsTrigger);
+      await assertKeyboardNavigationContained(
+        isMobile
+          ? '[data-language-sheet="true"]'
+          : '[data-language-popover="true"]',
+        hostedMenu,
+        settingsTrigger,
+      );
+      hostedRender.unmount();
     }
   });
 
@@ -2149,7 +2302,7 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
     ).not.toBeNull();
     settingsRender.unmount();
 
-    // 3. Desktop AccountAvatarMenu [role="menu"] omits overflow-hidden while retaining rounded-card
+    // 3. Desktop AccountAvatarMenu uses rounded-2xl and hosts InlineLanguagePanel inside role="dialog" cleanly without overflow clipping a popover
     const avatarMenuRender = render(
       React.createElement(
         I18nProvider,
@@ -2166,8 +2319,18 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
     await user.click(screen.getByRole("button", { name: "Mở menu tài khoản" }));
     const menuEl = screen.getByRole("menu");
     const menuTokens = menuEl.className.split(/\s+/);
-    expect(menuTokens).toContain("rounded-card");
-    expect(menuTokens).not.toContain("overflow-hidden");
+    expect(menuTokens).toContain("rounded-2xl");
+    await user.click(
+      within(menuEl).getByRole("button", {
+        name: /Chọn ngôn ngữ giao diện/i,
+      }),
+    );
+    const avatarLangDialog = screen.getByRole("dialog", {
+      name: "Chọn ngôn ngữ",
+    });
+    expect(
+      avatarLangDialog.querySelector('[data-language-inline="true"]'),
+    ).not.toBeNull();
     avatarMenuRender.unmount();
   });
 });

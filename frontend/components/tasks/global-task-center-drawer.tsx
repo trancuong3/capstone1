@@ -12,9 +12,14 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 
+import {
+  lockBodyScroll,
+  registerOverlayLayer,
+  unlockBodyScroll,
+} from "@/components/common/modal";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
 import { TaskProgressView } from "@/components/tasks/task-progress-view";
@@ -99,9 +104,18 @@ export function GlobalTaskCenterDrawer() {
     readonly scopeKey: string;
     readonly page: number;
   }>({ scopeKey, page: 1 });
+  const panelRef = useRef<HTMLElement>(null);
+  const closePanelRef = useRef(taskCenter?.closePanel);
+
+  useEffect(() => {
+    closePanelRef.current = taskCenter?.closePanel;
+  }, [taskCenter?.closePanel]);
 
   const isOpen = taskCenter?.isOpen ?? false;
   const activeCount = taskCenter?.activeCount ?? 0;
+  const isDrawerVisible = Boolean(
+    taskCenter && taskCenter.scopeKey && taskCenter.actorRole && isOpen,
+  );
 
   useEffect(() => {
     if (!isOpen || activeCount <= 0) {
@@ -113,8 +127,74 @@ export function GlobalTaskCenterDrawer() {
     return () => clearInterval(id);
   }, [activeCount, isOpen]);
 
+  useEffect(() => {
+    if (!isDrawerVisible) {
+      return;
+    }
+
+    const panelEl = panelRef.current;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+
+    lockBodyScroll();
+    const layer = registerOverlayLayer({
+      closeOnEscape: true,
+      onClose: () => closePanelRef.current?.(),
+    });
+    panelEl?.focus({ preventScroll: true });
+
+    return () => {
+      layer.unregister();
+      unlockBodyScroll();
+      const restoreTarget =
+        previouslyFocused &&
+        previouslyFocused !== document.body &&
+        previouslyFocused.isConnected &&
+        !panelEl?.contains(previouslyFocused)
+          ? previouslyFocused
+          : document.querySelector<HTMLElement>(
+              '[data-testid="global-task-center-trigger"]',
+            );
+      restoreTarget?.focus({ preventScroll: true });
+    };
+  }, [isDrawerVisible]);
+
   if (!taskCenter || !taskCenter.scopeKey || !taskCenter.actorRole || !isOpen) {
     return null;
+  }
+
+  function handlePanelKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.key !== "Tab" || !panelRef.current) {
+      return;
+    }
+
+    const focusable = Array.from(
+      panelRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+    if (focusable.length === 0) {
+      event.preventDefault();
+      return;
+    }
+
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (
+      document.activeElement === panelRef.current ||
+      !panelRef.current.contains(document.activeElement)
+    ) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 
   const {
@@ -189,7 +269,10 @@ export function GlobalTaskCenterDrawer() {
         data-portal={actorRole}
         data-testid="global-task-center-panel"
         id="viread-global-task-center-panel"
+        onKeyDown={handlePanelKeyDown}
+        ref={panelRef}
         role="dialog"
+        tabIndex={-1}
       >
         <div
           className="flex justify-center pt-2.5 sm:hidden"

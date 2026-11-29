@@ -1192,7 +1192,7 @@ function ProgressReportContent({
           key={focus === "ENTERTAINMENT" ? "ent-open" : "ent-default"}
           open={focus === "ENTERTAINMENT" ? true : undefined}
         >
-          <summary className="flex min-h-8 cursor-pointer list-none items-center justify-between gap-2 text-sm font-extrabold text-primary [&::-webkit-details-marker]:hidden">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm font-extrabold text-primary sm:min-h-8 [&::-webkit-details-marker]:hidden">
             <span>{t("overview.entertainmentSummaryHeading")}</span>
             <ChevronDown
               aria-hidden="true"

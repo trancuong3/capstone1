@@ -887,56 +887,6 @@ function ParentMyBooksContent({
         )
       ) : null}
 
-      {isMobile && editingBook ? (
-        <Modal
-          isOpen
-          mobilePresentation="sheet"
-          onClose={() => setEditingBookId(null)}
-          title={t("myBooks.editBookAria", { title: editingBook.title })}
-          tone="paper"
-        >
-          {renderEditBookForm(editingBook)}
-        </Modal>
-      ) : null}
-
-      {isMobile && confirmDeleteBook ? (
-        <Modal
-          footer={
-            <div className="flex flex-col-reverse gap-2 sm:flex-row">
-              <Button
-                className="w-full sm:w-auto"
-                onClick={() => setConfirmDeleteBookId(null)}
-                size="touch"
-                type="button"
-                variant="secondary"
-              >
-                {t("reportDialog.cancel")}
-              </Button>
-              <Button
-                className="w-full sm:w-auto"
-                isLoading={deletingBookId === confirmDeleteBook.id}
-                onClick={() => void handleDeleteBook(confirmDeleteBook)}
-                size="touch"
-                type="button"
-                variant="destructive"
-              >
-                {t("myBooks.confirmDelete")}
-              </Button>
-            </div>
-          }
-          isOpen
-          mobilePresentation="sheet"
-          onClose={() => setConfirmDeleteBookId(null)}
-          role="alertdialog"
-          title={t("myBooks.deleteDialogTitle", {
-            title: confirmDeleteBook.title,
-          })}
-          tone="paper"
-        >
-          <p className="text-sm text-ink">{t("myBooks.deleteDialogBody")}</p>
-        </Modal>
-      ) : null}
-
       {loading ? (
         <div
           aria-busy="true"

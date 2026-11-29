@@ -754,38 +754,31 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     await expect(confirmModal).toHaveCount(0);
     expect(await page.evaluate(() => document.body.style.overflow)).toBe("");
 
-    // 2. AppShell #parent-account-menu + <LanguageSelector variant="menu" /> nested Escape on Close button
+    // 2. AppShell #parent-account-menu + InlineLanguagePanel nested Escape returns to menu then closes
     await page.goto("/dashboard");
     await waitForRouteSettled(page);
     const avatarBtn = page.getByRole("button", { name: "Mở menu tài khoản" });
     await avatarBtn.click();
     const accountMenu = page.locator("#parent-account-menu");
     await expect(accountMenu).toBeVisible();
+    await expect(accountMenu).toHaveAttribute("role", "menu");
 
-    await accountMenu
-      .getByRole("button", { name: /Chọn ngôn ngữ giao diện/i })
-      .click();
-    if (isMobile) {
-      const langSheet = page.locator('[data-language-sheet="true"]');
-      await expect(langSheet).toBeVisible();
-      const closeBtn = langSheet
-        .getByRole("dialog", { name: "Chọn ngôn ngữ" })
-        .getByRole("button", {
-          name: "Đóng danh sách ngôn ngữ",
-        });
-      await closeBtn.focus();
-      await page.keyboard.press("Escape");
-      await expect(langSheet).toHaveCount(0);
-      await expect(accountMenu).toBeVisible();
-    } else {
-      const popover = accountMenu.locator('[data-language-popover="true"]');
-      await expect(popover).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(popover).toHaveCount(0);
-      await expect(accountMenu).toBeVisible();
-    }
+    const menuLangTrigger = accountMenu.getByRole("button", {
+      name: /Chọn ngôn ngữ giao diện/i,
+    });
+    await menuLangTrigger.click();
+    const inlinePanel = accountMenu.locator('[data-language-inline="true"]');
+    await expect(inlinePanel).toBeVisible();
+    await expect(accountMenu).toHaveAttribute("role", "dialog");
+    const backBtn = inlinePanel.getByRole("button", { name: "Quay lại" });
+    await backBtn.focus();
     await page.keyboard.press("Escape");
-    await expect(accountMenu).toBeHidden();
+    await expect(inlinePanel).toHaveCount(0);
+    await expect(accountMenu).toBeVisible();
+    await expect(accountMenu).toHaveAttribute("role", "menu");
+    await expect(menuLangTrigger).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(accountMenu).toHaveCount(0);
     await expect(avatarBtn).toBeFocused();
 
     // 3. /book-reports calls GET /books/reports/mine only once, passes zero overflow & >= 44px touch targets
@@ -986,7 +979,7 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     await page.keyboard.press("Escape");
     await expect(confirmModal).toHaveCount(0);
 
-    // 3. Mobile 390x844: [data-language-sheet="true"] inside AppShell #parent-account-menu is portaled & unclipped
+    // 3. Mobile 390x844: InlineLanguagePanel in #parent-account-menu + /settings portaled [data-language-sheet="true"] are unclipped
     if (isMobile) {
       await page.goto("/dashboard");
       await waitForRouteSettled(page);
@@ -994,6 +987,28 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
       const accountMenu = page.locator("#parent-account-menu");
       await expect(accountMenu).toBeVisible();
       await accountMenu
+        .getByRole("button", { name: /Chọn ngôn ngữ giao diện/i })
+        .click();
+
+      const inlinePanel = accountMenu.locator('[data-language-inline="true"]');
+      await expect(inlinePanel).toBeVisible();
+      const inlineSearch = inlinePanel.getByRole("searchbox", {
+        name: "Tìm ngôn ngữ",
+      });
+      await inlineSearch.click();
+      await inlineSearch.fill("English");
+      await expect(accountMenu).toBeVisible();
+      await expect(inlinePanel).toBeVisible();
+      await inlinePanel.getByRole("button", { name: "Quay lại" }).click();
+      await expect(inlinePanel).toHaveCount(0);
+      await expect(accountMenu).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(accountMenu).toHaveCount(0);
+
+      await page.goto("/settings");
+      await waitForRouteSettled(page);
+      await page
+        .locator("#main-content")
         .getByRole("button", { name: /Chọn ngôn ngữ giao diện/i })
         .click();
 
@@ -1050,20 +1065,15 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
         closeHitIsCloseBtn: true,
       });
 
-      // Interacting inside portaled [data-language-sheet="true"] keeps #parent-account-menu open
       const searchInput = sheetDialog.getByRole("searchbox", {
         name: "Tìm ngôn ngữ",
       });
       await searchInput.click();
       await searchInput.fill("English");
-      await expect(accountMenu).toBeVisible();
       await expect(langSheet).toBeVisible();
 
       await sheetClose.click();
       await expect(langSheet).toHaveCount(0);
-      await expect(accountMenu).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(accountMenu).toBeHidden();
     }
 
     // 4. Client-side route-transition test: open GlobalTaskCenter, enter /reading/[sessionId], return to /dashboard
@@ -1115,10 +1125,9 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     assertCleanHarness(state, errors);
   });
 
-  test("Iteration 5 Gap 1: ArrowDown/ArrowUp/Home/End inside LanguageSelector inside #parent-account-menu stays inside language dialog on desktop popover & mobile sheet", async ({
+  test("Iteration 5 Gap 1: ArrowDown/ArrowUp/Home/End inside InlineLanguagePanel in #parent-account-menu stays inside language dialog on desktop & mobile", async ({
     page,
-  }, testInfo) => {
-    const isMobile = testInfo.project.name === "mobile";
+  }) => {
     const state = await installE2eSuiteFixture(page, {
       seedChildId: ids.child1,
     });
@@ -1135,11 +1144,9 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     const langTrigger = accountMenu.getByRole("button", {
       name: /Chọn ngôn ngữ giao diện/i,
     });
-    await langTrigger.click();
+    await langTrigger.press("Enter");
 
-    const dialogSelector = isMobile
-      ? '[data-language-sheet="true"]'
-      : '[data-language-popover="true"]';
+    const dialogSelector = '#parent-account-menu [data-language-inline="true"]';
     const langContainer = page.locator(dialogSelector);
     await expect(langContainer).toBeVisible();
 
@@ -1211,7 +1218,7 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     await assertFocusInsideDialog("option");
     await expect(options.last()).toBeFocused();
 
-    // Escape closes ONLY LanguageSelector, keeping #parent-account-menu open and restoring focus to langTrigger
+    // Escape closes ONLY InlineLanguagePanel, keeping #parent-account-menu open and restoring focus to langTrigger
     await page.keyboard.press("Escape");
     await expect(langContainer).toHaveCount(0);
     await expect(accountMenu).toBeVisible();
@@ -1219,7 +1226,7 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
 
     // Second Escape closes #parent-account-menu and restores focus to avatarBtn
     await page.keyboard.press("Escape");
-    await expect(accountMenu).toBeHidden();
+    await expect(accountMenu).toHaveCount(0);
     await expect(avatarBtn).toBeFocused();
 
     assertCleanHarness(state, errors);

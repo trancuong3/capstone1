@@ -752,6 +752,7 @@ function PageSurface(
                         setFailedDirectIllustration(safeIllustrationUrl);
                       }
                     }}
+                    onLoad={() => setLayoutRevision((rev) => rev + 1)}
                     src={resolvedIllustrationSrc}
                   />
                 </figure>

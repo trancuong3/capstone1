@@ -9702,6 +9702,7 @@ function ReadingSessionScreen({
   const isMobileSheetOpen =
     isMobile && pageOptionsOpen && !isExclusiveModalOpen;
   const isNonBlockingTtsError =
+    isMobile &&
     uiState === "tts-error" &&
     !tutorOpen &&
     pickerIndex === null &&
@@ -9872,16 +9873,26 @@ function ReadingSessionScreen({
           </div>
         ) : null}
         {isNonBlockingTtsError ? (
-          <TutorMessage
-            action={tutorAction}
-            isPlaying={speechPlayer.isPlaying}
-            isRetrying={isBusy}
-            nonBlocking
+          <DynamicPanelErrorBoundary
+            closeLabel={tCommon("actions.close")}
+            description={t("session.openFailedDescription")}
             onClose={closeTutor}
-            onRetry={() => void retryTutor()}
-            ttsFailed
-            word={currentWord}
-          />
+            resetKey={`inline-tts:${uiState}:${tutorAction?.action_id ?? ""}`}
+            retryLabel={tCommon("actions.retry")}
+            title={tCommon("states.unavailable")}
+            variant="floating"
+          >
+            <TutorMessage
+              action={tutorAction}
+              isPlaying={speechPlayer.isPlaying}
+              isRetrying={isBusy}
+              nonBlocking
+              onClose={closeTutor}
+              onRetry={() => void retryTutor()}
+              ttsFailed
+              word={currentWord}
+            />
+          </DynamicPanelErrorBoundary>
         ) : null}
       </div>
     ) : undefined;

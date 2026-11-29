@@ -727,7 +727,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
     <section
       className={
         isMobile
-          ? "reading-organizer mx-auto flex w-full max-w-[1120px] flex-col gap-4 pb-6"
+          ? "mx-auto flex w-full max-w-[1120px] flex-col gap-4 pb-6"
           : "reading-organizer mx-auto flex w-full max-w-[1120px] flex-col gap-3 pb-4"
       }
     >
@@ -766,7 +766,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
             className={
               isMobile
                 ? "shrink-0"
-                : "h-10! min-h-10! shrink-0 whitespace-nowrap px-2.5! text-xs! sm:h-9! sm:min-h-9!"
+                : "min-h-10 shrink-0 whitespace-nowrap px-2.5 text-xs sm:h-9 sm:min-h-9"
             }
             fullWidth={false}
             variant="secondary"

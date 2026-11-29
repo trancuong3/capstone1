@@ -70,7 +70,7 @@ export function ReadingPlansSection({
           fullWidth={false}
           size="compact"
           variant="secondary"
-          className="h-8! min-h-8! shrink-0 whitespace-nowrap px-2.5! py-1! text-xs!"
+          className="min-h-11 shrink-0 whitespace-nowrap px-3 py-1.5 text-xs sm:h-8 sm:min-h-8 sm:px-2.5 sm:py-1"
           onClick={onAddPlan}
         >
           {t("readingManagement.addPlan")}
@@ -165,7 +165,7 @@ export function ReadingPlansSection({
                     <Button
                       variant="quiet"
                       size="compact"
-                      className="h-8! min-h-8! w-full border border-border bg-white px-2! py-0.5! text-xs! sm:h-7! sm:min-h-7! sm:w-auto"
+                      className="min-h-11 w-full border border-border bg-white px-3 py-1.5 text-xs sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                       onClick={() => onEditPlan(plan)}
                     >
                       {t("readingManagement.edit")}
@@ -174,7 +174,7 @@ export function ReadingPlansSection({
                       <Button
                         variant="quiet"
                         size="compact"
-                        className="h-8! min-h-8! w-full border border-border bg-cream px-2! py-0.5! text-xs! sm:h-7! sm:min-h-7! sm:w-auto"
+                        className="min-h-11 w-full border border-border bg-cream px-3 py-1.5 text-xs sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                         disabled={Boolean(busyKey)}
                         onClick={() => onTransitionPlan(plan, "PAUSED")}
                       >
@@ -184,7 +184,7 @@ export function ReadingPlansSection({
                       <Button
                         variant="secondary"
                         size="compact"
-                        className="h-8! min-h-8! w-full px-2! py-0.5! text-xs! sm:h-7! sm:min-h-7! sm:w-auto"
+                        className="min-h-11 w-full px-3 py-1.5 text-xs sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                         disabled={Boolean(busyKey)}
                         onClick={() => onTransitionPlan(plan, "ACTIVE")}
                       >
@@ -194,7 +194,7 @@ export function ReadingPlansSection({
                     <Button
                       variant="secondary"
                       size="compact"
-                      className="h-8! min-h-8! w-full px-2! py-0.5! text-xs! sm:h-7! sm:min-h-7! sm:w-auto"
+                      className="min-h-11 w-full px-3 py-1.5 text-xs sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                       disabled={Boolean(busyKey)}
                       onClick={() => onTransitionPlan(plan, "COMPLETED")}
                     >
@@ -207,7 +207,7 @@ export function ReadingPlansSection({
                     <Button
                       variant="quiet"
                       size="compact"
-                      className="h-8! min-h-8! w-full border border-border bg-white px-2! py-0.5! text-xs! text-muted sm:h-7! sm:min-h-7! sm:w-auto"
+                      className="min-h-11 w-full border border-border bg-white px-3 py-1.5 text-xs text-muted sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                       disabled={Boolean(busyKey)}
                       onClick={() => onTransitionPlan(plan, "ENDED")}
                     >

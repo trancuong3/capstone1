@@ -318,7 +318,7 @@ export function BookLibraryScreen() {
                   : t("catalog.familyBooksDefaultTitle")}
               </h1>
               <ButtonLink
-                className="min-h-11! w-auto shrink-0 gap-1.5 px-3! py-1.5! text-xs!"
+                className="min-h-11 w-auto shrink-0 gap-1.5 px-3 py-1.5 text-xs"
                 fullWidth={false}
                 href="/my-books"
                 size="touch"
@@ -363,7 +363,7 @@ export function BookLibraryScreen() {
               </h1>
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <ButtonLink
-                  className="gap-2"
+                  className="min-h-11 gap-2 sm:min-h-12"
                   fullWidth={false}
                   href="/my-books"
                   size="compact"
@@ -405,7 +405,7 @@ export function BookLibraryScreen() {
                   className={cn(
                     isMobile
                       ? "flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-sm font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary"
-                      : "flex min-h-12 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-4 text-label font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
+                      : "flex min-h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-4 text-label font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary sm:min-h-12",
                     isSelected
                       ? "border-primary/30 bg-sky text-primary-hover"
                       : isMobile

@@ -29,7 +29,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { Button, ButtonLink } from "@/components/common/button";
-import { Modal } from "@/components/common/modal";
+import { Modal, registerOverlayLayer } from "@/components/common/modal";
 import { ProfileAvatar } from "@/components/common/profile-avatar";
 import { InlineLanguagePanel } from "@/components/i18n/inline-language-panel";
 import type { AppStore } from "@/components/providers/app-store-provider";
@@ -259,22 +259,21 @@ export function ParentAccountDropdown({
       }
     }
 
-    function handleEscape(event: globalThis.KeyboardEvent) {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      if (activeView === "language") {
-        handleBackToMain({ restoreFocus: true });
-        return;
-      }
-      closeMenu();
-      triggerRef.current?.focus();
-    }
-
     document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", handleEscape);
+    const layer = registerOverlayLayer({
+      closeOnEscape: true,
+      onClose: () => {
+        if (activeView === "language") {
+          handleBackToMain({ restoreFocus: true });
+          return;
+        }
+        closeMenu();
+        triggerRef.current?.focus();
+      },
+    });
     return () => {
       document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", handleEscape);
+      layer.unregister();
     };
   }, [activeView, closeMenu, handleBackToMain, isOpen]);
 

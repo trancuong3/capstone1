@@ -51,6 +51,7 @@ const navigationState = vi.hoisted(() => ({
 
 vi.mock("next/navigation", () => ({
   usePathname: () => navigationState.pathname,
+  useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({
     replace: navigationState.replace,
     push: navigationState.push,

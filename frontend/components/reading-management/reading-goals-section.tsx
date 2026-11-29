@@ -76,7 +76,7 @@ export function ReadingGoalsSection({
           fullWidth={false}
           size="compact"
           variant="secondary"
-          className="h-8! min-h-8! shrink-0 whitespace-nowrap px-2.5! py-1! text-xs!"
+          className="min-h-11 shrink-0 whitespace-nowrap px-3 py-1.5 text-xs sm:h-8 sm:min-h-8 sm:px-2.5 sm:py-1"
           onClick={onAddGoal}
         >
           {t("readingManagement.addGoal")}
@@ -153,7 +153,7 @@ export function ReadingGoalsSection({
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <input
                       aria-label={t("readingManagement.newTargetValueAria")}
-                      className="h-8 min-h-8 w-24 rounded-control border border-border bg-white px-2.5 text-xs font-semibold tabular-nums text-ink focus-visible:outline-3 focus-visible:outline-primary"
+                      className="min-h-11 w-24 rounded-control border border-border bg-white px-2.5 text-xs font-semibold tabular-nums text-ink focus-visible:outline-3 focus-visible:outline-primary sm:h-8 sm:min-h-8"
                       type="number"
                       min={1}
                       value={editingTarget}
@@ -162,7 +162,7 @@ export function ReadingGoalsSection({
                     <Button
                       fullWidth={false}
                       size="compact"
-                      className="h-8! min-h-8! w-auto! px-2.5! py-1! text-xs!"
+                      className="min-h-11 w-auto px-3 py-1.5 text-xs sm:h-8 sm:min-h-8 sm:px-2.5 sm:py-1"
                       onClick={() => onSaveEditedGoal(goal)}
                       disabled={Boolean(busyKey)}
                     >
@@ -171,7 +171,7 @@ export function ReadingGoalsSection({
                     <Button
                       fullWidth={false}
                       size="compact"
-                      className="h-8! min-h-8! w-auto! px-2.5! py-1! text-xs!"
+                      className="min-h-11 w-auto px-3 py-1.5 text-xs sm:h-8 sm:min-h-8 sm:px-2.5 sm:py-1"
                       variant="secondary"
                       onClick={onCancelEditGoal}
                     >
@@ -185,7 +185,7 @@ export function ReadingGoalsSection({
                     <Button
                       variant="quiet"
                       size="compact"
-                      className="h-8! min-h-8! w-full border border-border bg-white px-2! py-0.5! text-xs! sm:h-7! sm:min-h-7! sm:w-auto"
+                      className="min-h-11 w-full border border-border bg-white px-3 py-1.5 text-xs sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                       onClick={() => onStartEditGoal(goal)}
                     >
                       {t("readingManagement.editGoal")}
@@ -194,7 +194,7 @@ export function ReadingGoalsSection({
                       <Button
                         variant="quiet"
                         size="compact"
-                        className="h-8! min-h-8! w-full border border-border bg-cream px-2! py-0.5! text-xs! sm:h-7! sm:min-h-7! sm:w-auto"
+                        className="min-h-11 w-full border border-border bg-cream px-3 py-1.5 text-xs sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                         disabled={Boolean(busyKey)}
                         onClick={() => onTransitionGoal(goal, "PAUSED")}
                       >
@@ -204,7 +204,7 @@ export function ReadingGoalsSection({
                       <Button
                         variant="secondary"
                         size="compact"
-                        className="h-8! min-h-8! w-full px-2! py-0.5! text-xs! sm:h-7! sm:min-h-7! sm:w-auto"
+                        className="min-h-11 w-full px-3 py-1.5 text-xs sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                         disabled={Boolean(busyKey)}
                         onClick={() => onTransitionGoal(goal, "ACTIVE")}
                       >
@@ -214,7 +214,7 @@ export function ReadingGoalsSection({
                     <Button
                       variant="secondary"
                       size="compact"
-                      className="h-8! min-h-8! w-full px-2! py-0.5! text-xs! sm:h-7! sm:min-h-7! sm:w-auto"
+                      className="min-h-11 w-full px-3 py-1.5 text-xs sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                       disabled={Boolean(busyKey)}
                       onClick={() => onTransitionGoal(goal, "COMPLETED")}
                     >
@@ -227,7 +227,7 @@ export function ReadingGoalsSection({
                     <Button
                       variant="quiet"
                       size="compact"
-                      className="h-8! min-h-8! w-full border border-border bg-white px-2! py-0.5! text-xs! text-muted sm:h-7! sm:min-h-7! sm:w-auto"
+                      className="min-h-11 w-full border border-border bg-white px-3 py-1.5 text-xs text-muted sm:h-7 sm:min-h-7 sm:w-auto sm:px-2 sm:py-0.5"
                       disabled={Boolean(busyKey)}
                       onClick={() => onTransitionGoal(goal, "ENDED")}
                     >

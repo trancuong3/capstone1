@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -288,8 +288,9 @@ describe("MobileDashboard (< 768px)", () => {
     expect(routerPushMock).not.toHaveBeenCalled();
 
     // Error state retry button has explicit w-full sm:w-auto
+    cleanup();
     clearUserCache();
-    apiFetchFixture.mockRejectedValueOnce(new Error("boom"));
+    apiFetchFixture.mockRejectedValue(new Error("boom"));
     renderDashboard();
     const retryBtn = await screen.findByRole("button", { name: "Thử lại" });
     expect(retryBtn.className).toContain("w-full");

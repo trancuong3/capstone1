@@ -107,12 +107,30 @@ describe("ChildProfileScreen", () => {
 
   it("loads edit mode, updates profile, and deletes via bottom-sheet footer modal", async () => {
     const user = userEvent.setup();
-    apiFetchFixture
-      .mockResolvedValueOnce(Response.json(childFixture))
-      .mockResolvedValueOnce(
-        Response.json({ ...childFixture, alias: "Bé An Mới", grade: 3 }),
-      )
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.pathname === `/profiles/children/${TEST_CHILD_ID}`) {
+        if (method === "GET") return Response.json(childFixture);
+        if (method === "PUT" || method === "PATCH")
+          return Response.json({
+            ...childFixture,
+            alias: "Bé An Mới",
+            grade: 3,
+          });
+        if (method === "DELETE") return new Response(null, { status: 204 });
+      }
+      if (url.pathname === `/dialect/children/${TEST_CHILD_ID}/profile`) {
+        return Response.json({
+          child_id: TEST_CHILD_ID,
+          phonetic_profile: "STRICT_SGK",
+          visibility: "PARENT_PRIVATE",
+        });
+      }
+      throw new Error(
+        `Unexpected child profile route: ${method} ${url.pathname}`,
+      );
+    });
 
     render(
       <AppServicesProvider>

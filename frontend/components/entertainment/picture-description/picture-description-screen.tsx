@@ -2362,16 +2362,18 @@ export function PictureDescriptionScreen({
 
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border pb-2.5 sm:gap-3 sm:pb-3">
           <div>
-            <Link
-              className="inline-flex min-h-11 items-center gap-2 text-xs font-extrabold text-primary hover:underline sm:min-h-0 sm:text-sm"
-              href="/entertainment"
-            >
-              <ArrowLeft
-                aria-hidden="true"
-                className="viread-rtl-flip size-4"
-              />
-              {t("pictureDescription.backLink")}
-            </Link>
+            {!isMobile ? (
+              <Link
+                className="inline-flex min-h-11 items-center gap-2 text-xs font-extrabold text-primary hover:underline sm:min-h-0 sm:text-sm"
+                href="/entertainment"
+              >
+                <ArrowLeft
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+                {t("pictureDescription.backLink")}
+              </Link>
+            ) : null}
             <h1 className="book-title mt-0.5 flex items-center gap-2 text-xl text-ink sm:mt-1 sm:text-[32px]">
               {t("pictureDescription.heading")}
             </h1>

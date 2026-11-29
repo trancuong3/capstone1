@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import ReadingReportPage from "@/app/sessions/[sessionId]/report/page";
+import ReadingReportPage from "@/app/(app)/sessions/[sessionId]/report/page";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { SessionDetailScreen } from "@/components/reports/session-detail-screen";
 import { SessionHistoryScreen } from "@/components/reports/session-history-screen";

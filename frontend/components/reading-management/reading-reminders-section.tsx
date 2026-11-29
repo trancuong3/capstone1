@@ -103,7 +103,7 @@ export function ReadingRemindersSection({
           fullWidth={false}
           size="compact"
           variant="secondary"
-          className="h-8! min-h-8! shrink-0 whitespace-nowrap px-2.5! py-1! text-xs!"
+          className="min-h-11 shrink-0 whitespace-nowrap px-3 py-1.5 text-xs sm:h-8 sm:min-h-8 sm:px-2.5 sm:py-1"
           onClick={onAddReminder}
         >
           {t("readingManagement.addReminder")}
@@ -153,7 +153,7 @@ export function ReadingRemindersSection({
                     variant="secondary"
                     size="compact"
                     fullWidth={false}
-                    className="h-7! min-h-7! w-auto! px-2! py-0.5! text-xs!"
+                    className="min-h-11 w-auto px-3 py-1.5 text-xs sm:h-7 sm:min-h-7 sm:px-2 sm:py-0.5"
                     disabled={Boolean(busyKey)}
                     onClick={() => onAcknowledgeDue(item)}
                   >
@@ -220,7 +220,7 @@ export function ReadingRemindersSection({
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center justify-end gap-1.5">
-                    <label className="inline-flex h-8 min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-control px-1.5 text-xs font-semibold text-ink hover:bg-canvas">
+                    <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-control px-1.5 text-xs font-semibold text-ink hover:bg-canvas sm:h-8 sm:min-h-8">
                       <input
                         type="checkbox"
                         className="size-3.5 accent-primary"
@@ -236,7 +236,7 @@ export function ReadingRemindersSection({
                       variant="quiet"
                       size="compact"
                       fullWidth={false}
-                      className="h-8! min-h-8! w-auto! shrink-0 whitespace-nowrap border border-border bg-white px-2! py-0! text-xs!"
+                      className="min-h-11 w-auto shrink-0 whitespace-nowrap border border-border bg-white px-3 py-1.5 text-xs sm:h-8 sm:min-h-8 sm:px-2 sm:py-0"
                       onClick={() => onEditReminder(reminder)}
                     >
                       {t("readingManagement.edit")}
@@ -245,7 +245,7 @@ export function ReadingRemindersSection({
                       variant="quiet"
                       size="compact"
                       fullWidth={false}
-                      className="h-8! min-h-8! w-auto! shrink-0 whitespace-nowrap border border-border bg-white px-2! py-0! text-xs! text-danger"
+                      className="min-h-11 w-auto shrink-0 whitespace-nowrap border border-border bg-white px-3 py-1.5 text-xs text-danger sm:h-8 sm:min-h-8 sm:px-2 sm:py-0"
                       disabled={Boolean(busyKey)}
                       onClick={() => onDeleteReminder(reminder)}
                     >

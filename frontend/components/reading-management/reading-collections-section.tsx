@@ -176,7 +176,7 @@ export function ReadingCollectionsSection({
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   {entry.book.lifecycle_status === "ACTIVE" ? (
                     <Link
-                      className="inline-flex h-8 min-h-8 items-center rounded-control px-2 text-xs font-bold text-primary hover:bg-sky hover:underline sm:h-7 sm:min-h-7"
+                      className="inline-flex min-h-11 items-center rounded-control px-2.5 text-xs font-bold text-primary hover:bg-sky hover:underline sm:h-7 sm:min-h-7 sm:px-2"
                       href={`/books/${encodeURIComponent(entry.book_id)}?childId=${encodeURIComponent(childId)}`}
                     >
                       {t("readingManagement.openBook")}
@@ -186,7 +186,7 @@ export function ReadingCollectionsSection({
                     variant="quiet"
                     size="compact"
                     fullWidth={false}
-                    className="h-8! min-h-8! w-auto! border border-border bg-white px-2! py-0.5! text-xs! text-primary sm:h-7! sm:min-h-7!"
+                    className="min-h-11 w-auto border border-border bg-white px-3 py-1.5 text-xs text-primary sm:h-7 sm:min-h-7 sm:px-2 sm:py-0.5"
                     disabled={Boolean(busyKey)}
                     onClick={() =>
                       onToggleCollection(entry.book_id, entry.collection_type)

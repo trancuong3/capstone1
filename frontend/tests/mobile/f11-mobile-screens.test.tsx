@@ -253,10 +253,10 @@ describe("F11 mobile screens (< 768px) & /studio/tasks refresh stability", () =>
       await screen.findByText(privateBookSummary.title),
     ).toBeInTheDocument();
 
-    // 2-column stats grid instead of cramped 4-column strip
-    const dl = container.querySelector("dl");
-    expect(dl?.className).toContain("grid-cols-2");
-    expect(dl?.className).not.toContain("grid-cols-4");
+    // Simplified status summary strip + 2-column action grid instead of cramped 4-column strip
+    expect(container.querySelector(".grid-cols-4")).toBeNull();
+    expect(screen.getByText(/trang đã sẵn sàng/)).toBeInTheDocument();
+    expect(container.querySelector(".grid-cols-2")).not.toBeNull();
 
     // >= 44px controls
     expect(screen.getByRole("button", { name: "Tải lại" }).className).toContain(
