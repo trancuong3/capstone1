@@ -382,7 +382,16 @@
     "nextQuestion": "السؤال التالي",
     "chosenCorrectFeedback": "لقد اخترت للتو {label}. {hint}",
     "chosenWrongFeedback": "لقد اخترت للتو {label}. الإجابة ليست صحيحة تماماً، تذكر التفاصيل من نص القراءة ثم اختر مرة أخرى!",
-    "skipToReport": "تخطّ وعرض النتائج"
+    "skipToReport": "تخطّ وعرض النتائج",
+    "listeningBadge": "جارٍ الاستماع",
+    "readingBadge": "جارٍ قراءة السؤال",
+    "pausedBadge": "الميكروفون متوقف مؤقتاً",
+    "choiceStateChecking": "جارٍ التحقق…",
+    "choiceStateCorrect": "إجابة صحيحة",
+    "choiceStateWrong": "ليست صحيحة بعد",
+    "heardTranscript": "قلت للتو: «{transcript}»",
+    "voiceHintChip": "انقر على إجابة، أو قل A أو B أو C، أو اقرأ الخيار بصوت عالٍ",
+    "tapCorrectToContinue": "الإجابة الصحيحة مظللة باللون الأخضر. انقر عليها أو قلها للمتابعة!"
   },
   "automation": {
     "sectionTitle": "تلقائي أثناء القراءة",

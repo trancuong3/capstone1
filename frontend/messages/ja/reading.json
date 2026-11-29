@@ -382,7 +382,16 @@
     "nextQuestion": "次の質問",
     "chosenCorrectFeedback": "{label}を選びましたね。{hint}",
     "chosenWrongFeedback": "{label}を選びましたね。惜しい！本文の内容を思い出して、もう一度選んでみよう！",
-    "skipToReport": "スキップして結果を見る"
+    "skipToReport": "スキップして結果を見る",
+    "listeningBadge": "聞いています",
+    "readingBadge": "読み上げ中",
+    "pausedBadge": "マイク一時停止中",
+    "choiceStateChecking": "確認中…",
+    "choiceStateCorrect": "正解",
+    "choiceStateWrong": "もう少し",
+    "heardTranscript": "言った言葉：「{transcript}」",
+    "voiceHintChip": "答えをタップするか、A・B・Cまたは選択肢を読み上げてね",
+    "tapCorrectToContinue": "正解が緑色で表示されています。タップするか声に出して次へ進もう！"
   },
   "automation": {
     "sectionTitle": "読書中の自動サポート",

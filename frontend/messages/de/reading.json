@@ -382,7 +382,16 @@
     "nextQuestion": "Nächste Frage",
     "chosenCorrectFeedback": "Du hast {label} gewählt. {hint}",
     "chosenWrongFeedback": "Du hast {label} gewählt. Das ist nicht ganz richtig. Lass uns die Details aus dem Text noch einmal durchgehen und es erneut versuchen!",
-    "skipToReport": "Überspringen und Ergebnisse ansehen"
+    "skipToReport": "Überspringen und Ergebnisse ansehen",
+    "listeningBadge": "Hört zu",
+    "readingBadge": "Liest vor",
+    "pausedBadge": "Mikrofon pausiert",
+    "choiceStateChecking": "Wird geprüft…",
+    "choiceStateCorrect": "Richtig",
+    "choiceStateWrong": "Noch nicht ganz",
+    "heardTranscript": "Du hast gesagt: „{transcript}“",
+    "voiceHintChip": "Tippe auf eine Antwort, sag A, B, C oder lies die Option vor",
+    "tapCorrectToContinue": "Die richtige Antwort ist grün markiert. Tippe darauf oder sag sie, um weiterzumachen!"
   },
   "automation": {
     "sectionTitle": "Automatisch beim Lesen",

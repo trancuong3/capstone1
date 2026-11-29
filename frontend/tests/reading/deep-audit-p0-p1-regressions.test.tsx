@@ -579,21 +579,47 @@ describe("Deep Audit P0/P1 Regressions (Mũi A–F)", () => {
       });
     });
 
-    it("never misclassifies bare Vietnamese nouns xe/cờ/dê/bờ as letters B/C/D", () => {
+    it("guards bare homophones xe/se/be/de/dê while resolving contextual GDPT phonics bờ/cờ when absent from visible choices", () => {
       expect(analyzeComprehensionVoiceInput("xe", objectChoices).type).toBe(
         "NONE",
       );
-      expect(analyzeComprehensionVoiceInput("cờ", objectChoices).type).toBe(
+      expect(analyzeComprehensionVoiceInput("se", objectChoices).type).toBe(
+        "NONE",
+      );
+      expect(analyzeComprehensionVoiceInput("be", objectChoices).type).toBe(
+        "NONE",
+      );
+      expect(analyzeComprehensionVoiceInput("de", objectChoices).type).toBe(
         "NONE",
       );
       expect(analyzeComprehensionVoiceInput("dê", objectChoices).type).toBe(
         "NONE",
       );
-      expect(analyzeComprehensionVoiceInput("bờ", objectChoices).type).toBe(
-        "NONE",
+
+      // Option A GDPT 2018 phonics: bare "bờ" -> B and bare "cờ" -> C when absent from visible choices
+      expect(analyzeComprehensionVoiceInput("bờ", objectChoices)).toMatchObject(
+        {
+          type: "CHOICE",
+          choice: { id: "B", label: "Con mèo" },
+          matchedBy: "letter",
+        },
+      );
+      expect(analyzeComprehensionVoiceInput("cờ", objectChoices)).toMatchObject(
+        {
+          type: "CHOICE",
+          choice: { id: "C", label: "Quả táo" },
+          matchedBy: "letter",
+        },
       );
 
-      // When those words ARE in visible choices, they match their content choice (NOT wrong letter!)
+      // When those words ARE in visible choices ("Lá cờ", "Bờ biển", "Viên bi"),
+      // they match their content choice and NEVER hijack as letters B/C!
+      const collisionChoices: readonly ComprehensionChoiceUI[] = [
+        { id: "A", label: "Viên bi", value: "Viên bi" },
+        { id: "B", label: "Lá cờ", value: "Lá cờ" },
+        { id: "C", label: "Bờ sông", value: "Bờ sông" },
+        { id: "D", label: "Con dê", value: "Con dê" },
+      ];
       expect(analyzeComprehensionVoiceInput("xe", nounChoices)).toMatchObject({
         type: "CHOICE",
         choice: { id: "A", label: "Xe đạp" },
@@ -607,6 +633,27 @@ describe("Deep Audit P0/P1 Regressions (Mũi A–F)", () => {
       expect(analyzeComprehensionVoiceInput("dê", nounChoices)).toMatchObject({
         type: "CHOICE",
         choice: { id: "C", label: "Con dê" },
+        matchedBy: "content",
+      });
+      expect(
+        analyzeComprehensionVoiceInput("bờ", collisionChoices),
+      ).toMatchObject({
+        type: "CHOICE",
+        choice: { id: "C", label: "Bờ sông" },
+        matchedBy: "content",
+      });
+      expect(
+        analyzeComprehensionVoiceInput("đáp án bi", collisionChoices),
+      ).toMatchObject({
+        type: "CHOICE",
+        choice: { id: "A", label: "Viên bi" },
+        matchedBy: "content",
+      });
+      expect(
+        analyzeComprehensionVoiceInput("đáp án cờ", collisionChoices),
+      ).toMatchObject({
+        type: "CHOICE",
+        choice: { id: "B", label: "Lá cờ" },
         matchedBy: "content",
       });
     });

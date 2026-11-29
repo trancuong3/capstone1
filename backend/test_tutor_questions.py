@@ -450,12 +450,15 @@ class ServiceTests(unittest.TestCase):
             seen += 1
             self.assertEqual(nxt.position, seen)
             self.assertEqual(nxt.progress_label, f"Câu {seen}/{total}")
-            self.assertNotIn("expected", json.dumps(nxt.model_dump(mode="json")).lower())
+            nxt_json = json.dumps(nxt.model_dump(mode="json")).lower()
+            self.assertNotIn("expected", nxt_json)
+            self.assertNotIn("correct_answer", nxt_json)
             question = repo.question_rows[seen - 1]
             wrong = next(c.value for c in nxt.choices if normalize_text(c.value) != normalize_text(question.ExpectedAnswer))
             miss = run(service.submit_answer(repo.session.Id, nxt.question.id, PARENT_ID, wrong))
             self.assertFalse(miss.is_correct)
             self.assertEqual(miss.feedback_code, "TRY_AGAIN")
+            self.assertEqual(miss.correct_answer, question.ExpectedAnswer)
             self.assertNotIn(normalize_text(question.ExpectedAnswer), normalize_text(miss.story_hint or ""))
             # A wrong answer keeps the same question as the next one.
             self.assertEqual(run(service.next_question(repo.session.Id, PARENT_ID)).question.id, nxt.question.id)
@@ -463,10 +466,12 @@ class ServiceTests(unittest.TestCase):
             self.assertTrue(hit.is_correct)
             self.assertEqual(hit.score, 1.0)
             self.assertIsNone(hit.story_hint)
+            self.assertEqual(hit.correct_answer, question.ExpectedAnswer)
 
         self.assertEqual(seen, total)
         again = run(service.submit_answer(repo.session.Id, repo.question_rows[0].Id, PARENT_ID, "anything"))
         self.assertTrue(again.is_correct)  # idempotent after success
+        self.assertEqual(again.correct_answer, repo.question_rows[0].ExpectedAnswer)
         correct_rows = [a for a in repo.answer_rows if a.IsCorrect]
         self.assertEqual(len(correct_rows), total)
 
@@ -511,11 +516,14 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNotNone(first_wrong.story_hint)
         self.assertIn("Chú mèo thích nằm", first_wrong.story_hint)
         self.assertNotIn("cửa sổ", normalize_text(first_wrong.story_hint))
+        self.assertEqual(first_wrong.correct_answer, "Bên cửa sổ")
+        self.assertEqual(second_wrong.correct_answer, "Bên cửa sổ")
 
         # Correct answer clears story_hint and locks subsequent retries
         right = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Bên cửa sổ"))
         self.assertTrue(right.is_correct)
         self.assertIsNone(right.story_hint)
+        self.assertEqual(right.correct_answer, "Bên cửa sổ")
         self.assertEqual(len(repo.answer_rows), 2)
 
     def test_legacy_questions_without_choices_are_ignored(self):
@@ -625,15 +633,19 @@ class ServiceTests(unittest.TestCase):
         wrong_first = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Trên mái nhà"))
         self.assertFalse(wrong_first.is_correct)
         self.assertEqual(wrong_first.question_id, q_id)
+        self.assertEqual(wrong_first.correct_answer, "Bên cửa sổ")
 
         wrong_dup = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "trên mái nhà"))
         self.assertEqual(wrong_dup.answer_id, wrong_first.answer_id)
+        self.assertEqual(wrong_dup.correct_answer, "Bên cửa sổ")
 
         right = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Bên cửa sổ"))
         self.assertTrue(right.is_correct)
+        self.assertEqual(right.correct_answer, "Bên cửa sổ")
         right_dup = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Trên mái nhà"))
         self.assertTrue(right_dup.is_correct)
         self.assertEqual(right_dup.answer_id, right.answer_id)
+        self.assertEqual(right_dup.correct_answer, "Bên cửa sổ")
 
     def test_story_hint_masks_single_char_kinship_accepted_answers_and_uses_token_anti_leak(self):
         class TokenRepo(FakeRepository):
@@ -699,6 +711,34 @@ class ServiceTests(unittest.TestCase):
             hint = run(service._build_story_hint(q))
             self.assertTrue(check(hint), f"Failed for {exp!r}: got {hint!r}")
 
+    def test_submit_answer_returns_none_correct_answer_when_expected_answer_is_blank(self):
+        repo = FakeRepository()
+        service = make_service(repo)
+        q_id = uuid4()
+        repo.question_rows.append(
+            SimpleNamespace(
+                Id=q_id,
+                SessionId=repo.session.Id,
+                PageId=repo.page.page_id,
+                PageRevisionId=repo.page.revision_id,
+                Type="FACTUAL",
+                Prompt="Chú mèo thích nằm ở đâu?",
+                ExpectedAnswer="   ",
+                AcceptedAnswers=[],
+                SourceSpan={
+                    "start_word_index": 7,
+                    "end_word_index_exclusive": 14,
+                    "sentence_index": None,
+                    "choices": ["Bên cửa sổ", "Trên mái nhà", "Dưới gầm bàn"],
+                },
+                Difficulty="EASY",
+            )
+        )
+        result = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Trên mái nhà"))
+        self.assertFalse(result.is_correct)
+        self.assertEqual(result.feedback_code, "TRY_AGAIN")
+        self.assertIsNone(result.correct_answer)
+
 
 class RouteTests(unittest.TestCase):
     def client(self, authenticated=True):
@@ -739,6 +779,64 @@ class RouteTests(unittest.TestCase):
             self.assertFalse(nxt["completed"])
             self.assertEqual(set(nxt["question"]), {"id", "type", "prompt", "page_revision_id", "source_span", "difficulty", "answered"})
             self.assertEqual(client.get(f"/tutor/sessions/{uuid4()}/questions/next").status_code, 404)
+        finally:
+            tutor_routes._service = original
+
+    def test_submit_answer_route_reveals_correct_answer_only_after_submission(self):
+        repo = FakeRepository()
+        service = make_service(repo)
+        q_id = uuid4()
+        repo.question_rows.append(
+            ComprehensionQuestion(
+                Id=q_id,
+                SessionId=repo.session.Id,
+                PageId=repo.page.page_id,
+                PageRevisionId=repo.page.revision_id,
+                Type="FACTUAL",
+                Prompt="Chú mèo thích nằm ở đâu?",
+                ExpectedAnswer="Bên cửa sổ",
+                AcceptedAnswers=["bên cửa sổ"],
+                SourceSpan={
+                    "start_word_index": 7,
+                    "end_word_index_exclusive": 14,
+                    "sentence_index": None,
+                    "choices": ["Bên cửa sổ", "Trên mái nhà", "Dưới gầm bàn"],
+                    "generation": {"source": "RULE_BASED"},
+                },
+                Difficulty="EASY",
+            )
+        )
+        original = tutor_routes._service
+        tutor_routes._service = lambda db: service
+        try:
+            client = self.client()
+            nxt_resp = client.get(f"/tutor/sessions/{repo.session.Id}/questions/next")
+            self.assertEqual(nxt_resp.status_code, 200)
+            nxt_text = nxt_resp.text.lower()
+            self.assertNotIn("expected", nxt_text)
+            self.assertNotIn("correct_answer", nxt_text)
+
+            wrong_resp = client.post(
+                f"/tutor/sessions/{repo.session.Id}/questions/{q_id}/answer",
+                json={"answer": "Trên mái nhà"},
+            )
+            self.assertEqual(wrong_resp.status_code, 200)
+            wrong_body = wrong_resp.json()
+            self.assertFalse(wrong_body["is_correct"])
+            self.assertEqual(wrong_body["feedback_code"], "TRY_AGAIN")
+            self.assertEqual(wrong_body["correct_answer"], "Bên cửa sổ")
+            self.assertNotIn("cửa sổ", normalize_text(wrong_body.get("story_hint") or ""))
+
+            right_resp = client.post(
+                f"/tutor/sessions/{repo.session.Id}/questions/{q_id}/answer",
+                json={"answer": "Bên cửa sổ"},
+            )
+            self.assertEqual(right_resp.status_code, 200)
+            right_body = right_resp.json()
+            self.assertTrue(right_body["is_correct"])
+            self.assertEqual(right_body["feedback_code"], "CORRECT")
+            self.assertEqual(right_body["correct_answer"], "Bên cửa sổ")
+            self.assertIsNone(right_body["story_hint"])
         finally:
             tutor_routes._service = original
 

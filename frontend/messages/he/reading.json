@@ -382,7 +382,16 @@
     "nextQuestion": "השאלה הבאה",
     "chosenCorrectFeedback": "בחרת ב-{label}. {hint}",
     "chosenWrongFeedback": "בחרת ב-{label}. לא מדויק. בואו ניזכר בפרטים מטקסט הקריאה וננסה שוב!",
-    "skipToReport": "דלג והצג תוצאות"
+    "skipToReport": "דלג והצג תוצאות",
+    "listeningBadge": "מקשיב עכשיו",
+    "readingBadge": "מקריא את השאלה",
+    "pausedBadge": "המיקרופון מושהה",
+    "choiceStateChecking": "בודק…",
+    "choiceStateCorrect": "תשובה נכונה",
+    "choiceStateWrong": "לא ממש",
+    "heardTranscript": "אמרת: “{transcript}”",
+    "voiceHintChip": "הקש על תשובה, אמור A, B, C או קרא את האפשרות בקול",
+    "tapCorrectToContinue": "התשובה הנכונה מסומנת בירוק. הקש עליה או אמור אותה כדי להמשיך!"
   },
   "automation": {
     "sectionTitle": "אוטומטי בזמן קריאה",

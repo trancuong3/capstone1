@@ -382,7 +382,16 @@
     "nextQuestion": "Câu tiếp theo",
     "chosenCorrectFeedback": "Con vừa chọn {label}. {hint}",
     "chosenWrongFeedback": "Con vừa chọn {label}. Chưa đúng rồi, mình nhớ lại chi tiết trong bài đọc rồi chọn lại nhé!",
-    "skipToReport": "Bỏ qua và xem kết quả"
+    "skipToReport": "Bỏ qua và xem kết quả",
+    "listeningBadge": "Đang nghe bé nói",
+    "readingBadge": "Đang đọc câu hỏi",
+    "pausedBadge": "Đã tạm dừng mic",
+    "choiceStateChecking": "Đang kiểm tra…",
+    "choiceStateCorrect": "Đáp án đúng",
+    "choiceStateWrong": "Chưa đúng",
+    "heardTranscript": "Bé vừa nói: “{transcript}”",
+    "voiceHintChip": "Chạm đáp án hoặc nói A, B, C hay đọc nội dung",
+    "tapCorrectToContinue": "Đáp án đúng được tô màu xanh lá. Bé chạm hoặc nói đáp án đúng để đi tiếp nhé!"
   },
   "automation": {
     "sectionTitle": "Tự động khi đọc",

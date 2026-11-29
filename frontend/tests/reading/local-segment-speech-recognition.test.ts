@@ -6,6 +6,7 @@ import {
   LocalSegmentSpeechRecognition,
   reconcileSegmentTranscriptWithInterims,
   resetLocalSttEmergencyStateForTests,
+  resolveLocalFirstSpeechRecognitionConstructor,
   type SegmentSpeechEvent,
   type SegmentSpeechRecognitionLike,
 } from "@/lib/reading/local-segment-speech-recognition";
@@ -723,5 +724,282 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
       resetBrowserWasmSttForTests();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance handling", () => {
+  it("preserves default 300ms silenceFlushMs for reading mode", async () => {
+    const finals: string[] = [];
+    const transcribe = vi.fn(async () => ({
+      text: "mèo con",
+      language_code: "vi",
+    }));
+    const rec = new LocalSegmentSpeechRecognition(
+      { transcribe } as unknown as SpeechService,
+      () => ({ sessionId: "sess-default-vad", pageId: "p-1" }),
+    );
+    rec.interimResults = false;
+    rec.onresult = (ev) => {
+      const item = ev.results[ev.resultIndex];
+      if (item?.isFinal) finals.push(item[0].transcript);
+    };
+
+    const internal = rec as unknown as {
+      active: boolean;
+      consumeSamples16k: (chunk: Float32Array) => void;
+    };
+    internal.active = true;
+
+    const voiced = new Float32Array(640).fill(0.05); // 40ms
+    const silent = new Float32Array(640).fill(0); // 40ms
+    for (let i = 0; i < 10; i += 1) internal.consumeSamples16k(voiced); // 400ms speech
+    for (let i = 0; i < 9; i += 1) internal.consumeSamples16k(silent); // 360ms silence (>300ms)
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(finals).toEqual(["mèo con"]);
+  });
+
+  it("keeps 'Đáp án... A' as one combined segment when silenceFlushMs is 600ms", async () => {
+    const finals: string[] = [];
+    const transcribe = vi.fn(async () => ({
+      text: "đáp án A",
+      language_code: "vi",
+    }));
+    const rec = new LocalSegmentSpeechRecognition(
+      { transcribe } as unknown as SpeechService,
+      () => ({ sessionId: "sess-quiz-vad", pageId: "p-1" }),
+      undefined,
+      undefined,
+      { silenceFlushMs: 600 },
+    );
+    rec.interimResults = false;
+    rec.onresult = (ev) => {
+      const item = ev.results[ev.resultIndex];
+      if (item?.isFinal) finals.push(item[0].transcript);
+    };
+
+    const internal = rec as unknown as {
+      active: boolean;
+      consumeSamples16k: (chunk: Float32Array) => void;
+    };
+    internal.active = true;
+
+    const voiced = new Float32Array(640).fill(0.05); // 40ms
+    const silent = new Float32Array(640).fill(0); // 40ms
+
+    // 240ms speech ("Đáp án") + 400ms thinking pause + 180ms speech ("A")
+    for (let i = 0; i < 6; i += 1) internal.consumeSamples16k(voiced);
+    for (let i = 0; i < 10; i += 1) internal.consumeSamples16k(silent);
+    await Promise.resolve();
+    expect(transcribe).not.toHaveBeenCalled();
+
+    for (let i = 0; i < 5; i += 1) internal.consumeSamples16k(voiced);
+    for (let i = 0; i < 16; i += 1) internal.consumeSamples16k(silent); // 640ms trailing silence
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(finals).toEqual(["đáp án A"]);
+  });
+
+  it("scales clause-flush silence when silenceFlushMs is 600ms so >1.8s polite utterances are not split at 160ms", async () => {
+    const transcribe = vi.fn(async () => ({
+      text: "dạ thưa cô con xin chọn đáp án A",
+      language_code: "vi",
+    }));
+    const rec = new LocalSegmentSpeechRecognition(
+      { transcribe } as unknown as SpeechService,
+      () => ({ sessionId: "sess-quiz-clause", pageId: "p-1" }),
+      undefined,
+      undefined,
+      { silenceFlushMs: 600 },
+    );
+    rec.interimResults = false;
+
+    const internal = rec as unknown as {
+      active: boolean;
+      consumeSamples16k: (chunk: Float32Array) => void;
+    };
+    internal.active = true;
+
+    const voiced = new Float32Array(640).fill(0.05); // 40ms
+    const silent = new Float32Array(640).fill(0); // 40ms
+
+    // 1920ms speech (>= 1800ms CLAUSE_FLUSH_MIN_SPEECH_MS) + 240ms breath pause (< 450ms scaled clause silence)
+    for (let i = 0; i < 48; i += 1) internal.consumeSamples16k(voiced);
+    for (let i = 0; i < 6; i += 1) internal.consumeSamples16k(silent);
+    await Promise.resolve();
+    expect(transcribe).not.toHaveBeenCalled();
+
+    for (let i = 0; i < 5; i += 1) internal.consumeSamples16k(voiced);
+    for (let i = 0; i < 16; i += 1) internal.consumeSamples16k(silent); // 640ms silence
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(transcribe).toHaveBeenCalledTimes(1);
+  });
+
+  it("flushes short 160ms 'A' utterances cleanly as 1 final segment in both HTTP and WASM modes", async () => {
+    // 1. HTTP mode
+    const uploadedMeta: Array<{ size: number; voicedDurationMs?: number }> = [];
+    const transcribe = vi.fn(
+      async (blob: Blob, opts?: { voicedDurationMs?: number }) => {
+        uploadedMeta.push({
+          size: blob.size,
+          voicedDurationMs: opts?.voicedDurationMs,
+        });
+        return { text: "A", language_code: "vi" };
+      },
+    );
+    const httpRec = new LocalSegmentSpeechRecognition(
+      { transcribe } as unknown as SpeechService,
+      () => ({ sessionId: "sess-short-http", pageId: "p-1" }),
+      undefined,
+      undefined,
+      { silenceFlushMs: 600 },
+    );
+    httpRec.interimResults = false;
+    const httpFinals: string[] = [];
+    httpRec.onresult = (ev) => {
+      const item = ev.results[ev.resultIndex];
+      if (item?.isFinal) httpFinals.push(item[0].transcript);
+    };
+    const httpInternal = httpRec as unknown as {
+      active: boolean;
+      consumeSamples16k: (chunk: Float32Array) => void;
+    };
+    httpInternal.active = true;
+
+    const voiced = new Float32Array(640).fill(0.05); // 40ms
+    const silent = new Float32Array(640).fill(0); // 40ms
+    for (let i = 0; i < 4; i += 1) httpInternal.consumeSamples16k(voiced); // 160ms
+    for (let i = 0; i < 16; i += 1) httpInternal.consumeSamples16k(silent); // 640ms
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(uploadedMeta[0]?.voicedDurationMs).toBeGreaterThanOrEqual(90);
+    // 160ms speech (5120B) + <=160ms trimmed trailing silence (5120B) + 44B WAV header <= 12KB
+    expect(uploadedMeta[0]?.size).toBeLessThan(14_000);
+    expect(httpFinals).toEqual(["A"]);
+
+    // 2. WASM mode (< 550ms interim guard must NOT drop short final)
+    const wasmCalls: Array<{ voicedDurationMs?: number }> = [];
+    class FakeWasmWorker {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: ErrorEvent) => void) | null = null;
+      postMessage(msg: {
+        type: string;
+        id: string;
+        voicedDurationMs?: number;
+      }) {
+        queueMicrotask(() => {
+          if (msg.type === "init") {
+            this.onmessage?.({
+              data: { type: "ready", id: msg.id },
+            } as MessageEvent);
+          } else if (msg.type === "transcribe") {
+            wasmCalls.push({ voicedDurationMs: msg.voicedDurationMs });
+            this.onmessage?.({
+              data: { type: "result", id: msg.id, text: "A", decodeMs: 5 },
+            } as MessageEvent);
+          }
+        });
+      }
+      terminate() {}
+    }
+
+    const { getBrowserWasmSttClient, resetBrowserWasmSttForTests } =
+      await import("@/lib/reading/browser-wasm-stt");
+    vi.stubGlobal("Worker", FakeWasmWorker);
+    if (!globalThis.crypto?.subtle) {
+      vi.stubGlobal("crypto", { subtle: { digest: vi.fn() } });
+    }
+    resetBrowserWasmSttForTests();
+
+    try {
+      await getBrowserWasmSttClient().init();
+      setCachedVoiceEngineHealth({
+        default_mode: "local_only",
+        default_voice_id: "local_north_truc_ly",
+        local: { available: false, stt_ready: false, tts_ready: false },
+        google: {
+          stt_configured: false,
+          tts_configured: false,
+          stt_cooldown: false,
+          tts_cooldown: false,
+        },
+      });
+      const wasmRec = new LocalSegmentSpeechRecognition(
+        { transcribe: vi.fn() } as unknown as SpeechService,
+        () => ({ sessionId: "sess-short-wasm", pageId: "p-1" }),
+        undefined,
+        undefined,
+        { silenceFlushMs: 600 },
+      );
+      const wasmFinals: string[] = [];
+      wasmRec.onresult = (ev) => {
+        const item = ev.results[ev.resultIndex];
+        if (item?.isFinal) wasmFinals.push(item[0].transcript);
+      };
+      wasmRec.start();
+
+      const wasmInternal = wasmRec as unknown as {
+        active: boolean;
+        usingWasmStt: boolean;
+        consumeSamples16k: (chunk: Float32Array) => void;
+      };
+      expect(wasmInternal.usingWasmStt).toBe(true);
+      wasmInternal.active = true;
+
+      for (let i = 0; i < 4; i += 1) wasmInternal.consumeSamples16k(voiced);
+      for (let i = 0; i < 16; i += 1) wasmInternal.consumeSamples16k(silent);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      expect(wasmCalls).toHaveLength(1);
+      expect(wasmCalls[0]?.voicedDurationMs).toBe(160);
+      expect(wasmFinals).toEqual(["A"]);
+      wasmRec.abort();
+    } finally {
+      resetBrowserWasmSttForTests();
+      resetVoiceEngineStatus();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("forwards silenceFlushMs through resolveLocalFirstSpeechRecognitionConstructor", async () => {
+    const transcribe = vi.fn(async () => ({
+      text: "đáp án B",
+      language_code: "vi",
+    }));
+    const Ctor = resolveLocalFirstSpeechRecognitionConstructor(
+      { AudioContext: vi.fn() as unknown as typeof AudioContext },
+      { transcribe } as unknown as SpeechService,
+      () => ({ sessionId: "sess-bound", pageId: "p-1", keyterms: ["đáp án"] }),
+      undefined,
+      { silenceFlushMs: 600 },
+    );
+    expect(Ctor).toBeDefined();
+    const rec = new Ctor!();
+    rec.interimResults = false;
+
+    const internal = rec as unknown as {
+      active: boolean;
+      consumeSamples16k: (chunk: Float32Array) => void;
+    };
+    internal.active = true;
+
+    const voiced = new Float32Array(640).fill(0.05);
+    const silent = new Float32Array(640).fill(0);
+    for (let i = 0; i < 5; i += 1) internal.consumeSamples16k(voiced); // 200ms
+    for (let i = 0; i < 10; i += 1) internal.consumeSamples16k(silent); // 400ms (< 600ms)
+    await Promise.resolve();
+    expect(transcribe).not.toHaveBeenCalled();
+
+    for (let i = 0; i < 6; i += 1) internal.consumeSamples16k(silent); // +240ms -> 640ms
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(transcribe).toHaveBeenCalledWith(
+      expect.any(Blob),
+      expect.objectContaining({ keyterms: ["đáp án"] }),
+    );
   });
 });
