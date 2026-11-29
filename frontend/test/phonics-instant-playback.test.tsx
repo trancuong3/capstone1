@@ -479,7 +479,9 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
     releaseRemainingSteps();
     await playPromise;
 
-    expect(playedBlobs).toHaveLength(lesson.steps.length);
+    const [streamedSteps] = synthesizePhonicsStreamMock.mock.calls[0]!;
+    expect(streamedSteps).toHaveLength(lesson.steps.length + 1);
+    expect(playedBlobs).toHaveLength(streamedSteps.length);
     expect(stepChanges).toEqual(lesson.steps.map((s) => s.index));
     expect(onEnded).toHaveBeenCalledTimes(1);
     expect(synthesizePhonicsStreamMock).toHaveBeenCalledWith(
