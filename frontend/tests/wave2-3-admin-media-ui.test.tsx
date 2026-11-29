@@ -610,11 +610,7 @@ describe("Wave 2 & Wave 3 Admin / Media / UI / Games fixes", () => {
       });
       fireEvent.click(exploreButtons[0]);
 
-      const micButton = await screen.findByRole("button", {
-        name: /Nói bằng Micro/i,
-      });
-      fireEvent.click(micButton);
-
+      // Autopilot starts recording when the sample opens.
       const stopButton = await screen.findByRole("button", {
         name: /Dừng ghi âm/i,
       });
@@ -660,7 +656,6 @@ describe("Wave 2 & Wave 3 Admin / Media / UI / Games fixes", () => {
           return new Promise(() => undefined);
         },
       );
-      fireEvent.click(screen.getByRole("button", { name: /Nói bằng Micro/i }));
       fireEvent.click(
         await screen.findByRole("button", { name: /Dừng ghi âm/i }),
       );
