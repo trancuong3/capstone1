@@ -1762,6 +1762,41 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       page.getByRole("heading", { name: /Buổi đọc đã hoàn thành/i }),
     ).toBeVisible({ timeout: 15_000 });
 
+    // Clear persistent browser TTS IndexedDB cache populated during Part A so
+    // Part B exercises a fresh /voice/text-to-speech synthesis for word #1 ("mèo").
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          try {
+            const req = window.indexedDB.open("viread-tts-audio-v1");
+            req.onsuccess = () => {
+              const db = req.result;
+              const storeNames = Array.from(db.objectStoreNames);
+              if (storeNames.length === 0) {
+                db.close();
+                resolve();
+                return;
+              }
+              const tx = db.transaction(storeNames, "readwrite");
+              for (const name of storeNames) {
+                tx.objectStore(name).clear();
+              }
+              tx.oncomplete = () => {
+                db.close();
+                resolve();
+              };
+              tx.onerror = () => {
+                db.close();
+                resolve();
+              };
+            };
+            req.onerror = () => resolve();
+          } catch {
+            resolve();
+          }
+        }),
+    );
+
     // Part B: no-speech recovery + "Có" preserves word #1 TTS + "đánh vần" + STT 503 non-deduction + "bỏ qua từ này"
     const harnessB = await installAutopilotSession(page, {
       initialState: "reading",

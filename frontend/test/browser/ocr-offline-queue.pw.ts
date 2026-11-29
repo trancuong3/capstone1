@@ -573,10 +573,14 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
       page.getByTestId("submission-queued-offline-badge"),
     ).toContainText(/Đã lưu trong hàng chờ/i);
 
-    // viread:tasks-changed updates Global Task Center with 1 amber queued task (no double count)
-    const taskTrigger = page.getByTestId("global-task-center-trigger");
+    // viread:tasks-changed updates Global Task Center (accessible via ParentAccountDropdown) with 1 queued task (no double count)
+    const accountMenuTrigger = page.getByRole("button", {
+      name: "Mở menu tài khoản",
+    });
+    await expect(accountMenuTrigger).toBeVisible();
+    await accountMenuTrigger.click();
+    const taskTrigger = page.getByTestId("menu-ai-tasks-trigger");
     await expect(taskTrigger).toContainText("Hàng chờ OCR (1)");
-    await expect(taskTrigger).toHaveClass(/border-amber-300/);
 
     await taskTrigger.click();
     const drawer = page.getByTestId("global-task-center-panel");

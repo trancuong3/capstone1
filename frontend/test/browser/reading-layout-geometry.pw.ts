@@ -1162,6 +1162,7 @@ test.describe("Reading screen viewport-bounded layout & scroll geometry", () => 
       await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
 
       const container = page.locator('[data-reading-scroll-container="true"]');
+      let prevSpeechCount = 0;
       for (let i = 0; i < targetWords.length; i += 1) {
         const w = targetWords[i];
         await expect(
@@ -1223,7 +1224,7 @@ test.describe("Reading screen viewport-bounded layout & scroll geometry", () => 
         );
         expect(overflow).toBeLessThanOrEqual(2);
 
-        // Wait until retry mic opens, then confirm word
+        // Wait until retry mic opens for this word, then confirm well within the 3.5s no-speech window
         await expect(
           page.getByText("Đang nghe bé", { exact: true }),
         ).toBeVisible({ timeout: 10_000 });
@@ -1235,8 +1236,13 @@ test.describe("Reading screen viewport-bounded layout & scroll geometry", () => 
               ).__geomSpeech.count(),
             ),
           )
-          .toBeGreaterThanOrEqual(i + 1);
-        await page.waitForTimeout(1700);
+          .toBeGreaterThan(prevSpeechCount);
+        prevSpeechCount = await page.evaluate(() =>
+          (
+            window as unknown as { __geomSpeech: { count: () => number } }
+          ).__geomSpeech.count(),
+        );
+        await page.waitForTimeout(50);
         await page.evaluate((text) => {
           (
             window as unknown as {

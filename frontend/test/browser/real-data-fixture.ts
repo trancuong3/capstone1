@@ -770,6 +770,35 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
         locked: true,
       });
     }
+    if (
+      request.method() === "POST" &&
+      /^\/dialect\/children\/[^/]+\/evaluate-alignment$/.test(path)
+    ) {
+      expect(request.headers().authorization).toMatch(/^Bearer /);
+      const body = (request.postDataJSON() ?? {}) as {
+        phonetic_profile_override?: string;
+        reference_text?: string;
+      };
+      const profile =
+        body.phonetic_profile_override === "NORTH_TOLERANT" ||
+        body.phonetic_profile_override === "CENTRAL_TOLERANT" ||
+        body.phonetic_profile_override === "SOUTH_TOLERANT"
+          ? body.phonetic_profile_override
+          : "STRICT_SGK";
+      const words =
+        typeof body.reference_text === "string"
+          ? body.reference_text.trim().split(/\s+/u).filter(Boolean)
+          : [];
+      return respond(route, {
+        phonetic_profile: profile,
+        strict_sgk_accuracy: 1,
+        regional_tolerant_accuracy: 1,
+        total_reference_words: words.length,
+        regional_variant_matches: [],
+        true_error_words: [],
+        visibility: "PARENT_PRIVATE",
+      });
+    }
     if (request.method() !== "GET") {
       state.unexpected.push(`write:${request.method()}:${url.pathname}`);
       return respond(route, { detail: "Test forbids writes" }, 405);

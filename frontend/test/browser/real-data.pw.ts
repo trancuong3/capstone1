@@ -120,6 +120,8 @@ test("Parent search, no result, keyboard clear and API retry", async ({
   api.catalogStatus = 503;
   await page.goBack();
   await expect(page).toHaveURL(/\/dashboard$/);
+  // Reload to clear the 60s in-memory SPA catalog read-cache before exercising the 503 error & retry flow.
+  await page.reload();
   await page.getByRole("button", { name: "Chọn sách" }).click();
   await expect(page.getByText("Chưa tải được thư viện sách")).toBeVisible();
   await expect(page.getByText("private sql token")).toHaveCount(0);

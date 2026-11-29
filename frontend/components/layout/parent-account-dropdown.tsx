@@ -38,6 +38,7 @@ import { useI18n } from "@/hooks/use-i18n";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import { cn } from "@/lib/utils/cn";
 import type { ChildProfileDTO } from "@/types/child";
+import { ACTIVE_GLOBAL_TASK_STATUSES } from "@/types/global-tasks";
 
 function normalizePath(pathname: string): string {
   if (pathname.length > 1 && pathname.endsWith("/")) {
@@ -121,6 +122,13 @@ export function ParentAccountDropdown({
   const activeView: DropdownView = isOpen ? menuState.view : "main";
 
   const activeCount = taskCenter?.activeCount ?? 0;
+  const activeTasks = (taskCenter?.tasks ?? []).filter((item) =>
+    ACTIVE_GLOBAL_TASK_STATUSES.has(item.status),
+  );
+  const allActiveWaitingForWorker =
+    activeCount > 0 &&
+    activeTasks.length > 0 &&
+    activeTasks.every((item) => item.status === "WAITING_FOR_WORKER");
   const unreadWaitingReviewCount = taskCenter?.unreadWaitingReviewCount ?? 0;
   const unreadFailedCount = taskCenter?.unreadFailedCount ?? 0;
   const unreadCompletedCount = taskCenter?.unreadCompletedCount ?? 0;
@@ -148,6 +156,11 @@ export function ParentAccountDropdown({
         count: unreadCompletedCount,
       });
     }
+    if (allActiveWaitingForWorker) {
+      return t("common.taskCenter.pillWaitingForWorker", {
+        count: activeCount,
+      });
+    }
     if (activeCount > 0) {
       return t("navigation.accountMenu.taskStatusRunning", {
         count: activeCount,
@@ -156,6 +169,7 @@ export function ParentAccountDropdown({
     return t("navigation.accountMenu.taskStatusIdle");
   }, [
     activeCount,
+    allActiveWaitingForWorker,
     t,
     unreadCompletedCount,
     unreadFailedCount,

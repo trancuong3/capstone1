@@ -701,10 +701,10 @@ function ProgressReportContent({
           <p className="text-xs font-extrabold uppercase tracking-wider text-primary">
             ViRead · {t("printCertificate.brandTagline")}
           </p>
-          <h1 className="text-2xl font-extrabold text-ink">
+          <p className="text-2xl font-extrabold text-ink">
             {t("overview.childTitle", { alias: child.alias })} (Lớp{" "}
             {child.grade})
-          </h1>
+          </p>
         </div>
         <p className="text-xs font-semibold text-muted">
           {new Intl.DateTimeFormat("vi-VN").format(new Date())}
