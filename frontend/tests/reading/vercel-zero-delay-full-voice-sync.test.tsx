@@ -18,6 +18,7 @@ import {
 } from "@/lib/api/voice-studio-service";
 import {
   getBrowserWasmTtsClient,
+  normalizeVietnameseSpeechForWasmTts,
   resetBrowserWasmTtsForTests,
 } from "@/lib/reading/browser-wasm-tts";
 import {
@@ -55,6 +56,7 @@ import {
   type VoiceEngineHealthSnapshot,
 } from "@/lib/reading/voice-engine-status";
 import {
+  preloadReadingVoiceEngines,
   resetVoicePreloaderForTests,
   tryTranscribeWithWarmWasm,
 } from "@/lib/reading/voice-preloader";
@@ -588,5 +590,164 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
     expect(createdAudios[0]?.playbackRate).toBe(0.8);
     expect(createdAudios[0]?.preservesPitch).toBe(true);
     expect(createdAudios[0]?.volume).toBe(0.65);
+  });
+
+  it("normalizes ALL-CAPS Vietnamese titles, SGK/NXB, fractions, dates, and preserves line breaks for WASM prosody", () => {
+    const titleAndStory = normalizeVietnameseSpeechForWasmTts(
+      "KHU VƯỜN NHỎ CỦA BÉ NA\nTheo SGK Tiếng Việt Lớp 2 (NXB Giáo dục) — Câu 1/3: Đạt 98,5% vào ngày 02/09/1945…",
+    );
+    expect(titleAndStory).toContain("Khu vườn nhỏ của bé na\n");
+    expect(titleAndStory).toContain("sách giáo khoa");
+    expect(titleAndStory).toContain("nhà xuất bản");
+    expect(titleAndStory).toContain("Câu 1 trên 3");
+    expect(titleAndStory).toContain("98,5 phần trăm");
+    expect(titleAndStory).toContain("ngày 2 tháng 9 năm 1945…");
+    expect(titleAndStory).not.toContain("chỗ trống");
+
+    const quizAndAcronym = normalizeVietnameseSpeechForWasmTts(
+      "Đáp án B: AI và PDF giúp đọc sách.",
+    );
+    expect(quizAndAcronym).toContain("Đáp án bê,");
+    expect(quizAndAcronym).toContain("a i");
+    expect(quizAndAcronym).toContain("pê đê ép");
+  });
+
+  it("skips uncached Render POST /voice/text-to-speech warmup (preventing HTTP 503) and warms male WASM TTS when male voice is selected", async () => {
+    vi.stubGlobal("Worker", class {});
+    vi.stubGlobal("AudioContext", class {});
+    Object.defineProperty(globalThis, "crypto", {
+      value: { subtle: { digest: async () => new ArrayBuffer(32) } },
+      configurable: true,
+    });
+
+    const renderMaleUnconfiguredHealth: VoiceEngineHealthSnapshot = {
+      ...HOSTED_UNCONFIGURED_HEALTH,
+      elevenlabs: {
+        configured: true,
+        tts_configured: true,
+        male_tts_configured: false,
+        stt_configured: true,
+        tts_cooldown: false,
+        stt_cooldown: false,
+      },
+    };
+    setCachedVoiceEngineHealth(renderMaleUnconfiguredHealth);
+    setVoicePolicyPreferences({
+      providerMode: "local_with_google_fallback",
+      allowGoogleTtsFallback: true,
+    });
+
+    const sttClient = getBrowserWasmSttClient();
+    vi.spyOn(sttClient, "isReady").mockReturnValue(true);
+    vi.spyOn(sttClient, "init").mockResolvedValue(undefined);
+
+    const wasmTts = getBrowserWasmTtsClient();
+    const readyGenders = new Set<string>(["female"]);
+    vi.spyOn(wasmTts, "isReady").mockImplementation((gender) =>
+      readyGenders.has(gender ?? "female"),
+    );
+    const initSpy = vi
+      .spyOn(wasmTts, "init")
+      .mockImplementation(async (opts) => {
+        readyGenders.add(opts?.gender ?? "female");
+      });
+    vi.spyOn(wasmTts, "warmPhonicsUnits").mockResolvedValue(undefined);
+
+    const fetchSpy = vi.fn<typeof fetch>(
+      async () => new Response(null, { status: 503 }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    // 1. Preload initially with female voice -> STT becomes "ready"
+    applyGlobalTeacherVoiceSelection({
+      voiceId: "local_north_truc_ly",
+      gender: "female",
+      region: "north",
+      speed: 1.0,
+    });
+    await preloadReadingVoiceEngines({ previewWords: ["Khu", "vườn"] });
+
+    // 2. Switch to male voice (Thầy Quang Sơn) -> must warm male WASM TTS and MUST NOT POST /voice/text-to-speech!
+    applyGlobalTeacherVoiceSelection({
+      voiceId: "local_central_quang_son",
+      gender: "male",
+      region: "central",
+      speed: 1.0,
+    });
+    fetchSpy.mockClear();
+    await preloadReadingVoiceEngines({ previewWords: ["Khu", "vườn", "nhỏ"] });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(initSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ gender: "male" }),
+    );
+    const ttsPostCalls = fetchSpy.mock.calls.filter((call) =>
+      String(call[0]).includes("/voice/text-to-speech"),
+    );
+    expect(ttsPostCalls).toHaveLength(0);
+  });
+
+  it("pre-synthesizes WASM Clause 0 via prefetch({ deviceWasmOnly: true }) for instant <10ms page playback", async () => {
+    const createdAudios: Array<{
+      volume: number;
+      playbackRate: number;
+      src: string;
+    }> = [];
+    makeAudioMock(createdAudios);
+    vi.stubGlobal("Worker", class {});
+    Object.defineProperty(globalThis, "crypto", {
+      value: { subtle: { digest: async () => new ArrayBuffer(32) } },
+      configurable: true,
+    });
+
+    setCachedVoiceEngineHealth(HOSTED_UNCONFIGURED_HEALTH);
+    applyGlobalTeacherVoiceSelection({
+      voiceId: "local_central_quang_son",
+      gender: "male",
+      region: "central",
+      speed: 1.0,
+    });
+
+    const wasmTts = getBrowserWasmTtsClient();
+    vi.spyOn(wasmTts, "isReady").mockReturnValue(true);
+    const synthCalls: Array<{ text: string; priority?: string }> = [];
+    vi.spyOn(wasmTts, "synthesize").mockImplementation(async (text, opts) => {
+      synthCalls.push({ text, priority: opts?.priority });
+      return {
+        wavBuffer: buildFakeWavBuffer(22050, 0.3),
+        durationSeconds: 0.3,
+        sampleRate: 22050,
+        gender: "male",
+        synthMs: 8,
+      };
+    });
+
+    const speechService: SpeechService = {
+      transcribe: vi.fn(),
+      synthesize: vi.fn(),
+      synthesizePhonics: vi.fn(),
+    };
+    const playback = new TtsPlayback(speechService, createVoiceStudioService());
+    const pageText =
+      "Sáng chủ nhật, bé Na ra khu vườn nhỏ tưới cây cùng mẹ thật vui.";
+    const pageWords = pageText.split(/\s+/);
+
+    // Passive page mount warms Clause 0 in low priority with zero backend HTTP calls
+    await playback.prefetch(pageText, { deviceWasmOnly: true });
+    expect(speechService.synthesize).not.toHaveBeenCalled();
+    expect(synthCalls).toHaveLength(1);
+    expect(synthCalls[0]).toEqual({
+      text: "Sáng chủ nhật,",
+      priority: "low",
+    });
+
+    // Clicking "Nghe đọc mẫu cả trang" hits Clause 0 ("Sáng chủ nhật,") from RAM shortCache immediately!
+    await playback.playWithWordTimings(pageWords, { text: pageText });
+    const clause0ReSynthesized = synthCalls
+      .slice(1)
+      .some((c) => c.text === "Sáng chủ nhật,");
+    expect(clause0ReSynthesized).toBe(false);
+    expect(synthCalls.length).toBeGreaterThanOrEqual(2);
+    playback.dispose();
   });
 });

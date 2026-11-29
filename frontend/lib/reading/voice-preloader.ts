@@ -32,6 +32,7 @@ import {
   getActiveSessionVoiceLock,
   getEffectiveVoiceId,
   getVoicePolicyPreferences,
+  registerVoiceCacheInvalidator,
 } from "@/lib/reading/session-voice-lock";
 import { getSpeechPreferences } from "@/lib/reading/speech-preferences";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
@@ -563,12 +564,13 @@ function hasLiveServerTts(health: VoiceEngineHealthSnapshot | null): boolean {
 function hasBackendTtsCueWarmupTarget(
   health: VoiceEngineHealthSnapshot | null,
 ): boolean {
-  if (!health) return false;
-  return Boolean(
-    hasLiveServerTts(health) ||
-    (health.elevenlabs?.tts_configured && !health.elevenlabs.tts_cooldown),
-  );
+  return hasLiveServerTts(health);
 }
+
+registerVoiceCacheInvalidator(() => {
+  warmTtsAbortController?.abort();
+  warmTtsAbortController = null;
+});
 
 async function warmInitialTtsCues(
   options: PreloadReadingVoiceOptions,
@@ -709,14 +711,20 @@ export function preloadReadingVoiceEngines(
 
   // Incremental warmup after an earlier preload completed: if health is fresh
   // and STT is already ready, warm any new previewWords or newly selected
-  // voice/speed without resetting STT readiness.
+  // voice/speed (including opposite-gender WASM TTS) without resetting STT readiness.
   const existingFreshHealth = getFreshVoiceEngineHealth();
   if (existingFreshHealth && state.sttStatus === "ready") {
-    if (
-      options.warmTts !== false &&
-      hasBackendTtsCueWarmupTarget(existingFreshHealth)
-    ) {
-      return warmInitialTtsCues(options, existingFreshHealth);
+    if (options.warmTts !== false) {
+      if (hasBackendTtsCueWarmupTarget(existingFreshHealth)) {
+        return warmInitialTtsCues(options, existingFreshHealth);
+      }
+      warmTtsAbortController?.abort();
+      if (shouldWarmWasmTts(existingFreshHealth)) {
+        const targetGender = resolveVoiceGender(getEffectiveVoiceId());
+        if (!getBrowserWasmTtsClient().isReady(targetGender)) {
+          return startWasmTtsWarmup(targetGender).then(() => undefined);
+        }
+      }
     }
     return Promise.resolve();
   }
@@ -806,6 +814,29 @@ export function preloadReadingVoiceEngines(
               voiceId: getEffectiveVoiceId(),
               voiceGender: targetGender,
             });
+          }
+          // On hosted desktop/Wi-Fi (non-saveData), idle-warm the opposite gender
+          // model after primary warmup completes so Cô <-> Thầy switching is 0ms.
+          const saveData = Boolean(
+            typeof navigator !== "undefined" &&
+            (navigator as { connection?: { saveData?: boolean } }).connection
+              ?.saveData,
+          );
+          if (isHostedOrigin && !isCompactMobileDevice && !saveData) {
+            const secondaryGender: VoiceGender =
+              targetGender === "male" ? "female" : "male";
+            if (!getBrowserWasmTtsClient().isReady(secondaryGender)) {
+              window.setTimeout(() => {
+                if (
+                  shouldWarmWasmTts() &&
+                  !getBrowserWasmTtsClient().isReady(secondaryGender)
+                ) {
+                  void getBrowserWasmTtsClient()
+                    .init({ gender: secondaryGender })
+                    .catch(() => undefined);
+                }
+              }, 1_200);
+            }
           }
         }
         return ok;

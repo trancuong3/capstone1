@@ -1699,8 +1699,42 @@ function ReadingSessionScreen({
   ]);
 
   const prefetchPhonics = speechPlayer.prefetchPhonics;
+  const prefetchSpeech = speechPlayer.prefetch;
   const speechPlayerIsPlaying = speechPlayer.isPlaying;
   const speechPlayerState = speechPlayer.state;
+  useEffect(() => {
+    if (
+      typeof prefetchSpeech !== "function" ||
+      !page?.words?.length ||
+      speechPlayerIsPlaying ||
+      speechPlayerState === "loading"
+    ) {
+      return;
+    }
+    const pageSampleText =
+      page.text?.trim() || page.words.map((w) => w.text).join(" ");
+    if (!pageSampleText) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      void prefetchSpeech(pageSampleText, {
+        deviceWasmOnly: true,
+        signal: controller.signal,
+      });
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    page?.page_id,
+    page?.text,
+    page?.words,
+    prefetchSpeech,
+    speechPlayerIsPlaying,
+    speechPlayerState,
+  ]);
+
   useEffect(() => {
     if (
       typeof prefetchPhonics !== "function" ||

@@ -38,6 +38,7 @@ export interface SpeechPlayer {
       readonly bypassSessionLock?: boolean;
       readonly cacheScope?: SpeechPlayOptions["cacheScope"];
       readonly ephemeral?: boolean;
+      readonly deviceWasmOnly?: boolean;
       readonly signal?: AbortSignal;
     },
   ): Promise<void>;
@@ -92,6 +93,7 @@ export function useSpeechPlayer(): SpeechPlayer {
           readonly bypassSessionLock?: boolean;
           readonly cacheScope?: SpeechPlayOptions["cacheScope"];
           readonly ephemeral?: boolean;
+          readonly deviceWasmOnly?: boolean;
           readonly signal?: AbortSignal;
         },
       ) =>

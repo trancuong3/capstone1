@@ -1018,4 +1018,38 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
     expect(probeCalls).not.toContain("u324");
     expect(probeCalls).not.toContain("final");
   });
+
+  it("splits story text at Vietnamese punctuation & line breaks with child-friendly pauses and pacing", async () => {
+    const harness = createWorkerHarness();
+
+    await harness.dispatch({ type: "init", id: "init_7", gender: "male" });
+    await harness.waitForMessage(
+      (m) => m.type === "ready" && m.id === "init_7",
+    );
+
+    const callsBefore = harness.generatedCalls.length;
+    await harness.dispatch({
+      type: "synthesize",
+      id: "synth_prosody",
+      text: "Khu vườn nhỏ của bé Na\nSáng chủ nhật, bé Na ra vườn… Em tưới cây!",
+      gender: "male",
+      region: "central",
+      speed: 1.0,
+      wordSample: false,
+    });
+    const res = await harness.waitForMessage(
+      (m) => m.type === "result" && m.id === "synth_prosody",
+    );
+
+    const storyCalls = harness.generatedCalls.slice(callsBefore);
+    expect(storyCalls.map((c) => c.text)).toEqual([
+      "Khu vườn nhỏ của bé Na",
+      "Sáng chủ nhật,",
+      "bé Na ra vườn…",
+      "Em tưới cây!",
+    ]);
+    expect(storyCalls[0]?.speed).toBeCloseTo(0.92, 2);
+    // 4 short mock units + explicit 0.65s (\n) + 0.28s (,) + 0.40s (…) pauses => > 1.3s total WAV!
+    expect(Number(res.durationSeconds)).toBeGreaterThan(1.3);
+  });
 });
