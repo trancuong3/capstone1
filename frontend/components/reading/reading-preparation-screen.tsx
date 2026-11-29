@@ -9,11 +9,25 @@ import { Button, ButtonLink } from "@/components/common/button";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAppStore } from "@/components/providers/app-store-provider";
+import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { useBookService } from "@/hooks/use-book-service";
 import { useChildService } from "@/hooks/use-child-service";
 import { useReadingServices } from "@/hooks/use-reading-services";
+import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
+import * as localSttModule from "@/lib/reading/local-segment-speech-recognition";
+import {
+  getActiveSessionVoiceLock,
+  getSessionVoiceLock,
+  lockSessionVoice,
+  releaseSessionVoiceLock,
+  resolveGlobalVoiceTarget,
+  setActiveVoiceSession,
+  subscribeVoicePolicy,
+  syncActiveChildVoiceProfile,
+} from "@/lib/reading/session-voice-lock";
+import { subscribeSpeechPreferences } from "@/lib/reading/speech-preferences";
 import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { MicrophonePermissionUiState } from "@/types/reading";
 import type { ChildProfileDTO } from "@/types/child";
@@ -113,10 +127,17 @@ export function ReadingPreparationScreen({
   const bookService = useBookService();
   const childService = useChildService();
   const { devicePermissionService, readingService } = useReadingServices();
+  const speechPlayer = useSpeechPlayer();
   const { state: childState, retry: retryChild } = useValidatedSelectedChild();
   const selectedChildKey =
     childState.status === "ready" ? childState.child.id : "";
   const { selectedChildId, clearSelectedChild } = useAppStore();
+  const prepLockSessionId = useMemo(
+    () => `prep_${selectedChildKey || "child"}_${bookId || "book"}`,
+    [bookId, selectedChildKey],
+  );
+  const prepLockSessionIdRef = useRef(prepLockSessionId);
+  const speechPlayerRef = useRef(speechPlayer);
   const selectedChildIdRef = useRef(selectedChildId);
   const mountedRef = useRef(false);
   const verificationInFlightRef = useRef(false);
@@ -151,7 +172,9 @@ export function ReadingPreparationScreen({
 
   useEffect(() => {
     selectedChildIdRef.current = selectedChildId;
-  }, [selectedChildId]);
+    prepLockSessionIdRef.current = prepLockSessionId;
+    speechPlayerRef.current = speechPlayer;
+  }, [prepLockSessionId, selectedChildId, speechPlayer]);
 
   useEffect(() => {
     if (!contextKeyRef.current) {
@@ -175,8 +198,82 @@ export function ReadingPreparationScreen({
       mountedRef.current = false;
       permissionCleanupRef.current?.();
       permissionCleanupRef.current = null;
+      speechPlayerRef.current.stop();
+      setActiveVoiceSession(null);
+      releaseSessionVoiceLock(prepLockSessionIdRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (childState.status !== "ready") return;
+    syncActiveChildVoiceProfile?.(
+      childState.child.id,
+      (childState.child as { settings?: Record<string, unknown> | null })
+        .settings ?? null,
+    );
+    lockSessionVoice(prepLockSessionId, { forceUpdate: true });
+    const resyncLock = () => {
+      const target = resolveGlobalVoiceTarget();
+      const current = getSessionVoiceLock(prepLockSessionId);
+      if (
+        !current ||
+        current.voiceId !== target.voiceId ||
+        current.region !== target.region ||
+        current.provider !== target.provider ||
+        current.modelVersion !== target.modelVersion ||
+        Math.abs(current.speed - target.speed) > 0.0005
+      ) {
+        lockSessionVoice(prepLockSessionId, { forceUpdate: true });
+        return;
+      }
+      if (getActiveSessionVoiceLock()?.sessionId !== prepLockSessionId) {
+        setActiveVoiceSession(prepLockSessionId);
+      }
+    };
+    const unsubSpeech = subscribeSpeechPreferences(resyncLock);
+    const unsubPolicy = subscribeVoicePolicy(resyncLock);
+    return () => {
+      unsubSpeech();
+      unsubPolicy();
+    };
+  }, [childState, prepLockSessionId]);
+
+  useEffect(() => {
+    if (
+      state.status !== "ready" ||
+      typeof window === "undefined" ||
+      typeof window.AudioContext !== "function" ||
+      /jsdom/i.test(window.navigator?.userAgent ?? "") ||
+      typeof (window as { __ttsProbe?: unknown }).__ttsProbe !== "undefined"
+    ) {
+      return;
+    }
+    (
+      localSttModule as {
+        warmLocalSpeechResources?: (stream?: MediaStream | null) => void;
+      }
+    ).warmLocalSpeechResources?.();
+    const titleText = state.data.book.title?.trim();
+    if (titleText) {
+      void speechPlayerRef.current.prefetch?.(titleText, { coaching: true });
+    }
+  }, [state]);
+
+  useEffect(() => {
+    if (
+      !microphoneVerified ||
+      typeof window === "undefined" ||
+      typeof window.AudioContext !== "function" ||
+      /jsdom/i.test(window.navigator?.userAgent ?? "")
+    ) {
+      return;
+    }
+    (
+      localSttModule as {
+        warmLocalSpeechResources?: (stream?: MediaStream | null) => void;
+      }
+    ).warmLocalSpeechResources?.();
+  }, [microphoneVerified]);
 
   useEffect(() => {
     if (childState.status !== "ready") return;
@@ -390,6 +487,7 @@ export function ReadingPreparationScreen({
           state.data.startPage.current_verified_revision_id,
         end_page_id: state.data.endPage.page_id,
       });
+      lockSessionVoice(session.session_id, { forceUpdate: true });
       if (!mountedRef.current) return;
       router.push(
         `/reading/${encodeURIComponent(session.session_id)}?state=ready&pageId=${encodeURIComponent(state.data.startPage.page_id)}`,
@@ -515,13 +613,23 @@ export function ReadingPreparationScreen({
 
   return (
     <section className="mx-auto flex w-full max-w-[800px] flex-col gap-4">
-      <header className="flex flex-col gap-2">
-        <h1 className="text-heading font-extrabold leading-tight text-ink">
-          Chuẩn bị đọc sách
-        </h1>
-        <p className="max-w-[760px] text-body leading-7 text-muted">
-          Kiểm tra mic, rồi bé có thể bắt đầu đọc.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-col gap-2">
+          <h1 className="text-heading font-extrabold leading-tight text-ink">
+            Chuẩn bị đọc sách
+          </h1>
+          <p className="max-w-[760px] text-body leading-7 text-muted">
+            Kiểm tra mic, rồi bé có thể bắt đầu đọc.
+          </p>
+        </div>
+        <ReadingVoiceSettings
+          compact
+          disabled={isVerifying || isStarting}
+          fallbackNotice={speechPlayer.fallbackNotice}
+          isPreviewing={speechPlayer.isPlaying}
+          onPreview={(sample) => speechPlayer.play(sample, { coaching: true })}
+          onStopPreview={speechPlayer.stop}
+        />
       </header>
 
       <article className="flex items-start gap-4 rounded-card border border-border bg-white p-4 sm:items-center">

@@ -30,6 +30,7 @@ class TextToSpeechRequest(BaseModel):
     voice_id: str | None = Field(default=None, min_length=1, max_length=100)
     speed: float = Field(default=1.0, ge=0.7, le=1.2, allow_inf_nan=False)
     word_sample: bool = False
+    redact_quiz_blanks: bool = False
     provider_mode: VoiceProviderMode = "local_only"
     allow_google_tts: bool = False
     session_id: str | None = Field(default=None, max_length=80)
@@ -37,7 +38,9 @@ class TextToSpeechRequest(BaseModel):
     @field_validator("text")
     @classmethod
     def normalize_text(cls, value: str) -> str:
-        normalized = unicodedata.normalize("NFC", value).strip()
+        # Normalize \r\n / \r -> \n first, then NFC, preserve \n for structured text
+        cleaned = value.replace("\r\n", "\n").replace("\r", "\n")
+        normalized = unicodedata.normalize("NFC", cleaned).strip()
         if not normalized:
             raise ValueError("text must not be blank")
         return normalized
@@ -110,6 +113,33 @@ class PhonicsSpeechRead(BaseModel):
     resolved_voice_id: str
     region: str = "north"
     model_version: str
+
+
+class VoicePrewarmRequest(BaseModel):
+    """Pre-warm the local TTS cache for a given voice."""
+
+    voice_id: str | None = Field(default=None, max_length=100)
+    speed: float = Field(default=0.9, ge=0.7, le=1.2, allow_inf_nan=False)
+    texts: list[str] = Field(default_factory=list, max_length=16)
+
+    @field_validator("voice_id")
+    @classmethod
+    def normalize_voice_id(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _validate_safe_id(value, max_len=100)
+
+    @field_validator("texts")
+    @classmethod
+    def normalize_texts(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value[:16]:
+            if not isinstance(item, str):
+                continue
+            norm = unicodedata.normalize("NFC", item.replace("\r\n", "\n").replace("\r", "\n")).strip()
+            if norm:
+                cleaned.append(norm[:1200])
+        return cleaned
 
 
 class SpeechWord(BaseModel):

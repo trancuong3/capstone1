@@ -2,6 +2,7 @@ import type {
   ChildProfileCreateDTO,
   ChildProfileDTO,
   ChildProfilePatchDTO,
+  ChildVoiceSettingsPatchDTO,
 } from "@/types/child";
 import { ServiceError, type ServiceErrorCode } from "@/lib/api/service-error";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
@@ -14,6 +15,10 @@ export interface ChildService {
   update(
     childId: string,
     request: ChildProfilePatchDTO,
+  ): Promise<ChildProfileDTO>;
+  updateVoiceSettings?(
+    childId: string,
+    patch: ChildVoiceSettingsPatchDTO,
   ): Promise<ChildProfileDTO>;
   uploadAvatar(childId: string, file: File): Promise<ChildProfileDTO>;
   removeAvatar(childId: string): Promise<ChildProfileDTO>;
@@ -223,7 +228,23 @@ export function createChildService(): ChildService {
           body: JSON.stringify({
             alias: requestBody.alias,
             grade: requestBody.grade,
+            ...(requestBody.settings !== undefined
+              ? { settings: requestBody.settings }
+              : {}),
           }),
+        },
+      );
+    },
+
+    async updateVoiceSettings(
+      childId: string,
+      patch: ChildVoiceSettingsPatchDTO,
+    ): Promise<ChildProfileDTO> {
+      return request<ChildProfileDTO>(
+        `/profiles/children/${encodeURIComponent(childId)}/voice-settings`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(patch),
         },
       );
     },

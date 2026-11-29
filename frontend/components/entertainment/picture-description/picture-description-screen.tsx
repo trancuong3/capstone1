@@ -34,19 +34,27 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
 } from "react";
 
 import { BookChildHeader } from "@/components/books/book-child-header";
 import { Button } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
+import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
-import { isInjectedTestSpeechRecognition } from "@/lib/reading/local-segment-speech-recognition";
+import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import * as localSpeechRecognitionModule from "@/lib/reading/local-segment-speech-recognition";
+import {
+  resolveLocalFirstSpeechRecognitionConstructor,
+  type SegmentSpeechRecognitionLike,
+} from "@/lib/reading/local-segment-speech-recognition";
 import { usePictureDescriptionService } from "@/hooks/use-picture-description-service";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
+import type { EvaluatePictureInput } from "@/lib/api/picture-description-service";
 import { isServiceError } from "@/lib/api/service-error";
 import {
   createSpeechService,
@@ -56,6 +64,19 @@ import {
   BrowserTranscriptCollector,
   type BrowserRecognitionEventLike,
 } from "@/lib/reading/browser-transcript-collector";
+import {
+  getActiveSessionVoiceLock,
+  getEffectiveTeacherPersona,
+  getEffectiveVoiceId,
+  getSessionVoiceLock,
+  lockSessionVoice,
+  releaseSessionVoiceLock,
+  resolveGlobalVoiceTarget,
+  setActiveVoiceSession,
+  subscribeVoicePolicy,
+  syncActiveChildVoiceProfile,
+} from "@/lib/reading/session-voice-lock";
+import { subscribeSpeechPreferences } from "@/lib/reading/speech-preferences";
 import type {
   PictureAttemptDTO,
   PictureBookPageItemDTO,
@@ -77,19 +98,18 @@ type CatalogState =
     }
   | { status: "error"; message: string };
 
-interface BrowserSpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: BrowserRecognitionEventLike) => void) | null;
-  onend: (() => void) | null;
-  onerror: (() => void) | null;
-  start(): void;
-  stop(): void;
-  abort(): void;
-}
-
-type BrowserSpeechRecognitionCtor = new () => BrowserSpeechRecognitionLike;
+type BrowserSpeechRecognitionLike = Pick<
+  SegmentSpeechRecognitionLike,
+  | "lang"
+  | "continuous"
+  | "interimResults"
+  | "onresult"
+  | "onend"
+  | "onerror"
+  | "start"
+  | "stop"
+  | "abort"
+>;
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -196,15 +216,6 @@ function collectLiveTranscript(
   );
 }
 
-function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
-  if (typeof window === "undefined") return null;
-  const record = window as unknown as {
-    SpeechRecognition?: BrowserSpeechRecognitionCtor;
-    webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
-  };
-  return record.SpeechRecognition ?? record.webkitSpeechRecognition ?? null;
-}
-
 function sourceLabel(source: PictureSessionSummaryDTO["source_type"]): string {
   switch (source) {
     case "BOOK_PAGE":
@@ -219,6 +230,7 @@ function sourceLabel(source: PictureSessionSummaryDTO["source_type"]): string {
 function readinessHint(
   wordCount: number,
   grade: number,
+  tutorTitleLower = "cô giáo AI",
 ): {
   readonly label: string;
   readonly readyFor3Stars: boolean;
@@ -243,7 +255,7 @@ function readinessHint(
     };
   }
   return {
-    label: `Bài kể đã có ${wordCount} từ rất đầy đặn — sẵn sàng gửi cô giáo AI chấm!`,
+    label: `Bài kể đã có ${wordCount} từ rất đầy đặn — sẵn sàng gửi ${tutorTitleLower} chấm!`,
     readyFor3Stars: true,
   };
 }
@@ -288,6 +300,10 @@ export function PictureDescriptionScreen() {
   );
   const [showHints, setShowHints] = useState(false);
   const [showSampleSentences, setShowSampleSentences] = useState(false);
+  const [samplesPage, setSamplesPage] = useState(1);
+  const [bookPagesPage, setBookPagesPage] = useState(1);
+  const [sessionsPage, setSessionsPage] = useState(1);
+  const PICTURE_GRID_PAGE_SIZE = 6;
 
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadPreviewUrl, setUploadPreviewUrl] = useState<string | null>(null);
@@ -324,6 +340,73 @@ export function PictureDescriptionScreen() {
   });
 
   const childId = childState.status === "ready" ? childState.child.id : null;
+  const childSettings =
+    childState.status === "ready" ? childState.child.settings : null;
+
+  const subscribeEffectiveVoice = useCallback((onStoreChange: () => void) => {
+    const unsubSpeech = subscribeSpeechPreferences(onStoreChange);
+    const unsubPolicy = subscribeVoicePolicy(onStoreChange);
+    if (typeof window !== "undefined") {
+      window.addEventListener("viread:voice-lock-changed", onStoreChange);
+    }
+    return () => {
+      unsubSpeech();
+      unsubPolicy();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("viread:voice-lock-changed", onStoreChange);
+      }
+    };
+  }, []);
+
+  const effectiveVoiceId = useSyncExternalStore(
+    subscribeEffectiveVoice,
+    getEffectiveVoiceId,
+    () => "local_north_truc_ly",
+  );
+
+  useEffect(() => {
+    const maybeWarm = (
+      localSpeechRecognitionModule as {
+        warmLocalSpeechResources?: (stream?: MediaStream | null) => void;
+      }
+    ).warmLocalSpeechResources;
+    maybeWarm?.();
+  }, []);
+
+  useEffect(() => {
+    if (!childId) return;
+    syncActiveChildVoiceProfile?.(childId, childSettings);
+    const voiceSessionId = `picdesc_${childId}`;
+    lockSessionVoice(voiceSessionId, { forceUpdate: true });
+    setActiveVoiceSession(voiceSessionId);
+
+    const handleVoiceChanged = () => {
+      const target = resolveGlobalVoiceTarget();
+      const current = getSessionVoiceLock(voiceSessionId);
+      if (
+        !current ||
+        current.voiceId !== target.voiceId ||
+        current.region !== target.region ||
+        current.provider !== target.provider ||
+        current.modelVersion !== target.modelVersion ||
+        Math.abs(current.speed - target.speed) > 0.0005
+      ) {
+        lockSessionVoice(voiceSessionId, { forceUpdate: true });
+        return;
+      }
+      if (getActiveSessionVoiceLock()?.sessionId !== voiceSessionId) {
+        setActiveVoiceSession(voiceSessionId);
+      }
+    };
+    const unsubSpeech = subscribeSpeechPreferences(handleVoiceChanged);
+    const unsubPolicy = subscribeVoicePolicy(handleVoiceChanged);
+    return () => {
+      unsubSpeech();
+      unsubPolicy();
+      setActiveVoiceSession(null);
+      releaseSessionVoiceLock(voiceSessionId);
+    };
+  }, [childId, childSettings]);
 
   useEffect(() => {
     if (!uploadPreviewUrl) return;
@@ -343,7 +426,7 @@ export function PictureDescriptionScreen() {
     return () => {
       isRecordingVoiceRef.current = false;
       requestControllerRef.current?.abort();
-      browserRecognitionRef.current?.abort();
+      browserRecognitionRef.current?.abort?.();
       unmountActionsRef.current.stopSpeech();
       unmountActionsRef.current.cancelRecorder();
     };
@@ -409,11 +492,55 @@ export function PictureDescriptionScreen() {
 
   const stopSpeechPlayback = useCallback(() => {
     speechPlayer.stop();
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
     setPlayingSpeechKey(null);
   }, [speechPlayer]);
+
+  const handlePreviewVoice = useCallback(
+    async (sample: string) => {
+      stopSpeechPlayback();
+      setPlayingSpeechKey("voice-preview");
+      try {
+        await speechPlayer.play(sample, { coaching: true });
+      } finally {
+        setPlayingSpeechKey((current) =>
+          current === "voice-preview" ? null : current,
+        );
+      }
+    },
+    [speechPlayer, stopSpeechPlayback],
+  );
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const stopAllAudioAndMic = () => {
+      stopSpeechPlayback();
+      isRecordingVoiceRef.current = false;
+      setIsRecordingVoice(false);
+      setIsTranscribing(false);
+      setLiveTranscript("");
+      try {
+        browserRecognitionRef.current?.abort?.();
+      } catch {
+        // Ignore abort errors during backgrounding
+      }
+      browserRecognitionRef.current = null;
+      recorder.cancel();
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden || document.visibilityState === "hidden") {
+        stopAllAudioAndMic();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    document.addEventListener("viread:android-background", stopAllAudioAndMic);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      document.removeEventListener(
+        "viread:android-background",
+        stopAllAudioAndMic,
+      );
+    };
+  }, [recorder, stopSpeechPlayback]);
 
   const speakVietnamese = useCallback(
     async (text: string, key: string) => {
@@ -646,10 +773,28 @@ export function PictureDescriptionScreen() {
     setIsRecordingVoice(true);
     setVoiceMessage("Đang lắng nghe bé nói mô tả bức tranh...");
 
-    const rawCtor = getSpeechRecognitionCtor();
-    const SpeechRecognition = isInjectedTestSpeechRecognition(rawCtor)
-      ? rawCtor
-      : null;
+    const SpeechRecognition =
+      typeof window !== "undefined"
+        ? resolveLocalFirstSpeechRecognitionConstructor(
+            window as unknown as {
+              SpeechRecognition?: new () => SegmentSpeechRecognitionLike;
+              webkitSpeechRecognition?: new () => SegmentSpeechRecognitionLike;
+              AudioContext?: typeof AudioContext;
+              webkitAudioContext?: typeof AudioContext;
+            },
+            speechService,
+            () => ({
+              sessionId:
+                session?.session_id ?? (childId ? `picdesc_${childId}` : null),
+              keyterms: session
+                ? session.guide.suggested_vocabulary
+                    .map((item) => item.word)
+                    .slice(0, 10)
+                : undefined,
+            }),
+            () => recorder.getStream()?.getAudioTracks()[0],
+          )
+        : undefined;
     if (SpeechRecognition) {
       try {
         const recognition = new SpeechRecognition();
@@ -658,7 +803,10 @@ export function PictureDescriptionScreen() {
         recognition.continuous = true;
         recognition.interimResults = true;
         recognition.onresult = (event) => {
-          collectorRef.current.addResults(event);
+          collectorRef.current.addResults(
+            event,
+            (_text, usable, _confidence, meta) => usable || Boolean(meta),
+          );
           setLiveTranscript(collectLiveTranscript(collectorRef.current, event));
         };
         recognition.onend = () => {
@@ -691,13 +839,20 @@ export function PictureDescriptionScreen() {
     isRecordingVoiceRef.current = false;
     setIsRecordingVoice(false);
     setIsTranscribing(true);
-    setVoiceMessage("Đang chuyển giọng nói của bé bằng ElevenLabs...");
+    setVoiceMessage("Đang nhận diện giọng nói của bé...");
 
     const liveSnapshot = liveTranscript;
     try {
-      browserRecognitionRef.current?.stop();
+      if (
+        browserRecognitionRef.current instanceof
+        localSpeechRecognitionModule.LocalSegmentSpeechRecognition
+      ) {
+        browserRecognitionRef.current.abort();
+      } else {
+        browserRecognitionRef.current?.stop();
+      }
     } catch {
-      // Ignore browser recognition stop errors.
+      // Ignore recognition stop errors.
     }
 
     try {
@@ -705,7 +860,7 @@ export function PictureDescriptionScreen() {
       const browserFallback = collapseDuplicateSpeech(
         collectorRef.current.getTranscript() || liveSnapshot,
       );
-      let elevenLabsText: string | null = null;
+      let transcribedText: string | null = null;
 
       if (audioBlob && audioBlob.size > 0) {
         const keyterms = session
@@ -718,16 +873,17 @@ export function PictureDescriptionScreen() {
             languageCode: "vi",
             keyterms,
           });
-          elevenLabsText = sttResult.text?.trim() || null;
+          transcribedText = sttResult.text?.trim() || null;
         } catch {
-          elevenLabsText = null;
+          transcribedText = null;
         }
       }
 
-      const finalTranscript = elevenLabsText || browserFallback || null;
+      const finalTranscript = transcribedText || browserFallback || null;
       if (!finalTranscript) {
+        const activePersona = getEffectiveTeacherPersona();
         setVoiceMessage(
-          "Cô chưa nghe rõ tiếng bé nói. Bé hãy bấm micro nói lại hoặc gõ chữ nhé!",
+          `${activePersona.capitalizedPronoun} chưa nghe rõ tiếng bé nói. Bé hãy bấm micro nói lại hoặc gõ chữ nhé!`,
         );
         return;
       }
@@ -738,8 +894,8 @@ export function PictureDescriptionScreen() {
       });
       setInputMode("VOICE");
       setVoiceMessage(
-        elevenLabsText
-          ? "Đã chuyển giọng nói bằng ElevenLabs! Bé có thể bấm Nghe lại hoặc sửa trước khi gửi chấm bài nhé."
+        transcribedText
+          ? "Đã nhận diện giọng nói của bé! Bé có thể bấm Nghe lại hoặc sửa trước khi gửi chấm bài nhé."
           : "Đã ghi lại lời kể của bé! Bé có thể đọc lại hoặc sửa trước khi gửi chấm bài nhé.",
       );
     } finally {
@@ -790,12 +946,15 @@ export function PictureDescriptionScreen() {
     setEvaluateError(null);
     setIsEvaluating(true);
     try {
+      const voiceId = getEffectiveVoiceId();
+      const evaluatePayload: EvaluatePictureInput = {
+        transcript_text: trimmed,
+        input_mode: overrideMode ?? inputMode,
+        ...(voiceId ? { voice_id: voiceId } : {}),
+      };
       const response = await pictureService.evaluate(
         session.session_id,
-        {
-          transcript_text: trimmed,
-          input_mode: overrideMode ?? inputMode,
-        },
+        evaluatePayload,
         controller.signal,
       );
       if (controller.signal.aborted) return;
@@ -861,6 +1020,11 @@ export function PictureDescriptionScreen() {
       ? activeAttempt.score_out_of_10 - previousAttemptForActive.score_out_of_10
       : null;
 
+  void effectiveVoiceId;
+  const persona = getEffectiveTeacherPersona();
+  const tutorTitleLower =
+    persona.gender === "male" ? "thầy giáo AI" : "cô giáo AI";
+
   const hasSubmittedAttempt = Boolean(
     session && (session.attempts_count >= 1 || latestAttempt),
   );
@@ -868,6 +1032,7 @@ export function PictureDescriptionScreen() {
   const draftReadiness = readinessHint(
     draftWordCount,
     session?.child_grade ?? selectedChild.grade,
+    tutorTitleLower,
   );
   const usedVocabCount = session
     ? session.guide.suggested_vocabulary.filter((item) =>
@@ -901,32 +1066,44 @@ export function PictureDescriptionScreen() {
           </p>
         </div>
 
-        {session ? (
-          <Button
-            onClick={() => {
-              stopSpeechPlayback();
-              isRecordingVoiceRef.current = false;
-              browserRecognitionRef.current?.abort();
-              browserRecognitionRef.current = null;
-              recorder.cancel();
-              setIsRecordingVoice(false);
-              setLiveTranscript("");
-              setShowHints(false);
-              setShowSampleSentences(false);
-              setPracticeTab("PRACTICE");
-              setSession(null);
-              setSelectedAttemptId(null);
-              setActionError(null);
-              setEvaluateError(null);
-            }}
-            size="compact"
-            type="button"
-            variant="secondary"
-          >
-            <ArrowLeft aria-hidden="true" className="size-4" />
-            Chọn bức tranh khác
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <ReadingVoiceSettings
+            compact
+            disabled={isRecordingVoice || isTranscribing}
+            fallbackNotice={speechPlayer.fallbackNotice}
+            isPreviewing={
+              speechPlayer.isPlaying && playingSpeechKey === "voice-preview"
+            }
+            onPreview={handlePreviewVoice}
+            onStopPreview={stopSpeechPlayback}
+          />
+          {session ? (
+            <Button
+              onClick={() => {
+                stopSpeechPlayback();
+                isRecordingVoiceRef.current = false;
+                browserRecognitionRef.current?.abort?.();
+                browserRecognitionRef.current = null;
+                recorder.cancel();
+                setIsRecordingVoice(false);
+                setLiveTranscript("");
+                setShowHints(false);
+                setShowSampleSentences(false);
+                setPracticeTab("PRACTICE");
+                setSession(null);
+                setSelectedAttemptId(null);
+                setActionError(null);
+                setEvaluateError(null);
+              }}
+              size="compact"
+              type="button"
+              variant="secondary"
+            >
+              <ArrowLeft aria-hidden="true" className="size-4" />
+              Chọn bức tranh khác
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {actionError ? (
@@ -1030,71 +1207,92 @@ export function PictureDescriptionScreen() {
             ) : (
               <div className="mt-6">
                 {activeTab === "SAMPLE" ? (
-                  <div className="grid gap-5 md:grid-cols-3">
-                    {catalogState.catalog.samples.map((sample) => {
-                      const existing = sampleSessionMap.get(sample.sample_key);
-                      const hasPriorAttempt = Boolean(
-                        existing && existing.attempts_count > 0,
-                      );
-                      return (
-                        <article
-                          className="flex flex-col overflow-hidden rounded-card border border-border bg-white shadow-sm transition-transform hover:-translate-y-0.5"
-                          key={sample.sample_key}
-                        >
-                          <div className="relative aspect-[4/3] w-full overflow-hidden bg-sky/40">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              alt={sample.title}
-                              className="h-full w-full object-cover"
-                              src={sample.image_url}
-                            />
-                            <span className="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-extrabold text-primary shadow-sm">
-                              {sample.theme}
-                            </span>
-                            {hasPriorAttempt && existing ? (
-                              <span className="absolute right-3 top-3 rounded-full bg-white/95 px-2.5 py-1 text-xs font-extrabold text-success-ink shadow-sm">
-                                {existing.best_stars}/3 sao
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="flex flex-1 flex-col justify-between gap-4 p-4">
-                            <div>
-                              <h2 className="text-lg font-extrabold text-ink">
-                                {sample.title}
-                              </h2>
-                              <p className="mt-1 text-sm text-muted">
-                                {hasPriorAttempt && existing
-                                  ? `Bé đã kể ${existing.attempts_count} lượt (cao nhất ${existing.best_score}/10).`
-                                  : "Quan sát tranh và kể lại theo cách nghĩ của bé."}
-                              </p>
-                            </div>
-                            <div className="flex flex-col gap-2">
-                              <Button
-                                onClick={() => void handleStartSample(sample)}
-                                type="button"
-                              >
-                                {hasPriorAttempt
-                                  ? "Xem kết quả & Kể tiếp"
-                                  : "Khám phá tranh này"}
-                              </Button>
-                              {hasPriorAttempt ? (
-                                <Button
-                                  onClick={() =>
-                                    void handleCreateSampleSession(sample)
-                                  }
-                                  size="compact"
-                                  type="button"
-                                  variant="secondary"
-                                >
-                                  Tạo bộ gợi ý mới
-                                </Button>
-                              ) : null}
-                            </div>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
+                  <>
+                    <div className="grid gap-5 md:grid-cols-3">
+                      {catalogState.catalog.samples
+                        .slice(
+                          (samplesPage - 1) * PICTURE_GRID_PAGE_SIZE,
+                          samplesPage * PICTURE_GRID_PAGE_SIZE,
+                        )
+                        .map((sample) => {
+                          const existing = sampleSessionMap.get(
+                            sample.sample_key,
+                          );
+                          const hasPriorAttempt = Boolean(
+                            existing && existing.attempts_count > 0,
+                          );
+                          return (
+                            <article
+                              className="flex flex-col overflow-hidden rounded-card border border-border bg-white shadow-sm transition-transform hover:-translate-y-0.5"
+                              key={sample.sample_key}
+                            >
+                              <div className="relative aspect-[4/3] w-full overflow-hidden bg-sky/40">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  alt={sample.title}
+                                  className="h-full w-full object-cover"
+                                  src={sample.image_url}
+                                />
+                                <span className="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-xs font-extrabold text-primary shadow-sm">
+                                  {sample.theme}
+                                </span>
+                                {hasPriorAttempt && existing ? (
+                                  <span className="absolute right-3 top-3 rounded-full bg-white/95 px-2.5 py-1 text-xs font-extrabold text-success-ink shadow-sm">
+                                    {existing.best_stars}/3 sao
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="flex flex-1 flex-col justify-between gap-4 p-4">
+                                <div>
+                                  <h2 className="text-lg font-extrabold text-ink">
+                                    {sample.title}
+                                  </h2>
+                                  <p className="mt-1 text-sm text-muted">
+                                    {hasPriorAttempt && existing
+                                      ? `Bé đã kể ${existing.attempts_count} lượt (cao nhất ${existing.best_score}/10).`
+                                      : "Quan sát tranh và kể lại theo cách nghĩ của bé."}
+                                  </p>
+                                </div>
+                                <div className="flex flex-col gap-2">
+                                  <Button
+                                    onClick={() =>
+                                      void handleStartSample(sample)
+                                    }
+                                    type="button"
+                                  >
+                                    {hasPriorAttempt
+                                      ? "Xem kết quả & Kể tiếp"
+                                      : "Khám phá tranh này"}
+                                  </Button>
+                                  {hasPriorAttempt ? (
+                                    <Button
+                                      onClick={() =>
+                                        void handleCreateSampleSession(sample)
+                                      }
+                                      size="compact"
+                                      type="button"
+                                      variant="secondary"
+                                    >
+                                      Tạo bộ gợi ý mới
+                                    </Button>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </article>
+                          );
+                        })}
+                    </div>
+                    <PaginationBar
+                      ariaLabel="Phân trang tranh chủ đề"
+                      className="mt-4"
+                      compact
+                      itemLabel="tranh"
+                      onPageChange={setSamplesPage}
+                      page={samplesPage}
+                      pageSize={PICTURE_GRID_PAGE_SIZE}
+                      total={catalogState.catalog.samples.length}
+                    />
+                  </>
                 ) : null}
 
                 {activeTab === "CUSTOM_UPLOAD" ? (
@@ -1177,69 +1375,90 @@ export function PictureDescriptionScreen() {
 
                 {activeTab === "BOOK_PAGE" ? (
                   catalogState.catalog.book_pages.length > 0 ? (
-                    <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                      {catalogState.catalog.book_pages.map((page) => {
-                        const existing = bookPageSessionMap.get(page.page_id);
-                        const hasPriorAttempt = Boolean(
-                          existing && existing.attempts_count > 0,
-                        );
-                        return (
-                          <article
-                            className="flex flex-col overflow-hidden rounded-card border border-border bg-white shadow-sm"
-                            key={page.page_id}
-                          >
-                            <div className="relative aspect-[4/3] w-full overflow-hidden bg-sky/30">
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img
-                                alt={`${page.book_title} - Trang ${page.page_number}`}
-                                className="h-full w-full object-cover"
-                                src={page.image_url}
-                              />
-                              {hasPriorAttempt && existing ? (
-                                <span className="absolute right-3 top-3 rounded-full bg-white/95 px-2.5 py-1 text-xs font-extrabold text-success-ink shadow-sm">
-                                  {existing.best_stars}/3 sao
-                                </span>
-                              ) : null}
-                            </div>
-                            <div className="flex flex-1 flex-col justify-between gap-3 p-4">
-                              <div>
-                                <h2 className="line-clamp-1 text-base font-extrabold text-ink">
-                                  {page.book_title}
-                                </h2>
-                                <p className="text-sm font-semibold text-muted">
-                                  Trang {page.page_number}
-                                  {hasPriorAttempt && existing
-                                    ? ` • Đã kể ${existing.attempts_count} lượt`
-                                    : ""}
-                                </p>
-                              </div>
-                              <div className="flex flex-col gap-2">
-                                <Button
-                                  onClick={() => void handleStartBookPage(page)}
-                                  type="button"
-                                >
-                                  {hasPriorAttempt
-                                    ? "Xem kết quả & Kể tiếp"
-                                    : "Mô tả trang này"}
-                                </Button>
-                                {hasPriorAttempt ? (
-                                  <Button
-                                    onClick={() =>
-                                      void handleCreateBookPageSession(page)
-                                    }
-                                    size="compact"
-                                    type="button"
-                                    variant="secondary"
-                                  >
-                                    Tạo bộ gợi ý mới
-                                  </Button>
-                                ) : null}
-                              </div>
-                            </div>
-                          </article>
-                        );
-                      })}
-                    </div>
+                    <>
+                      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                        {catalogState.catalog.book_pages
+                          .slice(
+                            (bookPagesPage - 1) * PICTURE_GRID_PAGE_SIZE,
+                            bookPagesPage * PICTURE_GRID_PAGE_SIZE,
+                          )
+                          .map((page) => {
+                            const existing = bookPageSessionMap.get(
+                              page.page_id,
+                            );
+                            const hasPriorAttempt = Boolean(
+                              existing && existing.attempts_count > 0,
+                            );
+                            return (
+                              <article
+                                className="flex flex-col overflow-hidden rounded-card border border-border bg-white shadow-sm"
+                                key={page.page_id}
+                              >
+                                <div className="relative aspect-[4/3] w-full overflow-hidden bg-sky/30">
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    alt={`${page.book_title} - Trang ${page.page_number}`}
+                                    className="h-full w-full object-cover"
+                                    src={page.image_url}
+                                  />
+                                  {hasPriorAttempt && existing ? (
+                                    <span className="absolute right-3 top-3 rounded-full bg-white/95 px-2.5 py-1 text-xs font-extrabold text-success-ink shadow-sm">
+                                      {existing.best_stars}/3 sao
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div className="flex flex-1 flex-col justify-between gap-3 p-4">
+                                  <div>
+                                    <h2 className="line-clamp-1 text-base font-extrabold text-ink">
+                                      {page.book_title}
+                                    </h2>
+                                    <p className="text-sm font-semibold text-muted">
+                                      Trang {page.page_number}
+                                      {hasPriorAttempt && existing
+                                        ? ` • Đã kể ${existing.attempts_count} lượt`
+                                        : ""}
+                                    </p>
+                                  </div>
+                                  <div className="flex flex-col gap-2">
+                                    <Button
+                                      onClick={() =>
+                                        void handleStartBookPage(page)
+                                      }
+                                      type="button"
+                                    >
+                                      {hasPriorAttempt
+                                        ? "Xem kết quả & Kể tiếp"
+                                        : "Mô tả trang này"}
+                                    </Button>
+                                    {hasPriorAttempt ? (
+                                      <Button
+                                        onClick={() =>
+                                          void handleCreateBookPageSession(page)
+                                        }
+                                        size="compact"
+                                        type="button"
+                                        variant="secondary"
+                                      >
+                                        Tạo bộ gợi ý mới
+                                      </Button>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              </article>
+                            );
+                          })}
+                      </div>
+                      <PaginationBar
+                        ariaLabel="Phân trang tranh từ sách"
+                        className="mt-4"
+                        compact
+                        itemLabel="trang"
+                        onPageChange={setBookPagesPage}
+                        page={bookPagesPage}
+                        pageSize={PICTURE_GRID_PAGE_SIZE}
+                        total={catalogState.catalog.book_pages.length}
+                      />
+                    </>
                   ) : (
                     <EmptyState
                       description="Hiện chưa có trang sách có tranh cho khối lớp này. Bé hãy thử chọn Tranh chủ đề ViRead hoặc Tải ảnh từ máy nhé!"
@@ -1259,45 +1478,60 @@ export function PictureDescriptionScreen() {
                 Những bức tranh bé đã kể gần đây
               </h2>
               <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {catalogState.sessions.map((item) => (
-                  <button
-                    className="flex items-center gap-3 rounded-control border border-border bg-white p-3 text-left transition-colors hover:border-primary hover:bg-sky/20 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                    key={item.session_id}
-                    onClick={() => void handleResumeSession(item.session_id)}
-                    type="button"
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      alt={item.scene_title}
-                      className="size-16 shrink-0 rounded-control object-cover"
-                      src={item.image_url}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-extrabold text-ink">
-                        {item.scene_title}
-                      </p>
-                      <p className="text-xs font-semibold text-muted">
-                        {sourceLabel(item.source_type)} •{" "}
-                        {item.attempts_count > 0
-                          ? `${item.attempts_count} lượt kể`
-                          : "Chưa gửi lượt kể"}
-                      </p>
-                      <div className="mt-1 flex items-center gap-2">
-                        {renderStars(item.best_stars)}
-                        {item.best_score > 0 ? (
-                          <span className="text-xs font-extrabold text-primary">
-                            {item.best_score}/10 điểm
-                          </span>
-                        ) : (
-                          <span className="text-xs font-semibold text-muted">
-                            Đang mở
-                          </span>
-                        )}
+                {catalogState.sessions
+                  .slice(
+                    (sessionsPage - 1) * PICTURE_GRID_PAGE_SIZE,
+                    sessionsPage * PICTURE_GRID_PAGE_SIZE,
+                  )
+                  .map((item) => (
+                    <button
+                      className="flex items-center gap-3 rounded-control border border-border bg-white p-3 text-left transition-colors hover:border-primary hover:bg-sky/20 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                      key={item.session_id}
+                      onClick={() => void handleResumeSession(item.session_id)}
+                      type="button"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        alt={item.scene_title}
+                        className="size-16 shrink-0 rounded-control object-cover"
+                        src={item.image_url}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-extrabold text-ink">
+                          {item.scene_title}
+                        </p>
+                        <p className="text-xs font-semibold text-muted">
+                          {sourceLabel(item.source_type)} •{" "}
+                          {item.attempts_count > 0
+                            ? `${item.attempts_count} lượt kể`
+                            : "Chưa gửi lượt kể"}
+                        </p>
+                        <div className="mt-1 flex items-center gap-2">
+                          {renderStars(item.best_stars)}
+                          {item.best_score > 0 ? (
+                            <span className="text-xs font-extrabold text-primary">
+                              {item.best_score}/10 điểm
+                            </span>
+                          ) : (
+                            <span className="text-xs font-semibold text-muted">
+                              Đang mở
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </button>
-                ))}
+                    </button>
+                  ))}
               </div>
+              <PaginationBar
+                ariaLabel="Phân trang tranh bé đã kể gần đây"
+                className="mt-4"
+                compact
+                itemLabel="phiên"
+                onPageChange={setSessionsPage}
+                page={sessionsPage}
+                pageSize={PICTURE_GRID_PAGE_SIZE}
+                total={catalogState.sessions.length}
+              />
             </section>
           ) : null}
         </>
@@ -1426,7 +1660,7 @@ export function PictureDescriptionScreen() {
                   >
                     <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-primary">
                       <Lightbulb aria-hidden="true" className="size-4" />
-                      Lời dặn của cô giáo từ Lượt #
+                      Lời dặn của {persona.shortTitle.toLowerCase()} từ Lượt #
                       {latestAttempt.attempt_number}
                     </p>
                     <p className="mt-1 text-sm font-semibold text-ink">
@@ -1450,7 +1684,7 @@ export function PictureDescriptionScreen() {
                   </section>
                 ) : null}
 
-                {/* Child Input Area (Mic + Realtime Text + ElevenLabs TTS + Textarea) */}
+                {/* Child Input Area (Mic + Realtime Text + TTS + Textarea) */}
                 <section className="rounded-card border border-border bg-white p-5 shadow-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-lg font-extrabold text-ink">
@@ -1613,8 +1847,8 @@ export function PictureDescriptionScreen() {
                         className="size-4 shrink-0 animate-spin"
                       />
                       <span>
-                        Cô giáo AI đang ngắm tranh và đọc kỹ bài kể của bé, đợi
-                        cô vài giây nhé...
+                        {persona.title} đang ngắm tranh và đọc kỹ bài kể của bé,
+                        đợi {persona.pronoun} vài giây nhé...
                       </span>
                     </div>
                   ) : null}
@@ -1667,8 +1901,8 @@ export function PictureDescriptionScreen() {
                     >
                       <Send aria-hidden="true" className="size-4" />
                       {isEvaluating
-                        ? "Cô giáo AI đang chấm bài..."
-                        : "Gửi cô giáo AI chấm bài"}
+                        ? `${persona.title} đang chấm bài...`
+                        : `Gửi ${tutorTitleLower} chấm bài`}
                     </Button>
                   </div>
                 </section>
@@ -1996,8 +2230,9 @@ export function PictureDescriptionScreen() {
                     <StatusMessage tone="info">
                       <div className="flex flex-wrap items-center justify-between gap-2.5">
                         <span>
-                          Cô giáo AI đang tạm bận nên hệ thống đã chấm nhanh
-                          theo gợi ý của bức tranh để bé nhận phản hồi ngay.
+                          {persona.title} đang tạm bận nên hệ thống đã chấm
+                          nhanh theo gợi ý của bức tranh để bé nhận phản hồi
+                          ngay.
                         </span>
                         <Button
                           disabled={isEvaluating}
@@ -2019,7 +2254,7 @@ export function PictureDescriptionScreen() {
                           />
                           {isEvaluating
                             ? "Đang chấm lại..."
-                            : "Chấm lại bằng cô giáo AI"}
+                            : `Chấm lại bằng ${tutorTitleLower}`}
                         </Button>
                       </div>
                     </StatusMessage>
@@ -2134,7 +2369,8 @@ export function PictureDescriptionScreen() {
                   {activeAttempt.feedback.vocabulary_highlights.length > 0 ? (
                     <div className="mt-3 border-t border-border pt-3">
                       <p className="text-xs font-extrabold uppercase tracking-wide text-muted">
-                        Từ ngữ miêu tả hay cô tặng bé (nhấn để nghe)
+                        Từ ngữ miêu tả hay {persona.pronoun} tặng bé (nhấn để
+                        nghe)
                       </p>
                       <div className="mt-1.5 flex flex-wrap gap-2">
                         {activeAttempt.feedback.vocabulary_highlights.map(

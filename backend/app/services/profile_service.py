@@ -7,6 +7,7 @@ from uuid import UUID
 from app.database.config import SUPABASE_AVATAR_BUCKET
 from app.providers.supabase_auth_contact_provider import SupabaseAuthContactProvider
 from app.repositories.profile_repository import ProfileRepository
+from app.schemas.profile import ChildProfileResponse, ChildVoiceSettingsUpdate
 from app.services.storage_service import create_signed_image_url
 
 logger = logging.getLogger(__name__)
@@ -221,3 +222,44 @@ class ProfileService:
                 for child in children
             ],
         }
+
+    async def update_child_voice_settings(
+        self,
+        child_id: UUID,
+        parent_id: UUID,
+        data: ChildVoiceSettingsUpdate,
+    ) -> ChildProfileResponse:
+        child = await self.repository.get_child_by_id_and_parent(
+            child_id,
+            parent_id,
+        )
+        if child is None:
+            raise ProfileNotFoundError()
+
+        patch = data.model_dump(exclude_unset=True)
+        if patch:
+            current_settings = (
+                dict(child.Settings) if isinstance(child.Settings, dict) else {}
+            )
+            raw_existing_voice = current_settings.get("voice")
+            existing_voice = (
+                dict(raw_existing_voice)
+                if isinstance(raw_existing_voice, dict)
+                else {}
+            )
+            current_settings["voice"] = {**existing_voice, **patch}
+            child.Settings = current_settings
+            child = await self.repository.update_child(child)
+
+        return ChildProfileResponse(
+            id=child.Id,
+            parent_id=child.ParentId,
+            alias=child.Alias,
+            grade=child.Grade,
+            settings=dict(child.Settings) if isinstance(child.Settings, dict) else {},
+            created_at=child.CreatedAt,
+            avatar_url=_safe_avatar_url(
+                getattr(child, "AvatarPath", None),
+                f"children/{child.Id}/avatar/",
+            ),
+        )

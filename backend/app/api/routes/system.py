@@ -15,11 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_parent_id, get_db, require_admin_id, require_parent_id
 from app.api.routes.reading import HistoryRepository, HistoryService
+from app.api.routes.voice import get_voice_orchestrator
 from app.models import AuditLog, ChildProfile, ConsentRecord, Profile, ProgressReport, ReadingSession
-from app.providers.elevenlabs_voice_provider import ElevenLabsVoiceProvider
+from app.services.voice_orchestrator import VoiceOrchestrator
 from app.repositories.difficult_words_repository import DifficultWordsRepository
 from app.services.admin_ocr_local import LocalCorrectionError, LocalOcrConfig, LocalOcrCorrector
 from app.services.runtime_diagnostics import (
+    collect_email_delivery_health,
     collect_ocr_health,
     collect_worker_health,
     probe_storage_health,
@@ -572,6 +574,7 @@ def _difficult_words_service(db: AsyncSession) -> DifficultWordsService:
     return DifficultWordsService(
         DifficultWordsRepository(db),
         HistoryService(HistoryRepository(db)),
+        voice_provider=get_voice_orchestrator(),
     )
 
 
@@ -612,6 +615,14 @@ async def get_difficult_word_practice_history(
     )
 
 
+def _parse_optional_form_bool(raw: bool | str | None) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
 @router.post(
     "/difficult-words/{child_id}/practice/evaluate",
     response_model=DifficultWordPracticeAttemptRead,
@@ -633,13 +644,17 @@ async def evaluate_difficult_word_direct(
     word_id: Annotated[UUID | None, Form()] = None,
     context_phrase: Annotated[str | None, Form(max_length=240)] = None,
     evidence_word_ids: Annotated[str | None, Form(max_length=4096)] = None,
+    voice_id: Annotated[str | None, Form(max_length=100)] = None,
+    browser_transcript_unprompted: Annotated[bool | str | None, Form()] = None,
+    provider_mode: Annotated[str | None, Form(max_length=40)] = None,
+    allow_google_stt: Annotated[bool | str | None, Form()] = None,
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
     audio_bytes: bytes | None = None
     filename = "practice.webm"
     content_type: str | None = None
-    if file is not None:
+    if file is not None and hasattr(file, "read"):
         filename = file.filename or "practice.webm"
         content_type = file.content_type
         try:
@@ -648,7 +663,7 @@ async def evaluate_difficult_word_direct(
             await file.close()
 
     parsed_evidence_ids: list[UUID] = []
-    if evidence_word_ids:
+    if isinstance(evidence_word_ids, str) and evidence_word_ids:
         try:
             raw_list = json.loads(evidence_word_ids)
             if isinstance(raw_list, list):
@@ -658,26 +673,41 @@ async def evaluate_difficult_word_direct(
         except (ValueError, TypeError):
             raise HTTPException(status_code=422, detail="INVALID_EVIDENCE_WORD_IDS") from None
 
+    safe_voice_id = (
+        voice_id.strip()
+        if isinstance(voice_id, str) and voice_id.strip()
+        else None
+    )
+    safe_provider_mode = (
+        provider_mode.strip()
+        if isinstance(provider_mode, str) and provider_mode.strip()
+        else None
+    )
+
     return await _difficult_words_service(db).evaluate_word_direct(
         child_id,
         actor_id,
         request_id=request_id,
         normalized_word=normalized_word,
-        display_text=display_text,
+        display_text=display_text if isinstance(display_text, str) else None,
         audio_bytes=audio_bytes,
         filename=filename,
         content_type=content_type,
-        audio_duration_ms=audio_duration_ms,
-        audio_quality_status=audio_quality_status,
-        browser_transcript=browser_transcript,
-        browser_confidence=browser_confidence,
+        audio_duration_ms=audio_duration_ms if isinstance(audio_duration_ms, int) else None,
+        audio_quality_status=audio_quality_status if isinstance(audio_quality_status, str) else None,
+        browser_transcript=browser_transcript if isinstance(browser_transcript, str) else None,
+        browser_confidence=browser_confidence if isinstance(browser_confidence, (int, float)) else None,
         evidence_word_ids=parsed_evidence_ids,
-        book_id=book_id,
-        session_id=session_id,
-        page_id=page_id,
-        page_revision_id=page_revision_id,
-        word_id=word_id,
-        context_phrase=context_phrase,
+        book_id=book_id if isinstance(book_id, UUID) else None,
+        session_id=session_id if isinstance(session_id, UUID) else None,
+        page_id=page_id if isinstance(page_id, UUID) else None,
+        page_revision_id=page_revision_id if isinstance(page_revision_id, UUID) else None,
+        word_id=word_id if isinstance(word_id, UUID) else None,
+        context_phrase=context_phrase if isinstance(context_phrase, str) else None,
+        voice_id=safe_voice_id,
+        browser_transcript_unprompted=_parse_optional_form_bool(browser_transcript_unprompted),
+        provider_mode=safe_provider_mode,
+        allow_google_stt=_parse_optional_form_bool(allow_google_stt),
     )
 
 
@@ -711,6 +741,10 @@ async def evaluate_difficult_word_practice_audio(
     audio_quality_status: Annotated[str | None, Form(max_length=32)] = None,
     browser_transcript: Annotated[str | None, Form(max_length=160)] = None,
     browser_confidence: Annotated[float | None, Form(ge=0.0, le=1.0)] = None,
+    voice_id: Annotated[str | None, Form(max_length=100)] = None,
+    browser_transcript_unprompted: Annotated[bool | str | None, Form()] = None,
+    provider_mode: Annotated[str | None, Form(max_length=40)] = None,
+    allow_google_stt: Annotated[bool | str | None, Form()] = None,
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
@@ -718,6 +752,17 @@ async def evaluate_difficult_word_practice_audio(
         audio_bytes = await file.read(MAX_PRACTICE_AUDIO_BYTES + 1)
     finally:
         await file.close()
+
+    safe_voice_id = (
+        voice_id.strip()
+        if isinstance(voice_id, str) and voice_id.strip()
+        else None
+    )
+    safe_provider_mode = (
+        provider_mode.strip()
+        if isinstance(provider_mode, str) and provider_mode.strip()
+        else None
+    )
 
     return await _difficult_words_service(db).evaluate_audio_attempt(
         child_id,
@@ -727,10 +772,14 @@ async def evaluate_difficult_word_practice_audio(
         audio_bytes=audio_bytes,
         filename=file.filename or "practice.webm",
         content_type=file.content_type,
-        audio_duration_ms=audio_duration_ms,
-        audio_quality_status=audio_quality_status,
-        browser_transcript=browser_transcript,
-        browser_confidence=browser_confidence,
+        audio_duration_ms=audio_duration_ms if isinstance(audio_duration_ms, int) else None,
+        audio_quality_status=audio_quality_status if isinstance(audio_quality_status, str) else None,
+        browser_transcript=browser_transcript if isinstance(browser_transcript, str) else None,
+        browser_confidence=browser_confidence if isinstance(browser_confidence, (int, float)) else None,
+        voice_id=safe_voice_id,
+        browser_transcript_unprompted=_parse_optional_form_bool(browser_transcript_unprompted),
+        provider_mode=safe_provider_mode,
+        allow_google_stt=_parse_optional_form_bool(allow_google_stt),
     )
 
 
@@ -779,10 +828,12 @@ class AdminSystemService:
     def __init__(
         self,
         repository: AdminSystemRepository,
-        voice_provider: ElevenLabsVoiceProvider | None = None,
+        voice_provider: VoiceOrchestrator | object | None = None,
     ):
         self.repository = repository
-        self.voice_provider = voice_provider or ElevenLabsVoiceProvider()
+        self.voice_provider = (
+            voice_provider if voice_provider is not None else get_voice_orchestrator()
+        )
 
     async def require_admin(self, actor_id: UUID):
         if await self.repository.role(actor_id) != "admin":
@@ -933,6 +984,9 @@ class AdminSystemService:
         ]
 
         items.append(AdminHealthItemRead(**storage_details, checked_at=checked_at))
+        items.append(
+            AdminHealthItemRead(**collect_email_delivery_health(), checked_at=checked_at)
+        )
         items.extend(AdminHealthItemRead(**entry, checked_at=checked_at) for entry in ocr_details)
         if workers is not None:
             items.extend(

@@ -31,9 +31,16 @@ async def list_voices(
 ) -> VoiceListRead:
     """List curated Bắc · Trung · Nam local voices (plus Google backup voices when enabled)."""
 
+    safe_mode: VoiceProviderMode = (
+        provider_mode
+        if isinstance(provider_mode, str)
+        and provider_mode in ("local_only", "local_with_google_fallback")
+        else "local_only"
+    )
+    safe_allow_google = allow_google_tts if isinstance(allow_google_tts, bool) else False
     policy = VoicePolicyContext(
-        provider_mode=provider_mode,
-        allow_google_tts=allow_google_tts,
+        provider_mode=safe_mode,
+        allow_google_tts=safe_allow_google,
     )
     try:
         listing = await get_voice_orchestrator().list_voices(policy=policy)
@@ -65,6 +72,8 @@ async def timed_text_to_speech(
             words=payload.words,
             requested_voice_id=payload.voice_id,
             speed=payload.speed,
+            structured_text=payload.structured_text,
+            redact_quiz_blanks=payload.redact_quiz_blanks,
             policy=policy,
         )
     except VoiceProviderError as error:

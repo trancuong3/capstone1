@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.database.role_cache import get_cached_profile_role, invalidate_cached_role
-from app.models import Profile
+from app.models import ChildProfile, Profile
 
 
 class ProfileRepository:
@@ -99,3 +99,24 @@ class ProfileRepository:
         await self.db.commit()
         invalidate_cached_role(profile_id)
         return True
+
+    async def get_child_by_id_and_parent(
+        self,
+        child_id: UUID,
+        parent_id: UUID,
+    ) -> ChildProfile | None:
+        result = await self.db.execute(
+            select(ChildProfile).where(
+                ChildProfile.Id == child_id,
+                ChildProfile.ParentId == parent_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def update_child(
+        self,
+        child: ChildProfile,
+    ) -> ChildProfile:
+        await self.db.commit()
+        await self.db.refresh(child)
+        return child

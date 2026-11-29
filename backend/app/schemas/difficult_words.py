@@ -48,6 +48,27 @@ class DifficultWordPracticeCompleteRequest(BaseModel):
     spoken_transcript: str | None = Field(default=None, max_length=160)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     audio_duration_ms: int | None = Field(default=None, ge=0, le=60_000)
+    voice_id: str | None = Field(default=None, max_length=100)
+    browser_transcript_unprompted: bool = False
+
+
+class DifficultWordPracticeEvaluateRequest(BaseModel):
+    request_id: UUID
+    normalized_word: str = Field(min_length=1, max_length=120)
+    display_text: str | None = Field(default=None, max_length=120)
+    audio_duration_ms: int | None = Field(default=None, ge=0, le=60_000)
+    audio_quality_status: str | None = Field(default=None, max_length=32)
+    browser_transcript: str | None = Field(default=None, max_length=160)
+    browser_confidence: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    browser_transcript_unprompted: bool = False
+    voice_id: str | None = Field(default=None, max_length=100)
+    evidence_word_ids: list[UUID] = Field(default_factory=list, max_length=50)
+    book_id: UUID | None = None
+    session_id: UUID | None = None
+    page_id: UUID | None = None
+    page_revision_id: UUID | None = None
+    word_id: UUID | None = None
+    context_phrase: str | None = Field(default=None, max_length=240)
 
 
 class DifficultWordProgressSummaryRead(BaseModel):

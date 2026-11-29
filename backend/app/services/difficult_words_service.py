@@ -17,9 +17,14 @@ from app.api.routes.reading import HistoryService
 from app.models import ReadingEvent
 from app.models.difficult_word_practice import DifficultWordPracticeAttempt
 from app.providers.elevenlabs_voice_provider import (
-    ElevenLabsVoiceProvider,
     Transcription,
     VoiceProviderError,
+)
+from app.providers.local_voice_provider import LocalTranscription
+from app.services.voice_orchestrator import (
+    VoiceOrchestrator,
+    VoicePolicyContext,
+    get_voice_orchestrator,
 )
 from app.repositories.difficult_words_repository import DifficultWordsRepository
 from app.schemas.difficult_words import (
@@ -56,6 +61,53 @@ UNUSABLE_AUDIO_QUALITY_STATUSES = {
 }
 
 _PUNCTUATION_STRIP_RE = re.compile(r"^[\W_]+|[\W_]+$", re.UNICODE)
+_DISPLAY_EDGE_PUNCT_RE = re.compile(
+    r'^[\s.,!?;:…“”"\'\‘\’\(\)\[\]\{\}«»—–\-]+|[\s.,!?;:…“”"\'\‘\’\(\)\[\]\{\}«»—–\-]+$',
+    re.UNICODE,
+)
+
+
+_MALE_VOICE_IDS = frozenset({
+    "local_central_quang_son",
+    "local_south_thien_minh",
+    "local_south_thai_son",
+    "local_north_thien_minh",
+    "google_standard_b",
+    "google_vi_vn_standard_b",
+    "google_wavenet_b",
+    "google_vi_vn_wavenet_b",
+    "google_neural2_d",
+    "google_vi_vn_neural2_d",
+})
+
+_MALE_VOICE_MARKERS = (
+    "quang_son",
+    "thien_minh",
+    "thai_son",
+    "standard_b",
+    "wavenet_b",
+    "neural2_d",
+    "_male",
+)
+
+
+def _is_male_voice(voice_id: str | None) -> bool:
+    """Return True when voice_id corresponds to a male voice preset."""
+    if not isinstance(voice_id, str) or not voice_id.strip():
+        return False
+    lowered = voice_id.strip().lower()
+    if lowered in _MALE_VOICE_IDS:
+        return True
+    return any(marker in lowered for marker in _MALE_VOICE_MARKERS)
+
+
+def clean_difficult_word_display_text(value: Any) -> str:
+    """Strip leading/trailing punctuation from display_text while preserving NFC Vietnamese tones and đ."""
+    if not isinstance(value, str):
+        return ""
+    nfc = unicodedata.normalize("NFC", value).strip()
+    stripped = _DISPLAY_EDGE_PUNCT_RE.sub("", nfc).strip()
+    return re.sub(r"\s+", " ", stripped)
 _NON_SPEECH_TAG_RE = re.compile(
     r"\[[^\]]*\]|\((?:tiếng|âm\s*thanh|nhạc|ồn|cười|ho|thở|applause|laughter|music|noise)[^)]*\)",
     re.UNICODE | re.IGNORECASE,
@@ -112,6 +164,10 @@ _ASSISTANT_BLEED_PHRASES = (
     "chính xác rồi",
     "con giỏi lắm",
     "máy chưa nghe",
+    "cô khen con",
+    "thầy khen con",
+    "cô chưa nghe",
+    "thầy chưa nghe",
 )
 
 
@@ -193,7 +249,7 @@ def classify_practice_transcript(
 
 
 def has_usable_practice_transcript(
-    transcription: Transcription,
+    transcription: Transcription | LocalTranscription,
 ) -> bool:
     """Conservative transcript gate matching frontend recognition-evidence rules."""
     if not tokenize_vietnamese_practice_text(transcription.text):
@@ -214,7 +270,9 @@ def has_usable_practice_transcript(
     return True
 
 
-def has_high_confidence_keyterm_result(transcription: Transcription) -> bool:
+def has_high_confidence_keyterm_result(
+    transcription: Transcription | LocalTranscription,
+) -> bool:
     words = [w for w in transcription.words or [] if w.get("type") in (None, "word")]
     if not words or not any(word.get("logprob") is not None for word in words):
         return False
@@ -235,24 +293,29 @@ def build_child_friendly_feedback(
     assessment_status: PracticeAssessmentStatusLiteral | None,
     practice_status: PracticeStatusLiteral,
     consecutive_correct_count: int,
+    voice_id: str | None = None,
 ) -> str | None:
     if assessment_status is None:
         return None
+    # Use "Thầy" for male voice, "Cô" for female/default
+    is_male = _is_male_voice(voice_id)
+    teacher_cap = "Thầy" if is_male else "Cô"
+    teacher_low = "thầy" if is_male else "cô"
     if assessment_status == "CORRECT":
         if practice_status == "COMPLETED":
-            return "Chính xác rồi! Con giỏi lắm!"
+            return f"Chính xác rồi! {teacher_cap} khen con giỏi lắm!"
         remaining = max(1, REQUIRED_CONSECUTIVE_CORRECT - consecutive_correct_count)
         return (
-            f"Giỏi lắm! Con đọc đúng từ này rồi! "
+            f"Giỏi lắm! {teacher_cap} nghe con đọc đúng từ này rồi! "
             f"Con hãy đọc đúng thêm {remaining} lần nữa để hoàn thành nhé!"
         )
     if assessment_status == "INCORRECT":
-        return "Con thử nghe lại phát âm mẫu và đọc chậm rãi một lần nữa nhé!"
+        return f"Con thử nghe lại phát âm mẫu của {teacher_low} và đọc chậm rãi một lần nữa nhé!"
     if assessment_status == "NO_CLEAR_AUDIO":
-        return "Máy chưa nghe rõ giọng của con. Con lại gần micro và thử lại nhé!"
+        return f"{teacher_cap} chưa nghe rõ giọng của con. Con lại gần micro và thử lại nhé!"
     if assessment_status == "ENGINE_ERROR":
-        return "Phần nhận diện giọng nói đang bận một chút. Con không bị tính sai đâu, mình thử lại sau nhé!"
-    return "Máy chưa nghe thật chắc chắn. Con không bị tính sai đâu, mình thử đọc lại nhé!"
+        return f"Phần nhận diện giọng nói đang bận một chút. {teacher_cap} không tính sai cho con đâu, mình thử lại sau nhé!"
+    return f"{teacher_cap} chưa nghe thật chắc chắn. {teacher_cap} không tính sai cho con đâu, mình thử đọc lại nhé!"
 
 
 def _ensure_utc(dt: datetime | None) -> datetime | None:
@@ -449,7 +512,7 @@ class _WordAccumulator:
         page_number: int | None = None,
         context_phrase: str | None = None,
     ) -> None:
-        cleaned = unicodedata.normalize("NFC", display_text).strip()
+        cleaned = clean_difficult_word_display_text(display_text)
         if cleaned:
             self.display_counter[cleaned] += 1
         seen_utc = _ensure_utc(seen_at)
@@ -486,11 +549,12 @@ class _WordAccumulator:
         self,
         progress: DifficultWordProgressSummaryRead,
     ) -> DifficultWordRead:
-        display_text = (
+        raw_display = (
             self.display_counter.most_common(1)[0][0]
             if self.display_counter
             else self.normalized_word
         )
+        display_text = clean_difficult_word_display_text(raw_display) or self.normalized_word
         difficulty_score = round(
             self.mispronunciation_count * 2.0
             + self.omission_count * 2.0
@@ -555,11 +619,13 @@ class DifficultWordsService:
         self,
         repository: DifficultWordsRepository,
         access: HistoryService,
-        voice_provider: ElevenLabsVoiceProvider | None = None,
+        voice_provider: VoiceOrchestrator | Any | None = None,
     ):
         self.repository = repository
         self.access = access
-        self.voice_provider = voice_provider or ElevenLabsVoiceProvider()
+        self.voice_provider = (
+            voice_provider if voice_provider is not None else get_voice_orchestrator()
+        )
 
     def _window_bounds(
         self,
@@ -680,7 +746,7 @@ class DifficultWordsService:
             attempt_no = meta.get("retry_attempt")
             attempt_num = attempt_no if type(attempt_no) is int and attempt_no >= 1 else 1
             raw_display = meta.get("target_word") or ((word_text_by_id or {}).get(event.WordId) if event.WordId else None) or norm
-            display_text = unicodedata.normalize("NFC", str(raw_display)).strip()[:120] or norm
+            display_text = clean_difficult_word_display_text(str(raw_display))[:120] or norm
             raw_recognized = meta.get("recognized_text")
             spoken_transcript = (
                 unicodedata.normalize("NFC", raw_recognized).strip()[:160]
@@ -1109,6 +1175,7 @@ class DifficultWordsService:
         *,
         persistence_backend: str | None = None,
         resolved_in_session: bool = False,
+        voice_id: str | None = None,
     ) -> DifficultWordPracticeAttemptRead:
         progress = compute_word_practice_progress(
             attempt.NormalizedWord, word_attempts
@@ -1146,6 +1213,7 @@ class DifficultWordsService:
                 attempt.AssessmentStatus,
                 progress.practice_status,
                 progress.consecutive_correct_count,
+                voice_id=voice_id,
             ),
             word_progress=progress,
             next_recommended_word=next_recommended_word,
@@ -1163,6 +1231,9 @@ class DifficultWordsService:
         browser_transcript: str | None = None,
         browser_confidence: float | None = None,
         context_phrase: str | None = None,
+        browser_transcript_unprompted: bool = False,
+        voice_id: str | None = None,
+        voice_policy: VoicePolicyContext | None = None,
     ) -> tuple[
         PracticeAssessmentStatusLiteral,
         PracticeRecognitionSourceLiteral,
@@ -1239,7 +1310,10 @@ class DifficultWordsService:
         exact_browser_read = (
             browser_status == "CORRECT"
             and valid_browser_conf is not None
-            and valid_browser_conf >= 0.9
+            and (
+                valid_browser_conf >= 0.9
+                or (browser_transcript_unprompted and valid_browser_conf >= 0.72)
+            )
             and _short_word_tokens(clean_browser_text) == _short_word_tokens(display_text)
         )
         if audio_quality_status in UNUSABLE_AUDIO_QUALITY_STATUSES and not (
@@ -1258,14 +1332,29 @@ class DifficultWordsService:
         spoken_transcript: str | None = None
         calibrated_confidence: float | None = None
 
+        effective_policy = voice_policy or VoicePolicyContext(
+            provider_mode="local_only",
+            allow_google_stt=False,
+        )
+
         try:
+            first_pass_kwargs: dict[str, Any] = {
+                "audio": audio_bytes,
+                "filename": filename or "practice.webm",
+                "content_type": effective_content_type,
+                "language_code": "vi",
+            }
+            if isinstance(self.voice_provider, VoiceOrchestrator):
+                first_pass_kwargs["policy"] = VoicePolicyContext(
+                    provider_mode=effective_policy.provider_mode,
+                    allow_google_stt=effective_policy.allow_google_stt,
+                    session_id=effective_policy.session_id,
+                    page_id=effective_policy.page_id,
+                    turn_id=effective_policy.turn_id,
+                    source="difficult_word_practice",
+                )
             first_pass = await asyncio.wait_for(
-                self.voice_provider.transcribe(
-                    audio=audio_bytes,
-                    filename=filename or "practice.webm",
-                    content_type=effective_content_type,
-                    language_code="vi",
-                ),
+                self.voice_provider.transcribe(**first_pass_kwargs),
                 timeout=7,
             )
             first_text = unicodedata.normalize("NFC", first_pass.text).strip()[:160]
@@ -1319,14 +1408,24 @@ class DifficultWordsService:
             )
             if should_retry_with_keyterm:
                 try:
+                    second_pass_kwargs: dict[str, Any] = {
+                        "audio": audio_bytes,
+                        "filename": filename or "practice.webm",
+                        "content_type": effective_content_type,
+                        "language_code": "vi",
+                        "keyterms": [display_text],
+                    }
+                    if isinstance(self.voice_provider, VoiceOrchestrator):
+                        second_pass_kwargs["policy"] = VoicePolicyContext(
+                            provider_mode=effective_policy.provider_mode,
+                            allow_google_stt=effective_policy.allow_google_stt,
+                            session_id=effective_policy.session_id,
+                            page_id=effective_policy.page_id,
+                            turn_id=effective_policy.turn_id,
+                            source="difficult_word_practice_keyterm",
+                        )
                     second_pass = await asyncio.wait_for(
-                        self.voice_provider.transcribe(
-                            audio=audio_bytes,
-                            filename=filename or "practice.webm",
-                            content_type=effective_content_type,
-                            language_code="vi",
-                            keyterms=[display_text],
-                        ),
+                        self.voice_provider.transcribe(**second_pass_kwargs),
                         timeout=3,
                     )
                     second_text = unicodedata.normalize("NFC", second_pass.text).strip()[:160]
@@ -1381,8 +1480,8 @@ class DifficultWordsService:
         normalized_word = normalize_vietnamese_practice_word(payload.normalized_word)
         if not normalized_word:
             raise HTTPException(status_code=422, detail="INVALID_PRACTICE_WORD")
-        display_text = unicodedata.normalize(
-            "NFC", (payload.display_text or payload.normalized_word).strip()
+        display_text = clean_difficult_word_display_text(
+            payload.display_text or payload.normalized_word
         )[:120]
         if not display_text:
             display_text = normalized_word
@@ -1500,7 +1599,9 @@ class DifficultWordsService:
         next_word = await self._next_recommended_word(
             child_id, actor_id, saved.NormalizedWord
         )
-        return self._to_attempt_read(saved, word_attempts, next_word)
+        return self._to_attempt_read(
+            saved, word_attempts, next_word, voice_id=payload.voice_id
+        )
 
     async def evaluate_audio_attempt(
         self,
@@ -1516,6 +1617,11 @@ class DifficultWordsService:
         audio_quality_status: str | None = None,
         browser_transcript: str | None = None,
         browser_confidence: float | None = None,
+        browser_transcript_unprompted: bool = False,
+        voice_id: str | None = None,
+        voice_policy: VoicePolicyContext | None = None,
+        provider_mode: str | None = None,
+        allow_google_stt: bool = False,
     ) -> DifficultWordPracticeAttemptRead:
         await self.access.require_child(child_id, actor_id)
         await self._require_storage_ready()
@@ -1535,7 +1641,9 @@ class DifficultWordsService:
                 next_word = await self._next_recommended_word(
                     child_id, actor_id, attempt.NormalizedWord
                 )
-                return self._to_attempt_read(attempt, word_attempts, next_word)
+                return self._to_attempt_read(
+                    attempt, word_attempts, next_word, voice_id=voice_id
+                )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="DIFFICULT_WORD_ATTEMPT_ALREADY_COMPLETED",
@@ -1546,6 +1654,15 @@ class DifficultWordsService:
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="EMPTY_AUDIO",
             )
+
+        resolved_policy = voice_policy or VoicePolicyContext(
+            provider_mode=(
+                "local_with_google_fallback"
+                if provider_mode == "local_with_google_fallback"
+                else "local_only"
+            ),
+            allow_google_stt=bool(allow_google_stt),
+        )
 
         (
             resolved_status,
@@ -1560,6 +1677,9 @@ class DifficultWordsService:
             audio_quality_status=audio_quality_status,
             browser_transcript=browser_transcript,
             browser_confidence=browser_confidence,
+            browser_transcript_unprompted=browser_transcript_unprompted,
+            voice_id=voice_id,
+            voice_policy=resolved_policy,
         )
 
         now = datetime.now(timezone.utc)
@@ -1580,7 +1700,9 @@ class DifficultWordsService:
         next_word = await self._next_recommended_word(
             child_id, actor_id, saved.NormalizedWord
         )
-        return self._to_attempt_read(saved, word_attempts, next_word)
+        return self._to_attempt_read(
+            saved, word_attempts, next_word, voice_id=voice_id
+        )
 
     async def evaluate_word_direct(
         self,
@@ -1597,6 +1719,11 @@ class DifficultWordsService:
         audio_quality_status: str | None = None,
         browser_transcript: str | None = None,
         browser_confidence: float | None = None,
+        browser_transcript_unprompted: bool = False,
+        voice_id: str | None = None,
+        voice_policy: VoicePolicyContext | None = None,
+        provider_mode: str | None = None,
+        allow_google_stt: bool = False,
         evidence_word_ids: list[UUID] | None = None,
         book_id: UUID | None = None,
         session_id: UUID | None = None,
@@ -1611,9 +1738,10 @@ class DifficultWordsService:
         norm = normalize_vietnamese_practice_word(normalized_word)
         if not norm:
             raise HTTPException(status_code=422, detail="INVALID_PRACTICE_WORD")
-        clean_display = unicodedata.normalize(
-            "NFC", (display_text or normalized_word).strip()
-        )[:120] or norm
+        clean_display = (
+            clean_difficult_word_display_text(display_text or normalized_word)[:120]
+            or norm
+        )
 
         await self.repository.lock_practice_request(child_id, request_id)
         storage_ready = await self.repository.is_practice_storage_ready()
@@ -1626,7 +1754,9 @@ class DifficultWordsService:
                     child_id, actor_id, normalized_word=norm
                 )
                 next_word = await self._next_recommended_word(child_id, actor_id, norm)
-                return self._to_attempt_read(existing, word_attempts, next_word)
+                return self._to_attempt_read(
+                    existing, word_attempts, next_word, voice_id=voice_id
+                )
 
         find_retry = getattr(self.repository, "find_retry_event_by_request", None)
         if callable(find_retry):
@@ -1647,6 +1777,7 @@ class DifficultWordsService:
                         next_word,
                         persistence_backend="READING_EVENT",
                         resolved_in_session=matching.AssessmentStatus == "CORRECT",
+                        voice_id=voice_id,
                     )
 
         resolve_fn = getattr(self.repository, "resolve_retry_target", None)
@@ -1669,6 +1800,18 @@ class DifficultWordsService:
                 detail="DIFFICULT_WORD_PRACTICE_STORAGE_UNAVAILABLE",
             )
 
+        resolved_policy = voice_policy or VoicePolicyContext(
+            provider_mode=(
+                "local_with_google_fallback"
+                if provider_mode == "local_with_google_fallback"
+                else "local_only"
+            ),
+            allow_google_stt=bool(allow_google_stt),
+            session_id=str(session_id) if session_id else None,
+            page_id=str(page_id) if page_id else None,
+            turn_id=str(request_id),
+        )
+
         (
             resolved_status,
             resolved_source,
@@ -1683,6 +1826,9 @@ class DifficultWordsService:
             browser_transcript=browser_transcript,
             browser_confidence=browser_confidence,
             context_phrase=context_phrase,
+            browser_transcript_unprompted=browser_transcript_unprompted,
+            voice_id=voice_id,
+            voice_policy=resolved_policy,
         )
 
         now = datetime.now(timezone.utc)
@@ -1816,6 +1962,7 @@ class DifficultWordsService:
             next_word,
             persistence_backend=backend_label,
             resolved_in_session=bool(saved_event_row is not None and resolved_status == "CORRECT"),
+            voice_id=voice_id,
         )
 
     async def practice_history(
@@ -1849,7 +1996,10 @@ class DifficultWordsService:
                 DifficultWordPracticeHistoryItemRead(
                     attempt_id=row.Id,
                     normalized_word=row.NormalizedWord,
-                    display_text=row.DisplayText,
+                    display_text=(
+                        clean_difficult_word_display_text(row.DisplayText)
+                        or row.NormalizedWord
+                    ),
                     attempt_number=row.AttemptNumber,
                     state=row.State,
                     assessment_status=row.AssessmentStatus,

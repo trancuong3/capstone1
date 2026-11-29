@@ -347,3 +347,119 @@ export function computeUniversalPageWordLayout(
 
   return { mode, entries };
 }
+
+export interface PageTtsSentenceSlice {
+  readonly text: string;
+  readonly words: string[];
+  readonly wordIndices: number[];
+}
+
+export interface StructuredPageTtsScript {
+  readonly mode: PageReflowMode;
+  readonly text: string;
+  readonly structuredText: string;
+  readonly words: string[];
+  readonly sentences: PageTtsSentenceSlice[];
+}
+
+export type BookPageForTts = Pick<ReadingPageDTO, "words"> & {
+  readonly text?: string | null;
+  readonly paragraph_start_line_indices?: readonly number[];
+  readonly indented_line_indices?: readonly number[];
+};
+
+/**
+ * Builds a prosody-preserving structured TTS script from `computeUniversalPageWordLayout(page)`
+ * so titles, poetry verses (`mode === "poetry"`), dialogue turns, and paragraphs keep real `\n`
+ * pauses while preserving exact 1-to-1 OCR word indices for karaoke highlighting.
+ */
+export function buildStructuredPageTtsScript(
+  page: BookPageForTts,
+): StructuredPageTtsScript {
+  const layout = computeUniversalPageWordLayout(page as ReadingPageDTO);
+  if (!layout.entries.length) {
+    const raw = (page.text ?? "").normalize("NFC").trim();
+    const fallbackWords = raw ? (raw.match(/\S+/gu) ?? []) : [];
+    return {
+      mode: layout.mode,
+      text: raw,
+      structuredText: raw,
+      words: fallbackWords,
+      sentences: fallbackWords.length
+        ? [
+            {
+              text: raw,
+              words: fallbackWords,
+              wordIndices: fallbackWords.map((_, idx) => idx),
+            },
+          ]
+        : [],
+    };
+  }
+
+  const allWords: string[] = [];
+  const textParts: string[] = [];
+  const sentences: PageTtsSentenceSlice[] = [];
+
+  let curWords: string[] = [];
+  let curIndices: number[] = [];
+  let curTextParts: string[] = [];
+
+  const flushSlice = () => {
+    if (!curWords.length) return;
+    sentences.push({
+      text: curTextParts.join("").trim(),
+      words: curWords,
+      wordIndices: curIndices,
+    });
+    curWords = [];
+    curIndices = [];
+    curTextParts = [];
+  };
+
+  for (let i = 0; i < layout.entries.length; i += 1) {
+    const entry = layout.entries[i];
+    const token = entry.word.text.trim().normalize("NFC");
+    if (!token) continue;
+
+    if (i > 0) {
+      if (entry.breakCount >= 2) {
+        flushSlice();
+        textParts.push("\n\n");
+      } else if (entry.breakCount === 1) {
+        if (layout.mode !== "poetry" || curWords.length >= 12) {
+          flushSlice();
+        } else if (curWords.length > 0) {
+          curTextParts.push("\n");
+        }
+        textParts.push("\n");
+      } else {
+        textParts.push(" ");
+        if (curWords.length > 0) {
+          curTextParts.push(" ");
+        }
+      }
+    }
+
+    allWords.push(token);
+    textParts.push(token);
+    curWords.push(token);
+    curIndices.push(entry.index);
+    curTextParts.push(token);
+
+    if (SENTENCE_END_RE.test(token)) {
+      flushSlice();
+    }
+  }
+
+  flushSlice();
+
+  const structuredText = textParts.join("");
+  return {
+    mode: layout.mode,
+    text: structuredText,
+    structuredText,
+    words: allWords,
+    sentences,
+  };
+}

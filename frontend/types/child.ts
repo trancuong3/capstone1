@@ -21,6 +21,16 @@ export interface ChildProfileCreateDTO {
 export interface ChildProfilePatchDTO {
   alias: string;
   grade: number;
+  settings?: Record<string, unknown>;
+}
+
+export interface ChildVoiceSettingsPatchDTO {
+  voice_id?: string | null;
+  speed?: number;
+  region?: "north" | "central" | "south";
+  provider_mode?: "local_only" | "local_with_google_fallback";
+  allow_google_tts?: boolean;
+  allow_google_stt?: boolean;
 }
 
 export function isChildGrade(value: number): boolean {

@@ -45,6 +45,8 @@ class TimedSpeechRequest(BaseModel):
     """Words of one page, in reading order. Timings are returned per word."""
 
     words: list[str] = Field(min_length=1, max_length=MAX_TIMED_WORDS)
+    structured_text: str | None = Field(default=None, max_length=6000)
+    redact_quiz_blanks: bool = False
     voice_id: str | None = Field(default=None, min_length=1, max_length=100)
     speed: float = Field(
         default=1.0, ge=MIN_SPEED, le=MAX_SPEED, allow_inf_nan=False
@@ -65,6 +67,15 @@ class TimedSpeechRequest(BaseModel):
                 "each word must be a non-empty token without whitespace"
             )
         return words
+
+    @field_validator("structured_text")
+    @classmethod
+    def normalize_structured_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.replace("\r\n", "\n").replace("\r", "\n")
+        normalized = unicodedata.normalize("NFC", cleaned).strip()
+        return normalized or None
 
     @field_validator("voice_id")
     @classmethod

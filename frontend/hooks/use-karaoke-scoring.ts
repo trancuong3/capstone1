@@ -7,6 +7,7 @@ import {
   type SingingRecognizer as Recognition,
   type SingingRecognitionProvider,
 } from "@/lib/karaoke/recognition-provider";
+import * as localSpeechRecognitionModule from "@/lib/reading/local-segment-speech-recognition";
 import { CaptureWindows } from "@/lib/karaoke/recognition-capture";
 import {
   LiveSingingAttempt,
@@ -102,6 +103,7 @@ class KaraokeMicSession {
   private drainingSlice = false;
   private windows: CaptureWindows | null = null;
   private lineEnds: number[] = [];
+  private activeKeyterms: string[] = [];
   private attempt: LiveSingingAttempt | null = null;
   private practiceLyrics: KaraokeLyrics | null = null;
   private getTime: () => number = () => 0;
@@ -218,6 +220,23 @@ class KaraokeMicSession {
     this.lineEnds = lyrics.lines.flatMap((line) =>
       line.end_ms === null ? [] : [line.end_ms],
     );
+    const seenTerms = new Set<string>();
+    const nextKeyterms: string[] = [];
+    for (const line of lines) {
+      const rawWords = line.syllables?.length
+        ? line.syllables.map((syl) => syl.text)
+        : (line.text ?? "").split(/\s+/u);
+      for (const raw of rawWords) {
+        const clean = raw.trim();
+        if (clean && !seenTerms.has(clean)) {
+          seenTerms.add(clean);
+          nextKeyterms.push(clean);
+          if (nextKeyterms.length >= 30) break;
+        }
+      }
+      if (nextKeyterms.length >= 30) break;
+    }
+    this.activeKeyterms = nextKeyterms;
     if (lineId) {
       if (!this.savedSong) {
         const status = this.snapshot.status;
@@ -359,7 +378,11 @@ class KaraokeMicSession {
       return;
     }
     try {
-      const recognition = this.provider.create();
+      const recognition = this.provider.create(
+        this.activeKeyterms.length
+          ? { keyterms: this.activeKeyterms }
+          : undefined,
+      );
       if (!recognition) throw new Error("Recognition unavailable");
       const windows = new CaptureWindows(this.getTime, this.trackInput);
       let capturing = false;
@@ -401,7 +424,9 @@ class KaraokeMicSession {
             );
           }
           this.update("listening");
-          if (this.trackInput) this.scheduleSlice(recognition, windows);
+          if (this.trackInput && !recognition.isLocalSegmentRecognition) {
+            this.scheduleSlice(recognition, windows);
+          }
         }
       };
       recognition.onresult = (event) => {
@@ -546,10 +571,13 @@ class KaraokeMicSession {
     clearInterval(this.sliceClock);
     clearTimeout(this.timer);
     const ending = this.recognition;
+    const drainTimeoutMs = ending.isLocalSegmentRecognition
+      ? 4_200
+      : finalWaitMs;
     this.timer = setTimeout(() => {
       if (this.recognition === ending && this.snapshot.status === "finishing")
         this.complete();
-    }, finalWaitMs);
+    }, drainTimeoutMs);
     try {
       if (!this.drainingSlice) this.recognition.stop();
       this.closeStream();
@@ -575,6 +603,19 @@ export function useKaraokeScoring(
     serverSupported,
   );
   useEffect(() => session.reset, [session, lyrics]);
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.AudioContext === "function" &&
+      !/jsdom/i.test(window.navigator?.userAgent ?? "")
+    ) {
+      (
+        localSpeechRecognitionModule as {
+          warmLocalSpeechResources?: (stream?: MediaStream | null) => void;
+        }
+      ).warmLocalSpeechResources?.();
+    }
+  }, []);
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") session.reset();

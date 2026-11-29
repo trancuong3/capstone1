@@ -90,12 +90,28 @@ export function classifyShortWordFailureLabel(
   return null;
 }
 
+import {
+  getEffectiveVoiceId,
+} from "@/lib/reading/session-voice-lock";
+import {
+  adaptTextToTeacherPersona,
+  resolveVoiceGender,
+} from "@/lib/reading/voice-persona";
+
+/**
+ * Voice prompts adapted dynamically to the active voice gender (Cô vs Thầy).
+ */
+function _adaptPrompt(text: string): string {
+  const voiceId = getEffectiveVoiceId();
+  return adaptTextToTeacherPersona(text, resolveVoiceGender(voiceId));
+}
+
 export const VOICE_PROMPTS = {
-  introWord: (word: string) => `Bé hãy đọc từ ${word} nhé.`,
-  correctPraise: () => "Chính xác rồi! Con giỏi lắm!",
+  introWord: (word: string) => _adaptPrompt(`Bé hãy đọc từ ${word} nhé.`),
+  correctPraise: () => _adaptPrompt("Chính xác rồi! Con giỏi lắm!"),
   retryGentle: (word: string) =>
-    `Mình chưa nghe rõ. Con đọc lại từ ${word} một lần nhé!`,
-  incorrectGentle: (word: string) => `Con nghe lại rồi đọc theo nhé: ${word}.`,
+    _adaptPrompt(`Cô chưa nghe rõ. Con đọc lại từ ${word} một lần nhé!`),
+  incorrectGentle: (word: string) => _adaptPrompt(`Con nghe cô đọc rồi đọc theo nhé: ${word}.`),
   technicalFallback: () => "Máy đang bận một chút, con thử lại nhé!",
 } as const;
 

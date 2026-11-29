@@ -1,20 +1,34 @@
 "use client";
 
 import { ArrowLeft, Mic, RefreshCw, Sparkles, Volume2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
+import { PaginationBar } from "@/components/common/pagination-bar";
 import { SelectField } from "@/components/common/select-field";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
+import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { ChildSelector } from "@/components/reports/child-selector";
 import { DifficultWordBookCard } from "@/components/reports/difficult-word-book-card";
 import { DifficultWordPracticePanel } from "@/components/reports/difficult-word-practice-panel";
 import { ReportPageHeader } from "@/components/reports/report-page-header";
 import { useReportServices } from "@/hooks/use-report-services";
+import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { groupDifficultWordsByBook } from "@/lib/api/difficult-word-service";
 import { isServiceError } from "@/lib/api/service-error";
+import {
+  getActiveSessionVoiceLock,
+  getSessionVoiceLock,
+  lockSessionVoice,
+  releaseSessionVoiceLock,
+  resolveGlobalVoiceTarget,
+  setActiveVoiceSession,
+  subscribeVoicePolicy,
+  syncActiveChildVoiceProfile,
+} from "@/lib/reading/session-voice-lock";
+import { subscribeSpeechPreferences } from "@/lib/reading/speech-preferences";
 import {
   createCalendarWindow,
   currentDateInReportTimezone,
@@ -50,11 +64,16 @@ export function DifficultWordsScreen({
   readonly requestedPracticeWord?: string;
 }) {
   const { childService, difficultWordService } = useReportServices();
+  const speechPlayer = useSpeechPlayer();
   const [requestKey, setRequestKey] = useState(0);
   const [periodDays, setPeriodDays] = useState<number>(
     DIFFICULT_WORD_DEFAULT_DAYS,
   );
   const [statusFilter, setStatusFilter] = useState<StatusFilterValue>("ALL");
+  const [bookGroupPage, setBookGroupPage] = useState(1);
+  const BOOK_GROUPS_PAGE_SIZE = 6;
+  const loadRequestIdRef = useRef(0);
+  const mountedRef = useRef(true);
   const routeSelectionKey = `${requestedChildId ?? ""}|${requestedPracticeWord ?? ""}`;
   const [practiceSelection, setPracticeSelection] = useState<{
     readonly routeKey: string;
@@ -105,13 +124,23 @@ export function DifficultWordsScreen({
   const [state, setState] = useState<WordsState>({ status: "loading" });
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadRequestIdRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
+    const requestId = ++loadRequestIdRef.current;
     async function load(): Promise<void> {
       setState({ status: "loading" });
       try {
         const children = await childService.list();
         if (children.length === 0) {
-          if (active) setState({ status: "no-children" });
+          if (active && requestId === loadRequestIdRef.current)
+            setState({ status: "no-children" });
           return;
         }
         const child = requestedChildId
@@ -121,9 +150,12 @@ export function DifficultWordsScreen({
           child.id,
           createCalendarWindow(currentDateInReportTimezone(), periodDays),
         );
-        if (active) setState({ status: "ready", children, child, words });
+        if (active && requestId === loadRequestIdRef.current) {
+          setBookGroupPage(1);
+          setState({ status: "ready", children, child, words });
+        }
       } catch (error) {
-        if (active)
+        if (active && requestId === loadRequestIdRef.current)
           setState({
             status:
               isServiceError(error) && error.status === 404
@@ -138,6 +170,7 @@ export function DifficultWordsScreen({
     void load();
     return () => {
       active = false;
+      loadRequestIdRef.current += 1;
     };
   }, [
     childService,
@@ -182,13 +215,18 @@ export function DifficultWordsScreen({
 
   const refreshWordsSilently = useCallback(async () => {
     if (state.status !== "ready") return;
+    const childId = state.child.id;
+    const requestId = ++loadRequestIdRef.current;
     try {
       const words = await difficultWordService.list(
-        state.child.id,
+        childId,
         createCalendarWindow(currentDateInReportTimezone(), periodDays),
       );
+      if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
       setState((current) =>
-        current.status === "ready" ? { ...current, words } : current,
+        current.status === "ready" && current.child.id === childId
+          ? { ...current, words }
+          : current,
       );
     } catch {
       // Giữ nguyên state hiện tại nếu background refresh tạm gián đoạn.
@@ -253,6 +291,95 @@ export function DifficultWordsScreen({
       null
     );
   }, [state]);
+
+  const readyChildId = state.status === "ready" ? state.child.id : null;
+  const readyChildSettings =
+    state.status === "ready" ? state.child.settings : null;
+
+  useEffect(() => {
+    if (!readyChildId) return;
+    syncActiveChildVoiceProfile(readyChildId, readyChildSettings);
+    const lockId = `practice_${readyChildId}`;
+    lockSessionVoice(lockId, { forceUpdate: true });
+    setActiveVoiceSession(lockId);
+
+    const refreshLock = () => {
+      const target = resolveGlobalVoiceTarget();
+      const current = getSessionVoiceLock(lockId);
+      if (
+        !current ||
+        current.voiceId !== target.voiceId ||
+        current.region !== target.region ||
+        current.provider !== target.provider ||
+        current.modelVersion !== target.modelVersion ||
+        Math.abs(current.speed - target.speed) > 0.0005
+      ) {
+        lockSessionVoice(lockId, { forceUpdate: true });
+        return;
+      }
+      if (getActiveSessionVoiceLock()?.sessionId !== lockId) {
+        setActiveVoiceSession(lockId);
+      }
+    };
+    const unsubSpeech = subscribeSpeechPreferences(refreshLock);
+    const unsubPolicy = subscribeVoicePolicy(refreshLock);
+
+    return () => {
+      unsubSpeech();
+      unsubPolicy();
+      speechPlayer.stop();
+      setActiveVoiceSession(null);
+      releaseSessionVoiceLock(lockId);
+    };
+  }, [readyChildId, readyChildSettings, speechPlayer]);
+
+  useEffect(() => {
+    if (!readyChildId || selectedPracticeWord) return;
+    const lockId = `practice_${readyChildId}`;
+    lockSessionVoice(lockId, { forceUpdate: true });
+    setActiveVoiceSession(lockId);
+  }, [readyChildId, selectedPracticeWord]);
+
+  useEffect(() => {
+    if (state.status !== "ready" || selectedPracticeWord) return;
+    const initialTargets = [
+      ...(firstPendingGlobalWord ? [firstPendingGlobalWord] : []),
+      ...practiceQueueWords.slice(0, 2),
+    ];
+    const seen = new Set<string>();
+    for (const item of initialTargets) {
+      if (seen.has(item.display_text)) continue;
+      seen.add(item.display_text);
+      void speechPlayer
+        .prefetch?.(item.display_text, { wordSample: true })
+        ?.catch?.(() => undefined);
+      if (seen.size >= 2) break;
+    }
+  }, [
+    firstPendingGlobalWord,
+    practiceQueueWords,
+    selectedPracticeWord,
+    speechPlayer,
+    state.status,
+  ]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleBackground = () => {
+      speechPlayer.stop();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        speechPlayer.stop();
+      }
+    };
+    window.addEventListener("viread:android-background", handleBackground);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("viread:android-background", handleBackground);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [speechPlayer]);
 
   if (state.status === "loading")
     return (
@@ -332,14 +459,23 @@ export function DifficultWordsScreen({
     <section className="mx-auto flex w-full max-w-[1160px] flex-col gap-5">
       <ReportPageHeader
         action={
-          <ButtonLink
-            className="sm:w-auto"
-            href={`/reports?childId=${encodeURIComponent(state.child.id)}`}
-            variant="secondary"
-          >
-            <ArrowLeft aria-hidden="true" className="size-5" />
-            Báo cáo
-          </ButtonLink>
+          <div className="flex flex-wrap items-center gap-2">
+            <ReadingVoiceSettings
+              compact
+              fallbackNotice={speechPlayer.fallbackNotice ?? null}
+              isPreviewing={Boolean(speechPlayer.isPlaying)}
+              onPreview={(sample) => speechPlayer.play(sample)}
+              onStopPreview={() => speechPlayer.stop()}
+            />
+            <ButtonLink
+              className="sm:w-auto"
+              href={`/reports?childId=${encodeURIComponent(state.child.id)}`}
+              variant="secondary"
+            >
+              <ArrowLeft aria-hidden="true" className="size-5" />
+              Báo cáo
+            </ButtonLink>
+          </div>
         }
         description={`Tổng hợp theo từng cuốn sách trong ${periodDays} ngày gần nhất; bé chỉ cần đọc đúng một lần rõ tiếng để hoàn thành từ.`}
         eyebrow="Cùng luyện mỗi ngày"
@@ -400,9 +536,10 @@ export function DifficultWordsScreen({
             <SelectField
               aria-label="Lọc theo trạng thái luyện"
               label="Trạng thái luyện"
-              onChange={(event) =>
-                setStatusFilter(event.target.value as StatusFilterValue)
-              }
+              onChange={(event) => {
+                setStatusFilter(event.target.value as StatusFilterValue);
+                setBookGroupPage(1);
+              }}
               value={statusFilter}
             >
               <option value="ALL">Tất cả trạng thái</option>
@@ -482,20 +619,43 @@ export function DifficultWordsScreen({
               title="Không có từ phù hợp bộ lọc"
             />
           ) : (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-              {bookGroups.map((group) => (
-                <DifficultWordBookCard
-                  group={group}
-                  key={group.key}
-                  onSelectWord={(target) =>
-                    openPracticeSession(target.normalized_word, group.key, true)
-                  }
-                  onStartBookPractice={(target) =>
-                    openPracticeSession(target.normalized_word, group.key, true)
-                  }
-                />
-              ))}
-            </div>
+            <>
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                {bookGroups
+                  .slice(
+                    (bookGroupPage - 1) * BOOK_GROUPS_PAGE_SIZE,
+                    bookGroupPage * BOOK_GROUPS_PAGE_SIZE,
+                  )
+                  .map((group) => (
+                    <DifficultWordBookCard
+                      group={group}
+                      key={group.key}
+                      onSelectWord={(target) =>
+                        openPracticeSession(
+                          target.normalized_word,
+                          group.key,
+                          true,
+                        )
+                      }
+                      onStartBookPractice={(target) =>
+                        openPracticeSession(
+                          target.normalized_word,
+                          group.key,
+                          true,
+                        )
+                      }
+                    />
+                  ))}
+              </div>
+              <PaginationBar
+                ariaLabel="Phân trang nhóm sách từ cần luyện"
+                itemLabel="cuốn sách"
+                onPageChange={setBookGroupPage}
+                page={bookGroupPage}
+                pageSize={BOOK_GROUPS_PAGE_SIZE}
+                total={bookGroups.length}
+              />
+            </>
           )}
         </>
       )}

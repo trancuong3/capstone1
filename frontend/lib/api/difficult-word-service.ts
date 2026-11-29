@@ -284,6 +284,15 @@ export function createDifficultWordService(): DifficultWordService {
       if (input.browser_confidence != null) {
         form.append("browser_confidence", String(input.browser_confidence));
       }
+      if (input.browser_transcript_unprompted != null) {
+        form.append(
+          "browser_transcript_unprompted",
+          String(Boolean(input.browser_transcript_unprompted)),
+        );
+      }
+      if (input.voice_id) {
+        form.append("voice_id", input.voice_id);
+      }
       return requestApi(
         `/system/difficult-words/${encodeURIComponent(childId)}/practice/${encodeURIComponent(attemptId)}/evaluate-audio`,
         practiceAttemptSchema,
@@ -329,6 +338,15 @@ export function createDifficultWordService(): DifficultWordService {
       }
       if (input.browser_confidence != null) {
         form.append("browser_confidence", String(input.browser_confidence));
+      }
+      if (input.browser_transcript_unprompted != null) {
+        form.append(
+          "browser_transcript_unprompted",
+          String(Boolean(input.browser_transcript_unprompted)),
+        );
+      }
+      if (input.voice_id) {
+        form.append("voice_id", input.voice_id);
       }
       if (input.book_id) form.append("book_id", input.book_id);
       if (input.session_id) form.append("session_id", input.session_id);

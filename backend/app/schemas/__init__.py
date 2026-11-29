@@ -7,6 +7,7 @@ from .profile import (
     ChildProfileCreate,
     ChildProfileResponse,
     ChildProfileUpdate,
+    ChildVoiceSettingsUpdate,
     ProfileUpdate,
 )
 

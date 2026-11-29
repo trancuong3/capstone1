@@ -9,6 +9,7 @@ import {
 } from "@/lib/reading/session-voice-lock";
 import { setSynthesizedAudioMeta } from "@/lib/reading/synthesized-audio-meta";
 import {
+  markLocalTtsWorkerReady,
   recordSttEngineUsage,
   recordTtsEngineUsage,
 } from "@/lib/reading/voice-engine-status";
@@ -18,6 +19,65 @@ import { getApiBaseUrl } from "@/lib/supabase/config";
 
 const safeMessage =
   "Chức năng giọng nói trên máy đang chưa sẵn sàng. Ba mẹ và bé vui lòng thử lại nhé.";
+
+export const VOICE_AUTH_TOKEN_TTL_MS = 15_000;
+
+interface CachedAuthTokenEntry {
+  readonly token: string;
+  readonly expiresAt: number;
+}
+
+let sharedAuthToken: CachedAuthTokenEntry | null = null;
+let sharedAuthListenerAttached = false;
+
+export function getCachedVoiceAccessToken(): string | null {
+  if (!sharedAuthToken) return null;
+  if (Date.now() >= sharedAuthToken.expiresAt) {
+    sharedAuthToken = null;
+    return null;
+  }
+  return sharedAuthToken.token;
+}
+
+export function cacheVoiceAccessToken(
+  token: string,
+  sessionExpiresAtSec?: number | null,
+): void {
+  const now = Date.now();
+  const maxByJwt =
+    typeof sessionExpiresAtSec === "number" && sessionExpiresAtSec > 0
+      ? Math.max(0, sessionExpiresAtSec * 1000 - 5_000)
+      : now + VOICE_AUTH_TOKEN_TTL_MS;
+  const expiresAt = Math.min(now + VOICE_AUTH_TOKEN_TTL_MS, maxByJwt);
+  if (expiresAt > now) {
+    sharedAuthToken = { token, expiresAt };
+  }
+}
+
+export function invalidateSpeechTokenCache(): void {
+  sharedAuthToken = null;
+}
+
+function attachAuthInvalidationListenerIfSupported(supabase: {
+  auth?: {
+    onAuthStateChange?: (callback: () => void) => unknown;
+  };
+}): boolean {
+  if (typeof supabase.auth?.onAuthStateChange !== "function") {
+    return false;
+  }
+  if (!sharedAuthListenerAttached) {
+    sharedAuthListenerAttached = true;
+    try {
+      supabase.auth.onAuthStateChange(() => {
+        invalidateSpeechTokenCache();
+      });
+    } catch {
+      sharedAuthListenerAttached = false;
+    }
+  }
+  return true;
+}
 
 const wordTimestampSchema = z.object({
   text: z.string(),
@@ -74,10 +134,27 @@ export interface TextToSpeechOptions {
   readonly voiceId?: string;
   readonly speed?: number;
   readonly wordSample?: boolean;
+  readonly redactQuizBlanks?: boolean;
   readonly providerMode?: VoiceProviderMode;
   readonly allowGoogleTts?: boolean;
   readonly sessionId?: string | null;
   readonly timeoutMs?: number;
+}
+
+export interface SynthesizedPcmStream {
+  readonly stream: ReadableStream<Uint8Array>;
+  readonly sampleRate: number;
+  readonly resolvedVoiceId: string | null;
+  readonly usedFallbackVoice: boolean;
+  readonly region: string | null;
+  readonly modelVersion: string | null;
+}
+
+export interface VoicePrewarmOptions {
+  readonly voiceId?: string | null;
+  readonly speed?: number;
+  readonly texts?: readonly string[];
+  readonly signal?: AbortSignal;
 }
 
 export interface PhonicsStepTiming {
@@ -122,10 +199,15 @@ export interface SpeechToTextOptions {
 
 export interface SpeechService {
   synthesize(text: string, options?: TextToSpeechOptions): Promise<Blob>;
+  synthesizePcmStream?(
+    text: string,
+    options?: TextToSpeechOptions,
+  ): Promise<SynthesizedPcmStream | null>;
   synthesizePhonics?(
     steps: readonly SynthesizePhonicsStepInput[],
     options?: TextToSpeechOptions,
   ): Promise<SynthesizedPhonicsSpeech>;
+  prewarm?(options?: VoicePrewarmOptions): Promise<void>;
   transcribe(
     audio: Blob,
     options?: SpeechToTextOptions,
@@ -224,80 +306,6 @@ function failure(
   });
 }
 
-async function accessToken(
-  capabilityCode: "STT_UNAVAILABLE" | "TTS_UNAVAILABLE",
-) {
-  try {
-    const supabase = createBrowserSupabaseClient();
-    const { error: initializationError } = await supabase.auth.initialize();
-    if (initializationError) throw failure(capabilityCode, 401);
-
-    const { data, error } = await supabase.auth.getSession();
-    if (error || !data.session?.access_token)
-      throw failure(capabilityCode, 401);
-    return data.session.access_token;
-  } catch (error) {
-    if (error instanceof ServiceError) throw error;
-    throw failure(capabilityCode, 401);
-  }
-}
-
-async function speechRequest(
-  path:
-    | "/voice/text-to-speech"
-    | "/voice/text-to-speech/phonics"
-    | "/voice/speech-to-text",
-  capabilityCode: "STT_UNAVAILABLE" | "TTS_UNAVAILABLE",
-  init: RequestInit,
-  signal?: AbortSignal,
-): Promise<Response> {
-  const token = await accessToken(capabilityCode);
-  signal?.throwIfAborted();
-  const headers = new Headers(init.headers);
-  headers.set("Accept", headers.get("Accept") ?? "*/*");
-  headers.set("Authorization", `Bearer ${token}`);
-  try {
-    const response = await fetch(`${getApiBaseUrl()}${path}`, {
-      ...init,
-      headers,
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "error",
-      signal,
-    });
-    if (!response.ok) {
-      let providerCode: string | undefined;
-      try {
-        const payload: unknown = await response.clone().json();
-        if (
-          typeof payload === "object" &&
-          payload !== null &&
-          "detail" in payload &&
-          typeof payload.detail === "object" &&
-          payload.detail !== null &&
-          "code" in payload.detail &&
-          typeof payload.detail.code === "string"
-        ) {
-          providerCode = payload.detail.code;
-        }
-      } catch {
-        // Non-JSON provider responses remain a generic safe service error.
-      }
-      throw failure(
-        capabilityCode,
-        response.status,
-        response.headers.get("x-request-id") ?? "",
-        response.status === 429 || response.status >= 500,
-        providerCode,
-      );
-    }
-    return response;
-  } catch (error) {
-    if (error instanceof ServiceError || signal?.aborted) throw error;
-    throw failure(capabilityCode, 0, "", true);
-  }
-}
-
 const INVALID_KEYTERM_CHARACTERS = /[<>{}\[\]\\]/u;
 
 function appendKeyterms(
@@ -336,9 +344,148 @@ function base64ToBlob(base64: string, contentType: string): Blob {
 }
 
 export function createSpeechService(): SpeechService {
+  let instanceToken: CachedAuthTokenEntry | null = null;
+  let inflightTokenPromise: Promise<string> | null = null;
+
+  const clearInstanceToken = () => {
+    instanceToken = null;
+    inflightTokenPromise = null;
+    invalidateSpeechTokenCache();
+  };
+
+  async function accessToken(
+    capabilityCode: "STT_UNAVAILABLE" | "TTS_UNAVAILABLE",
+  ): Promise<string> {
+    const now = Date.now();
+    if (instanceToken && now < instanceToken.expiresAt) {
+      return instanceToken.token;
+    }
+    try {
+      const supabase = createBrowserSupabaseClient();
+      const canUseShared = attachAuthInvalidationListenerIfSupported(supabase);
+      if (canUseShared) {
+        const shared = getCachedVoiceAccessToken();
+        if (shared) {
+          instanceToken = {
+            token: shared,
+            expiresAt: now + VOICE_AUTH_TOKEN_TTL_MS,
+          };
+          return shared;
+        }
+      }
+
+      if (inflightTokenPromise) {
+        return await inflightTokenPromise;
+      }
+
+      const fetchTokenTask = (async (): Promise<string> => {
+        const { error: initializationError } = await supabase.auth.initialize();
+        if (initializationError) throw failure(capabilityCode, 401);
+
+        const { data, error } = await supabase.auth.getSession();
+        if (error || !data.session?.access_token)
+          throw failure(capabilityCode, 401);
+        const token = data.session.access_token;
+        const expSec = (data.session as { expires_at?: number }).expires_at;
+        const resolvedNow = Date.now();
+        const maxByJwt =
+          typeof expSec === "number" && expSec > 0
+            ? Math.max(0, expSec * 1000 - 5_000)
+            : resolvedNow + VOICE_AUTH_TOKEN_TTL_MS;
+        const expiresAt = Math.min(
+          resolvedNow + VOICE_AUTH_TOKEN_TTL_MS,
+          maxByJwt,
+        );
+        if (expiresAt > resolvedNow) {
+          instanceToken = { token, expiresAt };
+          if (canUseShared) {
+            cacheVoiceAccessToken(token, expSec);
+          }
+        }
+        return token;
+      })();
+
+      inflightTokenPromise = fetchTokenTask;
+      try {
+        return await fetchTokenTask;
+      } finally {
+        if (inflightTokenPromise === fetchTokenTask) {
+          inflightTokenPromise = null;
+        }
+      }
+    } catch (error) {
+      if (error instanceof ServiceError) throw error;
+      throw failure(capabilityCode, 401);
+    }
+  }
+
+  async function speechRequest(
+    path:
+      | "/voice/text-to-speech"
+      | "/voice/text-to-speech/pcm-stream"
+      | "/voice/text-to-speech/phonics"
+      | "/voice/prewarm"
+      | "/voice/speech-to-text",
+    capabilityCode: "STT_UNAVAILABLE" | "TTS_UNAVAILABLE",
+    init: RequestInit,
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    const token = await accessToken(capabilityCode);
+    signal?.throwIfAborted();
+    const headers = new Headers(init.headers);
+    headers.set("Accept", headers.get("Accept") ?? "*/*");
+    headers.set("Authorization", `Bearer ${token}`);
+    try {
+      const response = await fetch(`${getApiBaseUrl()}${path}`, {
+        ...init,
+        headers,
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+        signal,
+      });
+      if (!response.ok) {
+        if (response.status === 401) {
+          clearInstanceToken();
+        }
+        let providerCode: string | undefined;
+        try {
+          const payload: unknown = await response.clone().json();
+          if (
+            typeof payload === "object" &&
+            payload !== null &&
+            "detail" in payload &&
+            typeof payload.detail === "object" &&
+            payload.detail !== null &&
+            "code" in payload.detail &&
+            typeof payload.detail.code === "string"
+          ) {
+            providerCode = payload.detail.code;
+          }
+        } catch {
+          // Non-JSON provider responses remain a generic safe service error.
+        }
+        throw failure(
+          capabilityCode,
+          response.status,
+          response.headers.get("x-request-id") ?? "",
+          response.status === 429 || response.status >= 500,
+          providerCode,
+        );
+      }
+      return response;
+    } catch (error) {
+      if (error instanceof ServiceError || signal?.aborted) throw error;
+      throw failure(capabilityCode, 0, "", true);
+    }
+  }
+
   return {
     async synthesize(text, options = {}) {
-      const normalizedText = text.normalize("NFC").trim();
+      const normalizedText = text
+        .normalize("NFC")
+        .replace(/\r\n?/gu, "\n")
+        .trim();
       if (!normalizedText) throw failure("TTS_UNAVAILABLE", 422);
 
       const policy = getVoicePolicyPreferences();
@@ -363,6 +510,9 @@ export function createSpeechService(): SpeechService {
                   ? { speed: options.speed }
                   : {}),
                 ...(options.wordSample ? { word_sample: true } : {}),
+                ...(options.redactQuizBlanks
+                  ? { redact_quiz_blanks: true }
+                  : {}),
                 ...(mode !== "local_only" ? { provider_mode: mode } : {}),
                 ...(allowGoogleTts ? { allow_google_tts: true } : {}),
                 ...(sessionId ? { session_id: sessionId } : {}),
@@ -409,6 +559,120 @@ export function createSpeechService(): SpeechService {
         options.signal,
         options.timeoutMs ?? 30_000,
       );
+    },
+
+    async synthesizePcmStream(text, options = {}) {
+      const normalizedText = text
+        .normalize("NFC")
+        .replace(/\r\n?/gu, "\n")
+        .trim();
+      if (!normalizedText) return null;
+
+      const activeLock = getActiveSessionVoiceLock();
+      const sessionId = options.sessionId ?? activeLock?.sessionId ?? null;
+
+      try {
+        const token = await accessToken("TTS_UNAVAILABLE");
+        options.signal?.throwIfAborted();
+        const response = await fetch(
+          `${getApiBaseUrl()}/voice/text-to-speech/pcm-stream`,
+          {
+            method: "POST",
+            headers: {
+              Accept: "application/octet-stream",
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              text: normalizedText,
+              ...(options.voiceId ? { voice_id: options.voiceId } : {}),
+              ...(options.speed !== undefined ? { speed: options.speed } : {}),
+              ...(options.redactQuizBlanks ? { redact_quiz_blanks: true } : {}),
+              ...(sessionId ? { session_id: sessionId } : {}),
+            }),
+            cache: "no-store",
+            credentials: "omit",
+            redirect: "error",
+            signal: options.signal,
+          },
+        );
+        if (response.status === 401) {
+          clearInstanceToken();
+          return null;
+        }
+        const audioFormat = (
+          response.headers.get("x-audio-format") ?? ""
+        ).toLowerCase();
+        if (
+          response.status !== 200 ||
+          audioFormat !== "f32le" ||
+          !response.body
+        ) {
+          return null;
+        }
+        const rawSr = Number(response.headers.get("x-sample-rate") ?? "48000");
+        const sampleRate =
+          Number.isFinite(rawSr) && rawSr >= 8_000 && rawSr <= 96_000
+            ? rawSr
+            : 48_000;
+        const resolvedVoiceId =
+          response.headers.get("x-resolved-voice-id")?.trim() || null;
+        const usedFallbackVoice =
+          response.headers.get("x-voice-fallback") === "1";
+        const provider =
+          response.headers.get("x-voice-provider")?.trim() || "local";
+        markLocalTtsWorkerReady(provider === "local");
+        recordTtsEngineUsage({
+          provider,
+          fallbackUsed: usedFallbackVoice,
+          voiceId: resolvedVoiceId ?? options.voiceId ?? null,
+          voiceGender: resolveVoiceGender(
+            resolvedVoiceId ?? options.voiceId,
+            response.headers.get("x-voice-gender"),
+          ),
+        });
+        return {
+          stream: response.body,
+          sampleRate,
+          resolvedVoiceId,
+          usedFallbackVoice,
+          region: response.headers.get("x-voice-region")?.trim() || null,
+          modelVersion:
+            response.headers.get("x-voice-model-version")?.trim() || null,
+        };
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        return null;
+      }
+    },
+
+    async prewarm(options = {}) {
+      try {
+        const token = await accessToken("TTS_UNAVAILABLE");
+        if (token.endsWith(".isolated-test-signature")) return;
+        options.signal?.throwIfAborted();
+        await fetch(`${getApiBaseUrl()}/voice/prewarm`, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ...(options.voiceId ? { voice_id: options.voiceId } : {}),
+            ...(options.speed !== undefined ? { speed: options.speed } : {}),
+            ...(options.texts?.length
+              ? { texts: options.texts.slice(0, 16) }
+              : {}),
+          }),
+          cache: "no-store",
+          credentials: "omit",
+          redirect: "error",
+          signal: options.signal,
+        });
+      } catch {
+        // Non-blocking best-effort prewarm
+      }
     },
 
     async synthesizePhonics(steps, options = {}) {

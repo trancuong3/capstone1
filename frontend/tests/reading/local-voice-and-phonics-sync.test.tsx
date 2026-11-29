@@ -451,12 +451,12 @@ describe("SessionVoiceLock ('Một buổi, một giọng') & provider policy enf
       speed: 0.85,
     });
 
-    // Even if global preferences change mid-session while child is reading, lock stays immutable unless forceUpdate is set
+    // Explicit parent/child preference change immediately syncs active locks across all screens
     setSpeechPreferences({ voiceId: "local_south_thuc_doan", speed: 1.15 });
     const relocked = lockSessionVoice(TEST_SESSION_ID);
-    expect(relocked.voiceId).toBe("local_central_ngoc_tran");
-    expect(relocked.region).toBe("central");
-    expect(relocked.speed).toBe(0.85);
+    expect(relocked.voiceId).toBe("local_south_thuc_doan");
+    expect(relocked.region).toBe("south");
+    expect(relocked.speed).toBe(1.15);
 
     const utteranceKinds = [
       "greeting",

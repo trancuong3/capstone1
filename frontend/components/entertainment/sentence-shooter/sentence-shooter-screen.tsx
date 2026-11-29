@@ -15,6 +15,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -26,12 +27,26 @@ import { BookChildHeader } from "@/components/books/book-child-header";
 import { BookCover } from "@/components/books/book-cover";
 import { Button } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
+import { Modal } from "@/components/common/modal";
+import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { ToyCannon } from "@/components/entertainment/sentence-shooter/toy-cannon";
+import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { useSentenceShooterService } from "@/hooks/use-sentence-shooter-service";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
+import {
+  getActiveSessionVoiceLock,
+  getSessionVoiceLock,
+  lockSessionVoice,
+  releaseSessionVoiceLock,
+  resolveGlobalVoiceTarget,
+  setActiveVoiceSession,
+  subscribeVoicePolicy,
+  syncActiveChildVoiceProfile,
+} from "@/lib/reading/session-voice-lock";
+import { subscribeSpeechPreferences } from "@/lib/reading/speech-preferences";
 import type {
   SentenceShooterBookDTO,
   SentenceShooterDifficulty,
@@ -139,6 +154,8 @@ export function SentenceShooterScreen({
     status: "loading",
   });
   const [selectedBookId, setSelectedBookId] = useState("");
+  const [booksPage, setBooksPage] = useState(1);
+  const SHOOTER_BOOKS_PAGE_SIZE = 9;
   const [hasManuallySelectedBook, setHasManuallySelectedBook] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [mode, setMode] = useState<ScreenMode>("lobby");
@@ -188,6 +205,131 @@ export function SentenceShooterScreen({
     ? `/reading/${encodeURIComponent(readingSessionId)}`
     : "/entertainment";
   const speechPlayer = useSpeechPlayer();
+  const speechPlayerRef = useRef(speechPlayer);
+  const finalSentenceRef = useRef(finalSentence);
+  const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
+  const childSettings = child?.settings ?? null;
+
+  useEffect(() => {
+    speechPlayerRef.current = speechPlayer;
+    finalSentenceRef.current = finalSentence;
+  });
+
+  const handleStopPreviewVoice = useCallback(() => {
+    setIsPreviewingVoice(false);
+    speechPlayer.stop();
+  }, [speechPlayer]);
+
+  const handlePreviewVoice = useCallback(
+    async (sample: string) => {
+      speechPlayer.stop();
+      setIsPreviewingVoice(true);
+      try {
+        await speechPlayer.play(sample, { coaching: true });
+      } finally {
+        setIsPreviewingVoice(false);
+      }
+    },
+    [speechPlayer],
+  );
+
+  useEffect(() => {
+    if (!childId) return;
+    syncActiveChildVoiceProfile?.(childId, childSettings);
+    const voiceSessionId = `shooter_${childId}`;
+    lockSessionVoice(voiceSessionId, { forceUpdate: true });
+    setActiveVoiceSession(voiceSessionId);
+
+    const prefetchSentence = () => {
+      const currentSentence = finalSentenceRef.current.trim();
+      if (currentSentence) {
+        void speechPlayerRef.current
+          .prefetch?.(currentSentence)
+          ?.catch(() => undefined);
+      }
+    };
+    const handleVoiceChanged = () => {
+      const target = resolveGlobalVoiceTarget();
+      const current = getSessionVoiceLock(voiceSessionId);
+      if (
+        !current ||
+        current.voiceId !== target.voiceId ||
+        current.region !== target.region ||
+        current.provider !== target.provider ||
+        current.modelVersion !== target.modelVersion ||
+        Math.abs(current.speed - target.speed) > 0.0005
+      ) {
+        lockSessionVoice(voiceSessionId, { forceUpdate: true });
+        prefetchSentence();
+        return;
+      }
+      if (getActiveSessionVoiceLock()?.sessionId !== voiceSessionId) {
+        setActiveVoiceSession(voiceSessionId);
+      }
+    };
+    const unsubSpeech = subscribeSpeechPreferences(handleVoiceChanged);
+    const unsubPolicy = subscribeVoicePolicy(handleVoiceChanged);
+    if (typeof window !== "undefined") {
+      window.addEventListener("viread:voice-lock-changed", prefetchSentence);
+    }
+    return () => {
+      unsubSpeech();
+      unsubPolicy();
+      if (typeof window !== "undefined") {
+        window.removeEventListener(
+          "viread:voice-lock-changed",
+          prefetchSentence,
+        );
+      }
+      setActiveVoiceSession(null);
+      releaseSessionVoiceLock(voiceSessionId);
+    };
+  }, [childId, childSettings]);
+
+  useEffect(() => {
+    if (!finalSentence.trim()) return;
+    void speechPlayer.prefetch?.(finalSentence.trim())?.catch(() => undefined);
+  }, [finalSentence, speechPlayer]);
+
+  useEffect(() => {
+    if (!soundEnabled || !round) return;
+    const seen = new Set<string>();
+    const prewarmTokens: string[] = [];
+    for (const token of round.tokens) {
+      const clean = token.text.trim();
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      prewarmTokens.push(clean);
+    }
+    if (prewarmTokens.length > 0) {
+      speechPlayer.prewarmVoice?.(undefined, undefined, prewarmTokens);
+    }
+  }, [round, soundEnabled, speechPlayer]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const handleBackground = () => {
+      setIsPreviewingVoice(false);
+      speechPlayerRef.current.stop();
+      if (mode === "playing") {
+        setIsPaused(true);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden || document.visibilityState === "hidden") {
+        handleBackground();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    document.addEventListener("viread:android-background", handleBackground);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      document.removeEventListener(
+        "viread:android-background",
+        handleBackground,
+      );
+    };
+  }, [mode]);
 
   useEffect(() => {
     if (!childId) return;
@@ -205,6 +347,7 @@ export function SentenceShooterScreen({
           controller.signal,
         );
         if (!active) return;
+        setBooksPage(1);
         setBookState({ status: "ready", books });
       } catch {
         if (!active || controller.signal.aborted) return;
@@ -244,6 +387,7 @@ export function SentenceShooterScreen({
       sessionEpochRef.current += 1;
       inFlightAbortRef.current?.abort();
       actionLockRef.current = false;
+      speechPlayerRef.current.stop();
     };
   }, []);
 
@@ -407,6 +551,21 @@ export function SentenceShooterScreen({
     animateShot(token.id);
     if (soundEnabled) playSound("shot");
 
+    // Prefetch candidate final sentence as soon as the last target word is fired
+    // so the result screen speaks immediately with zero synthesis wait.
+    if (
+      session.completed_rounds + 1 >= session.total_rounds &&
+      placedTokens.length + 1 === round.token_count
+    ) {
+      const candidateFinal = [...placedTokens, token]
+        .map((item) => item.text)
+        .join(" ")
+        .trim();
+      if (candidateFinal) {
+        void speechPlayer.prefetch?.(candidateFinal)?.catch(() => undefined);
+      }
+    }
+
     try {
       const response = await shooterService.shoot(
         activeSessionId,
@@ -426,6 +585,16 @@ export function SentenceShooterScreen({
         setHintTargetId("");
         if (soundEnabled) {
           playSound(response.session_completed ? "celebrate" : "correct");
+          if (!response.session_completed) {
+            void speechPlayer
+              .play(token.text, { wordSample: true })
+              .catch(() => undefined);
+          }
+        }
+        if (response.completed_sentence?.trim()) {
+          void speechPlayer
+            .prefetch?.(response.completed_sentence.trim())
+            ?.catch(() => undefined);
         }
         if (response.round_completed) {
           setSession((current) =>
@@ -662,6 +831,16 @@ export function SentenceShooterScreen({
     );
   }
 
+  const voiceSettingsControl = (
+    <ReadingVoiceSettings
+      compact
+      fallbackNotice={speechPlayer.fallbackNotice}
+      isPreviewing={isPreviewingVoice && speechPlayer.isPlaying}
+      onPreview={handlePreviewVoice}
+      onStopPreview={handleStopPreviewVoice}
+    />
+  );
+
   if (mode === "result" && (result || session)) {
     const summaryBookTitle = result?.book.title ?? session?.book.title ?? "";
     const summaryCompletedRounds =
@@ -672,11 +851,16 @@ export function SentenceShooterScreen({
 
     return (
       <section className="mx-auto flex w-full max-w-[900px] flex-col gap-6 px-4 py-6 sm:px-8 sm:py-10">
-        <BookChildHeader
-          backHref={readingCompletionHref}
-          child={child}
-          mobileLabel={readingSessionId ? "Kết quả đọc" : "Khu vui học"}
-        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <BookChildHeader
+              backHref={readingCompletionHref}
+              child={child}
+              mobileLabel={readingSessionId ? "Kết quả đọc" : "Khu vui học"}
+            />
+          </div>
+          {voiceSettingsControl}
+        </div>
         <div className="relative overflow-hidden rounded-card border border-border bg-cream p-6 text-center shadow-sm sm:p-10">
           <div
             aria-hidden="true"
@@ -816,7 +1000,8 @@ export function SentenceShooterScreen({
               {session.total_stars}
             </span>
           </div>
-          <div className="flex gap-2">
+          <div className="flex items-center gap-2">
+            {voiceSettingsControl}
             <button
               aria-label={soundEnabled ? "Tắt âm thanh" : "Bật âm thanh"}
               aria-pressed={soundEnabled}
@@ -1016,44 +1201,39 @@ export function SentenceShooterScreen({
           ) : null}
         </div>
 
-        {isPaused ? (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-ink/45 p-4">
-            <section
-              aria-labelledby="pause-title"
-              aria-modal="true"
-              className="w-full max-w-md rounded-card bg-white p-6 text-center shadow-xl"
-              role="dialog"
-            >
-              <h2 className="text-2xl font-extrabold text-ink" id="pause-title">
-                Tạm nghỉ một chút nhé?
-              </h2>
-              <p className="mt-2 text-muted">
-                Lượt chơi của bé đang được giữ lại.
-              </p>
-              {error ? (
-                <StatusMessage className="mt-4 text-left" tone="error">
-                  {error}
-                </StatusMessage>
-              ) : null}
-              <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-                <Button
-                  className="sm:flex-1"
-                  onClick={() => setIsPaused(false)}
-                  variant="secondary"
-                >
-                  <Play aria-hidden="true" className="size-5" /> Chơi tiếp
-                </Button>
-                <Button
-                  className="sm:flex-1"
-                  onClick={() => void exitGame()}
-                  variant="quiet"
-                >
-                  Kết thúc lượt
-                </Button>
-              </div>
-            </section>
-          </div>
-        ) : null}
+        <Modal
+          closeOnBackdropClick
+          footer={
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <Button
+                className="sm:flex-1"
+                onClick={() => setIsPaused(false)}
+                variant="secondary"
+              >
+                <Play aria-hidden="true" className="size-5" /> Chơi tiếp
+              </Button>
+              <Button
+                className="sm:flex-1"
+                onClick={() => void exitGame()}
+                variant="quiet"
+              >
+                Kết thúc lượt
+              </Button>
+            </div>
+          }
+          isOpen={isPaused}
+          onClose={() => setIsPaused(false)}
+          showCloseButton={false}
+          title="Tạm nghỉ một chút nhé?"
+          tone="paper"
+        >
+          <p className="text-muted">Lượt chơi của bé đang được giữ lại.</p>
+          {error ? (
+            <StatusMessage className="mt-4 text-left" tone="error">
+              {error}
+            </StatusMessage>
+          ) : null}
+        </Modal>
       </section>
     );
   }
@@ -1065,14 +1245,17 @@ export function SentenceShooterScreen({
         child={child}
         mobileLabel={readingSessionId ? "Kết quả đọc" : "Khu vui học"}
       />
-      <header className="flex flex-col gap-2 border-b border-border pb-5">
-        <p className="font-extrabold text-primary">Xạ thủ ghép câu</p>
-        <h1 className="text-heading font-extrabold text-ink">
-          Chọn sách và bắt đầu chơi
-        </h1>
-        <p className="text-body text-muted">
-          Chọn một cuốn sách rồi ghép các từ thành câu trong sách.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-5">
+        <div className="flex flex-col gap-2">
+          <p className="font-extrabold text-primary">Xạ thủ ghép câu</p>
+          <h1 className="text-heading font-extrabold text-ink">
+            Chọn sách và bắt đầu chơi
+          </h1>
+          <p className="text-body text-muted">
+            Chọn một cuốn sách rồi ghép các từ thành câu trong sách.
+          </p>
+        </div>
+        {voiceSettingsControl}
       </header>
 
       {error ? <StatusMessage tone="error">{error}</StatusMessage> : null}
@@ -1197,41 +1380,59 @@ export function SentenceShooterScreen({
           />
         ) : null}
         {bookState.status === "ready" && bookState.books.length > 0 ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {bookState.books.map((book) => {
-              const selected = effectiveSelectedBookId === book.id;
-              return (
-                <button
-                  aria-pressed={selected}
-                  className={[
-                    "flex min-h-28 items-center gap-4 rounded-control border bg-white p-4 text-left transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
-                    selected
-                      ? "border-primary ring-2 ring-primary/20"
-                      : "border-border hover:border-primary/60",
-                  ].join(" ")}
-                  key={book.id}
-                  onClick={() => {
-                    setHasManuallySelectedBook(true);
-                    setSelectedBookId(book.id);
-                  }}
-                  type="button"
-                >
-                  <BookCover book={toBookCover(book)} size="small" />
-                  <span className="min-w-0">
-                    <span className="block line-clamp-2 font-extrabold text-ink">
-                      {book.title}
-                    </span>
-                    <span className="mt-1 block text-sm font-semibold text-muted">
-                      {book.author ? `Tác giả: ${book.author}` : "Sách ViRead"}
-                    </span>
-                    <span className="mt-3 inline-block rounded-full bg-success-surface px-3 py-1 text-xs font-extrabold text-success-ink">
-                      Sẵn sàng chơi · {book.available_rounds} câu phù hợp
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          <>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {bookState.books
+                .slice(
+                  (booksPage - 1) * SHOOTER_BOOKS_PAGE_SIZE,
+                  booksPage * SHOOTER_BOOKS_PAGE_SIZE,
+                )
+                .map((book) => {
+                  const selected = effectiveSelectedBookId === book.id;
+                  return (
+                    <button
+                      aria-pressed={selected}
+                      className={[
+                        "flex min-h-28 items-center gap-4 rounded-control border bg-white p-4 text-left transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
+                        selected
+                          ? "border-primary ring-2 ring-primary/20"
+                          : "border-border hover:border-primary/60",
+                      ].join(" ")}
+                      key={book.id}
+                      onClick={() => {
+                        setHasManuallySelectedBook(true);
+                        setSelectedBookId(book.id);
+                      }}
+                      type="button"
+                    >
+                      <BookCover book={toBookCover(book)} size="small" />
+                      <span className="min-w-0">
+                        <span className="block line-clamp-2 break-words font-extrabold text-ink">
+                          {book.title}
+                        </span>
+                        <span className="mt-1 block text-sm font-semibold text-muted">
+                          {book.author
+                            ? `Tác giả: ${book.author}`
+                            : "Sách ViRead"}
+                        </span>
+                        <span className="mt-3 inline-block rounded-full bg-success-surface px-3 py-1 text-xs font-extrabold text-success-ink">
+                          Sẵn sàng chơi · {book.available_rounds} câu phù hợp
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+            <PaginationBar
+              ariaLabel="Phân trang sách Xạ thủ ghép câu"
+              compact
+              itemLabel="cuốn sách"
+              onPageChange={setBooksPage}
+              page={booksPage}
+              pageSize={SHOOTER_BOOKS_PAGE_SIZE}
+              total={bookState.books.length}
+            />
+          </>
         ) : null}
       </div>
 

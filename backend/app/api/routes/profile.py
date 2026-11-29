@@ -39,6 +39,7 @@ from app.schemas import (
     ChildProfileResponse,
     ChildProfileCreate,
     ChildProfileUpdate,
+    ChildVoiceSettingsUpdate,
     ProfileUpdate,
 )
 from app.services.avatar_service import (
@@ -247,8 +248,40 @@ class ChildProfileService:
 
         child.Alias = data.alias
         child.Grade = data.grade
+        if data.settings is not None:
+            child.Settings = dict(data.settings)
 
         return self._response(await self.repository.update(child))
+
+    async def update_child_voice_settings(
+        self,
+        child_id: UUID,
+        parent_id: UUID,
+        data: ChildVoiceSettingsUpdate,
+    ):
+        child = await self.repository.get_by_id_and_parent(
+            child_id,
+            parent_id,
+        )
+        if child is None:
+            raise ChildProfileNotFoundError()
+
+        patch = data.model_dump(exclude_unset=True)
+        if patch:
+            current_settings = (
+                dict(child.Settings) if isinstance(child.Settings, dict) else {}
+            )
+            raw_existing_voice = current_settings.get("voice")
+            existing_voice = (
+                dict(raw_existing_voice)
+                if isinstance(raw_existing_voice, dict)
+                else {}
+            )
+            current_settings["voice"] = {**existing_voice, **patch}
+            child.Settings = current_settings
+            child = await self.repository.update(child)
+
+        return self._response(child)
 
     async def delete_child(
         self,
@@ -428,6 +461,37 @@ async def delete_child(
                 "message": "Child profile not found",
             },
         )
+
+
+@router.patch(
+    "/children/{child_id}/voice-settings",
+    response_model=ChildProfileResponse,
+)
+async def update_child_voice_settings(
+    child_id: UUID,
+    payload: ChildVoiceSettingsUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_parent_id: UUID = Depends(
+        get_current_parent_id
+    ),
+):
+    """Merge voice preferences into childprofiles.settings.voice (zero DDL migration)."""
+
+    service = ProfileService(ProfileRepository(db))
+    try:
+        return await service.update_child_voice_settings(
+            child_id,
+            current_parent_id,
+            payload,
+        )
+    except (ProfileNotFoundError, ChildProfileNotFoundError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "RESOURCE_NOT_FOUND",
+                "message": "Child profile not found",
+            },
+        ) from error
 
 
 # =========================================================

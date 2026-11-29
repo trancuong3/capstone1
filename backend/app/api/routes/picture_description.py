@@ -51,12 +51,13 @@ async def create_picture_session(
     source_type: SourceType = Form(...),
     sample_key: str | None = Form(default=None),
     book_page_id: UUID | None = Form(default=None),
+    voice_id: str | None = Form(default=None),
     image: UploadFile | None = File(default=None),
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
     upload_bytes: bytes | None = None
-    if image is not None:
+    if image is not None and hasattr(image, "read"):
         upload_bytes = await image.read(MAX_UPLOAD_BYTES + 1)
         if len(upload_bytes) > MAX_UPLOAD_BYTES:
             raise HTTPException(
@@ -64,13 +65,22 @@ async def create_picture_session(
                 detail="INVALID_IMAGE",
             )
 
+    safe_sample_key = sample_key if isinstance(sample_key, str) else None
+    safe_book_page_id = book_page_id if isinstance(book_page_id, UUID) else None
+    safe_voice_id = (
+        voice_id.strip()
+        if isinstance(voice_id, str) and voice_id.strip()
+        else None
+    )
+
     return await _service(db).create_session(
         actor_id,
         child_id=child_id,
         source_type=source_type,
-        sample_key=sample_key,
-        book_page_id=book_page_id,
+        sample_key=safe_sample_key,
+        book_page_id=safe_book_page_id,
         upload_bytes=upload_bytes,
+        voice_id=safe_voice_id,
     )
 
 

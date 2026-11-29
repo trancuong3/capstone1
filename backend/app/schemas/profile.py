@@ -68,6 +68,7 @@ class ChildProfileResponse(BaseModel):
 class ChildProfileUpdate(BaseModel):
     alias: str
     grade: int = Field(..., ge=1, le=5)
+    settings: Optional[Dict[str, Any]] = None
 
     @field_validator("alias")
     @classmethod
@@ -78,6 +79,32 @@ class ChildProfileUpdate(BaseModel):
             raise ValueError("alias must not be empty")
 
         return value
+
+
+class ChildVoiceSettingsUpdate(BaseModel):
+    """Partial update of childprofiles.settings.voice (zero DDL migration)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    voice_id: Optional[str] = Field(default=None, max_length=100)
+    speed: Optional[float] = Field(default=None, ge=0.7, le=1.2, allow_inf_nan=False)
+    region: Optional[Literal["north", "central", "south"]] = None
+    provider_mode: Optional[Literal["local_only", "local_with_google_fallback"]] = None
+    allow_google_tts: Optional[bool] = None
+    allow_google_stt: Optional[bool] = None
+    updated_at: Optional[int] = Field(default=None, ge=0)
+
+    @field_validator("voice_id")
+    @classmethod
+    def validate_voice_id(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            return None
+        if not normalized.replace("-", "").replace("_", "").isalnum():
+            raise ValueError("voice_id is invalid")
+        return normalized
 
 
 # ==========================================

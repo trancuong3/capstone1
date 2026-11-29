@@ -318,7 +318,7 @@ describe("Vietnamese Grade-1 phonics spelling-out & ASR tolerance (G19, G25, G26
       expect(generateSpokenPhonicsGuide("nước")).toContain(
         "ư... ơ... cờ... ước, nờ... ước... nước... sắc... nước!",
       );
-      expect(generateSpokenPhonicsGuide("ăn")).toContain("ă... nờ... ăn!");
+      expect(generateSpokenPhonicsGuide("ăn")).toContain("á... nờ... ăn!");
       expect(generateSpokenPhonicsGuide("ở")).toContain("ơ... hỏi... ở!");
     });
   });

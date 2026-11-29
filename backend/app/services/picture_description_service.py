@@ -465,6 +465,7 @@ class PictureDescriptionService:
         sample_key: str | None = None,
         book_page_id: UUID | None = None,
         upload_bytes: bytes | None = None,
+        voice_id: str | None = None,
     ) -> PictureSessionRead:
         await self._require_parent(actor_id)
         child = await self._owned_child(actor_id, child_id)
@@ -537,12 +538,23 @@ class PictureDescriptionService:
 
         # Release any DB lock completely before calling Gemini Vision!
         try:
-            guide, model_used = await self.ai_client.analyze_picture(
-                image_bytes=image_bytes,
-                mime_type=image_mime,
-                child_grade=child_grade,
-                context_hint=context_hint,
-            )
+            analyze_kwargs: dict[str, object] = {
+                "image_bytes": image_bytes,
+                "mime_type": image_mime,
+                "child_grade": child_grade,
+                "context_hint": context_hint,
+            }
+            if voice_id is not None:
+                analyze_kwargs["voice_id"] = voice_id
+            try:
+                guide, model_used = await self.ai_client.analyze_picture(
+                    **analyze_kwargs  # type: ignore[arg-type]
+                )
+            except TypeError:
+                analyze_kwargs.pop("voice_id", None)
+                guide, model_used = await self.ai_client.analyze_picture(
+                    **analyze_kwargs  # type: ignore[arg-type]
+                )
         except PictureAiError as exc:
             if source_type == "SAMPLE" and sample_spec is not None and exc.retryable:
                 log_diagnostic(
@@ -639,18 +651,29 @@ class PictureDescriptionService:
         image_bytes, image_mime = await self._load_bytes_for_session(session)
 
         try:
-            feedback, model_used = await self.ai_client.evaluate_description(
-                image_bytes=image_bytes,
-                mime_type=image_mime,
-                child_grade=session.ChildGrade,
-                scene_title=session.SceneTitle,
-                guiding_questions=guide.guiding_questions,
-                child_transcript=payload.transcript_text,
-                model_sample_sentences=guide.model_sample_sentences,
-                previous_transcript=previous_transcript,
-                previous_score=previous_score,
-                previous_tip=previous_tip,
-            )
+            eval_kwargs: dict[str, object] = {
+                "image_bytes": image_bytes,
+                "mime_type": image_mime,
+                "child_grade": session.ChildGrade,
+                "scene_title": session.SceneTitle,
+                "guiding_questions": guide.guiding_questions,
+                "child_transcript": payload.transcript_text,
+                "model_sample_sentences": guide.model_sample_sentences,
+                "previous_transcript": previous_transcript,
+                "previous_score": previous_score,
+                "previous_tip": previous_tip,
+            }
+            if payload.voice_id is not None:
+                eval_kwargs["voice_id"] = payload.voice_id
+            try:
+                feedback, model_used = await self.ai_client.evaluate_description(
+                    **eval_kwargs  # type: ignore[arg-type]
+                )
+            except TypeError:
+                eval_kwargs.pop("voice_id", None)
+                feedback, model_used = await self.ai_client.evaluate_description(
+                    **eval_kwargs  # type: ignore[arg-type]
+                )
         except PictureAiError as exc:
             if exc.retryable:
                 log_diagnostic(
@@ -665,6 +688,7 @@ class PictureDescriptionService:
                     child_grade=session.ChildGrade,
                     child_transcript=payload.transcript_text,
                     previous_score=previous_score,
+                    voice_id=payload.voice_id,
                 )
             else:
                 raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

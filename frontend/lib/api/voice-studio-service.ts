@@ -3,10 +3,19 @@ import { z } from "zod";
 import { ServiceError } from "@/lib/api/service-error";
 import { withRequestDeadline } from "@/lib/api/request-deadline";
 import {
+  cacheVoiceAccessToken,
+  getCachedVoiceAccessToken,
+  invalidateSpeechTokenCache,
+  VOICE_AUTH_TOKEN_TTL_MS,
+} from "@/lib/api/speech-service";
+import {
   getActiveSessionVoiceLock,
   getVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
-import { recordTtsEngineUsage } from "@/lib/reading/voice-engine-status";
+import {
+  markLocalTtsWorkerReady,
+  recordTtsEngineUsage,
+} from "@/lib/reading/voice-engine-status";
 import { resolveVoiceGender } from "@/lib/reading/voice-persona";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { getApiBaseUrl } from "@/lib/supabase/config";
@@ -79,6 +88,8 @@ export interface TimedSpeech {
 export interface TimedSpeechOptions {
   readonly voiceId?: string | null;
   readonly speed?: number;
+  readonly structuredText?: string;
+  readonly redactQuizBlanks?: boolean;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
 }
@@ -109,62 +120,6 @@ function failure(status: number, retryable = false): ServiceError {
   });
 }
 
-async function accessToken(): Promise<string> {
-  try {
-    const supabase = createBrowserSupabaseClient();
-    const { error: initializationError } = await supabase.auth.initialize();
-    if (initializationError) throw failure(401);
-    const { data, error } = await supabase.auth.getSession();
-    if (error || !data.session?.access_token) throw failure(401);
-    return data.session.access_token;
-  } catch (error) {
-    if (error instanceof ServiceError) throw error;
-    throw failure(401);
-  }
-}
-
-async function request(
-  path: string,
-  init: RequestInit,
-  signal?: AbortSignal,
-  timeoutMs = 30_000,
-): Promise<unknown> {
-  try {
-    return await withRequestDeadline(
-      async (requestSignal) => {
-        const token = await accessToken();
-        requestSignal.throwIfAborted();
-        const response = await fetch(`${getApiBaseUrl()}${path}`, {
-          ...init,
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${token}`,
-            ...(init.body ? { "Content-Type": "application/json" } : {}),
-          },
-          cache: "no-store",
-          credentials: "omit",
-          redirect: "error",
-          signal: requestSignal,
-        });
-        if (!response.ok) {
-          throw failure(
-            response.status,
-            response.status === 429 || response.status >= 500,
-          );
-        }
-        const payload: unknown = await response.json();
-        requestSignal.throwIfAborted();
-        return payload;
-      },
-      signal,
-      timeoutMs,
-    );
-  } catch (error) {
-    if (error instanceof ServiceError || signal?.aborted) throw error;
-    throw failure(0, true);
-  }
-}
-
 function base64ToBlob(base64: string, contentType: string): Blob {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -175,6 +130,126 @@ function base64ToBlob(base64: string, contentType: string): Blob {
 }
 
 export function createVoiceStudioService(): VoiceStudioService {
+  let instanceToken: { readonly token: string; readonly expiresAt: number } | null =
+    null;
+  let inflightTokenPromise: Promise<string> | null = null;
+
+  const clearToken = () => {
+    instanceToken = null;
+    inflightTokenPromise = null;
+    invalidateSpeechTokenCache();
+  };
+
+  async function accessToken(): Promise<string> {
+    const now = Date.now();
+    if (instanceToken && now < instanceToken.expiresAt) {
+      return instanceToken.token;
+    }
+    try {
+      const supabase = createBrowserSupabaseClient();
+      const canShare =
+        typeof (
+          supabase.auth as { onAuthStateChange?: unknown } | undefined
+        )?.onAuthStateChange === "function";
+      if (canShare) {
+        const shared = getCachedVoiceAccessToken();
+        if (shared) {
+          instanceToken = {
+            token: shared,
+            expiresAt: now + VOICE_AUTH_TOKEN_TTL_MS,
+          };
+          return shared;
+        }
+      }
+
+      if (inflightTokenPromise) {
+        return await inflightTokenPromise;
+      }
+
+      const task = (async (): Promise<string> => {
+        const { error: initializationError } = await supabase.auth.initialize();
+        if (initializationError) throw failure(401);
+        const { data, error } = await supabase.auth.getSession();
+        if (error || !data.session?.access_token) throw failure(401);
+        const token = data.session.access_token;
+        const expSec = (data.session as { expires_at?: number }).expires_at;
+        const resolvedNow = Date.now();
+        const maxByJwt =
+          typeof expSec === "number" && expSec > 0
+            ? Math.max(0, expSec * 1000 - 5_000)
+            : resolvedNow + VOICE_AUTH_TOKEN_TTL_MS;
+        const expiresAt = Math.min(
+          resolvedNow + VOICE_AUTH_TOKEN_TTL_MS,
+          maxByJwt,
+        );
+        if (expiresAt > resolvedNow) {
+          instanceToken = { token, expiresAt };
+          if (canShare) {
+            cacheVoiceAccessToken(token, expSec);
+          }
+        }
+        return token;
+      })();
+
+      inflightTokenPromise = task;
+      try {
+        return await task;
+      } finally {
+        if (inflightTokenPromise === task) {
+          inflightTokenPromise = null;
+        }
+      }
+    } catch (error) {
+      if (error instanceof ServiceError) throw error;
+      throw failure(401);
+    }
+  }
+
+  async function request(
+    path: string,
+    init: RequestInit,
+    signal?: AbortSignal,
+    timeoutMs = 30_000,
+  ): Promise<unknown> {
+    try {
+      return await withRequestDeadline(
+        async (requestSignal) => {
+          const token = await accessToken();
+          requestSignal.throwIfAborted();
+          const response = await fetch(`${getApiBaseUrl()}${path}`, {
+            ...init,
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${token}`,
+              ...(init.body ? { "Content-Type": "application/json" } : {}),
+            },
+            cache: "no-store",
+            credentials: "omit",
+            redirect: "error",
+            signal: requestSignal,
+          });
+          if (!response.ok) {
+            if (response.status === 401) {
+              clearToken();
+            }
+            throw failure(
+              response.status,
+              response.status === 429 || response.status >= 500,
+            );
+          }
+          const payload: unknown = await response.json();
+          requestSignal.throwIfAborted();
+          return payload;
+        },
+        signal,
+        timeoutMs,
+      );
+    } catch (error) {
+      if (error instanceof ServiceError || signal?.aborted) throw error;
+      throw failure(0, true);
+    }
+  }
+
   return {
     async listVoices(signal) {
       const policy = getVoicePolicyPreferences();
@@ -190,6 +265,9 @@ export function createVoiceStudioService(): VoiceStudioService {
       );
       const parsed = voiceListSchema.safeParse(payload);
       if (!parsed.success) throw failure(502);
+      if (parsed.data.local_worker_ready !== undefined) {
+        markLocalTtsWorkerReady(Boolean(parsed.data.local_worker_ready));
+      }
       const seen = new Set<string>();
       return {
         ...parsed.data,
@@ -210,6 +288,10 @@ export function createVoiceStudioService(): VoiceStudioService {
           method: "POST",
           body: JSON.stringify({
             words,
+            ...(options.structuredText
+              ? { structured_text: options.structuredText }
+              : {}),
+            ...(options.redactQuizBlanks ? { redact_quiz_blanks: true } : {}),
             ...(options.voiceId ? { voice_id: options.voiceId } : {}),
             ...(options.speed !== undefined ? { speed: options.speed } : {}),
             ...(policy.providerMode !== "local_only"

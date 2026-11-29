@@ -113,6 +113,7 @@ class PictureSessionSummaryRead(BaseModel):
 class PictureEvaluateRequest(BaseModel):
     transcript_text: str = Field(..., min_length=1, max_length=2000)
     input_mode: InputMode = "TEXT"
+    voice_id: str | None = Field(default=None, max_length=100)
 
     @field_validator("transcript_text")
     @classmethod
@@ -120,6 +121,18 @@ class PictureEvaluateRequest(BaseModel):
         cleaned = " ".join(value.strip().split())
         if not cleaned:
             raise ValueError("Bé hãy nói hoặc viết câu mô tả trước nhé")
+        return cleaned
+
+    @field_validator("voice_id")
+    @classmethod
+    def normalize_voice_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not cleaned.replace("-", "").replace("_", "").isalnum():
+            raise ValueError("voice_id is invalid")
         return cleaned
 
 

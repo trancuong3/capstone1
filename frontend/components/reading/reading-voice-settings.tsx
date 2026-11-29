@@ -14,6 +14,7 @@ import { Button } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
 import { ReadingAutomationSettings } from "@/components/reading/reading-automation-settings";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
+import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { useSpeechPreferences } from "@/hooks/use-speech-preferences";
 import {
   createVoiceStudioService,
@@ -21,12 +22,15 @@ import {
   type VoiceOption,
 } from "@/lib/api/voice-studio-service";
 import {
+  DEFAULT_LOCAL_VOICE_ID,
   getActiveSessionVoiceLock,
   getVoicePolicyPreferences,
   inferRegionFromVoiceId,
   lockSessionVoice,
+  REGION_DEFAULT_VOICE_ID,
   setVoicePolicyPreferences,
   subscribeVoicePolicy,
+  updateGlobalVoiceSelection,
   VOICE_REGION_LABELS,
   type VoiceProviderMode,
   type VoiceRegion,
@@ -37,7 +41,16 @@ import {
   SPEED_MIN,
   SPEED_STEP,
   getSpeechPreferences,
+  setSpeechPreferences,
 } from "@/lib/reading/speech-preferences";
+import {
+  fetchVoiceEngineHealth,
+  type VoiceEngineHealthSnapshot,
+} from "@/lib/reading/voice-engine-status";
+import {
+  adaptTextToTeacherPersona,
+  resolveVoiceGender,
+} from "@/lib/reading/voice-persona";
 import { cn } from "@/lib/utils/cn";
 
 const PREVIEW_TEXT =
@@ -64,13 +77,18 @@ type LoadState =
   | { status: "ready"; data: VoiceList }
   | { status: "error" };
 
-interface ReadingVoiceSettingsProps {
+export interface ReadingVoiceSettingsProps {
   disabled?: boolean;
   isPreviewing?: boolean;
   fallbackNotice?: string | null;
+  /**
+   * When true, renders a compact header trigger button suitable for
+   * embedding in headers of learning screens (Quiz, Difficult Words, etc.).
+   */
+  compact?: boolean;
   /** Speaks a short sample with the currently chosen voice and speed. */
-  onPreview: (sample: string) => void | Promise<void>;
-  onStopPreview: () => void;
+  onPreview?: (sample: string) => void | Promise<void>;
+  onStopPreview?: () => void;
 }
 
 function voiceTitle(voice: VoiceOption): string {
@@ -130,12 +148,34 @@ function formatSpeed(speed: number): string {
 
 export function ReadingVoiceSettings({
   disabled = false,
-  isPreviewing = false,
-  fallbackNotice = null,
+  isPreviewing,
+  fallbackNotice,
+  compact = false,
   onPreview,
   onStopPreview,
 }: ReadingVoiceSettingsProps) {
   const voiceStudio = useMemo(() => createVoiceStudioService(), []);
+  const internalPlayer = useSpeechPlayer() as ReturnType<
+    typeof useSpeechPlayer
+  > & {
+    prewarmVoice?: (
+      voiceId?: string | null,
+      speed?: number,
+      texts?: readonly string[],
+    ) => void;
+  };
+  const effectiveIsPreviewing = isPreviewing ?? internalPlayer.isPlaying;
+  const effectiveFallbackNotice =
+    fallbackNotice !== undefined
+      ? fallbackNotice
+      : internalPlayer.fallbackNotice;
+  const stopPreview = useCallback(() => {
+    if (onStopPreview) {
+      onStopPreview();
+    } else {
+      internalPlayer.stop();
+    }
+  }, [internalPlayer, onStopPreview]);
   const { preferences, update } = useSpeechPreferences();
   const policy = useSyncExternalStore(
     subscribeVoicePolicy,
@@ -149,17 +189,33 @@ export function ReadingVoiceSettings({
   const [removedVoiceNotice, setRemovedVoiceNotice] = useState<string | null>(
     null,
   );
+  const [voiceHealth, setVoiceHealth] =
+    useState<VoiceEngineHealthSnapshot | null>(null);
   const [previewError, setPreviewError] = useState(false);
   const mountedRef = useRef(true);
   const previewGenerationRef = useRef(0);
   const loadControllerRef = useRef<AbortController | null>(null);
+  const healthControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       loadControllerRef.current?.abort();
+      healthControllerRef.current?.abort();
     };
+  }, []);
+
+  const loadVoiceHealth = useCallback(() => {
+    healthControllerRef.current?.abort();
+    const controller = new AbortController();
+    healthControllerRef.current = controller;
+    void fetchVoiceEngineHealth(controller.signal).then((snapshot) => {
+      if (!mountedRef.current || controller.signal.aborted) return;
+      if (snapshot) {
+        setVoiceHealth(snapshot);
+      }
+    });
   }, []);
 
   const syncPausedSessionLock = useCallback(
@@ -213,12 +269,12 @@ export function ReadingVoiceSettings({
     selectedOption?: VoiceOption,
   ) {
     previewGenerationRef.current += 1;
-    onStopPreview();
+    stopPreview();
     setPreviewError(false);
     setRemovedVoiceNotice(null);
     update(value);
+    const reg = selectedOption ? resolveVoiceRegion(selectedOption) : null;
     if (selectedOption) {
-      const reg = resolveVoiceRegion(selectedOption);
       setVoicePolicyPreferences({
         ...(reg ? { region: reg } : {}),
         ...(selectedOption.model_version
@@ -226,11 +282,27 @@ export function ReadingVoiceSettings({
           : {}),
       });
     }
+    updateGlobalVoiceSelection({
+      ...(value.voiceId !== undefined ? { voiceId: value.voiceId } : {}),
+      ...(value.speed !== undefined ? { speed: value.speed } : {}),
+      ...(reg ? { region: reg } : {}),
+    });
     syncPausedSessionLock(
       value.voiceId,
       value.speed,
       selectedOption?.model_version ?? undefined,
     );
+    const effectiveVoice =
+      value.voiceId !== undefined
+        ? (value.voiceId ?? DEFAULT_LOCAL_VOICE_ID)
+        : (getSpeechPreferences().voiceId ??
+          REGION_DEFAULT_VOICE_ID[getVoicePolicyPreferences().region] ??
+          DEFAULT_LOCAL_VOICE_ID);
+    const effectiveSpeed =
+      value.speed !== undefined ? value.speed : getSpeechPreferences().speed;
+    if (effectiveVoice.startsWith("local_")) {
+      internalPlayer.prewarmVoice?.(effectiveVoice, effectiveSpeed);
+    }
   }
 
   function changeProviderPolicy(
@@ -241,9 +313,20 @@ export function ReadingVoiceSettings({
     }>,
   ) {
     previewGenerationRef.current += 1;
-    onStopPreview();
+    stopPreview();
     setPreviewError(false);
     const updated = setVoicePolicyPreferences(nextPolicy);
+    updateGlobalVoiceSelection({
+      ...(nextPolicy.providerMode !== undefined
+        ? { providerMode: nextPolicy.providerMode }
+        : {}),
+      ...(nextPolicy.allowGoogleSttFallback !== undefined
+        ? { allowGoogleSttFallback: nextPolicy.allowGoogleSttFallback }
+        : {}),
+      ...(nextPolicy.allowGoogleTtsFallback !== undefined
+        ? { allowGoogleTtsFallback: nextPolicy.allowGoogleTtsFallback }
+        : {}),
+    });
     // If Google TTS was disabled while a Google voice was chosen, reset cleanly to local voice
     const currentVoiceId = getSpeechPreferences().voiceId;
     if (
@@ -288,6 +371,7 @@ export function ReadingVoiceSettings({
 
   function open() {
     setIsOpen(true);
+    loadVoiceHealth();
     if (loadState.status === "idle" || loadState.status === "error") {
       loadVoices();
     }
@@ -296,15 +380,23 @@ export function ReadingVoiceSettings({
   function close() {
     previewGenerationRef.current += 1;
     setPreviewError(false);
-    onStopPreview();
+    stopPreview();
     loadControllerRef.current?.abort();
+    healthControllerRef.current?.abort();
     if (loadState.status === "loading") setLoadState({ status: "idle" });
     setIsOpen(false);
   }
 
   const defaultVoiceId =
     loadState.status === "ready" ? loadState.data.default_voice_id : null;
-  const selectedVoiceId = preferences.voiceId ?? defaultVoiceId;
+  const regionDefaultVoiceId =
+    loadState.status === "ready" &&
+    loadState.data.voices.some(
+      (v) => v.voice_id === REGION_DEFAULT_VOICE_ID[policy.region],
+    )
+      ? REGION_DEFAULT_VOICE_ID[policy.region]
+      : defaultVoiceId;
+  const selectedVoiceId = preferences.voiceId ?? regionDefaultVoiceId;
   const isYouthful = (voice: VoiceOption) =>
     ["young", "young_adult", "youthful"].includes(
       voice.age?.toLowerCase() ?? "",
@@ -348,17 +440,42 @@ export function ReadingVoiceSettings({
       ] ?? "Miền Bắc")
     : VOICE_REGION_LABELS[policy.region];
 
+  const previewSampleText = adaptTextToTeacherPersona(
+    PREVIEW_TEXT,
+    resolveVoiceGender(selectedVoiceId, selectedVoice?.gender),
+  );
+
+  useEffect(() => {
+    if (!isOpen || onPreview) return;
+    void internalPlayer.prefetch?.(previewSampleText, { coaching: true });
+  }, [internalPlayer, isOpen, onPreview, preferences.speed, previewSampleText]);
+
   return (
     <>
       <Button
         aria-haspopup="dialog"
-        className="min-h-14 min-w-0 gap-2 px-3 text-base"
+        aria-label={compact ? "Giọng đọc" : undefined}
+        className={
+          compact
+            ? "min-h-10 w-auto! shrink-0 gap-1.5 px-3 py-1.5 text-sm font-semibold"
+            : "min-h-14 min-w-0 gap-2 px-3 text-base"
+        }
         disabled={disabled}
         onClick={open}
+        size={compact ? "compact" : undefined}
         variant="quiet"
       >
-        <SlidersHorizontal aria-hidden="true" className="size-6 shrink-0" />
-        <span className="max-w-full text-center whitespace-normal break-words">
+        <SlidersHorizontal
+          aria-hidden="true"
+          className={compact ? "size-4 shrink-0" : "size-6 shrink-0"}
+        />
+        <span
+          className={
+            compact
+              ? "whitespace-nowrap"
+              : "max-w-full text-center whitespace-normal break-words"
+          }
+        >
           Giọng đọc
         </span>
       </Button>
@@ -588,6 +705,58 @@ export function ReadingVoiceSettings({
               Chế độ xử lý giọng nói (Dành cho phụ huynh)
             </h3>
             <VoiceEngineBadge />
+            {voiceHealth ? (
+              <div
+                data-testid="voice-health-status-pills"
+                className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold"
+              >
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5",
+                    voiceHealth.local.available
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                      : "border-rose-200 bg-rose-50 text-rose-900",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      voiceHealth.local.available
+                        ? "bg-emerald-500"
+                        : "bg-rose-500",
+                    )}
+                    aria-hidden="true"
+                  />
+                  Local Worker:{" "}
+                  {voiceHealth.local.available ? "Sẵn sàng" : "Chưa bật"}
+                </span>
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5",
+                    voiceHealth.google.stt_configured ||
+                      voiceHealth.google.tts_configured
+                      ? "border-sky-200 bg-sky-50 text-sky-900"
+                      : "border-amber-200 bg-amber-50 text-amber-900",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      voiceHealth.google.stt_configured ||
+                        voiceHealth.google.tts_configured
+                        ? "bg-sky-500"
+                        : "bg-amber-500",
+                    )}
+                    aria-hidden="true"
+                  />
+                  Google Cloud API:{" "}
+                  {voiceHealth.google.stt_configured ||
+                  voiceHealth.google.tts_configured
+                    ? "Đã cấu hình"
+                    : "Chưa cấu hình key"}
+                </span>
+              </div>
+            ) : null}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 aria-pressed={policy.providerMode === "local_only"}
@@ -629,9 +798,15 @@ export function ReadingVoiceSettings({
                     : "border-border bg-cream/60 text-ink hover:border-primary",
                 )}
                 onClick={() =>
-                  changeProviderPolicy({
-                    providerMode: "local_with_google_fallback",
-                  })
+                  changeProviderPolicy(
+                    policy.providerMode === "local_with_google_fallback"
+                      ? { providerMode: "local_with_google_fallback" }
+                      : {
+                          providerMode: "local_with_google_fallback",
+                          allowGoogleSttFallback: true,
+                          allowGoogleTtsFallback: true,
+                        },
+                  )
                 }
                 type="button"
               >
@@ -644,7 +819,7 @@ export function ReadingVoiceSettings({
                       : "text-muted",
                   )}
                 >
-                  Ưu tiên local, bật riêng từng dự phòng
+                  Ưu tiên local, bật tự động chuyển Online dự phòng
                 </span>
               </button>
             </div>
@@ -677,6 +852,15 @@ export function ReadingVoiceSettings({
                     type="checkbox"
                   />
                 </label>
+                {!voiceHealth ||
+                (!voiceHealth.google.stt_configured &&
+                  !voiceHealth.google.tts_configured) ? (
+                  <p className="text-[11px] leading-relaxed text-muted">
+                    Khi máy chưa cấu hình khóa Google Cloud API trong{" "}
+                    <code className="font-mono">backend/.env</code>, ViRead sẽ
+                    tự động dùng Google/Trình duyệt Online làm dự phòng.
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </section>
@@ -687,7 +871,15 @@ export function ReadingVoiceSettings({
             <Button
               className="w-auto!"
               size="compact"
-              onClick={() => change({ voiceId: null })}
+              onClick={() => {
+                // SPLIT-BRAIN FIX: reset BOTH voiceId: null AND region: "north"
+                // so UI radio ("Cô Trúc Ly · Miền Bắc") and audio playback match 100%.
+                setRegionTab("all");
+                setVoicePolicyPreferences({ region: "north" });
+                setSpeechPreferences({ voiceId: null });
+                updateGlobalVoiceSelection({ voiceId: null, region: "north" });
+                change({ voiceId: null });
+              }}
               variant="quiet"
             >
               Dùng giọng mặc định
@@ -697,13 +889,19 @@ export function ReadingVoiceSettings({
               size="compact"
               onClick={() => {
                 const generation = ++previewGenerationRef.current;
-                if (isPreviewing) {
-                  onStopPreview();
+                if (effectiveIsPreviewing) {
+                  stopPreview();
                   return;
                 }
                 setPreviewError(false);
+                const runPreview = onPreview
+                  ? () => onPreview(previewSampleText)
+                  : () =>
+                      internalPlayer.play(previewSampleText, {
+                        coaching: true,
+                      });
                 void Promise.resolve()
-                  .then(() => onPreview(PREVIEW_TEXT))
+                  .then(runPreview)
                   .catch((error: unknown) => {
                     if (
                       mountedRef.current &&
@@ -716,19 +914,19 @@ export function ReadingVoiceSettings({
               variant="primary"
             >
               <Volume2 aria-hidden="true" className="size-5" />
-              {isPreviewing ? "Dừng nghe thử" : "Nghe thử"}
+              {effectiveIsPreviewing ? "Dừng nghe thử" : "Nghe thử"}
             </Button>
           </footer>
           {previewError ? (
             <p role="alert" className="text-body text-muted">
               Chưa phát được giọng đọc. Bé thử lại hoặc chọn giọng khác nhé.
             </p>
-          ) : fallbackNotice ? (
+          ) : effectiveFallbackNotice ? (
             <p
               role="status"
               className="rounded-control bg-warning-surface px-3 py-2 text-sm font-medium text-ink"
             >
-              {fallbackNotice}
+              {effectiveFallbackNotice}
             </p>
           ) : null}
         </div>

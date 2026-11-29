@@ -1315,3 +1315,99 @@ class TestPictureDescriptionRoutes(unittest.TestCase):
         )
         self.assertEqual(oversized_resp.status_code, 422)
         self.assertEqual(oversized_resp.json()["detail"], "INVALID_IMAGE")
+
+    def test_male_voice_tutor_persona_sync_preserves_co_giao_scene_content(self):
+        classroom_guide = PictureGuideRead(
+            is_child_safe=True,
+            scene_title="Trong lớp học vui vẻ",
+            scene_summary="Cô giáo đang giảng bài trên bảng xanh và các bạn học sinh chăm chú lắng nghe.",
+            guiding_questions=["Trong lớp học có ai đang giảng bài?"],
+            suggested_vocabulary=[
+                PictureVocabItem(word="cô giáo", hint="Người dạy học trên bục giảng"),
+                PictureVocabItem(word="bảng xanh", hint="Tấm bảng viết phấn trong lớp"),
+            ],
+            model_sample_sentences=[
+                "Cô giáo dịu dàng đang viết chữ lên bảng xanh cho cả lớp.",
+            ],
+        )
+
+        # 1) Deterministic fallback evaluator uses "Thầy" for male voice and NEVER mutates "cô giáo"
+        fb_male, _ = evaluate_description_with_guide_fallback(
+            guide=classroom_guide,
+            child_grade=2,
+            child_transcript="Trong lớp học có cô giáo đang viết bài trên bảng xanh rất đẹp.",
+            voice_id="local_central_quang_son",
+        )
+        self.assertIn("Thầy khen bé", fb_male.praise_message)
+        self.assertNotIn("Cô khen bé", fb_male.praise_message)
+        self.assertIn("cô giáo", classroom_guide.scene_summary.lower())
+        self.assertEqual(classroom_guide.suggested_vocabulary[0].word, "cô giáo")
+        self.assertIn("cô giáo", fb_male.vocabulary_highlights)
+        self.assertTrue(any("Cô giáo" in s for s in fb_male.upgraded_sentences))
+
+        # Off-topic fallback also uses "Thầy ... cho thầy"
+        fb_offtopic_male, _ = evaluate_description_with_guide_fallback(
+            guide=classroom_guide,
+            child_grade=2,
+            child_transcript="Siêu nhân bay ngoài vũ trụ",
+            voice_id="local_south_thien_minh",
+        )
+        self.assertIn("Thầy khen bé đã mạnh dạn gửi bài cho thầy!", fb_offtopic_male.praise_message)
+
+        # 2) Gemini evaluator prompt uses 'thầy' and adapts self-reference without touching 'cô giáo'
+        captured_prompts: list[str] = []
+
+        def gemini_handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            captured_prompts.append(body["contents"][0]["parts"][0]["text"])
+            eval_json = _evaluation_json_payload(
+                praise_message="Cô khen bé đã nhận ra hình ảnh cô giáo đang giảng bài trên bảng xanh!",
+                improvement_tip="Cô gợi ý bé kể thêm cảm xúc của cô giáo và các bạn học sinh nhé.",
+                upgraded_sentences=["Cô giáo đang mỉm cười giảng bài bên tấm bảng xanh."],
+                vocabulary_highlights=["cô giáo", "bảng xanh"],
+            )
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": json.dumps(eval_json, ensure_ascii=False)}]}}]},
+            )
+
+        ai = GeminiPictureDescriptionAI(
+            config=PictureDescriptionAiConfig(
+                api_key="test-gemini-key",
+                primary_model="gemini-2.5-flash",
+                fallback_model="gemini-2.5-flash-lite",
+                timeout_seconds=10,
+            ),
+            transport=httpx.MockTransport(gemini_handler),
+        )
+        child_text = "Cô giáo đang giảng bài cho các bạn nhỏ."
+        ai_fb, _ = asyncio.run(
+            ai.evaluate_description(
+                image_bytes=_sample_png_bytes(),
+                mime_type="image/png",
+                child_grade=2,
+                scene_title=classroom_guide.scene_title,
+                guiding_questions=classroom_guide.guiding_questions,
+                child_transcript=child_text,
+                model_sample_sentences=classroom_guide.model_sample_sentences,
+                voice_id="google_neural2_d",
+            )
+        )
+        self.assertEqual(len(captured_prompts), 1)
+        self.assertIn("thầy giáo tiểu học", captured_prompts[0])
+        self.assertIn("luôn xưng 'thầy'", captured_prompts[0])
+        # Tutor self-reference adapted to Thầy, while character 'cô giáo' stays untouched!
+        self.assertEqual(
+            ai_fb.praise_message,
+            "Thầy khen bé đã nhận ra hình ảnh cô giáo đang giảng bài trên bảng xanh!",
+        )
+        self.assertEqual(
+            ai_fb.improvement_tip,
+            "Thầy gợi ý bé kể thêm cảm xúc của cô giáo và các bạn học sinh nhé.",
+        )
+        self.assertIn("Cô giáo", ai_fb.upgraded_sentences[0])
+        self.assertIn("cô giáo", ai_fb.vocabulary_highlights)
+
+
+if __name__ == "__main__":
+    unittest.main()

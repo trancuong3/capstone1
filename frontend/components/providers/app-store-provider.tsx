@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { syncActiveChildVoiceProfile } from "@/lib/reading/session-voice-lock";
 import type { ChildProfileDTO } from "@/types/child";
 
 export interface AppStore {
@@ -43,6 +44,7 @@ export function AppStoreProvider({ children }: AppStoreProviderProps) {
   }, []);
 
   const setValidatedSelectedChild = useCallback((child: ChildProfileDTO) => {
+    syncActiveChildVoiceProfile(child.id, child.settings ?? null);
     setSelection((current) =>
       current.childId === child.id ? { ...current, child } : current,
     );

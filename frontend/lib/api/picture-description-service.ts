@@ -2,6 +2,10 @@ import { z } from "zod";
 
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 import { withRequestDeadline } from "@/lib/api/request-deadline";
+import {
+  adaptTextToTeacherPersona,
+  getEffectiveVoiceId,
+} from "@/lib/reading/session-voice-lock";
 import { ServiceError } from "@/lib/api/service-error";
 import type {
   PictureCatalogDTO,
@@ -124,11 +128,13 @@ export interface CreatePictureSessionInput {
   readonly sample_key?: string;
   readonly book_page_id?: string;
   readonly image_file?: File;
+  readonly voice_id?: string | null;
 }
 
 export interface EvaluatePictureInput {
   readonly transcript_text: string;
   readonly input_mode: PictureInputMode;
+  readonly voice_id?: string | null;
 }
 
 export interface PictureDescriptionService {
@@ -170,7 +176,10 @@ async function withPictureDeadline<T>(
     ) {
       throw new ServiceError({
         code: "NETWORK_ERROR",
-        message: "Cô giáo AI đang phản hồi hơi lâu. Bé hãy bấm Thử lại nhé.",
+        message: adaptTextToTeacherPersona(
+          "Cô giáo AI đang phản hồi hơi lâu. Bé hãy bấm Thử lại nhé.",
+          getEffectiveVoiceId(),
+        ),
         status: 504,
         request_id: "",
         retryable: true,
@@ -238,6 +247,9 @@ export function createPictureDescriptionService(): PictureDescriptionService {
           input.image_file.name || "picture.jpg",
         );
       }
+      if (input.voice_id) {
+        form.append("voice_id", input.voice_id);
+      }
       return withPictureDeadline(
         (requestSignal) =>
           requestApi(
@@ -263,7 +275,11 @@ export function createPictureDescriptionService(): PictureDescriptionService {
             requestSignal,
             {
               method: "POST",
-              body: input,
+              body: {
+                transcript_text: input.transcript_text,
+                input_mode: input.input_mode,
+                ...(input.voice_id ? { voice_id: input.voice_id } : {}),
+              },
             },
           ),
         signal,

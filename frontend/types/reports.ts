@@ -67,6 +67,8 @@ export interface DifficultWordEvaluateDirectInput {
   readonly audio_quality_status?: string | null;
   readonly browser_transcript?: string | null;
   readonly browser_confidence?: number | null;
+  readonly browser_transcript_unprompted?: boolean;
+  readonly voice_id?: string | null;
   readonly book_id?: UUID | null;
   readonly session_id?: UUID | null;
   readonly page_id?: UUID | null;
@@ -114,6 +116,8 @@ export interface DifficultWordEvaluateAudioInput {
   readonly audio_quality_status?: string | null;
   readonly browser_transcript?: string | null;
   readonly browser_confidence?: number | null;
+  readonly browser_transcript_unprompted?: boolean;
+  readonly voice_id?: string | null;
 }
 
 export interface DifficultWordProgressSummaryDTO {

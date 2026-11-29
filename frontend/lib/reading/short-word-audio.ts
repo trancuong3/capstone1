@@ -19,7 +19,7 @@ async function decodeAudio(blob: Blob, sampleRate: number) {
       samples = signal;
     }
   }
-  return { samples, peak };
+  return { samples, peak, sampleRate: decoded.sampleRate };
 }
 
 function encodeMonoWav(
@@ -89,14 +89,23 @@ export async function prepareShortWordAudio(blob: Blob): Promise<Blob | null> {
   return encodeMonoWav(prepared, sampleRate, gain);
 }
 
-/** Repeat the exact same Vietnamese sample at a consistent, audible level. */
+/**
+ * Keep the pristine 48 kHz single-utterance audio from the voice worker.
+ * Only boost gently at native sample rate if peak < 0.12, otherwise return
+ * original blob untouched with zero re-encoding latency.
+ *
+ * CHANGE: No longer downsamples to 24 kHz or repeats the word twice with 340ms gap!
+ */
 export async function prepareWordSampleAudio(blob: Blob): Promise<Blob> {
-  const sampleRate = 24_000;
-  const audio = await decodeAudio(blob, sampleRate);
+  // Decode at the native sample rate (use a high target to avoid downsampling)
+  const audio = await decodeAudio(blob, 48_000);
   if (!audio || audio.peak < 0.001) return blob;
-  const gap = Math.round(sampleRate * 0.34);
-  const samples = new Float32Array(audio.samples.length * 2 + gap);
-  samples.set(audio.samples);
-  samples.set(audio.samples, audio.samples.length + gap);
-  return encodeMonoWav(samples, sampleRate, Math.min(4, 0.84 / audio.peak));
+
+  // If peak is already loud enough, return original blob untouched (zero re-encoding)
+  if (audio.peak >= 0.12) return blob;
+
+  // Gentle boost at native sample rate — single utterance, no repeat
+  const nativeSr = audio.sampleRate;
+  const gain = Math.min(4, 0.84 / audio.peak);
+  return encodeMonoWav(audio.samples, nativeSr, gain);
 }

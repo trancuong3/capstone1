@@ -227,6 +227,134 @@ class ParentProfileApiTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 403)
 
+    def test_child_voice_settings_patch_merges_jsonb_as_fresh_dict_copy(self):
+        initial_settings = {
+            "theme": "sunny",
+            "voice": {"voice_id": "local_north_truc_ly", "speed": 1.0, "region": "north"},
+        }
+        child = SimpleNamespace(
+            Id=CHILD_ID,
+            ParentId=PARENT_ID,
+            Alias="Bé An",
+            Grade=2,
+            Settings=initial_settings,
+            CreatedAt=CREATED_AT,
+            AvatarPath=None,
+        )
+        repository = MagicMock()
+        repository.get_by_id = AsyncMock()
+        repository.get_child_by_id_and_parent = AsyncMock(return_value=child)
+        repository.update_child = AsyncMock(side_effect=lambda c: c)
+
+        with patch.object(profile_routes, "ProfileRepository", return_value=repository):
+            with make_client() as client:
+                response = client.patch(
+                    f"/profiles/children/{CHILD_ID}/voice-settings",
+                    json={
+                        "voice_id": "local_central_quang_son",
+                        "speed": 0.92,
+                        "region": "central",
+                        "provider_mode": "local_with_google_fallback",
+                        "allow_google_tts": True,
+                    },
+                )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["settings"]["theme"], "sunny")
+        self.assertEqual(
+            body["settings"]["voice"],
+            {
+                "voice_id": "local_central_quang_son",
+                "speed": 0.92,
+                "region": "central",
+                "provider_mode": "local_with_google_fallback",
+                "allow_google_tts": True,
+            },
+        )
+        # SQLAlchemy JSONB dirty-tracking requires assigning a new dict object
+        self.assertIsNot(child.Settings, initial_settings)
+        self.assertEqual(
+            initial_settings["voice"]["voice_id"],
+            "local_north_truc_ly",
+        )
+        repository.update_child.assert_awaited_once_with(child)
+
+    def test_child_voice_settings_patch_allows_null_voice_reset_and_404_for_unowned_child(self):
+        child = SimpleNamespace(
+            Id=CHILD_ID,
+            ParentId=PARENT_ID,
+            Alias="Bé An",
+            Grade=2,
+            Settings={"voice": {"voice_id": "local_south_thai_son", "speed": 0.95}},
+            CreatedAt=CREATED_AT,
+            AvatarPath=None,
+        )
+        repository = MagicMock()
+        repository.get_child_by_id_and_parent = AsyncMock(return_value=child)
+        repository.update_child = AsyncMock(side_effect=lambda c: c)
+
+        with patch.object(profile_routes, "ProfileRepository", return_value=repository):
+            with make_client() as client:
+                ok_resp = client.patch(
+                    f"/profiles/children/{CHILD_ID}/voice-settings",
+                    json={"voice_id": None, "region": "north"},
+                )
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertIsNone(ok_resp.json()["settings"]["voice"]["voice_id"])
+        self.assertEqual(ok_resp.json()["settings"]["voice"]["region"], "north")
+        self.assertEqual(ok_resp.json()["settings"]["voice"]["speed"], 0.95)
+
+        missing_repo = MagicMock()
+        missing_repo.get_child_by_id_and_parent = AsyncMock(return_value=None)
+        with patch.object(profile_routes, "ProfileRepository", return_value=missing_repo):
+            with make_client() as client:
+                not_found = client.patch(
+                    f"/profiles/children/{CHILD_ID}/voice-settings",
+                    json={"speed": 0.9},
+                )
+        self.assertEqual(not_found.status_code, 404)
+
+    def test_child_profile_update_supports_optional_settings_backward_compatibly(self):
+        child = SimpleNamespace(
+            Id=CHILD_ID,
+            ParentId=PARENT_ID,
+            Alias="Bé An",
+            Grade=2,
+            Settings={"voice": {"voice_id": "local_north_truc_ly"}},
+            CreatedAt=CREATED_AT,
+            AvatarPath=None,
+        )
+        child_repo = MagicMock()
+        child_repo.get_by_id_and_parent = AsyncMock(return_value=child)
+        child_repo.update = AsyncMock(side_effect=lambda c: c)
+
+        with patch.object(profile_routes, "ChildProfileRepository", return_value=child_repo):
+            with make_client() as client:
+                resp_no_settings = client.put(
+                    f"/profiles/children/{CHILD_ID}",
+                    json={"alias": "Bé An Mới", "grade": 3},
+                )
+                self.assertEqual(resp_no_settings.status_code, 200)
+                self.assertEqual(
+                    resp_no_settings.json()["settings"],
+                    {"voice": {"voice_id": "local_north_truc_ly"}},
+                )
+
+                resp_with_settings = client.put(
+                    f"/profiles/children/{CHILD_ID}",
+                    json={
+                        "alias": "Bé An Lớp 3",
+                        "grade": 3,
+                        "settings": {"voice": {"voice_id": "local_central_quang_son"}},
+                    },
+                )
+                self.assertEqual(resp_with_settings.status_code, 200)
+                self.assertEqual(
+                    resp_with_settings.json()["settings"]["voice"]["voice_id"],
+                    "local_central_quang_son",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
