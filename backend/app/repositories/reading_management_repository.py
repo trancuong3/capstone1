@@ -257,14 +257,43 @@ class ReadingManagementRepository:
         stale_after: timedelta = timedelta(minutes=15),
     ) -> list[tuple[ReadingReminderOccurrence, ReadingReminder, ChildProfile]]:
         stale_before = now - stale_after
+        stale_cutoff = now - timedelta(hours=STALE_REMINDER_HOURS)
+        not_actively_sending = or_(
+            ReadingReminderOccurrence.EmailStatus.in_(("PENDING", "RETRY")),
+            and_(
+                ReadingReminderOccurrence.EmailStatus == "SENDING",
+                or_(
+                    ReadingReminderOccurrence.EmailLastAttemptAt.is_(None),
+                    ReadingReminderOccurrence.EmailLastAttemptAt <= stale_before,
+                ),
+            ),
+        )
         await self.db.execute(
             update(ReadingReminderOccurrence)
             .where(
-                ReadingReminderOccurrence.EmailStatus == "SENDING",
+                not_actively_sending,
                 ReadingReminderOccurrence.EmailAttempts >= max_attempts,
-                ReadingReminderOccurrence.EmailLastAttemptAt <= stale_before,
             )
-            .values(EmailStatus="FAILED", EmailErrorCode="DELIVERY_RETRY_LIMIT")
+            .values(
+                EmailStatus="FAILED",
+                EmailErrorCode="DELIVERY_RETRY_LIMIT",
+                EmailNextAttemptAt=None,
+            )
+        )
+        await self.db.execute(
+            update(ReadingReminderOccurrence)
+            .where(
+                not_actively_sending,
+                or_(
+                    ReadingReminderOccurrence.ScheduledFor < stale_cutoff,
+                    ReadingReminderOccurrence.Status != "PENDING",
+                ),
+            )
+            .values(
+                EmailStatus="FAILED",
+                EmailErrorCode="REMINDER_EXPIRED",
+                EmailNextAttemptAt=None,
+            )
         )
         await self.db.commit()
         retryable = or_(
@@ -278,7 +307,6 @@ class ReadingManagementRepository:
                 ReadingReminderOccurrence.EmailLastAttemptAt <= stale_before,
             ),
         )
-        stale_cutoff = now - timedelta(hours=STALE_REMINDER_HOURS)
         statement = (
             select(ReadingReminderOccurrence, ReadingReminder, ChildProfile)
             .join(

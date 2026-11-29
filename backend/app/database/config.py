@@ -119,7 +119,7 @@ SMTP_FROM_EMAIL = (
     os.getenv("SMTP_FROM_EMAIL") or SMTP_USERNAME or ""
 ).strip() or None
 SMTP_SEND_TIMEOUT_SECONDS = _float_env(
-    "SMTP_SEND_TIMEOUT_SECONDS", 10.0, minimum=1.0, maximum=120.0
+    "SMTP_SEND_TIMEOUT_SECONDS", 4.0, minimum=1.0, maximum=120.0
 )
 SUPPORT_EMAIL = (
     os.getenv("SUPPORT_EMAIL") or "vireadforyou@gmail.com"

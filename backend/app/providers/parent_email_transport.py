@@ -486,7 +486,20 @@ def _write_to_mail_sink(message: EmailMessage, directory: str) -> None:
         handle.write(bytes(message))
 
 
-def _send_via_resend(message: EmailMessage) -> None:
+def _effective_transport_timeout(timeout_seconds: float | None = None) -> float:
+    raw = (
+        timeout_seconds
+        if timeout_seconds is not None
+        else settings.SMTP_SEND_TIMEOUT_SECONDS
+    )
+    return max(0.5, float(raw))
+
+
+def _send_via_resend(
+    message: EmailMessage,
+    *,
+    timeout_seconds: float | None = None,
+) -> None:
     api_key = settings.RESEND_API_KEY
     if not api_key:
         raise EmailDeliveryNotConfigured("RESEND_API_KEY is missing.")
@@ -509,9 +522,10 @@ def _send_via_resend(message: EmailMessage) -> None:
         headers["List-Unsubscribe"] = str(message["List-Unsubscribe"])
 
     url = f"{settings.RESEND_API_BASE_URL}/emails"
+    effective_timeout = _effective_transport_timeout(timeout_seconds)
     try:
         with httpx.Client(
-            timeout=httpx.Timeout(settings.SMTP_SEND_TIMEOUT_SECONDS),
+            timeout=httpx.Timeout(effective_timeout),
             follow_redirects=False,
         ) as client:
             response = client.post(
@@ -532,23 +546,28 @@ def _send_via_resend(message: EmailMessage) -> None:
     raise EmailTransportPermanent(f"Resend rejected message ({response.status_code})")
 
 
-def _send_via_smtp(message: EmailMessage) -> None:
+def _send_via_smtp(
+    message: EmailMessage,
+    *,
+    timeout_seconds: float | None = None,
+) -> None:
     if not _smtp_is_configured():
         raise EmailDeliveryNotConfigured("Incomplete SMTP configuration.")
     context = ssl.create_default_context()
+    effective_timeout = _effective_transport_timeout(timeout_seconds)
     try:
         if settings.SMTP_PORT == 465:
             client: smtplib.SMTP = smtplib.SMTP_SSL(
                 settings.SMTP_HOST,
                 settings.SMTP_PORT,
-                timeout=settings.SMTP_SEND_TIMEOUT_SECONDS,
+                timeout=effective_timeout,
                 context=context,
             )
         else:
             client = smtplib.SMTP(
                 settings.SMTP_HOST,
                 settings.SMTP_PORT,
-                timeout=settings.SMTP_SEND_TIMEOUT_SECONDS,
+                timeout=effective_timeout,
             )
     except (smtplib.SMTPConnectError, ConnectionError, socket.gaierror, TimeoutError, OSError) as error:
         raise EmailTransportRetryable("SMTP connection failed") from error
@@ -572,7 +591,11 @@ def _send_via_smtp(message: EmailMessage) -> None:
             raise EmailTransportRetryable("SMTP send failed") from error
 
 
-def send_email_message(message: EmailMessage) -> str:
+def send_email_message(
+    message: EmailMessage,
+    *,
+    timeout_seconds: float | None = None,
+) -> str:
     """Deliver a built EmailMessage via the active provider. Returns provider name."""
     provider = active_email_provider()
     if provider == "mail_sink":
@@ -580,10 +603,10 @@ def send_email_message(message: EmailMessage) -> str:
         _write_to_mail_sink(message, settings.PARENT_EMAIL_MAIL_SINK_DIR)
         return provider
     if provider == "resend":
-        _send_via_resend(message)
+        _send_via_resend(message, timeout_seconds=timeout_seconds)
         return provider
     if provider == "smtp":
-        _send_via_smtp(message)
+        _send_via_smtp(message, timeout_seconds=timeout_seconds)
         return provider
     raise EmailDeliveryNotConfigured(
         "Configure RESEND_API_KEY + EMAIL_FROM_ADDRESS or SMTP_* credentials."

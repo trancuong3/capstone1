@@ -6,6 +6,9 @@ from contextlib import asynccontextmanager
 import inspect
 import logging
 import signal
+import smtplib
+import socket
+import time
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
@@ -14,12 +17,14 @@ from sqlalchemy import text
 from app.database.config import (
     READING_REMINDER_MAX_ATTEMPTS,
     READING_REMINDER_POLL_SECONDS,
+    SMTP_SEND_TIMEOUT_SECONDS,
     SUPABASE_ADMIN_KEY,
 )
 from app.database.session import AsyncSessionLocal, engine
 from app.diagnostic_logging import log_diagnostic
 from app.models import ChildProfile
 from app.models.reading_management import ReadingReminder, ReadingReminderOccurrence
+from app.providers.parent_email_transport import EmailTransportRetryable
 from app.providers.reading_reminder_email_provider import (
     EmailDeliveryNotConfigured,
     email_delivery_is_configured,
@@ -152,6 +157,58 @@ async def _resolve_claim_locale(
     return _extract_explicit_locale(reminder, child)
 
 
+_BUDGET_COMMIT_RESERVE_SECONDS = 0.75
+_MAX_BOUNDED_SEND_TIMEOUT_SECONDS = 3.5
+
+
+def _sender_accepts_explicit_kwarg(email_sender, name: str) -> bool:
+    try:
+        sig = inspect.signature(email_sender)
+    except (TypeError, ValueError):
+        return False
+    param = sig.parameters.get(name)
+    return param is not None and param.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
+def _is_retryable_transport_outage(error: BaseException) -> bool:
+    return isinstance(
+        error,
+        (
+            EmailTransportRetryable,
+            TimeoutError,
+            asyncio.TimeoutError,
+            ConnectionError,
+            socket.gaierror,
+            smtplib.SMTPConnectError,
+            OSError,
+        ),
+    )
+
+
+async def _record_retry_or_fail(
+    repository: ReadingManagementRepository,
+    occurrence_id: UUID,
+    *,
+    attempts: int,
+    max_attempts: int,
+    now: datetime,
+    error_code: str,
+) -> bool:
+    terminal = attempts >= max_attempts
+    delay_minutes = min(60, 2 ** max(0, attempts - 1))
+    await repository.update_email_delivery(
+        occurrence_id,
+        status="FAILED" if terminal else "RETRY",
+        now=now,
+        error_code=error_code,
+        next_attempt_at=None if terminal else now + timedelta(minutes=delay_minutes),
+    )
+    return terminal
+
+
 async def deliver_claimed_occurrences(
     repository: ReadingManagementRepository,
     claims: list[tuple[ReadingReminderOccurrence, ReadingReminder, ChildProfile]],
@@ -161,6 +218,8 @@ async def deliver_claimed_occurrences(
     email_sender=send_reading_reminder_email,
     locale_resolver=None,
     max_attempts: int = READING_REMINDER_MAX_ATTEMPTS,
+    deadline: float | None = None,
+    transport_timeout_seconds: float | None = None,
 ) -> int:
     # Snapshot scalar claim attributes up front so rollback()/commit() never expires
     # subsequent ORM objects in the same AsyncSession.
@@ -179,6 +238,14 @@ async def deliver_claimed_occurrences(
     ]
     delivered = 0
     supports_locale = _sender_accepts_locale(email_sender)
+    supports_timeout = _sender_accepts_explicit_kwarg(email_sender, "timeout_seconds")
+    configured_timeout = (
+        max(0.5, float(transport_timeout_seconds))
+        if transport_timeout_seconds is not None
+        else max(0.5, float(SMTP_SEND_TIMEOUT_SECONDS))
+    )
+    transport_unavailable = False
+
     for (
         occurrence_id,
         attempts,
@@ -189,9 +256,76 @@ async def deliver_claimed_occurrences(
         child_alias,
         explicit_locale,
     ) in claim_snapshots:
+        if transport_unavailable:
+            # Fail fast once SMTP/transport is confirmed unreachable in this tick so
+            # remaining claimed items persist their incremented attempts cleanly within budget.
+            await _record_retry_or_fail(
+                repository,
+                occurrence_id,
+                attempts=attempts,
+                max_attempts=max_attempts,
+                now=now,
+                error_code="SMTP_UNAVAILABLE",
+            )
+            continue
+
+        if deadline is not None:
+            remaining_before_lookup = deadline - time.monotonic()
+            if remaining_before_lookup <= _BUDGET_COMMIT_RESERVE_SECONDS:
+                await _record_retry_or_fail(
+                    repository,
+                    occurrence_id,
+                    attempts=attempts,
+                    max_attempts=max_attempts,
+                    now=now,
+                    error_code="SMTP_UNAVAILABLE",
+                )
+                continue
+
         await _release_repository_db(repository)
         try:
-            recipient = await recipient_resolver(parent_id)
+            if deadline is not None:
+                lookup_budget = max(
+                    0.5,
+                    min(
+                        2.0,
+                        (deadline - time.monotonic()) - _BUDGET_COMMIT_RESERVE_SECONDS,
+                    ),
+                )
+                try:
+                    recipient = await asyncio.wait_for(
+                        recipient_resolver(parent_id),
+                        timeout=lookup_budget,
+                    )
+                except TimeoutError as timeout_err:
+                    raise ParentEmailLookupFailed() from timeout_err
+            else:
+                recipient = await recipient_resolver(parent_id)
+
+            send_timeout: float | None = None
+            if deadline is not None:
+                remaining_for_send = (
+                    deadline - time.monotonic()
+                ) - _BUDGET_COMMIT_RESERVE_SECONDS
+                if remaining_for_send <= 0.25:
+                    transport_unavailable = True
+                    await _record_retry_or_fail(
+                        repository,
+                        occurrence_id,
+                        attempts=attempts,
+                        max_attempts=max_attempts,
+                        now=now,
+                        error_code="SMTP_UNAVAILABLE",
+                    )
+                    continue
+                send_timeout = min(
+                    configured_timeout,
+                    max(0.5, remaining_for_send),
+                    _MAX_BOUNDED_SEND_TIMEOUT_SECONDS,
+                )
+            elif transport_timeout_seconds is not None:
+                send_timeout = configured_timeout
+
             send_kwargs: dict[str, object] = {
                 "recipient": recipient,
                 "child_alias": child_alias,
@@ -209,7 +343,14 @@ async def deliver_claimed_occurrences(
                     if raw_locale:
                         claim_locale = resolve_supported_locale(raw_locale)
                 send_kwargs["locale"] = claim_locale
-            await asyncio.to_thread(email_sender, **send_kwargs)
+            if send_timeout is not None and supports_timeout:
+                send_kwargs["timeout_seconds"] = send_timeout
+
+            send_coro = asyncio.to_thread(email_sender, **send_kwargs)
+            if send_timeout is not None:
+                await asyncio.wait_for(send_coro, timeout=send_timeout + 0.35)
+            else:
+                await send_coro
         except ParentEmailUnavailable as error:
             await repository.update_email_delivery(
                 occurrence_id,
@@ -225,14 +366,13 @@ async def deliver_claimed_occurrences(
                 error_code="EMAIL_NOT_CONFIGURED",
             )
         except ParentEmailLookupFailed as error:
-            terminal = attempts >= max_attempts
-            delay_minutes = min(60, 2 ** max(0, attempts - 1))
-            await repository.update_email_delivery(
+            terminal = await _record_retry_or_fail(
+                repository,
                 occurrence_id,
-                status="FAILED" if terminal else "RETRY",
+                attempts=attempts,
+                max_attempts=max_attempts,
                 now=now,
                 error_code="PARENT_EMAIL_LOOKUP_FAILED",
-                next_attempt_at=None if terminal else now + timedelta(minutes=delay_minutes),
             )
             log_diagnostic(
                 logger,
@@ -244,14 +384,15 @@ async def deliver_claimed_occurrences(
                 terminal=terminal,
             )
         except Exception as error:
-            terminal = attempts >= max_attempts
-            delay_minutes = min(60, 2 ** max(0, attempts - 1))
-            await repository.update_email_delivery(
+            if _is_retryable_transport_outage(error):
+                transport_unavailable = True
+            terminal = await _record_retry_or_fail(
+                repository,
                 occurrence_id,
-                status="FAILED" if terminal else "RETRY",
+                attempts=attempts,
+                max_attempts=max_attempts,
                 now=now,
                 error_code="SMTP_UNAVAILABLE",
-                next_attempt_at=None if terminal else now + timedelta(minutes=delay_minutes),
             )
             log_diagnostic(
                 logger,
@@ -272,8 +413,17 @@ async def deliver_claimed_occurrences(
     return delivered
 
 
-async def process_due_reminders_once(now: datetime | None = None) -> int:
+async def process_due_reminders_once(
+    now: datetime | None = None,
+    *,
+    budget_seconds: float | None = None,
+) -> int:
     now = now or datetime.now(timezone.utc)
+    tick_deadline = (
+        time.monotonic() + max(1.0, float(budget_seconds))
+        if budget_seconds is not None
+        else None
+    )
     try:
         async with _advisory_lock_guard(READING_REMINDER_ADVISORY_LOCK_KEY) as acquired:
             if not acquired:
@@ -285,7 +435,14 @@ async def process_due_reminders_once(now: datetime | None = None) -> int:
                 claims = await repository.claim_due_email_occurrences(
                     now, max_attempts=READING_REMINDER_MAX_ATTEMPTS
                 )
-                delivered = await deliver_claimed_occurrences(repository, claims, now)
+                delivered = await deliver_claimed_occurrences(
+                    repository,
+                    claims,
+                    now,
+                    recipient_resolver=get_verified_parent_email,
+                    email_sender=send_reading_reminder_email,
+                    deadline=tick_deadline,
+                )
             record_worker_success(_WORKER_KEY)
             return delivered
     except asyncio.CancelledError:

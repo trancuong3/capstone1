@@ -36,6 +36,7 @@ from app.api.routes import reading_presence as reading_presence_route  # noqa: E
 from app.jobs import (  # noqa: E402
     admin_ai_workflow_worker,
     book_quality_worker,
+    parent_email_dispatcher_worker,
     reading_presence_alert_worker,
     reading_reminder_worker,
     viread_ocr_outbox_worker,
@@ -48,6 +49,9 @@ from app.services.worker_telemetry import (  # noqa: E402
     clear_worker_telemetry,
     get_worker_telemetry,
     persist_worker_heartbeat,
+    persist_worker_heartbeat_with_factory,
+    persist_worker_heartbeats_batch,
+    persist_worker_heartbeats_batch_with_factory,
     read_persisted_worker_heartbeats,
 )
 
@@ -413,6 +417,347 @@ class CronIsolationAndHeartbeatSweepTests(unittest.IsolatedAsyncioTestCase):
             get_worker_telemetry("reading_reminder")["last_error"],
             "ConnectionError",
         )
+
+    async def test_cron_persists_parent_email_dispatcher_heartbeat_on_success_and_error(
+        self,
+    ) -> None:
+        engine, session_factory = _make_sqlite_session_factory(HEARTBEATS_DDL_SQLITE)
+        try:
+            with patch.object(cron_svc, "AsyncSessionLocal", side_effect=session_factory):
+                res_ok = await cron_svc.run_scheduled_cron_dispatch(
+                    run_remote_sweeps=False,
+                    reminders_runner=AsyncMock(return_value=0),
+                    alerts_runner=AsyncMock(return_value=0),
+                    engagement_runner=AsyncMock(return_value=3),
+                )
+
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["engagement_emails_delivered"], 3)
+            self.assertNotIn("parent_email_engagement", res_ok["sweep_errors"])
+            self.assertIsNotNone(
+                get_worker_telemetry("parent_email_dispatcher")["last_success_at"]
+            )
+            self.assertIsNone(
+                get_worker_telemetry("parent_email_dispatcher")["last_error"]
+            )
+            async with session_factory() as db:
+                hb_ok = (await read_persisted_worker_heartbeats(db))[
+                    "parent_email_dispatcher"
+                ]
+            self.assertEqual(hb_ok["execution_mode"], "cron_scheduled")
+            self.assertEqual(hb_ok["last_source"], "cron")
+            self.assertEqual(hb_ok["last_items_processed"], 3)
+            self.assertIsNone(hb_ok["last_error_code"])
+
+            with patch.object(cron_svc, "AsyncSessionLocal", side_effect=session_factory):
+                res_err = await cron_svc.run_scheduled_cron_dispatch(
+                    run_remote_sweeps=False,
+                    reminders_runner=AsyncMock(return_value=0),
+                    alerts_runner=AsyncMock(return_value=0),
+                    engagement_runner=AsyncMock(side_effect=RuntimeError("db_timeout")),
+                )
+
+            self.assertIn("parent_email_engagement", res_err["sweep_errors"])
+            self.assertEqual(
+                get_worker_telemetry("parent_email_dispatcher")["last_error"],
+                "RuntimeError",
+            )
+            async with session_factory() as db:
+                hb_err = (await read_persisted_worker_heartbeats(db))[
+                    "parent_email_dispatcher"
+                ]
+            self.assertEqual(hb_err["last_error_code"], "RuntimeError")
+            self.assertEqual(hb_err["last_items_processed"], 0)
+            self.assertIsNotNone(hb_err["last_success_at"])
+        finally:
+            engine.dispose()
+
+    async def test_persist_worker_heartbeats_batch_uses_single_statement_dedupes_and_fails_safe(
+        self,
+    ) -> None:
+        engine, session_factory = _make_sqlite_session_factory(HEARTBEATS_DDL_SQLITE)
+        try:
+            # First write a prior success for viread_ocr_outbox so we verify COALESCE retention
+            async with session_factory() as db:
+                await persist_worker_heartbeat(
+                    db,
+                    "viread_ocr_outbox",
+                    execution_mode="cron_scheduled",
+                    ok=True,
+                    items_processed=2,
+                    source="cron",
+                )
+
+            sessions_opened = 0
+            executes_called = 0
+            commits_called = 0
+
+            class _CountingSession(_AsyncSqliteSession):
+                async def execute(self, statement, params=None):
+                    nonlocal executes_called
+                    executes_called += 1
+                    return await super().execute(statement, params)
+
+                async def commit(self) -> None:
+                    nonlocal commits_called
+                    commits_called += 1
+                    await super().commit()
+
+            def _counting_factory():
+                nonlocal sessions_opened
+                sessions_opened += 1
+                base = session_factory()
+                return _CountingSession(base._sync)
+
+            entries = [
+                {
+                    "worker_id": "reading_reminder",
+                    "execution_mode": "cron_scheduled",
+                    "ok": True,
+                    "items_processed": 1,
+                    "source": "cron",
+                },
+                {
+                    "worker_id": "parent_email_dispatcher",
+                    "execution_mode": "cron_scheduled",
+                    "ok": True,
+                    "items_processed": 0,
+                    "source": "cron",
+                },
+                # Duplicate key in same batch -> last entry must win cleanly!
+                {
+                    "worker_id": "parent_email_dispatcher",
+                    "execution_mode": "cron_scheduled",
+                    "ok": True,
+                    "items_processed": 5,
+                    "source": "cron",
+                },
+                {
+                    "worker_id": "viread_ocr_outbox",
+                    "execution_mode": "cron_scheduled",
+                    "ok": False,
+                    "items_processed": 0,
+                    "error_code": "TRANSIENT_ERR",
+                    "source": "cron",
+                },
+            ]
+
+            await persist_worker_heartbeats_batch_with_factory(
+                _counting_factory, entries, timeout_seconds=6.0
+            )
+
+            self.assertEqual(sessions_opened, 1)
+            self.assertEqual(executes_called, 1)
+            self.assertEqual(commits_called, 1)
+
+            async with session_factory() as db:
+                hb = await read_persisted_worker_heartbeats(db)
+            self.assertEqual(hb["reading_reminder"]["last_items_processed"], 1)
+            self.assertEqual(hb["parent_email_dispatcher"]["last_items_processed"], 5)
+            self.assertEqual(hb["viread_ocr_outbox"]["last_error_code"], "TRANSIENT_ERR")
+            self.assertIsNotNone(hb["viread_ocr_outbox"]["last_success_at"])
+        finally:
+            engine.dispose()
+
+        # Fail-safe no-op when table is absent
+        empty_engine, empty_factory = _make_sqlite_session_factory()
+        try:
+            async with empty_factory() as db:
+                await persist_worker_heartbeats_batch(
+                    db,
+                    [{"worker_id": "reading_reminder", "execution_mode": "cron_scheduled", "ok": True}],
+                )
+        finally:
+            empty_engine.dispose()
+
+    async def test_cron_budgets_and_batched_heartbeat_flush_survive_2s_latency_and_expired_budget(
+        self,
+    ) -> None:
+        import inspect
+
+        self.assertEqual(cron_svc.DEFAULT_CRON_TOTAL_BUDGET_SECONDS, 45.0)
+        self.assertEqual(cron_svc.DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS, 8.0)
+        self.assertEqual(cron_svc.REMINDERS_ALERTS_TIMEOUT_SECONDS, 8.0)
+        sig = inspect.signature(persist_worker_heartbeat_with_factory)
+        self.assertEqual(sig.parameters["timeout_seconds"].default, 5.0)
+
+        engine, session_factory = _make_sqlite_session_factory(
+            HEARTBEATS_DDL_SQLITE,
+            BOOK_QUALITY_SCAN_RUNS_DDL_SQLITE,
+            ADMIN_AI_WORKFLOWS_DDL_SQLITE,
+        )
+        try:
+            heartbeat_sessions_opened = 0
+
+            class _SlowHeartbeatSession(_AsyncSqliteSession):
+                async def execute(self, statement, params=None):
+                    sql = str(statement)
+                    if "system_worker_heartbeats" in sql and "INSERT INTO" in sql:
+                        nonlocal heartbeat_sessions_opened
+                        heartbeat_sessions_opened += 1
+                        # Simulate >1.5s cross-region Render -> Supabase DB RTT!
+                        await asyncio.sleep(1.7)
+                    return await super().execute(statement, params)
+
+            def _slow_factory():
+                base = session_factory()
+                return _SlowHeartbeatSession(base._sync)
+
+            fake_ocr_svc = MagicMock()
+            fake_ocr_svc.reap_expired_leases = AsyncMock(
+                return_value={"requeued": 0, "dead_lettered": 0}
+            )
+            fake_ocr_svc.prune_stale_worker_heartbeats = AsyncMock(return_value=0)
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "APP_ENVIRONMENT": "production",
+                        "VIREAD_WEB_DISABLE_HEAVY_WORKERS": "true",
+                    },
+                    clear=False,
+                ),
+                patch.object(cron_svc, "AsyncSessionLocal", side_effect=_slow_factory),
+                patch.object(cron_svc, "OcrInferenceJobService", return_value=fake_ocr_svc),
+                patch.object(
+                    cron_svc,
+                    "reconcile_orphaned_parent_submissions",
+                    new=AsyncMock(return_value={"reclaimed_count": 0, "failed_count": 0}),
+                ),
+                patch.object(
+                    cron_svc.viread_ocr_outbox_worker,
+                    "run_once",
+                    new=AsyncMock(return_value=False),
+                ),
+                patch.object(
+                    cron_svc.viread_ocr_training_auto_worker,
+                    "run_maintenance_once",
+                    new=AsyncMock(return_value={"ok": True, "colab_activity": False}),
+                ),
+            ):
+                # Tight total_budget_seconds=2.0 proves final batched flush runs unconditionally
+                # outside sweep deadline AND succeeds even with 1.7s DB write latency!
+                result = await cron_svc.run_scheduled_cron_dispatch(
+                    run_remote_sweeps=True,
+                    reminders_runner=AsyncMock(return_value=0),
+                    alerts_runner=AsyncMock(return_value=1),
+                    engagement_runner=AsyncMock(return_value=2),
+                    temp_cleanup_runner=AsyncMock(return_value=0),
+                    parent_post_ocr_runner=AsyncMock(return_value=False),
+                    total_budget_seconds=2.0,
+                )
+
+            self.assertTrue(result["ok"])
+            self.assertEqual(heartbeat_sessions_opened, 1)
+            async with session_factory() as db:
+                hb = await read_persisted_worker_heartbeats(db)
+
+            for worker_key in (
+                "reading_reminder",
+                "reading_presence",
+                "parent_email_dispatcher",
+                "parent_book_submission",
+                "admin_ai_workflow",
+                "book_quality",
+                "viread_ocr_outbox",
+                "viread_ocr_training",
+            ):
+                self.assertIn(worker_key, hb, f"Missing batched heartbeat for {worker_key}")
+                self.assertIsNone(hb[worker_key]["last_error_code"])
+        finally:
+            engine.dispose()
+        self,
+    ) -> None:
+        engine, session_factory = _make_sqlite_session_factory(HEARTBEATS_DDL_SQLITE)
+        try:
+            with (
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "AsyncSessionLocal",
+                    side_effect=session_factory,
+                ),
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "_worker_ready",
+                    return_value=(True, "resend"),
+                ),
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "active_email_provider",
+                    return_value="resend",
+                ),
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "process_due_alerts_once",
+                    new=AsyncMock(return_value=1),
+                ),
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "process_due_reminders_once",
+                    new=AsyncMock(return_value=2),
+                ),
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "process_engagement_emails_once",
+                    new=AsyncMock(return_value=4),
+                ),
+            ):
+                summary = await parent_email_dispatcher_worker.dispatch_all_once(
+                    scope="all"
+                )
+
+            self.assertEqual(summary["presence_sent"], 1)
+            self.assertEqual(summary["reminders_sent"], 2)
+            self.assertEqual(summary["engagement_sent"], 4)
+            async with session_factory() as db:
+                hb = await read_persisted_worker_heartbeats(db)
+            for key, expected_items in (
+                ("reading_presence", 1),
+                ("reading_reminder", 2),
+                ("parent_email_dispatcher", 4),
+            ):
+                self.assertIn(key, hb)
+                self.assertEqual(hb[key]["execution_mode"], "cron_scheduled")
+                self.assertEqual(hb[key]["last_source"], "parent_email_cron")
+                self.assertEqual(hb[key]["last_items_processed"], expected_items)
+                self.assertIsNone(hb[key]["last_error_code"])
+
+            # Scoped reminder failure records error heartbeat without aborting response
+            with (
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "AsyncSessionLocal",
+                    side_effect=session_factory,
+                ),
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "_worker_ready",
+                    return_value=(True, "smtp"),
+                ),
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "active_email_provider",
+                    return_value="smtp",
+                ),
+                patch.object(
+                    parent_email_dispatcher_worker,
+                    "process_due_reminders_once",
+                    new=AsyncMock(side_effect=TimeoutError("smtp_timeout")),
+                ),
+            ):
+                rem_res = await parent_email_dispatcher_worker.dispatch_all_once(
+                    scope="reminders"
+                )
+            self.assertEqual(rem_res["reminders_sent"], 0)
+            async with session_factory() as db:
+                hb_after = await read_persisted_worker_heartbeats(db)
+            self.assertEqual(hb_after["reading_reminder"]["last_error_code"], "TimeoutError")
+            self.assertEqual(
+                hb_after["parent_email_dispatcher"]["last_error_code"], "TimeoutError"
+            )
+        finally:
+            engine.dispose()
 
 
 class BookQualityAndAdminWorkflowEventTests(unittest.IsolatedAsyncioTestCase):

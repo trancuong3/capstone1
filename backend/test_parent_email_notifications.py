@@ -1442,6 +1442,63 @@ class RobustnessAndRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(acc_uncertain)
         self.assertEqual(dict(words_uncertain), {})
 
+    async def test_engagement_dispatch_fails_fast_on_retryable_transport_outage(self):
+        bundles = []
+        snapshots = {}
+        for idx in range(3):
+            pid = UUID(f"00000000-0000-4000-8000-00000000001{idx + 1}")
+            cid = UUID(f"10000000-0000-4000-8000-00000000001{idx + 1}")
+            child = SimpleNamespace(
+                Id=cid,
+                ParentId=pid,
+                Alias=f"Bé {idx + 1}",
+                CreatedAt=SUNDAY_MORNING_UTC - timedelta(days=15),
+            )
+            bundles.append(
+                ActiveParentBundle(
+                    parent_id=pid,
+                    display_name=f"Phụ huynh {idx + 1}",
+                    children=(child,),
+                    preferences=make_prefs(ParentId=pid, DigestWeekday=6),
+                    created_at=SUNDAY_MORNING_UTC - timedelta(days=20 - idx),
+                )
+            )
+            snapshots[cid] = ChildActivitySnapshot(
+                child=child,
+                sessions_last_7d=(),
+                sessions_prev_7d_count=0,
+                sessions_last_35d=(),
+                total_completed_sessions=0,
+                last_session_at=None,
+                avg_fluency_last_7d=None,
+                top_difficult_words_last_7d=(),
+                active_goals=(),
+            )
+        repo = FakeNotificationRepo(bundles=bundles, snapshots=snapshots)
+        service = ParentEmailNotificationService(repo)
+        calls = 0
+
+        def blocked_smtp(_msg, *, timeout_seconds=None):
+            nonlocal calls
+            calls += 1
+            raise transport.EmailTransportRetryable("SMTP connection failed")
+
+        with patch(
+            "app.services.parent_email_notification_service.parent_email_delivery_is_configured",
+            return_value=True,
+        ), patch.object(transport.settings, "EMAIL_FROM_ADDRESS", "no-reply@viread.app"):
+            sent = await service.dispatch_engagement_emails(
+                SUNDAY_MORNING_UTC,
+                recipient_resolver=verified_parent,
+                message_sender=blocked_smtp,
+                budget_seconds=4.0,
+            )
+        self.assertEqual(sent, 0)
+        # Fails fast after 1 blocked SMTP attempt instead of 3 x timeout!
+        self.assertEqual(calls, 1)
+        self.assertEqual(len(repo.deliveries), 1)
+        self.assertEqual(repo.deliveries[0].Status, "RETRY")
+
 
 if __name__ == "__main__":
     unittest.main()

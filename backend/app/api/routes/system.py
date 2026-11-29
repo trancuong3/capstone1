@@ -2414,6 +2414,7 @@ class AdminSystemService:
                 "book_quality": "important",
                 "admin_ai_workflow": "important",
                 "parent_book_submission": "important",
+                "parent_email_dispatcher": "optional",
                 "active_model_registry": "optional",
                 "local_trainer_process": "optional",
             }

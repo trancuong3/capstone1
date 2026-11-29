@@ -1,5 +1,6 @@
 from email.message import EmailMessage
 import smtplib
+import socket
 import ssl
 from uuid import UUID
 
@@ -90,8 +91,11 @@ def send_reading_reminder_email(
     timezone_name: str,
     occurrence_id: UUID,
     locale: str = DEFAULT_LOCALE,
+    timeout_seconds: float | None = None,
 ) -> None:
     from app.providers.parent_email_transport import (
+        EmailTransportPermanent,
+        EmailTransportRetryable,
         active_email_provider,
         send_email_message,
     )
@@ -109,20 +113,62 @@ def send_reading_reminder_email(
         locale=locale,
     )
     if provider in {"resend", "mail_sink"}:
-        send_email_message(message)
-        return
-    context = ssl.create_default_context()
-    if SMTP_PORT == 465:
-        with smtplib.SMTP_SSL(
-            SMTP_HOST, SMTP_PORT, timeout=SMTP_SEND_TIMEOUT_SECONDS, context=context
-        ) as client:
-            client.login(SMTP_USERNAME, SMTP_APP_PASSWORD)
-            client.send_message(message)
+        if timeout_seconds is not None:
+            send_email_message(message, timeout_seconds=timeout_seconds)
+        else:
+            send_email_message(message)
         return
 
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=SMTP_SEND_TIMEOUT_SECONDS) as client:
-        client.ehlo()
-        client.starttls(context=context)
-        client.ehlo()
-        client.login(SMTP_USERNAME, SMTP_APP_PASSWORD)
-        client.send_message(message)
+    effective_timeout = max(
+        0.5,
+        float(timeout_seconds)
+        if timeout_seconds is not None
+        else float(SMTP_SEND_TIMEOUT_SECONDS),
+    )
+    context = ssl.create_default_context()
+    try:
+        if SMTP_PORT == 465:
+            client: smtplib.SMTP = smtplib.SMTP_SSL(
+                SMTP_HOST, SMTP_PORT, timeout=effective_timeout, context=context
+            )
+        else:
+            client = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=effective_timeout)
+    except (
+        smtplib.SMTPConnectError,
+        ConnectionError,
+        socket.gaierror,
+        TimeoutError,
+        ssl.SSLError,
+        OSError,
+    ) as error:
+        raise EmailTransportRetryable("SMTP connection failed") from error
+
+    with client:
+        try:
+            if SMTP_PORT != 465:
+                client.ehlo()
+                client.starttls(context=context)
+                client.ehlo()
+            client.login(SMTP_USERNAME, SMTP_APP_PASSWORD)
+        except smtplib.SMTPAuthenticationError as error:
+            raise EmailTransportPermanent("SMTP authentication rejected") from error
+        except (
+            smtplib.SMTPException,
+            ConnectionError,
+            TimeoutError,
+            ssl.SSLError,
+            OSError,
+        ) as error:
+            raise EmailTransportRetryable("SMTP negotiation failed") from error
+        try:
+            client.send_message(message)
+        except smtplib.SMTPRecipientsRefused as error:
+            raise EmailTransportPermanent("SMTP recipient refused") from error
+        except (
+            smtplib.SMTPException,
+            ConnectionError,
+            TimeoutError,
+            ssl.SSLError,
+            OSError,
+        ) as error:
+            raise EmailTransportRetryable("SMTP send failed") from error

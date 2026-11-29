@@ -1,9 +1,10 @@
 """Bounded service layer for internal scheduled cron sweeps.
 
 Keeps `POST /internal/cron/dispatch` strictly within Render/Cloudflare HTTP
-budgets (<25s total) while isolating failures per subsystem, persisting durable
-DB heartbeats for every worker (even when 0 items are processed), and avoiding
-5-second cancellation loops on multi-page LLM workflows/scans.
+budgets (45s sweep cap + single batched heartbeat flush) while isolating
+failures per subsystem, persisting durable DB heartbeats for every worker in
+1 batched transaction (even when 0 items are processed), and avoiding
+cancellation loops on multi-page LLM workflows/scans.
 """
 from __future__ import annotations
 
@@ -42,15 +43,17 @@ from app.services.remote_ocr_wakeup import (
 )
 from app.services.worker_telemetry import (
     persist_worker_heartbeat_with_factory,
+    persist_worker_heartbeats_batch_with_factory,
     record_worker_error,
     record_worker_success,
 )
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CRON_TOTAL_BUDGET_SECONDS = 24.0
-DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS = 5.0
-REMINDERS_ALERTS_TIMEOUT_SECONDS = 6.0
+DEFAULT_CRON_TOTAL_BUDGET_SECONDS = 45.0
+DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS = 8.0
+REMINDERS_ALERTS_TIMEOUT_SECONDS = 8.0
+DEFAULT_HEARTBEAT_FLUSH_TIMEOUT_SECONDS = 6.0
 DEFAULT_SWEEP_MAX_ITEMS = 5
 DEFAULT_ORPHAN_RECONCILE_LIMIT = 20
 DEFAULT_STALE_HEARTBEAT_MAX_AGE_HOURS = 24
@@ -74,6 +77,19 @@ def _accepts_kwarg(fn: Any, name: str) -> bool:
     return any(
         param.kind == inspect.Parameter.VAR_KEYWORD
         for param in sig.parameters.values()
+    )
+
+
+def _accepts_explicit_kwarg(fn: Any, name: str) -> bool:
+    """Return True only when `name` is an explicit named parameter (excludes bare **kwargs)."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    param = sig.parameters.get(name)
+    return param is not None and param.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
     )
 
 
@@ -104,7 +120,17 @@ async def _persist_cron_heartbeat(
         items_processed=items_processed,
         source=source,
         error_code=error_code,
-        timeout_seconds=1.5,
+        timeout_seconds=5.0,
+    )
+
+
+async def _flush_cron_heartbeats(entries: list[dict[str, Any]]) -> None:
+    if not entries:
+        return
+    await persist_worker_heartbeats_batch_with_factory(
+        AsyncSessionLocal,
+        entries,
+        timeout_seconds=DEFAULT_HEARTBEAT_FLUSH_TIMEOUT_SECONDS,
     )
 
 
@@ -219,7 +245,7 @@ async def _sweep_admin_ai_workflows(
             return 0
         pending = await asyncio.wait_for(
             _count_pending_admin_ai_workflows(current),
-            timeout=min(budget, 3.0),
+            timeout=min(budget, 5.0),
         )
         if pending <= 0:
             return 0
@@ -299,7 +325,7 @@ async def _sweep_book_quality_scans(
             return 0
         pending = await asyncio.wait_for(
             _count_pending_book_quality_scans(current),
-            timeout=min(budget, 3.0),
+            timeout=min(budget, 5.0),
         )
         if pending <= 0:
             return 0
@@ -466,19 +492,43 @@ async def run_scheduled_cron_dispatch(
     hf_space_keepwarm_pinged = False
     ocr_training_maintenance_ran = False
     sweep_errors: list[str] = []
+    pending_heartbeats: list[dict[str, Any]] = []
 
-    # Isolated reading reminders runner (6.0s cap; errors never abort presence or sweeps 1-10)
+    def _queue_heartbeat(
+        worker_id: str,
+        *,
+        ok: bool,
+        items_processed: int = 0,
+        error_code: str | None = None,
+        execution_mode: str = "cron_scheduled",
+        source: str = "cron",
+    ) -> None:
+        pending_heartbeats.append(
+            {
+                "worker_id": worker_id,
+                "execution_mode": execution_mode,
+                "ok": ok,
+                "items_processed": items_processed,
+                "error_code": error_code,
+                "source": source,
+            }
+        )
+
+    # Isolated reading reminders runner (8.0s cap; errors never abort presence or sweeps 1-10)
     rem_budget = _remaining_budget(deadline, REMINDERS_ALERTS_TIMEOUT_SECONDS)
     if rem_budget > 0.25:
         try:
+            rem_kwargs: dict[str, Any] = {"now": current}
+            if _accepts_explicit_kwarg(reminders_runner, "budget_seconds"):
+                rem_kwargs["budget_seconds"] = max(1.0, rem_budget - 1.0)
             reminders_delivered = int(
                 await asyncio.wait_for(
-                    reminders_runner(now=current),
+                    reminders_runner(**rem_kwargs),
                     timeout=rem_budget,
                 )
             )
             record_worker_success("reading_reminder")
-            await _persist_cron_heartbeat(
+            _queue_heartbeat(
                 "reading_reminder",
                 ok=True,
                 items_processed=reminders_delivered,
@@ -486,7 +536,7 @@ async def run_scheduled_cron_dispatch(
         except Exception as exc:
             record_worker_error("reading_reminder", exc)
             sweep_errors.append("reading_reminder")
-            await _persist_cron_heartbeat(
+            _queue_heartbeat(
                 "reading_reminder",
                 ok=False,
                 items_processed=0,
@@ -496,7 +546,7 @@ async def run_scheduled_cron_dispatch(
                 "cron_reading_reminder_skipped error=%s", type(exc).__name__
             )
 
-    # Isolated reading presence alerts runner (6.0s cap)
+    # Isolated reading presence alerts runner (8.0s cap)
     alert_budget = _remaining_budget(deadline, REMINDERS_ALERTS_TIMEOUT_SECONDS)
     if alert_budget > 0.25:
         try:
@@ -507,7 +557,7 @@ async def run_scheduled_cron_dispatch(
                 )
             )
             record_worker_success("reading_presence")
-            await _persist_cron_heartbeat(
+            _queue_heartbeat(
                 "reading_presence",
                 ok=True,
                 items_processed=presence_alerts_delivered,
@@ -515,7 +565,7 @@ async def run_scheduled_cron_dispatch(
         except Exception as exc:
             record_worker_error("reading_presence", exc)
             sweep_errors.append("reading_presence")
-            await _persist_cron_heartbeat(
+            _queue_heartbeat(
                 "reading_presence",
                 ok=False,
                 items_processed=0,
@@ -529,15 +579,33 @@ async def run_scheduled_cron_dispatch(
         engagement_budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
         if engagement_budget > 0.25:
             try:
+                engagement_kwargs: dict[str, Any] = {"now": current}
+                if _accepts_explicit_kwarg(engagement_runner, "budget_seconds"):
+                    engagement_kwargs["budget_seconds"] = max(
+                        1.0, engagement_budget - 1.0
+                    )
                 engagement_emails_delivered = int(
                     await asyncio.wait_for(
-                        engagement_runner(now=current),
+                        engagement_runner(**engagement_kwargs),
                         timeout=engagement_budget,
                     )
                     or 0
                 )
+                record_worker_success("parent_email_dispatcher")
+                _queue_heartbeat(
+                    "parent_email_dispatcher",
+                    ok=True,
+                    items_processed=engagement_emails_delivered,
+                )
             except Exception as exc:
+                record_worker_error("parent_email_dispatcher", exc)
                 sweep_errors.append("parent_email_engagement")
+                _queue_heartbeat(
+                    "parent_email_dispatcher",
+                    ok=False,
+                    items_processed=0,
+                    error_code=type(exc).__name__,
+                )
                 logger.warning(
                     "cron_parent_email_engagement_skipped error=%s",
                     type(exc).__name__,
@@ -639,7 +707,7 @@ async def run_scheduled_cron_dispatch(
         )
         if parent_sweep_error is not None:
             record_worker_error("parent_book_submission", parent_sweep_error)
-            await _persist_cron_heartbeat(
+            _queue_heartbeat(
                 "parent_book_submission",
                 ok=False,
                 items_processed=parent_items_processed,
@@ -647,7 +715,7 @@ async def run_scheduled_cron_dispatch(
             )
         else:
             record_worker_success("parent_book_submission")
-            await _persist_cron_heartbeat(
+            _queue_heartbeat(
                 "parent_book_submission",
                 ok=True,
                 items_processed=parent_items_processed,
@@ -662,7 +730,7 @@ async def run_scheduled_cron_dispatch(
                     now=current,
                 )
                 record_worker_success("admin_ai_workflow")
-                await _persist_cron_heartbeat(
+                _queue_heartbeat(
                     "admin_ai_workflow",
                     ok=True,
                     items_processed=admin_ai_workflows_swept,
@@ -670,7 +738,7 @@ async def run_scheduled_cron_dispatch(
             except Exception as exc:
                 record_worker_error("admin_ai_workflow", exc)
                 sweep_errors.append("admin_ai_workflow")
-                await _persist_cron_heartbeat(
+                _queue_heartbeat(
                     "admin_ai_workflow",
                     ok=False,
                     items_processed=0,
@@ -690,7 +758,7 @@ async def run_scheduled_cron_dispatch(
                     now=current,
                 )
                 record_worker_success("book_quality")
-                await _persist_cron_heartbeat(
+                _queue_heartbeat(
                     "book_quality",
                     ok=True,
                     items_processed=book_quality_scans_swept,
@@ -698,7 +766,7 @@ async def run_scheduled_cron_dispatch(
             except Exception as exc:
                 record_worker_error("book_quality", exc)
                 sweep_errors.append("book_quality")
-                await _persist_cron_heartbeat(
+                _queue_heartbeat(
                     "book_quality",
                     ok=False,
                     items_processed=0,
@@ -717,7 +785,7 @@ async def run_scheduled_cron_dispatch(
                     deadline=deadline,
                 )
                 record_worker_success("viread_ocr_outbox")
-                await _persist_cron_heartbeat(
+                _queue_heartbeat(
                     "viread_ocr_outbox",
                     ok=True,
                     items_processed=ocr_outbox_swept,
@@ -725,7 +793,7 @@ async def run_scheduled_cron_dispatch(
             except Exception as exc:
                 record_worker_error("viread_ocr_outbox", exc)
                 sweep_errors.append("viread_ocr_outbox")
-                await _persist_cron_heartbeat(
+                _queue_heartbeat(
                     "viread_ocr_outbox",
                     ok=False,
                     items_processed=0,
@@ -779,7 +847,7 @@ async def run_scheduled_cron_dispatch(
                     timeout=budget,
                 )
                 record_worker_success("viread_ocr_training")
-                await _persist_cron_heartbeat(
+                _queue_heartbeat(
                     "viread_ocr_training",
                     ok=True,
                     items_processed=training_items,
@@ -787,7 +855,7 @@ async def run_scheduled_cron_dispatch(
             except Exception as exc:
                 record_worker_error("viread_ocr_training", exc)
                 sweep_errors.append("viread_ocr_training")
-                await _persist_cron_heartbeat(
+                _queue_heartbeat(
                     "viread_ocr_training",
                     ok=False,
                     items_processed=0,
@@ -797,6 +865,11 @@ async def run_scheduled_cron_dispatch(
                     "cron_ocr_training_maintenance_skipped error=%s",
                     type(exc).__name__,
                 )
+
+    # Flush all collected worker heartbeats in 1 single batched DB session/transaction
+    # unconditionally (outside the sweep deadline) so cross-region RTT never starves them.
+    if pending_heartbeats:
+        await _flush_cron_heartbeats(pending_heartbeats)
 
     return {
         "ok": True,

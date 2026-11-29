@@ -409,6 +409,7 @@ class VoiceCooldownAndHostedClassificationTests(unittest.IsolatedAsyncioTestCase
                 "book_quality",
                 "admin_ai_workflow",
                 "parent_book_submission",
+                "parent_email_dispatcher",
                 "reading_reminder",
                 "reading_presence",
             )
@@ -563,13 +564,14 @@ class VoiceCooldownAndHostedClassificationTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(by_id["karaoke_processing"].operational_state, "Local only")
         self.assertEqual(by_id["karaoke_processing"].execution_mode, "disabled_opt_in")
 
-        # 7 cron workers (all HEALTHY / scheduled / Scheduled even with 0 processed items!)
+        # 8 cron workers (all HEALTHY / scheduled / Scheduled even with 0 processed items!)
         for wkey in (
             "viread_ocr_outbox",
             "viread_ocr_training",
             "book_quality",
             "admin_ai_workflow",
             "parent_book_submission",
+            "parent_email_dispatcher",
             "reading_reminder",
             "reading_presence",
         ):
@@ -1007,6 +1009,194 @@ class RemoteOcrStandbyWakeupAndCriticalityTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(by_id["parent_book_submission"].detail_status, "unknown")
         self.assertEqual(by_id["parent_book_submission"].operational_state, "Unknown")
         self.assertIn("VIREAD_CRON_DISPATCH_TOKEN", by_id["parent_book_submission"].action_hint or "")
+
+    async def test_sqlite_worker_queue_metrics_training_manual_wait_vs_expired_lease_and_parent_email(
+        self,
+    ) -> None:
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import sessionmaker
+
+        sync_engine = create_engine("sqlite:///:memory:", future=True)
+        try:
+            with sync_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE viread_ocr_training_jobs (
+                            id TEXT PRIMARY KEY,
+                            status TEXT NOT NULL,
+                            lease_expires_at TEXT,
+                            created_at TEXT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        )
+                        """
+                    )
+                )
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE parentemaildeliveries (
+                            id TEXT PRIMARY KEY,
+                            status TEXT NOT NULL,
+                            createdat TEXT NOT NULL,
+                            sentat TEXT
+                        )
+                        """
+                    )
+                )
+
+            sync_factory = sessionmaker(bind=sync_engine, future=True)
+
+            class _SqliteAsyncAdapter:
+                def __init__(self, sess):
+                    self._sess = sess
+                    self.bind = sess.get_bind()
+
+                async def execute(self, stmt, params=None):
+                    return (
+                        self._sess.execute(stmt, params)
+                        if params is not None
+                        else self._sess.execute(stmt)
+                    )
+
+                async def rollback(self):
+                    self._sess.rollback()
+
+            now = datetime.now(timezone.utc)
+            two_hours_ago = (now - timedelta(hours=2)).isoformat()
+            future_lease = (now + timedelta(minutes=45)).isoformat()
+            expired_lease = (now - timedelta(minutes=10)).isoformat()
+            thirty_min_ago = (now - timedelta(minutes=30)).isoformat()
+            five_min_ago = (now - timedelta(minutes=5)).isoformat()
+            ten_min_ago = (now - timedelta(minutes=10)).isoformat()
+
+            # 1. Manual WAITING_FOR_COLAB_WORKER (>2h old) + active COLAB_RUNNING with future lease
+            #    must NOT trigger false queue_depth / STALE_PENDING_JOBS.
+            with sync_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO viread_ocr_training_jobs (id, status, lease_expires_at, created_at, updated_at) "
+                        "VALUES ('j1', 'WAITING_FOR_COLAB_WORKER', NULL, :old, :old), "
+                        "('j2', 'COLAB_RUNNING', :future_lease, :old, :old), "
+                        "('j3', 'CANDIDATE', NULL, :old, :recent)"
+                    ),
+                    {"old": two_hours_ago, "future_lease": future_lease, "recent": ten_min_ago},
+                )
+                conn.execute(
+                    text(
+                        "INSERT INTO parentemaildeliveries (id, status, createdat, sentat) "
+                        "VALUES ('e1', 'SENT', :old, :recent), "
+                        "('e2', 'RETRY', :five_m, NULL), "
+                        "('e3', 'FAILED', :old, NULL)"
+                    ),
+                    {"old": two_hours_ago, "recent": ten_min_ago, "five_m": five_min_ago},
+                )
+
+            with sync_factory() as sess:
+                m_healthy = await runtime_diagnostics.collect_worker_queue_metrics(
+                    _SqliteAsyncAdapter(sess), now=now, include_ocr_worker=False
+                )
+
+            self.assertEqual(m_healthy["viread_ocr_training"]["queue_depth"], 0)
+            self.assertIsNone(m_healthy["viread_ocr_training"]["oldest_pending_job_age_seconds"])
+            self.assertIsNotNone(m_healthy["viread_ocr_training"]["last_success_at"])
+
+            self.assertEqual(m_healthy["parent_email_dispatcher"]["queue_depth"], 1)
+            self.assertIsNotNone(m_healthy["parent_email_dispatcher"]["oldest_pending_job_age_seconds"])
+            self.assertAlmostEqual(
+                m_healthy["parent_email_dispatcher"]["oldest_pending_job_age_seconds"],
+                300.0,
+                delta=15.0,
+            )
+            self.assertIsNotNone(m_healthy["parent_email_dispatcher"]["last_success_at"])
+
+            # Verify AdminSystemService renders viread_ocr_training as HEALTHY / Scheduled
+            repo = MagicMock()
+            repo.db = None
+            repo.probe_database = AsyncMock(return_value=True)
+            repo.worker_queue_metrics = AsyncMock(return_value=m_healthy)
+            repo.persisted_worker_heartbeats = AsyncMock(
+                return_value={
+                    "viread_ocr_training": {
+                        "execution_mode": "cron_scheduled",
+                        "last_success_at": five_min_ago,
+                        "last_error_at": None,
+                        "last_error_code": None,
+                    },
+                    "parent_email_dispatcher": {
+                        "execution_mode": "cron_scheduled",
+                        "last_success_at": five_min_ago,
+                        "last_error_at": None,
+                        "last_error_code": None,
+                    },
+                }
+            )
+            voice = MagicMock()
+            voice.probe_tts = AsyncMock(return_value=("HEALTHY", "ok"))
+            voice.probe_stt = AsyncMock(return_value=("HEALTHY", "ok"))
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "RENDER": "true",
+                        "APP_ENVIRONMENT": "production",
+                        "VIREAD_ENABLE_LIGHTWEIGHT_WORKERS": "false",
+                        "VIREAD_OCR_MODE": "local_inprocess",
+                    },
+                    clear=False,
+                ),
+                patch("app.api.routes.system.probe_storage_health", new=AsyncMock(return_value=_healthy_storage())),
+                patch("app.api.routes.system.collect_ocr_health", return_value=[]),
+                patch(
+                    "app.api.routes.system.TtsAudioCacheService.get_summary",
+                    new=AsyncMock(return_value=_default_audio_cache(10)),
+                ),
+            ):
+                rep_ok = await AdminSystemService(repo, voice).health(workers={})
+            by_id_ok = {item.id: item for item in rep_ok.services}
+            self.assertEqual(by_id_ok["viread_ocr_training"].status, "HEALTHY")
+            self.assertEqual(by_id_ok["viread_ocr_training"].operational_state, "Scheduled")
+            self.assertIsNone(by_id_ok["viread_ocr_training"].last_error)
+
+            # 2. Expired-lease COLAB_RUNNING row MUST still be caught as STALE_PENDING_JOBS!
+            with sync_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO viread_ocr_training_jobs (id, status, lease_expires_at, created_at, updated_at) "
+                        "VALUES ('j4', 'COLAB_RUNNING', :expired, :thirty_m, :thirty_m)"
+                    ),
+                    {"expired": expired_lease, "thirty_m": thirty_min_ago},
+                )
+
+            with sync_factory() as sess:
+                m_expired = await runtime_diagnostics.collect_worker_queue_metrics(
+                    _SqliteAsyncAdapter(sess), now=now, include_ocr_worker=False
+                )
+            self.assertEqual(m_expired["viread_ocr_training"]["queue_depth"], 1)
+            self.assertGreater(
+                m_expired["viread_ocr_training"]["oldest_pending_job_age_seconds"], 900.0
+            )
+
+            # 3. Stuck COLAB_SUBMITTING row MUST also be caught!
+            with sync_engine.begin() as conn:
+                conn.execute(text("DELETE FROM viread_ocr_training_jobs WHERE id = 'j4'"))
+                conn.execute(
+                    text(
+                        "INSERT INTO viread_ocr_training_jobs (id, status, lease_expires_at, created_at, updated_at) "
+                        "VALUES ('j5', 'COLAB_SUBMITTING', NULL, :thirty_m, :thirty_m)"
+                    ),
+                    {"thirty_m": thirty_min_ago},
+                )
+            with sync_factory() as sess:
+                m_submitting = await runtime_diagnostics.collect_worker_queue_metrics(
+                    _SqliteAsyncAdapter(sess), now=now, include_ocr_worker=False
+                )
+            self.assertEqual(m_submitting["viread_ocr_training"]["queue_depth"], 1)
+            self.assertGreater(
+                m_submitting["viread_ocr_training"]["oldest_pending_job_age_seconds"], 900.0
+            )
+        finally:
+            sync_engine.dispose()
 
     def test_wakeup_endpoint_auth_rate_limit_cache_bust_and_dispatch(self) -> None:
         app = FastAPI()

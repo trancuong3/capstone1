@@ -487,10 +487,35 @@ _NON_OCR_WORKER_QUEUE_BRANCHES: tuple[tuple[str, str], ...] = (
         """
         SELECT
             'viread_ocr_training'::text AS worker_key,
-            COALESCE(COUNT(*) FILTER (WHERE status IN ('LOCAL_RUNNING','COLAB_RUNNING','COLAB_SUBMITTING','COLAB_SUBMITTED','COLAB_EXECUTING','WAITING_FOR_COLAB_WORKER','FALLBACK_QUEUED_COLAB')), 0)::int AS queue_depth,
-            MIN(created_at) FILTER (WHERE status IN ('LOCAL_RUNNING','COLAB_RUNNING','COLAB_SUBMITTING','COLAB_SUBMITTED','COLAB_EXECUTING','WAITING_FOR_COLAB_WORKER','FALLBACK_QUEUED_COLAB'))::timestamptz AS oldest_pending,
-            MAX(updated_at) FILTER (WHERE status = 'COMPLETED')::timestamptz AS last_success
+            COALESCE(COUNT(*) FILTER (WHERE
+                status IN ('COLAB_SUBMITTING','FALLBACK_QUEUED_COLAB')
+                OR (
+                    status IN ('LOCAL_RUNNING','COLAB_RUNNING','COLAB_SUBMITTED','COLAB_EXECUTING')
+                    AND lease_expires_at IS NOT NULL
+                    AND lease_expires_at < NOW()
+                )
+            ), 0)::int AS queue_depth,
+            MIN(created_at) FILTER (WHERE
+                status IN ('COLAB_SUBMITTING','FALLBACK_QUEUED_COLAB')
+                OR (
+                    status IN ('LOCAL_RUNNING','COLAB_RUNNING','COLAB_SUBMITTED','COLAB_EXECUTING')
+                    AND lease_expires_at IS NOT NULL
+                    AND lease_expires_at < NOW()
+                )
+            )::timestamptz AS oldest_pending,
+            MAX(updated_at) FILTER (WHERE status IN ('COMPLETED','CANDIDATE','BENCHMARKED'))::timestamptz AS last_success
         FROM public.viread_ocr_training_jobs
+        """,
+    ),
+    (
+        "parent_email_dispatcher",
+        """
+        SELECT
+            'parent_email_dispatcher'::text AS worker_key,
+            COALESCE(COUNT(*) FILTER (WHERE status IN ('PENDING','RETRY','SENDING')), 0)::int AS queue_depth,
+            MIN(createdat) FILTER (WHERE status IN ('PENDING','RETRY','SENDING'))::timestamptz AS oldest_pending,
+            MAX(sentat) FILTER (WHERE status = 'SENT')::timestamptz AS last_success
+        FROM public.parentemaildeliveries
         """,
     ),
     (
@@ -558,6 +583,11 @@ def _sqlite_portable_sql(sql: str) -> str:
         .replace("::text", "")
         .replace("::int", "")
         .replace("::timestamptz", "")
+        .replace(
+            "lease_expires_at < NOW()",
+            "datetime(lease_expires_at) < datetime('now')",
+        )
+        .replace("NOW()", "datetime('now')")
     )
 
 

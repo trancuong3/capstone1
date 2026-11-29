@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable
@@ -408,6 +410,18 @@ class ParentEmailNotificationService:
             and (row.NextAttemptAt is None or row.NextAttemptAt <= now)
         )
 
+    @staticmethod
+    def _sender_accepts_explicit_timeout(message_sender) -> bool:
+        try:
+            sig = inspect.signature(message_sender)
+        except (TypeError, ValueError):
+            return False
+        param = sig.parameters.get("timeout_seconds")
+        return param is not None and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+
     async def dispatch_engagement_emails(
         self,
         now: datetime | None = None,
@@ -415,9 +429,15 @@ class ParentEmailNotificationService:
         recipient_resolver=get_verified_parent_email,
         message_sender=send_email_message,
         batch_limit: int = 200,
+        budget_seconds: float | None = None,
     ) -> int:
         """Evaluate weekly digest, inactivity alert, and milestones for all active parents."""
         now = now or datetime.now(timezone.utc)
+        deadline = (
+            time.monotonic() + max(1.0, float(budget_seconds))
+            if budget_seconds is not None
+            else None
+        )
         if not parent_email_delivery_is_configured():
             return 0
         if recipient_resolver is get_verified_parent_email:
@@ -444,8 +464,13 @@ class ParentEmailNotificationService:
         after_created_at: datetime | None = None
         after_id: UUID | None = None
         seen_parent_ids: set[UUID] = set()
+        transport_state = {"unavailable": False}
 
         for _page in range(MAX_PAGINATION_PAGES):
+            if transport_state["unavailable"] or (
+                deadline is not None and (deadline - time.monotonic()) <= 0.75
+            ):
+                break
             if after_created_at is not None and after_id is not None:
                 bundles = await self.repo.list_active_parents_with_children(
                     limit=batch_limit,
@@ -460,6 +485,10 @@ class ParentEmailNotificationService:
                 break
 
             for bundle in bundles:
+                if transport_state["unavailable"] or (
+                    deadline is not None and (deadline - time.monotonic()) <= 0.75
+                ):
+                    break
                 if bundle.parent_id in seen_parent_ids:
                     continue
                 seen_parent_ids.add(bundle.parent_id)
@@ -468,9 +497,11 @@ class ParentEmailNotificationService:
                     now,
                     recipient_resolver=recipient_resolver,
                     message_sender=message_sender,
+                    deadline=deadline,
+                    transport_state=transport_state,
                 )
 
-            if len(bundles) < batch_limit:
+            if len(bundles) < batch_limit or transport_state["unavailable"]:
                 break
             last_bundle = bundles[-1]
             if last_bundle.created_at is None:
@@ -487,6 +518,8 @@ class ParentEmailNotificationService:
         *,
         recipient_resolver,
         message_sender,
+        deadline: float | None = None,
+        transport_state: dict[str, bool] | None = None,
     ) -> int:
         prefs = effective_preferences(bundle.preferences)
         zone = safe_zone(prefs.timezone)
@@ -575,6 +608,8 @@ class ParentEmailNotificationService:
                     now=now,
                     recipient_resolver=recipient_resolver,
                     message_sender=message_sender,
+                    deadline=deadline,
+                    transport_state=transport_state,
                     message_builder=lambda recipient, delivery_id: build_weekly_digest_message(
                         recipient=recipient,
                         parent_name=bundle.display_name,
@@ -605,6 +640,8 @@ class ParentEmailNotificationService:
                     now=now,
                     recipient_resolver=recipient_resolver,
                     message_sender=message_sender,
+                    deadline=deadline,
+                    transport_state=transport_state,
                     message_builder=lambda recipient, delivery_id: build_milestone_message(
                         recipient=recipient,
                         parent_name=bundle.display_name,
@@ -659,6 +696,8 @@ class ParentEmailNotificationService:
                         now=now,
                         recipient_resolver=recipient_resolver,
                         message_sender=message_sender,
+                        deadline=deadline,
+                        transport_state=transport_state,
                         message_builder=lambda recipient, delivery_id: build_inactivity_alert_message(
                             recipient=recipient,
                             parent_name=bundle.display_name,
@@ -863,7 +902,14 @@ class ParentEmailNotificationService:
         recipient_resolver,
         message_sender,
         message_builder,
+        deadline: float | None = None,
+        transport_state: dict[str, bool] | None = None,
     ) -> bool:
+        if transport_state is not None and transport_state.get("unavailable"):
+            return False
+        if deadline is not None and (deadline - time.monotonic()) <= 0.75:
+            return False
+
         try:
             recipient = await recipient_resolver(parent_id)
         except ParentEmailUnavailable:
@@ -906,13 +952,37 @@ class ParentEmailNotificationService:
 
         message = message_builder(recipient, delivery.Id)
         try:
-            await asyncio.to_thread(message_sender, message)
+            send_timeout: float | None = None
+            if deadline is not None:
+                remaining_for_send = (deadline - time.monotonic()) - 0.75
+                if remaining_for_send <= 0.25:
+                    raise EmailTransportRetryable("Cron engagement budget exhausted")
+                send_timeout = min(max(0.5, remaining_for_send), 3.0)
+
+            if send_timeout is not None and self._sender_accepts_explicit_timeout(
+                message_sender
+            ):
+                send_coro = asyncio.to_thread(
+                    message_sender, message, timeout_seconds=send_timeout
+                )
+            else:
+                send_coro = asyncio.to_thread(message_sender, message)
+
+            if send_timeout is not None:
+                try:
+                    await asyncio.wait_for(send_coro, timeout=send_timeout + 0.35)
+                except TimeoutError as error:
+                    raise EmailTransportRetryable("Email delivery timed out") from error
+            else:
+                await send_coro
         except EmailDeliveryNotConfigured:
             await self.repo.finish_delivery(
                 delivery.Id, status="FAILED", now=now, error_code="EMAIL_NOT_CONFIGURED"
             )
             return False
         except EmailTransportRetryable as error:
+            if transport_state is not None:
+                transport_state["unavailable"] = True
             attempts = int(getattr(delivery, "Attempts", 1) or 1)
             terminal = attempts >= MAX_DELIVERY_ATTEMPTS
             backoff_minutes = 15 * (2 ** max(0, attempts - 1))
