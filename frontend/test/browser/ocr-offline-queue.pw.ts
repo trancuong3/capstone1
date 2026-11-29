@@ -473,7 +473,10 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
         });
       }
 
-      if (path === "/studio/tasks" && method === "GET") {
+      if (
+        (path === "/studio/tasks" || path === "/studio/parent/tasks") &&
+        method === "GET"
+      ) {
         const tasks = uploaded
           ? [
               {

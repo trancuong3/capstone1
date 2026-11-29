@@ -179,7 +179,7 @@ export function useReadingAutoScroll({
       const smoothGuardMs = Math.max(
         PROGRAMMATIC_SMOOTH_GUARD_MS,
         Math.min(
-          2600,
+          4500,
           PROGRAMMATIC_SMOOTH_GUARD_MS + Math.round(distance * 0.4),
         ),
       );
@@ -289,6 +289,10 @@ export function useReadingAutoScroll({
         );
         if (currentDiff <= 4) {
           programmaticTargetTopRef.current = null;
+          programmaticUntilRef.current = Math.max(
+            programmaticUntilRef.current,
+            now + 200,
+          );
           return;
         }
         if (currentDiff < prevDiff) {
@@ -306,15 +310,22 @@ export function useReadingAutoScroll({
       const viewHeight = container.clientHeight;
       if (viewHeight <= 0) return;
 
+      const maxScrollTop = Math.max(0, container.scrollHeight - viewHeight);
+      const atTopBoundary = currentScrollTop <= 2;
+      const atBottomBoundary = currentScrollTop >= maxScrollTop - 2;
       const containerRect = container.getBoundingClientRect();
       const activeRect = active.getBoundingClientRect();
       const relTop = activeRect.top - containerRect.top;
       const relBottom = activeRect.bottom - containerRect.top;
 
       if (isDetachedRef.current) {
-        const backInCenterBand =
-          relTop >= viewHeight * REATTACH_TOP_RATIO &&
-          relBottom <= viewHeight * REATTACH_BOTTOM_RATIO;
+        const topOk = atTopBoundary
+          ? relTop >= -2
+          : relTop >= viewHeight * REATTACH_TOP_RATIO;
+        const bottomOk = atBottomBoundary
+          ? relBottom <= viewHeight + 2
+          : relBottom <= viewHeight * REATTACH_BOTTOM_RATIO;
+        const backInCenterBand = topOk && bottomOk;
         if (backInCenterBand) {
           setDetachedState(false);
         }
@@ -322,9 +333,13 @@ export function useReadingAutoScroll({
         hasRecentUserGesture ||
         (outsideProgrammaticWindow && scrollMoved)
       ) {
-        const leftComfortBand =
-          relTop < viewHeight * DETACH_TOP_RATIO ||
-          relBottom > viewHeight * DETACH_BOTTOM_RATIO;
+        const leftTop = atTopBoundary
+          ? relTop < -2
+          : relTop < viewHeight * DETACH_TOP_RATIO;
+        const leftBottom = atBottomBoundary
+          ? relBottom > viewHeight + 2
+          : relBottom > viewHeight * DETACH_BOTTOM_RATIO;
+        const leftComfortBand = leftTop || leftBottom;
         if (leftComfortBand) {
           setDetachedState(true);
         }
@@ -419,11 +434,18 @@ export function useReadingAutoScroll({
       return;
     }
     prevForceFocusKeyRef.current = forceFocusKey;
+    const startedAt = nowMs();
     userInteractionAtRef.current = 0;
+    programmaticStartRef.current = startedAt;
+    programmaticUntilRef.current = Math.max(
+      programmaticUntilRef.current,
+      startedAt + PROGRAMMATIC_SMOOTH_GUARD_MS,
+    );
     setDetachedState(false);
     prevActiveWordIdRef.current = activeWordIdRef.current;
     if (typeof requestAnimationFrame === "function") {
       const rafId = requestAnimationFrame(() => {
+        setDetachedState(false);
         scrollActiveWordIntoView(false);
       });
       return () => cancelAnimationFrame(rafId);

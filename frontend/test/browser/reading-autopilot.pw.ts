@@ -1729,6 +1729,11 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
         ),
       )
       .toBeGreaterThanOrEqual(2);
+    const beforePromptRec = await page.evaluate(() =>
+      (
+        window as unknown as { __autopilotSpeech: { count: () => number } }
+      ).__autopilotSpeech.count(),
+    );
     await page.evaluate(() => {
       (
         window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
@@ -1738,11 +1743,6 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       page.getByRole("dialog", { name: "Mình đọc lại những từ này nhé?" }),
     ).toBeVisible({ timeout: 15_000 });
 
-    const beforePromptRec = await page.evaluate(() =>
-      (
-        window as unknown as { __autopilotSpeech: { count: () => number } }
-      ).__autopilotSpeech.count(),
-    );
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -1832,6 +1832,11 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
         ),
       )
       .toBeGreaterThanOrEqual(2);
+    const beforeWrapRec = await page.evaluate(() =>
+      (
+        window as unknown as { __autopilotSpeech: { count: () => number } }
+      ).__autopilotSpeech.count(),
+    );
     await page.evaluate(() => {
       (
         window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
@@ -1841,11 +1846,6 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       page.getByRole("dialog", { name: "Mình đọc lại những từ này nhé?" }),
     ).toBeVisible({ timeout: 15_000 });
 
-    const beforeWrapRec = await page.evaluate(() =>
-      (
-        window as unknown as { __autopilotSpeech: { count: () => number } }
-      ).__autopilotSpeech.count(),
-    );
     await expect
       .poll(() =>
         page.evaluate(() =>
