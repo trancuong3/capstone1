@@ -24,7 +24,10 @@ import {
   markHostedLocalUnconfigured,
   recordSttEngineUsage,
 } from "@/lib/reading/voice-engine-status";
-import { shouldPreferWarmWasmBatchStt } from "@/lib/reading/voice-preloader";
+import {
+  isHostedBrowserOrigin,
+  shouldPreferWarmWasmBatchStt,
+} from "@/lib/reading/voice-preloader";
 import {
   hasHighConfidenceKeytermResult,
   hasUsableBrowserConfidence,
@@ -326,10 +329,13 @@ export async function evaluateRecordedShortWord({
   const freshHealth = getVoiceEngineHealthForRouting();
   const permanentlyUnconfigured =
     isPermanentlyHostedLocalUnconfigured(freshHealth);
+  const hostedWarmBypass =
+    !freshHealth && isHostedBrowserOrigin() && shouldPreferWarmWasmBatchStt();
   const localSttUnavailable =
     permanentlyUnconfigured ||
     (freshHealth !== null &&
       (!freshHealth.local.available || !freshHealth.local.stt_ready)) ||
+    hostedWarmBypass ||
     shouldPreferWarmWasmBatchStt();
   const canUseWasm = detectBrowserWasmSttSupport().supported;
   let triedWasmFirst = false;
@@ -378,6 +384,23 @@ export async function evaluateRecordedShortWord({
           status: wasmStatus,
           source: "BROWSER_WASM",
           transcript: wasmText,
+          sttDurationMs: elapsedMs(),
+        };
+      }
+      if (
+        permanentlyUnconfigured ||
+        hostedWarmBypass ||
+        freshHealth?.local.configured === false
+      ) {
+        recordSttEngineUsage({
+          provider: "wasm",
+          fallbackUsed: false,
+          fallbackReason: null,
+        });
+        return {
+          status: "NOT_RECOGNIZED",
+          source: "BROWSER_WASM",
+          transcript: null,
           sttDurationMs: elapsedMs(),
         };
       }

@@ -16,6 +16,7 @@ import { createChildService } from "@/lib/api/child-service";
 import { emitStudioTasksChanged } from "@/lib/api/global-tasks-service";
 import { createParentPrivateBookService } from "@/lib/api/parent-private-book-service";
 import { isServiceError } from "@/lib/api/service-error";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import {
   DEFAULT_USER_CACHE_TTL_MS,
   PERSISTENT_USER_CACHE_MAX_STALE_MS,
@@ -109,6 +110,12 @@ export function FamilyStoryweaverModal({
   );
 
   const effectiveGrade = selectedChild ? selectedChild.grade : targetGrade;
+
+  useEffect(() => {
+    if (isOpen && selectedChild) {
+      hydrateTeacherVoiceFromChildProfile(selectedChild);
+    }
+  }, [isOpen, selectedChild]);
 
   const progress = useAiProgress({
     active: isGenerating,

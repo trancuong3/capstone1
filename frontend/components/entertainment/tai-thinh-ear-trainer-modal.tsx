@@ -16,12 +16,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
 import { StatusMessage } from "@/components/common/status-message";
+import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n } from "@/hooks/use-i18n";
 import { useSpeechPlayer, type SpeechPlayer } from "@/hooks/use-speech-player";
 import {
   useSpeechRecorder,
   type SpeechRecorder,
 } from "@/hooks/use-speech-recorder";
+import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import {
   defaultRegionalPhoneticService,
   type EarTrainer30sDTO,
@@ -33,6 +36,11 @@ import {
   createSpeechService,
   type SpeechService,
 } from "@/lib/api/speech-service";
+import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
+import {
+  preloadReadingVoiceEngines,
+  tryTranscribeWithWarmWasm,
+} from "@/lib/reading/voice-preloader";
 import { cn } from "@/lib/utils/cn";
 import { useRegionalDialectTranslations } from "@/messages/features/regional_dialect";
 
@@ -66,6 +74,13 @@ export function TaiThinhEarTrainerModal({
 }: TaiThinhEarTrainerModalProps) {
   const t = useRegionalDialectTranslations();
   const { locale } = useI18n();
+  const teacherPersona = useTeacherPersona();
+
+  useEffect(() => {
+    if (isOpen) {
+      preloadReadingVoiceEngines();
+    }
+  }, [isOpen]);
 
   const defaultPlayer = useSpeechPlayer();
   const defaultRecorder = useSpeechRecorder();
@@ -299,11 +314,17 @@ export function TaiThinhEarTrainerModal({
     try {
       const blob = await recorder.stop();
       if (blob && blob.size > 0) {
-        const transcript = await speechApi.transcribe(blob, {
-          keyterms: currentRound.contrastive_keyterms,
-          source: "tai_thinh_ear_trainer",
-        });
-        const cleanText = transcript.text.trim();
+        const wasmAttempt = await tryTranscribeWithWarmWasm(blob);
+        const cleanText = (
+          wasmAttempt.handled
+            ? wasmAttempt.text
+            : (
+                await speechApi.transcribe(blob, {
+                  keyterms: currentRound.contrastive_keyterms,
+                  source: "tai_thinh_ear_trainer",
+                })
+              ).text
+        ).trim();
         setUsedVoiceEcho(true);
         setEchoFeedback(
           cleanText
@@ -339,10 +360,31 @@ export function TaiThinhEarTrainerModal({
         className="flex flex-col gap-4"
         data-testid="tai-thinh-ear-trainer-modal"
       >
-        <p className="text-sm leading-relaxed text-muted">
-          {childAlias ? `${childAlias} · ` : ""}
-          {t("earTrainerSubtitle")}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm leading-relaxed text-muted">
+            {childAlias ? `${childAlias} · ` : ""}
+            {t("earTrainerSubtitle")}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <VoiceEngineBadge compact />
+            <ReadingVoiceSettings
+              childId={childId}
+              disabled={isRecordingEcho || isTranscribingEcho}
+              isPreviewing={player.isPlaying}
+              onPreview={(sample) => {
+                player.stop();
+                return player.play(sample, {
+                  coaching: true,
+                  cacheScope: "COACHING",
+                  isPrivateBook: false,
+                  bypassSessionLock: true,
+                  utteranceKind: "voice_preview",
+                });
+              }}
+              onStopPreview={() => player.stop()}
+            />
+          </div>
+        </div>
 
         {loading ? (
           <div
@@ -399,7 +441,10 @@ export function TaiThinhEarTrainerModal({
             <p className="text-sm leading-relaxed text-ink">
               {locale === "en"
                 ? completionSummary.message_en
-                : completionSummary.message_vi}
+                : adaptTextToTeacherPersona(
+                    completionSummary.message_vi,
+                    teacherPersona.gender,
+                  )}
             </p>
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">

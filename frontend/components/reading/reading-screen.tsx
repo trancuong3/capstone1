@@ -1729,8 +1729,42 @@ function ReadingSessionScreen({
   ]);
 
   const prefetchPhonics = speechPlayer.prefetchPhonics;
+  const prefetchSpeech = speechPlayer.prefetch;
   const speechPlayerIsPlaying = speechPlayer.isPlaying;
   const speechPlayerState = speechPlayer.state;
+  useEffect(() => {
+    if (
+      typeof prefetchSpeech !== "function" ||
+      !page?.words?.length ||
+      speechPlayerIsPlaying ||
+      speechPlayerState === "loading"
+    ) {
+      return;
+    }
+    const pageSampleText =
+      page.text?.trim() || page.words.map((w) => w.text).join(" ");
+    if (!pageSampleText) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      void prefetchSpeech(pageSampleText, {
+        deviceWasmOnly: true,
+        signal: controller.signal,
+      });
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    page?.page_id,
+    page?.text,
+    page?.words,
+    prefetchSpeech,
+    speechPlayerIsPlaying,
+    speechPlayerState,
+  ]);
+
   useEffect(() => {
     if (
       typeof prefetchPhonics !== "function" ||
@@ -2066,8 +2100,14 @@ function ReadingSessionScreen({
           if (getActiveSessionVoiceLock()?.sessionId !== sessionId) {
             lockSessionVoice(sessionId);
           }
+          const currentTtsSnapshot = getVoiceEngineStatus().tts;
+          const preserveWarmWasmTts =
+            localTtsDown &&
+            currentTtsSnapshot.tier === "browser_wasm" &&
+            !ttsAllowsFallback;
           if (
             !ttsUsingCachedAudio &&
+            !preserveWarmWasmTts &&
             (!localTtsDown ||
               (!ttsAllowsFallback && currentTtsSnap.fallbackUsed))
           ) {
@@ -2301,27 +2341,32 @@ function ReadingSessionScreen({
       }
 
       try {
+        // Check session access first (Wave 1) so rejected/404 sessions never
+        // fetch page contents, then run all 6 session-dependent lookups in parallel (Wave 2).
         const session = await services.readingService.get(sessionId);
         const needsInitialCompletion =
           initialUiState === "complete" ||
           session.state === "FINISHED" ||
           session.state === "ABORTED";
-        // Batch startup reads in two smaller waves (3 + 3) instead of blasting
-        // 6 concurrent DB queries on mobile cold start.
-        const [book, child, currentPage] = await Promise.all([
-          services.bookService.get(session.book_id),
-          services.childService.get(session.child_id),
+        const [
+          currentPage,
+          initialProgress,
+          practice,
+          book,
+          child,
+          completion,
+        ] = await Promise.all([
           services.readingService.getCurrentPage(sessionId),
-        ]);
-        const [completion, initialProgress, practice] = await Promise.all([
-          needsInitialCompletion
-            ? services.readingService.getCompletionSummary(sessionId)
-            : Promise.resolve(null),
           services.readingService.getPageProgress(sessionId),
           (
             services.readingService.getPracticeState?.(sessionId) ??
             Promise.resolve(null)
           ).catch(() => null),
+          services.bookService.get(session.book_id),
+          services.childService.get(session.child_id),
+          needsInitialCompletion
+            ? services.readingService.getCompletionSummary(sessionId)
+            : Promise.resolve(null),
         ]);
 
         // Server-side progress is authoritative on reload. A stale pageId query
@@ -10402,9 +10447,18 @@ function ReadingSessionScreen({
                 childId={
                   loadState.status === "ready" ? loadState.data.child.id : null
                 }
-                disabled={isMicRecording}
+                disabled={isBusy}
                 fallbackNotice={speechPlayer.fallbackNotice}
                 isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
+                onOpen={() => {
+                  if (retryModeRef.current) {
+                    cancelRetryRecognition();
+                    return;
+                  }
+                  if (isMicRecording) {
+                    void handleToggleListening();
+                  }
+                }}
                 onPreview={handleVoicePreview}
                 onStopPreview={stopAssistantAudio}
               />
@@ -10517,6 +10571,7 @@ function ReadingSessionScreen({
                   childGrade={child.grade}
                   childId={child.id}
                   compact
+                  glossarySpeechPlayer={speechPlayer}
                   isAnalyzingAi={isAnalyzingPhonicsAi}
                   isAutoHiding={isPhonicsAutoHiding}
                   isListeningRetry={isMicRecording}

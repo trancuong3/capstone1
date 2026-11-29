@@ -89,7 +89,9 @@
     "offlineBrowserBadge": "Navigateur hors ligne",
     "teacherPersonaAria": "Changer rapidement Maîtresse IA ou Maître IA",
     "femaleTeacherQuickBtn": "Maîtresse IA (Femme)",
-    "maleTeacherQuickBtn": "Maître IA (Homme)"
+    "maleTeacherQuickBtn": "Maître IA (Homme)",
+    "volumeLabel": "Volume de la voix",
+    "offlineWasmVoiceNote": "Le mode hors ligne sur l’appareil (WASM) utilise 2 voix standard par genre (Femme / Homme) avec réglage de prononciation régionale ; l’aperçu et la lecture utilisent la même voix."
   },
   "engineBadge": {
     "ariaLabel": "État vocal : Écoute {stt}, Lecture {tts}",

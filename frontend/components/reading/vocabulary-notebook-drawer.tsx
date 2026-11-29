@@ -20,6 +20,7 @@ import {
 
 import { Button, ButtonLink } from "@/components/common/button";
 import type { SpeechPlayer } from "@/hooks/use-speech-player";
+import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { createSpeechService } from "@/lib/api/speech-service";
 import {
   createVocabularyNotebookService,
@@ -28,7 +29,6 @@ import {
   type VocabularyNotebookService,
 } from "@/lib/api/vocabulary-notebook-service";
 import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
-import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
 import { TtsPlayback } from "@/lib/reading/tts-playback";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
@@ -57,6 +57,7 @@ export function VocabularyNotebookDrawer({
   showGameLinks = true,
 }: VocabularyNotebookDrawerProps) {
   const tGlossary = useWordGlossaryTranslations();
+  const teacherPersona = useTeacherPersona();
   const headingId = useId();
   const resolvedService = useMemo(
     () => service ?? createVocabularyNotebookService(),
@@ -154,7 +155,7 @@ export function VocabularyNotebookDrawer({
     setPlayingItemId(item.id);
     const spokenText = adaptTextToTeacherPersona(
       item.spoken_tts_text,
-      getEffectiveTeacherPersona().gender,
+      teacherPersona.gender,
     );
     try {
       if (speechPlayer) {
@@ -412,7 +413,10 @@ export function VocabularyNotebookDrawer({
                       dir="ltr"
                       lang="vi"
                     >
-                      {item.definition_vi}
+                      {adaptTextToTeacherPersona(
+                        item.definition_vi,
+                        teacherPersona.gender,
+                      )}
                     </p>
                     {item.nuance_note_vi ? (
                       <p
@@ -420,7 +424,11 @@ export function VocabularyNotebookDrawer({
                         dir="ltr"
                         lang="vi"
                       >
-                        💡 {item.nuance_note_vi}
+                        💡{" "}
+                        {adaptTextToTeacherPersona(
+                          item.nuance_note_vi,
+                          teacherPersona.gender,
+                        )}
                       </p>
                     ) : null}
                     <p
@@ -428,7 +436,12 @@ export function VocabularyNotebookDrawer({
                       dir="ltr"
                       lang="vi"
                     >
-                      “{item.example_sentence_vi}”
+                      “
+                      {adaptTextToTeacherPersona(
+                        item.example_sentence_vi,
+                        teacherPersona.gender,
+                      )}
+                      ”
                     </p>
                   </li>
                 );

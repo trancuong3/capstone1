@@ -21,6 +21,7 @@ import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { PhonicsLessonCard } from "@/components/reading/phonics-lesson-card";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer, type SpeechPlayer } from "@/hooks/use-speech-player";
@@ -49,10 +50,15 @@ import {
   classifyPracticePhraseTranscript,
   stripNonSpeechAnnotations,
 } from "@/lib/reading/retry-word-recognition";
+import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
 import {
   normalizeVietnameseWord,
   tokenizeVietnameseText,
 } from "@/lib/reading/vietnamese-text";
+import {
+  preloadReadingVoiceEngines,
+  tryTranscribeWithWarmWasm,
+} from "@/lib/reading/voice-preloader";
 import {
   hasShortWordSpeechActivity,
   SHORT_WORD_CAPTURE_CONFIG,
@@ -70,8 +76,11 @@ const MAGIC_CHANT_STORAGE_PREFIX = "viread:magic-chant:";
 const POST_TTS_COOLDOWN_MS = 300;
 const ON_BEAT_TOLERANCE_MS = 260;
 
-export function getMagicChantSessionStorageKey(childId: string): string {
-  return `${MAGIC_CHANT_STORAGE_PREFIX}${childId}`;
+export function getMagicChantSessionStorageKey(
+  childId: string,
+  gender: "female" | "male" = getEffectiveTeacherPersona().gender,
+): string {
+  return `${MAGIC_CHANT_STORAGE_PREFIX}${childId}:${gender}`;
 }
 
 export function purgeMagicChantSessionStorage(
@@ -90,7 +99,12 @@ export function purgeMagicChantSessionStorage(
       const key = store.key(i);
       if (!key || !key.startsWith(MAGIC_CHANT_STORAGE_PREFIX)) continue;
       const keyChildId = key.slice(MAGIC_CHANT_STORAGE_PREFIX.length);
-      if (activeChildId && keyChildId === activeChildId) {
+      const matchesActiveChild = Boolean(
+        activeChildId &&
+        (keyChildId === activeChildId ||
+          keyChildId.startsWith(`${activeChildId}:`)),
+      );
+      if (matchesActiveChild) {
         if (options?.skipActiveChildEntry) {
           continue;
         }
@@ -99,7 +113,7 @@ export function purgeMagicChantSessionStorage(
           continue;
         }
       }
-      if (activeChildId && keyChildId !== activeChildId) {
+      if (activeChildId && !matchesActiveChild) {
         keysToRemove.push(key);
         continue;
       }
@@ -532,7 +546,10 @@ export function MagicRhythmChantPanel({
       completionSentForChantRef.current = null;
       startedAtMsRef.current = Date.now();
 
-      const storageKey = getMagicChantSessionStorageKey(child.id);
+      const storageKey = getMagicChantSessionStorageKey(
+        child.id,
+        teacherPersona.gender,
+      );
       let hadExpiredCachedChant = false;
 
       if (!forceFreshRef.current && typeof window !== "undefined") {
@@ -598,6 +615,10 @@ export function MagicRhythmChantPanel({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [child.id, reloadNonce, resolvedAdaptiveService, teacherPersona.gender]);
+
+  useEffect(() => {
+    preloadReadingVoiceEngines();
+  }, []);
 
   const currentLine: MagicRhythmChantLineDTO | null = useMemo(
     () => (chant ? (chant.lines[lineIndex] ?? null) : null),
@@ -906,16 +927,19 @@ export function MagicRhythmChantPanel({
           }
         }
       } else {
-        const transcriptRes = await resolvedSpeechService.transcribe(
-          audioBlob,
-          {
-            filename: "magic-chant-word.webm",
-            languageCode: "vi",
-            keyterms: [currentLine.target_word],
-            source: "magic_rhythm_chant",
-          },
-        );
-        const rawText = transcriptRes.text ?? "";
+        const wasmAttempt = await tryTranscribeWithWarmWasm(audioBlob, {
+          voicedDurationMs: qualitySnapshot?.speechDurationMs,
+        });
+        const rawText = wasmAttempt.handled
+          ? wasmAttempt.text
+          : ((
+              await resolvedSpeechService.transcribe(audioBlob, {
+                filename: "magic-chant-word.webm",
+                languageCode: "vi",
+                keyterms: [currentLine.target_word],
+                source: "magic_rhythm_chant",
+              })
+            ).text ?? "");
         const echoCheck = echoGuardRef.current.evaluate({
           text: rawText,
           receivedAt,
@@ -991,7 +1015,6 @@ export function MagicRhythmChantPanel({
       } else {
         void playEphemeralSpeech(currentLine.target_word, {
           wordSample: true,
-          speedScale: 0.85,
         });
       }
       return;
@@ -1474,6 +1497,7 @@ export function MagicRhythmChantPanel({
       <header className="flex flex-col gap-2.5 rounded-card border border-rose-200 bg-white px-4 py-3.5 shadow-2xs lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
+            <VoiceEngineBadge compact />
             <span
               className="viread-learning-content inline-flex items-center gap-1 rounded-full bg-rose-100 px-3 py-0.5 text-xs font-extrabold text-rose-950"
               dir="ltr"
@@ -1707,7 +1731,6 @@ export function MagicRhythmChantPanel({
                 onClick={() =>
                   void playEphemeralSpeech(currentLine.target_word, {
                     wordSample: true,
-                    speedScale: 0.88,
                   })
                 }
                 size="compact"
@@ -1749,7 +1772,6 @@ export function MagicRhythmChantPanel({
             onPlayWord={() =>
               void playEphemeralSpeech(currentLine.target_word, {
                 wordSample: true,
-                speedScale: 0.88,
               })
             }
             onStartRetry={() => void startVoiceCapture()}

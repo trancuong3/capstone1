@@ -89,7 +89,9 @@
     "offlineBrowserBadge": "المتصفح غير متصل بالإنترنت",
     "teacherPersonaAria": "تبديل سريع بين المعلمة والمعلم الذكي",
     "femaleTeacherQuickBtn": "المعلمة الذكية (أنثى)",
-    "maleTeacherQuickBtn": "المعلم الذكي (ذكر)"
+    "maleTeacherQuickBtn": "المعلم الذكي (ذكر)",
+    "volumeLabel": "مستوى صوت القراءة",
+    "offlineWasmVoiceNote": "يستخدم الوضع دون اتصال على الجهاز (WASM) صوتين قياسيين حسب الجنس (أنثى / ذكر) مع ضبط النطق الإقليمي؛ وتستخدم المعاينة والقراءة الصوت نفسه."
   },
   "engineBadge": {
     "ariaLabel": "حالة الصوت: الاستماع {stt}، القراءة {tts}",

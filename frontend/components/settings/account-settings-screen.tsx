@@ -2,7 +2,13 @@
 
 import { ArrowRight, Globe, Mail } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
 import { Card } from "@/components/common/card";
@@ -12,6 +18,9 @@ import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { LanguageSelector } from "@/components/i18n/language-selector";
+import { AppStoreContext } from "@/components/providers/app-store-provider";
+import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import {
   MobileAccountSettings,
   MobileAccountSettingsError,
@@ -25,6 +34,7 @@ import { PasswordField } from "@/components/settings/password-field";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useI18n } from "@/hooks/use-i18n";
 import { useOptionalProfileService } from "@/hooks/use-profile-service";
+import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { AuthServiceError } from "@/lib/api/auth-service";
 import { createProfileService } from "@/lib/api/profile-service";
 import { getLocaleMetadata, type SupportedLocale } from "@/lib/i18n/locales";
@@ -55,6 +65,8 @@ type NoticeState = {
 export function AccountSettingsScreen() {
   const { t } = useI18n();
   const authService = useAuthService();
+  const appStore = useContext(AppStoreContext);
+  const speechPlayer = useSpeechPlayer();
   const contextProfileService = useOptionalProfileService();
   const fallbackProfileService = useMemo(
     () => (contextProfileService ? null : createProfileService()),
@@ -261,10 +273,55 @@ export function AccountSettingsScreen() {
     t("settings.account.notUpdated");
   const isEmailPasswordAccount = user.providers?.includes("email") ?? false;
   const emailStatus = resolveVerificationLabel(profile);
+  const aiTeacherVoiceCard = (
+    <Card
+      className="gap-2.5 p-3.5 sm:gap-4 sm:p-6"
+      data-testid="settings-ai-teacher-voice-card"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-lg font-extrabold text-ink sm:text-2xl">
+            {t("parent.teacherVoice.title")}
+          </h2>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted sm:text-sm">
+            {t("parent.teacherVoice.subtitle")}
+          </p>
+        </div>
+        <VoiceEngineBadge compact />
+      </div>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <ReadingVoiceSettings
+          childId={appStore?.validatedSelectedChild?.id ?? null}
+          fallbackNotice={speechPlayer.fallbackNotice}
+          isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
+          onPreview={(sample) => {
+            speechPlayer.stop();
+            return speechPlayer.play(sample, {
+              coaching: true,
+              cacheScope: "COACHING",
+              isPrivateBook: false,
+              bypassSessionLock: true,
+              utteranceKind: "voice_preview",
+            });
+          }}
+          onStopPreview={speechPlayer.stop}
+        />
+        <ButtonLink
+          className="sm:w-auto"
+          href="/dashboard#ai-teacher-voice-section"
+          variant="secondary"
+        >
+          {t("parent.teacherVoice.eyebrow")}{" "}
+          <ArrowRight aria-hidden="true" className="size-4 viread-rtl-flip" />
+        </ButtonLink>
+      </div>
+    </Card>
+  );
 
   if (isMobile) {
     return (
       <MobileAccountSettings
+        aiTeacherVoiceCard={aiTeacherVoiceCard}
         confirmPassword={confirmPassword}
         currentPassword={currentPassword}
         displayName={displayName}
@@ -514,6 +571,8 @@ export function AccountSettingsScreen() {
           <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
         </ButtonLink>
       </Card>
+
+      {aiTeacherVoiceCard}
 
       <Button
         className="sm:max-w-72"

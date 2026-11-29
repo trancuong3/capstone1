@@ -89,7 +89,9 @@
     "offlineBrowserBadge": "브라우저가 오프라인 상태입니다",
     "teacherPersonaAria": "AI 여선생님 / 남선생님 빠른 전환",
     "femaleTeacherQuickBtn": "AI 여선생님 (여성)",
-    "maleTeacherQuickBtn": "AI 남선생님 (남성)"
+    "maleTeacherQuickBtn": "AI 남선생님 (남성)",
+    "volumeLabel": "음성 크기",
+    "offlineWasmVoiceNote": "기기 오프라인 모드(WASM)는 성별별 표준 음성 2종(여성/남성)과 지역 발음 보정을 함께 사용하며, 미리듣기와 읽기가 동일한 오프라인 음성을 사용합니다."
   },
   "engineBadge": {
     "ariaLabel": "음성 상태: 듣기 {stt}, 읽기 {tts}",

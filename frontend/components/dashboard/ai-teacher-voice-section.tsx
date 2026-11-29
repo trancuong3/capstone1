@@ -13,9 +13,13 @@ import {
 
 import { Button } from "@/components/common/button";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
-import { useSpeechPreferences } from "@/hooks/use-speech-preferences";
+import {
+  useSpeechPreferences,
+  useSpeechVolume,
+} from "@/hooks/use-speech-preferences";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { createChildService } from "@/lib/api/child-service";
 import {
@@ -43,11 +47,15 @@ import {
 } from "@/lib/reading/session-voice-lock";
 import {
   clampSpeed,
+  clampVolume,
   getSpeechPreferences,
   getSpeechPreferencesMeta,
   SPEED_MAX,
   SPEED_MIN,
   SPEED_STEP,
+  VOLUME_MAX,
+  VOLUME_MIN,
+  VOLUME_STEP,
 } from "@/lib/reading/speech-preferences";
 import {
   getCachedVoiceEngineHealth,
@@ -267,6 +275,7 @@ export function AiTeacherVoiceSection({
   const voiceStudio = useMemo(() => createVoiceStudioService(), []);
   const speechPlayer = useSpeechPlayer();
   const { preferences } = useSpeechPreferences();
+  const { volume, setVolume } = useSpeechVolume();
   const teacherPersona = useTeacherPersona();
   const policy = useSyncExternalStore(
     subscribeVoicePolicy,
@@ -754,6 +763,7 @@ export function AiTeacherVoiceSection({
       aria-labelledby="ai-teacher-voice-heading"
       className="mt-6 rounded-card border border-border bg-white/95 p-5 shadow-xs sm:p-6"
       data-testid="ai-teacher-voice-section"
+      id="ai-teacher-voice-section"
     >
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
@@ -762,6 +772,7 @@ export function AiTeacherVoiceSection({
               <Sparkles aria-hidden="true" className="size-3.5" />
               {tParent("teacherVoice.eyebrow")}
             </span>
+            <VoiceEngineBadge compact />
             {selectedChild ? (
               <span
                 className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-900"
@@ -1005,6 +1016,31 @@ export function AiTeacherVoiceSection({
             />
           </div>
 
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wide text-muted">
+                {tSpeech("settings.volumeLabel")}
+              </span>
+              <span className="text-xs font-bold tabular-nums text-primary">
+                {formatNumber(Math.round(volume * 100))}%
+              </span>
+            </div>
+            <input
+              aria-label={tSpeech("settings.volumeLabel")}
+              aria-valuetext={`${Math.round(volume * 100)}%`}
+              className="w-full accent-primary"
+              data-testid="teacher-voice-volume-slider"
+              max={VOLUME_MAX}
+              min={VOLUME_MIN}
+              onChange={(event) =>
+                setVolume(clampVolume(Number(event.target.value)))
+              }
+              step={VOLUME_STEP}
+              type="range"
+              value={volume}
+            />
+          </div>
+
           <div className="space-y-1.5 border-t border-border/60 pt-2.5">
             <p className="text-xs font-extrabold uppercase tracking-wide text-muted">
               {tParent("teacherVoice.policyLabel")}
@@ -1047,6 +1083,17 @@ export function AiTeacherVoiceSection({
                 {tParent("teacherVoice.policyOnlineBackup")}
               </button>
             </div>
+            {isLocalWorkerOffline &&
+            !googleBackupEnabled &&
+            hasOnDeviceOfflineTts ? (
+              <p
+                className="rounded-control border border-sky-200 bg-sky-50/75 px-3 py-2 text-xs leading-relaxed text-sky-950"
+                data-testid="teacher-voice-offline-wasm-note"
+                role="status"
+              >
+                {tSpeech("settings.offlineWasmVoiceNote")}
+              </p>
+            ) : null}
             {isLocalWorkerOffline &&
             !googleBackupEnabled &&
             !hasOnDeviceOfflineTts ? (

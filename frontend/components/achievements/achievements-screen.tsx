@@ -15,6 +15,7 @@ import {
   type PhonemeGardenService,
   type PhonemeGardenSummaryDTO,
 } from "@/lib/api/phoneme-garden-service";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import { usePhonemeGardenTranslations } from "@/messages/features/phoneme_garden";
 import type { ChildProfileDTO } from "@/types/child";
 
@@ -185,6 +186,12 @@ export function AchievementsScreen({
     }
     return childrenState.children[0] ?? null;
   }, [childrenState, requestedChildId, selectedChildId]);
+
+  useEffect(() => {
+    if (activeChild) {
+      hydrateTeacherVoiceFromChildProfile(activeChild);
+    }
+  }, [activeChild]);
 
   if (childrenState.status === "loading") {
     return (

@@ -89,7 +89,9 @@
     "offlineBrowserBadge": "הדפדפן במצב לא מקוון",
     "teacherPersonaAria": "החלפה מהירה בין מורה AI אישה לגבר",
     "femaleTeacherQuickBtn": "מורה AI (אישה)",
-    "maleTeacherQuickBtn": "מורה AI (גבר)"
+    "maleTeacherQuickBtn": "מורה AI (גבר)",
+    "volumeLabel": "עוצמת קול ההקראה",
+    "offlineWasmVoiceNote": "מצב לא מקוון במכשיר (WASM) משתמש ב-2 קולות תקניים לפי מגדר (אישה / גבר) עם התאמת הגייה אזורית; התצוגה המקדימה וההקראה משתמשות באותו קול."
   },
   "engineBadge": {
     "ariaLabel": "מצב קול: האזנה {stt}, קריאה {tts}",

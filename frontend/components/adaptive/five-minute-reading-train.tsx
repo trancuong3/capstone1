@@ -28,6 +28,8 @@ import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
+import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n } from "@/hooks/use-i18n";
 import { useSpeechPlayer, type SpeechPlayer } from "@/hooks/use-speech-player";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
@@ -36,7 +38,11 @@ import {
   type AdaptiveLearningService,
 } from "@/lib/api/adaptive-learning-service";
 import { createChildService, type ChildService } from "@/lib/api/child-service";
-import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
+import { preloadReadingVoiceEngines } from "@/lib/reading/voice-preloader";
+import {
+  getEffectiveTeacherPersona,
+  hydrateTeacherVoiceFromChildProfile,
+} from "@/lib/reading/session-voice-lock";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { cn } from "@/lib/utils/cn";
 import type {
@@ -219,6 +225,11 @@ export function FiveMinuteReadingTrain({
     setCompletionResult(null);
   }, []);
 
+  // Preload offline STT & TTS WASM engines immediately on /learning-train mount.
+  useEffect(() => {
+    preloadReadingVoiceEngines();
+  }, []);
+
   // Automatic microphone permission check on mount
   useEffect(() => {
     if (requestMicrophoneTurn) return;
@@ -243,17 +254,24 @@ export function FiveMinuteReadingTrain({
     };
   }, [requestMicrophoneTurn]);
 
-  // Load children + active child's 5-minute train plan
+  // Load children once (or on explicit reload), resolve selected child without
+  // re-aborting the plan request if hydrating child preferences flips gender.
   useEffect(() => {
     if (initialPlan && reloadNonce === 0) {
       return;
     }
     let active = true;
+    const controller = new AbortController();
+    const timeoutId =
+      typeof window !== "undefined"
+        ? window.setTimeout(() => controller.abort(), 18_000)
+        : null;
+
     async function load() {
       setLoadStatus("loading");
       try {
         const children = await childService.list();
-        if (!active) return;
+        if (!active || controller.signal.aborted) return;
         setChildrenList(children);
         if (children.length === 0) {
           setLoadStatus("no-children");
@@ -271,16 +289,20 @@ export function FiveMinuteReadingTrain({
 
         const chosenChild =
           children.find((c) => c.id === preferredId) ?? children[0];
-        hydrateTeacherVoiceFromChildProfile(chosenChild);
-        if (preferredId !== activeChildId) {
+        const hydrated = hydrateTeacherVoiceFromChildProfile(chosenChild);
+        if (chosenChild.id !== activeChildId) {
           setActiveChildId(chosenChild.id);
         }
+        const resolvedGender =
+          hydrated?.gender ??
+          (getEffectiveTeacherPersona().gender === "male" ? "male" : "female");
 
         const fetchedPlan = await adaptiveService.getDailyFiveMinuteTrain(
           chosenChild.id,
-          teacherPersona.gender,
+          resolvedGender,
+          controller.signal,
         );
-        if (!active) return;
+        if (!active || controller.signal.aborted) return;
         setPlan(fetchedPlan);
         resetJourneyState();
         setLoadStatus("ready");
@@ -288,14 +310,24 @@ export function FiveMinuteReadingTrain({
         if (active) {
           setLoadStatus("error");
         }
+      } finally {
+        if (timeoutId !== null && typeof window !== "undefined") {
+          window.clearTimeout(timeoutId);
+        }
       }
     }
     void load();
     return () => {
       active = false;
+      controller.abort();
+      if (timeoutId !== null && typeof window !== "undefined") {
+        window.clearTimeout(timeoutId);
+      }
     };
+    // Intentionally omit activeChildId and teacherPersona.gender here: child switches
+    // bump reloadNonce, and initial hydration must never self-abort the first fetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    activeChildId,
     adaptiveService,
     appStore?.selectedChildId,
     childService,
@@ -303,14 +335,15 @@ export function FiveMinuteReadingTrain({
     initialPlan,
     reloadNonce,
     resetJourneyState,
-    teacherPersona.gender,
   ]);
 
   const speakSafely = useCallback(
-    (text: string, speedScale = 0.9) => {
+    (text: string, speedScale?: number) => {
       const cleaned = text.trim();
       if (!cleaned) return;
-      void speechPlayer.play(cleaned, { speedScale }).catch(() => undefined);
+      void speechPlayer
+        .play(cleaned, speedScale !== undefined ? { speedScale } : {})
+        .catch(() => undefined);
     },
     [speechPlayer],
   );
@@ -380,7 +413,7 @@ export function FiveMinuteReadingTrain({
       setSelectedTokenIds(nextSelected);
       setCar2Hint(null);
       if (!noMicMode) {
-        speakSafely(tokenText, 0.95);
+        speakSafely(tokenText);
       } else {
         setUsedTouchStep(true);
       }
@@ -611,6 +644,29 @@ export function FiveMinuteReadingTrain({
             </div>
           ) : null}
 
+          <VoiceEngineBadge compact />
+          <ReadingVoiceSettings
+            childId={activeChildId ?? plan.child_id}
+            fallbackNotice={
+              speechPlayerOverride ? null : defaultSpeechPlayer.fallbackNotice
+            }
+            isPreviewing={
+              speechPlayerOverride
+                ? false
+                : defaultSpeechPlayer.isPlaying && !defaultSpeechPlayer.isPaused
+            }
+            onPreview={(sample) => {
+              speechPlayer.stop();
+              return speechPlayer.play(sample, {
+                coaching: true,
+                cacheScope: "COACHING",
+                isPrivateBook: false,
+                bypassSessionLock: true,
+                utteranceKind: "voice_preview",
+              });
+            }}
+            onStopPreview={() => speechPlayer.stop()}
+          />
           <Button
             aria-pressed={noMicMode}
             className="min-h-12 px-4"
@@ -820,7 +876,7 @@ export function FiveMinuteReadingTrain({
                   <div className="flex flex-col gap-2 pt-1">
                     <Button
                       className="min-h-11"
-                      onClick={() => speakSafely(item.display_text, 0.88)}
+                      onClick={() => speakSafely(item.display_text)}
                       size="compact"
                       type="button"
                       variant="secondary"
@@ -835,7 +891,7 @@ export function FiveMinuteReadingTrain({
                         data-testid={`car1-touch-confirm-${item.normalized_word}`}
                         disabled={done}
                         onClick={() => {
-                          speakSafely(item.display_text, 0.88);
+                          speakSafely(item.display_text);
                           setUsedTouchStep(true);
                           setPracticedWords((prev) => ({
                             ...prev,
@@ -926,7 +982,10 @@ export function FiveMinuteReadingTrain({
               dir="ltr"
               lang="vi"
             >
-              {plan.car_2_game.prompt_vi}
+              {adaptTextToTeacherPersona(
+                plan.car_2_game.prompt_vi,
+                teacherPersona.gender,
+              )}
             </p>
             <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
               <span className="font-bold text-muted">
@@ -949,7 +1008,7 @@ export function FiveMinuteReadingTrain({
             <Button
               className="min-h-11 sm:w-auto"
               onClick={() =>
-                speakSafely(plan.car_2_game.sentence_tokens.join(" "), 0.9)
+                speakSafely(plan.car_2_game.sentence_tokens.join(" "))
               }
               size="compact"
               type="button"
@@ -1095,7 +1154,10 @@ export function FiveMinuteReadingTrain({
                 dir="ltr"
                 lang="vi"
               >
-                {plan.car_3_fluency.subtitle_vi}
+                {adaptTextToTeacherPersona(
+                  plan.car_3_fluency.subtitle_vi,
+                  teacherPersona.gender,
+                )}
               </p>
             </div>
           </div>
@@ -1116,7 +1178,10 @@ export function FiveMinuteReadingTrain({
               <span className="font-bold text-ink">
                 {t("fiveMinTrain.car3.coachingLabel")}{" "}
               </span>
-              {plan.car_3_fluency.coaching_tip_vi}
+              {adaptTextToTeacherPersona(
+                plan.car_3_fluency.coaching_tip_vi,
+                teacherPersona.gender,
+              )}
             </p>
           </div>
 
@@ -1182,7 +1247,7 @@ export function FiveMinuteReadingTrain({
                     key={`${idx}-${phrase}`}
                     lang="vi"
                     onClick={() => {
-                      speakSafely(phrase, 0.85);
+                      speakSafely(phrase);
                       setUsedTouchStep(true);
                       setTappedPhraseIndices((prev) => ({
                         ...prev,

@@ -7,6 +7,7 @@ import {
   useRef,
   type Dispatch,
   type FormEvent,
+  type ReactNode,
   type SetStateAction,
 } from "react";
 
@@ -110,6 +111,7 @@ interface MobileAccountSettingsProps {
   onEmailPreferencesStateChange?: Dispatch<
     SetStateAction<ParentEmailPreferencesPersistedState>
   >;
+  aiTeacherVoiceCard?: ReactNode;
 }
 
 function MobilePasswordEditor({
@@ -413,6 +415,8 @@ export function MobileAccountSettings(props: MobileAccountSettingsProps) {
           </Button>
         </div>
       </div>
+
+      {props.aiTeacherVoiceCard}
 
       <ParentEmailPreferencesCard
         emailVerified={profile.email_verified}

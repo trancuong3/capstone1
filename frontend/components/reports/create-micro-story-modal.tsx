@@ -28,6 +28,7 @@ import {
 } from "@/lib/api/micro-story-service";
 import { isServiceError } from "@/lib/api/service-error";
 import { translateRuntime } from "@/lib/i18n/runtime";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import { useMicroStoryTranslations } from "@/messages/features/micro_story";
 import type { ChildProfileDTO } from "@/types/child";
 
@@ -179,6 +180,7 @@ export function CreateMicroStoryModal({
     if (!isOpen || !activeChild?.id) {
       return;
     }
+    hydrateTeacherVoiceFromChildProfile(activeChild);
     const targetChildId = activeChild.id;
     const seq = ++reqSeqRef.current;
     const controller = new AbortController();

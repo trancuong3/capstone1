@@ -13,6 +13,10 @@ export const SPEED_MIN = 0.7;
 export const SPEED_MAX = 1.2;
 export const SPEED_STEP = 0.05;
 export const DEFAULT_SPEED = 0.9;
+export const VOLUME_MIN = 0.2;
+export const VOLUME_MAX = 1.0;
+export const VOLUME_STEP = 0.05;
+export const DEFAULT_VOLUME = 1.0;
 
 export interface SpeechPreferences {
   /** `null` means the server's default voice (female north). */
@@ -32,6 +36,7 @@ export interface SpeechPreferencesMeta {
 export const SPEECH_PREFERENCES_STORAGE_KEY = "viread.speech-preferences.v1";
 export const SPEECH_PREFERENCES_META_STORAGE_KEY =
   "viread.speech-preferences.meta.v1";
+export const SPEECH_VOLUME_STORAGE_KEY = "viread.speech-volume.v1";
 const DEFAULT_PREFERENCES: SpeechPreferences = {
   voiceId: null,
   speed: DEFAULT_SPEED,
@@ -47,12 +52,19 @@ type Listener = () => void;
 const listeners = new Set<Listener>();
 let cached: SpeechPreferences | null = null;
 let cachedMeta: SpeechPreferencesMeta | null = null;
+let cachedVolume: number | null = null;
 let storageSyncInstalled = false;
 
 export function clampSpeed(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_SPEED;
   const stepped = Math.round(value / SPEED_STEP) * SPEED_STEP;
   return Number(Math.min(SPEED_MAX, Math.max(SPEED_MIN, stepped)).toFixed(2));
+}
+
+export function clampVolume(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_VOLUME;
+  const stepped = Math.round(value / VOLUME_STEP) * VOLUME_STEP;
+  return Number(Math.min(VOLUME_MAX, Math.max(VOLUME_MIN, stepped)).toFixed(2));
 }
 
 function sanitize(value: unknown): SpeechPreferences {
@@ -128,14 +140,35 @@ function readMeta(voiceId: string | null): SpeechPreferencesMeta {
   }
 }
 
+function readVolume(): number {
+  if (typeof window === "undefined") return DEFAULT_VOLUME;
+  try {
+    const raw = window.localStorage.getItem(SPEECH_VOLUME_STORAGE_KEY);
+    if (raw === null) return DEFAULT_VOLUME;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampVolume(parsed) : DEFAULT_VOLUME;
+  } catch {
+    return DEFAULT_VOLUME;
+  }
+}
+
 function ensureStorageSync(): void {
   if (storageSyncInstalled || typeof window === "undefined") return;
   storageSyncInstalled = true;
   window.addEventListener("storage", (event) => {
     if (
       event.key !== SPEECH_PREFERENCES_STORAGE_KEY &&
-      event.key !== SPEECH_PREFERENCES_META_STORAGE_KEY
+      event.key !== SPEECH_PREFERENCES_META_STORAGE_KEY &&
+      event.key !== SPEECH_VOLUME_STORAGE_KEY
     ) {
+      return;
+    }
+    if (event.key === SPEECH_VOLUME_STORAGE_KEY) {
+      const parsed = event.newValue !== null ? Number(event.newValue) : NaN;
+      cachedVolume = Number.isFinite(parsed)
+        ? clampVolume(parsed)
+        : DEFAULT_VOLUME;
+      listeners.forEach((listener) => listener());
       return;
     }
     if (event.key === SPEECH_PREFERENCES_STORAGE_KEY) {
@@ -152,6 +185,27 @@ function ensureStorageSync(): void {
     cachedMeta = readMeta((cached ?? read()).voiceId);
     listeners.forEach((listener) => listener());
   });
+}
+
+export function getSpeechVolume(): number {
+  if (typeof window === "undefined") return DEFAULT_VOLUME;
+  ensureStorageSync();
+  if (cachedVolume === null) cachedVolume = readVolume();
+  return cachedVolume;
+}
+
+export function setSpeechVolume(volume: number): number {
+  const next = clampVolume(volume);
+  cachedVolume = next;
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(SPEECH_VOLUME_STORAGE_KEY, String(next));
+    } catch {
+      // Keep in-memory copy when storage is unavailable.
+    }
+  }
+  listeners.forEach((listener) => listener());
+  return next;
 }
 
 export function getSpeechPreferences(): SpeechPreferences {
@@ -271,12 +325,15 @@ export function subscribeSpeechPreferences(listener: Listener): () => void {
 export function resetSpeechPreferencesForActorSwitch(): void {
   const prevPrefs = cached;
   const prevMeta = cachedMeta;
+  const prevVolume = cachedVolume;
   cached = DEFAULT_PREFERENCES;
   cachedMeta = DEFAULT_META;
+  cachedVolume = DEFAULT_VOLUME;
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem(SPEECH_PREFERENCES_STORAGE_KEY);
       window.localStorage.removeItem(SPEECH_PREFERENCES_META_STORAGE_KEY);
+      window.localStorage.removeItem(SPEECH_VOLUME_STORAGE_KEY);
     } catch {
       // Ignore blocked storage.
     }
@@ -286,6 +343,7 @@ export function resetSpeechPreferencesForActorSwitch(): void {
     prevMeta === null ||
     prevPrefs.voiceId !== null ||
     prevPrefs.speed !== DEFAULT_SPEED ||
+    (prevVolume !== null && prevVolume !== DEFAULT_VOLUME) ||
     prevMeta.gender !== "female" ||
     prevMeta.childId !== null;
   if (hadNonDefault) {
@@ -297,4 +355,5 @@ export function resetSpeechPreferencesForActorSwitch(): void {
 export function resetSpeechPreferencesCache(): void {
   cached = null;
   cachedMeta = null;
+  cachedVolume = null;
 }

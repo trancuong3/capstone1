@@ -155,6 +155,7 @@ async def timed_text_to_speech(
         allow_voice_switch=(
             (request.headers.get("x-voice-lock-update") or "").strip() == "1"
         ),
+        requested_gender=payload.gender,
     )
     orchestrator = get_voice_orchestrator()
     timed_kwargs: dict[str, Any] = {
@@ -177,8 +178,11 @@ async def timed_text_to_speech(
     response.headers["X-Voice-Gender"] = (
         lookup_voice_gender(speech.resolved_voice_id)
         or lookup_voice_gender(payload.voice_id)
+        or payload.gender
         or "female"
     )
+    if speech.provider == "elevenlabs":
+        response.headers["X-Voice-Region-Approximate"] = "1"
     fallback_reason = getattr(speech, "fallback_reason", None)
     if getattr(speech, "used_fallback_voice", False) and fallback_reason:
         response.headers["X-Voice-Fallback-Reason"] = str(fallback_reason)

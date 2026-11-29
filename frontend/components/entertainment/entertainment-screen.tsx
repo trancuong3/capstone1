@@ -41,6 +41,7 @@ import {
   areEquivalentChildProfiles,
 } from "@/components/providers/app-store-provider";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
@@ -61,6 +62,7 @@ import {
 import { appendAutoplayParam } from "@/lib/entertainment/autopilot";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
+import { preloadReadingVoiceEngines } from "@/lib/reading/voice-preloader";
 import { cn } from "@/lib/utils/cn";
 import { usePhonemeGardenTranslations } from "@/messages/features/phoneme_garden";
 import { useRegionalDialectTranslations } from "@/messages/features/regional_dialect";
@@ -284,6 +286,7 @@ export function EntertainmentScreen({
   }, [speechPlayer]);
 
   useEffect(() => {
+    preloadReadingVoiceEngines();
     return () => {
       speechPlayerRef.current.stop();
     };
@@ -693,6 +696,7 @@ export function EntertainmentScreen({
               : "flex flex-wrap items-center gap-2"
           }
         >
+          <VoiceEngineBadge compact />
           {childrenList.length > 1 ? (
             <div className={isMobile ? "w-full" : "min-w-0 sm:min-w-52"}>
               <label className="sr-only" htmlFor={childSelectId}>

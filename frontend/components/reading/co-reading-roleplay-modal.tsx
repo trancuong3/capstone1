@@ -10,6 +10,11 @@ import {
   type ParseScriptResponseDTO,
   createCoReadingService,
 } from "@/lib/api/co-reading-service";
+import {
+  getEffectiveVoiceId,
+  subscribeVoiceLock,
+} from "@/lib/reading/session-voice-lock";
+import { subscribeSpeechPreferences } from "@/lib/reading/speech-preferences";
 
 // ---------------------------------------------------------------------------
 // Props
@@ -277,6 +282,23 @@ export function CoReadingRolePlayModal({
   service: injectedService,
 }: CoReadingRolePlayModalProps) {
   const service = injectedService ?? createCoReadingService();
+  const [liveVoiceId, setLiveVoiceId] = useState<string>(() =>
+    getEffectiveVoiceId(),
+  );
+
+  useEffect(() => {
+    const syncVoice = () => {
+      setLiveVoiceId(getEffectiveVoiceId());
+    };
+    const unsubPrefs = subscribeSpeechPreferences(syncVoice);
+    const unsubLock = subscribeVoiceLock(syncVoice);
+    return () => {
+      unsubPrefs();
+      unsubLock();
+    };
+  }, []);
+
+  const effectiveTeacherVoiceId = teacherVoiceId ?? liveVoiceId;
 
   // Start with loading=true so we never flash "empty" before the first fetch
   const [loading, setLoading] = useState(true);
@@ -300,7 +322,7 @@ export function CoReadingRolePlayModal({
           page_text: pageText,
           book_id: bookId,
           page_id: pageId,
-          teacher_voice_id: teacherVoiceId,
+          teacher_voice_id: effectiveTeacherVoiceId,
         },
         ac.signal,
       )
@@ -323,7 +345,7 @@ export function CoReadingRolePlayModal({
       });
 
     return () => ac.abort();
-  }, [childId, bookId, pageId, pageText, teacherVoiceId, service]);
+  }, [childId, bookId, pageId, pageText, effectiveTeacherVoiceId, service]);
 
   return (
     <div

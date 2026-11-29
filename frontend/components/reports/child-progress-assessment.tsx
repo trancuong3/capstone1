@@ -712,7 +712,10 @@ function AssessmentBody({
                 : t("overview.assessmentCard.autoCommentBadge")}
             </span>
             <h3 className="text-sm font-extrabold text-ink">
-              {assessment.headline}
+              {adaptTextToTeacherPersona(
+                assessment.headline,
+                teacherPersona.gender,
+              )}
             </h3>
           </div>
           {data.data_status === "OK" ? (
@@ -851,7 +854,12 @@ function AssessmentBody({
                     >
                       <ul className="list-disc space-y-1 ps-5 text-xs leading-relaxed text-ink sm:text-sm">
                         {assessment.strengths.map((item) => (
-                          <li key={item}>{item}</li>
+                          <li key={item}>
+                            {adaptTextToTeacherPersona(
+                              item,
+                              teacherPersona.gender,
+                            )}
+                          </li>
                         ))}
                       </ul>
                     </InsightColumn>
@@ -910,7 +918,12 @@ function AssessmentBody({
                             {actionsFor(audience).map((action) => (
                               <li key={action.title}>
                                 <strong className="block font-bold text-ink">
-                                  {action.title}
+                                  {audience === "CHILD"
+                                    ? adaptTextToTeacherPersona(
+                                        action.title,
+                                        teacherPersona.gender,
+                                      )
+                                    : action.title}
                                 </strong>
                                 <span className="text-muted">
                                   {audience === "CHILD"

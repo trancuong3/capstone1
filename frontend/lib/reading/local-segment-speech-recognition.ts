@@ -14,6 +14,7 @@
 import { invalidateBrowserTokenCache } from "@/lib/api/browser-auth";
 import { isSttFallbackEligibleError } from "@/lib/api/speech-error";
 import type { SpeechService, WordTimestamp } from "@/lib/api/speech-service";
+import { getWarmAudioContext } from "@/lib/reading/android-audio-unlock";
 import {
   AndroidNativeSpeechRecognition,
   getCachedAndroidSpeechCapabilities,
@@ -26,6 +27,7 @@ import {
 import { getVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
 import { tokenizeVietnameseText } from "@/lib/reading/vietnamese-text";
 import {
+  fetchVoiceEngineHealth,
   getCachedVoiceEngineHealth,
   getVoiceEngineHealthForRouting,
   getVoiceEngineStatus,
@@ -125,7 +127,7 @@ const MIN_SPEECH_MS = 90;
 const MAX_SEGMENT_MS = 3_600;
 const INTERIM_MIN_SPEECH_MS = 140;
 const INTERIM_STEP_MS = 380;
-const WASM_INTERIM_STEP_MS = 750;
+const WASM_INTERIM_STEP_MS = 450;
 const PAUSE_INTERIM_SILENCE_MS = 100;
 const MIN_NEW_VOICED_INTERIM_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.08);
 const WS_PCM_CHUNK_SAMPLES = 1024; // 64ms @ 16kHz mono Int16 LE (2048 bytes)
@@ -812,6 +814,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private audioGraphGeneration = 0;
   private audioGraphReady = false;
   private audioGraphReadyPromise: Promise<boolean> | null = null;
+  private audioCtxOwned = false;
 
   constructor(
     private readonly speechService: SpeechService,
@@ -1090,7 +1093,15 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         detectBrowserWasmSttSupport().supported &&
         getBrowserWasmSttClient().isReady() &&
         !backendGoogleSttAvailable &&
-        confirmedLocalDown;
+        (confirmedLocalDown ||
+          (!freshHealth &&
+            typeof window !== "undefined" &&
+            Boolean(window.location?.hostname) &&
+            window.location.hostname !== "localhost" &&
+            window.location.hostname !== "127.0.0.1"));
+      if (!freshHealth && warmWasmImmediate) {
+        void fetchVoiceEngineHealth().catch(() => null);
+      }
 
       // Priority when Local Worker is unavailable (strict Offline-First):
       // 1. Android Native STT (100% on-device streaming on Android APK WebView).
@@ -2339,8 +2350,11 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.sourceNode = null;
     this.resampler = null;
     if (this.audioCtx) {
-      void this.audioCtx.close().catch(() => undefined);
+      if (this.audioCtxOwned) {
+        void this.audioCtx.close().catch(() => undefined);
+      }
       this.audioCtx = null;
+      this.audioCtxOwned = false;
     }
     if (this.ownedStream) {
       this.ownedStream.getTracks().forEach((t) => t.stop());
@@ -2405,14 +2419,22 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       }
       this.attachLifecycleListeners();
 
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext;
-      if (!AudioCtx) {
-        throw new Error("audio-capture");
+      const warmCtx = getWarmAudioContext();
+      let ctx: AudioContext;
+      if (warmCtx && warmCtx.state !== "closed") {
+        ctx = warmCtx;
+        this.audioCtxOwned = false;
+      } else {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (!AudioCtx) {
+          throw new Error("audio-capture");
+        }
+        ctx = new AudioCtx();
+        this.audioCtxOwned = true;
       }
-      const ctx = new AudioCtx();
       this.audioCtx = ctx;
       if (ctx.state === "suspended") {
         await ctx.resume().catch(() => undefined);
@@ -2837,7 +2859,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       0,
       Math.round((this.voicedSamples / TARGET_SAMPLE_RATE) * 1000),
     );
-    if (usedWasm && voicedDurationMs < 550) {
+    if (usedWasm && voicedDurationMs < 360) {
       parentSignal?.removeEventListener("abort", forwardAbort);
       if (this.interimAbortController === interimCtrl) {
         this.interimAbortController = null;

@@ -162,6 +162,19 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
             return speak(text, rate, pitch, utteranceId, attributes, callback);
         }
 
+        default boolean speak(
+                String text,
+                float rate,
+                float pitch,
+                @Nullable String voiceGender,
+                @Nullable String voiceId,
+                @Nullable String voiceRegion,
+                String utteranceId,
+                AudioAttributes attributes,
+                TtsCallback callback) {
+            return speak(text, rate, pitch, voiceGender, voiceId, utteranceId, attributes, callback);
+        }
+
         default boolean isLastVoiceGenderMismatch() {
             return false;
         }
@@ -246,6 +259,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         final float pitch;
         @Nullable final String voiceGender;
         @Nullable final String voiceId;
+        @Nullable final String voiceRegion;
         final ReplySender reply;
 
         PendingSpeakRequest(
@@ -256,6 +270,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                 float pitch,
                 @Nullable String voiceGender,
                 @Nullable String voiceId,
+                @Nullable String voiceRegion,
                 ReplySender reply) {
             this.generation = generation;
             this.requestId = requestId;
@@ -264,6 +279,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
             this.pitch = pitch;
             this.voiceGender = voiceGender;
             this.voiceId = voiceId;
+            this.voiceRegion = voiceRegion;
             this.reply = reply;
         }
     }
@@ -732,6 +748,13 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         if (voiceGender == null && normalizedVoiceId != null) {
             voiceGender = inferVoiceGenderFromId(normalizedVoiceId);
         }
+        String rawVoiceRegion = payload.isNull("voiceRegion")
+                ? null
+                : payload.optString("voiceRegion", null);
+        String voiceRegion = normalizeVoiceRegion(rawVoiceRegion);
+        if (voiceRegion == null && normalizedVoiceId != null) {
+            voiceRegion = inferVoiceRegionFromId(normalizedVoiceId);
+        }
 
         // Supersede any previous TTS operation cleanly
         int generation = ++ttsSeq;
@@ -750,6 +773,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                 pitch,
                 voiceGender,
                 normalizedVoiceId,
+                voiceRegion,
                 reply);
 
         long settleDelayMs = computeTtsSettleDelayMs(hadActiveStt);
@@ -897,6 +921,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                 request.pitch,
                 request.voiceGender,
                 request.voiceId,
+                request.voiceRegion,
                 utteranceId,
                 speechAudioAttributes,
                 callback);
@@ -1666,24 +1691,92 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
     }
 
     @Nullable
+    static String normalizeVoiceRegion(@Nullable String rawRegion) {
+        if (rawRegion == null) return null;
+        String lowered = rawRegion.trim().toLowerCase(Locale.ROOT);
+        if ("north".equals(lowered) || "bac".equals(lowered) || "bắc".equals(lowered)) {
+            return "north";
+        }
+        if ("central".equals(lowered) || "trung".equals(lowered)) {
+            return "central";
+        }
+        if ("south".equals(lowered) || "nam".equals(lowered)) {
+            return "south";
+        }
+        return null;
+    }
+
+    @Nullable
+    static String inferVoiceRegionFromId(@Nullable String voiceId) {
+        if (voiceId == null || voiceId.trim().isEmpty()) return null;
+        String lowered = voiceId.trim().toLowerCase(Locale.ROOT);
+        if (lowered.contains("_central_")
+                || lowered.contains("central")
+                || lowered.contains("trung")
+                || lowered.contains("ngoc_tran")
+                || lowered.contains("quang_son")) {
+            return "central";
+        }
+        if (lowered.contains("_south_")
+                || lowered.contains("south")
+                || lowered.contains("mien_nam")
+                || lowered.contains("mien-nam")
+                || lowered.contains("wavenet_b")
+                || lowered.contains("wavenet_c")
+                || lowered.contains("wavenet-b")
+                || lowered.contains("wavenet-c")
+                || lowered.contains("thuc_doan")
+                || lowered.contains("my_duyen")
+                || lowered.contains("thai_son")) {
+            return "south";
+        }
+        if (lowered.contains("_north_")
+                || lowered.contains("north")
+                || lowered.contains("mien_bac")
+                || lowered.contains("mien-bac")
+                || lowered.contains("truc_ly")
+                || lowered.contains("ngoc_linh")
+                || lowered.contains("thien_minh")
+                || lowered.contains("neural2_a")
+                || lowered.contains("neural2_d")
+                || lowered.contains("neural2-a")
+                || lowered.contains("neural2-d")) {
+            return "north";
+        }
+        return null;
+    }
+
+    @Nullable
+    static String detectVietnameseVoiceRegion(@Nullable Voice voice) {
+        if (voice == null || voice.getName() == null) return null;
+        return inferVoiceRegionFromId(voice.getName());
+    }
+
+    @Nullable
     static String inferVoiceGenderFromId(@Nullable String voiceId) {
         if (voiceId == null || voiceId.trim().isEmpty()) return null;
         String lowered = voiceId.trim().toLowerCase(Locale.ROOT);
         if (lowered.contains("female")
                 || lowered.contains("truc_ly")
+                || lowered.contains("ngoc_linh")
+                || lowered.contains("ngoc_tran")
+                || lowered.contains("thuc_doan")
+                || lowered.contains("my_duyen")
                 || lowered.contains("minh_chau")
                 || lowered.contains("hoaimy")
                 || lowered.contains("-gft-")
                 || lowered.contains("-vic-")
-                || lowered.contains("-vie-")) {
+                || lowered.contains("-vie-")
+                || lowered.contains("-vif-")) {
             return "female";
         }
         if (lowered.contains("male")
                 || lowered.contains("thien_minh")
+                || lowered.contains("quang_son")
+                || lowered.contains("thai_son")
                 || lowered.contains("quoc_bao")
                 || lowered.contains("namminh")
-                || lowered.contains("-vid-")
-                || lowered.contains("-vif-")) {
+                || lowered.contains("-vid-")) {
             return "male";
         }
         return null;
@@ -1852,10 +1945,19 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
     @Nullable
     static Voice selectBestVietnameseVoice(
             @Nullable Set<Voice> voices, @Nullable String preferredGender) {
+        return selectBestVietnameseVoice(voices, preferredGender, null);
+    }
+
+    @Nullable
+    static Voice selectBestVietnameseVoice(
+            @Nullable Set<Voice> voices,
+            @Nullable String preferredGender,
+            @Nullable String preferredRegion) {
         if (voices == null || voices.isEmpty()) {
             return null;
         }
         String normalizedGender = normalizeVoiceGender(preferredGender);
+        String normalizedRegion = normalizeVoiceRegion(preferredRegion);
         Voice best = null;
         int bestScore = Integer.MIN_VALUE;
         for (Voice voice : voices) {
@@ -1880,6 +1982,14 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                     score += 5000;
                 } else if (detected != null) {
                     score -= 3000;
+                }
+            }
+            if (normalizedRegion != null) {
+                String detectedRegion = detectVietnameseVoiceRegion(voice);
+                if (normalizedRegion.equals(detectedRegion)) {
+                    score += 800;
+                } else if (detectedRegion != null) {
+                    score -= 400;
                 }
             }
             score += voice.getQuality();
@@ -2362,12 +2472,25 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
 
         void configureVietnameseVoice(
                 TextToSpeech engine, @Nullable String preferredGender, @Nullable String voiceId) {
+            configureVietnameseVoice(engine, preferredGender, voiceId, null);
+        }
+
+        void configureVietnameseVoice(
+                TextToSpeech engine,
+                @Nullable String preferredGender,
+                @Nullable String voiceId,
+                @Nullable String preferredRegion) {
             String normalizedGender = normalizeVoiceGender(preferredGender);
             String cleanVoiceId = voiceId != null && !voiceId.trim().isEmpty()
                     ? voiceId.trim()
                     : null;
+            String normalizedRegion = normalizeVoiceRegion(preferredRegion);
+            if (normalizedRegion == null && cleanVoiceId != null) {
+                normalizedRegion = inferVoiceRegionFromId(cleanVoiceId);
+            }
             String selectionKey = (normalizedGender != null ? normalizedGender : "")
-                    + "|" + (cleanVoiceId != null ? cleanVoiceId : "");
+                    + "|" + (cleanVoiceId != null ? cleanVoiceId : "")
+                    + "|" + (normalizedRegion != null ? normalizedRegion : "");
             // Fast path: keep pinned voice without calling setLanguage(VI_VN) first,
             // which resets the selected voice on some OEM TTS engines mid-session.
             if (selectionKey.equals(pinnedSelectionKey) && pinnedVoice != null) {
@@ -2399,7 +2522,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                     }
                 }
                 if (chosen == null) {
-                    chosen = selectBestVietnameseVoice(voices, normalizedGender);
+                    chosen = selectBestVietnameseVoice(voices, normalizedGender, normalizedRegion);
                 }
                 if (chosen != null) {
                     engine.setVoice(chosen);
@@ -2512,10 +2635,24 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                 String utteranceId,
                 AudioAttributes attributes,
                 TtsCallback callback) {
+            return speak(text, rate, pitch, voiceGender, voiceId, null, utteranceId, attributes, callback);
+        }
+
+        @Override
+        public boolean speak(
+                String text,
+                float rate,
+                float pitch,
+                @Nullable String voiceGender,
+                @Nullable String voiceId,
+                @Nullable String voiceRegion,
+                String utteranceId,
+                AudioAttributes attributes,
+                TtsCallback callback) {
             if (!isReady()) return false;
             activeCallback = callback;
             try {
-                configureVietnameseVoice(tts, voiceGender, voiceId);
+                configureVietnameseVoice(tts, voiceGender, voiceId, voiceRegion);
                 tts.setAudioAttributes(attributes);
                 tts.setSpeechRate(rate);
                 tts.setPitch(pitch);

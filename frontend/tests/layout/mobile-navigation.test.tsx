@@ -354,7 +354,7 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
     expect(
       within(booksBottomNav).getByRole("link", { name: "Sách" }),
     ).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("main").className).toContain("pb-24");
+    expect(screen.getByRole("main").className).toContain("pb-28");
 
     navigationState.pathname = "/books/book-123";
     rerender(
@@ -369,7 +369,7 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
       ),
     );
     expect(screen.queryByTestId("mobile-bottom-nav")).not.toBeInTheDocument();
-    expect(screen.getByRole("main").className).not.toContain("pb-24");
+    expect(screen.getByRole("main").className).not.toContain("pb-28");
 
     navigationState.pathname = "/reading/session-123";
     rerender(

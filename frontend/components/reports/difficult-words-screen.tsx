@@ -14,6 +14,7 @@ import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { PaginationBar } from "@/components/common/pagination-bar";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { SelectField } from "@/components/common/select-field";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { Skeleton } from "@/components/common/skeleton";
@@ -554,6 +555,7 @@ export function DifficultWordsScreen({
         <ReportPageHeader
           action={
             <div className="flex flex-wrap items-center gap-2">
+              <VoiceEngineBadge compact />
               {!selectedPracticeWord ? (
                 <ReadingVoiceSettings
                   childId={state.child.id}

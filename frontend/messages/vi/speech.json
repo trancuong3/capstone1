@@ -89,7 +89,9 @@
     "offlineBrowserBadge": "Trình duyệt đang ngoại tuyến",
     "teacherPersonaAria": "Chọn nhanh Cô giáo AI hoặc Thầy giáo AI",
     "femaleTeacherQuickBtn": "Cô giáo AI (Giọng nữ)",
-    "maleTeacherQuickBtn": "Thầy giáo AI (Giọng nam)"
+    "maleTeacherQuickBtn": "Thầy giáo AI (Giọng nam)",
+    "volumeLabel": "Âm lượng giọng đọc",
+    "offlineWasmVoiceNote": "Chế độ ngoại tuyến trên máy (WASM) dùng 2 giọng chuẩn theo giới tính (Cô / Thầy) kèm tinh chỉnh phát âm vùng miền; nghe thử và đọc đều dùng chung giọng ngoại tuyến này."
   },
   "engineBadge": {
     "ariaLabel": "Nguồn giọng nói: Nghe {stt}, Đọc {tts}",

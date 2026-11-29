@@ -70,8 +70,8 @@ const VOICE_MODEL_CONFIGS = {
     version: "vits-piper-vi_VN-vais1000-medium",
     baseUrl:
       "https://huggingface.co/csukuangfj/vits-piper-vi_VN-vais1000-medium/resolve/main",
-    noiseScale: 0.45,
-    noiseScaleW: 0.35,
+    noiseScale: 0.5,
+    noiseScaleW: 0.44,
     files: [
       {
         remoteName: "vi_VN-vais1000-medium.onnx",
@@ -93,8 +93,8 @@ const VOICE_MODEL_CONFIGS = {
     version: "vits-piper-vi_VN-diemdam-medium",
     baseUrl:
       "https://huggingface.co/vnhellboy/vietnamese-piper-voices/resolve/main/vits-piper-vi_VN-diemdam-medium",
-    noiseScale: 0.45,
-    noiseScaleW: 0.35,
+    noiseScale: 0.5,
+    noiseScaleW: 0.44,
     files: [
       {
         remoteName: "vi_VN-diemdam-medium.onnx",
@@ -760,6 +760,18 @@ async function ensureTtsReadyForGender(rawGender) {
       }
 
       ttsInstancesByGender[gender] = instance;
+      // Warm up WebAssembly/ONNX execution kernels right after model load so
+      // the user's very first utterance does not pay cold +300-800ms JIT lag.
+      try {
+        const warmupPhonemes = (piper.phonemize("a", "vi") || []).filter(
+          (s) => Array.isArray(s) && s.length > 0,
+        );
+        if (warmupPhonemes.length > 0) {
+          generateSamplesWithCancel(instance, warmupPhonemes, 1.0, null);
+        }
+      } catch {
+        // Ignore warmup failure cleanly; real synthesis path remains intact.
+      }
       const readyGenders = ["female", "male"].filter((g) =>
         Boolean(ttsInstancesByGender[g]),
       );
@@ -1537,6 +1549,7 @@ self.onmessage = async (event) => {
         Number.isFinite(speedRaw) && speedRaw >= 0.65 && speedRaw <= 1.5
           ? speedRaw
           : 1.0;
+      const isWordSample = Boolean(msg.wordSample);
 
       const { piper, tts, gender, readyGenders } =
         await ensureTtsReadyForGender(msg.gender);
@@ -1545,29 +1558,206 @@ self.onmessage = async (event) => {
         return;
       }
 
+      const sr = tts.sampleRate || 22050;
       const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
-      const sentences = piper.phonemize(rawText, espeakVoice) || [];
-      const phonemeCodepoints = sentences.filter(
-        (s) => Array.isArray(s) && s.length > 0,
-      );
-      if (phonemeCodepoints.length === 0) {
-        throw new Error("Vietnamese phonemization produced no phonemes");
+      const effectiveSpeed = isWordSample
+        ? Math.max(0.7, Math.min(1.38, speed * 0.96))
+        : Math.max(0.68, Math.min(1.4, speed * 0.92));
+      const pauseScale = 1 / Math.max(0.78, Math.sqrt(speed));
+
+      // Split into prosody units preserving Vietnamese punctuation & line-break pauses
+      const prosodyUnits = [];
+      const lines = rawText.replace(/\r\n?/g, "\n").split("\n");
+      const BREATH_CONNECTORS = new Set([
+        "nhưng",
+        "vì",
+        "nên",
+        "để",
+        "khi",
+        "rồi",
+        "mà",
+        "tuy",
+        "hoặc",
+      ]);
+
+      for (let lIdx = 0; lIdx < lines.length; lIdx += 1) {
+        const line = lines[lIdx].trim();
+        if (!line) continue;
+        const isLastLine = lIdx === lines.length - 1;
+        // Match clauses ending in ellipsis, sentence-end, or minor punctuation
+        const clauseRe = /([^.?!,;:–—…]+?)(\.{3,}|…|[.?!]+|[,;:–—]+|$)/gu;
+        let match;
+        const lineParts = [];
+        while ((match = clauseRe.exec(line)) !== null) {
+          const body = (match[1] || "").trim();
+          const punc = (match[2] || "").trim();
+          if (!body) continue;
+          let pauseSec = 0;
+          if (/^(?:\.{3,}|…)$/u.test(punc)) {
+            pauseSec = 0.4;
+          } else if (/^[.?!]+$/u.test(punc)) {
+            pauseSec = 0.5;
+          } else if (/^[,;:–—]+$/u.test(punc)) {
+            pauseSec = 0.28;
+          }
+          lineParts.push({
+            text: punc ? `${body}${punc}` : body,
+            pauseSec,
+          });
+        }
+        if (!isLastLine && lineParts.length > 0) {
+          lineParts[lineParts.length - 1].pauseSec = Math.max(
+            lineParts[lineParts.length - 1].pauseSec,
+            0.65,
+          );
+        }
+        for (const item of lineParts) {
+          const words = item.text.split(/\s+/u).filter(Boolean);
+          if (!isWordSample && words.length >= 13) {
+            let chunkWords = [];
+            for (let wIdx = 0; wIdx < words.length; wIdx += 1) {
+              const cleanW = words[wIdx]
+                .replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "")
+                .toLowerCase();
+              const remaining = words.length - wIdx;
+              if (
+                chunkWords.length >= 9 &&
+                remaining >= 4 &&
+                BREATH_CONNECTORS.has(cleanW)
+              ) {
+                prosodyUnits.push({
+                  text: chunkWords.join(" "),
+                  pauseSec: 0.2,
+                });
+                chunkWords = [words[wIdx]];
+              } else {
+                chunkWords.push(words[wIdx]);
+              }
+            }
+            if (chunkWords.length > 0) {
+              prosodyUnits.push({
+                text: chunkWords.join(" "),
+                pauseSec: item.pauseSec,
+              });
+            }
+          } else {
+            prosodyUnits.push(item);
+          }
+        }
+      }
+
+      if (prosodyUnits.length === 0) {
+        prosodyUnits.push({ text: rawText, pauseSec: 0 });
       }
 
       const t0 = self.performance ? self.performance.now() : Date.now();
-      const generated = generateSamplesWithCancel(
-        tts,
-        phonemeCodepoints,
-        speed,
-        id,
-      );
-      if (cancelledIds.has(id)) {
-        cancelledIds.delete(id);
-        return;
+      const leadSamples = Math.round(sr * 0.025);
+      const tailSamples = Math.round(sr * 0.055);
+      const segments = [new Float32Array(leadSamples)];
+      let totalSampleCount = leadSamples;
+      let generatedAny = false;
+
+      for (let uIdx = 0; uIdx < prosodyUnits.length; uIdx += 1) {
+        if (cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          return;
+        }
+        const unit = prosodyUnits[uIdx];
+        const sentences = piper.phonemize(unit.text, espeakVoice) || [];
+        const phonemeCodepoints = sentences.filter(
+          (s) => Array.isArray(s) && s.length > 0,
+        );
+        if (phonemeCodepoints.length === 0) continue;
+
+        const generated = generateSamplesWithCancel(
+          tts,
+          phonemeCodepoints,
+          effectiveSpeed,
+          id,
+        );
+        if (cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          return;
+        }
+        const unitSamples = trimAndNormalizeFloat32(
+          generated.samples,
+          generated.sampleRate || sr,
+          {
+            leadSec: 0.012,
+            tailSec: 0.022,
+            fadeSec: 0.008,
+            targetPeak: 0.84,
+            maxGain: 2.6,
+          },
+        );
+        segments.push(unitSamples);
+        totalSampleCount += unitSamples.length;
+        generatedAny = true;
+
+        if (uIdx < prosodyUnits.length - 1 && unit.pauseSec > 0) {
+          const gapSamples = Math.max(
+            1,
+            Math.round(sr * unit.pauseSec * pauseScale),
+          );
+          segments.push(new Float32Array(gapSamples));
+          totalSampleCount += gapSamples;
+        }
       }
+
+      if (!generatedAny) {
+        throw new Error("Vietnamese phonemization produced no phonemes");
+      }
+
+      segments.push(new Float32Array(tailSamples));
+      totalSampleCount += tailSamples;
+
+      const combined = new Float32Array(Math.max(1, totalSampleCount));
+      let writeOffset = 0;
+      for (const seg of segments) {
+        combined.set(seg, writeOffset);
+        writeOffset += seg.length;
+      }
+
+      // Match active-frame RMS loudness (-18.5 dBFS, soft-limited peak <= 0.86)
+      // so female (vais1000) and male (diemdam) voices have identical volume.
+      const frameLen = Math.max(1, Math.round(sr * 0.02));
+      const floorAmp = Math.pow(10, -45 / 20);
+      let activeRmsSum = 0;
+      let activeFrames = 0;
+      for (let off = 0; off + frameLen <= combined.length; off += frameLen) {
+        let sq = 0;
+        for (let k = 0; k < frameLen; k += 1) {
+          const v = combined[off + k];
+          sq += v * v;
+        }
+        const rms = Math.sqrt(sq / frameLen);
+        if (rms > floorAmp) {
+          activeRmsSum += rms;
+          activeFrames += 1;
+        }
+      }
+      if (activeFrames > 0) {
+        const meanRms = activeRmsSum / activeFrames;
+        const targetRms = Math.pow(10, -18.5 / 20);
+        const rmsGain = Math.max(0.45, Math.min(2.6, targetRms / meanRms));
+        const maxPeak = 0.86;
+        const knee = maxPeak * 0.88;
+        const headroom = maxPeak - knee;
+        for (let i = 0; i < combined.length; i += 1) {
+          let s = combined[i] * rmsGain;
+          const abs = Math.abs(s);
+          if (abs > knee) {
+            const sign = s < 0 ? -1 : 1;
+            s = sign * (knee + headroom * Math.tanh((abs - knee) / headroom));
+          }
+          combined[i] = s;
+        }
+      }
+
       const { wavBuffer, durationSeconds } = encodeWavFromFloat32(
-        generated.samples,
-        generated.sampleRate || tts.sampleRate || 22050,
+        combined,
+        sr,
+        { preNormalized: true },
       );
       const synthMs = Number(
         ((self.performance ? self.performance.now() : Date.now()) - t0).toFixed(
@@ -1580,7 +1770,7 @@ self.onmessage = async (event) => {
           id,
           gender,
           readyGenders,
-          sampleRate: generated.sampleRate || tts.sampleRate || 22050,
+          sampleRate: sr,
           durationSeconds,
           synthMs,
           wavBuffer,

@@ -1259,4 +1259,34 @@ public final class ViReadNativeSpeechBridgeTest {
         assertTrue(engine.hasMaleFromCacheOrEmpty());
         assertTrue(engine.hasFemaleFromCacheOrAvailability(true));
     }
+
+    @Test
+    public void inferVoiceGenderSupportsVifFemaleAllViReadIdsAndRegionScoring() {
+        assertEquals("female", ViReadNativeSpeechBridge.inferVoiceGenderFromId("vi-vn-x-vif-local"));
+        assertEquals("female", ViReadNativeSpeechBridge.inferVoiceGenderFromId("local_north_truc_ly"));
+        assertEquals("female", ViReadNativeSpeechBridge.inferVoiceGenderFromId("local_north_ngoc_linh"));
+        assertEquals("female", ViReadNativeSpeechBridge.inferVoiceGenderFromId("local_central_ngoc_tran"));
+        assertEquals("female", ViReadNativeSpeechBridge.inferVoiceGenderFromId("local_south_thuc_doan"));
+        assertEquals("female", ViReadNativeSpeechBridge.inferVoiceGenderFromId("local_south_my_duyen"));
+        assertEquals("male", ViReadNativeSpeechBridge.inferVoiceGenderFromId("local_north_thien_minh"));
+        assertEquals("male", ViReadNativeSpeechBridge.inferVoiceGenderFromId("local_central_quang_son"));
+        assertEquals("male", ViReadNativeSpeechBridge.inferVoiceGenderFromId("local_south_thai_son"));
+
+        Locale viVn = Locale.forLanguageTag("vi-VN");
+        Voice northFemale = new Voice(
+                "vi-vn-x-north-female-local",
+                viVn, Voice.QUALITY_HIGH, Voice.LATENCY_LOW, false, Collections.emptySet());
+        Voice southFemale = new Voice(
+                "vi-vn-x-south-female-local",
+                viVn, Voice.QUALITY_HIGH, Voice.LATENCY_LOW, false, Collections.emptySet());
+        Set<Voice> voices = new HashSet<>(Arrays.asList(northFemale, southFemale));
+
+        Voice pickedSouth = ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices, "female", "south");
+        assertNotNull(pickedSouth);
+        assertEquals("vi-vn-x-south-female-local", pickedSouth.getName());
+
+        Voice pickedNorth = ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices, "female", "north");
+        assertNotNull(pickedNorth);
+        assertEquals("vi-vn-x-north-female-local", pickedNorth.getName());
+    }
 }

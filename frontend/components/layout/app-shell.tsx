@@ -45,6 +45,7 @@ import { useAuthService } from "@/hooks/use-auth-service";
 import { useI18n } from "@/hooks/use-i18n";
 import { useProfileService } from "@/hooks/use-profile-service";
 import { clearPrivateMediaMemoryCache } from "@/lib/api/api-client";
+import { createChildService } from "@/lib/api/child-service";
 import { createFamilyPedagogyService } from "@/lib/api/family-pedagogy-service";
 import { clearAndroidScheduledReminders } from "@/lib/reading/native-reminder-bridge";
 import {
@@ -76,6 +77,7 @@ import {
   writeUserCache,
 } from "@/lib/cache/user-query-cache";
 import {
+  flushPendingTeacherVoicePersists,
   hydrateTeacherVoiceFromChildProfile,
   resetTeacherVoiceForActorSwitch,
 } from "@/lib/reading/session-voice-lock";
@@ -162,6 +164,7 @@ export function AppShell({ children }: AppShellProps) {
   const authRuntime = useAuthRuntime();
   const authService = useAuthService();
   const profileService = useProfileService();
+  const childService = useMemo(() => createChildService(), []);
   const appStore = useContext(AppStoreContext);
   const pathname = usePathname();
   const router = useRouter();
@@ -217,8 +220,17 @@ export function AppShell({ children }: AppShellProps) {
   useEffect(() => {
     if (selectedChild) {
       hydrateTeacherVoiceFromChildProfile(selectedChild);
+      if (
+        userId &&
+        typeof childService.updateVoicePreferences === "function" &&
+        (typeof navigator === "undefined" || navigator.onLine !== false)
+      ) {
+        void flushPendingTeacherVoicePersists((cId, voicePayload) =>
+          childService.updateVoicePreferences!(cId, voicePayload),
+        ).catch(() => undefined);
+      }
     }
-  }, [selectedChild]);
+  }, [childService, selectedChild, userId]);
 
   const isChildSwitcherVisible = childSwitcherOpenForPath === pathname;
   const isMobileImmersive =
@@ -408,6 +420,14 @@ export function AppShell({ children }: AppShellProps) {
       if (!disposed && pending.length > 0) {
         await syncPendingOfflineSessions(userId);
       }
+      if (
+        !disposed &&
+        typeof childService.updateVoicePreferences === "function"
+      ) {
+        await flushPendingTeacherVoicePersists((cId, voicePayload) =>
+          childService.updateVoicePreferences!(cId, voicePayload),
+        );
+      }
     };
     const onOnline = () => {
       void flushIfPendingOnline();
@@ -423,7 +443,7 @@ export function AppShell({ children }: AppShellProps) {
       window.removeEventListener("online", onOnline);
       unsub();
     };
-  }, [userId]);
+  }, [childService, userId]);
 
   useEffect(() => {
     return installOfflineOutboxReconnectAutoDrain(() => ({
@@ -560,7 +580,7 @@ export function AppShell({ children }: AppShellProps) {
           tabIndex={-1}
           className={cn(
             "min-h-dvh bg-canvas",
-            isBookCatalogRoute && !isMobileImmersive && "pb-24 xl:pb-8",
+            isBookCatalogRoute && !isMobileImmersive && "pb-28 xl:pb-10",
           )}
         >
           {children}

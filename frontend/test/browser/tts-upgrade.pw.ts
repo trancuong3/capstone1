@@ -388,7 +388,7 @@ test("Phase 3: real voice IDs, honest metadata and speed apply to previews", asy
   const fixture = await installReading(page);
   await page.getByRole("button", { name: "Giọng đọc", exact: true }).click();
   await page.getByRole("radio", { name: /Giọng nam API/ }).click();
-  await page.getByRole("slider").focus();
+  await page.getByRole("slider", { name: /Tốc độ đọc/i }).focus();
   await page.keyboard.press("Home");
   await page.getByRole("button", { name: "Nghe thử", exact: true }).click();
   await expect.poll(() => fixture.requests.length).toBe(1);
@@ -404,7 +404,7 @@ test("Phase 3: real voice IDs, honest metadata and speed apply to previews", asy
     .poll(() => page.evaluate(() => window.__ttsProbe.audios[0]?.paused))
     .toBe(true);
   await page.getByRole("radio", { name: /Giọng Mai API/ }).click();
-  await page.getByRole("slider").focus();
+  await page.getByRole("slider", { name: /Tốc độ đọc/i }).focus();
   await page.keyboard.press("End");
   await page.getByRole("button", { name: "Nghe thử", exact: true }).click();
   await expect.poll(() => fixture.requests.length).toBe(2);

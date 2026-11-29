@@ -133,6 +133,239 @@ export const DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS: readonly string[] = [
   "ngờ",
 ];
 
+const VIET_DIACRITIC_RE =
+  /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ]/u;
+
+const VIET_ONSETS = [
+  "ngh",
+  "ng",
+  "nh",
+  "ch",
+  "gh",
+  "gi",
+  "kh",
+  "ph",
+  "qu",
+  "th",
+  "tr",
+  "b",
+  "c",
+  "d",
+  "đ",
+  "g",
+  "h",
+  "k",
+  "l",
+  "m",
+  "n",
+  "p",
+  "q",
+  "r",
+  "s",
+  "t",
+  "v",
+  "x",
+  "",
+] as const;
+
+const VIET_CODAS = ["nh", "ng", "ch", "c", "m", "n", "p", "t", ""] as const;
+const VIET_VOWEL_SET = new Set(
+  "aeiouyàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ",
+);
+
+const LATIN_LETTER_VIET_NAMES: Record<string, string> = {
+  A: "a",
+  B: "bê",
+  C: "xê",
+  D: "đê",
+  E: "e",
+  F: "ép",
+  G: "gờ",
+  H: "hát",
+  I: "i",
+  J: "di",
+  K: "ca",
+  L: "lờ",
+  M: "mờ",
+  N: "nờ",
+  O: "o",
+  P: "pê",
+  Q: "quy",
+  R: "rờ",
+  S: "ét",
+  T: "tê",
+  U: "u",
+  V: "vê",
+  W: "vê kép",
+  X: "ích",
+  Y: "i",
+  Z: "dét",
+};
+
+const KNOWN_VIET_WORD_ABBREVS: Record<string, string> = {
+  SGK: "sách giáo khoa",
+  NXB: "nhà xuất bản",
+};
+
+const KNOWN_ACRONYMS = new Set([
+  "AI",
+  "TTS",
+  "STT",
+  "OCR",
+  "API",
+  "PDF",
+  "USB",
+  "SIM",
+  "OTP",
+  "QR",
+  "WIFI",
+  "LAN",
+  "APK",
+  "URL",
+  "HTTP",
+  "HTTPS",
+  "CPU",
+  "GPU",
+  "RAM",
+  "THCS",
+  "THPT",
+]);
+
+function isLikelyVietnameseSyllable(word: string): boolean {
+  const lower = word.normalize("NFC").toLowerCase();
+  if (!lower || lower.length > 8) return false;
+  if (VIET_DIACRITIC_RE.test(lower)) return true;
+  if (
+    KNOWN_ACRONYMS.has(word.toUpperCase()) ||
+    word.toUpperCase() in KNOWN_VIET_WORD_ABBREVS
+  ) {
+    return false;
+  }
+  for (const onset of VIET_ONSETS) {
+    if (onset && !lower.startsWith(onset)) continue;
+    const rest = lower.slice(onset.length);
+    if (!rest) continue;
+    for (const coda of VIET_CODAS) {
+      if (coda && !rest.endsWith(coda)) continue;
+      const nucleus = coda ? rest.slice(0, rest.length - coda.length) : rest;
+      if (!nucleus || nucleus.length > 3) continue;
+      let allVowels = true;
+      for (const ch of nucleus) {
+        if (!VIET_VOWEL_SET.has(ch)) {
+          allVowels = false;
+          break;
+        }
+      }
+      if (allVowels) return true;
+    }
+  }
+  return false;
+}
+
+function spellAcronymVietnamese(code: string): string {
+  return Array.from(code.toUpperCase())
+    .map((ch) => LATIN_LETTER_VIET_NAMES[ch] ?? ch.toLowerCase())
+    .join(" ");
+}
+
+/**
+ * Normalizes general Vietnamese reading/coaching text for on-device WASM TTS:
+ * - Preserves `\n` line breaks so titles, poetry lines, and dialogue turns pause naturally.
+ * - Preserves `…` / `...` as natural ellipsis pause (never speaking "chỗ trống" in stories).
+ * - Converts ALL-CAPS Vietnamese titles ("KHU VƯỜN NHỎ CỦA BÉ NA") to natural case so
+ *   eSpeak-NG never spells Vietnamese words letter-by-letter.
+ * - Expands Vietnamese textbook abbreviations ("SGK", "NXB"), quiz choice prefixes ("Đáp án B:"),
+ *   progress ratios ("Câu 1/3" -> "Câu 1 trên 3"), dates, and percentages ("98,5%" -> "98,5 phần trăm").
+ */
+export function normalizeVietnameseSpeechForWasmTts(rawText: string): string {
+  let s = rawText.normalize("NFC").replace(/\r\n?/g, "\n");
+  s = s.replace(/[^\S\n]+/g, " ");
+  s = s
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!s) return "";
+
+  const choiceMap: Record<string, string> = {
+    A: "a",
+    B: "bê",
+    C: "xê",
+    D: "đê",
+  };
+  s = s.replace(
+    /(?:^|(?<=[^\p{L}\p{N}]))(Đáp án|đáp án|Câu|câu|Phương án|phương án)\s+([ABCD])\s*[:.\-–—]\s*/gu,
+    (_m, label: string, letter: string) =>
+      `${label} ${choiceMap[letter] ?? letter.toLowerCase()}, `,
+  );
+  s = s.replace(
+    /^([ABCD])\s*[:.\-–—]\s*/gu,
+    (_m, letter: string) => `${choiceMap[letter] ?? letter.toLowerCase()}, `,
+  );
+
+  // Vietnamese dates DD/MM/YYYY -> ngày D tháng M năm YYYY
+  s = s.replace(
+    /(?:^|(?<=[^\p{L}\p{N}]))ngày\s+(\d{1,2})\/(\d{1,2})\/(\d{4})(?=$|[^\p{L}\p{N}])/giu,
+    (_m, d: string, mo: string, y: string) =>
+      `ngày ${Number(d)} tháng ${Number(mo)} năm ${y}`,
+  );
+  s = s.replace(
+    /(?:^|(?<=[^\p{L}\p{N}]))(\d{1,2})\/(\d{1,2})\/((?:19|20)\d{2})(?=$|[^\p{L}\p{N}])/gu,
+    (_m, d: string, mo: string, y: string) =>
+      `${Number(d)} tháng ${Number(mo)} năm ${y}`,
+  );
+  // Progress fractions ("Câu 1/3", "Trang 2/5") -> "... 1 trên 3"
+  s = s.replace(
+    /(?:^|(?<=[^\p{L}\p{N}]))(Câu|câu|Bài|bài|Trang|trang|Phần|phần|Màn|màn|Vòng|vòng|Bước|bước)\s+(\d{1,3})\s*\/\s*(\d{1,3})(?=$|[^\p{L}\p{N}])/gu,
+    "$1 $2 trên $3",
+  );
+  // Year ranges & percentages
+  s = s.replace(
+    /\b((?:19|20)\d{2})\s*[-–—]\s*((?:19|20)\d{2})\b/gu,
+    "$1 đến $2",
+  );
+  s = s.replace(
+    /(\d+(?:[.,]\d+)?)\s*%/gu,
+    (_m, num: string) => `${num.replace(".", ",")} phần trăm`,
+  );
+  // Normalize ASCII 3-dots to single ellipsis character for prosody pause detection
+  s = s.replace(/\.{3,}/g, "…");
+  s = s.replace(/\s*(?:→|=>|->|·)\s*/g, ", ");
+
+  // Convert ALL-CAPS Vietnamese words & known abbreviations token-by-token
+  s = s.replace(/\p{L}{2,}/gu, (token, offset: number, full: string) => {
+    if (token !== token.toUpperCase() || token === token.toLowerCase()) {
+      return token;
+    }
+    const upper = token.toUpperCase();
+    if (upper in KNOWN_VIET_WORD_ABBREVS) {
+      return KNOWN_VIET_WORD_ABBREVS[upper];
+    }
+    if (KNOWN_ACRONYMS.has(upper)) {
+      return spellAcronymVietnamese(upper);
+    }
+    const before = full.slice(0, offset).replace(/["“'‘(\s]+$/gu, "");
+    const gap = full.slice(before.length, offset);
+    const isStart =
+      !before || gap.includes("\n") || /[.!?:;…\n]$/u.test(before);
+    if (isLikelyVietnameseSyllable(token)) {
+      const lower = token.toLowerCase();
+      return isStart ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+    }
+    if (token.length <= 4 && /^[A-Z]+$/.test(token)) {
+      return spellAcronymVietnamese(token);
+    }
+    return token.toLowerCase();
+  });
+
+  s = s
+    .replace(/[^\S\n]+,/g, ",")
+    .replace(/,(?:[^\S\n]*,)+/g, ",")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .trim();
+  return s || rawText.trim();
+}
+
 export function normalizePhonicsSpeechTextForTts(rawText: string): string {
   const cleaned = rawText
     .normalize("NFC")
@@ -672,13 +905,18 @@ export class BrowserWasmTtsClient {
       gender?: VoiceGender;
       region?: VoiceRegion;
       speed?: number;
+      wordSample?: boolean;
+      priority?: "high" | "low";
       signal?: AbortSignal;
       timeoutMs?: number;
       initTimeoutMs?: number;
       onProgress?: (event: WasmTtsProgressEvent) => void;
     } = {},
   ): Promise<BrowserWasmSynthesizeResult> {
-    this.cancelActiveWarmup();
+    const priority = options.priority ?? "high";
+    if (priority !== "low") {
+      this.cancelActiveWarmup();
+    }
     const gender: VoiceGender = options.gender === "male" ? "male" : "female";
     const synthTimeoutMs = options.timeoutMs ?? 20_000;
     const initTimeoutMs =
@@ -690,9 +928,13 @@ export class BrowserWasmTtsClient {
       timeoutMs: initTimeoutMs,
       onProgress: options.onProgress,
     });
-    this.cancelActiveWarmup();
+    if (priority !== "low") {
+      this.cancelActiveWarmup();
+    }
 
-    const normalizedText = normalizePhonicsSpeechTextForTts(text);
+    const normalizedText = options.wordSample
+      ? normalizePhonicsSpeechTextForTts(text)
+      : normalizeVietnameseSpeechForWasmTts(text);
     return this.postRequest<BrowserWasmSynthesizeResult>(
       {
         type: "synthesize",
@@ -700,6 +942,8 @@ export class BrowserWasmTtsClient {
         gender,
         region: options.region ?? "north",
         speed: options.speed ?? 1.0,
+        wordSample: Boolean(options.wordSample),
+        priority,
       },
       synthTimeoutMs,
       options.signal,

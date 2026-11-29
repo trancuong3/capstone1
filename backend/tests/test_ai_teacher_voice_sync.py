@@ -989,3 +989,18 @@ class OfflineZeroErrorVoiceRegressionTests(unittest.IsolatedAsyncioTestCase):
                 )
                 provider = lvp.LocalVoiceProvider(base_url="http://127.0.0.1:8010")
                 self.assertEqual(provider._get_token(), "shared-worker-tok-123")
+
+    def test_unknown_voice_region_gender_honors_explicit_gender_and_markers(self) -> None:
+        from app.api.routes.voice import lookup_voice_gender
+
+        self.assertEqual(
+            _resolve_local_voice_region_gender("custom_unknown_voice", explicit_gender="male"),
+            ("north", "male"),
+        )
+        self.assertEqual(
+            _resolve_local_voice_region_gender("custom_thay_minh", explicit_gender=None),
+            ("north", "male"),
+        )
+        self.assertEqual(lookup_voice_gender("teacher_thay_minh"), "male")
+        self.assertIsNone(lookup_voice_gender("custom_mien_nam_voice"))
+        self.assertIsNone(lookup_voice_gender("vietnam_neutral"))

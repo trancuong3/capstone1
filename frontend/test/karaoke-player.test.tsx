@@ -8,6 +8,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useKaraokePlayer } from "@/hooks/use-karaoke-player";
 import { KaraokePlayer } from "@/components/karaoke/karaoke-player";
+import {
+  DEFAULT_VOLUME,
+  setSpeechVolume,
+} from "@/lib/reading/speech-preferences";
 import { previewDetail, syllableLyrics } from "@/test/karaoke-fixtures";
 
 const instances: TestAudio[] = [];
@@ -109,15 +113,22 @@ describe("karaoke single native-audio clock", () => {
       "--karaoke-fill": "50%",
     });
   });
-  it("never autoplays, uses moderate volume and releases audio on unmount", () => {
-    const { unmount } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
-    const audio = instances[0];
-    expect(audio.play).not.toHaveBeenCalled();
-    expect(audio.volume).toBe(0.6);
-    unmount();
-    expect(audio.pause).toHaveBeenCalled();
-    expect(audio.src).toBe("");
-    expect(frames.size).toBe(0);
+  it("never autoplays, follows global speech volume and releases audio on unmount", () => {
+    setSpeechVolume(0.6);
+    try {
+      const { unmount } = renderHook(() =>
+        useKaraokePlayer(url, 20000, expiry),
+      );
+      const audio = instances[0];
+      expect(audio.play).not.toHaveBeenCalled();
+      expect(audio.volume).toBe(0.6);
+      unmount();
+      expect(audio.pause).toHaveBeenCalled();
+      expect(audio.src).toBe("");
+      expect(frames.size).toBe(0);
+    } finally {
+      setSpeechVolume(DEFAULT_VOLUME);
+    }
   });
   it("follows currentTime during playback, gaps, seeks, pauses and buffering", async () => {
     const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));

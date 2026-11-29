@@ -49,6 +49,7 @@ import { StageLayoutCache } from "@/components/entertainment/sentence-shooter/st
 import { MagicWordQuestPanel } from "@/components/entertainment/sentence-shooter/magic-word-quest-panel";
 import { ToyCannon } from "@/components/entertainment/sentence-shooter/toy-cannon";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
@@ -827,7 +828,6 @@ export function SentenceShooterScreen({
             void speechPlayerRef.current
               .play(shot.token.text.trim(), {
                 wordSample: true,
-                speedScale: 0.92,
                 bypassSessionLock: true,
               })
               .catch(() => undefined);
@@ -1865,7 +1865,8 @@ export function SentenceShooterScreen({
                 </span>
               ) : null}
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+              <VoiceEngineBadge compact />
               <ReadingVoiceSettings
                 childId={child?.id ?? childId}
                 fallbackNotice={speechPlayer.fallbackNotice}
@@ -2476,6 +2477,7 @@ export function SentenceShooterScreen({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <VoiceEngineBadge compact />
           <ReadingVoiceSettings
             childId={child?.id ?? childId}
             fallbackNotice={speechPlayer.fallbackNotice}

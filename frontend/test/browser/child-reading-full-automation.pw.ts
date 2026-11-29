@@ -675,6 +675,11 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
           ),
         )
         .toBeGreaterThanOrEqual(2);
+      const recCountBeforeWrapUp = await page.evaluate(() =>
+        (
+          window as unknown as { __goldenSpeech: { count: () => number } }
+        ).__goldenSpeech.count(),
+      );
       await page.evaluate(() => {
         (
           window as unknown as {
@@ -688,11 +693,6 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
       ).toBeVisible({ timeout: 15_000 });
 
       // Flow 2: Voice "Có" enters retryMode, auto-navigates back to page 1 and focuses "mèo"
-      const recCountBeforeWrapUp = await page.evaluate(() =>
-        (
-          window as unknown as { __goldenSpeech: { count: () => number } }
-        ).__goldenSpeech.count(),
-      );
       await expect
         .poll(() =>
           page.evaluate(() =>
@@ -704,6 +704,11 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
         .toBeGreaterThan(recCountBeforeWrapUp);
 
       await page.waitForTimeout(1700);
+      const recCountBeforeRetryWord = await page.evaluate(() =>
+        (
+          window as unknown as { __goldenSpeech: { count: () => number } }
+        ).__goldenSpeech.count(),
+      );
       await page.evaluate(() => {
         (
           window as unknown as {
@@ -721,11 +726,6 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
       expect(await page.evaluate(() => window.scrollY)).toBe(0);
 
       // Wait for retry mic to open on "mèo", say "mèo" -> finishes reading -> transitions to 3-question Quiz!
-      const recCountBeforeRetryWord = await page.evaluate(() =>
-        (
-          window as unknown as { __goldenSpeech: { count: () => number } }
-        ).__goldenSpeech.count(),
-      );
       await expect
         .poll(
           () =>
@@ -741,6 +741,11 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
         .toBeGreaterThan(recCountBeforeRetryWord);
 
       await page.waitForTimeout(1700);
+      const q1RecCount = await page.evaluate(() =>
+        (
+          window as unknown as { __goldenSpeech: { count: () => number } }
+        ).__goldenSpeech.count(),
+      );
       await page.evaluate(() => {
         (
           window as unknown as {
@@ -753,11 +758,6 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
       await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
         timeout: 15_000,
       });
-      const q1RecCount = await page.evaluate(() =>
-        (
-          window as unknown as { __goldenSpeech: { count: () => number } }
-        ).__goldenSpeech.count(),
-      );
       await expect
         .poll(
           () =>
@@ -772,6 +772,11 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
         )
         .toBeGreaterThan(q1RecCount);
       await page.waitForTimeout(1700);
+      const q2RecCount = await page.evaluate(() =>
+        (
+          window as unknown as { __goldenSpeech: { count: () => number } }
+        ).__goldenSpeech.count(),
+      );
       await page.evaluate(() => {
         (
           window as unknown as {
@@ -783,11 +788,6 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
       await expect(page.getByText("Bé đi đâu buổi sáng?")).toBeVisible({
         timeout: 15_000,
       });
-      const q2RecCount = await page.evaluate(() =>
-        (
-          window as unknown as { __goldenSpeech: { count: () => number } }
-        ).__goldenSpeech.count(),
-      );
       await expect
         .poll(
           () =>
@@ -802,6 +802,11 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
         )
         .toBeGreaterThan(q2RecCount);
       await page.waitForTimeout(1700);
+      const q3RecCount = await page.evaluate(() =>
+        (
+          window as unknown as { __goldenSpeech: { count: () => number } }
+        ).__goldenSpeech.count(),
+      );
       await page.evaluate(() => {
         (
           window as unknown as {
@@ -813,11 +818,6 @@ test.describe("AUTO-E2E-FULL: Golden Path across all 4 child reading flows", () 
       await expect(page.getByText("Ai nấu cơm cho bé?")).toBeVisible({
         timeout: 15_000,
       });
-      const q3RecCount = await page.evaluate(() =>
-        (
-          window as unknown as { __goldenSpeech: { count: () => number } }
-        ).__goldenSpeech.count(),
-      );
       await expect
         .poll(
           () =>

@@ -37,6 +37,7 @@ import {
 } from "@/lib/reading/session-voice-lock";
 import {
   getBrowserOnlineStatus,
+  isPermanentlyHostedLocalUnconfigured,
   recordTtsEngineUsage,
 } from "@/lib/reading/voice-engine-status";
 import {
@@ -214,6 +215,10 @@ async function requestWithHeaders(
         const token = await accessToken(requestSignal);
         requestSignal.throwIfAborted();
         const requestHeaders = new Headers(init.headers);
+        const mergedHeaders: Record<string, string> = {};
+        requestHeaders.forEach((value, key) => {
+          mergedHeaders[key] = value;
+        });
         let response!: Response;
 
         for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -223,9 +228,16 @@ async function requestWithHeaders(
               fetch(`${getApiBaseUrl()}${path}`, {
                 ...init,
                 headers: {
+                  ...mergedHeaders,
                   Accept: requestHeaders.get("Accept") ?? "application/json",
                   Authorization: `Bearer ${token}`,
-                  ...(init.body ? { "Content-Type": "application/json" } : {}),
+                  ...(init.body
+                    ? {
+                        "Content-Type":
+                          requestHeaders.get("Content-Type") ??
+                          "application/json",
+                      }
+                    : {}),
                 },
                 cache: "no-store",
                 credentials: "omit",
@@ -326,6 +338,16 @@ function base64ToBlob(base64: string, contentType: string): Blob {
   return new Blob([bytes], { type: contentType });
 }
 
+const VOICE_LIST_CACHE_TTL_MS = 60_000;
+const voiceListTtlCache = new Map<
+  string,
+  { expiresAt: number; data: VoiceList }
+>();
+
+export function resetVoiceListCache(): void {
+  voiceListTtlCache.clear();
+}
+
 export function createVoiceStudioService(): VoiceStudioService {
   return {
     async listVoices(signal) {
@@ -348,6 +370,15 @@ export function createVoiceStudioService(): VoiceStudioService {
         policy.allowGoogleTtsFallback
           ? "?provider_mode=local_with_google_fallback&allow_google_tts=true"
           : "";
+      if (process.env.NODE_ENV !== "test") {
+        if (query === "" && isPermanentlyHostedLocalUnconfigured()) {
+          return buildStaticFallback();
+        }
+        const cached = voiceListTtlCache.get(query);
+        if (cached && cached.expiresAt > Date.now()) {
+          return cached.data;
+        }
+      }
       let payload: unknown;
       try {
         payload = await request(
@@ -372,7 +403,7 @@ export function createVoiceStudioService(): VoiceStudioService {
       const parsed = voiceListSchema.safeParse(payload);
       if (!parsed.success) throw failure(502);
       const seen = new Set<string>();
-      return {
+      const normalized: VoiceList = {
         ...parsed.data,
         voices: parsed.data.voices.filter((voice) => {
           if (seen.has(voice.voice_id)) return false;
@@ -380,6 +411,13 @@ export function createVoiceStudioService(): VoiceStudioService {
           return true;
         }),
       };
+      if (process.env.NODE_ENV !== "test") {
+        voiceListTtlCache.set(query, {
+          expiresAt: Date.now() + VOICE_LIST_CACHE_TTL_MS,
+          data: normalized,
+        });
+      }
+      return normalized;
     },
 
     async updateSessionVoiceLock({ sessionId, voiceId, signal }) {

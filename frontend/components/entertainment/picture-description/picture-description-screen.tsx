@@ -734,7 +734,6 @@ export function PictureDescriptionScreen({
         .play(word, {
           ephemeral: true,
           wordSample: true,
-          speedScale: 0.9,
           bypassSessionLock: true,
           utteranceKind: "word_sample",
         })

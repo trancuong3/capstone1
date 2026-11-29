@@ -281,7 +281,7 @@ export function BookLibraryScreen() {
     <section
       className={cn(
         "mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col",
-        isMobile ? "gap-4 px-3.5 pt-0 pb-6" : "gap-6 px-8 py-8",
+        isMobile ? "gap-4 px-3.5 pt-0 pb-28" : "gap-6 px-8 pt-8 pb-28 xl:py-8",
       )}
     >
       <BookChildHeader
