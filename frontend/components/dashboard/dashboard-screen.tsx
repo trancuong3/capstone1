@@ -270,6 +270,72 @@ export function DashboardScreen() {
     [focusSelectionSection, push, selectedChildId],
   );
 
+  const handleChildSettingsUpdated = useCallback(
+    (updatedChild: ChildProfileDTO) => {
+      const existing = latestChildrenRef.current.find(
+        (item) => item.id === updatedChild.id,
+      );
+      const mergedChild = preferFresherChildVoice(updatedChild, existing);
+      const nextChildren = latestChildrenRef.current.some(
+        (item) => item.id === mergedChild.id,
+      )
+        ? latestChildrenRef.current.map((item) =>
+            item.id === mergedChild.id ? mergedChild : item,
+          )
+        : latestChildrenRef.current;
+      latestChildrenRef.current = nextChildren;
+
+      const cacheOwnerId = userId ?? mergedChild.parent_id ?? null;
+      if (cacheOwnerId && nextChildren.length > 0) {
+        writeUserCache(
+          cacheOwnerId,
+          "children",
+          nextChildren.map((child) => sanitizeChildProfileForCache(child)),
+          { persist: "session" },
+        );
+        const cachedSummary = readUserCacheWithStale<DashboardSummaryDTO>(
+          cacheOwnerId,
+          "dashboard-summary",
+          DEFAULT_USER_CACHE_TTL_MS,
+          PERSISTENT_USER_CACHE_MAX_STALE_MS,
+        )?.data;
+        if (cachedSummary) {
+          const updatedSummary = sanitizeDashboardSummaryForCache({
+            ...cachedSummary,
+            profile: cachedSummary.profile
+              ? {
+                  ...cachedSummary.profile,
+                  children: cachedSummary.profile.children.map((item) =>
+                    item.id === mergedChild.id ? mergedChild : item,
+                  ),
+                }
+              : null,
+            children: nextChildren,
+          });
+          writeUserCache(cacheOwnerId, "dashboard-summary", updatedSummary, {
+            persist: "session",
+          });
+        } else {
+          invalidateUserCacheKey(cacheOwnerId, "dashboard-summary");
+        }
+      }
+
+      setState((prev) => {
+        if (prev.status !== "ready") return prev;
+        return {
+          ...prev,
+          children: prev.children.map((item) =>
+            item.id === mergedChild.id
+              ? preferFresherChildVoice(mergedChild, item)
+              : item,
+          ),
+        };
+      });
+      setValidatedSelectedChild(mergedChild);
+    },
+    [setValidatedSelectedChild, userId],
+  );
+
   if (state.status === "error") {
     return (
       <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-7">
@@ -329,6 +395,7 @@ export function DashboardScreen() {
   const handleSelectChild = (child: ChildProfileDTO) => {
     selectChild(child.id);
     setValidatedSelectedChild(child);
+    hydrateTeacherVoiceFromChildProfile(child, { force: true });
     setSelectionPrompt(false);
     if (searchParams.toString()) replace("/dashboard");
   };
@@ -345,6 +412,7 @@ export function DashboardScreen() {
         invalidSelection={invalidSelection}
         selectionSectionRef={selectionSectionRef}
         onSelectChild={handleSelectChild}
+        onChildSettingsUpdated={handleChildSettingsUpdated}
         onReadingAction={handleReadingAction}
       />
     );
@@ -463,73 +531,7 @@ export function DashboardScreen() {
 
       <AiTeacherVoiceSection
         selectedChild={selectedChild ?? null}
-        onChildSettingsUpdated={(updatedChild) => {
-          const existing = latestChildrenRef.current.find(
-            (item) => item.id === updatedChild.id,
-          );
-          const mergedChild = preferFresherChildVoice(updatedChild, existing);
-          const nextChildren = latestChildrenRef.current.some(
-            (item) => item.id === mergedChild.id,
-          )
-            ? latestChildrenRef.current.map((item) =>
-                item.id === mergedChild.id ? mergedChild : item,
-              )
-            : latestChildrenRef.current;
-          latestChildrenRef.current = nextChildren;
-
-          const cacheOwnerId = userId ?? mergedChild.parent_id ?? null;
-          if (cacheOwnerId && nextChildren.length > 0) {
-            writeUserCache(
-              cacheOwnerId,
-              "children",
-              nextChildren.map((child) => sanitizeChildProfileForCache(child)),
-              { persist: "session" },
-            );
-            const cachedSummary = readUserCacheWithStale<DashboardSummaryDTO>(
-              cacheOwnerId,
-              "dashboard-summary",
-              DEFAULT_USER_CACHE_TTL_MS,
-              PERSISTENT_USER_CACHE_MAX_STALE_MS,
-            )?.data;
-            if (cachedSummary) {
-              const updatedSummary = sanitizeDashboardSummaryForCache({
-                ...cachedSummary,
-                profile: cachedSummary.profile
-                  ? {
-                      ...cachedSummary.profile,
-                      children: cachedSummary.profile.children.map((item) =>
-                        item.id === mergedChild.id ? mergedChild : item,
-                      ),
-                    }
-                  : null,
-                children: nextChildren,
-              });
-              writeUserCache(
-                cacheOwnerId,
-                "dashboard-summary",
-                updatedSummary,
-                {
-                  persist: "session",
-                },
-              );
-            } else {
-              invalidateUserCacheKey(cacheOwnerId, "dashboard-summary");
-            }
-          }
-
-          setState((prev) => {
-            if (prev.status !== "ready") return prev;
-            return {
-              ...prev,
-              children: prev.children.map((item) =>
-                item.id === mergedChild.id
-                  ? preferFresherChildVoice(mergedChild, item)
-                  : item,
-              ),
-            };
-          });
-          setValidatedSelectedChild(mergedChild);
-        }}
+        onChildSettingsUpdated={handleChildSettingsUpdated}
       />
 
       {!isLoading && children.length > 0 ? (

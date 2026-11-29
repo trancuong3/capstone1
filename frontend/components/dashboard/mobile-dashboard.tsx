@@ -13,8 +13,10 @@ import {
 import Link from "next/link";
 import type { RefObject } from "react";
 
+import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
 import { ChildProfileCard } from "@/components/children/child-profile-card";
 import { Skeleton } from "@/components/common/skeleton";
+import { AiTeacherVoiceSection } from "@/components/dashboard/ai-teacher-voice-section";
 import { FamilyReadingDesk } from "@/components/dashboard/family-reading-desk";
 import { useTranslations } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
@@ -31,6 +33,7 @@ interface MobileDashboardProps {
   invalidSelection: boolean;
   selectionSectionRef: RefObject<HTMLElement | null>;
   onSelectChild: (child: ChildProfileDTO) => void;
+  onChildSettingsUpdated?: (updatedChild: ChildProfileDTO) => void;
   onReadingAction: (
     destination: "/books" | "/book-scanner" | "/entertainment",
   ) => void;
@@ -46,6 +49,7 @@ export function MobileDashboard({
   invalidSelection,
   selectionSectionRef,
   onSelectChild,
+  onChildSettingsUpdated,
   onReadingAction,
 }: MobileDashboardProps) {
   const t = useTranslations();
@@ -141,6 +145,21 @@ export function MobileDashboard({
         summarySource={summarySource}
         onChooseBook={() => onReadingAction("/books")}
       />
+
+      {!isLoading && selectedChild ? (
+        <FiveMinuteTrainCtaCard
+          childAlias={selectedChild.alias}
+          childId={selectedChild.id}
+          sourceSurface="dashboard"
+        />
+      ) : null}
+
+      {!isLoading ? (
+        <AiTeacherVoiceSection
+          selectedChild={selectedChild ?? null}
+          onChildSettingsUpdated={onChildSettingsUpdated}
+        />
+      ) : null}
 
       {!isLoading && profiles.length > 0 ? (
         <section

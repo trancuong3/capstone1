@@ -2293,6 +2293,7 @@ export function DifficultWordPracticePanel({
 
   function handlePauseSession(): void {
     flowGenerationRef.current += 1;
+    micPreparedRef.current = false;
     cleanupRef.current();
     setFlowState("PAUSED");
   }
