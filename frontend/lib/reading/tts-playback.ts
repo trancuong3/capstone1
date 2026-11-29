@@ -181,6 +181,7 @@ export interface PhonicsPlayOptions {
   cacheScope?: TtsCacheScope | null;
   isPrivateBook?: boolean;
   ephemeral?: boolean;
+  signal?: AbortSignal;
   onPlay?: (duration: number) => void;
   onStepChange?: (stepIndex: number, step: PhonicsLessonStep) => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
@@ -667,6 +668,10 @@ function canUseAllowedDeviceFallbackTts(
 function shouldSkipBackendTtsForVoice(
   voice: ResolvedOperationVoice,
   hasBackendCacheTarget = false,
+  routingOptions?: {
+    readonly isPrivateBook?: boolean;
+    readonly isPhonics?: boolean;
+  },
 ): boolean {
   if (!canUseAllowedDeviceFallbackTts(voice) || voice.provider !== "local") {
     return false;
@@ -692,11 +697,21 @@ function shouldSkipBackendTtsForVoice(
     const requestedGender = resolveVoiceGender(
       voice.requestedVoiceId ?? voice.cacheVoiceId,
     );
-    return (
-      !isAndroidNativeSpeechAvailable() &&
-      hasWasmVietnameseTts() &&
-      getBrowserWasmTtsClient().isReady(requestedGender)
-    );
+    if (!isAndroidNativeSpeechAvailable() && hasWasmVietnameseTts()) {
+      if (getBrowserWasmTtsClient().isReady(requestedGender)) {
+        return true;
+      }
+      // For phonics on private books (never precomputed on Render) or when the
+      // hosted backend is permanently local-unconfigured, skip the Render HTTP
+      // waterfall immediately even before WASM finishes warming.
+      if (
+        routingOptions?.isPhonics &&
+        (routingOptions.isPrivateBook || permanentlyUnconfigured)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
   return true;
 }
@@ -704,8 +719,16 @@ function shouldSkipBackendTtsForVoice(
 function shouldSkipBackendTtsForBrowserFallback(
   operation: Operation,
   hasBackendCacheTarget = false,
+  routingOptions?: {
+    readonly isPrivateBook?: boolean;
+    readonly isPhonics?: boolean;
+  },
 ): boolean {
-  return shouldSkipBackendTtsForVoice(operation.voice, hasBackendCacheTarget);
+  return shouldSkipBackendTtsForVoice(
+    operation.voice,
+    hasBackendCacheTarget,
+    routingOptions,
+  );
 }
 
 function isCacheablePublicCatalogTtsUrl(rawUrl: string): boolean {
@@ -828,11 +851,175 @@ const FEMALE_BROWSER_VOICE_RE =
 
 const pinnedBrowserVoiceUris = new Map<string, string>();
 
+const MAX_SHARED_WASM_PHONICS_LESSONS = 48;
+const MAX_SHARED_BACKEND_PHONICS_LESSONS = 32;
+
+interface SharedWasmPhonicsStepBlob {
+  readonly stepIndex: number;
+  readonly blob: Blob;
+  readonly durationSeconds: number;
+  readonly pauseAfterMs: number;
+}
+
+interface SharedWasmPhonicsStepsEntry {
+  readonly steps: Array<SharedWasmPhonicsStepBlob | undefined>;
+  complete: boolean;
+}
+
+interface WasmPhonicsStepStreamEventLike {
+  readonly stepIndex: number;
+  readonly sequenceIndex: number;
+  readonly totalSteps: number;
+  readonly wavBuffer: ArrayBuffer;
+  readonly sampleRate: number;
+  readonly durationSeconds: number;
+  readonly pauseAfterMs: number;
+  readonly synthMs: number;
+  readonly gender: VoiceGender;
+}
+
+interface WasmPhonicsStreamClientLike {
+  synthesizePhonicsStream?(
+    steps: readonly {
+      readonly index: number;
+      readonly kind?: string;
+      readonly spokenText: string;
+      readonly pauseAfterMs: number;
+    }[],
+    options: {
+      readonly gender?: VoiceGender;
+      readonly region?: VoiceRegion;
+      readonly speed?: number;
+      readonly signal?: AbortSignal;
+      readonly stepTimeoutMs?: number;
+      readonly initTimeoutMs?: number;
+      readonly priority?: "high" | "low";
+      readonly onStepReady: (step: WasmPhonicsStepStreamEventLike) => void;
+    },
+  ): Promise<void>;
+}
+
+const SHARED_WASM_PHONICS_STEPS_CACHE = new Map<
+  string,
+  SharedWasmPhonicsStepsEntry
+>();
+const SHARED_BACKEND_PHONICS_CACHE = new Map<
+  string,
+  SynthesizedPhonicsSpeech
+>();
+const SHARED_IN_FLIGHT_PHONICS_PREFETCH = new Map<string, Promise<void>>();
+
+function buildWasmPhonicsStepsCacheKey(
+  gender: VoiceGender,
+  region: VoiceRegion,
+  speed: number,
+  steps: readonly PhonicsLessonStep[],
+): string {
+  return JSON.stringify([
+    "wasm_phonics_steps",
+    gender,
+    region,
+    speed,
+    steps.map((s) => [s.id, s.spokenText.normalize("NFC"), s.pauseAfterMs]),
+  ]);
+}
+
+function buildBackendPhonicsCacheKey(
+  voice: ResolvedOperationVoice,
+  steps: readonly PhonicsLessonStep[],
+): string {
+  return JSON.stringify([
+    voice.provider,
+    voice.cacheVoiceId,
+    voice.modelVersion,
+    voice.speed,
+    steps.map((s) => [s.id, s.spokenText.normalize("NFC"), s.pauseAfterMs]),
+  ]);
+}
+
+function getSharedWasmPhonicsEntry(
+  key: string,
+): SharedWasmPhonicsStepsEntry | null {
+  const entry = SHARED_WASM_PHONICS_STEPS_CACHE.get(key);
+  if (!entry) return null;
+  SHARED_WASM_PHONICS_STEPS_CACHE.delete(key);
+  SHARED_WASM_PHONICS_STEPS_CACHE.set(key, entry);
+  return entry;
+}
+
+function upsertSharedWasmPhonicsStep(
+  key: string,
+  totalSteps: number,
+  sequenceIndex: number,
+  step: SharedWasmPhonicsStepBlob,
+): SharedWasmPhonicsStepsEntry {
+  let entry = SHARED_WASM_PHONICS_STEPS_CACHE.get(key);
+  if (!entry || entry.steps.length !== totalSteps) {
+    entry = {
+      steps: new Array<SharedWasmPhonicsStepBlob | undefined>(totalSteps),
+      complete: false,
+    };
+  } else {
+    SHARED_WASM_PHONICS_STEPS_CACHE.delete(key);
+  }
+  if (sequenceIndex >= 0 && sequenceIndex < totalSteps) {
+    entry.steps[sequenceIndex] = step;
+  }
+  entry.complete =
+    totalSteps > 0 &&
+    entry.steps.length === totalSteps &&
+    entry.steps.every((item) => item !== undefined);
+  SHARED_WASM_PHONICS_STEPS_CACHE.set(key, entry);
+  while (SHARED_WASM_PHONICS_STEPS_CACHE.size > MAX_SHARED_WASM_PHONICS_LESSONS) {
+    const oldestKey = SHARED_WASM_PHONICS_STEPS_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    SHARED_WASM_PHONICS_STEPS_CACHE.delete(oldestKey);
+  }
+  return entry;
+}
+
+function getSharedBackendPhonics(
+  key: string,
+): SynthesizedPhonicsSpeech | undefined {
+  const entry = SHARED_BACKEND_PHONICS_CACHE.get(key);
+  if (!entry) return undefined;
+  SHARED_BACKEND_PHONICS_CACHE.delete(key);
+  SHARED_BACKEND_PHONICS_CACHE.set(key, entry);
+  return entry;
+}
+
+function setSharedBackendPhonics(
+  key: string,
+  speech: SynthesizedPhonicsSpeech,
+): void {
+  if (speech.audio.size > 6 * 1024 * 1024) return;
+  SHARED_BACKEND_PHONICS_CACHE.delete(key);
+  SHARED_BACKEND_PHONICS_CACHE.set(key, speech);
+  while (
+    SHARED_BACKEND_PHONICS_CACHE.size > MAX_SHARED_BACKEND_PHONICS_LESSONS
+  ) {
+    const oldestKey = SHARED_BACKEND_PHONICS_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    SHARED_BACKEND_PHONICS_CACHE.delete(oldestKey);
+  }
+}
+
+function deleteSharedBackendPhonics(key: string): void {
+  SHARED_BACKEND_PHONICS_CACHE.delete(key);
+}
+
+export function resetSharedPhonicsCachesForTests(): void {
+  SHARED_WASM_PHONICS_STEPS_CACHE.clear();
+  SHARED_BACKEND_PHONICS_CACHE.clear();
+  SHARED_IN_FLIGHT_PHONICS_PREFETCH.clear();
+}
+
 export function clearPinnedBrowserVoices(): void {
   pinnedBrowserVoiceUris.clear();
 }
 
 registerVoiceCacheInvalidator(clearPinnedBrowserVoices);
+registerVoiceCacheInvalidator(resetSharedPhonicsCachesForTests);
 
 function stripRegionTokensForGenderMatch(raw: string): string {
   return raw
@@ -3247,6 +3434,215 @@ export class TtsPlayback {
     }
   };
 
+  prefetchPhonics = async (
+    lesson: SupportedPhonicsLessonPlan,
+    options: PhonicsPlayOptions = {},
+  ): Promise<void> => {
+    if (!lesson.steps.length) return;
+    if (options.signal?.aborted) return;
+    const isEphemeral = Boolean(
+      options.ephemeral || this.defaultCacheContext?.ephemeral,
+    );
+    if (isEphemeral) return;
+
+    const voice = resolveOperationVoice(
+      Infinity,
+      options.speedScale ?? 1,
+      Boolean(
+        options.bypassSessionLock ||
+        this.defaultCacheContext?.bypassSessionLock,
+      ),
+      "phonics_lesson",
+    );
+    const preferredGender = resolveVoiceGender(
+      voice.requestedVoiceId ?? voice.cacheVoiceId,
+    );
+    const isPrivateBook = Boolean(
+      options.isPrivateBook ?? this.defaultCacheContext?.isPrivateBook,
+    );
+    const hasPhonicsCacheTarget =
+      !isPrivateBook &&
+      Boolean(
+        options.bookId ||
+        options.pageId ||
+        options.pageRevisionId ||
+        options.cacheScope === "CATALOG" ||
+        options.cacheScope === "COACHING" ||
+        this.defaultCacheContext?.bookId ||
+        this.defaultCacheContext?.pageId ||
+        this.defaultCacheContext?.pageRevisionId,
+      );
+
+    const activeSid =
+      !voice.bypassSessionLock
+        ? (voice.sessionId ?? getActiveSessionVoiceLock()?.sessionId ?? null)
+        : null;
+    const transportKey = activeSid
+      ? `${activeSid}::${voice.cacheVoiceId}`
+      : null;
+    const pinnedTransport = transportKey
+      ? (getSessionDeviceTransport(transportKey) ??
+        this.sessionDeviceTransport.get(transportKey) ??
+        null)
+      : null;
+
+    const health =
+      getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
+    const hasLiveServerTts = Boolean(
+      (health?.local.available && health?.local.tts_ready) ||
+        hasPermittedCloudServerTts(health, voice),
+    );
+
+    const wasmAvailable =
+      !isAndroidNativeSpeechAvailable() &&
+      hasWasmVietnameseTts() &&
+      pinnedTransport !== "browser" &&
+      pinnedTransport !== "android_native";
+    const wasmClient = wasmAvailable ? getBrowserWasmTtsClient() : null;
+    const wasmReady = Boolean(wasmClient?.isReady(preferredGender));
+
+    const useDeviceWasmPath =
+      Boolean(pinnedTransport) ||
+      shouldSkipBackendTtsForVoice(voice, hasPhonicsCacheTarget, {
+        isPrivateBook,
+        isPhonics: true,
+      }) ||
+      (!hasLiveServerTts && wasmReady);
+
+    if (useDeviceWasmPath) {
+      if (!wasmClient || !wasmReady) return;
+      const streamClient = wasmClient as unknown as WasmPhonicsStreamClientLike;
+      if (typeof streamClient.synthesizePhonicsStream !== "function") return;
+      const wasmStepsKey = buildWasmPhonicsStepsCacheKey(
+        preferredGender,
+        voice.region,
+        voice.speed,
+        lesson.steps,
+      );
+      const existingCached = getSharedWasmPhonicsEntry(wasmStepsKey);
+      if (existingCached?.complete) return;
+
+      const inFlightKey = `wasm::${wasmStepsKey}`;
+      const existingTask = SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey);
+      if (existingTask) {
+        await existingTask;
+        return;
+      }
+
+      const task = (async () => {
+        try {
+          await streamClient.synthesizePhonicsStream!(
+            lesson.steps.map((s) => ({
+              index: s.index,
+              kind: s.kind,
+              spokenText: s.spokenText.normalize("NFC"),
+              pauseAfterMs: s.pauseAfterMs,
+            })),
+            {
+              gender: preferredGender,
+              region: voice.region,
+              speed: voice.speed,
+              priority: "low",
+              signal: options.signal,
+              onStepReady: (evt) => {
+                if (options.signal?.aborted) return;
+                upsertSharedWasmPhonicsStep(
+                  wasmStepsKey,
+                  lesson.steps.length,
+                  evt.sequenceIndex,
+                  {
+                    stepIndex: evt.stepIndex,
+                    blob: new Blob([evt.wavBuffer], { type: "audio/wav" }),
+                    durationSeconds: evt.durationSeconds,
+                    pauseAfterMs: evt.pauseAfterMs,
+                  },
+                );
+              },
+            },
+          );
+        } catch {
+          // Best-effort warmup only; never disturb active playback.
+        }
+      })();
+      SHARED_IN_FLIGHT_PHONICS_PREFETCH.set(inFlightKey, task);
+      try {
+        await task;
+      } finally {
+        if (SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey) === task) {
+          SHARED_IN_FLIGHT_PHONICS_PREFETCH.delete(inFlightKey);
+        }
+      }
+      return;
+    }
+
+    if (typeof this.speech.synthesizePhonics !== "function") return;
+    if (!hasLiveServerTts) return;
+
+    const phonicsKey = buildBackendPhonicsCacheKey(voice, lesson.steps);
+    if (
+      this.phonicsCache.has(phonicsKey) ||
+      getSharedBackendPhonics(phonicsKey)
+    ) {
+      return;
+    }
+
+    const inFlightKey = `backend::${phonicsKey}`;
+    const existingTask = SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey);
+    if (existingTask) {
+      await existingTask;
+      return;
+    }
+
+    const normalizedSteps = lesson.steps.map((s) => ({
+      id: s.id,
+      spokenText: s.spokenText.normalize("NFC"),
+      pauseAfterMs: s.pauseAfterMs,
+    }));
+    const hasPrivateContextStep = lesson.steps.some(
+      (s) => s.kind === "context_phrase",
+    );
+    const phonicsCacheMeta = this.resolveCacheMeta(
+      hasPrivateContextStep
+        ? options
+        : {
+            ...options,
+            coaching: true,
+            cacheScope: "COACHING",
+            isPrivateBook: false,
+          },
+      options.cacheScope ?? "COACHING",
+      true,
+    );
+
+    const task = (async () => {
+      try {
+        const synthesized = await this.speech.synthesizePhonics!(
+          normalizedSteps,
+          {
+            voiceId: voice.requestedVoiceId ?? undefined,
+            speed: voice.speed,
+            ...(voice.bypassSessionLock ? { bypassSessionLock: true } : {}),
+            ...phonicsCacheMeta,
+            signal: options.signal,
+          },
+        );
+        if (options.signal?.aborted) return;
+        this.cachePhonics(phonicsKey, synthesized);
+        setSharedBackendPhonics(phonicsKey, synthesized);
+      } catch {
+        // Best-effort warmup only; never disturb active playback.
+      }
+    })();
+    SHARED_IN_FLIGHT_PHONICS_PREFETCH.set(inFlightKey, task);
+    try {
+      await task;
+    } finally {
+      if (SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(inFlightKey) === task) {
+        SHARED_IN_FLIGHT_PHONICS_PREFETCH.delete(inFlightKey);
+      }
+    }
+  };
+
   private async tryPlayBundledStaticVoicePreview(
     operation: Operation,
     options: {
@@ -4056,58 +4452,32 @@ export class TtsPlayback {
 
           if (canTrySingleWavWasm) {
             const wasmClient = getBrowserWasmTtsClient();
-            const wasmPhonicsKey = JSON.stringify([
-              "wasm_phonics",
+            const streamClient =
+              wasmClient as unknown as WasmPhonicsStreamClientLike;
+            const wasmStepsKey = buildWasmPhonicsStepsCacheKey(
               preferredGender,
               operation.voice.region,
               operation.voice.speed,
-              lesson.steps.map((s) => [
-                s.id,
-                s.spokenText.normalize("NFC"),
-                s.pauseAfterMs,
-              ]),
-            ]);
-            try {
-              let cachedWasmPhonics = isEphemeral
-                ? null
-                : (this.wasmPhonicsCache.get(wasmPhonicsKey) ?? null);
-              if (!cachedWasmPhonics) {
-                const synthesized = await this.wait(
-                  operation,
-                  wasmClient.synthesizePhonics(
-                    lesson.steps.map((s) => ({
-                      index: s.index,
-                      kind: s.kind,
-                      spokenText: s.spokenText.normalize("NFC"),
-                      pauseAfterMs: s.pauseAfterMs,
-                    })),
-                    {
-                      gender: preferredGender,
-                      region: operation.voice.region,
-                      speed: operation.voice.speed,
-                      signal: operation.controller.signal,
-                    },
-                  ),
-                );
-                this.ensure(operation);
-                cachedWasmPhonics = {
-                  blob: new Blob([synthesized.wavBuffer], {
-                    type: "audio/wav",
-                  }),
-                  durationSeconds: synthesized.durationSeconds,
-                  stepTimings: synthesized.stepTimings,
-                };
-                if (!isEphemeral) {
-                  if (this.wasmPhonicsCache.size >= 32) {
-                    const oldestKey = this.wasmPhonicsCache.keys().next().value;
-                    if (oldestKey !== undefined) {
-                      this.wasmPhonicsCache.delete(oldestKey);
-                    }
-                  }
-                  this.wasmPhonicsCache.set(wasmPhonicsKey, cachedWasmPhonics);
-                }
-              }
-
+              lesson.steps,
+            );
+            const coreWasmSteps = lesson.steps.filter(
+              (s) => s.kind !== "context_phrase",
+            );
+            const hasTrailingContextStep =
+              coreWasmSteps.length > 0 &&
+              coreWasmSteps.length < lesson.steps.length &&
+              lesson.steps
+                .slice(coreWasmSteps.length)
+                .every((s) => s.kind === "context_phrase");
+            const coreWasmStepsKey = hasTrailingContextStep
+              ? buildWasmPhonicsStepsCacheKey(
+                  preferredGender,
+                  operation.voice.region,
+                  operation.voice.speed,
+                  coreWasmSteps,
+                )
+              : null;
+            const recordWasmPhonicsUsage = () => {
               const isUnconfiguredHosted =
                 isPermanentlyHostedLocalUnconfigured();
               this.pinSessionToDeviceTts(operation, "wasm_tts");
@@ -4125,85 +4495,435 @@ export class TtsPlayback {
                 voiceId: operation.voice.cacheVoiceId,
               });
               this.setFallbackNotice(null);
+            };
+            const waitCancellableStepPause = async (pauseAfterMs: number) => {
+              const pauseMs = Math.min(240, Math.max(100, pauseAfterMs));
+              await this.wait(
+                operation,
+                new Promise<void>((resolve) => {
+                  window.setTimeout(resolve, pauseMs);
+                }),
+              );
+              await this.waitIfPaused(operation);
+              this.ensure(operation);
+            };
 
-              const stepTimings = cachedWasmPhonics.stepTimings;
-              let lastEmittedStep = -1;
-              const emitWasmStepAt = (tSec: number) => {
-                let matchedIdx = 0;
-                for (let i = stepTimings.length - 1; i >= 0; i -= 1) {
-                  if (tSec + 0.02 >= stepTimings[i].startSec) {
-                    matchedIdx = stepTimings[i].index;
-                    break;
+            const cachedStepsEntry = isEphemeral
+              ? null
+              : getSharedWasmPhonicsEntry(wasmStepsKey);
+
+            // Fast path 1: Complete lesson already in SHARED_WASM_PHONICS_STEPS_CACHE (<20ms start)
+            if (
+              cachedStepsEntry &&
+              cachedStepsEntry.complete &&
+              cachedStepsEntry.steps.length === lesson.steps.length &&
+              cachedStepsEntry.steps.every((item) => item !== undefined)
+            ) {
+              try {
+                recordWasmPhonicsUsage();
+                const totalEstimatedDuration = cachedStepsEntry.steps.reduce(
+                  (sum, item) => sum + (item?.durationSeconds ?? 0),
+                  0,
+                );
+                let cachedElapsed = 0;
+                let playNotified = false;
+                for (let sIdx = 0; sIdx < lesson.steps.length; sIdx += 1) {
+                  await this.waitIfPaused(operation);
+                  this.ensure(operation);
+                  const step = lesson.steps[sIdx];
+                  const stepAudio = cachedStepsEntry.steps[sIdx]!;
+                  options.onStepChange?.(step.index, step);
+                  const playedDur = await this.playAudio(
+                    operation,
+                    stepAudio.blob,
+                    undefined,
+                    0,
+                    (duration) =>
+                      this.started(operation, () => {
+                        if (!playNotified) {
+                          playNotified = true;
+                          options.onPlay?.(
+                            totalEstimatedDuration > 0
+                              ? totalEstimatedDuration
+                              : duration,
+                          );
+                        }
+                      }),
+                    undefined,
+                    (currentTime, duration) => {
+                      options.onTimeUpdate?.(
+                        cachedElapsed + currentTime,
+                        Math.max(
+                          totalEstimatedDuration,
+                          cachedElapsed + duration,
+                        ),
+                      );
+                    },
+                    1,
+                  );
+                  cachedElapsed +=
+                    playedDur > 0 ? playedDur : stepAudio.durationSeconds;
+                  if (sIdx < lesson.steps.length - 1) {
+                    await waitCancellableStepPause(step.pauseAfterMs);
                   }
                 }
-                const matchedStep =
-                  lesson.steps.find((s) => s.index === matchedIdx) ??
-                  lesson.steps[matchedIdx];
-                if (matchedStep && matchedStep.index !== lastEmittedStep) {
-                  lastEmittedStep = matchedStep.index;
-                  options.onStepChange?.(matchedStep.index, matchedStep);
+                this.ensure(operation);
+                options.onEnded?.();
+                return;
+              } catch (cachedWasmErr) {
+                this.ensure(operation);
+                if (
+                  isAbort(cachedWasmErr) ||
+                  isNotAllowedError(cachedWasmErr) ||
+                  cachedWasmErr instanceof PartialPlaybackError
+                ) {
+                  throw cachedWasmErr;
                 }
-              };
+                // Evict corrupted cached entry and fall through to live synthesis.
+                SHARED_WASM_PHONICS_STEPS_CACHE.delete(wasmStepsKey);
+              }
+            }
 
-              const backupTimers: number[] = [];
-              const clearBackupTimers = () => {
-                for (const id of backupTimers) {
-                  window.clearTimeout(id);
-                }
-                backupTimers.length = 0;
-              };
-
-              emitWasmStepAt(0);
+            // Fast path 2: Streaming step-by-step WASM synthesis (plays Step 0 the millisecond it arrives!)
+            if (typeof streamClient.synthesizePhonicsStream === "function") {
+              let anyAudioPlayed = false;
               try {
-                await this.playAudio(
-                  operation,
-                  cachedWasmPhonics.blob,
-                  undefined,
-                  0,
-                  (duration) =>
-                    this.started(operation, () => {
-                      options.onPlay?.(duration);
-                      for (const timing of stepTimings) {
-                        if (timing.startSec > 0) {
-                          const timer = window.setTimeout(
-                            () => {
-                              if (
-                                this.current !== operation ||
-                                operation.controller.signal.aborted
-                              ) {
-                                return;
-                              }
-                              emitWasmStepAt(timing.startSec);
-                            },
-                            Math.round(timing.startSec * 1000),
-                          );
-                          backupTimers.push(timer);
-                        }
+                interface StepDeferred {
+                  readonly promise: Promise<SharedWasmPhonicsStepBlob>;
+                  resolve: (value: SharedWasmPhonicsStepBlob) => void;
+                  reject: (reason: unknown) => void;
+                  settled: boolean;
+                }
+                const stepDeferreds: StepDeferred[] = lesson.steps.map(() => {
+                  let resolveFn!: (value: SharedWasmPhonicsStepBlob) => void;
+                  let rejectFn!: (reason: unknown) => void;
+                  const promise = new Promise<SharedWasmPhonicsStepBlob>(
+                    (res, rej) => {
+                      resolveFn = res;
+                      rejectFn = rej;
+                    },
+                  );
+                  // Prevent unhandled rejection if playback aborts before later steps are awaited.
+                  promise.catch(() => undefined);
+                  return {
+                    promise,
+                    resolve: resolveFn,
+                    reject: rejectFn,
+                    settled: false,
+                  };
+                });
+
+                // Pre-seed any already-cached contiguous prefix steps (from full-lesson
+                // cache OR from core-steps cache warmed by prefetchPhonics / ReadingScreen).
+                const cachedCoreStepsEntry =
+                  !isEphemeral && coreWasmStepsKey
+                    ? getSharedWasmPhonicsEntry(coreWasmStepsKey)
+                    : null;
+                let cachedPrefixCount = 0;
+                if (!isEphemeral) {
+                  while (cachedPrefixCount < lesson.steps.length) {
+                    const preSeeded =
+                      cachedStepsEntry?.steps[cachedPrefixCount] ??
+                      (cachedPrefixCount < coreWasmSteps.length
+                        ? cachedCoreStepsEntry?.steps[cachedPrefixCount]
+                        : undefined);
+                    if (!preSeeded) break;
+                    const deferred = stepDeferreds[cachedPrefixCount];
+                    deferred.settled = true;
+                    deferred.resolve(preSeeded);
+                    cachedPrefixCount += 1;
+                  }
+                }
+
+                const remainingSteps = lesson.steps.slice(cachedPrefixCount);
+                const streamPromise = remainingSteps.length
+                  ? streamClient.synthesizePhonicsStream(
+                      remainingSteps.map((s) => ({
+                        index: s.index,
+                        kind: s.kind,
+                        spokenText: s.spokenText.normalize("NFC"),
+                        pauseAfterMs: s.pauseAfterMs,
+                      })),
+                      {
+                        gender: preferredGender,
+                        region: operation.voice.region,
+                        speed: operation.voice.speed,
+                        priority: "high",
+                        signal: operation.controller.signal,
+                        onStepReady: (evt) => {
+                          const targetSeqIdx =
+                            cachedPrefixCount + evt.sequenceIndex;
+                          if (
+                            targetSeqIdx < 0 ||
+                            targetSeqIdx >= lesson.steps.length
+                          ) {
+                            return;
+                          }
+                          const stepBlob: SharedWasmPhonicsStepBlob = {
+                            stepIndex: evt.stepIndex,
+                            blob: new Blob([evt.wavBuffer], {
+                              type: "audio/wav",
+                            }),
+                            durationSeconds: evt.durationSeconds,
+                            pauseAfterMs: evt.pauseAfterMs,
+                          };
+                          if (!isEphemeral) {
+                            upsertSharedWasmPhonicsStep(
+                              wasmStepsKey,
+                              lesson.steps.length,
+                              targetSeqIdx,
+                              stepBlob,
+                            );
+                            if (
+                              coreWasmStepsKey &&
+                              targetSeqIdx < coreWasmSteps.length
+                            ) {
+                              upsertSharedWasmPhonicsStep(
+                                coreWasmStepsKey,
+                                coreWasmSteps.length,
+                                targetSeqIdx,
+                                stepBlob,
+                              );
+                            }
+                          }
+                          const deferred = stepDeferreds[targetSeqIdx];
+                          if (deferred && !deferred.settled) {
+                            deferred.settled = true;
+                            deferred.resolve(stepBlob);
+                          }
+                        },
+                      },
+                    )
+                  : Promise.resolve();
+
+                const guardedStreamPromise = streamPromise.then(
+                  () => {
+                    for (const deferred of stepDeferreds) {
+                      if (!deferred.settled) {
+                        deferred.settled = true;
+                        deferred.reject(
+                          new Error("WASM phonics stream ended early"),
+                        );
                       }
-                    }),
-                  undefined,
-                  (currentTime, duration) => {
-                    emitWasmStepAt(currentTime);
-                    options.onTimeUpdate?.(currentTime, duration);
+                    }
                   },
-                  1,
+                  (err) => {
+                    for (const deferred of stepDeferreds) {
+                      if (!deferred.settled) {
+                        deferred.settled = true;
+                        deferred.reject(err);
+                      }
+                    }
+                    throw err;
+                  },
                 );
-              } finally {
-                clearBackupTimers();
+                guardedStreamPromise.catch(() => undefined);
+
+                let streamElapsed = 0;
+                let playNotified = false;
+                for (let sIdx = 0; sIdx < lesson.steps.length; sIdx += 1) {
+                  await this.waitIfPaused(operation);
+                  this.ensure(operation);
+                  const step = lesson.steps[sIdx];
+                  const stepAudio = await this.wait(
+                    operation,
+                    stepDeferreds[sIdx].promise,
+                  );
+                  this.ensure(operation);
+                  if (sIdx === 0) {
+                    recordWasmPhonicsUsage();
+                  }
+                  options.onStepChange?.(step.index, step);
+                  const playedDur = await this.playAudio(
+                    operation,
+                    stepAudio.blob,
+                    undefined,
+                    0,
+                    (duration) =>
+                      this.started(operation, () => {
+                        if (!playNotified) {
+                          playNotified = true;
+                          options.onPlay?.(duration);
+                        }
+                      }),
+                    undefined,
+                    (currentTime, duration) => {
+                      options.onTimeUpdate?.(
+                        streamElapsed + currentTime,
+                        streamElapsed + duration,
+                      );
+                    },
+                    1,
+                  );
+                  anyAudioPlayed = true;
+                  streamElapsed +=
+                    playedDur > 0 ? playedDur : stepAudio.durationSeconds;
+                  if (sIdx < lesson.steps.length - 1) {
+                    await waitCancellableStepPause(step.pauseAfterMs);
+                  }
+                }
+                await this.wait(operation, guardedStreamPromise).catch(
+                  (err) => {
+                    if (isAbort(err)) throw err;
+                  },
+                );
+                this.ensure(operation);
+                options.onEnded?.();
+                return;
+              } catch (streamError) {
+                this.ensure(operation);
+                if (
+                  isAbort(streamError) ||
+                  isNotAllowedError(streamError) ||
+                  streamError instanceof PartialPlaybackError
+                ) {
+                  throw streamError;
+                }
+                if (anyAudioPlayed) {
+                  throw new PartialPlaybackError();
+                }
+                // Before any audio plays, fall back cleanly to single-WAV WASM or per-step fallback.
               }
-              this.ensure(operation);
-              options.onEnded?.();
-              return;
-            } catch (wasmPhonicsError) {
-              this.ensure(operation);
-              if (
-                isAbort(wasmPhonicsError) ||
-                isNotAllowedError(wasmPhonicsError) ||
-                wasmPhonicsError instanceof PartialPlaybackError
-              ) {
-                throw wasmPhonicsError;
+            }
+
+            const wasmPhonicsKey = JSON.stringify([
+              "wasm_phonics",
+              preferredGender,
+              operation.voice.region,
+              operation.voice.speed,
+              lesson.steps.map((s) => [
+                s.id,
+                s.spokenText.normalize("NFC"),
+                s.pauseAfterMs,
+              ]),
+            ]);
+            if (typeof wasmClient.synthesizePhonics === "function") {
+              try {
+                let cachedWasmPhonics = isEphemeral
+                  ? null
+                  : (this.wasmPhonicsCache.get(wasmPhonicsKey) ?? null);
+                if (!cachedWasmPhonics) {
+                  const synthesized = await this.wait(
+                    operation,
+                    wasmClient.synthesizePhonics(
+                      lesson.steps.map((s) => ({
+                        index: s.index,
+                        kind: s.kind,
+                        spokenText: s.spokenText.normalize("NFC"),
+                        pauseAfterMs: s.pauseAfterMs,
+                      })),
+                      {
+                        gender: preferredGender,
+                        region: operation.voice.region,
+                        speed: operation.voice.speed,
+                        signal: operation.controller.signal,
+                      },
+                    ),
+                  );
+                  this.ensure(operation);
+                  cachedWasmPhonics = {
+                    blob: new Blob([synthesized.wavBuffer], {
+                      type: "audio/wav",
+                    }),
+                    durationSeconds: synthesized.durationSeconds,
+                    stepTimings: synthesized.stepTimings,
+                  };
+                  if (!isEphemeral) {
+                    if (this.wasmPhonicsCache.size >= 32) {
+                      const oldestKey =
+                        this.wasmPhonicsCache.keys().next().value;
+                      if (oldestKey !== undefined) {
+                        this.wasmPhonicsCache.delete(oldestKey);
+                      }
+                    }
+                    this.wasmPhonicsCache.set(
+                      wasmPhonicsKey,
+                      cachedWasmPhonics,
+                    );
+                  }
+                }
+
+                recordWasmPhonicsUsage();
+
+                const stepTimings = cachedWasmPhonics.stepTimings;
+                let lastEmittedStep = -1;
+                const emitWasmStepAt = (tSec: number) => {
+                  let matchedIdx = 0;
+                  for (let i = stepTimings.length - 1; i >= 0; i -= 1) {
+                    if (tSec + 0.02 >= stepTimings[i].startSec) {
+                      matchedIdx = stepTimings[i].index;
+                      break;
+                    }
+                  }
+                  const matchedStep =
+                    lesson.steps.find((s) => s.index === matchedIdx) ??
+                    lesson.steps[matchedIdx];
+                  if (matchedStep && matchedStep.index !== lastEmittedStep) {
+                    lastEmittedStep = matchedStep.index;
+                    options.onStepChange?.(matchedStep.index, matchedStep);
+                  }
+                };
+
+                const backupTimers: number[] = [];
+                const clearBackupTimers = () => {
+                  for (const id of backupTimers) {
+                    window.clearTimeout(id);
+                  }
+                  backupTimers.length = 0;
+                };
+
+                emitWasmStepAt(0);
+                try {
+                  await this.playAudio(
+                    operation,
+                    cachedWasmPhonics.blob,
+                    undefined,
+                    0,
+                    (duration) =>
+                      this.started(operation, () => {
+                        options.onPlay?.(duration);
+                        for (const timing of stepTimings) {
+                          if (timing.startSec > 0) {
+                            const timer = window.setTimeout(
+                              () => {
+                                if (
+                                  this.current !== operation ||
+                                  operation.controller.signal.aborted
+                                ) {
+                                  return;
+                                }
+                                emitWasmStepAt(timing.startSec);
+                              },
+                              Math.round(timing.startSec * 1000),
+                            );
+                            backupTimers.push(timer);
+                          }
+                        }
+                      }),
+                    undefined,
+                    (currentTime, duration) => {
+                      emitWasmStepAt(currentTime);
+                      options.onTimeUpdate?.(currentTime, duration);
+                    },
+                    1,
+                  );
+                } finally {
+                  clearBackupTimers();
+                }
+                this.ensure(operation);
+                options.onEnded?.();
+                return;
+              } catch (wasmPhonicsError) {
+                this.ensure(operation);
+                if (
+                  isAbort(wasmPhonicsError) ||
+                  isNotAllowedError(wasmPhonicsError) ||
+                  wasmPhonicsError instanceof PartialPlaybackError
+                ) {
+                  throw wasmPhonicsError;
+                }
+                // Fall back cleanly to per-step browser/device speech when single-WAV fails.
               }
-              // Fall back cleanly to per-step browser/device speech when single-WAV fails.
             }
           }
 
@@ -4289,8 +5009,12 @@ export class TtsPlayback {
           options.onEnded?.();
         };
 
+        const isPrivateBook = Boolean(
+          options.isPrivateBook ?? this.defaultCacheContext?.isPrivateBook,
+        );
         const hasPhonicsCacheTarget =
           !isEphemeral &&
+          !isPrivateBook &&
           Boolean(
             options.bookId ||
             options.pageId ||
@@ -4306,24 +5030,13 @@ export class TtsPlayback {
           shouldSkipBackendTtsForBrowserFallback(
             operation,
             hasPhonicsCacheTarget,
+            { isPrivateBook, isPhonics: true },
           )
         ) {
           this.pinSessionToDeviceTts(operation);
           await playPhonicsViaBrowser();
           return;
         }
-
-        const phonicsKey = JSON.stringify([
-          operation.voice.provider,
-          operation.voice.cacheVoiceId,
-          operation.voice.modelVersion,
-          operation.voice.speed,
-          lesson.steps.map((s) => [
-            s.id,
-            s.spokenText.normalize("NFC"),
-            s.pauseAfterMs,
-          ]),
-        ]);
 
         const tryPlayPhonicsViaCachedWordSynthesize =
           async (): Promise<boolean> => {
@@ -4495,24 +5208,36 @@ export class TtsPlayback {
 
         // Preferred path: single combined step-timed WAV from `/voice/text-to-speech/phonics`
         if (this.speech.synthesizePhonics) {
+          const coreSteps = lesson.steps.filter(
+            (s) => s.kind !== "context_phrase",
+          );
+          const trailingContextSteps =
+            coreSteps.length > 0 &&
+            coreSteps.length < lesson.steps.length &&
+            lesson.steps
+              .slice(coreSteps.length)
+              .every((s) => s.kind === "context_phrase")
+              ? lesson.steps.slice(coreSteps.length)
+              : [];
+          const decoupleTrailingContext =
+            !isEphemeral &&
+            trailingContextSteps.length > 0 &&
+            typeof this.speech.synthesize === "function";
+          const phonicsStepsForEndpoint = decoupleTrailingContext
+            ? coreSteps
+            : lesson.steps;
           const makePhonicsKey = () =>
-            JSON.stringify([
-              operation.voice.provider,
-              operation.voice.cacheVoiceId,
-              operation.voice.modelVersion,
-              operation.voice.speed,
-              lesson.steps.map((s) => [
-                s.id,
-                s.spokenText.normalize("NFC"),
-                s.pauseAfterMs,
-              ]),
-            ]);
-          const normalizedSteps = lesson.steps.map((s) => ({
+            buildBackendPhonicsCacheKey(
+              operation.voice,
+              phonicsStepsForEndpoint,
+            );
+          const effectivePhonicsKey = makePhonicsKey();
+          const normalizedSteps = phonicsStepsForEndpoint.map((s) => ({
             id: s.id,
             spokenText: s.spokenText.normalize("NFC"),
             pauseAfterMs: s.pauseAfterMs,
           }));
-          const hasPrivateContextStep = lesson.steps.some(
+          const hasPrivateContextStep = phonicsStepsForEndpoint.some(
             (s) => s.kind === "context_phrase",
           );
           const phonicsCacheMeta = this.resolveCacheMeta(
@@ -4529,7 +5254,8 @@ export class TtsPlayback {
           );
           let synthesized = isEphemeral
             ? undefined
-            : this.phonicsCache.get(phonicsKey);
+            : (this.phonicsCache.get(effectivePhonicsKey) ??
+              getSharedBackendPhonics(effectivePhonicsKey));
           if (!synthesized) {
             try {
               synthesized = await this.wait(
@@ -4546,7 +5272,8 @@ export class TtsPlayback {
               );
               this.ensure(operation);
               if (!isEphemeral) {
-                this.cachePhonics(phonicsKey, synthesized);
+                this.cachePhonics(effectivePhonicsKey, synthesized);
+                setSharedBackendPhonics(effectivePhonicsKey, synthesized);
               }
             } catch (error) {
               this.ensure(operation);
@@ -4579,7 +5306,9 @@ export class TtsPlayback {
                       googleVoiceId,
                     );
                     if (!isEphemeral) {
-                      this.cachePhonics(makePhonicsKey(), synthesized);
+                      const googleKey = makePhonicsKey();
+                      this.cachePhonics(googleKey, synthesized);
+                      setSharedBackendPhonics(googleKey, synthesized);
                     }
                   } catch (googleError) {
                     this.ensure(operation);
@@ -4652,6 +5381,7 @@ export class TtsPlayback {
                               operation.voice.requestedVoiceId ?? undefined,
                             speed: operation.voice.speed,
                             wordSample: true,
+                            phonicsStep: true,
                             ...(operation.voice.bypassSessionLock
                               ? { bypassSessionLock: true }
                               : {}),
@@ -4839,14 +5569,15 @@ export class TtsPlayback {
               playErr instanceof CompressedAudioDecodeError &&
               this.speech.synthesizePhonics
             ) {
-              const stale = this.phonicsCache.get(phonicsKey);
+              const stale = this.phonicsCache.get(effectivePhonicsKey);
               if (stale) {
                 this.phonicsCacheBytes = Math.max(
                   0,
                   this.phonicsCacheBytes - stale.audio.size,
                 );
-                this.phonicsCache.delete(phonicsKey);
+                this.phonicsCache.delete(effectivePhonicsKey);
               }
+              deleteSharedBackendPhonics(effectivePhonicsKey);
               const wavPhonics = await this.wait(
                 operation,
                 this.speech.synthesizePhonics(normalizedSteps, {
@@ -4868,7 +5599,9 @@ export class TtsPlayback {
                 throw unavailable();
               }
               if (!isEphemeral) {
-                this.cachePhonics(makePhonicsKey(), wavPhonics);
+                const wavKey = makePhonicsKey();
+                this.cachePhonics(wavKey, wavPhonics);
+                setSharedBackendPhonics(wavKey, wavPhonics);
               }
               const wavPhonicsPlaybackRate = computeEffectivePlaybackRate(
                 operation.voice.speed,
@@ -4894,6 +5627,76 @@ export class TtsPlayback {
               );
             } else {
               throw playErr;
+            }
+          }
+          if (decoupleTrailingContext) {
+            const contextCacheMeta = this.resolveCacheMeta(
+              options,
+              options.cacheScope ?? "CATALOG",
+              true,
+            );
+            let ctxElapsed = activePhonics.durationSeconds;
+            for (const contextStep of trailingContextSteps) {
+              await this.waitIfPaused(operation);
+              this.ensure(operation);
+              const ctxText = contextStep.spokenText.normalize("NFC");
+              const ctxKey = JSON.stringify([
+                operation.voice.provider,
+                operation.voice.cacheVoiceId,
+                operation.voice.modelVersion,
+                operation.voice.speed,
+                ctxText,
+                false,
+              ]);
+              const cachedCtx = this.shortCache.get(ctxKey);
+              let ctxBlob = cachedCtx?.audio ?? null;
+              let ctxCachedSpeed = cachedCtx?.cachedSpeed ?? null;
+              if (!ctxBlob) {
+                try {
+                  ctxBlob = await this.wait(
+                    operation,
+                    this.speech.synthesize(ctxText, {
+                      voiceId: operation.voice.requestedVoiceId ?? undefined,
+                      speed: operation.voice.speed,
+                      ...(operation.voice.bypassSessionLock
+                        ? { bypassSessionLock: true }
+                        : {}),
+                      ...contextCacheMeta,
+                      signal: operation.controller.signal,
+                    }),
+                  );
+                  this.ensure(operation);
+                  ctxCachedSpeed =
+                    getSynthesizedAudioMeta(ctxBlob)?.cachedSpeed ?? null;
+                  this.cacheShort(ctxKey, {
+                    audio: ctxBlob,
+                    usedFallbackVoice: false,
+                    cachedSpeed: ctxCachedSpeed,
+                  });
+                } catch (ctxErr) {
+                  this.ensure(operation);
+                  if (isAbort(ctxErr)) throw ctxErr;
+                  break;
+                }
+              }
+              options.onStepChange?.(contextStep.index, contextStep);
+              ctxElapsed += await this.playAudio(
+                operation,
+                ctxBlob,
+                undefined,
+                0,
+                () => undefined,
+                undefined,
+                (time, duration) =>
+                  options.onTimeUpdate?.(
+                    ctxElapsed + time,
+                    ctxElapsed + duration,
+                  ),
+                computeEffectivePlaybackRate(
+                  operation.voice.speed,
+                  ctxCachedSpeed,
+                ),
+              );
             }
           }
           this.ensure(operation);
@@ -4933,6 +5736,7 @@ export class TtsPlayback {
                   voiceId: operation.voice.requestedVoiceId ?? undefined,
                   speed: operation.voice.speed,
                   wordSample: true,
+                  phonicsStep: true,
                   ...(operation.voice.bypassSessionLock
                     ? { bypassSessionLock: true }
                     : {}),

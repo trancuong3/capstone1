@@ -33,6 +33,7 @@ class TextToSpeechRequest(BaseModel):
     voice_id: str | None = Field(default=None, min_length=1, max_length=100)
     speed: float = Field(default=1.0, ge=0.7, le=1.2, allow_inf_nan=False)
     word_sample: bool = False
+    phonics_step: bool = False
     provider_mode: VoiceProviderMode = "local_only"
     allow_google_tts: bool = False
     session_id: str | None = Field(default=None, max_length=80)

@@ -5,6 +5,7 @@ import {
   BookmarkCheck,
   BookmarkPlus,
   BookOpenText,
+  Loader2,
   Mic,
   RotateCcw,
   Sparkles,
@@ -38,6 +39,7 @@ export interface PhonicsLessonCardProps {
   readonly lesson: PhonicsLessonPlan;
   readonly activeStepIndex: number | null;
   readonly isAnalyzingAi?: boolean;
+  readonly isPreparing?: boolean;
   readonly isPlayingPhonics?: boolean;
   readonly isPlayingWord?: boolean;
   readonly isListeningRetry?: boolean;
@@ -71,6 +73,7 @@ export function PhonicsLessonCard({
   lesson,
   activeStepIndex,
   isAnalyzingAi = false,
+  isPreparing = false,
   isPlayingPhonics = false,
   isPlayingWord = false,
   isListeningRetry = false,
@@ -93,6 +96,7 @@ export function PhonicsLessonCard({
   glossarySpeechPlayer,
 }: PhonicsLessonCardProps) {
   const t = useTranslations("reading");
+  const tCommon = useTranslations("common");
   const tGlossary = useWordGlossaryTranslations();
   const appStore = useContext(AppStoreContext);
 
@@ -411,6 +415,19 @@ export function PhonicsLessonCard({
             >
               {lesson.tone.label}
             </span>
+            {isPreparing && !isAutoHiding && activeTab === "PHONICS" ? (
+              <span
+                aria-live="polite"
+                className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary"
+                data-testid="phonics-preparing-indicator"
+              >
+                <Loader2
+                  aria-hidden="true"
+                  className="size-3 shrink-0 animate-spin"
+                />
+                {tCommon("aiProgress.synthesizingVoice")}
+              </span>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">

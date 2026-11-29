@@ -127,6 +127,44 @@ let callbackSupported = true;
 let loadEpoch = 0;
 const activeFetchControllers = new Set();
 const cancelledIds = new Set();
+let activeHighPriorityCount = 0;
+let highPriorityEpoch = 0;
+const PHONICS_UNIT_CACHE_MAX = 320;
+const PHONICS_UNIT_CACHE = new Map();
+
+function buildPhonicsUnitCacheKey(
+  gender,
+  espeakVoice,
+  unitSpeed,
+  isFinalBlend,
+  unitText,
+) {
+  return `${gender}|${espeakVoice}|${unitSpeed.toFixed(2)}|${isFinalBlend ? 1 : 0}|${unitText}`;
+}
+
+function getCachedPhonicsUnit(cacheKey) {
+  if (!PHONICS_UNIT_CACHE.has(cacheKey)) return null;
+  const cached = PHONICS_UNIT_CACHE.get(cacheKey);
+  PHONICS_UNIT_CACHE.delete(cacheKey);
+  PHONICS_UNIT_CACHE.set(cacheKey, cached);
+  return cached;
+}
+
+function setCachedPhonicsUnit(cacheKey, samples) {
+  if (PHONICS_UNIT_CACHE.has(cacheKey)) {
+    PHONICS_UNIT_CACHE.delete(cacheKey);
+  }
+  PHONICS_UNIT_CACHE.set(cacheKey, samples);
+  while (PHONICS_UNIT_CACHE.size > PHONICS_UNIT_CACHE_MAX) {
+    const oldestKey = PHONICS_UNIT_CACHE.keys().next().value;
+    if (oldestKey === undefined) break;
+    PHONICS_UNIT_CACHE.delete(oldestKey);
+  }
+}
+
+function yieldToWorkerEventLoop(delayMs = 0) {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
 
 function trackCancel(id) {
   if (!id) return;
@@ -890,6 +928,177 @@ function encodeWavFromFloat32(rawSamples, sampleRate, normalizeOpts = {}) {
   };
 }
 
+function splitPhonicsStepUnits(step) {
+  const cleanedStepText = String((step && step.spokenText) || "")
+    .normalize("NFC")
+    .replace(/[.!?…]+$/g, "")
+    .trim();
+  return cleanedStepText
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function synthesizePhonicsUnitFloat32(
+  piper,
+  tts,
+  espeakVoice,
+  gender,
+  unitText,
+  unitSpeed,
+  isFinalBlend,
+  sr,
+  reqId,
+) {
+  const normalizedUnit = String(unitText || "")
+    .normalize("NFC")
+    .trim();
+  if (!normalizedUnit) {
+    return null;
+  }
+  const cacheKey = buildPhonicsUnitCacheKey(
+    gender,
+    espeakVoice,
+    unitSpeed,
+    isFinalBlend,
+    normalizedUnit,
+  );
+  const cached = getCachedPhonicsUnit(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  if (reqId && cancelledIds.has(reqId)) {
+    throw new Error("WASM TTS cancelled");
+  }
+  const sentences = piper.phonemize(normalizedUnit, espeakVoice) || [];
+  const phonemeCodepoints = sentences.filter(
+    (s) => Array.isArray(s) && s.length > 0,
+  );
+  if (phonemeCodepoints.length === 0) {
+    return null;
+  }
+  const generated = generateSamplesWithCancel(
+    tts,
+    phonemeCodepoints,
+    unitSpeed,
+    reqId,
+  );
+  const normSamples = trimAndNormalizeFloat32(
+    generated.samples,
+    generated.sampleRate || sr,
+    isFinalBlend
+      ? {
+          leadSec: 0.02,
+          tailSec: 0.045,
+          fadeSec: 0.01,
+          targetPeak: 0.84,
+          maxGain: 2.6,
+        }
+      : {
+          leadSec: 0.012,
+          tailSec: 0.018,
+          fadeSec: 0.008,
+          targetPeak: 0.76,
+          maxGain: 2.4,
+        },
+  );
+  setCachedPhonicsUnit(cacheKey, normSamples);
+  return normSamples;
+}
+
+function buildPhonicsStepSegments(
+  piper,
+  tts,
+  espeakVoice,
+  gender,
+  step,
+  speed,
+  sr,
+  reqId,
+) {
+  const units = splitPhonicsStepUnits(step);
+  const speedScaleFactor = Math.sqrt(speed);
+  const segments = [];
+  let sampleCount = 0;
+
+  for (let uIdx = 0; uIdx < units.length; uIdx += 1) {
+    if (reqId && cancelledIds.has(reqId)) {
+      throw new Error("WASM TTS cancelled");
+    }
+    const unitText = units[uIdx];
+    const isFinalBlend = uIdx === units.length - 1;
+    const unitSpeed = isFinalBlend
+      ? Math.max(0.72, Math.min(1.35, speed * 0.92))
+      : Math.min(1.42, Math.max(0.75, speed * 1.06));
+    const normSamples = synthesizePhonicsUnitFloat32(
+      piper,
+      tts,
+      espeakVoice,
+      gender,
+      unitText,
+      unitSpeed,
+      isFinalBlend,
+      sr,
+      reqId,
+    );
+    if (!normSamples) {
+      continue;
+    }
+    segments.push(normSamples);
+    sampleCount += normSamples.length;
+
+    if (uIdx < units.length - 1) {
+      const isBeforeBlend =
+        units.length >= 2 && uIdx + 1 === units.length - 1;
+      const gapSec = (isBeforeBlend ? 0.21 : 0.115) / speedScaleFactor;
+      const gapSamples = Math.max(1, Math.round(sr * gapSec));
+      segments.push(new Float32Array(gapSamples));
+      sampleCount += gapSamples;
+    }
+  }
+
+  return { segments, sampleCount };
+}
+
+function synthesizePhonicsStepWav(
+  piper,
+  tts,
+  espeakVoice,
+  gender,
+  step,
+  sIdx,
+  totalSteps,
+  speed,
+  sr,
+  reqId,
+) {
+  const lead = new Float32Array(Math.round(sr * (sIdx === 0 ? 0.02 : 0.012)));
+  const { segments, sampleCount } = buildPhonicsStepSegments(
+    piper,
+    tts,
+    espeakVoice,
+    gender,
+    step,
+    speed,
+    sr,
+    reqId,
+  );
+  const tail = new Float32Array(
+    Math.round(sr * (sIdx === totalSteps - 1 ? 0.05 : 0.02)),
+  );
+  const totalSamples = Math.max(1, lead.length + sampleCount + tail.length);
+  const combined = new Float32Array(totalSamples);
+  let writeOffset = 0;
+  combined.set(lead, writeOffset);
+  writeOffset += lead.length;
+  for (const seg of segments) {
+    combined.set(seg, writeOffset);
+    writeOffset += seg.length;
+  }
+  combined.set(tail, writeOffset);
+  return encodeWavFromFloat32(combined, sr, { preNormalized: true });
+}
+
 self.onmessage = async (event) => {
   const msg = event.data;
   if (!msg || typeof msg !== "object") return;
@@ -901,6 +1110,9 @@ self.onmessage = async (event) => {
 
   if (msg.type === "dispose") {
     loadEpoch += 1;
+    activeHighPriorityCount = 0;
+    highPriorityEpoch += 1;
+    PHONICS_UNIT_CACHE.clear();
     for (const controller of activeFetchControllers) {
       try {
         controller.abort();
@@ -943,11 +1155,234 @@ self.onmessage = async (event) => {
     return;
   }
 
+  if (msg.type === "warm_phonics_units") {
+    const id = msg.id;
+    const warmStartEpoch = highPriorityEpoch;
+    if (cancelledIds.has(id) || activeHighPriorityCount > 0) {
+      cancelledIds.delete(id);
+      self.postMessage({
+        type: "warm_done",
+        id,
+        warmedCount: 0,
+        completed: false,
+      });
+      return;
+    }
+    let warmedCount = 0;
+    let completed = true;
+    try {
+      const rawUnits = Array.isArray(msg.units) ? msg.units : [];
+      const uniqueUnits = Array.from(
+        new Set(
+          rawUnits
+            .map((u) => String(u || "").normalize("NFC").trim())
+            .filter(Boolean),
+        ),
+      );
+      if (uniqueUnits.length === 0) {
+        self.postMessage({
+          type: "warm_done",
+          id,
+          warmedCount: 0,
+          completed: true,
+        });
+        return;
+      }
+      const speedRaw = Number(msg.speed);
+      const speed =
+        Number.isFinite(speedRaw) && speedRaw >= 0.65 && speedRaw <= 1.5
+          ? speedRaw
+          : 1.0;
+      const { piper, tts, gender } = await ensureTtsReadyForGender(msg.gender);
+      const sr = tts.sampleRate || 22050;
+      const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
+      const unitSpeed = Math.min(1.42, Math.max(0.75, speed * 1.06));
+
+      for (let i = 0; i < uniqueUnits.length; i += 1) {
+        if (
+          cancelledIds.has(id) ||
+          activeHighPriorityCount > 0 ||
+          highPriorityEpoch !== warmStartEpoch
+        ) {
+          completed = false;
+          break;
+        }
+        const unitText = uniqueUnits[i];
+        const cacheKey = buildPhonicsUnitCacheKey(
+          gender,
+          espeakVoice,
+          unitSpeed,
+          false,
+          unitText,
+        );
+        const alreadyCached = PHONICS_UNIT_CACHE.has(cacheKey);
+        const samples = synthesizePhonicsUnitFloat32(
+          piper,
+          tts,
+          espeakVoice,
+          gender,
+          unitText,
+          unitSpeed,
+          false,
+          sr,
+          id,
+        );
+        if (samples && !alreadyCached) {
+          warmedCount += 1;
+        }
+        if (i < uniqueUnits.length - 1) {
+          await yieldToWorkerEventLoop(0);
+        }
+      }
+    } catch {
+      completed = false;
+    } finally {
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        completed = false;
+      }
+    }
+    self.postMessage({
+      type: "warm_done",
+      id,
+      warmedCount,
+      completed,
+    });
+    return;
+  }
+
+  if (msg.type === "synthesize_phonics_stream") {
+    const id = msg.id;
+    if (cancelledIds.has(id)) {
+      cancelledIds.delete(id);
+      return;
+    }
+    const isHighPriority = msg.priority !== "low";
+    if (isHighPriority) {
+      activeHighPriorityCount += 1;
+      highPriorityEpoch += 1;
+    }
+    try {
+      const steps = Array.isArray(msg.steps) ? msg.steps : [];
+      if (steps.length === 0) {
+        throw new Error("Phonics steps are empty");
+      }
+      const speedRaw = Number(msg.speed);
+      const speed =
+        Number.isFinite(speedRaw) && speedRaw >= 0.65 && speedRaw <= 1.5
+          ? speedRaw
+          : 1.0;
+
+      const { piper, tts, gender, readyGenders } =
+        await ensureTtsReadyForGender(msg.gender);
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+
+      const sr = tts.sampleRate || 22050;
+      const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
+
+      for (let sIdx = 0; sIdx < steps.length; sIdx += 1) {
+        while (
+          !isHighPriority &&
+          activeHighPriorityCount > 0 &&
+          !cancelledIds.has(id)
+        ) {
+          await yieldToWorkerEventLoop(15);
+        }
+        if (cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          return;
+        }
+        const step = steps[sIdx] || {};
+        const stepT0 = self.performance ? self.performance.now() : Date.now();
+        const { wavBuffer, durationSeconds } = synthesizePhonicsStepWav(
+          piper,
+          tts,
+          espeakVoice,
+          gender,
+          step,
+          sIdx,
+          steps.length,
+          speed,
+          sr,
+          id,
+        );
+        if (cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          return;
+        }
+        const synthMs = Number(
+          (
+            (self.performance ? self.performance.now() : Date.now()) - stepT0
+          ).toFixed(2),
+        );
+        const pauseAfterMs =
+          typeof step.pauseAfterMs === "number" &&
+          Number.isFinite(step.pauseAfterMs)
+            ? step.pauseAfterMs
+            : 380;
+        self.postMessage(
+          {
+            type: "phonics_step",
+            id,
+            stepIndex: typeof step.index === "number" ? step.index : sIdx,
+            sequenceIndex: sIdx,
+            totalSteps: steps.length,
+            gender,
+            readyGenders,
+            sampleRate: sr,
+            durationSeconds,
+            pauseAfterMs,
+            synthMs,
+            wavBuffer,
+          },
+          [wavBuffer],
+        );
+        if (sIdx < steps.length - 1) {
+          await yieldToWorkerEventLoop(0);
+        }
+      }
+
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+      self.postMessage({
+        type: "phonics_stream_done",
+        id,
+        gender,
+        readyGenders,
+      });
+    } catch (err) {
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
+      self.postMessage({
+        type: "error",
+        id,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (isHighPriority) {
+        activeHighPriorityCount = Math.max(0, activeHighPriorityCount - 1);
+      }
+    }
+    return;
+  }
+
   if (msg.type === "synthesize_phonics") {
     const id = msg.id;
     if (cancelledIds.has(id)) {
       cancelledIds.delete(id);
       return;
+    }
+    const isHighPriority = msg.priority !== "low";
+    if (isHighPriority) {
+      activeHighPriorityCount += 1;
+      highPriorityEpoch += 1;
     }
     try {
       const steps = Array.isArray(msg.steps) ? msg.steps : [];
@@ -983,69 +1418,21 @@ self.onmessage = async (event) => {
         }
         const step = steps[sIdx] || {};
         const stepStartSample = totalSampleCount;
-        const cleanedStepText = String(step.spokenText || "")
-          .normalize("NFC")
-          .replace(/[.!?…]+$/g, "")
-          .trim();
-        const units = cleanedStepText
-          .split(",")
-          .map((part) => part.trim())
-          .filter(Boolean);
-
-        for (let uIdx = 0; uIdx < units.length; uIdx += 1) {
-          if (cancelledIds.has(id)) {
-            cancelledIds.delete(id);
-            return;
-          }
-          const unitText = units[uIdx];
-          const sentences = piper.phonemize(unitText, espeakVoice) || [];
-          const phonemeCodepoints = sentences.filter(
-            (s) => Array.isArray(s) && s.length > 0,
-          );
-          if (phonemeCodepoints.length === 0) {
-            continue;
-          }
-          const isFinalBlend = uIdx === units.length - 1;
-          const unitSpeed = isFinalBlend
-            ? Math.max(0.72, Math.min(1.35, speed * 0.92))
-            : Math.min(1.42, Math.max(0.75, speed * 1.06));
-          const generated = generateSamplesWithCancel(
+        const { segments: stepSegs, sampleCount: stepSamples } =
+          buildPhonicsStepSegments(
+            piper,
             tts,
-            phonemeCodepoints,
-            unitSpeed,
+            espeakVoice,
+            gender,
+            step,
+            speed,
+            sr,
             id,
           );
-          const normSamples = trimAndNormalizeFloat32(
-            generated.samples,
-            generated.sampleRate || sr,
-            isFinalBlend
-              ? {
-                  leadSec: 0.02,
-                  tailSec: 0.045,
-                  fadeSec: 0.01,
-                  targetPeak: 0.84,
-                  maxGain: 2.6,
-                }
-              : {
-                  leadSec: 0.012,
-                  tailSec: 0.018,
-                  fadeSec: 0.008,
-                  targetPeak: 0.76,
-                  maxGain: 2.4,
-                },
-          );
-          segments.push(normSamples);
-          totalSampleCount += normSamples.length;
-
-          if (uIdx < units.length - 1) {
-            const isBeforeBlend =
-              units.length >= 2 && uIdx + 1 === units.length - 1;
-            const gapSec = (isBeforeBlend ? 0.21 : 0.115) / speedScaleFactor;
-            const gapSamples = Math.max(1, Math.round(sr * gapSec));
-            segments.push(new Float32Array(gapSamples));
-            totalSampleCount += gapSamples;
-          }
+        for (const seg of stepSegs) {
+          segments.push(seg);
         }
+        totalSampleCount += stepSamples;
 
         const stepEndSample = totalSampleCount;
         stepTimings.push({
@@ -1118,6 +1505,10 @@ self.onmessage = async (event) => {
         id,
         message: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      if (isHighPriority) {
+        activeHighPriorityCount = Math.max(0, activeHighPriorityCount - 1);
+      }
     }
     return;
   }
@@ -1127,6 +1518,11 @@ self.onmessage = async (event) => {
     if (cancelledIds.has(id)) {
       cancelledIds.delete(id);
       return;
+    }
+    const isHighPriority = msg.priority !== "low";
+    if (isHighPriority) {
+      activeHighPriorityCount += 1;
+      highPriorityEpoch += 1;
     }
     try {
       const rawText = typeof msg.text === "string" ? msg.text.trim() : "";
@@ -1198,6 +1594,10 @@ self.onmessage = async (event) => {
         id,
         message: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      if (isHighPriority) {
+        activeHighPriorityCount = Math.max(0, activeHighPriorityCount - 1);
+      }
     }
   }
 };

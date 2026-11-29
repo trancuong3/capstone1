@@ -230,6 +230,15 @@ QUEUE_WAIT_SECONDS = float(os.environ.get("VIREAD_VOICE_QUEUE_WAIT_SECONDS", "25
 STT_QUEUE_WAIT_SECONDS = float(os.environ.get("VIREAD_VOICE_STT_QUEUE_WAIT_SECONDS", "3.0"))
 TTS_MEM_CACHE_MAX_ENTRIES = 128
 _TTS_MEM_CACHE: OrderedDict[str, tuple[bytes, float]] = OrderedDict()
+PHONICS_MEM_CACHE_MAX_ENTRIES = 128
+_PHONICS_MEM_CACHE: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+_PHONICS_MEM_CACHE_LOCK = threading.Lock()
+
+
+class TtsSynthesisCancelledError(Exception):
+    """Raised when a client disconnects mid-synthesis so tts_semaphore is released promptly."""
+
+
 # Precompute 60Hz high-pass SOS filter once instead of solving filter design per STT call.
 # 60Hz cuts DC drift/table rumble/50Hz hum while preserving Vietnamese low-register tones (huyền/nặng).
 _HIGHPASS_60HZ_SOS = scipy_signal.butter(
@@ -252,6 +261,34 @@ def _mem_cache_put(key: str, value: tuple[bytes, float]) -> None:
     _TTS_MEM_CACHE.move_to_end(key)
     while len(_TTS_MEM_CACHE) > TTS_MEM_CACHE_MAX_ENTRIES:
         _TTS_MEM_CACHE.popitem(last=False)
+
+
+def _phonics_mem_cache_get(
+    cache_key: str, preferred_media_type: str
+) -> dict[str, Any] | None:
+    key = (cache_key, preferred_media_type)
+    with _PHONICS_MEM_CACHE_LOCK:
+        hit = _PHONICS_MEM_CACHE.get(key)
+        if hit is not None:
+            _PHONICS_MEM_CACHE.move_to_end(key)
+            return dict(hit)
+        return None
+
+
+def _phonics_mem_cache_put(
+    cache_key: str, preferred_media_type: str, payload: dict[str, Any]
+) -> None:
+    key = (cache_key, preferred_media_type)
+    with _PHONICS_MEM_CACHE_LOCK:
+        _PHONICS_MEM_CACHE[key] = dict(payload)
+        _PHONICS_MEM_CACHE.move_to_end(key)
+        while len(_PHONICS_MEM_CACHE) > PHONICS_MEM_CACHE_MAX_ENTRIES:
+            _PHONICS_MEM_CACHE.popitem(last=False)
+
+
+def clear_phonics_mem_cache() -> None:
+    with _PHONICS_MEM_CACHE_LOCK:
+        _PHONICS_MEM_CACHE.clear()
 
 
 def _touch_cache_files(*paths: Path) -> None:
@@ -409,6 +446,7 @@ class TtsSynthesisRequest(BaseModel):
     voice_id: str = Field(default=DEFAULT_VOICE_ID, min_length=1, max_length=128)
     speed: float = Field(default=1.0, ge=0.7, le=1.3)
     word_sample: bool = False
+    phonics_step: bool = False
     audio_format: Literal["wav", "mp3", "ogg"] | None = None
 
 
@@ -840,6 +878,7 @@ class VoiceRuntimeEngine:
         self.active_tts_jobs = 0
         self.tts_waiters = 0
         self._prewarm_task: asyncio.Task[None] | None = None
+        self._speed_stretch_warmed: bool = False
 
     def select_tts_engine(
         self,
@@ -1013,6 +1052,30 @@ class VoiceRuntimeEngine:
         self.tts_engine = self.tts_engine_fp32 or self.tts_engine_int8
         self.tts_load_error = None
 
+        if self.tts_engine is not None and not self._speed_stretch_warmed:
+            try:
+                raw_sr = getattr(self.tts_engine, "sample_rate", 48000)
+                sr = (
+                    int(raw_sr)
+                    if isinstance(raw_sr, (int, float)) and raw_sr > 0
+                    else 48000
+                )
+                t_jit = time.perf_counter()
+                _ = apply_speed_preserve_pitch(
+                    np.zeros(int(sr * 0.25), dtype=np.float32),
+                    0.9,
+                )
+                self._speed_stretch_warmed = True
+                logger.info(
+                    "Warmed pitch-preserving speed stretch (Numba JIT) in %.2fs",
+                    time.perf_counter() - t_jit,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "tts_speed_stretch_warmup_failed error_type=%s",
+                    type(exc).__name__,
+                )
+
         if (
             TTS_HYBRID_WORD_FP32
             and TTS_PRECISION == "int8"
@@ -1122,29 +1185,29 @@ class VoiceRuntimeEngine:
             raise RuntimeError(f"{capability} runtime not ready")
 
 
+_PREWARM_COACHING_PHRASES: tuple[str, ...] = (
+    "Con đọc tốt lắm.",
+    "Mình cùng đọc tiếp nhé.",
+    "Đến lượt con đọc nhé.",
+    "Bây giờ con nghe câu hỏi nhé.",
+    "Con trả lời đúng rồi, giỏi quá!",
+    "Con chọn lại câu trả lời khác nhé.",
+    "Con đọc từ trên màn hình nhé.",
+)
+
 _PREWARM_COACHING_PHRASES_BY_VOICE: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "local_north_truc_ly",
         (
             "Chào con, hôm nay cô trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
-            "Con đọc tốt lắm.",
-            "Mình cùng đọc tiếp nhé.",
-            "Bây giờ con nghe câu hỏi nhé.",
-            "Con trả lời đúng rồi, giỏi quá!",
-            "Con chọn lại câu trả lời khác nhé.",
-            "Con đọc từ trên màn hình nhé.",
+            *_PREWARM_COACHING_PHRASES,
         ),
     ),
     (
         "local_north_thien_minh",
         (
             "Chào con, hôm nay thầy trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
-            "Con đọc tốt lắm.",
-            "Mình cùng đọc tiếp nhé.",
-            "Bây giờ con nghe câu hỏi nhé.",
-            "Con trả lời đúng rồi, giỏi quá!",
-            "Con chọn lại câu trả lời khác nhé.",
-            "Con đọc từ trên màn hình nhé.",
+            *_PREWARM_COACHING_PHRASES,
         ),
     ),
 )
@@ -2041,15 +2104,20 @@ def synthesize_single_utterance_sync(
     speed: float,
     word_sample: bool,
     *,
+    phonics_step: bool = False,
     precision_override: str | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> tuple[bytes, float]:
     syllable_estimate = len(text_nfc.split())
-    use_crisp_temp = word_sample or syllable_estimate <= 3
+    use_crisp_temp = bool(phonics_step or word_sample or syllable_estimate <= 3)
     temp = 0.22 if use_crisp_temp else 0.55
     top_k = 15 if use_crisp_temp else 25
 
-    cache_mode = "word" if use_crisp_temp else "sentence"
+    cache_mode = (
+        "phonics_step"
+        if phonics_step
+        else ("word" if use_crisp_temp else "sentence")
+    )
     precision = precision_override or TTS_PRECISION
     norm_speed = normalize_speed(speed)
     key = make_cache_key(
@@ -2074,18 +2142,26 @@ def synthesize_single_utterance_sync(
         payload=text_nfc,
         precision=precision,
     )
-    quiz_choice_match = _QUIZ_CHOICE_LABEL_RE.match(text_nfc)
+    quiz_choice_match = None if phonics_step else _QUIZ_CHOICE_LABEL_RE.match(text_nfc)
     is_quiz_choice = bool(quiz_choice_match)
     base_hit = _base_wav_cache_get(base_key)
     if base_hit is not None:
         base_wav, sr = base_hit
     else:
         normalized_text = (
-            normalize_vietnamese_tts_text(text_nfc, expand_ranges_and_codes=True)
+            normalize_vietnamese_tts_text(
+                text_nfc,
+                expand_ranges_and_codes=True,
+                for_phonics_step=bool(phonics_step),
+            )
             or text_nfc
         )
         spoken_input = ensure_tts_terminal_punctuation(normalized_text)
-        should_guard = word_sample or syllable_estimate <= 8 or is_quiz_choice
+        should_guard = (
+            False
+            if phonics_step
+            else (word_sample or syllable_estimate <= 8 or is_quiz_choice)
+        )
 
         def _infer_base_once(
             cand_text: str, cand_temp: float, cand_top_k: int, attempt_idx: int = 0
@@ -2221,6 +2297,7 @@ def synthesize_timed_passage_sync(
     *,
     precision_override: str | None = None,
     preferred_media_type: str = "audio/wav",
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     precision = precision_override or TTS_PRECISION
     norm_speed = normalize_speed(speed)
@@ -2251,6 +2328,9 @@ def synthesize_timed_passage_sync(
             "words": meta["words"],
         }
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsSynthesisCancelledError("tts_timed_cancelled")
+
     sr = int(tts_engine.sample_rate)
     spoken_passage = (
         normalize_vietnamese_tts_text(text_nfc, expand_ranges_and_codes=True)
@@ -2270,6 +2350,8 @@ def synthesize_timed_passage_sync(
     chunk_spans: list[tuple[str, float, float]] = []
 
     for idx, chunk_text in enumerate(chunks):
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsSynthesisCancelledError("tts_timed_cancelled")
         chunk_base_key = make_cache_key(
             voice_id=preset.voice_id,
             speed=1.0,
@@ -2293,6 +2375,9 @@ def synthesize_timed_passage_sync(
             )
             _base_wav_cache_put(chunk_base_key, raw_chunk, sr)
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsSynthesisCancelledError("tts_timed_cancelled")
+
         stretched = apply_speed_preserve_pitch(raw_chunk, norm_speed)
         rel_start_s, rel_end_s = _detect_chunk_speech_bounds(stretched, sr)
         chunk_offset_s = cursor_samples / float(sr)
@@ -2307,6 +2392,9 @@ def synthesize_timed_passage_sync(
             gap_samples = int(sr * gap_s)
             assembled.append(np.zeros(gap_samples, dtype=np.float32))
             cursor_samples += gap_samples
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsSynthesisCancelledError("tts_timed_cancelled")
 
     assembled.append(np.zeros(tail_samples, dtype=np.float32))
     full_wav = np.concatenate(assembled).astype(np.float32)
@@ -2344,15 +2432,13 @@ def synthesize_timed_passage_sync(
     }
 
 
-def synthesize_phonics_steps_sync(
-    tts_engine: Any,
+def _make_phonics_cache_key(
     steps: list[PhonicsStepRequestItem],
-    preset: LocalVoicePreset,
-    speed: float,
     *,
-    precision_override: str | None = None,
-    preferred_media_type: str = "audio/wav",
-) -> dict[str, Any]:
+    voice_id: str,
+    speed: float,
+    precision: str,
+) -> str:
     serialized_steps = json.dumps(
         [
             {
@@ -2364,13 +2450,56 @@ def synthesize_phonics_steps_sync(
         ],
         ensure_ascii=False,
     )
-    precision = precision_override or TTS_PRECISION
-    norm_speed = normalize_speed(speed)
-    key = make_cache_key(
-        voice_id=preset.voice_id,
-        speed=norm_speed,
+    return make_cache_key(
+        voice_id=voice_id,
+        speed=normalize_speed(speed),
         mode="phonics_steps",
         payload=serialized_steps,
+        precision=precision,
+    )
+
+
+def _build_phonics_response_from_wav(
+    wav_bytes: bytes,
+    *,
+    preset: LocalVoicePreset,
+    norm_speed: float,
+    duration_seconds: float,
+    step_timings: list[dict[str, Any]],
+    preferred_media_type: str,
+) -> dict[str, Any]:
+    out_bytes, out_media_type = encode_audio_bytes_for_media_type(
+        wav_bytes, preferred_media_type
+    )
+    return {
+        "audio_base64": base64.b64encode(out_bytes).decode("ascii"),
+        "media_type": out_media_type,
+        "provider": "local",
+        "voice_id": preset.voice_id,
+        "region": preset.region,
+        "model_version": TTS_MODEL_VERSION,
+        "speed": norm_speed,
+        "duration_seconds": float(duration_seconds),
+        "step_timings": step_timings,
+    }
+
+
+def synthesize_phonics_steps_sync(
+    tts_engine: Any,
+    steps: list[PhonicsStepRequestItem],
+    preset: LocalVoicePreset,
+    speed: float,
+    *,
+    precision_override: str | None = None,
+    preferred_media_type: str = "audio/wav",
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    precision = precision_override or TTS_PRECISION
+    norm_speed = normalize_speed(speed)
+    key = _make_phonics_cache_key(
+        steps,
+        voice_id=preset.voice_id,
+        speed=norm_speed,
         precision=precision,
     )
     wav_cache = TTS_CACHE_DIR / f"{key}.wav"
@@ -2378,20 +2507,17 @@ def synthesize_phonics_steps_sync(
     disk_hit = _read_disk_cache_entry(wav_cache, meta_cache)
     if disk_hit is not None:
         cached_wav, meta = disk_hit
-        out_bytes, out_media_type = encode_audio_bytes_for_media_type(
-            cached_wav, preferred_media_type
+        return _build_phonics_response_from_wav(
+            cached_wav,
+            preset=preset,
+            norm_speed=norm_speed,
+            duration_seconds=float(meta["duration_seconds"]),
+            step_timings=meta["step_timings"],
+            preferred_media_type=preferred_media_type,
         )
-        return {
-            "audio_base64": base64.b64encode(out_bytes).decode("ascii"),
-            "media_type": out_media_type,
-            "provider": "local",
-            "voice_id": preset.voice_id,
-            "region": preset.region,
-            "model_version": TTS_MODEL_VERSION,
-            "speed": norm_speed,
-            "duration_seconds": float(meta["duration_seconds"]),
-            "step_timings": meta["step_timings"],
-        }
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsSynthesisCancelledError("tts_phonics_cancelled")
 
     sr = int(tts_engine.sample_rate)
     lead_samples = int(sr * 0.08)
@@ -2400,6 +2526,8 @@ def synthesize_phonics_steps_sync(
     step_timings: list[dict[str, Any]] = []
 
     for idx, step in enumerate(steps):
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsSynthesisCancelledError("tts_phonics_cancelled")
         clean_step = (
             normalize_vietnamese_tts_text(
                 step.spoken_text,
@@ -2432,6 +2560,9 @@ def synthesize_phonics_steps_sync(
             )
             _base_wav_cache_put(step_base_key, raw_wav, sr)
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsSynthesisCancelledError("tts_phonics_cancelled")
+
         stretched = apply_speed_preserve_pitch(raw_wav, norm_speed)
         start_s = round(cursor_samples / sr, 3)
         end_s = round((cursor_samples + len(stretched)) / sr, 3)
@@ -2450,6 +2581,9 @@ def synthesize_phonics_steps_sync(
         assembled.append(np.zeros(pause_samples, dtype=np.float32))
         cursor_samples += pause_samples
 
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsSynthesisCancelledError("tts_phonics_cancelled")
+
     full_wav = np.concatenate(assembled).astype(np.float32)
     duration_seconds = round(float(len(full_wav) / sr), 3)
     wav_bytes = encode_wav_bytes(full_wav, sr)
@@ -2460,20 +2594,14 @@ def synthesize_phonics_steps_sync(
         {"duration_seconds": duration_seconds, "step_timings": step_timings},
     )
     prune_tts_cache_dir()
-    out_bytes, out_media_type = encode_audio_bytes_for_media_type(
-        wav_bytes, preferred_media_type
+    return _build_phonics_response_from_wav(
+        wav_bytes,
+        preset=preset,
+        norm_speed=norm_speed,
+        duration_seconds=duration_seconds,
+        step_timings=step_timings,
+        preferred_media_type=preferred_media_type,
     )
-    return {
-        "audio_base64": base64.b64encode(out_bytes).decode("ascii"),
-        "media_type": out_media_type,
-        "provider": "local",
-        "voice_id": preset.voice_id,
-        "region": preset.region,
-        "model_version": TTS_MODEL_VERSION,
-        "speed": norm_speed,
-        "duration_seconds": duration_seconds,
-        "step_timings": step_timings,
-    }
 
 
 @app.get("/health")
@@ -2568,6 +2696,37 @@ def _float32_to_pcm16_bytes(wav: np.ndarray) -> bytes:
     return (clipped * 32767.0).astype("<i2").tobytes()
 
 
+async def _is_request_disconnected(request: Request) -> bool:
+    checker = getattr(request, "is_disconnected", None)
+    if not callable(checker):
+        return False
+    try:
+        res = checker()
+        if asyncio.iscoroutine(res) or hasattr(res, "__await__"):
+            return bool(await res)
+        return bool(res)
+    except Exception:
+        return False
+
+
+async def _watch_client_disconnect(
+    request: Request,
+    cancel_event: threading.Event,
+    *,
+    poll_interval: float = 0.08,
+) -> None:
+    try:
+        while not cancel_event.is_set():
+            if await _is_request_disconnected(request):
+                cancel_event.set()
+                return
+            await asyncio.sleep(poll_interval)
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        return
+
+
 @app.post("/tts", dependencies=[Depends(require_voice_worker_token)])
 async def post_tts(req: TtsSynthesisRequest, request: Request) -> Response:
     await _ensure_capability_loaded("tts")
@@ -2575,11 +2734,16 @@ async def post_tts(req: TtsSynthesisRequest, request: Request) -> Response:
     text_nfc = normalize_nfc_text(req.text)
     speed = normalize_speed(req.speed)
     word_count = len(WORD_TOKEN_RE.findall(text_nfc))
-    use_crisp_temp = bool(req.word_sample or word_count <= 3)
-    cache_mode = "word" if use_crisp_temp else "sentence"
+    is_phonics_step = bool(req.phonics_step)
+    use_crisp_temp = bool(is_phonics_step or req.word_sample or word_count <= 3)
+    cache_mode = (
+        "phonics_step"
+        if is_phonics_step
+        else ("word" if use_crisp_temp else "sentence")
+    )
     tts_engine, used_precision = runtime.select_tts_engine(
         word_sample=bool(req.word_sample),
-        is_phonics=False,
+        is_phonics=is_phonics_step,
         word_count=word_count,
     )
     preferred_media_type = resolve_preferred_audio_media_type(
@@ -2631,6 +2795,7 @@ async def post_tts(req: TtsSynthesisRequest, request: Request) -> Response:
                 preset,
                 speed,
                 req.word_sample,
+                phonics_step=is_phonics_step,
                 precision_override=used_precision,
                 event_loop=asyncio.get_running_loop(),
             )
@@ -2683,6 +2848,16 @@ async def post_tts_timed(req: TtsSynthesisRequest, request: Request) -> dict[str
         request.headers.get("accept"), req.audio_format
     )
 
+    if await _is_request_disconnected(request):
+        raise HTTPException(
+            status_code=499,
+            detail={
+                "code": "TTS_CLIENT_DISCONNECTED",
+                "message": "Yêu cầu đọc đã bị hủy do ngắt kết nối.",
+            },
+        )
+
+    runtime.tts_waiters += 1
     try:
         await asyncio.wait_for(
             runtime.tts_semaphore.acquire(), timeout=QUEUE_WAIT_SECONDS
@@ -2696,18 +2871,46 @@ async def post_tts_timed(req: TtsSynthesisRequest, request: Request) -> dict[str
                 "message": "Bộ đọc giọng nói trên máy đang bận xử lý câu trước.",
             },
         ) from exc
+    finally:
+        runtime.tts_waiters = max(0, runtime.tts_waiters - 1)
 
     runtime.active_tts_jobs += 1
+    cancel_event = threading.Event()
+    watcher: asyncio.Task[None] | None = None
     try:
-        result = await asyncio.to_thread(
-            synthesize_timed_passage_sync,
-            tts_engine,
-            text_nfc,
-            preset,
-            speed,
-            precision_override=used_precision,
-            preferred_media_type=preferred_media_type,
-        )
+        if await _is_request_disconnected(request):
+            raise HTTPException(
+                status_code=499,
+                detail={
+                    "code": "TTS_CLIENT_DISCONNECTED",
+                    "message": "Yêu cầu đọc đã bị hủy do ngắt kết nối.",
+                },
+            )
+        watcher = asyncio.create_task(_watch_client_disconnect(request, cancel_event))
+        try:
+            result = await asyncio.to_thread(
+                synthesize_timed_passage_sync,
+                tts_engine,
+                text_nfc,
+                preset,
+                speed,
+                precision_override=used_precision,
+                preferred_media_type=preferred_media_type,
+                cancel_event=cancel_event,
+            )
+        except TtsSynthesisCancelledError:
+            logger.info(
+                "tts_timed_cancelled_disconnect voice=%s region=%s",
+                preset.voice_id,
+                preset.region,
+            )
+            raise HTTPException(
+                status_code=499,
+                detail={
+                    "code": "TTS_CLIENT_DISCONNECTED",
+                    "message": "Yêu cầu đọc đã bị hủy do ngắt kết nối.",
+                },
+            ) from None
         logger.info(
             "tts_timed_ok voice=%s region=%s speed=%.2f words=%d duration_s=%.3f",
             preset.voice_id,
@@ -2718,6 +2921,13 @@ async def post_tts_timed(req: TtsSynthesisRequest, request: Request) -> dict[str
         )
         return result
     finally:
+        cancel_event.set()
+        if watcher is not None:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
         runtime.active_tts_jobs -= 1
         runtime.tts_semaphore.release()
 
@@ -2735,7 +2945,64 @@ async def post_tts_phonics(req: PhonicsSynthesisRequest, request: Request) -> di
     preferred_media_type = resolve_preferred_audio_media_type(
         request.headers.get("accept"), req.audio_format
     )
+    cache_key = _make_phonics_cache_key(
+        req.steps,
+        voice_id=preset.voice_id,
+        speed=speed,
+        precision=used_precision,
+    )
 
+    # 1) In-memory encoded LRU hit (<5ms, zero PyAV re-encode, NEVER blocks on tts_semaphore)
+    mem_hit = _phonics_mem_cache_get(cache_key, preferred_media_type)
+    if mem_hit is not None:
+        logger.info(
+            "tts_phonics_mem_cache_hit voice=%s region=%s speed=%.2f steps=%d duration_s=%.3f",
+            preset.voice_id,
+            preset.region,
+            speed,
+            len(req.steps),
+            float(mem_hit.get("duration_seconds") or 0.0),
+        )
+        return mem_hit
+
+    # 2) Disk cache hit BEFORE tts_semaphore so cached phonics never waits behind /tts/timed
+    wav_cache = TTS_CACHE_DIR / f"{cache_key}.wav"
+    meta_cache = TTS_CACHE_DIR / f"{cache_key}.json"
+    disk_hit = await asyncio.to_thread(_read_disk_cache_entry, wav_cache, meta_cache)
+    if disk_hit is not None:
+        cached_wav, meta = disk_hit
+        step_timings = meta.get("step_timings")
+        if isinstance(step_timings, list):
+            result = await asyncio.to_thread(
+                _build_phonics_response_from_wav,
+                cached_wav,
+                preset=preset,
+                norm_speed=speed,
+                duration_seconds=float(meta["duration_seconds"]),
+                step_timings=step_timings,
+                preferred_media_type=preferred_media_type,
+            )
+            _phonics_mem_cache_put(cache_key, preferred_media_type, result)
+            logger.info(
+                "tts_phonics_disk_cache_hit voice=%s region=%s speed=%.2f steps=%d duration_s=%.3f",
+                preset.voice_id,
+                preset.region,
+                speed,
+                len(req.steps),
+                float(result.get("duration_seconds") or 0.0),
+            )
+            return result
+
+    if await _is_request_disconnected(request):
+        raise HTTPException(
+            status_code=499,
+            detail={
+                "code": "TTS_CLIENT_DISCONNECTED",
+                "message": "Yêu cầu đánh vần đã bị hủy do ngắt kết nối.",
+            },
+        )
+
+    runtime.tts_waiters += 1
     try:
         await asyncio.wait_for(
             runtime.tts_semaphore.acquire(), timeout=QUEUE_WAIT_SECONDS
@@ -2749,18 +3016,51 @@ async def post_tts_phonics(req: PhonicsSynthesisRequest, request: Request) -> di
                 "message": "Bộ đánh vần trên máy đang bận xử lý câu trước.",
             },
         ) from exc
+    finally:
+        runtime.tts_waiters = max(0, runtime.tts_waiters - 1)
 
     runtime.active_tts_jobs += 1
+    cancel_event = threading.Event()
+    watcher: asyncio.Task[None] | None = None
     try:
-        result = await asyncio.to_thread(
-            synthesize_phonics_steps_sync,
-            tts_engine,
-            req.steps,
-            preset,
-            speed,
-            precision_override=used_precision,
-            preferred_media_type=preferred_media_type,
-        )
+        # Re-check memory cache in case another concurrent request just populated it
+        mem_hit = _phonics_mem_cache_get(cache_key, preferred_media_type)
+        if mem_hit is not None:
+            return mem_hit
+        if await _is_request_disconnected(request):
+            raise HTTPException(
+                status_code=499,
+                detail={
+                    "code": "TTS_CLIENT_DISCONNECTED",
+                    "message": "Yêu cầu đánh vần đã bị hủy do ngắt kết nối.",
+                },
+            )
+        watcher = asyncio.create_task(_watch_client_disconnect(request, cancel_event))
+        try:
+            result = await asyncio.to_thread(
+                synthesize_phonics_steps_sync,
+                tts_engine,
+                req.steps,
+                preset,
+                speed,
+                precision_override=used_precision,
+                preferred_media_type=preferred_media_type,
+                cancel_event=cancel_event,
+            )
+        except TtsSynthesisCancelledError:
+            logger.info(
+                "tts_phonics_cancelled_disconnect voice=%s region=%s",
+                preset.voice_id,
+                preset.region,
+            )
+            raise HTTPException(
+                status_code=499,
+                detail={
+                    "code": "TTS_CLIENT_DISCONNECTED",
+                    "message": "Yêu cầu đánh vần đã bị hủy do ngắt kết nối.",
+                },
+            ) from None
+        _phonics_mem_cache_put(cache_key, preferred_media_type, result)
         logger.info(
             "tts_phonics_ok voice=%s region=%s speed=%.2f steps=%d duration_s=%.3f",
             preset.voice_id,
@@ -2771,6 +3071,13 @@ async def post_tts_phonics(req: PhonicsSynthesisRequest, request: Request) -> di
         )
         return result
     finally:
+        cancel_event.set()
+        if watcher is not None:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
         runtime.active_tts_jobs -= 1
         runtime.tts_semaphore.release()
 

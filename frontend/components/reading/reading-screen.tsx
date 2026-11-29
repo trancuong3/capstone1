@@ -1698,6 +1698,54 @@ function ReadingSessionScreen({
     page?.words,
   ]);
 
+  const prefetchPhonics = speechPlayer.prefetchPhonics;
+  const speechPlayerIsPlaying = speechPlayer.isPlaying;
+  const speechPlayerState = speechPlayer.state;
+  useEffect(() => {
+    if (
+      typeof prefetchPhonics !== "function" ||
+      !page?.words?.length ||
+      !currentWordId ||
+      speechPlayerIsPlaying ||
+      speechPlayerState === "loading"
+    ) {
+      return;
+    }
+    const focusedWord = page.words.find((w) => w.word_id === currentWordId);
+    if (!focusedWord?.text) return;
+    const plan = buildPhonicsLesson(focusedWord.text);
+    if (!plan.supported) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      void prefetchPhonics(plan, {
+        bookId: activeCacheBookId,
+        pageId: page.page_id ?? activeCachePageId,
+        pageRevisionId: page.page_revision_id ?? activeCachePageRevisionId,
+        isPrivateBook: activeCacheIsPrivate,
+        signal: controller.signal,
+      });
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    activeCacheBookId,
+    activeCacheIsPrivate,
+    activeCachePageId,
+    activeCachePageRevisionId,
+    currentWordId,
+    page?.page_id,
+    page?.page_revision_id,
+    page?.words,
+    prefetchPhonics,
+    speechPlayerIsPlaying,
+    speechPlayerState,
+  ]);
+
   const retryPendingRetryEventRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
@@ -3728,11 +3776,20 @@ function ReadingSessionScreen({
   ): Promise<void> {
     const resumeRetryAfter = Boolean(options?.resumeRetryAfter);
     if (listeningStopRef.current) {
-      if (resumeRetryAfter && retryModeRef.current && mountedRef.current) {
-        retryProcessingRef.current = false;
-        setRetryFeedback("waiting");
+      if (!allowInterrupt) {
+        if (resumeRetryAfter && retryModeRef.current && mountedRef.current) {
+          retryProcessingRef.current = false;
+          setRetryFeedback("waiting");
+        }
+        return;
       }
-      return;
+      await Promise.race([
+        listeningStopRef.current.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 150);
+        }),
+      ]);
+      if (!mountedRef.current) return;
     }
     if (assistantAudioPendingRef.current && !allowInterrupt) {
       if (resumeRetryAfter && retryModeRef.current && mountedRef.current) {
@@ -3772,6 +3829,15 @@ function ReadingSessionScreen({
     }
 
     let plan = buildPhonicsLesson(target.text);
+    if (plan.supported) {
+      void speechPlayer.prefetchPhonics?.(plan, {
+        bookId: activeCacheBookId,
+        pageId: capturePage?.page_id ?? activeCachePageId,
+        pageRevisionId:
+          capturePage?.page_revision_id ?? activeCachePageRevisionId,
+        isPrivateBook: activeCacheIsPrivate,
+      });
+    }
     clearPhonicsAutoHideTimer();
     setCompanionBubble(null);
     setActivePhonicsLesson({ wordId: target.word_id, plan });
@@ -3847,7 +3913,7 @@ function ReadingSessionScreen({
         },
         true,
         false,
-        wasListening,
+        !allowInterrupt && wasListening,
       );
       if (!isCurrent()) return;
       lastFailedTtsActionRef.current = null;
@@ -10202,6 +10268,9 @@ function ReadingSessionScreen({
                   isListeningRetry={isMicRecording}
                   isPlayingPhonics={isPlayingPhonicsLesson}
                   isPlayingWord={isReadingWord}
+                  isPreparing={
+                    isPlayingPhonicsLesson && speechPlayer.state === "loading"
+                  }
                   lesson={activePhonicsLesson.plan}
                   onPlayPhonics={handleSpellCurrentWord}
                   onPlayWord={

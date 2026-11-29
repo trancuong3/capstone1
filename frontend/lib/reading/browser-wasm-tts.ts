@@ -82,6 +82,57 @@ export interface BrowserWasmPhonicsResult extends BrowserWasmSynthesizeResult {
   readonly stepTimings: readonly PhonicsStepTiming[];
 }
 
+export interface BrowserWasmPhonicsStepEvent {
+  readonly stepIndex: number;
+  readonly sequenceIndex: number;
+  readonly totalSteps: number;
+  readonly wavBuffer: ArrayBuffer;
+  readonly sampleRate: number;
+  readonly durationSeconds: number;
+  readonly pauseAfterMs: number;
+  readonly synthMs: number;
+  readonly gender: VoiceGender;
+}
+
+export const DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS: readonly string[] = [
+  "huyền",
+  "sắc",
+  "hỏi",
+  "ngã",
+  "nặng",
+  "a",
+  "ă",
+  "â",
+  "e",
+  "ê",
+  "i",
+  "o",
+  "ô",
+  "ơ",
+  "u",
+  "ư",
+  "bờ",
+  "cờ",
+  "dờ",
+  "đờ",
+  "gờ",
+  "hờ",
+  "lờ",
+  "mờ",
+  "nờ",
+  "nhờ",
+  "phờ",
+  "rờ",
+  "sờ",
+  "tờ",
+  "thờ",
+  "trờ",
+  "vờ",
+  "chờ",
+  "khờ",
+  "ngờ",
+];
+
 export function normalizePhonicsSpeechTextForTts(rawText: string): string {
   const cleaned = rawText
     .normalize("NFC")
@@ -301,8 +352,17 @@ function raceWithSignalAndTimeout<T>(
 interface PendingTtsJob {
   readonly resolve: (value: unknown) => void;
   readonly reject: (reason: unknown) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout>;
+  readonly resetTimer?: () => void;
+  readonly onPhonicsStep?: (step: BrowserWasmPhonicsStepEvent) => void;
   readonly cleanup?: () => void;
+}
+
+interface ActivePhonicsWarmup {
+  readonly id: string;
+  readonly key: string;
+  readonly promise: Promise<void>;
+  readonly cancel: () => void;
 }
 
 export class BrowserWasmTtsClient {
@@ -311,6 +371,8 @@ export class BrowserWasmTtsClient {
   private readonly pendingInits = new Map<VoiceGender, Promise<void>>();
   private reqCounter = 0;
   private readonly pending = new Map<string, PendingTtsJob>();
+  private activeWarmup: ActivePhonicsWarmup | null = null;
+  private readonly completedWarmupKeys = new Set<string>();
   private readonly progressListeners = new Set<
     (event: WasmTtsProgressEvent) => void
   >();
@@ -319,6 +381,13 @@ export class BrowserWasmTtsClient {
     if (!this.worker || this.readyGenders.size === 0) return false;
     if (gender) return this.readyGenders.has(gender);
     return true;
+  }
+
+  private cancelActiveWarmup(): void {
+    const active = this.activeWarmup;
+    if (!active) return;
+    this.activeWarmup = null;
+    active.cancel();
   }
 
   private syncReadyGenders(
@@ -369,6 +438,12 @@ export class BrowserWasmTtsClient {
         durationSeconds?: number;
         synthMs?: number;
         stepTimings?: readonly PhonicsStepTiming[];
+        stepIndex?: number;
+        sequenceIndex?: number;
+        totalSteps?: number;
+        pauseAfterMs?: number;
+        warmedCount?: number;
+        completed?: boolean;
         wavBuffer?: ArrayBuffer;
         message?: string;
       };
@@ -400,11 +475,44 @@ export class BrowserWasmTtsClient {
       if (!msg.id) return;
       const job = this.pending.get(msg.id);
       if (!job) return;
+      if (msg.type === "phonics_step") {
+        job.resetTimer?.();
+        const resolvedGender: VoiceGender =
+          msg.gender === "male" ? "male" : "female";
+        this.syncReadyGenders(msg.readyGenders, resolvedGender);
+        if (msg.wavBuffer && job.onPhonicsStep) {
+          try {
+            job.onPhonicsStep({
+              stepIndex:
+                typeof msg.stepIndex === "number"
+                  ? msg.stepIndex
+                  : (msg.sequenceIndex ?? 0),
+              sequenceIndex:
+                typeof msg.sequenceIndex === "number" ? msg.sequenceIndex : 0,
+              totalSteps:
+                typeof msg.totalSteps === "number" ? msg.totalSteps : 0,
+              wavBuffer: msg.wavBuffer,
+              sampleRate: msg.sampleRate ?? 22050,
+              durationSeconds: msg.durationSeconds ?? 0,
+              pauseAfterMs:
+                typeof msg.pauseAfterMs === "number" ? msg.pauseAfterMs : 380,
+              synthMs: msg.synthMs ?? 0,
+              gender: resolvedGender,
+            });
+          } catch {
+            // Ignore consumer callback errors so worker stream stays healthy
+          }
+        }
+        return;
+      }
       this.pending.delete(msg.id);
       clearTimeout(job.timer);
       job.cleanup?.();
       if (msg.type === "error") {
         job.reject(new Error(msg.message ?? "WASM TTS failed"));
+      } else if (msg.type === "phonics_stream_done") {
+        this.syncReadyGenders(msg.readyGenders, msg.gender);
+        job.resolve(undefined);
       } else if (msg.type === "phonics_result" && msg.wavBuffer) {
         const resolvedGender: VoiceGender =
           msg.gender === "male" ? "male" : "female";
@@ -447,6 +555,8 @@ export class BrowserWasmTtsClient {
       }
       this.readyGenders.clear();
       this.pendingInits.clear();
+      this.activeWarmup = null;
+      this.completedWarmupKeys.clear();
       this.failAllPending(failure);
     };
     this.worker = worker;
@@ -568,6 +678,7 @@ export class BrowserWasmTtsClient {
       onProgress?: (event: WasmTtsProgressEvent) => void;
     } = {},
   ): Promise<BrowserWasmSynthesizeResult> {
+    this.cancelActiveWarmup();
     const gender: VoiceGender = options.gender === "male" ? "male" : "female";
     const synthTimeoutMs = options.timeoutMs ?? 20_000;
     const initTimeoutMs =
@@ -579,6 +690,7 @@ export class BrowserWasmTtsClient {
       timeoutMs: initTimeoutMs,
       onProgress: options.onProgress,
     });
+    this.cancelActiveWarmup();
 
     const normalizedText = normalizePhonicsSpeechTextForTts(text);
     return this.postRequest<BrowserWasmSynthesizeResult>(
@@ -611,6 +723,7 @@ export class BrowserWasmTtsClient {
       onProgress?: (event: WasmTtsProgressEvent) => void;
     } = {},
   ): Promise<BrowserWasmPhonicsResult> {
+    this.cancelActiveWarmup();
     const gender: VoiceGender = options.gender === "male" ? "male" : "female";
     const synthTimeoutMs = options.timeoutMs ?? 25_000;
     const initTimeoutMs =
@@ -622,6 +735,7 @@ export class BrowserWasmTtsClient {
       timeoutMs: initTimeoutMs,
       onProgress: options.onProgress,
     });
+    this.cancelActiveWarmup();
 
     const normalizedSteps = steps.map((step, idx) => ({
       index: typeof step.index === "number" ? step.index : idx,
@@ -643,11 +757,240 @@ export class BrowserWasmTtsClient {
     );
   }
 
+  async synthesizePhonicsStream(
+    steps: readonly {
+      readonly index: number;
+      readonly kind?: string;
+      readonly spokenText: string;
+      readonly pauseAfterMs: number;
+    }[],
+    options: {
+      gender?: VoiceGender;
+      region?: VoiceRegion;
+      speed?: number;
+      signal?: AbortSignal;
+      stepTimeoutMs?: number;
+      initTimeoutMs?: number;
+      priority?: "high" | "low";
+      onStepReady: (step: BrowserWasmPhonicsStepEvent) => void;
+      onProgress?: (event: WasmTtsProgressEvent) => void;
+    },
+  ): Promise<void> {
+    if (options.signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const gender: VoiceGender = options.gender === "male" ? "male" : "female";
+    const priority: "high" | "low" =
+      options.priority === "low" ? "low" : "high";
+    const stepTimeoutMs = options.stepTimeoutMs ?? 15_000;
+    const initTimeoutMs =
+      options.initTimeoutMs ?? Math.max(stepTimeoutMs, 60_000);
+
+    if (priority !== "low") {
+      this.cancelActiveWarmup();
+    }
+
+    await this.init({
+      gender,
+      signal: options.signal,
+      timeoutMs: initTimeoutMs,
+      onProgress: options.onProgress,
+    });
+
+    if (options.signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    if (priority !== "low") {
+      this.cancelActiveWarmup();
+    }
+
+    const normalizedSteps = steps.map((step, idx) => ({
+      index: typeof step.index === "number" ? step.index : idx,
+      kind: step.kind ?? "step",
+      spokenText: normalizePhonicsSpeechTextForTts(step.spokenText),
+      pauseAfterMs: step.pauseAfterMs,
+    }));
+
+    const worker = this.ensureWorker();
+    const id = `wasm_tts_${++this.reqCounter}`;
+    const signal = options.signal;
+
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        const activeJob = this.pending.get(id);
+        if (!activeJob) return;
+        this.pending.delete(id);
+        clearTimeout(activeJob.timer);
+        try {
+          worker.postMessage({ type: "cancel", id });
+        } catch {
+          // Ignore
+        }
+        reject(new DOMException("Aborted", "AbortError"));
+      };
+
+      const scheduleStepTimer = (): ReturnType<typeof setTimeout> =>
+        setTimeout(() => {
+          if (!this.pending.has(id)) return;
+          this.pending.delete(id);
+          signal?.removeEventListener("abort", onAbort);
+          try {
+            worker.postMessage({ type: "cancel", id });
+          } catch {
+            // Ignore
+          }
+          reject(new Error("WASM TTS phonics step timed out"));
+        }, stepTimeoutMs);
+
+      const job: PendingTtsJob = {
+        resolve: () => resolve(),
+        reject,
+        timer: scheduleStepTimer(),
+        resetTimer: () => {
+          clearTimeout(job.timer);
+          job.timer = scheduleStepTimer();
+        },
+        onPhonicsStep: options.onStepReady,
+        cleanup: () => signal?.removeEventListener("abort", onAbort),
+      };
+
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, job);
+      worker.postMessage({
+        type: "synthesize_phonics_stream",
+        id,
+        steps: normalizedSteps,
+        gender,
+        region: options.region ?? "north",
+        speed: options.speed ?? 1.0,
+        priority,
+      });
+    });
+  }
+
+  async warmPhonicsUnits(
+    units: readonly string[] = DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS,
+    options: {
+      gender?: VoiceGender;
+      region?: VoiceRegion;
+      speed?: number;
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<void> {
+    if (options.signal?.aborted) {
+      return;
+    }
+    const gender: VoiceGender = options.gender === "male" ? "male" : "female";
+    if (!this.isReady(gender) || !this.worker) {
+      return;
+    }
+    const normalizedUnits = Array.from(
+      new Set(
+        units
+          .map((u) => String(u || "").normalize("NFC").trim())
+          .filter(Boolean),
+      ),
+    );
+    if (normalizedUnits.length === 0) {
+      return;
+    }
+    const region: VoiceRegion = options.region ?? "north";
+    const speedRaw = Number(options.speed);
+    const speed =
+      Number.isFinite(speedRaw) && speedRaw >= 0.65 && speedRaw <= 1.5
+        ? speedRaw
+        : 1.0;
+    const key = `${gender}|${region}|${speed.toFixed(2)}|${normalizedUnits.join(",")}`;
+    if (this.completedWarmupKeys.has(key)) {
+      return;
+    }
+    if (this.activeWarmup) {
+      if (this.activeWarmup.key === key) {
+        return this.activeWarmup.promise;
+      }
+      this.cancelActiveWarmup();
+    }
+
+    const worker = this.worker;
+    const id = `wasm_tts_${++this.reqCounter}`;
+    const signal = options.signal;
+
+    let cancelWarmup = () => {};
+    const promise = new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (completed: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (this.activeWarmup?.id === id) {
+          this.activeWarmup = null;
+        }
+        if (completed) {
+          this.completedWarmupKeys.add(key);
+        }
+        resolve();
+      };
+
+      const cancelNow = () => {
+        const activeJob = this.pending.get(id);
+        if (activeJob) {
+          this.pending.delete(id);
+          clearTimeout(activeJob.timer);
+          activeJob.cleanup?.();
+        }
+        try {
+          worker.postMessage({ type: "cancel", id });
+        } catch {
+          // Ignore
+        }
+        finish(false);
+      };
+      cancelWarmup = cancelNow;
+
+      const onAbort = () => cancelNow();
+      const timer = setTimeout(() => cancelNow(), 120_000);
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      this.pending.set(id, {
+        resolve: (res) => {
+          const rec = res as { completed?: boolean } | undefined;
+          finish(rec?.completed !== false);
+        },
+        reject: () => finish(false),
+        timer,
+        cleanup: () => signal?.removeEventListener("abort", onAbort),
+      });
+
+      try {
+        worker.postMessage({
+          type: "warm_phonics_units",
+          id,
+          units: normalizedUnits,
+          gender,
+          region,
+          speed,
+        });
+      } catch {
+        cancelNow();
+      }
+    });
+
+    this.activeWarmup = {
+      id,
+      key,
+      promise,
+      cancel: cancelWarmup,
+    };
+
+    return promise;
+  }
+
   dispose(): void {
     const worker = this.worker;
     this.worker = null;
     this.readyGenders.clear();
     this.pendingInits.clear();
+    this.activeWarmup = null;
+    this.completedWarmupKeys.clear();
     this.failAllPending(new DOMException("Disposed", "AbortError"));
     if (worker) {
       try {

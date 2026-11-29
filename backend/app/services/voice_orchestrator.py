@@ -820,6 +820,7 @@ class VoiceOrchestrator:
         requested_voice_id: str | None = None,
         speed: float = 1.0,
         word_sample: bool = False,
+        phonics_step: bool = False,
         policy: VoicePolicyContext | None = None,
         db: Any = None,
         background_tasks: Any = None,
@@ -834,8 +835,12 @@ class VoiceOrchestrator:
             self._validate_google_tts_allowed(ctx)
 
         normalized_text = canonical_tts_text(text)
-        cache_svc, cache_target = await self._resolve_cache_target(
-            db, ctx, normalized_text=normalized_text
+        cache_svc, cache_target = (
+            (None, None)
+            if phonics_step
+            else await self._resolve_cache_target(
+                db, ctx, normalized_text=normalized_text
+            )
         )
 
         scope_key = (
@@ -850,6 +855,7 @@ class VoiceOrchestrator:
             voice_id,
             round(float(speed), 2),
             bool(word_sample),
+            bool(phonics_step),
             normalized_text,
             scope_key,
             ctx.audio_format or ctx.accept or "",
@@ -931,14 +937,19 @@ class VoiceOrchestrator:
 
             # Local voice locked: NEVER switch to Google or to another local voice!
             try:
+                local_kwargs: dict[str, Any] = {
+                    "text": text,
+                    "voice_id": voice_id,
+                    "speed": speed,
+                    "word_sample": word_sample,
+                    **self._audio_negotiation_kwargs(ctx),
+                }
+                if phonics_step and self._fn_accepts_kwarg(
+                    self.local.synthesize, "phonics_step"
+                ):
+                    local_kwargs["phonics_step"] = True
                 audio = await _call_local_with_busy_retry(
-                    lambda: self.local.synthesize(
-                        text=text,
-                        voice_id=voice_id,
-                        speed=speed,
-                        word_sample=word_sample,
-                        **self._audio_negotiation_kwargs(ctx),
-                    )
+                    lambda: self.local.synthesize(**local_kwargs)
                 )
                 if (
                     cache_svc is not None

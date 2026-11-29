@@ -1146,6 +1146,7 @@ class LocalVoiceProvider:
         voice_id: str | None = None,
         speed: float = 1.0,
         word_sample: bool = False,
+        phonics_step: bool = False,
         accept: str | None = None,
         audio_format: str | None = None,
     ) -> LocalSynthesizedAudio:
@@ -1156,6 +1157,8 @@ class LocalVoiceProvider:
             "speed": speed,
             "word_sample": word_sample,
         }
+        if phonics_step:
+            body["phonics_step"] = True
         if audio_format:
             body["audio_format"] = audio_format
         extra_headers = {"Accept": accept} if accept else None

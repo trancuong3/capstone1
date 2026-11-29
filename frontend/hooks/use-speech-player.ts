@@ -45,6 +45,10 @@ export interface SpeechPlayer {
     lesson: SupportedPhonicsLessonPlan,
     options?: PhonicsPlayOptions,
   ): Promise<void>;
+  prefetchPhonics?(
+    lesson: SupportedPhonicsLessonPlan,
+    options?: PhonicsPlayOptions,
+  ): Promise<void>;
   playWithWordTimings(
     words: readonly string[],
     options: WordTimedPlayOptions,
@@ -101,6 +105,13 @@ export function useSpeechPlayer(): SpeechPlayer {
           : Promise.reject(
               new DOMException("Audio player is not ready", "AbortError"),
             ),
+      prefetchPhonics: (
+        lesson: SupportedPhonicsLessonPlan,
+        options?: PhonicsPlayOptions,
+      ) =>
+        mounted.current
+          ? player.prefetchPhonics(lesson, options)
+          : Promise.resolve(),
       playWithWordTimings: (
         words: readonly string[],
         options: WordTimedPlayOptions,

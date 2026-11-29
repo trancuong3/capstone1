@@ -548,6 +548,16 @@ export function DifficultWordPracticePanel({
   const phonicsLesson: PhonicsLessonPlan = staticPhonicsLesson.supported
     ? staticPhonicsLesson
     : (resolvedAiForWord?.plan ?? staticPhonicsLesson);
+  const corePhonicsLesson = useMemo<SupportedPhonicsLessonPlan | null>(() => {
+    if (!phonicsLesson.supported) return null;
+    const coreSteps = phonicsLesson.steps.filter(
+      (s) => s.kind !== "context_phrase",
+    );
+    if (!coreSteps.length || coreSteps.length === phonicsLesson.steps.length) {
+      return phonicsLesson;
+    }
+    return { ...phonicsLesson, steps: coreSteps };
+  }, [phonicsLesson]);
   const wordIndexInQueue = useMemo(
     () =>
       words.findIndex((item) => item.normalized_word === word.normalized_word),
@@ -702,6 +712,31 @@ export function DifficultWordPracticePanel({
     word.display_text,
   ]);
 
+  const prefetchPhonics = speechPlayer.prefetchPhonics;
+  useEffect(() => {
+    if (typeof prefetchPhonics !== "function" || !corePhonicsLesson) return;
+    const controller = new AbortController();
+    void prefetchPhonics(corePhonicsLesson, {
+      bypassSessionLock: true,
+      bookId: primarySource?.book_id ?? null,
+      pageId: primarySource?.page_id ?? null,
+      pageRevisionId: primarySource?.page_revision_id ?? null,
+      isPrivateBook: isPrivateBookSource,
+      cacheScope: isPrivateBookSource ? "PRIVATE" : "COACHING",
+      signal: controller.signal,
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [
+    corePhonicsLesson,
+    isPrivateBookSource,
+    prefetchPhonics,
+    primarySource?.book_id,
+    primarySource?.page_id,
+    primarySource?.page_revision_id,
+  ]);
+
   const playCue = useCallback(
     async (
       text: string,
@@ -829,9 +864,51 @@ export function DifficultWordPracticePanel({
         performance.now(),
       );
       try {
+        const awaitWithFirstAudioDeadline = async (
+          startPlay: (onFirstAudio: () => void) => Promise<void>,
+          ttfaTimeoutMs: number,
+        ): Promise<void> => {
+          let firstAudioStarted = false;
+          let timerId: number | null = null;
+          let rejectTimeout!: (error: Error) => void;
+          const timeoutPromise = new Promise<never>((_resolve, reject) => {
+            rejectTimeout = reject;
+          });
+          timeoutPromise.catch(() => undefined);
+
+          const clearTtfaTimer = () => {
+            if (timerId !== null) {
+              window.clearTimeout(timerId);
+              timerId = null;
+            }
+          };
+
+          timerId = window.setTimeout(() => {
+            if (!firstAudioStarted) {
+              const timeoutError = new Error(
+                "Phonics time-to-first-audio timed out",
+              );
+              timeoutError.name = "TimeoutError";
+              rejectTimeout(timeoutError);
+            }
+          }, ttfaTimeoutMs);
+
+          const onFirstAudio = () => {
+            firstAudioStarted = true;
+            clearTtfaTimer();
+          };
+
+          const playPromise = startPlay(onFirstAudio);
+          try {
+            await Promise.race([playPromise, timeoutPromise]);
+          } finally {
+            clearTtfaTimer();
+          }
+        };
+
         if (typeof speechPlayer.playPhonicsLesson === "function") {
-          await withRequestDeadline(
-            () =>
+          await awaitWithFirstAudioDeadline(
+            (onFirstAudio) =>
               speechPlayer.playPhonicsLesson(phonicsLesson, {
                 bypassSessionLock: true,
                 bookId: primarySource?.book_id ?? null,
@@ -839,6 +916,9 @@ export function DifficultWordPracticePanel({
                 pageRevisionId: primarySource?.page_revision_id ?? null,
                 isPrivateBook: isPrivateBookSource,
                 cacheScope: isPrivateBookSource ? "PRIVATE" : "CATALOG",
+                onPlay: () => {
+                  onFirstAudio();
+                },
                 onStepChange: (idx) => {
                   if (
                     mountedRef.current &&
@@ -848,7 +928,6 @@ export function DifficultWordPracticePanel({
                   }
                 },
               }),
-            undefined,
             CUE_TIMEOUT_MS * 2,
           );
         } else {
@@ -2631,6 +2710,7 @@ export function DifficultWordPracticePanel({
           isListeningRetry={flowState === "LISTENING"}
           isPlayingPhonics={isPlayingPhonics}
           isPlayingWord={speechPlayer.isPlaying && !isPlayingPhonics}
+          isPreparing={isPlayingPhonics && speechPlayer.state === "loading"}
           lesson={phonicsLesson}
           onPlayPhonics={handlePlayPhonics}
           onPlayWord={() => void handlePlaySample()}

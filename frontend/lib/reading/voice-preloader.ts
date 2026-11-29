@@ -18,6 +18,7 @@ import {
   type WasmSttProgressEvent,
 } from "@/lib/reading/browser-wasm-stt";
 import {
+  DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS,
   detectBrowserWasmTtsSupport,
   getBrowserWasmTtsClient,
   type WasmTtsProgressEvent,
@@ -357,6 +358,22 @@ function startWasmSttWarmup(): Promise<boolean> {
   return wasmInitPromise;
 }
 
+function triggerWasmPhonicsUnitWarmup(
+  client: ReturnType<typeof getBrowserWasmTtsClient>,
+  resolvedGender: VoiceGender,
+): void {
+  if (typeof client.warmPhonicsUnits !== "function") {
+    return;
+  }
+  void client
+    .warmPhonicsUnits(DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS, {
+      gender: resolvedGender,
+      region: getVoicePolicyPreferences().region,
+      speed: getSpeechPreferences().speed,
+    })
+    .catch(() => undefined);
+}
+
 function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
   const resolvedGender = gender ?? resolveVoiceGender(getEffectiveVoiceId());
   if (
@@ -378,6 +395,7 @@ function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
       readyAt: state.readyAt ?? Date.now(),
     });
     recordWasmTtsBadgeIfOffline(resolvedGender);
+    triggerWasmPhonicsUnitWarmup(client, resolvedGender);
     return Promise.resolve(true);
   }
   if (wasmTtsInitPromise && wasmTtsWarmGender === resolvedGender) {
@@ -430,6 +448,7 @@ function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
         readyAt: Date.now(),
       });
       recordWasmTtsBadgeIfOffline(resolvedGender);
+      triggerWasmPhonicsUnitWarmup(client, resolvedGender);
       return true;
     })
     .catch(() => {

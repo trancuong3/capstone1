@@ -366,6 +366,8 @@ async def text_to_speech(
         "word_sample": payload.word_sample,
         "policy": policy,
     }
+    if payload.phonics_step and _accepts_kwarg(orchestrator.synthesize, "phonics_step"):
+        synth_kwargs["phonics_step"] = True
     if _accepts_db_kwarg(orchestrator.synthesize):
         synth_kwargs["db"] = db
     if _accepts_kwarg(orchestrator.synthesize, "background_tasks"):

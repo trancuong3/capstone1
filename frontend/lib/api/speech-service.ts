@@ -120,6 +120,7 @@ export interface TextToSpeechOptions {
   readonly voiceId?: string;
   readonly speed?: number;
   readonly wordSample?: boolean;
+  readonly phonicsStep?: boolean;
   readonly audioFormat?: TtsAudioFormat;
   readonly providerMode?: VoiceProviderMode;
   readonly allowGoogleTts?: boolean;
@@ -524,6 +525,7 @@ export function createSpeechService(): SpeechService {
               ? { speed: resolvedRequestSpeed }
               : {}),
             ...(options.wordSample ? { word_sample: true } : {}),
+            ...(options.phonicsStep ? { phonics_step: true } : {}),
             ...(options.audioFormat
               ? { audio_format: options.audioFormat }
               : {}),
