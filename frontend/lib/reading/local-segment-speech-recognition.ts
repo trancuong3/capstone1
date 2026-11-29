@@ -114,6 +114,10 @@ export interface LocalSegmentContextSnapshot {
   readonly keyterms?: readonly string[];
 }
 
+export interface LocalSegmentSpeechRecognitionOptions {
+  readonly silenceFlushMs?: number;
+}
+
 const TARGET_SAMPLE_RATE = 16_000;
 const MIN_SPEECH_RMS_ONSET = 0.0028;
 const MIN_SPEECH_RMS_HOLD = 0.0016;
@@ -121,9 +125,21 @@ const INITIAL_NOISE_FLOOR = 0.0018;
 const MAX_NOISE_FLOOR = 0.0055;
 const MIN_NOISE_FLOOR = 0.0009;
 const SILENCE_FLUSH_MS = 300;
+const MIN_SILENCE_FLUSH_MS = 150;
+const MAX_SILENCE_FLUSH_MS = 2_000;
 const CLAUSE_FLUSH_MIN_SPEECH_MS = 1_800;
 const CLAUSE_FLUSH_SILENCE_MS = 160;
 const MIN_SPEECH_MS = 90;
+
+function normalizeSilenceFlushMs(value?: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return SILENCE_FLUSH_MS;
+  }
+  return Math.min(
+    MAX_SILENCE_FLUSH_MS,
+    Math.max(MIN_SILENCE_FLUSH_MS, Math.round(value)),
+  );
+}
 const MAX_SEGMENT_MS = 3_600;
 const INTERIM_MIN_SPEECH_MS = 140;
 const INTERIM_STEP_MS = 380;
@@ -815,6 +831,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private audioGraphReady = false;
   private audioGraphReadyPromise: Promise<boolean> | null = null;
   private audioCtxOwned = false;
+  private readonly silenceFlushMs: number;
 
   constructor(
     private readonly speechService: SpeechService,
@@ -823,7 +840,10 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       forceRefresh?: boolean,
     ) => Promise<SttStreamEndpointConfig | null> = resolveDefaultSttStreamEndpoint,
     private readonly onBeforeExternalMicStart?: () => void,
-  ) {}
+    options?: LocalSegmentSpeechRecognitionOptions,
+  ) {
+    this.silenceFlushMs = normalizeSilenceFlushMs(options?.silenceFlushMs);
+  }
 
   getEpoch(): number {
     return this.epoch;
@@ -2753,7 +2773,15 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       this.voicedSamples >= INTERIM_MIN_SAMPLES &&
       newVoicedSamples >= requiredInterimStepSamples;
 
-    if (silenceMs >= SILENCE_FLUSH_MS) {
+    const effectiveClauseSilenceMs =
+      this.silenceFlushMs > SILENCE_FLUSH_MS
+        ? Math.max(
+            CLAUSE_FLUSH_SILENCE_MS,
+            Math.round(this.silenceFlushMs * 0.75),
+          )
+        : CLAUSE_FLUSH_SILENCE_MS;
+
+    if (silenceMs >= this.silenceFlushMs) {
       if (voicedMs >= MIN_SPEECH_MS) {
         this.flushCurrentSegment(false);
       } else {
@@ -2768,7 +2796,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       }
     } else if (
       voicedMs >= CLAUSE_FLUSH_MIN_SPEECH_MS &&
-      silenceMs >= CLAUSE_FLUSH_SILENCE_MS
+      silenceMs >= effectiveClauseSilenceMs
     ) {
       this.flushCurrentSegment(false);
     } else if (activeSpanMs >= MAX_SEGMENT_MS) {
@@ -2859,6 +2887,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       0,
       Math.round((this.voicedSamples / TARGET_SAMPLE_RATE) * 1000),
     );
+    // Suppress only WASM rolling interims for < 360ms clips; final flushes in
+    // `flushCurrentSegment` intentionally allow short 90-400ms utterances ("A"/"B"/"C").
     if (usedWasm && voicedDurationMs < 360) {
       parentSignal?.removeEventListener("abort", forwardAbort);
       if (this.interimAbortController === interimCtrl) {
@@ -3445,7 +3475,10 @@ export function resolveLocalFirstSpeechRecognitionConstructor(
   speechService: SpeechService,
   getContext?: () => LocalSegmentContextSnapshot,
   getLiveTrack?: () => MediaStreamTrack | undefined,
-  options?: { readonly onBeforeExternalMicStart?: () => void },
+  options?: {
+    readonly onBeforeExternalMicStart?: () => void;
+    readonly silenceFlushMs?: number;
+  },
 ): (new () => SegmentSpeechRecognitionLike) | undefined {
   const candidate = win.SpeechRecognition || win.webkitSpeechRecognition;
   if (isInjectedTestSpeechRecognition(candidate)) {
@@ -3474,6 +3507,9 @@ export function resolveLocalFirstSpeechRecognitionConstructor(
         getContext,
         undefined,
         options?.onBeforeExternalMicStart,
+        options?.silenceFlushMs !== undefined
+          ? { silenceFlushMs: options.silenceFlushMs }
+          : undefined,
       );
     }
     override start(audioTrack?: MediaStreamTrack): void {

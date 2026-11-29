@@ -85,6 +85,7 @@ interface ReadingLayoutProps {
   onReadSample?: () => void;
   onReadWord?: () => void;
   onSpellWord?: () => void;
+  onPrefetchSpellWord?: () => void;
   phonicsPanel?: ReactNode;
   sentenceReinforcementPanel?: ReactNode;
   onToggleListening?: () => void;
@@ -157,6 +158,7 @@ export function ReadingLayout({
   onReadSample,
   onReadWord,
   onSpellWord,
+  onPrefetchSpellWord,
   phonicsPanel,
   sentenceReinforcementPanel,
   onToggleListening,
@@ -270,6 +272,8 @@ export function ReadingLayout({
                   type="button"
                   aria-label={t("layout.phonicsAria")}
                   onClick={onSpellWord}
+                  onPointerEnter={onPrefetchSpellWord}
+                  onFocus={onPrefetchSpellWord}
                   disabled={controlsDisabled}
                   className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-control border border-primary/30 bg-sky/60 px-2.5 text-xs font-semibold text-primary hover:bg-sky disabled:opacity-55"
                 >
@@ -332,6 +336,8 @@ export function ReadingLayout({
                 type="button"
                 aria-label={t("layout.phonicsAria")}
                 onClick={onSpellWord}
+                onPointerEnter={onPrefetchSpellWord}
+                onFocus={onPrefetchSpellWord}
                 disabled={controlsDisabled}
                 className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-control border border-primary/30 bg-sky/60 px-2 text-xs font-semibold text-primary hover:bg-sky disabled:opacity-55 sm:min-h-11 sm:gap-2 sm:px-3 sm:text-sm"
               >

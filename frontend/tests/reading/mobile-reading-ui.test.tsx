@@ -411,7 +411,8 @@ describe("M2 Mobile Reading UI & E2E Regressions (F6-F9)", () => {
     await user.click(wrongChoice);
 
     await waitFor(() => {
-      expect(wrongChoice.className.split(" ")).toContain("border-warning");
+      expect(wrongChoice).toHaveAttribute("data-choice-state", "wrong");
+      expect(wrongChoice.className.split(" ")).toContain("border-rose-500");
       expect(wrongChoice.className.split(" ")).not.toContain("border-primary");
     });
 
@@ -515,7 +516,7 @@ describe("M2 Mobile Reading UI & E2E Regressions (F6-F9)", () => {
       '[data-reading-feedback="true"]',
     );
     expect(feedbackSlot).not.toBeNull();
-    const ttsBanner = screen.getByTestId("tts-error-banner");
+    const ttsBanner = await screen.findByTestId("tts-error-banner");
     expect(feedbackSlot).toContainElement(ttsBanner);
     expect(ttsBanner.className).not.toContain("fixed");
 

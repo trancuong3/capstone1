@@ -1038,7 +1038,7 @@ function buildPhonicsStepSegments(
       throw new Error("WASM TTS cancelled");
     }
     const unitText = units[uIdx];
-    const isFinalBlend = uIdx === units.length - 1;
+    const isFinalBlend = step.kind !== "lead_unit" && uIdx === units.length - 1;
     const unitSpeed = isFinalBlend
       ? Math.max(0.72, Math.min(1.35, speed * 0.92))
       : Math.min(1.42, Math.max(0.75, speed * 1.06));
@@ -1095,7 +1095,14 @@ function synthesizePhonicsStepWav(
     reqId,
   );
   const tail = new Float32Array(
-    Math.round(sr * (sIdx === totalSteps - 1 ? 0.05 : 0.02)),
+    Math.round(
+      sr *
+        (step.kind === "lead_unit"
+          ? 0.012
+          : sIdx === totalSteps - 1
+            ? 0.05
+            : 0.02),
+    ),
   );
   const totalSamples = Math.max(1, lead.length + sampleCount + tail.length);
   const combined = new Float32Array(totalSamples);
@@ -1212,7 +1219,46 @@ self.onmessage = async (event) => {
       const sr = tts.sampleRate || 22050;
       const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
       const unitSpeed = Math.min(1.42, Math.max(0.75, speed * 1.06));
+      const useIdbPack = uniqueUnits.length >= 20;
+      const idbWarmKey = `phonics-units-v1/${gender}/${espeakVoice}/${unitSpeed.toFixed(3)}`;
 
+      if (useIdbPack) {
+        let db = null;
+        try {
+          db = await openModelDb();
+          const saved = db ? await idbGet(db, idbWarmKey) : null;
+          if (saved && Array.isArray(saved.entries)) {
+            for (const item of saved.entries) {
+              if (
+                Array.isArray(item) &&
+                typeof item[0] === "string" &&
+                item[1] instanceof Float32Array
+              ) {
+                setCachedPhonicsUnit(
+                  buildPhonicsUnitCacheKey(
+                    gender,
+                    espeakVoice,
+                    unitSpeed,
+                    false,
+                    item[0],
+                  ),
+                  item[1],
+                );
+              }
+            }
+          }
+        } catch {
+          // Ignore IDB read errors cleanly
+        } finally {
+          try {
+            if (db) db.close();
+          } catch {
+            // Ignore close errors
+          }
+        }
+      }
+
+      let newlySynthesized = 0;
       for (let i = 0; i < uniqueUnits.length; i += 1) {
         if (
           cancelledIds.has(id) ||
@@ -1244,9 +1290,45 @@ self.onmessage = async (event) => {
         );
         if (samples && !alreadyCached) {
           warmedCount += 1;
+          newlySynthesized += 1;
         }
-        if (i < uniqueUnits.length - 1) {
-          await yieldToWorkerEventLoop(0);
+        if (!alreadyCached && i < uniqueUnits.length - 1) {
+          await yieldToWorkerEventLoop(6);
+        }
+      }
+
+      if (useIdbPack && completed && newlySynthesized > 0) {
+        let db = null;
+        try {
+          db = await openModelDb();
+          if (db) {
+            const entries = [];
+            for (const u of uniqueUnits) {
+              const cachedSamples = getCachedPhonicsUnit(
+                buildPhonicsUnitCacheKey(
+                  gender,
+                  espeakVoice,
+                  unitSpeed,
+                  false,
+                  u,
+                ),
+              );
+              if (cachedSamples) {
+                entries.push([u, cachedSamples]);
+              }
+            }
+            if (entries.length > 0) {
+              await idbPut(db, { key: idbWarmKey, entries });
+            }
+          }
+        } catch {
+          // Ignore IDB write errors cleanly
+        } finally {
+          try {
+            if (db) db.close();
+          } catch {
+            // Ignore close errors
+          }
         }
       }
     } catch {
@@ -1356,7 +1438,7 @@ self.onmessage = async (event) => {
           [wavBuffer],
         );
         if (sIdx < steps.length - 1) {
-          await yieldToWorkerEventLoop(0);
+          await yieldToWorkerEventLoop(isHighPriority ? 0 : 8);
         }
       }
 

@@ -47,7 +47,11 @@ import {
   resetStaticVoicePreviewsForTests,
   setStaticVoicePreviewEnabledForTests,
 } from "@/lib/reading/static-voice-previews";
-import { TtsPlayback } from "@/lib/reading/tts-playback";
+import {
+  resetSharedPhonicsCachesForTests,
+  TtsPlayback,
+} from "@/lib/reading/tts-playback";
+import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
 import {
   getVoiceEngineStatus,
   isPermanentlyHostedLocalUnconfigured,
@@ -749,5 +753,123 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
     expect(clause0ReSynthesized).toBe(false);
     expect(synthCalls.length).toBeGreaterThanOrEqual(2);
     playback.dispose();
+  });
+
+  it("streams cold Step-0 lead_unit immediately on playPhonicsLesson, preempts background prefetch, and caches merged Step 0 for 0ms replay", async () => {
+    resetSharedPhonicsCachesForTests();
+    const createdAudios: Array<{
+      volume: number;
+      playbackRate: number;
+      src: string;
+    }> = [];
+    makeAudioMock(createdAudios);
+    vi.stubGlobal("Worker", class {});
+    Object.defineProperty(globalThis, "crypto", {
+      value: { subtle: { digest: async () => new ArrayBuffer(32) } },
+      configurable: true,
+    });
+
+    setCachedVoiceEngineHealth(HOSTED_UNCONFIGURED_HEALTH);
+    applyGlobalTeacherVoiceSelection({
+      voiceId: "local_central_quang_son",
+      gender: "male",
+      region: "central",
+      speed: 1.0,
+    });
+
+    const wasmTts = getBrowserWasmTtsClient();
+    vi.spyOn(wasmTts, "isReady").mockReturnValue(true);
+
+    let bgSignalAborted = false;
+    const streamCalls: Array<{
+      priority?: string;
+      steps: ReadonlyArray<{ kind?: string; spokenText: string }>;
+    }> = [];
+    let audioPlayedBeforeStep0Rest = false;
+
+    vi.spyOn(wasmTts, "synthesizePhonicsStream").mockImplementation(
+      async (steps, opts) => {
+        streamCalls.push({
+          priority: opts.priority,
+          steps: steps.map((s) => ({
+            kind: s.kind,
+            spokenText: s.spokenText,
+          })),
+        });
+        if (opts.priority === "low") {
+          await new Promise<void>((resolve) => {
+            opts.signal?.addEventListener(
+              "abort",
+              () => {
+                bgSignalAborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          return;
+        }
+        for (let i = 0; i < steps.length; i += 1) {
+          if (i === 1) {
+            // Yield so lead_unit (i === 0) starts HTMLAudioElement playback BEFORE step 0 rest arrives!
+            await new Promise((r) => setTimeout(r, 15));
+            audioPlayedBeforeStep0Rest = createdAudios.length >= 1;
+          }
+          opts.onStepReady({
+            stepIndex: steps[i].index,
+            sequenceIndex: i,
+            totalSteps: steps.length,
+            wavBuffer: buildFakeWavBuffer(22050, 0.12),
+            sampleRate: 22050,
+            durationSeconds: 0.12,
+            pauseAfterMs: steps[i].pauseAfterMs,
+            synthMs: 1,
+            gender: "male",
+          });
+        }
+      },
+    );
+
+    const speechService: SpeechService = {
+      transcribe: vi.fn(),
+      synthesize: vi.fn(),
+      synthesizePhonics: vi.fn(),
+    };
+    const playback = new TtsPlayback(speechService, createVoiceStudioService());
+
+    const otherLesson = buildPhonicsLesson("trường");
+    const targetLesson = buildPhonicsLesson("vườn");
+    expect(otherLesson.supported && targetLesson.supported).toBe(true);
+    if (!otherLesson.supported || !targetLesson.supported) return;
+
+    // 1. Start a low-priority background prefetch for another word
+    const bgPrefetch = playback.prefetchPhonics(otherLesson, {
+      deviceWasmOnly: true,
+    });
+    await new Promise((r) => setTimeout(r, 5));
+
+    // 2. User clicks "Đánh vần từ" on cold word "vườn" -> immediately aborts background prefetch & plays lead_unit "ư"!
+    const stepChanges: number[] = [];
+    await playback.playPhonicsLesson(targetLesson, {
+      onStepChange: (idx) => stepChanges.push(idx),
+    });
+    await bgPrefetch;
+
+    expect(bgSignalAborted).toBe(true);
+    expect(audioPlayedBeforeStep0Rest).toBe(true);
+    expect(streamCalls[1]?.steps[0]).toEqual({
+      kind: "lead_unit",
+      spokenText: "ư",
+    });
+    expect(streamCalls[1]?.steps[1]?.spokenText).toBe("ơ, nờ, ươn.");
+    expect(stepChanges).toEqual([0, 1, 2, 3]);
+
+    // 3. Replaying "vườn" hits SHARED_WASM_PHONICS_STEPS_CACHE Fast Path 1 with 0 worker calls!
+    const callsBeforeReplay = streamCalls.length;
+    await playback.playPhonicsLesson(targetLesson);
+    expect(streamCalls.length).toBe(callsBeforeReplay);
+
+    playback.dispose();
+    resetSharedPhonicsCachesForTests();
   });
 });

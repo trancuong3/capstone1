@@ -134,6 +134,9 @@ interface ReadingVoiceSettingsProps {
   onPreview: (sample: string) => void | Promise<void>;
   onStopPreview: () => void;
   onOpen?: () => void;
+  triggerClassName?: string;
+  triggerIconClassName?: string;
+  triggerFullWidth?: boolean;
 }
 
 function voiceTitle(voice: VoiceOption): string {
@@ -206,6 +209,9 @@ export function ReadingVoiceSettings({
   onPreview,
   onStopPreview,
   onOpen,
+  triggerClassName,
+  triggerIconClassName,
+  triggerFullWidth,
 }: ReadingVoiceSettingsProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("speech");
@@ -792,17 +798,39 @@ export function ReadingVoiceSettings({
     <>
       <Button
         aria-haspopup="dialog"
-        className={buttonClassName ?? READING_DOCK_BUTTON_CLASS}
+        className={
+          triggerClassName
+            ? cn(
+                "w-auto! min-h-11 min-w-0 flex-col gap-0.5 px-1.5 py-1 text-xs leading-snug lg:min-h-11 lg:flex-row lg:gap-1.5 lg:px-2.5 lg:py-1.5 lg:text-sm",
+                triggerClassName,
+              )
+            : (buttonClassName ?? READING_DOCK_BUTTON_CLASS)
+        }
         disabled={disabled}
+        fullWidth={triggerFullWidth}
         onClick={open}
         size="compact"
         variant="quiet"
       >
         <SlidersHorizontal
           aria-hidden="true"
-          className="size-4.5 shrink-0 sm:size-5 @4xl:size-6"
+          className={cn(
+            triggerClassName
+              ? "size-5 shrink-0 lg:size-6"
+              : "size-4.5 shrink-0 sm:size-5 @4xl:size-6",
+            triggerIconClassName,
+          )}
         />
-        <span className="max-w-full text-center whitespace-normal break-words [overflow-wrap:anywhere] [@media(max-height:520px)]:whitespace-normal! [@media(max-height:520px)]:overflow-visible! [@media(max-height:520px)]:[text-overflow:clip]!">
+        <span
+          className={cn(
+            "max-w-full text-center",
+            triggerFullWidth === false
+              ? "whitespace-nowrap"
+              : triggerClassName
+                ? "whitespace-normal break-words"
+                : "whitespace-normal break-words [overflow-wrap:anywhere] [@media(max-height:520px)]:whitespace-normal! [@media(max-height:520px)]:overflow-visible! [@media(max-height:520px)]:[text-overflow:clip]!",
+          )}
+        >
           {t("settings.buttonLabel")}
         </span>
       </Button>

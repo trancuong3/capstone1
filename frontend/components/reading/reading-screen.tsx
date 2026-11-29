@@ -1769,13 +1769,15 @@ function ReadingSessionScreen({
     if (
       typeof prefetchPhonics !== "function" ||
       !page?.words?.length ||
-      !currentWordId ||
       speechPlayerIsPlaying ||
       speechPlayerState === "loading"
     ) {
       return;
     }
-    const focusedWord = page.words.find((w) => w.word_id === currentWordId);
+    const focusedWord =
+      (currentWordId
+        ? page.words.find((w) => w.word_id === currentWordId)
+        : null) ?? page.words[0];
     if (!focusedWord?.text) return;
     const plan = buildPhonicsLesson(focusedWord.text);
     if (!plan.supported) return;
@@ -1790,8 +1792,25 @@ function ReadingSessionScreen({
         isPrivateBook: activeCacheIsPrivate,
         deviceWasmOnly: true,
         signal: controller.signal,
+      }).then(() => {
+        if (controller.signal.aborted || currentWordId) return;
+        for (const extra of page.words.slice(1, 3)) {
+          if (controller.signal.aborted || !extra?.text) break;
+          const extraPlan = buildPhonicsLesson(extra.text);
+          if (extraPlan.supported) {
+            void prefetchPhonics(extraPlan, {
+              bookId: activeCacheBookId,
+              pageId: page.page_id ?? activeCachePageId,
+              pageRevisionId:
+                page.page_revision_id ?? activeCachePageRevisionId,
+              isPrivateBook: activeCacheIsPrivate,
+              deviceWasmOnly: true,
+              signal: controller.signal,
+            });
+          }
+        }
       });
-    }, 220);
+    }, 45);
 
     return () => {
       window.clearTimeout(timer);
@@ -3870,7 +3889,7 @@ function ReadingSessionScreen({
       await Promise.race([
         listeningStopRef.current.catch(() => undefined),
         new Promise<void>((resolve) => {
-          window.setTimeout(resolve, 150);
+          window.setTimeout(resolve, 45);
         }),
       ]);
       if (!mountedRef.current) return;
@@ -3913,15 +3932,6 @@ function ReadingSessionScreen({
     }
 
     let plan = buildPhonicsLesson(target.text);
-    if (plan.supported) {
-      void speechPlayer.prefetchPhonics?.(plan, {
-        bookId: activeCacheBookId,
-        pageId: capturePage?.page_id ?? activeCachePageId,
-        pageRevisionId:
-          capturePage?.page_revision_id ?? activeCachePageRevisionId,
-        isPrivateBook: activeCacheIsPrivate,
-      });
-    }
     clearPhonicsAutoHideTimer();
     setCompanionBubble(null);
     setActivePhonicsLesson({ wordId: target.word_id, plan });
@@ -3987,9 +3997,21 @@ function ReadingSessionScreen({
             }
             return;
           }
-          await speakPhonicsLessonGuarded(plan, (stepIdx) => {
-            if (isCurrent()) setActivePhonicsStepIndex(stepIdx);
-          });
+          const invitePrefetchTimer = window.setTimeout(() => {
+            if (isCurrent()) {
+              void speechPlayer.prefetch?.("Đến lượt con đọc nhé.", {
+                coaching: true,
+                deviceWasmOnly: true,
+              });
+            }
+          }, 350);
+          try {
+            await speakPhonicsLessonGuarded(plan, (stepIdx) => {
+              if (isCurrent()) setActivePhonicsStepIndex(stepIdx);
+            });
+          } finally {
+            window.clearTimeout(invitePrefetchTimer);
+          }
           if (!isCurrent()) return;
           const invite = `Giờ con đọc trọn tiếng “${plan.focusSyllable}” nhé.`;
           setPhonicsStatusHint(invite);
@@ -4038,6 +4060,41 @@ function ReadingSessionScreen({
         }
       }
     }
+  }
+
+  function handlePrefetchSpellCurrentWord(): void {
+    if (
+      speechPlayer.isPlaying ||
+      typeof speechPlayer.prefetchPhonics !== "function"
+    ) {
+      return;
+    }
+    const activePage = pageRef.current ?? page;
+    if (!activePage?.words?.length) return;
+    const targetText = retryModeRef.current
+      ? retryCandidatesRef.current[retryPositionRef.current]?.text
+      : (() => {
+          const wid = isListeningActiveRef.current
+            ? (alignmentEngineRef.current?.getSnapshot().currentWordId ??
+              currentWordId)
+            : (currentWordId ??
+              alignmentEngineRef.current?.getSnapshot().currentWordId);
+          return (
+            (wid
+              ? activePage.words.find((w) => w.word_id === wid)?.text
+              : null) ?? activePage.words[0]?.text
+          );
+        })();
+    if (!targetText) return;
+    const plan = buildPhonicsLesson(targetText);
+    if (!plan.supported) return;
+    void speechPlayer.prefetchPhonics(plan, {
+      bookId: activeCacheBookId,
+      pageId: activePage.page_id ?? activeCachePageId,
+      pageRevisionId: activePage.page_revision_id ?? activeCachePageRevisionId,
+      isPrivateBook: activeCacheIsPrivate,
+      deviceWasmOnly: true,
+    });
   }
 
   function handleSpellCurrentWord(): void {
@@ -9847,6 +9904,8 @@ function ReadingSessionScreen({
             aria-label={t("layout.phonicsAria")}
             title={t("layout.phonicsAria")}
             onClick={handleSpellCurrentWord}
+            onPointerEnter={handlePrefetchSpellCurrentWord}
+            onFocus={handlePrefetchSpellCurrentWord}
             disabled={controlsDisabled}
             className="inline-flex size-11 shrink-0 items-center justify-center rounded-control border border-primary/30 bg-sky/60 text-primary hover:bg-sky disabled:opacity-55"
           >
@@ -10548,6 +10607,7 @@ function ReadingSessionScreen({
             retryMode ? () => void handleReadSample() : handleReadCurrentWord
           }
           onSpellWord={handleSpellCurrentWord}
+          onPrefetchSpellWord={handlePrefetchSpellCurrentWord}
           phonicsPanel={
             activePhonicsLesson ? (
               <DynamicPanelErrorBoundary
