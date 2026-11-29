@@ -178,6 +178,7 @@ export interface ComprehensionAnswerResultDTO {
   readonly score: number | null;
   readonly feedback_code: string | null;
   readonly story_hint?: string | null;
+  readonly correct_answer?: string | null;
 }
 
 export type AnswerResult = ComprehensionAnswerResultDTO;

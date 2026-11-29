@@ -69,5 +69,5 @@ async def submit_answer(
     ),
     db: AsyncSession = Depends(get_db),
 ):
-    """Grade an answer on the server; the expected answer is never returned."""
+    """Grade an answer on the server; reveal ``correct_answer`` only after submission."""
     return await _service(db).submit_answer(session_id, question_id, actor_id, payload.answer)

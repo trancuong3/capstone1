@@ -10,7 +10,8 @@ import type {
 
 /**
  * AI tutor questions. The backend generates the questions after a session is
- * finished, grades answers on the server and never returns the expected answer.
+ * finished, grades answers on the server, never returns the expected answer on
+ * GET /next, and only reveals `correct_answer` after submission on POST /answer.
  */
 
 const questionSchema = z.object({
@@ -53,6 +54,7 @@ const answerSchema = z.object({
   score: z.number(),
   feedback_code: z.enum(["CORRECT", "TRY_AGAIN"]),
   story_hint: z.string().nullable().optional(),
+  correct_answer: z.string().nullable().optional(),
 });
 
 function sessionPath(sessionId: string): string {
@@ -116,6 +118,7 @@ export function createComprehensionService(): ComprehensionService {
         score: result.score,
         feedback_code: result.feedback_code,
         story_hint: result.story_hint ?? null,
+        correct_answer: result.correct_answer ?? null,
       };
     },
   };

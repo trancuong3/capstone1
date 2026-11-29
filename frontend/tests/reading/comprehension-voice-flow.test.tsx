@@ -43,23 +43,32 @@ vi.mock("@/hooks/use-speech-player", () => ({
 
 class QuizRecognition {
   static instances: QuizRecognition[] = [];
+  continuous = true;
+  interimResults = true;
+  lang = "vi-VN";
+  maxAlternatives = 1;
   onresult: ((event: unknown) => void) | null = null;
   onerror: ((event: { error?: string }) => void) | null = null;
   onend: (() => void) | null = null;
   stopped = false;
+  startCount = 0;
   private results: Array<{
     isFinal: boolean;
     length: number;
     epoch?: number;
     sessionId?: string | null;
     pageId?: string | null;
-    0: { transcript: string; confidence: number };
+    [index: number]: { transcript: string; confidence: number };
   }> = [];
 
   constructor() {
     QuizRecognition.instances.push(this);
   }
   start() {
+    if (this.startCount > 0) {
+      this.results = [];
+    }
+    this.startCount += 1;
     this.stopped = false;
   }
   stop() {
@@ -75,14 +84,37 @@ class QuizRecognition {
       pageId?: string | null;
     },
   ) {
-    this.results.push({
+    this.sayAlternatives([{ transcript, confidence }], meta);
+  }
+  sayAlternatives(
+    alts: ReadonlyArray<{ transcript: string; confidence?: number }>,
+    meta?: {
+      epoch?: number;
+      sessionId?: string | null;
+      pageId?: string | null;
+    },
+  ) {
+    const entry: {
+      isFinal: boolean;
+      length: number;
+      epoch?: number;
+      sessionId?: string | null;
+      pageId?: string | null;
+      [index: number]: { transcript: string; confidence: number };
+    } = {
       isFinal: true,
-      length: 1,
+      length: alts.length,
       epoch: meta?.epoch,
       sessionId: meta?.sessionId,
       pageId: meta?.pageId,
-      0: { transcript, confidence },
+    };
+    alts.forEach((alt, idx) => {
+      entry[idx] = {
+        transcript: alt.transcript,
+        confidence: alt.confidence ?? 0.95,
+      };
     });
+    this.results.push(entry);
     this.onresult?.({
       resultIndex: this.results.length - 1,
       results: [...this.results],
@@ -937,5 +969,215 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     act(() => lastRec().say("bỏ qua câu này"));
     await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
     expect(submitAnswer).toHaveBeenCalledTimes(3);
+  });
+
+  it("configures maxAlternatives=3, rescues noisy alt[0] via alt[1], and shows yellow checking preview during 850ms bare-letter settle", async () => {
+    vi.useFakeTimers();
+    let now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+
+    const q1 = makeQuizQuestion(1, 2, "Bé Thỏ nhìn thấy gì?", [
+      "Một chú chim nhỏ",
+      "Ông mặt trời to tròn",
+      "Những bông hoa hồng",
+    ]);
+    const q2 = makeQuizQuestion(2, 2, "Ai hót trên cành cây?", [
+      "Một chú chim nhỏ",
+      "Chú mèo mướp",
+      "Bác gấu nâu",
+    ]);
+    const getQuestion = vi
+      .fn()
+      .mockResolvedValueOnce(q1)
+      .mockResolvedValueOnce(q2);
+    const submitAnswer = vi
+      .fn()
+      .mockResolvedValueOnce({
+        answer_id: "ans-alt-rescue",
+        question_id: q1.question.id,
+        submitted_answer: "Ông mặt trời to tròn",
+        is_correct: true,
+        score: 1,
+        feedback_code: "CORRECT",
+        correct_answer: "Ông mặt trời to tròn",
+      })
+      .mockResolvedValueOnce({
+        answer_id: "ans-retract-a",
+        question_id: q2.question.id,
+        submitted_answer: "Một chú chim nhỏ",
+        is_correct: true,
+        score: 1,
+        feedback_code: "CORRECT",
+        correct_answer: "Một chú chim nhỏ",
+      });
+    servicesHook.mockReturnValue({
+      comprehensionService: { getQuestion, submitAnswer },
+    } as unknown as ReadingServices);
+
+    render(
+      <ComprehensionQuestion
+        child={childFixture}
+        onComplete={vi.fn()}
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+
+    await act(async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+    expect(QuizRecognition.instances).toHaveLength(1);
+    expect(lastRec().maxAlternatives).toBe(3);
+
+    // Rescue noisy alt[0] using alt[1] ("đáp án B")
+    now += 2_000;
+    act(() =>
+      lastRec().sayAlternatives([
+        { transcript: "tiếng gió thổi ngoài vườn", confidence: 0.91 },
+        { transcript: "đáp án B", confidence: 0.86 },
+        { transcript: "tờ rơi", confidence: 0.41 },
+      ]),
+    );
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(submitAnswer).toHaveBeenCalledWith(
+      TEST_SESSION_ID,
+      q1.question.id,
+      "Ông mặt trời to tròn",
+    );
+    expect(QuizRecognition.instances).toHaveLength(2);
+
+    // Bare "B" shows immediate yellow checking preview with 0 submissions, then retracts cleanly on "à không, con chọn A"
+    now += 2_000;
+    act(() => lastRec().say("B"));
+    expect(
+      screen.getByRole("button", { name: /Chú mèo mướp/ }),
+    ).toHaveAttribute("data-choice-state", "checking");
+    expect(submitAnswer).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(80);
+    });
+    act(() => lastRec().say("à không, con chọn A"));
+    await act(async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+    expect(
+      screen.getByRole("button", { name: /Chú mèo mướp/ }),
+    ).toHaveAttribute("data-choice-state", "default");
+    expect(submitAnswer).toHaveBeenCalledTimes(2);
+    expect(submitAnswer).toHaveBeenLastCalledWith(
+      TEST_SESSION_ID,
+      q2.question.id,
+      "Một chú chim nhỏ",
+    );
+  });
+
+  it("recovers mic across >=6 no-speech/onend cycles, visibilitychange hidden->visible, and wrong-touch story_hint retry", async () => {
+    let now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+
+    const q1 = makeQuizQuestion(1, 1, "Bé Thỏ hái gì tặng mẹ?", [
+      "Quả táo đỏ",
+      "Chiếc lá vàng",
+      "Những bông hoa hồng",
+    ]);
+    const submitAnswer = vi
+      .fn()
+      .mockResolvedValueOnce({
+        answer_id: "ans-wrong-touch",
+        question_id: q1.question.id,
+        submitted_answer: "Quả táo đỏ",
+        is_correct: false,
+        score: 0,
+        feedback_code: "TRY_AGAIN",
+        story_hint: "Ở góc vườn đầy nắng có những bông hoa hồng thơm ngát.",
+        correct_answer: "Những bông hoa hồng",
+      })
+      .mockResolvedValueOnce({
+        answer_id: "ans-right-voice",
+        question_id: q1.question.id,
+        submitted_answer: "Những bông hoa hồng",
+        is_correct: true,
+        score: 1,
+        feedback_code: "CORRECT",
+        correct_answer: "Những bông hoa hồng",
+      });
+    servicesHook.mockReturnValue({
+      comprehensionService: {
+        getQuestion: vi.fn().mockResolvedValueOnce(q1),
+        submitAnswer,
+      },
+    } as unknown as ReadingServices);
+
+    const onComplete = vi.fn();
+    render(
+      <ComprehensionQuestion
+        child={childFixture}
+        onComplete={onComplete}
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+
+    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(1));
+    const pauseBtn = screen.getByRole("button", { name: /Tạm dừng nghe/i });
+    expect(pauseBtn).toHaveAttribute("aria-pressed", "false");
+
+    // 7 consecutive no-speech / onend cycles must keep mic alive without collapsing
+    for (let cycle = 0; cycle < 7; cycle += 1) {
+      const startsBefore = lastRec().startCount;
+      act(() => {
+        if (cycle % 2 === 0) {
+          lastRec().onerror?.({ error: "no-speech" });
+        }
+        lastRec().onend?.();
+      });
+      expect(lastRec().startCount).toBe(startsBefore + 1);
+    }
+    expect(pauseBtn).toHaveAttribute("aria-pressed", "false");
+
+    // visibilitychange hidden -> visible pauses cleanly then creates a fresh listening instance
+    const countBeforeHide = QuizRecognition.instances.length;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => true,
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => false,
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() =>
+      expect(QuizRecognition.instances.length).toBe(countBeforeHide + 1),
+    );
+
+    // Wrong touch + story_hint restores voice listening so spoken retry completes question
+    const countBeforeTouch = QuizRecognition.instances.length;
+    fireEvent.click(screen.getByRole("button", { name: /Quả táo đỏ/ }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /Quả táo đỏ/ }),
+      ).toHaveAttribute("data-choice-state", "wrong"),
+    );
+    expect(
+      screen.getByRole("button", { name: /Những bông hoa hồng/ }),
+    ).toHaveAttribute("data-choice-state", "correct");
+    await waitFor(() =>
+      expect(QuizRecognition.instances.length).toBe(countBeforeTouch + 1),
+    );
+
+    now += 2_000;
+    act(() => lastRec().say("hoa hồng"));
+    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+    expect(submitAnswer).toHaveBeenLastCalledWith(
+      TEST_SESSION_ID,
+      q1.question.id,
+      "Những bông hoa hồng",
+    );
   });
 });

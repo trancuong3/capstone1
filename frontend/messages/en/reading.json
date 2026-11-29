@@ -373,7 +373,16 @@
     "nextQuestion": "Next question",
     "chosenCorrectFeedback": "You chose {label}. {hint}",
     "chosenWrongFeedback": "You chose {label}. That's not quite right. Let's recall the details from the reading and try again!",
-    "skipToReport": "Skip and view results"
+    "skipToReport": "Skip and view results",
+    "listeningBadge": "Listening",
+    "readingBadge": "Reading aloud",
+    "pausedBadge": "Mic paused",
+    "choiceStateChecking": "Checking…",
+    "choiceStateCorrect": "Correct",
+    "choiceStateWrong": "Not quite",
+    "heardTranscript": "You said: “{transcript}”",
+    "voiceHintChip": "Tap an answer, say A, B, C, or read the option aloud",
+    "tapCorrectToContinue": "The right answer is highlighted in green. Tap or say it to continue!"
   },
   "automation": {
     "sectionTitle": "Automatic during reading",

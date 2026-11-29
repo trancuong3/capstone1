@@ -2,12 +2,16 @@
 
 import {
   ArrowRight,
-  Check,
+  CheckCircle2,
+  LoaderCircle,
   Mic,
   MicOff,
   RefreshCw,
+  Sparkles,
   Volume2,
+  XCircle,
 } from "lucide-react";
+import Image from "next/image";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { BookChildHeader } from "@/components/books/book-child-header";
@@ -45,6 +49,7 @@ import { getSpeechPreferences } from "@/lib/reading/speech-preferences";
 import {
   analyzeComprehensionVoiceInput,
   choiceLetterForSpeech,
+  type ComprehensionVoiceAnalysis,
 } from "@/lib/reading/comprehension-voice-matcher";
 import { EchoGuard } from "@/lib/reading/echo-guard";
 import { InteractivePromptSelector } from "@/lib/reading/interactive-prompts";
@@ -62,6 +67,7 @@ import { cn } from "@/lib/utils/cn";
 import type { ChildProfileDTO } from "@/types/child";
 import type {
   ComprehensionAnswerResultDTO,
+  ComprehensionChoiceUI,
   ComprehensionQuestionViewModelUI,
 } from "@/types/reading";
 
@@ -78,19 +84,24 @@ type QuestionLoadState =
 
 type VoicePhase = "idle" | "reading" | "listening" | "paused";
 
+export type ComprehensionChoiceVisualState =
+  "default" | "checking" | "correct" | "wrong";
+
 interface BrowserSpeechRecognitionAlternative {
   readonly transcript?: string;
   readonly confidence?: number;
 }
 interface BrowserSpeechRecognitionResult {
   readonly isFinal?: boolean;
+  readonly length?: number;
   readonly epoch?: number;
   readonly onsetAt?: number | null;
+  readonly audioEndedAt?: number | null;
   readonly sessionId?: string | null;
   readonly pageId?: string | null;
   readonly turnId?: string;
   readonly segmentId?: string;
-  readonly 0?: BrowserSpeechRecognitionAlternative;
+  readonly [index: number]: BrowserSpeechRecognitionAlternative | undefined;
 }
 interface BrowserSpeechRecognitionEvent {
   readonly resultIndex?: number;
@@ -109,6 +120,187 @@ interface BrowserSpeechRecognition {
   abort?: () => void;
 }
 type BrowserSpeechRecognitionCtor = new () => BrowserSpeechRecognition;
+
+const QUIZ_SILENCE_FLUSH_MS = 550;
+const QUIZ_MAX_ALTERNATIVES = 3;
+
+function normalizeAnswerCompare(value: string): string {
+  return value.normalize("NFC").trim().toLowerCase();
+}
+
+export function matchesCorrectChoice(
+  choice: ComprehensionChoiceUI,
+  correctAnswer: string | null | undefined,
+): boolean {
+  if (!correctAnswer) return false;
+  const target = normalizeAnswerCompare(correctAnswer);
+  if (!target) return false;
+  return (
+    normalizeAnswerCompare(choice.value) === target ||
+    normalizeAnswerCompare(choice.label) === target ||
+    normalizeAnswerCompare(choice.id) === target
+  );
+}
+
+export function resolveChoiceVisualState(params: {
+  readonly choice: ComprehensionChoiceUI;
+  readonly selectedAnswer: string | null;
+  readonly isSubmitting: boolean;
+  readonly settlingChoiceId: string | null;
+  readonly result: ComprehensionAnswerResultDTO | null;
+}): ComprehensionChoiceVisualState {
+  const { choice, selectedAnswer, isSubmitting, settlingChoiceId, result } =
+    params;
+  const isSelected = selectedAnswer === choice.value;
+  if ((isSelected && isSubmitting) || settlingChoiceId === choice.id) {
+    return "checking";
+  }
+  if (isSelected && result?.is_correct === true) {
+    return "correct";
+  }
+  if (isSelected && result?.is_correct === false) {
+    return "wrong";
+  }
+  if (
+    result?.is_correct === false &&
+    matchesCorrectChoice(choice, result.correct_answer)
+  ) {
+    return "correct";
+  }
+  return "default";
+}
+
+function buildQuestionKeyterms(
+  value: ComprehensionQuestionViewModelUI,
+): readonly string[] {
+  const terms = new Set<string>([
+    "đáp án A",
+    "đáp án B",
+    "đáp án C",
+    "bê",
+    "xê",
+    "bờ",
+    "cờ",
+  ]);
+  value.choices.forEach((choice, idx) => {
+    const letter = choiceLetterForSpeech(choice, idx);
+    terms.add(letter);
+    terms.add(`đáp án ${letter}`);
+    const label = choice.label.normalize("NFC").trim();
+    if (label) {
+      terms.add(label);
+    }
+  });
+  return Array.from(terms);
+}
+
+interface NormalizedSpeechAlternative {
+  readonly transcript: string;
+  readonly confidence: number | undefined;
+}
+
+function extractSpeechAlternatives(
+  item: BrowserSpeechRecognitionResult,
+): readonly NormalizedSpeechAlternative[] {
+  const count = Math.min(5, Math.max(item.length ?? 0, item[0] ? 1 : 0));
+  const out: NormalizedSpeechAlternative[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const raw = item[i];
+    const transcript = (raw?.transcript ?? "").normalize("NFC").trim();
+    if (!transcript) continue;
+    const confidence = raw?.confidence;
+    if (typeof confidence === "number" && confidence > 0 && confidence < 0.35) {
+      continue;
+    }
+    out.push({ transcript, confidence });
+  }
+  return out;
+}
+
+type ResolvedSpeechAlternative =
+  | { readonly kind: "empty" }
+  | { readonly kind: "echo_blocked" }
+  | { readonly kind: "skip"; readonly transcript: string }
+  | {
+      readonly kind: "analysis";
+      readonly transcript: string;
+      readonly analysis: ComprehensionVoiceAnalysis;
+    }
+  | { readonly kind: "none"; readonly transcript: string };
+
+function resolveBestSpeechAlternative(
+  item: BrowserSpeechRecognitionResult,
+  choices: readonly ComprehensionChoiceUI[],
+  echoGuard: EchoGuard,
+): ResolvedSpeechAlternative {
+  const alts = extractSpeechAlternatives(item);
+  if (!alts.length) return { kind: "empty" };
+
+  const onsetAt =
+    typeof item.onsetAt === "number" && Number.isFinite(item.onsetAt)
+      ? item.onsetAt
+      : null;
+  const now = performance.now();
+
+  if (
+    !echoGuard.evaluate({
+      text: alts[0].transcript,
+      receivedAt: now,
+      onsetAt,
+    }).accept
+  ) {
+    return { kind: "echo_blocked" };
+  }
+
+  let fallbackClarification: {
+    readonly transcript: string;
+    readonly analysis: ComprehensionVoiceAnalysis;
+  } | null = null;
+
+  for (let i = 0; i < alts.length; i += 1) {
+    const candidate = alts[i];
+    if (
+      i > 0 &&
+      !echoGuard.evaluate({
+        text: candidate.transcript,
+        receivedAt: now,
+        onsetAt,
+      }).accept
+    ) {
+      continue;
+    }
+    if (isSkipQuestionVoiceCommand(candidate.transcript)) {
+      return { kind: "skip", transcript: candidate.transcript };
+    }
+    const analysis = analyzeComprehensionVoiceInput(
+      candidate.transcript,
+      choices,
+    );
+    if (i === 0 && analysis.type !== "NONE") {
+      return { kind: "analysis", transcript: candidate.transcript, analysis };
+    }
+    if (
+      i > 0 &&
+      (analysis.type === "CHOICE" ||
+        analysis.type === "REPLAY" ||
+        analysis.type === "STOP")
+    ) {
+      return { kind: "analysis", transcript: candidate.transcript, analysis };
+    }
+    if (i > 0 && analysis.type !== "NONE" && !fallbackClarification) {
+      fallbackClarification = { transcript: candidate.transcript, analysis };
+    }
+  }
+
+  if (fallbackClarification) {
+    return {
+      kind: "analysis",
+      transcript: fallbackClarification.transcript,
+      analysis: fallbackClarification.analysis,
+    };
+  }
+  return { kind: "none", transcript: alts[0].transcript };
+}
 
 function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
   if (typeof window === "undefined") return null;
@@ -217,6 +409,10 @@ export function ComprehensionQuestion({
   }>({});
   const [readingChoiceId, setReadingChoiceId] = useState<string | null>(null);
   const [previewChoiceId, setPreviewChoiceId] = useState<string | null>(null);
+  const [settlingChoiceId, setSettlingChoiceId] = useState<string | null>(null);
+  const [lastHeardTranscript, setLastHeardTranscript] = useState<string | null>(
+    null,
+  );
   const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
   const [voicePausedByUser, setVoicePausedByUser] = useState(false);
   const [feedbackNote, setFeedbackNote] = useState<string | null>(null);
@@ -245,6 +441,7 @@ export function ComprehensionQuestion({
   const choiceButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const feedbackRef = useRef<HTMLDivElement | null>(null);
   const voicePausedRef = useRef(false);
+  const pausedByVisibilityRef = useRef(false);
   const activeQuestionRef = useRef<ComprehensionQuestionViewModelUI | null>(
     null,
   );
@@ -264,6 +461,7 @@ export function ComprehensionQuestion({
       window.clearTimeout(voiceSettleTimerRef.current);
       voiceSettleTimerRef.current = null;
     }
+    setSettlingChoiceId(null);
   }, []);
 
   const clearRestartTimer = useCallback(() => {
@@ -303,6 +501,7 @@ export function ComprehensionQuestion({
     speechPlayerRef.current.stop();
     setReadingChoiceId(null);
     setPreviewChoiceId(null);
+    setSettlingChoiceId(null);
   }, [stopVoiceRecognition]);
 
   useEffect(() => {
@@ -406,6 +605,8 @@ export function ComprehensionQuestion({
       setEliminatedValues(new Set());
       setRevealedHint(null);
       setSelectedAnswer(null);
+      setSettlingChoiceId(null);
+      setLastHeardTranscript(null);
       setResult(null);
       setFeedbackNote(null);
       setFeedbackPreserveVerbatim(false);
@@ -481,6 +682,13 @@ export function ComprehensionQuestion({
                   getEffectiveTeacherPersona().gender,
                 ),
           );
+          if (
+            hasQuizVoiceCapabilities() &&
+            gen === flowGenRef.current &&
+            !voicePausedRef.current
+          ) {
+            startVoiceListenRef.current(activeValue, gen);
+          }
         }
       } finally {
         isSubmittingRef.current = false;
@@ -589,11 +797,7 @@ export function ComprehensionQuestion({
             !voicePausedRef.current &&
             activeQuestionRef.current?.question.id === submittedQuestionId
           ) {
-            if (source === "voice") {
-              startVoiceListenRef.current(activeValue, gen);
-            } else {
-              setVoicePhase("idle");
-            }
+            startVoiceListenRef.current(activeValue, gen);
           }
         }
         return;
@@ -620,9 +824,11 @@ export function ComprehensionQuestion({
               !voicePausedRef.current &&
               activeQuestionRef.current?.question.id === submittedQuestionId
             ) {
-              setVoicePhase("idle");
+              startVoiceListenRef.current(activeValue, gen);
             }
           }
+        } else if (canUseVoice) {
+          startVoiceListenRef.current(activeValue, gen);
         }
         return;
       }
@@ -729,6 +935,7 @@ export function ComprehensionQuestion({
         }
         const boundQuestionId = value.question.id;
         const boundPageId = `quiz:${boundQuestionId}`;
+        const keyterms = buildQuestionKeyterms(value);
         lockSessionVoice(sessionId);
         const Ctor = resolveLocalFirstSpeechRecognitionConstructor(
           window as unknown as {
@@ -738,7 +945,9 @@ export function ComprehensionQuestion({
             webkitAudioContext?: typeof AudioContext;
           },
           speechService,
-          () => ({ sessionId, pageId: boundPageId }),
+          () => ({ sessionId, pageId: boundPageId, keyterms }),
+          undefined,
+          { silenceFlushMs: QUIZ_SILENCE_FLUSH_MS },
         ) as BrowserSpeechRecognitionCtor | undefined;
         if (!Ctor) {
           setVoicePhase("idle");
@@ -757,13 +966,13 @@ export function ComprehensionQuestion({
         rec.continuous = true;
         rec.interimResults = true;
         rec.lang = "vi-VN";
-        rec.maxAlternatives = 1;
+        rec.maxAlternatives = QUIZ_MAX_ALTERNATIVES;
         recognitionRef.current = rec;
         setVoicePhase("listening");
 
         let processedUpTo = -1;
         let fatalError = false;
-        let consecutiveRestarts = 0;
+        let insideStart = false;
         let networkErrorStreak = 0;
         let maxEpochSeen = -1;
         const seenFinalTurnIds = new Set<string>();
@@ -853,6 +1062,7 @@ export function ComprehensionQuestion({
               // Cancel any pending bare-letter settle timer as soon as the child speaks again
               clearVoiceSettleTimer();
               armReminder();
+              setLastHeardTranscript(interimText);
               const interimAnalysis = analyzeComprehensionVoiceInput(
                 interimText,
                 value.choices,
@@ -880,38 +1090,20 @@ export function ComprehensionQuestion({
               seenFinalTurnIds.add(turnKey);
             }
             clearVoiceSettleTimer();
-            const transcript = (item[0]?.transcript ?? "")
-              .normalize("NFC")
-              .trim();
-            if (!transcript) continue;
+            const resolved = resolveBestSpeechAlternative(
+              item,
+              value.choices,
+              echoGuard,
+            );
+            if (resolved.kind === "empty" || resolved.kind === "echo_blocked") {
+              continue;
+            }
             armReminder();
-            const confidence = item[0]?.confidence;
-            if (
-              typeof confidence === "number" &&
-              confidence > 0 &&
-              confidence < 0.35
-            ) {
-              continue;
-            }
-
-            // Block echo from our own question / option TTS using real VAD onsetAt!
-            const onsetAt =
-              typeof item.onsetAt === "number" && Number.isFinite(item.onsetAt)
-                ? item.onsetAt
-                : null;
-            if (
-              !echoGuard.evaluate({
-                text: transcript,
-                receivedAt: performance.now(),
-                onsetAt,
-              }).accept
-            ) {
-              continue;
-            }
-            consecutiveRestarts = 0;
             networkErrorStreak = 0;
+            const transcript = resolved.transcript;
+            setLastHeardTranscript(transcript);
 
-            if (isSkipQuestionVoiceCommand(transcript)) {
+            if (resolved.kind === "skip") {
               setPreviewChoiceId(null);
               stopVoiceRecognition();
               solvedQuestionIdRef.current = boundQuestionId;
@@ -933,12 +1125,15 @@ export function ComprehensionQuestion({
               return;
             }
 
-            const analysis = analyzeComprehensionVoiceInput(
-              transcript,
-              value.choices,
-            );
+            if (resolved.kind === "none") {
+              setPreviewChoiceId(null);
+              continue;
+            }
+
+            const { analysis } = resolved;
             if (analysis.type === "STOP") {
               setPreviewChoiceId(null);
+              setLastHeardTranscript(null);
               voicePausedRef.current = true;
               setVoicePausedByUser(true);
               setVoicePhase("paused");
@@ -947,6 +1142,7 @@ export function ComprehensionQuestion({
             }
             if (analysis.type === "REPLAY") {
               setPreviewChoiceId(null);
+              setLastHeardTranscript(null);
               void readQuestionAloudRef.current(value);
               return;
             }
@@ -991,8 +1187,10 @@ export function ComprehensionQuestion({
                   : 0;
               if (settleMs > 0) {
                 const targetVal = analysis.choice.value;
+                setSettlingChoiceId(analysis.choice.id);
                 voiceSettleTimerRef.current = window.setTimeout(() => {
                   voiceSettleTimerRef.current = null;
+                  setSettlingChoiceId(null);
                   if (
                     !mountedRef.current ||
                     gen !== flowGenRef.current ||
@@ -1005,6 +1203,7 @@ export function ComprehensionQuestion({
                   void submitAnswer(targetVal, "voice");
                 }, settleMs);
               } else {
+                setSettlingChoiceId(null);
                 void submitAnswer(analysis.choice.value, "voice");
               }
               return;
@@ -1038,7 +1237,7 @@ export function ComprehensionQuestion({
 
         rec.onend = () => {
           if (recognitionRef.current !== rec) return;
-          if (fatalError) {
+          if (fatalError || insideStart) {
             stopVoiceRecognition();
             setVoicePhase("idle");
             return;
@@ -1047,14 +1246,9 @@ export function ComprehensionQuestion({
             mountedRef.current &&
             gen === flowGenRef.current &&
             !voicePausedRef.current &&
-            !isSubmittingRef.current
+            !isSubmittingRef.current &&
+            solvedQuestionIdRef.current !== boundQuestionId
           ) {
-            if (consecutiveRestarts >= 5) {
-              stopVoiceRecognition();
-              setVoicePhase("idle");
-              return;
-            }
-            consecutiveRestarts += 1;
             // Reset index cursor for the new recognition cycle so results starting
             // at resultIndex=0 after restart are never skipped.
             processedUpTo = -1;
@@ -1068,15 +1262,19 @@ export function ComprehensionQuestion({
                 !mountedRef.current ||
                 gen !== flowGenRef.current ||
                 voicePausedRef.current ||
-                isSubmittingRef.current
+                isSubmittingRef.current ||
+                solvedQuestionIdRef.current === boundQuestionId
               ) {
                 return;
               }
+              insideStart = true;
               try {
                 rec.start();
               } catch {
                 stopVoiceRecognition();
                 setVoicePhase("idle");
+              } finally {
+                insideStart = false;
               }
             };
             if (backoffMs > 0) {
@@ -1091,11 +1289,14 @@ export function ComprehensionQuestion({
           }
         };
 
+        insideStart = true;
         try {
           rec.start();
         } catch {
           recognitionRef.current = null;
           setVoicePhase("idle");
+        } finally {
+          insideStart = false;
         }
       };
 
@@ -1300,23 +1501,42 @@ export function ComprehensionQuestion({
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const handleBackground = () => {
+    const handleVisibilityChange = () => {
       if (document.hidden) {
+        if (!voicePausedRef.current) {
+          pausedByVisibilityRef.current = true;
+        }
         stopAllVoice();
-        setVoicePhase("idle");
+        setVoicePhase(voicePausedRef.current ? "paused" : "idle");
+      } else if (pausedByVisibilityRef.current) {
+        pausedByVisibilityRef.current = false;
+        const activeValue = activeQuestionRef.current;
+        if (
+          mountedRef.current &&
+          !voicePausedRef.current &&
+          !isSubmittingRef.current &&
+          activeValue &&
+          solvedQuestionIdRef.current !== activeValue.question.id &&
+          hasQuizVoiceCapabilities()
+        ) {
+          startVoiceListenRef.current(activeValue, flowGenRef.current);
+        }
       }
     };
     const handleAndroidBackground = () => {
+      if (!voicePausedRef.current) {
+        pausedByVisibilityRef.current = true;
+      }
       stopAllVoice();
-      setVoicePhase("idle");
+      setVoicePhase(voicePausedRef.current ? "paused" : "idle");
     };
-    document.addEventListener("visibilitychange", handleBackground);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     document.addEventListener(
       "viread:android-background",
       handleAndroidBackground,
     );
     return () => {
-      document.removeEventListener("visibilitychange", handleBackground);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       document.removeEventListener(
         "viread:android-background",
         handleAndroidBackground,
@@ -1349,45 +1569,91 @@ export function ComprehensionQuestion({
   const handleToggleVoicePause = () => {
     if (voicePausedByUser) {
       voicePausedRef.current = false;
+      pausedByVisibilityRef.current = false;
       setVoicePausedByUser(false);
-      if (loadState.status === "ready") {
-        void readQuestionAloud(loadState.value);
+      if (
+        loadState.status === "ready" &&
+        solvedQuestionIdRef.current !== loadState.value.question.id
+      ) {
+        startVoiceListen(loadState.value, flowGenRef.current);
       }
     } else {
       voicePausedRef.current = true;
+      pausedByVisibilityRef.current = false;
       setVoicePausedByUser(true);
       setVoicePhase("paused");
+      setLastHeardTranscript(null);
       stopAllVoice();
     }
   };
 
+  const voiceStatusPill =
+    voicePhase === "listening" ? (
+      <span className="inline-flex shrink-0 items-center gap-2 rounded-full border border-emerald-500/35 bg-success-surface px-3 py-1 text-xs font-extrabold text-emerald-950">
+        <span
+          aria-hidden="true"
+          className="size-2 rounded-full bg-emerald-600 motion-safe:animate-pulse"
+        />
+        {t("comprehension.listeningBadge")}
+      </span>
+    ) : voicePhase === "reading" ? (
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-primary/30 bg-sky px-3 py-1 text-xs font-extrabold text-primary-hover">
+        <Volume2 aria-hidden="true" className="size-3.5 shrink-0" />
+        {t("comprehension.readingBadge")}
+      </span>
+    ) : voicePhase === "paused" ? (
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3 py-1 text-xs font-bold text-muted">
+        <MicOff aria-hidden="true" className="size-3.5 shrink-0" />
+        {t("comprehension.pausedBadge")}
+      </span>
+    ) : null;
+
   return (
-    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-4 py-4 sm:gap-6 sm:px-8 sm:py-8">
+    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-4 py-4 sm:gap-5 sm:px-8 sm:py-6">
       <BookChildHeader
         backHref="/dashboard"
         child={child}
         mobileLabel={t("session.mobileLabel")}
       />
-      <div className="mx-auto flex w-full max-w-[700px] flex-col gap-4">
-        <h1 className="text-heading font-extrabold text-ink sm:text-center">
-          {t("comprehension.heading")}
-        </h1>
-        <div
-          aria-hidden="true"
-          className="mx-auto grid w-full max-w-[392px] gap-1"
-          style={{
-            gridTemplateColumns: `repeat(${questionTotal ?? 5}, minmax(0, 1fr))`,
-          }}
-        >
-          {Array.from({ length: questionTotal ?? 5 }, (_, step) => (
-            <span
-              className={cn(
-                "h-2 rounded-full",
-                step < (questionPosition ?? 0) ? "bg-primary" : "bg-border",
-              )}
-              key={step}
-            />
-          ))}
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 sm:gap-5">
+        <div className="rounded-2xl border border-border/90 bg-white px-4 py-3.5 shadow-xs sm:px-6 sm:py-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <Image
+                alt=""
+                aria-hidden="true"
+                className="size-11 shrink-0 sm:size-13"
+                height={52}
+                src="/images/figma/owl-mascot.svg"
+                width={52}
+              />
+              <div className="min-w-0">
+                <h1 className="text-xl leading-tight font-extrabold tracking-tight text-ink sm:text-[26px]">
+                  {t("comprehension.heading")}
+                </h1>
+              </div>
+            </div>
+            {voiceStatusPill}
+          </div>
+          <div
+            aria-hidden="true"
+            className="mt-3 grid w-full gap-1.5"
+            style={{
+              gridTemplateColumns: `repeat(${questionTotal ?? 5}, minmax(0, 1fr))`,
+            }}
+          >
+            {Array.from({ length: questionTotal ?? 5 }, (_, step) => (
+              <span
+                className={cn(
+                  "h-2.5 rounded-full transition-colors duration-300",
+                  step < (questionPosition ?? 0)
+                    ? "bg-primary shadow-2xs"
+                    : "bg-border/75",
+                )}
+                key={step}
+              />
+            ))}
+          </div>
         </div>
 
         {loadState.status === "loading" ? (
@@ -1405,9 +1671,9 @@ export function ComprehensionQuestion({
               size="sm"
               testId="comprehension-question-loading-progress"
             />
-            <Skeleton className="h-40 rounded-card" />
-            <Skeleton className="h-18 rounded-card" />
-            <Skeleton className="h-18 rounded-card" />
+            <Skeleton className="h-44 rounded-2xl" />
+            <Skeleton className="h-18 rounded-2xl" />
+            <Skeleton className="h-18 rounded-2xl" />
           </div>
         ) : loadState.status === "error" ? (
           <div className="space-y-4">
@@ -1447,13 +1713,18 @@ export function ComprehensionQuestion({
           </div>
         ) : (
           <>
-            <div className="rounded-card bg-cream p-4 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-label font-semibold text-purple-ink">
-                  {loadState.value.progress_label}
-                </p>
+            <div className="rounded-2xl border border-primary/20 bg-gradient-to-b from-cream via-cream/75 to-white p-4 shadow-sm sm:p-6">
+              <div className="flex flex-col gap-3 border-b border-border/75 pb-3.5 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex flex-wrap items-center gap-2">
+                  <p className="inline-flex w-fit items-center rounded-full border border-purple-ink/15 bg-purple/85 px-3.5 py-1.5 text-sm font-extrabold text-purple-ink">
+                    {loadState.value.progress_label}
+                  </p>
                   <VoiceEngineBadge compact />
+                </div>
+                <div
+                  className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+                  data-testid="comprehension-audio-toolbar"
+                >
                   <ReadingVoiceSettings
                     childId={child.id}
                     disabled={voicePhase === "listening"}
@@ -1472,33 +1743,49 @@ export function ComprehensionQuestion({
                       });
                     }}
                     onStopPreview={stopAllVoice}
+                    triggerClassName="h-11 min-h-11 w-auto shrink-0 flex-row gap-1.5 rounded-full border border-border bg-white px-3 py-0 text-xs font-bold text-ink shadow-2xs hover:border-primary/40 hover:bg-sky/45 sm:px-3.5 sm:text-sm"
+                    triggerFullWidth={false}
+                    triggerIconClassName="size-4 shrink-0 lg:size-4"
                   />
                   <button
                     type="button"
                     onClick={() => {
                       voicePausedRef.current = false;
+                      pausedByVisibilityRef.current = false;
                       setVoicePausedByUser(false);
+                      setLastHeardTranscript(null);
                       void readQuestionAloud(loadState.value);
                     }}
-                    className="inline-flex min-h-11 items-center gap-1.5 rounded-control bg-white px-3 py-1.5 text-sm font-semibold text-primary shadow-xs hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    className="inline-flex h-11 min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-primary/25 bg-sky/75 px-3 text-xs font-bold text-primary-hover shadow-2xs transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3.5 sm:text-sm"
                   >
-                    <Volume2 aria-hidden="true" className="size-4" />
+                    <Volume2 aria-hidden="true" className="size-4 shrink-0" />
                     {t("comprehension.replayAudio")}
                   </button>
                   <button
                     type="button"
                     onClick={handleToggleVoicePause}
                     aria-pressed={voicePausedByUser}
-                    className="inline-flex min-h-11 items-center gap-1.5 rounded-control bg-white px-3 py-1.5 text-sm font-semibold text-ink shadow-xs hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    className={cn(
+                      "inline-flex h-11 min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-bold shadow-2xs transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3.5 sm:text-sm",
+                      voicePausedByUser
+                        ? "border-amber-400 bg-warning-surface text-ink hover:bg-amber-200/80"
+                        : "border-primary/35 bg-white text-ink hover:bg-cream",
+                    )}
                   >
                     {voicePausedByUser ? (
                       <>
-                        <Mic aria-hidden="true" className="size-4" />
+                        <Mic
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-amber-900"
+                        />
                         {t("comprehension.enableVoice")}
                       </>
                     ) : (
                       <>
-                        <MicOff aria-hidden="true" className="size-4" />
+                        <MicOff
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-primary"
+                        />
                         {t("comprehension.pauseVoice")}
                       </>
                     )}
@@ -1506,23 +1793,60 @@ export function ComprehensionQuestion({
                 </div>
               </div>
               <p
-                className="viread-learning-content mt-4 text-[26px] font-semibold text-ink sm:text-heading"
+                className="viread-learning-content mt-4 text-[22px] leading-snug font-extrabold text-ink sm:mt-5 sm:text-[28px] sm:leading-[1.3]"
                 dir="ltr"
                 lang="vi"
               >
                 {loadState.value.question.prompt}
               </p>
+              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted sm:text-sm">
+                  <Sparkles
+                    aria-hidden="true"
+                    className="size-4 shrink-0 text-primary"
+                  />
+                  {t("comprehension.voiceHintChip")}
+                </span>
+                {lastHeardTranscript && voicePhase !== "paused" ? (
+                  <span
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary/25 bg-sky/55 px-3 py-1 text-xs font-bold text-ink"
+                    data-testid="comprehension-heard-transcript"
+                  >
+                    <Mic
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-primary"
+                    />
+                    <span className="truncate">
+                      {t("comprehension.heardTranscript", {
+                        transcript: lastHeardTranscript,
+                      })}
+                    </span>
+                  </span>
+                ) : null}
+              </div>
             </div>
 
             <div className="space-y-3">
               {loadState.value.choices.map((choice) => {
                 const selected = selectedAnswer === choice.value;
+                const choiceState = resolveChoiceVisualState({
+                  choice,
+                  selectedAnswer,
+                  isSubmitting,
+                  settlingChoiceId,
+                  result,
+                });
                 const previewing =
-                  !selected && previewChoiceId === choice.id && !result;
-                const correct = selected && result?.is_correct === true;
-                const beingRead = readingChoiceId === choice.id;
+                  choiceState === "default" &&
+                  !selected &&
+                  previewChoiceId === choice.id &&
+                  !result;
+                const beingRead =
+                  choiceState === "default" && readingChoiceId === choice.id;
                 const isEliminated =
                   wrongCount >= 2 && eliminatedValues.has(choice.value);
+                const choiceDisabled =
+                  isSubmitting || result?.is_correct === true || isEliminated;
                 return (
                   <button
                     ref={(node) => {
@@ -1530,61 +1854,109 @@ export function ComprehensionQuestion({
                       else choiceButtonRefs.current.delete(choice.id);
                     }}
                     aria-pressed={selected}
+                    data-choice-state={choiceState}
                     data-reading-choice={beingRead ? "true" : undefined}
                     data-preview-choice={previewing ? "true" : undefined}
                     data-eliminated-choice={isEliminated ? "true" : undefined}
                     className={cn(
-                      "flex min-h-18 w-full items-center gap-6 rounded-card border-2 p-4 text-start text-body font-semibold text-ink transition duration-150 ease-out focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
+                      "group flex min-h-[68px] w-full items-center gap-3.5 rounded-2xl border-2 px-4 py-3.5 text-start text-body font-semibold transition-[transform,box-shadow] duration-150 ease-out focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary sm:min-h-[76px] sm:gap-4 sm:px-5 sm:py-4",
                       // Hover only applies to answers that can still be chosen.
-                      "enabled:cursor-pointer enabled:hover:border-primary enabled:hover:bg-cream enabled:hover:font-semibold enabled:hover:shadow-md",
-                      !correct &&
-                        !(selected && result) &&
+                      "enabled:cursor-pointer enabled:hover:border-primary enabled:hover:font-semibold enabled:hover:shadow-md",
+                      choiceState === "default" &&
                         !beingRead &&
                         !previewing &&
                         !isEliminated &&
-                        "bg-white",
-                      isEliminated &&
+                        "border-border bg-white text-ink shadow-2xs enabled:hover:bg-cream",
+                      choiceState === "default" &&
+                        isEliminated &&
                         "border-border bg-slate-100 text-muted line-through opacity-55",
-                      beingRead &&
-                        "border-primary bg-sky/50 ring-2 ring-primary/40",
-                      previewing &&
-                        "border-dashed border-emerald-600 bg-emerald-50 ring-2 ring-emerald-400/50",
-                      selected && !isEliminated && "border-primary",
-                      selected &&
-                        !isEliminated &&
-                        result?.is_correct === false &&
-                        "border-warning bg-warning-surface",
-                      correct &&
-                        "border-success-ink bg-success-surface font-semibold text-success-ink",
+                      choiceState === "default" &&
+                        beingRead &&
+                        "border-primary bg-sky/55 text-ink ring-2 ring-primary/35 shadow-sm",
+                      choiceState === "default" &&
+                        previewing &&
+                        "border-dashed border-emerald-600 bg-emerald-50 text-ink ring-2 ring-emerald-400/45",
+                      choiceState === "checking" &&
+                        "border-amber-500 bg-warning-surface text-ink ring-2 ring-amber-400/50 shadow-sm",
+                      choiceState === "wrong" &&
+                        "border-rose-500 bg-danger-surface text-rose-950 ring-2 ring-rose-400/35 shadow-sm",
+                      choiceState === "correct" &&
+                        "border-emerald-600 bg-success-surface font-semibold text-emerald-950 ring-2 ring-emerald-500/35 shadow-sm",
                     )}
-                    disabled={
-                      isSubmitting ||
-                      result?.is_correct === true ||
-                      isEliminated
-                    }
+                    disabled={choiceDisabled}
                     key={choice.id}
                     onClick={() => void submitAnswer(choice.value, "click")}
+                    style={{ transitionProperty: "transform, box-shadow" }}
                     type="button"
                   >
-                    <span className="w-8 shrink-0 text-purple-ink">
+                    <span
+                      className={cn(
+                        "flex size-10 shrink-0 items-center justify-center rounded-xl text-base font-extrabold sm:size-11 sm:text-lg",
+                        choiceState === "checking"
+                          ? "bg-amber-500 text-amber-950 shadow-2xs"
+                          : choiceState === "correct"
+                            ? "bg-emerald-600 text-white shadow-2xs"
+                            : choiceState === "wrong"
+                              ? "bg-rose-600 text-white shadow-2xs"
+                              : isEliminated
+                                ? "bg-slate-200 text-slate-500"
+                                : beingRead
+                                  ? "bg-primary text-white shadow-2xs"
+                                  : "bg-purple text-purple-ink group-enabled:group-hover:bg-primary group-enabled:group-hover:text-white",
+                      )}
+                    >
                       {choice.id}
                     </span>
                     <span
-                      className="viread-learning-content flex-1 text-center"
+                      className={cn(
+                        "viread-learning-content min-w-0 flex-1 text-start text-[17px] leading-snug font-bold sm:text-[19px]",
+                        choiceState === "correct"
+                          ? "text-emerald-950"
+                          : choiceState === "wrong"
+                            ? "text-rose-950"
+                            : isEliminated
+                              ? "text-muted"
+                              : "text-ink",
+                      )}
                       dir="ltr"
                       lang="vi"
                     >
                       {choice.label}
                     </span>
-                    {beingRead ? (
+                    {choiceState === "checking" ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-300/70 px-2.5 py-1 text-xs font-extrabold text-amber-950"
+                      >
+                        <LoaderCircle className="size-4 animate-spin" />
+                        <span className="hidden sm:inline">
+                          {t("comprehension.choiceStateChecking")}
+                        </span>
+                      </span>
+                    ) : choiceState === "correct" ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-600/15 px-2.5 py-1 text-xs font-extrabold text-emerald-950"
+                      >
+                        <CheckCircle2 className="size-4.5 text-emerald-700" />
+                        <span className="hidden sm:inline">
+                          {t("comprehension.choiceStateCorrect")}
+                        </span>
+                      </span>
+                    ) : choiceState === "wrong" ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-rose-600/15 px-2.5 py-1 text-xs font-extrabold text-rose-950"
+                      >
+                        <XCircle className="size-4.5 text-rose-700" />
+                        <span className="hidden sm:inline">
+                          {t("comprehension.choiceStateWrong")}
+                        </span>
+                      </span>
+                    ) : beingRead ? (
                       <Volume2
                         aria-hidden="true"
-                        className="size-5 shrink-0 text-primary"
-                      />
-                    ) : correct ? (
-                      <Check
-                        aria-hidden="true"
-                        className="size-6 shrink-0 text-success-ink"
+                        className="size-5 shrink-0 text-primary motion-safe:animate-pulse"
                       />
                     ) : null}
                   </button>
@@ -1593,63 +1965,94 @@ export function ComprehensionQuestion({
             </div>
 
             {isSubmitting ? (
-              <AiProgressBar
-                active
-                label={
-                  evalAnswerProgress.stageLabel ??
-                  tCommon("aiProgress.evaluatingAnswer")
-                }
-                percent={evalAnswerProgress.percent}
-                size="compact"
-                testId="comprehension-answer-evaluating-progress"
-              />
+              <div className="rounded-2xl border border-amber-400/50 bg-warning-surface/50 px-4 py-3">
+                <AiProgressBar
+                  active
+                  label={
+                    evalAnswerProgress.stageLabel ??
+                    tCommon("aiProgress.evaluatingAnswer")
+                  }
+                  percent={evalAnswerProgress.percent}
+                  size="compact"
+                  testId="comprehension-answer-evaluating-progress"
+                  tone="warning"
+                />
+              </div>
             ) : null}
 
             {result ? (
               <div ref={feedbackRef}>
-                <StatusMessage tone={result.is_correct ? "success" : "warning"}>
-                  {feedbackNote !== null
-                    ? feedbackPreserveVerbatim
-                      ? feedbackNote
+                <StatusMessage
+                  className={cn(
+                    "rounded-2xl border shadow-2xs",
+                    result.is_correct
+                      ? "border-emerald-500/35"
+                      : "border-amber-400/45",
+                  )}
+                  tone={result.is_correct ? "success" : "warning"}
+                >
+                  <p>
+                    {feedbackNote !== null
+                      ? feedbackPreserveVerbatim
+                        ? feedbackNote
+                        : adaptTextToTeacherPersona(
+                            feedbackNote,
+                            teacherPersona.gender,
+                          )
                       : adaptTextToTeacherPersona(
-                          feedbackNote,
+                          result.is_correct
+                            ? t("comprehension.correctPraise")
+                            : t("comprehension.tryAgainHint"),
                           teacherPersona.gender,
-                        )
-                    : adaptTextToTeacherPersona(
-                        result.is_correct
-                          ? t("comprehension.correctPraise")
-                          : t("comprehension.tryAgainHint"),
-                        teacherPersona.gender,
-                      )}
+                        )}
+                  </p>
+                  {result.is_correct === false && result.correct_answer ? (
+                    <p className="mt-1.5 text-sm font-bold text-emerald-950">
+                      {t("comprehension.tapCorrectToContinue")}
+                    </p>
+                  ) : null}
                 </StatusMessage>
               </div>
             ) : (
-              <p
+              <div
                 role="status"
                 aria-live="polite"
-                className="text-center text-body text-muted"
+                className="flex items-center justify-center gap-2 rounded-2xl border border-border/80 bg-white/90 px-4 py-3 text-center text-sm font-semibold text-muted shadow-2xs sm:text-base"
               >
-                {feedbackNote ??
-                  (voicePhase === "reading"
-                    ? adaptTextToTeacherPersona(
-                        t("comprehension.readingOptionsStatus"),
-                        teacherPersona.gender,
-                      )
-                    : voicePhase === "listening"
+                {voicePhase === "listening" ? (
+                  <Mic
+                    aria-hidden="true"
+                    className="size-4.5 shrink-0 text-primary"
+                  />
+                ) : voicePhase === "reading" ? (
+                  <Volume2
+                    aria-hidden="true"
+                    className="size-4.5 shrink-0 text-primary"
+                  />
+                ) : null}
+                <span>
+                  {feedbackNote ??
+                    (voicePhase === "reading"
                       ? adaptTextToTeacherPersona(
-                          t("comprehension.voicePromptStatus"),
+                          t("comprehension.readingOptionsStatus"),
                           teacherPersona.gender,
                         )
-                      : adaptTextToTeacherPersona(
-                          t("comprehension.noRushHint"),
-                          teacherPersona.gender,
-                        ))}
-              </p>
+                      : voicePhase === "listening"
+                        ? adaptTextToTeacherPersona(
+                            t("comprehension.voicePromptStatus"),
+                            teacherPersona.gender,
+                          )
+                        : adaptTextToTeacherPersona(
+                            t("comprehension.noRushHint"),
+                            teacherPersona.gender,
+                          ))}
+                </span>
+              </div>
             )}
 
             {result?.is_correct ? (
               <Button
-                className="mx-auto max-w-[360px]"
+                className="mx-auto max-w-[360px] rounded-2xl shadow-sm"
                 onClick={() =>
                   advanceToNextQuestion(loadState.value.question.id)
                 }

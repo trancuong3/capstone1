@@ -409,6 +409,13 @@ class TutorQuestionService:
             await self.repository.release()
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Question not found")
 
+        raw_expected = getattr(question, "ExpectedAnswer", None)
+        expected_answer_val = (
+            raw_expected.strip()
+            if isinstance(raw_expected, str) and raw_expected.strip()
+            else None
+        )
+
         previous = await self.repository.answers([question.Id])
         already_correct = next((item for item in previous if item.IsCorrect), None)
         if already_correct is not None:
@@ -422,6 +429,7 @@ class TutorQuestionService:
                 score=1.0,
                 feedback_code="CORRECT",
                 story_hint=None,
+                correct_answer=expected_answer_val,
             )
             await self.repository.release()
             return response
@@ -439,14 +447,19 @@ class TutorQuestionService:
                 score=float(latest.Score or 0.0),
                 feedback_code="CORRECT" if latest.IsCorrect else "TRY_AGAIN",
                 story_hint=hint,
+                correct_answer=expected_answer_val,
             )
             await self.repository.release()
             return response
 
-        accepted = {normalize_text(question.ExpectedAnswer)}
+        accepted: set[str] = set()
+        if expected_answer_val:
+            accepted.add(normalize_text(expected_answer_val))
         if isinstance(question.AcceptedAnswers, list):
             accepted.update(
-                normalize_text(item) for item in question.AcceptedAnswers if isinstance(item, str)
+                norm
+                for item in question.AcceptedAnswers
+                if isinstance(item, str) and (norm := normalize_text(item))
             )
         is_correct = normalized_answer in accepted
         question_id_val = question.Id
@@ -483,4 +496,5 @@ class TutorQuestionService:
             score=1.0 if is_correct else 0.0,
             feedback_code="CORRECT" if is_correct else "TRY_AGAIN",
             story_hint=story_hint,
+            correct_answer=expected_answer_val,
         )

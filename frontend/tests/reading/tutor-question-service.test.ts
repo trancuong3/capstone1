@@ -118,6 +118,26 @@ describe("AI tutor question service", () => {
     ).rejects.toMatchObject({ code: "RESOURCE_NOT_FOUND" });
   });
 
+  it("strips any unexpected correct_answer or expected_answer keys from getQuestion()", async () => {
+    fetchMock.mockResolvedValue(
+      json({
+        ...nextBody,
+        expected_answer: "mèo",
+        correct_answer: "mèo",
+        question: {
+          ...nextBody.question,
+          expected_answer: "mèo",
+          correct_answer: "mèo",
+        },
+      }),
+    );
+
+    const view = await createComprehensionService().getQuestion(SESSION_ID);
+
+    expect(JSON.stringify(view)).not.toMatch(/expected/i);
+    expect(JSON.stringify(view)).not.toMatch(/correct_answer/i);
+  });
+
   it("posts the chosen answer and returns the server-side grading and optional story_hint", async () => {
     fetchMock.mockResolvedValue(
       json({
@@ -140,6 +160,7 @@ describe("AI tutor question service", () => {
     expect(result.is_correct).toBe(false);
     expect(result.feedback_code).toBe("TRY_AGAIN");
     expect(result.story_hint).toContain("cửa sổ");
+    expect(result.correct_answer).toBeNull();
     expect(fetchMock).toHaveBeenCalledWith(
       `http://127.0.0.1:8000/tutor/sessions/${SESSION_ID}/questions/${QUESTION_ID}/answer`,
       expect.objectContaining({
@@ -147,6 +168,57 @@ describe("AI tutor question service", () => {
         body: JSON.stringify({ answer: "chó" }),
       }),
     );
+  });
+
+  it("parses correct_answer when returned on wrong and correct submissions, and normalizes null/omitted", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        json({
+          answer_id: "90000000-0000-4000-8000-000000000002",
+          question_id: QUESTION_ID,
+          submitted_answer: "chó",
+          is_correct: false,
+          score: 0,
+          feedback_code: "TRY_AGAIN",
+          story_hint: null,
+          correct_answer: "mèo",
+        }),
+      )
+      .mockResolvedValueOnce(
+        json({
+          answer_id: "90000000-0000-4000-8000-000000000003",
+          question_id: QUESTION_ID,
+          submitted_answer: "mèo",
+          is_correct: true,
+          score: 1,
+          feedback_code: "CORRECT",
+          story_hint: null,
+          correct_answer: "mèo",
+        }),
+      )
+      .mockResolvedValueOnce(
+        json({
+          answer_id: "90000000-0000-4000-8000-000000000004",
+          question_id: QUESTION_ID,
+          submitted_answer: "mèo",
+          is_correct: true,
+          score: 1,
+          feedback_code: "CORRECT",
+          correct_answer: null,
+        }),
+      );
+
+    const svc = createComprehensionService();
+    const wrongResult = await svc.submitAnswer(SESSION_ID, QUESTION_ID, "chó");
+    expect(wrongResult.is_correct).toBe(false);
+    expect(wrongResult.correct_answer).toBe("mèo");
+
+    const rightResult = await svc.submitAnswer(SESSION_ID, QUESTION_ID, "mèo");
+    expect(rightResult.is_correct).toBe(true);
+    expect(rightResult.correct_answer).toBe("mèo");
+
+    const nullResult = await svc.submitAnswer(SESSION_ID, QUESTION_ID, "mèo");
+    expect(nullResult.correct_answer).toBeNull();
   });
 
   it("rejects malformed backend payloads instead of rendering them", async () => {
