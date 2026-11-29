@@ -1724,6 +1724,7 @@ function ReadingSessionScreen({
         pageId: page.page_id ?? activeCachePageId,
         pageRevisionId: page.page_revision_id ?? activeCachePageRevisionId,
         isPrivateBook: activeCacheIsPrivate,
+        deviceWasmOnly: true,
         signal: controller.signal,
       });
     }, 220);

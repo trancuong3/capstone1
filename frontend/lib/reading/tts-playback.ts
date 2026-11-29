@@ -181,6 +181,8 @@ export interface PhonicsPlayOptions {
   cacheScope?: TtsCacheScope | null;
   isPrivateBook?: boolean;
   ephemeral?: boolean;
+  /** Restrict proactive prefetch to on-device WASM warmup (no unsolicited server POSTs on passive page load). */
+  deviceWasmOnly?: boolean;
   signal?: AbortSignal;
   onPlay?: (duration: number) => void;
   onStepChange?: (stepIndex: number, step: PhonicsLessonStep) => void;
@@ -3576,6 +3578,7 @@ export class TtsPlayback {
       return;
     }
 
+    if (options.deviceWasmOnly) return;
     if (typeof this.speech.synthesizePhonics !== "function") return;
     if (!hasLiveServerTts) return;
 
@@ -5221,9 +5224,22 @@ export class TtsPlayback {
               .every((s) => s.kind === "context_phrase")
               ? lesson.steps.slice(coreSteps.length)
               : [];
+          const corePhonicsKey =
+            trailingContextSteps.length > 0
+              ? buildBackendPhonicsCacheKey(operation.voice, coreSteps)
+              : "";
+          const hasCachedCorePhonics = Boolean(
+            corePhonicsKey &&
+            (this.phonicsCache.has(corePhonicsKey) ||
+              getSharedBackendPhonics(corePhonicsKey) ||
+              SHARED_IN_FLIGHT_PHONICS_PREFETCH.has(
+                `backend::${corePhonicsKey}`,
+              )),
+          );
           const decoupleTrailingContext =
             !isEphemeral &&
             trailingContextSteps.length > 0 &&
+            hasCachedCorePhonics &&
             typeof this.speech.synthesize === "function";
           const phonicsStepsForEndpoint = decoupleTrailingContext
             ? coreSteps
@@ -5258,6 +5274,18 @@ export class TtsPlayback {
             ? undefined
             : (this.phonicsCache.get(effectivePhonicsKey) ??
               getSharedBackendPhonics(effectivePhonicsKey));
+          if (!synthesized && !isEphemeral) {
+            const pendingPrefetch = SHARED_IN_FLIGHT_PHONICS_PREFETCH.get(
+              `backend::${effectivePhonicsKey}`,
+            );
+            if (pendingPrefetch) {
+              await this.wait(operation, pendingPrefetch);
+              this.ensure(operation);
+              synthesized =
+                this.phonicsCache.get(effectivePhonicsKey) ??
+                getSharedBackendPhonics(effectivePhonicsKey);
+            }
+          }
           if (!synthesized) {
             try {
               synthesized = await this.wait(
