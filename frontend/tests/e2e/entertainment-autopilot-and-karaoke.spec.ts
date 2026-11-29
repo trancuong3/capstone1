@@ -105,7 +105,7 @@ async function seedParentContext(context: BrowserContext) {
   );
 }
 
-test.describe("Entertainment Autopilot, 3-2-1 Auto-Mic & Karaoke Reference Pitch E2E", () => {
+test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference Pitch E2E", () => {
   test.setTimeout(120_000);
 
   test.beforeAll(async ({ playwright, baseURL }) => {
@@ -132,9 +132,32 @@ test.describe("Entertainment Autopilot, 3-2-1 Auto-Mic & Karaoke Reference Pitch
     }
   });
 
-  test("navigates Hub -> Picture Description 3-2-1 countdown -> Karaoke reference pitch stage without overflow", async ({
+  test("navigates Hub -> Picture Description 0ms instant mic -> Karaoke reference pitch stage without overflow", async ({
     page,
   }) => {
+    await page.addInitScript(() => {
+      const win = window as unknown as { __vireadE2eMicStartCount?: number };
+      win.__vireadE2eMicStartCount = 0;
+      const fakeGetUserMedia = async () => {
+        win.__vireadE2eMicStartCount = (win.__vireadE2eMicStartCount ?? 0) + 1;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (typeof AudioCtx === "function") {
+          const ctx = new AudioCtx();
+          const dest = ctx.createMediaStreamDestination();
+          return dest.stream;
+        }
+        return new MediaStream();
+      };
+      if (navigator.mediaDevices) {
+        Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+          configurable: true,
+          value: fakeGetUserMedia,
+        });
+      }
+    });
     const pageErrors: string[] = [];
     const schemaErrors: string[] = [];
     page.on("pageerror", (error) => {
@@ -476,26 +499,44 @@ test.describe("Entertainment Autopilot, 3-2-1 Auto-Mic & Karaoke Reference Pitch
     );
     expect(hubOverflow).toBe(false);
 
-    // 2. Launch Hands-Free Autopilot into Picture Description -> verify 3-2-1 countdown appears!
+    // 2. Launch Hands-Free Autopilot into Picture Description -> verify 0ms immediate mic start (zero 3s countdown!)
     await page.getByTestId("hub-autopilot-cta").click();
     await expect(page).toHaveURL(/\/entertainment\/picture-description/, {
       timeout: 30_000,
     });
     await page.getByRole("button", { name: "Khám phá tranh này" }).click();
 
-    await expect(page.getByTestId("picture-mic-countdown")).toBeVisible();
+    await expect(page.getByTestId("picture-mic-countdown")).toHaveCount(0);
+    await expect(page.getByTestId("picture-start-countdown-btn")).toHaveCount(
+      0,
+    );
+    await expect(
+      page.getByRole("button", { name: /Dừng ghi âm/i }),
+    ).toBeVisible();
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __vireadE2eMicStartCount?: number })
+              .__vireadE2eMicStartCount ?? 0,
+        ),
+      )
+      .toBeGreaterThanOrEqual(1);
     await expect(page.getByTestId("target-words-panel")).toContainText(
       "lung linh",
     );
     if (shotsDir) {
       await page.screenshot({
-        path: path.join(shotsDir, "e2e_picture_countdown.png"),
+        path: path.join(shotsDir, "e2e_picture_instant_mic.png"),
       });
     }
 
-    // Cancel countdown via "Hủy / Gõ chữ" and verify clean dismissal
-    await page.getByTestId("picture-countdown-cancel").click();
+    // Typing immediately aborts active 0ms recording cleanly without any countdown UI
+    await page.getByLabel("Nội dung bé mô tả bức tranh").fill("Chú mèo cam");
     await expect(page.getByTestId("picture-mic-countdown")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /Nói bằng Micro/i }),
+    ).toBeVisible();
 
     // 3. Karaoke Library -> Karaoke Stage with Reference Melody Synth ("Đàn dẫn âm mẫu") + 3-note Warmup + Focus Words
     await page.goto("/karaoke?autopilot=1&focus=lung%20linh");

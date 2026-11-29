@@ -104,7 +104,56 @@ _MID_EM_DASH_RE = re.compile(r"\s*[—–]\s*")
 _ARROW_RE = re.compile(r"\s*(?:→|=>|->)\s*")
 _WORD_SLASH_RE = re.compile(r"(?<=[A-Za-zÀ-ỹĐđ])\s*/\s*(?=[A-Za-zÀ-ỹĐđ])", re.UNICODE)
 _MARKDOWN_SYMBOL_RE = re.compile(r"[*_`~#\[\]{}|•▪●◆◇►▶]+")
-_CURLY_QUOTES_RE = re.compile(r"[“”„«»‘’]+")
+_CURLY_QUOTES_RE = re.compile(r"[“”„«»‘’\"]+")
+_QUOTED_TARGET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"“([^“”\n]{1,36})”"),
+    re.compile(r"«([^«»\n]{1,36})»"),
+    re.compile(r"‘([^‘’\n]{1,36})’"),
+    re.compile(r'(?<!\w)"([^"\n]{1,36})"(?!\w)'),
+    re.compile(r"(?<!\w)'([^'\n]{1,36})'(?!\w)"),
+)
+_QUOTED_TARGET_MIN_SKIP_PREV = frozenset(",.;:!?\n([")
+_QUOTED_TARGET_MIN_SKIP_NEXT = frozenset(",.;:!?\n)]")
+
+
+def _normalize_whitespace_preserving_breaks(
+    text: str,
+    *,
+    preserve_line_breaks: bool,
+) -> str:
+    if not preserve_line_breaks:
+        return re.sub(r"\s+", " ", text).strip()
+    out = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = re.sub(r"[ \t\f\v\u00a0]+", " ", out)
+    out = re.sub(r" *\n+ *", "\n", out)
+    return out.strip()
+
+
+def _frame_quoted_target_words(text: str) -> str:
+    """Wrap short mid-sentence quoted target words/phrases with gentle micro-pauses."""
+    framed = text
+    for pattern in _QUOTED_TARGET_PATTERNS:
+        def _replace(match: re.Match[str], source: str = framed) -> str:
+            inner = match.group(1).strip()
+            if not inner:
+                return ""
+            if not _ALPHA_CHARS_RE.search(inner):
+                return inner
+            if inner[-1] in ".!?…:;" or len(inner.split()) > 3:
+                return inner
+            if match.start() == 0 and match.end() == len(source):
+                return inner
+            clean_inner = inner.strip(" ,")
+            if not clean_inner or clean_inner[-1] in ".!?…:;":
+                return inner
+            before = source[: match.start()].rstrip(" \t")
+            after = source[match.end() :].lstrip(" \t")
+            lead = ", " if (before and before[-1] not in _QUOTED_TARGET_MIN_SKIP_PREV) else ""
+            trail = ", " if (after and after[0] not in _QUOTED_TARGET_MIN_SKIP_NEXT) else ""
+            return f"{lead}{clean_inner}{trail}"
+
+        framed = pattern.sub(_replace, framed)
+    return framed
 _MULTI_EXCLAIM_RE = re.compile(r"!{2,}")
 _MULTI_QUEST_RE = re.compile(r"\?{2,}")
 _MIXED_QUEST_EXCLAIM_RE = re.compile(r"(?:\?!|!\?)+")
@@ -311,16 +360,21 @@ def normalize_vietnamese_tts_text(
     *,
     expand_ranges_and_codes: bool = True,
     for_phonics_step: bool = False,
+    redact_quiz_blanks: bool = False,
+    preserve_line_breaks: bool = True,
+    frame_quoted_targets: bool = True,
 ) -> str:
     """Canonical Vietnamese TTS text normalizer shared by Local VieNeu & Google Cloud TTS.
 
     - Enforces Unicode NFC to preserve all 6 Vietnamese tones.
-    - Expands quiz labels ("Đáp án B:" -> "Đáp án bê,"), redacted ellipses ("…" -> ", chỗ trống, "),
+    - Expands quiz labels ("Đáp án B:" -> "Đáp án bê,"), optionally expands redacted quiz blanks
+      when `redact_quiz_blanks=True` (narrative '...' / '…' stays a natural pause by default),
       dates (12/5/2026), percentages (25%), fractions (1/2), formatted thousands (1.500),
       Vietnamese decimals (3,5), ordinals (thứ 1/thứ 4), year ranges (2024-2025 -> 2024 đến 2025),
       academic codes (MTH-341 -> mờ tê hát 341), and hyphenated words (ba-lô -> ba lô).
-    - Cleans heavy punctuation, dialogue dashes, arrows, and raw markdown/OCR markup so TTS
-      never reads markup aloud or stutters on repeated punctuation.
+    - Preserves poetry/title '\\n' line pauses when `preserve_line_breaks=True`.
+    - Adds gentle comma micro-pauses around short quoted target words when `frame_quoted_targets=True`
+      (disabled during token timing projection so surface-word alignment never splits on framing commas).
     - Converts ALL-CAPS Vietnamese words to natural lowercase/sentence-case.
     - Handles single-character phonics sounds when `for_phonics_step=True`.
     """
@@ -328,7 +382,10 @@ def normalize_vietnamese_tts_text(
     if not cleaned:
         return ""
 
-    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = _normalize_whitespace_preserving_breaks(
+        cleaned,
+        preserve_line_breaks=preserve_line_breaks and not for_phonics_step,
+    )
 
     if for_phonics_step:
         stripped_phonics = _MARKDOWN_SYMBOL_RE.sub("", cleaned).strip()
@@ -345,8 +402,14 @@ def normalize_vietnamese_tts_text(
             lambda m: f"{CHOICE_LETTER_SPOKEN.get(m.group(1), m.group(1).lower())}, ",
             cleaned,
         )
-        cleaned = _MID_ELLIPSIS_RE.sub(", chỗ trống, ", cleaned)
-        cleaned = _TRAILING_ELLIPSIS_RE.sub(",", cleaned)
+        if redact_quiz_blanks:
+            cleaned = _MID_ELLIPSIS_RE.sub(", chỗ trống, ", cleaned)
+            cleaned = _TRAILING_ELLIPSIS_RE.sub(",", cleaned)
+        else:
+            cleaned = _MID_ELLIPSIS_RE.sub(", ", cleaned)
+            cleaned = _TRAILING_ELLIPSIS_RE.sub(", ", cleaned)
+        if frame_quoted_targets:
+            cleaned = _frame_quoted_target_words(cleaned)
         cleaned = _CURLY_QUOTES_RE.sub("", cleaned)
         cleaned = _ARROW_RE.sub(", sang ", cleaned)
         cleaned = _MARKDOWN_SYMBOL_RE.sub(" ", cleaned)
@@ -370,26 +433,36 @@ def normalize_vietnamese_tts_text(
         cleaned = _MIXED_QUEST_EXCLAIM_RE.sub("?", cleaned)
         cleaned = _MULTI_EXCLAIM_RE.sub("!", cleaned)
         cleaned = _MULTI_QUEST_RE.sub("?", cleaned)
-        cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+        cleaned = re.sub(r"[ \t]+([,.;:!?])", r"\1", cleaned)
         cleaned = re.sub(r",\s*,+", ",", cleaned)
+        cleaned = re.sub(r"\n[,\s]+", "\n", cleaned)
         cleaned = re.sub(r"^[,\s]+", "", cleaned)
 
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = _normalize_whitespace_preserving_breaks(
+        cleaned,
+        preserve_line_breaks=preserve_line_breaks and not for_phonics_step,
+    )
 
-    # Normalize ALL-CAPS tokens while keeping sentence-start capitalization
+    # Normalize ALL-CAPS tokens while keeping sentence/line-start capitalization
     out_parts: list[str] = []
     last_end = 0
     for m in _WORD_TOKEN_RE.finditer(cleaned):
         prefix = cleaned[last_end : m.start()]
         out_parts.append(prefix)
-        before_text = cleaned[: m.start()].rstrip().rstrip(_TRAILING_CLOSERS)
+        before_text = cleaned[: m.start()].rstrip(" \t\r").rstrip(_TRAILING_CLOSERS)
         is_start = not before_text or before_text[-1] in ".!?:;\n"
         out_parts.append(_normalize_uppercase_token(m, is_sentence_start=is_start))
         last_end = m.end()
     out_parts.append(cleaned[last_end:])
 
     result = "".join(out_parts)
-    normalized = unicodedata.normalize("NFC", re.sub(r"\s+", " ", result).strip())
+    normalized = unicodedata.normalize(
+        "NFC",
+        _normalize_whitespace_preserving_breaks(
+            result,
+            preserve_line_breaks=preserve_line_breaks and not for_phonics_step,
+        ),
+    )
     if for_phonics_step and normalized.lower() in _PHONICS_SINGLE_CHAR_FIX:
         return _PHONICS_SINGLE_CHAR_FIX[normalized.lower()]
     return normalized
@@ -426,6 +499,8 @@ def normalize_tokens_with_mapping(
         norm_piece = normalize_vietnamese_tts_text(
             raw_word,
             expand_ranges_and_codes=expand_ranges_and_codes,
+            preserve_line_breaks=False,
+            frame_quoted_targets=False,
         )
         # Preserve sentence-start casing only at index 0 or after terminal punctuation.
         if idx > 0 and norm_piece and raw_word.isupper() and is_likely_vietnamese_syllable(raw_word):

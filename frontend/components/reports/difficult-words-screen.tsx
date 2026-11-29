@@ -100,6 +100,20 @@ export function DifficultWordsScreen({
   const BOOK_GROUPS_PAGE_SIZE = 6;
   const loadRequestIdRef = useRef(0);
   const mountedRef = useRef(true);
+  const appStoreRef = useRef(appStore);
+  useEffect(() => {
+    appStoreRef.current = appStore;
+  }, [appStore]);
+  const lastLoadedContextRef = useRef<{
+    readonly childId: string;
+    readonly periodDays: number;
+    readonly preferredChildId: string | undefined;
+    readonly requestKey: number;
+    readonly requestedChildId: string | undefined;
+    readonly userId: string | null;
+    readonly childService: typeof childService;
+    readonly difficultWordService: typeof difficultWordService;
+  } | null>(null);
   const routeSelectionKey = `${preferredChildId ?? ""}|${requestedPracticeWord ?? ""}`;
   const [practiceSelection, setPracticeSelection] = useState<{
     readonly routeKey: string;
@@ -168,6 +182,21 @@ export function DifficultWordsScreen({
   }, []);
 
   useEffect(() => {
+    const prev = lastLoadedContextRef.current;
+    if (
+      prev &&
+      prev.periodDays === periodDays &&
+      prev.requestKey === requestKey &&
+      prev.requestedChildId === requestedChildId &&
+      prev.userId === userId &&
+      prev.childService === childService &&
+      prev.difficultWordService === difficultWordService &&
+      (preferredChildId === prev.preferredChildId ||
+        preferredChildId === prev.childId)
+    ) {
+      return;
+    }
+
     let active = true;
     const requestId = ++loadRequestIdRef.current;
     const canUseSwrCache = Boolean(userId) && process.env.NODE_ENV !== "test";
@@ -231,8 +260,20 @@ export function DifficultWordsScreen({
           createCalendarWindow(currentDateInReportTimezone(), periodDays),
         );
         if (active && requestId === loadRequestIdRef.current) {
+          lastLoadedContextRef.current = {
+            childId: child.id,
+            periodDays,
+            preferredChildId,
+            requestKey,
+            requestedChildId,
+            userId,
+            childService,
+            difficultWordService,
+          };
           setBookGroupPage(1);
           setState({ status: "ready", children, child, words });
+          appStoreRef.current?.selectChild?.(child.id);
+          appStoreRef.current?.setValidatedSelectedChild?.(child);
           if (canUseSwrCache && userId) {
             writeUserCache(
               userId,

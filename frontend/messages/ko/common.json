@@ -173,6 +173,8 @@
     "voiceListening": "듣는 중…",
     "copyReply": "복사",
     "copiedReply": "복사됨",
+    "speakReply": "듣기",
+    "stopSpeaking": "읽기 중지",
     "feedbackHelpful": "도움됨",
     "feedbackNotHelpful": "도움 안 됨",
     "feedbackThanks": "의견 감사합니다",

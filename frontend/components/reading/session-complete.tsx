@@ -199,7 +199,6 @@ export function SessionComplete({
       .play(offerText, {
         coaching: true,
         cacheScope: "COACHING",
-        bypassSessionLock: true,
       })
       .catch(() => undefined);
   }, [hasDifficultWords]);

@@ -102,8 +102,9 @@ import {
   preloadReadingVoiceEngines,
   shouldPreferWarmWasmBatchStt,
 } from "@/lib/reading/voice-preloader";
-import { createCountdownSound } from "@/lib/karaoke/countdown-sound";
 import {
+  fetchVoiceEngineHealth,
+  getFreshVoiceEngineHealth,
   getVoiceEngineHealthForRouting,
   isPermanentlyHostedLocalUnconfigured,
   markHostedLocalUnconfigured,
@@ -502,7 +503,6 @@ export function PictureDescriptionScreen({
   const [notebookData, setNotebookData] =
     useState<VocabularyNotebookListDTO | null>(null);
   const [notebookDrawerOpen, setNotebookDrawerOpen] = useState(false);
-  const [micCountdown, setMicCountdown] = useState<number | null>(null);
   const [isAutoSubmitPending, setIsAutoSubmitPending] = useState(false);
 
   const [catalogState, setCatalogState] = useState<CatalogState>({
@@ -638,12 +638,6 @@ export function PictureDescriptionScreen({
   );
   const requestControllerRef = useRef<AbortController | null>(null);
   const sttControllerRef = useRef<AbortController | null>(null);
-  const micCountdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(
-    null,
-  );
-  const micCountdownSoundRef = useRef<ReturnType<
-    typeof createCountdownSound
-  > | null>(null);
   const silenceStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -734,7 +728,6 @@ export function PictureDescriptionScreen({
         .play(word, {
           ephemeral: true,
           wordSample: true,
-          bypassSessionLock: true,
           utteranceKind: "word_sample",
         })
         .catch(() => undefined);
@@ -826,16 +819,6 @@ export function PictureDescriptionScreen({
     }
   }, []);
 
-  const cancelMicCountdown = useCallback(() => {
-    if (micCountdownTimerRef.current !== null) {
-      clearInterval(micCountdownTimerRef.current);
-      micCountdownTimerRef.current = null;
-    }
-    micCountdownSoundRef.current?.stop();
-    micCountdownSoundRef.current = null;
-    setMicCountdown(null);
-  }, []);
-
   const cancelAutoSubmit = useCallback(() => {
     if (autoSubmitTimerRef.current !== null) {
       clearTimeout(autoSubmitTimerRef.current);
@@ -843,74 +826,6 @@ export function PictureDescriptionScreen({
     }
     setIsAutoSubmitPending(false);
   }, []);
-
-  const startMicCountdown = useCallback(
-    (seconds = 3) => {
-      if (
-        isRecordingVoiceRef.current ||
-        isEvaluatingRef.current ||
-        (typeof document !== "undefined" && document.hidden)
-      ) {
-        return;
-      }
-      cancelMicCountdown();
-      cancelAutoSubmit();
-      if (process.env.NODE_ENV !== "test") {
-        void recorder.prepare?.().catch(() => undefined);
-        const routingHealth = getVoiceEngineHealthForRouting();
-        const localReady = Boolean(
-          routingHealth?.local.available && routingHealth.local.stt_ready,
-        );
-        if (
-          !shouldPreferAndroidNativeStt() &&
-          !localReady &&
-          detectBrowserWasmSttSupport().supported &&
-          !getBrowserWasmSttClient().isReady()
-        ) {
-          void getBrowserWasmSttClient()
-            .init()
-            .catch(() => undefined);
-        }
-      }
-      const sound = getEntertainmentPreferences().calmSound
-        ? createCountdownSound()
-        : null;
-      micCountdownSoundRef.current = sound;
-      sound?.play(seconds);
-      setMicCountdown(seconds);
-      let remaining = seconds;
-      micCountdownTimerRef.current = setInterval(() => {
-        remaining -= 1;
-        if (remaining <= 0) {
-          if (micCountdownTimerRef.current !== null) {
-            clearInterval(micCountdownTimerRef.current);
-            micCountdownTimerRef.current = null;
-          }
-          if (getEntertainmentPreferences().calmSound) {
-            micCountdownSoundRef.current?.play(0);
-          } else {
-            micCountdownSoundRef.current?.stop();
-          }
-          micCountdownSoundRef.current = null;
-          setMicCountdown(null);
-          if (
-            mountedRef.current &&
-            !isRecordingVoiceRef.current &&
-            !isEvaluatingRef.current &&
-            !(typeof document !== "undefined" && document.hidden)
-          ) {
-            void startVoiceRecordingRef.current({ fromAutopilot: true });
-          }
-        } else {
-          if (getEntertainmentPreferences().calmSound) {
-            micCountdownSoundRef.current?.play(remaining);
-          }
-          setMicCountdown(remaining);
-        }
-      }, 1000);
-    },
-    [cancelAutoSubmit, cancelMicCountdown, recorder],
-  );
 
   const abortActiveVoiceCapture = useCallback(
     (options?: { preserveDraft?: boolean }) => {
@@ -920,7 +835,6 @@ export function PictureDescriptionScreen({
       clearSilenceTimer();
       setSilenceCountdown(null);
       clearSilenceStopTimer();
-      cancelMicCountdown();
       cancelAutoSubmit();
       hadSpeechDuringCaptureRef.current = false;
       const wasActive =
@@ -968,7 +882,6 @@ export function PictureDescriptionScreen({
     },
     [
       cancelAutoSubmit,
-      cancelMicCountdown,
       clearMicCooldown,
       clearSilenceStopTimer,
       clearSilenceTimer,
@@ -1037,12 +950,6 @@ export function PictureDescriptionScreen({
       clearMicCooldown();
       clearSilenceTimer();
       clearSilenceStopTimer();
-      if (micCountdownTimerRef.current !== null) {
-        clearInterval(micCountdownTimerRef.current);
-        micCountdownTimerRef.current = null;
-      }
-      micCountdownSoundRef.current?.stop();
-      micCountdownSoundRef.current = null;
       if (autoSubmitTimerRef.current !== null) {
         clearTimeout(autoSubmitTimerRef.current);
         autoSubmitTimerRef.current = null;
@@ -1193,7 +1100,6 @@ export function PictureDescriptionScreen({
         await speechPlayer.play(spokenText, {
           utteranceKind: shouldAdapt ? "game_coaching" : "game_sample",
           ...(shouldAdapt ? { coaching: true } : {}),
-          bypassSessionLock: true,
         });
       } catch {
         // Ignore playback interruption / fallback errors.
@@ -1264,10 +1170,10 @@ export function PictureDescriptionScreen({
         !options?.autopilot &&
         getEntertainmentPreferences().autopilotEnabled
       ) {
-        startMicCountdown(3);
+        void startVoiceRecordingRef.current({ fromAutopilot: true });
       }
     },
-    [abortActiveVoiceCapture, startMicCountdown, stopSpeechPlayback],
+    [abortActiveVoiceCapture, stopSpeechPlayback],
   );
 
   const handleAutoSelectSession = useCallback(
@@ -1552,12 +1458,17 @@ export function PictureDescriptionScreen({
 
   const startVoiceRecording = useCallback(
     async (options?: { fromAutopilot?: boolean }) => {
-      cancelMicCountdown();
       cancelAutoSubmit();
       clearSilenceStopTimer();
       hadSpeechDuringCaptureRef.current = false;
       if (isRecordingVoiceRef.current || isTranscribing || isEvaluating) return;
       const captureEpoch = sessionEpochRef.current;
+      if (
+        process.env.NODE_ENV !== "test" &&
+        !getVoiceEngineHealthForRouting()
+      ) {
+        void fetchVoiceEngineHealth().catch(() => null);
+      }
 
       if (!options?.fromAutopilot) {
         autopilotRunIdRef.current += 1;
@@ -1729,7 +1640,6 @@ export function PictureDescriptionScreen({
     },
     [
       cancelAutoSubmit,
-      cancelMicCountdown,
       clearMicCooldown,
       clearSilenceStopTimer,
       clearSilenceTimer,
@@ -1817,7 +1727,8 @@ export function PictureDescriptionScreen({
               .filter(Boolean)
               .slice(0, 16)
           : [];
-        const routingHealth = getVoiceEngineHealthForRouting();
+        const routingHealth =
+          getVoiceEngineHealthForRouting() ?? getFreshVoiceEngineHealth();
         const policy = getVoicePolicyPreferences();
         const cloudSttAllowed =
           policy.providerMode === "local_with_google_fallback" &&
@@ -1825,9 +1736,13 @@ export function PictureDescriptionScreen({
         const wasmSupported = detectBrowserWasmSttSupport().supported;
         const serverSttUnavailable =
           isPermanentlyHostedLocalUnconfigured(routingHealth) ||
-          isServerSttConfirmedUnavailable() ||
+          isServerSttConfirmedUnavailable(routingHealth) ||
           (wasmSupported && shouldPreferWarmWasmBatchStt()) ||
           (!cloudSttAllowed &&
+            routingHealth !== null &&
+            (!routingHealth.local.available ||
+              !routingHealth.local.stt_ready)) ||
+          (policy.providerMode === "local_only" &&
             routingHealth !== null &&
             (!routingHealth.local.available || !routingHealth.local.stt_ready));
         if (serverSttUnavailable && browserFallback) {
@@ -1944,7 +1859,6 @@ export function PictureDescriptionScreen({
     if (isRecordingVoice || isRecordingVoiceRef.current) {
       abortActiveVoiceCapture({ preserveDraft: true });
     } else {
-      cancelMicCountdown();
       cancelAutoSubmit();
     }
     setDescriptionText((previous) => {
@@ -1957,7 +1871,6 @@ export function PictureDescriptionScreen({
   };
 
   const handleClearDraft = () => {
-    cancelMicCountdown();
     cancelAutoSubmit();
     stopSpeechPlayback();
     descriptionTextRef.current = "";
@@ -1975,7 +1888,6 @@ export function PictureDescriptionScreen({
       overrideMode?: PictureInputMode,
       options?: { allowDuplicate?: boolean },
     ) => {
-      cancelMicCountdown();
       cancelAutoSubmit();
       if (
         !session ||
@@ -2090,7 +2002,6 @@ export function PictureDescriptionScreen({
     [
       abortActiveVoiceCapture,
       cancelAutoSubmit,
-      cancelMicCountdown,
       defaultGameError,
       inputMode,
       isEvaluating,
@@ -2411,7 +2322,6 @@ export function PictureDescriptionScreen({
                   autopilotRunIdRef.current += 1;
                   clearSilenceTimer();
                   setSilenceCountdown(null);
-                  cancelMicCountdown();
                   cancelAutoSubmit();
                 }
                 toggleAutoPlayFlow();
@@ -2482,7 +2392,6 @@ export function PictureDescriptionScreen({
     autoPlayFlow,
     calmSound,
     cancelAutoSubmit,
-    cancelMicCountdown,
     clearSilenceTimer,
     hasActiveSession,
     isMobile,
@@ -2964,7 +2873,6 @@ export function PictureDescriptionScreen({
                       void speechPlayer
                         .play(word, {
                           wordSample: true,
-                          bypassSessionLock: true,
                         })
                         .catch(() => undefined);
                     }
@@ -3695,7 +3603,6 @@ export function PictureDescriptionScreen({
                 id="tab-picture-result"
                 onClick={() => {
                   if (!activeAttempt) return;
-                  cancelMicCountdown();
                   cancelAutoSubmit();
                   if (isRecordingVoice) {
                     void stopVoiceRecording();
@@ -4002,43 +3909,18 @@ export function PictureDescriptionScreen({
                       ) : null}
 
                       {!isRecordingVoice ? (
-                        <>
-                          {micCountdown === null ? (
-                            <Button
-                              className="min-h-11"
-                              data-testid="picture-start-countdown-btn"
-                              disabled={isTranscribing || isEvaluating}
-                              fullWidth={false}
-                              onClick={() => {
-                                void recorder
-                                  .prepare?.()
-                                  .catch(() => undefined);
-                                startMicCountdown(3);
-                              }}
-                              size={isMobile ? "touch" : "compact"}
-                              type="button"
-                            >
-                              <Sparkles aria-hidden="true" className="size-4" />
-                              {t(
-                                "pictureDescription.startWithCountdown",
-                                undefined,
-                                "Bắt đầu miêu tả (3s)",
-                              )}
-                            </Button>
-                          ) : null}
-                          <Button
-                            className="min-h-11"
-                            disabled={isTranscribing || isEvaluating}
-                            fullWidth={false}
-                            onClick={() => void startVoiceRecording()}
-                            size={isMobile ? "touch" : "compact"}
-                            type="button"
-                            variant="secondary"
-                          >
-                            <Mic aria-hidden="true" className="size-4" />
-                            {t("pictureDescription.speakWithMic")}
-                          </Button>
-                        </>
+                        <Button
+                          className="min-h-11"
+                          disabled={isTranscribing || isEvaluating}
+                          fullWidth={false}
+                          onClick={() => void startVoiceRecording()}
+                          size={isMobile ? "touch" : "compact"}
+                          type="button"
+                          variant="secondary"
+                        >
+                          <Mic aria-hidden="true" className="size-4" />
+                          {t("pictureDescription.speakWithMic")}
+                        </Button>
                       ) : (
                         <Button
                           className="min-h-11"
@@ -4054,73 +3936,6 @@ export function PictureDescriptionScreen({
                       )}
                     </div>
                   </div>
-
-                  {micCountdown !== null && !isRecordingVoice ? (
-                    <div
-                      aria-live="polite"
-                      className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-card border-2 border-amber-300 bg-amber-50/90 px-4 py-3 shadow-xs"
-                      data-testid="picture-mic-countdown"
-                      role="status"
-                    >
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={cn(
-                            "grid size-11 shrink-0 place-items-center rounded-full bg-amber-500 text-xl font-extrabold text-white shadow-sm",
-                            !reducedMotion && "animate-pulse",
-                          )}
-                          data-testid="picture-mic-countdown-number"
-                        >
-                          {micCountdown}
-                        </span>
-                        <div>
-                          <p className="text-sm font-extrabold text-amber-950">
-                            {t(
-                              "pictureDescription.countdownTitle",
-                              { seconds: micCountdown },
-                              `Chuẩn bị nhé! Tự động bật Micro sau ${micCountdown} giây…`,
-                            )}
-                          </p>
-                          <p className="text-xs font-semibold text-amber-900/80">
-                            {t(
-                              "pictureDescription.countdownHint",
-                              undefined,
-                              "Hít một hơi thật sâu, nhìn tranh rồi kể tự nhiên nhé!",
-                            )}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          className="min-h-10"
-                          data-testid="picture-countdown-speak-now"
-                          onClick={() => void startVoiceRecording()}
-                          size="compact"
-                          type="button"
-                        >
-                          <Mic aria-hidden="true" className="size-4" />
-                          {t(
-                            "pictureDescription.speakNowAction",
-                            undefined,
-                            "Nói ngay",
-                          )}
-                        </Button>
-                        <Button
-                          className="min-h-10"
-                          data-testid="picture-countdown-cancel"
-                          onClick={cancelMicCountdown}
-                          size="compact"
-                          type="button"
-                          variant="quiet"
-                        >
-                          {t(
-                            "pictureDescription.cancelCountdownAction",
-                            undefined,
-                            "Hủy / Gõ chữ",
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-                  ) : null}
 
                   {isAutoSubmitPending && !isEvaluating ? (
                     <div
@@ -4340,19 +4155,11 @@ export function PictureDescriptionScreen({
                       onChange={(event) => {
                         if (isRecordingVoice || isRecordingVoiceRef.current) {
                           abortActiveVoiceCapture({ preserveDraft: true });
-                        } else {
-                          if (
-                            micCountdown !== null ||
-                            micCountdownTimerRef.current !== null
-                          ) {
-                            cancelMicCountdown();
-                          }
-                          if (
-                            isAutoSubmitPending ||
-                            autoSubmitTimerRef.current !== null
-                          ) {
-                            cancelAutoSubmit();
-                          }
+                        } else if (
+                          isAutoSubmitPending ||
+                          autoSubmitTimerRef.current !== null
+                        ) {
+                          cancelAutoSubmit();
                         }
                         const nextValue = event.target.value;
                         descriptionTextRef.current = nextValue;
@@ -4492,7 +4299,6 @@ export function PictureDescriptionScreen({
                       aria-expanded={showHints}
                       fullWidth={false}
                       onClick={() => {
-                        cancelMicCountdown();
                         setShowHints((value) => !value);
                       }}
                       size={isMobile ? "touch" : "compact"}
@@ -4542,7 +4348,6 @@ export function PictureDescriptionScreen({
                                 key={item.word}
                                 lang="vi"
                                 onClick={() => {
-                                  cancelMicCountdown();
                                   setSelectedVocabWord(item.word);
                                   void speakVietnamese(
                                     item.word,
@@ -5166,8 +4971,7 @@ export function PictureDescriptionScreen({
                             !autopilotSessionActiveRef.current &&
                             getEntertainmentPreferences().autopilotEnabled
                           ) {
-                            void recorder.prepare?.().catch(() => undefined);
-                            startMicCountdown(3);
+                            void startVoiceRecording({ fromAutopilot: true });
                           }
                         }}
                         size={isMobile ? "touch" : "compact"}
@@ -5185,7 +4989,6 @@ export function PictureDescriptionScreen({
                     fullWidth={false}
                     onClick={() => {
                       stopSpeechPlayback();
-                      cancelMicCountdown();
                       cancelAutoSubmit();
                       setDescriptionText(activeAttempt.transcript_text);
                       setInputMode("TEXT");
@@ -5209,8 +5012,7 @@ export function PictureDescriptionScreen({
                       setVoiceMessage(null);
                       setPracticeTab("PRACTICE");
                       if (getEntertainmentPreferences().autopilotEnabled) {
-                        void recorder.prepare?.().catch(() => undefined);
-                        startMicCountdown(3);
+                        void startVoiceRecording({ fromAutopilot: true });
                       }
                     }}
                     size={isMobile ? "touch" : "compact"}

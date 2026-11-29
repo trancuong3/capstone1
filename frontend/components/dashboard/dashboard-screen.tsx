@@ -483,9 +483,6 @@ export function DashboardScreen() {
                         forSelectedId: child.id,
                         page: safeChildrenPage,
                       });
-                      hydrateTeacherVoiceFromChildProfile(child, {
-                        force: true,
-                      });
                     }}
                   />
                 ))}

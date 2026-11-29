@@ -377,7 +377,6 @@ export function MagicWordQuestPanel({
   useEffect(() => {
     speechPlayer.setCacheContext?.({
       ephemeral: true,
-      bypassSessionLock: true,
     });
     return () => {
       speechPlayer.setCacheContext?.(null);
@@ -448,7 +447,6 @@ export function MagicWordQuestPanel({
       try {
         await speechPlayer.play(text, {
           ephemeral: true,
-          bypassSessionLock: true,
           wordSample: opts?.wordSample,
           speedScale: opts?.speedScale,
           coaching: opts?.coaching,
@@ -592,7 +590,6 @@ export function MagicWordQuestPanel({
       try {
         await speechPlayer.playPhonicsLesson(lesson, {
           ephemeral: true,
-          bypassSessionLock: true,
           onStepChange: (idx) => setActivePhonicsStep(idx),
         });
       } catch {

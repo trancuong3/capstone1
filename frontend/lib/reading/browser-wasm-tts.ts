@@ -116,10 +116,12 @@ export const DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS: readonly string[] = [
   "ư",
   "bờ",
   "cờ",
+  "ca",
   "chờ",
   "dờ",
   "đờ",
   "gờ",
+  "gi",
   "giờ",
   "hờ",
   "khờ",
@@ -138,6 +140,25 @@ export const DEFAULT_VIETNAMESE_PHONICS_WARMUP_UNITS: readonly string[] = [
   "trờ",
   "vờ",
   "xờ",
+  "ương",
+  "uyên",
+  "oăng",
+  "oanh",
+  "uynh",
+  "iêng",
+  "uông",
+  "ăng",
+  "âng",
+  "ông",
+  "ưng",
+  "anh",
+  "inh",
+  "ênh",
+  "iên",
+  "ươn",
+  "uôn",
+  "uôi",
+  "ươi",
 ];
 
 const VIET_DIACRITIC_RE =
@@ -238,13 +259,142 @@ const KNOWN_ACRONYMS = new Set([
   "THPT",
 ]);
 
+const KNOWN_VIET_PHONETIC_TOKENS: Readonly<Record<string, string>> = {
+  viread: "Vi Rít",
+  readalong: "Rít Ơ Long",
+  vietocr: "Việt Ô Xê Rờ",
+  wifi: "oai phai",
+  internet: "in tơ nét",
+  email: "i meo",
+  video: "vi đê ô",
+  audio: "ô đi ô",
+  camera: "ca mê ra",
+  micro: "mi cờ rô",
+  quiz: "qui",
+  app: "áp",
+  web: "uép",
+  online: "on lai",
+  offline: "ọp lai",
+  flashcard: "phờ lát các",
+  sticker: "xờ tích cơ",
+  avatar: "a va ta",
+  robot: "rô bốt",
+  ok: "ô kê",
+  okay: "ô kê",
+  youtube: "diu túp",
+  google: "gu gồ",
+  android: "an roi",
+  ipad: "ai pát",
+  iphone: "ai phôn",
+  zalo: "da lô",
+  facebook: "phây búc",
+  tiktok: "tích tóc",
+  sherpa: "sơ pa",
+  onnx: "on ích",
+  wasm: "oa dầm",
+  piper: "pai pơ",
+  supabase: "xu pa bây",
+  vercel: "vơ xeo",
+  english: "tiếng anh",
+  hello: "hê lô",
+  bye: "bai",
+};
+
+const VIET_DIGITS = [
+  "không",
+  "một",
+  "hai",
+  "ba",
+  "bốn",
+  "năm",
+  "sáu",
+  "bảy",
+  "tám",
+  "chín",
+] as const;
+
+function readThreeDigitsVi(n: number, fullHundreds: boolean): string {
+  const hundreds = Math.floor(n / 100);
+  const tens = Math.floor((n % 100) / 10);
+  const ones = n % 10;
+  const parts: string[] = [];
+  if (hundreds > 0 || fullHundreds) {
+    parts.push(`${VIET_DIGITS[hundreds]} trăm`);
+    if (tens === 0 && ones > 0) {
+      parts.push("linh");
+    }
+  }
+  if (tens === 1) {
+    parts.push("mười");
+    if (ones === 5) {
+      parts.push("lăm");
+    } else if (ones > 0) {
+      parts.push(VIET_DIGITS[ones]);
+    }
+  } else if (tens > 1) {
+    parts.push(`${VIET_DIGITS[tens]} mươi`);
+    if (ones === 1) {
+      parts.push("mốt");
+    } else if (ones === 4) {
+      parts.push("tư");
+    } else if (ones === 5) {
+      parts.push("lăm");
+    } else if (ones > 0) {
+      parts.push(VIET_DIGITS[ones]);
+    }
+  } else if (ones > 0) {
+    parts.push(VIET_DIGITS[ones]);
+  }
+  return parts.join(" ");
+}
+
+export function numberToVietnameseWords(value: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  const intVal = Math.trunc(value);
+  if (intVal < 0) {
+    return `âm ${numberToVietnameseWords(-intVal)}`;
+  }
+  if (intVal === 0) return "không";
+  if (intVal < 1000) return readThreeDigitsVi(intVal, false);
+
+  const scales = ["", "nghìn", "triệu", "tỷ"] as const;
+  const groups: number[] = [];
+  let rem = intVal;
+  while (rem > 0) {
+    groups.push(rem % 1000);
+    rem = Math.floor(rem / 1000);
+  }
+  const parts: string[] = [];
+  for (let idx = groups.length - 1; idx >= 0; idx -= 1) {
+    const grp = groups[idx];
+    if (grp === 0) continue;
+    const isHighest = idx === groups.length - 1;
+    const chunk = readThreeDigitsVi(grp, !isHighest);
+    const scale = idx < scales.length ? scales[idx] : "nghìn tỷ";
+    parts.push(scale ? `${chunk} ${scale}` : chunk);
+  }
+  return parts.join(" ");
+}
+
+function readDecimalDigitsVi(fracStr: string): string {
+  if (fracStr.length <= 2 && !fracStr.startsWith("0")) {
+    return numberToVietnameseWords(Number(fracStr));
+  }
+  return Array.from(fracStr)
+    .map((ch) => VIET_DIGITS[Number(ch)] ?? ch)
+    .join(" ");
+}
+
 function isLikelyVietnameseSyllable(word: string): boolean {
-  const lower = word.normalize("NFC").toLowerCase();
+  const raw = word.normalize("NFC");
+  const lower = raw.toLowerCase();
   if (!lower || lower.length > 8) return false;
+  if (/[fjwz]/u.test(lower)) return false;
   if (VIET_DIACRITIC_RE.test(lower)) return true;
   if (
-    KNOWN_ACRONYMS.has(word.toUpperCase()) ||
-    word.toUpperCase() in KNOWN_VIET_WORD_ABBREVS
+    raw === raw.toUpperCase() &&
+    raw !== lower &&
+    (KNOWN_ACRONYMS.has(raw) || raw in KNOWN_VIET_WORD_ABBREVS)
   ) {
     return false;
   }
@@ -275,14 +425,80 @@ function spellAcronymVietnamese(code: string): string {
     .join(" ");
 }
 
+function transliterateForeignLatinToken(token: string): string {
+  const lower = token.toLowerCase();
+  if (lower in KNOWN_VIET_PHONETIC_TOKENS) {
+    return KNOWN_VIET_PHONETIC_TOKENS[lower];
+  }
+  let out = lower
+    .replace(/tion\b/g, "sần")
+    .replace(/sion\b/g, "sần")
+    .replace(/ment\b/g, "mừn")
+    .replace(/ing\b/g, "inh")
+    .replace(/igh(t)?/g, (_m, t?: string) => (t ? "ai tờ" : "ai"))
+    .replace(/wh([o])/g, "h$1")
+    .replace(/wh/g, "qu")
+    .replace(/sh/g, "x")
+    .replace(/ck/g, "c")
+    .replace(/f/g, "ph")
+    .replace(/j/g, "gi")
+    .replace(/z/g, "d")
+    .replace(/w/g, "u")
+    .replace(/([bcdfghklmnpqrstvx])\1+/g, "$1")
+    .replace(/oo/g, "u")
+    .replace(/ee/g, "i")
+    .replace(/ea/g, "i")
+    .replace(/ou/g, "ao")
+    .replace(/ow/g, "ao")
+    .replace(/ay\b/g, "ây")
+    .replace(/([bcdfghklmnpqrstvx][aeiouy])e\b/g, "$1");
+
+  out = out
+    .replace(/^bl/, "bờ l")
+    .replace(/^br/, "bờ r")
+    .replace(/^cl/, "cờ l")
+    .replace(/^cr/, "cờ r")
+    .replace(/^dr/, "đờ r")
+    .replace(/^fl/, "phờ l")
+    .replace(/^fr/, "phờ r")
+    .replace(/^gl/, "gờ l")
+    .replace(/^gr/, "gờ r")
+    .replace(/^pl/, "pờ l")
+    .replace(/^pr/, "pờ r")
+    .replace(/^sl/, "xờ l")
+    .replace(/^sm/, "xờ m")
+    .replace(/^sn/, "xờ n")
+    .replace(/^sp/, "xờ p")
+    .replace(/^st/, "xờ t")
+    .replace(/^sc/, "xờ c")
+    .replace(/^sk/, "xờ c");
+
+  out = out
+    .replace(/k\b/g, "c")
+    .replace(/d\b/g, "t")
+    .replace(/b\b/g, "p")
+    .replace(/([^n])g\b/g, "$1c")
+    .replace(/l\b/g, "ồ")
+    .replace(/r\b/g, "ờ")
+    .replace(/s\b/g, "t")
+    .replace(/v\b/g, "vờ")
+    .replace(/x\b/g, "xờ");
+
+  if (!/[aeiouyà-ỹ]/u.test(out)) {
+    return spellAcronymVietnamese(token);
+  }
+  return out;
+}
+
 /**
  * Normalizes general Vietnamese reading/coaching text for on-device WASM TTS:
  * - Preserves `\n` line breaks so titles, poetry lines, and dialogue turns pause naturally.
  * - Preserves `…` / `...` as natural ellipsis pause (never speaking "chỗ trống" in stories).
- * - Converts ALL-CAPS Vietnamese titles ("KHU VƯỜN NHỎ CỦA BÉ NA") to natural case so
- *   eSpeak-NG never spells Vietnamese words letter-by-letter.
- * - Expands Vietnamese textbook abbreviations ("SGK", "NXB"), quiz choice prefixes ("Đáp án B:"),
- *   progress ratios ("Câu 1/3" -> "Câu 1 trên 3"), dates, and percentages ("98,5%" -> "98,5 phần trăm").
+ * - Frames quoted target words (`“...”` / `"..."` / `'...'`) with gentle micro-pauses.
+ * - Converts integers, decimals (`98,5`), percentages (`%`), dates (`12/5/2026`), and ratios
+ *   (`1/3`) into natural Vietnamese words (`mốt`, `tư`, `lăm`, `linh`, `mười`/`mươi`).
+ * - Converts ALL-CAPS Vietnamese titles ("KHU VƯỜN NHỎ CỦA BÉ NA") to natural case and
+ *   maps common app/Latin tokens (`ViRead` -> `Vi Rít`) so eSpeak-NG never speaks English.
  */
 export function normalizeVietnameseSpeechForWasmTts(rawText: string): string {
   let s = rawText.normalize("NFC").replace(/\r\n?/g, "\n");
@@ -309,66 +525,202 @@ export function normalizeVietnameseSpeechForWasmTts(rawText: string): string {
     (_m, letter: string) => `${choiceMap[letter] ?? letter.toLowerCase()}, `,
   );
 
-  // Vietnamese dates DD/MM/YYYY -> ngày D tháng M năm YYYY
+  // Vietnamese dates DD/MM/YYYY and DD/MM -> natural Vietnamese words
   s = s.replace(
-    /(?:^|(?<=[^\p{L}\p{N}]))ngày\s+(\d{1,2})\/(\d{1,2})\/(\d{4})(?=$|[^\p{L}\p{N}])/giu,
-    (_m, d: string, mo: string, y: string) =>
-      `ngày ${Number(d)} tháng ${Number(mo)} năm ${y}`,
+    /(?:^|(?<=[^\p{L}\p{N}]))(ngày|mùng)\s+(\d{1,2})\s*[/\-]\s*(\d{1,2})\s*[/\-]\s*((?:19|20)\d{2})(?=$|[^\p{L}\p{N}])/giu,
+    (full, prefix: string, d: string, mo: string, y: string) => {
+      const day = Number(d);
+      const month = Number(mo);
+      const year = Number(y);
+      if (day < 1 || day > 31 || month < 1 || month > 12) return full;
+      return `${prefix} ${numberToVietnameseWords(day)} tháng ${numberToVietnameseWords(month)} năm ${numberToVietnameseWords(year)}`;
+    },
   );
   s = s.replace(
-    /(?:^|(?<=[^\p{L}\p{N}]))(\d{1,2})\/(\d{1,2})\/((?:19|20)\d{2})(?=$|[^\p{L}\p{N}])/gu,
-    (_m, d: string, mo: string, y: string) =>
-      `${Number(d)} tháng ${Number(mo)} năm ${y}`,
+    /(?:^|(?<=[^\p{L}\p{N}]))(\d{1,2})\s*[/\-]\s*(\d{1,2})\s*[/\-]\s*((?:19|20)\d{2})(?=$|[^\p{L}\p{N}])/gu,
+    (full, d: string, mo: string, y: string) => {
+      const day = Number(d);
+      const month = Number(mo);
+      const year = Number(y);
+      if (day < 1 || day > 31 || month < 1 || month > 12) return full;
+      return `ngày ${numberToVietnameseWords(day)} tháng ${numberToVietnameseWords(month)} năm ${numberToVietnameseWords(year)}`;
+    },
   );
-  // Progress fractions ("Câu 1/3", "Trang 2/5") -> "... 1 trên 3"
   s = s.replace(
-    /(?:^|(?<=[^\p{L}\p{N}]))(Câu|câu|Bài|bài|Trang|trang|Phần|phần|Màn|màn|Vòng|vòng|Bước|bước)\s+(\d{1,3})\s*\/\s*(\d{1,3})(?=$|[^\p{L}\p{N}])/gu,
-    "$1 $2 trên $3",
+    /(?:^|(?<=[^\p{L}\p{N}]))(ngày|mùng)\s+(\d{1,2})\s*[/\-]\s*(\d{1,2})(?=$|[^\p{L}\p{N}])/giu,
+    (full, prefix: string, d: string, mo: string) => {
+      const day = Number(d);
+      const month = Number(mo);
+      if (day < 1 || day > 31 || month < 1 || month > 12) return full;
+      return `${prefix} ${numberToVietnameseWords(day)} tháng ${numberToVietnameseWords(month)}`;
+    },
   );
-  // Year ranges & percentages
+
+  // Progress fractions ("Câu 1/3", "Trang 2/5") -> "... một trên ba"
+  s = s.replace(
+    /(?:^|(?<=[^\p{L}\p{N}]))(Câu|câu|Bài|bài|Trang|trang|Phần|phần|Màn|màn|Vòng|vòng|Bước|bước)\s+(\d{1,4})\s*\/\s*(\d{1,4})(?=$|[^\p{L}\p{N}])/gu,
+    (_m, label: string, num: string, den: string) => {
+      const n = Number(num);
+      const d = Number(den);
+      if (d === 0) return `${label} ${num}/${den}`;
+      return `${label} ${numberToVietnameseWords(n)} trên ${numberToVietnameseWords(d)}`;
+    },
+  );
+
+  // Percentages ("98,5%", "25%") -> "chín mươi tám phẩy năm phần trăm"
+  s = s.replace(
+    /(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)(?:[.,](\d{1,3}))?\s*%/gu,
+    (_m, wholeRaw: string, fracRaw?: string) => {
+      const wholeWords = numberToVietnameseWords(
+        Number(wholeRaw.replace(/\./g, "")),
+      );
+      if (fracRaw) {
+        return `${wholeWords} phẩy ${readDecimalDigitsVi(fracRaw)} phần trăm`;
+      }
+      return `${wholeWords} phần trăm`;
+    },
+  );
+
+  // Bare fractions & ratios ("1/3", "3/4") -> "một phần ba", "ba phần tư"
+  s = s.replace(
+    /(?<!\d)(\d{1,4})\s*\/\s*(\d{1,4})(?!\d)/gu,
+    (full, num, den) => {
+      const n = Number(num);
+      const d = Number(den);
+      if (d === 0) return full;
+      const denWord = d === 4 && n < 4 ? "tư" : numberToVietnameseWords(d);
+      return `${numberToVietnameseWords(n)} phần ${denWord}`;
+    },
+  );
+
+  // Year ranges ("2024-2025")
   s = s.replace(
     /\b((?:19|20)\d{2})\s*[-–—]\s*((?:19|20)\d{2})\b/gu,
-    "$1 đến $2",
+    (_m, y1: string, y2: string) =>
+      `${numberToVietnameseWords(Number(y1))} đến ${numberToVietnameseWords(Number(y2))}`,
+  );
+
+  // Formatted thousands ("1.500", "25.000")
+  s = s.replace(/(?<!\d)(\d{1,3}(?:\.\d{3})+)(?!\d|\.)/gu, (_m, raw: string) =>
+    numberToVietnameseWords(Number(raw.replace(/\./g, ""))),
+  );
+
+  // Decimals ("98,5", "3.14")
+  s = s.replace(
+    /(?<!\d)(\d{1,9}),(\d{1,4})(?!\d)/gu,
+    (_m, whole: string, frac: string) =>
+      `${numberToVietnameseWords(Number(whole))} phẩy ${readDecimalDigitsVi(frac)}`,
   );
   s = s.replace(
-    /(\d+(?:[.,]\d+)?)\s*%/gu,
-    (_m, num: string) => `${num.replace(".", ",")} phần trăm`,
+    /(?<![\d.])(\d{1,6})\.(\d{1,2})(?![\d.])/gu,
+    (_m, whole: string, frac: string) =>
+      `${numberToVietnameseWords(Number(whole))} phẩy ${readDecimalDigitsVi(frac)}`,
   );
-  // Normalize ASCII 3-dots to single ellipsis character for prosody pause detection
+
+  // Ordinals ("thứ 1", "thứ 4")
+  s = s.replace(
+    /(?:^|(?<=[^\p{L}\p{N}]))(thứ|hạng)\s+(1|4)(?=$|[^\p{L}\p{N}])/giu,
+    (_m, prefix: string, digit: string) =>
+      `${prefix} ${digit === "1" ? "nhất" : "tư"}`,
+  );
+
+  // Remaining standalone integers ("Lớp 2", "15", "21", "24", "105")
+  s = s.replace(/(?<![\p{L}\p{N}])\d+(?![\p{L}\p{N}])/gu, (raw: string) => {
+    if (raw.length > 9 || (raw.startsWith("0") && raw.length >= 3)) {
+      return Array.from(raw)
+        .map((ch) => VIET_DIGITS[Number(ch)] ?? ch)
+        .join(" ");
+    }
+    return numberToVietnameseWords(Number(raw));
+  });
+
+  // Normalize ASCII 3-dots to single ellipsis character for narrative prosody pause (never "chỗ trống")
   s = s.replace(/\.{3,}/g, "…");
   s = s.replace(/\s*(?:→|=>|->|·)\s*/g, ", ");
 
-  // Convert ALL-CAPS Vietnamese words & known abbreviations token-by-token
+  // Gentle micro-pause framing around quoted target words (“...”, "...", '...', ‘...’)
+  const frameQuotedSegment = (_full: string, inner: string): string => {
+    const trimmed = inner.trim();
+    if (!trimmed) return "";
+    if (/^[.…]+$/u.test(trimmed)) return trimmed;
+    const isShortTarget =
+      !/[.!?…]$/u.test(trimmed) && trimmed.split(/\s+/u).length <= 5;
+    return isShortTarget ? `, ${trimmed}, ` : `, ${trimmed} `;
+  };
+  s = s.replace(/[“"]([^”"\n]+?)[”"]/gu, frameQuotedSegment);
+  s = s.replace(
+    /(?:^|(?<=[\s(\[—–,;:\n]))['‘]([^'’\n]+?)['’](?=$|[\s.,!?;:…)\]—–\n])/gu,
+    frameQuotedSegment,
+  );
+  s = s
+    .replace(/([.!?:;…—–\n])[^\S\n]*,/gu, "$1")
+    .replace(/,[^\S\n]*([.!?:;…—–,])/gu, "$1")
+    .replace(/^,\s*/g, "");
+
+  // Convert ALL-CAPS Vietnamese words, known app tokens (ViRead -> Vi Rít), and non-Vietnamese tokens
   s = s.replace(/\p{L}{2,}/gu, (token, offset: number, full: string) => {
-    if (token !== token.toUpperCase() || token === token.toLowerCase()) {
-      return token;
-    }
     const upper = token.toUpperCase();
-    if (upper in KNOWN_VIET_WORD_ABBREVS) {
-      return KNOWN_VIET_WORD_ABBREVS[upper];
+    const lower = token.toLowerCase();
+    const isAllCaps = token === upper && token !== lower;
+
+    if (isAllCaps) {
+      if (upper in KNOWN_VIET_WORD_ABBREVS) {
+        return KNOWN_VIET_WORD_ABBREVS[upper];
+      }
+      if (KNOWN_ACRONYMS.has(upper)) {
+        return spellAcronymVietnamese(upper);
+      }
     }
-    if (KNOWN_ACRONYMS.has(upper)) {
-      return spellAcronymVietnamese(upper);
+
+    if (lower in KNOWN_VIET_PHONETIC_TOKENS) {
+      return KNOWN_VIET_PHONETIC_TOKENS[lower];
     }
+
     const before = full.slice(0, offset).replace(/["“'‘(\s]+$/gu, "");
     const gap = full.slice(before.length, offset);
     const isStart =
       !before || gap.includes("\n") || /[.!?:;…\n]$/u.test(before);
-    if (isLikelyVietnameseSyllable(token)) {
-      const lower = token.toLowerCase();
-      return isStart ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+
+    if (isAllCaps) {
+      if (isLikelyVietnameseSyllable(token)) {
+        return isStart ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+      }
+      if (token.length <= 4 && /^[A-Z]+$/.test(token)) {
+        return spellAcronymVietnamese(token);
+      }
+      return transliterateForeignLatinToken(token);
     }
-    if (token.length <= 4 && /^[A-Z]+$/.test(token)) {
-      return spellAcronymVietnamese(token);
+
+    if (!VIET_DIACRITIC_RE.test(token) && !isLikelyVietnameseSyllable(token)) {
+      if (/[a-z][A-Z]/.test(token)) {
+        return token
+          .replace(/([a-z])([A-Z])/g, "$1 $2")
+          .split(/\s+/)
+          .map((part) => {
+            const partLower = part.toLowerCase();
+            if (partLower in KNOWN_VIET_PHONETIC_TOKENS) {
+              return KNOWN_VIET_PHONETIC_TOKENS[partLower];
+            }
+            if (isLikelyVietnameseSyllable(part)) return part;
+            return transliterateForeignLatinToken(part);
+          })
+          .join(" ");
+      }
+      return transliterateForeignLatinToken(token);
     }
-    return token.toLowerCase();
+
+    return token;
   });
 
   s = s
     .replace(/[^\S\n]+,/g, ",")
     .replace(/,(?:[^\S\n]*,)+/g, ",")
+    .replace(/([.!?:;…—–\n])[^\S\n]*,/gu, "$1")
+    .replace(/,[^\S\n]*([.!?:;…—–])/gu, "$1")
     .replace(/[^\S\n]+/g, " ")
     .replace(/ *\n */g, "\n")
+    .replace(/^,\s*/g, "")
+    .replace(/,\s*$/g, "")
     .trim();
   return s || rawText.trim();
 }

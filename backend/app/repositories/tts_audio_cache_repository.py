@@ -243,6 +243,19 @@ class TtsAudioCacheRepository:
             for row in rev_rows
         ]
 
+    @staticmethod
+    def _model_version_predicates(
+        *,
+        voice_id: str,
+        model_version: str | None,
+    ) -> list[Any]:
+        """Prevent foreign cloud TTS rows (e.g. eleven_flash_v2_5) from matching local_* lookups."""
+        if model_version:
+            return [TtsAudioCacheEntry.ModelVersion == model_version]
+        if (voice_id or "").startswith("local_"):
+            return [TtsAudioCacheEntry.ModelVersion.like("vieneu%")]
+        return []
+
     async def get_active_entry(
         self,
         *,
@@ -266,9 +279,11 @@ class TtsAudioCacheRepository:
             TtsAudioCacheEntry.VoiceId == voice_id,
             TtsAudioCacheEntry.Speed == self._quantize_speed(speed),
             TtsAudioCacheEntry.AudioFormat.in_(list(audio_formats)),
+            *self._model_version_predicates(
+                voice_id=voice_id,
+                model_version=model_version,
+            ),
         ]
-        if model_version:
-            filters.append(TtsAudioCacheEntry.ModelVersion == model_version)
         if require_word_timings:
             filters.extend(self._require_word_timings_filters())
 
@@ -317,9 +332,11 @@ class TtsAudioCacheRepository:
             TtsAudioCacheEntry.ContentSha256 == content_sha256,
             TtsAudioCacheEntry.VoiceId == voice_id,
             TtsAudioCacheEntry.AudioFormat.in_(list(audio_formats)),
+            *self._model_version_predicates(
+                voice_id=voice_id,
+                model_version=model_version,
+            ),
         ]
-        if model_version:
-            filters.append(TtsAudioCacheEntry.ModelVersion == model_version)
         if require_word_timings:
             filters.extend(self._require_word_timings_filters())
 
@@ -358,11 +375,13 @@ class TtsAudioCacheRepository:
             TtsAudioCacheEntry.VoiceId == voice_id,
             TtsAudioCacheEntry.AudioFormat.in_(list(audio_formats)),
             *self._require_word_timings_filters(),
+            *self._model_version_predicates(
+                voice_id=voice_id,
+                model_version=model_version,
+            ),
         ]
         if not allow_speed_fallback:
             filters.append(TtsAudioCacheEntry.Speed == q_speed)
-        if model_version:
-            filters.append(TtsAudioCacheEntry.ModelVersion == model_version)
 
         order_by = (
             [
@@ -460,11 +479,13 @@ class TtsAudioCacheRepository:
             TtsAudioCacheEntry.VoiceId == voice_id,
             TtsAudioCacheEntry.AudioFormat.in_(format_list),
             or_(*match_predicates),
+            *self._model_version_predicates(
+                voice_id=voice_id,
+                model_version=model_version,
+            ),
         ]
         if not allow_speed_fallback:
             filters.append(TtsAudioCacheEntry.Speed == q_speed)
-        if model_version:
-            filters.append(TtsAudioCacheEntry.ModelVersion == model_version)
         if require_word_timings:
             filters.extend(self._require_word_timings_filters())
 
@@ -937,12 +958,37 @@ class TtsAudioCacheRepository:
         )
         return int(total or 0)
 
+    async def active_bytes_by_voice(
+        self,
+        *,
+        scopes: Sequence[str] | None = None,
+        owner_parent_id: UUID | None = None,
+    ) -> dict[str, int]:
+        filters = [TtsAudioCacheEntry.Status == "ACTIVE"]
+        if scopes:
+            filters.append(TtsAudioCacheEntry.Scope.in_(list(scopes)))
+        if owner_parent_id is not None:
+            filters.append(TtsAudioCacheEntry.OwnerParentId == owner_parent_id)
+        rows = (
+            await self.db.execute(
+                select(
+                    TtsAudioCacheEntry.VoiceId,
+                    func.coalesce(func.sum(TtsAudioCacheEntry.ByteSize), 0),
+                )
+                .where(*filters)
+                .group_by(TtsAudioCacheEntry.VoiceId)
+            )
+        ).all()
+        return {str(voice_id): int(total or 0) for voice_id, total in rows if voice_id}
+
     async def list_lru_eviction_candidates(
         self,
         *,
         exclude_ids: Sequence[UUID] = (),
         scopes: Sequence[str] | None = None,
         owner_parent_id: UUID | None = None,
+        voice_ids: Sequence[str] | None = None,
+        exclude_voice_ids: Sequence[str] | None = None,
         limit: int = 100,
     ) -> list[TtsAudioCacheEntry]:
         filters = [TtsAudioCacheEntry.Status == "ACTIVE"]
@@ -950,6 +996,10 @@ class TtsAudioCacheRepository:
             filters.append(TtsAudioCacheEntry.Scope.in_(list(scopes)))
         if owner_parent_id is not None:
             filters.append(TtsAudioCacheEntry.OwnerParentId == owner_parent_id)
+        if voice_ids:
+            filters.append(TtsAudioCacheEntry.VoiceId.in_(list(voice_ids)))
+        if exclude_voice_ids:
+            filters.append(TtsAudioCacheEntry.VoiceId.not_in(list(exclude_voice_ids)))
         if exclude_ids:
             filters.append(TtsAudioCacheEntry.Id.not_in(list(exclude_ids)))
         stmt = (

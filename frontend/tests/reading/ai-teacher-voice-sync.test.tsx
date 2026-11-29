@@ -591,11 +591,16 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     });
     await user.click(listenBtn);
 
-    // MUST route through speechPlayer.play (single source of truth) with bypassSessionLock=true and NEVER raw window.speechSynthesis.speak
+    // MUST route through speechPlayer.play (single source of truth, respecting session lock) and NEVER raw window.speechSynthesis.speak
     expect(speechPlayerPlayMock).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
         utteranceKind: "game_prompt",
+      }),
+    );
+    expect(speechPlayerPlayMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.not.objectContaining({
         bypassSessionLock: true,
       }),
     );
@@ -1160,7 +1165,7 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     expect(getEffectiveTeacherPersona().gender).toBe("male");
   });
 
-  it("SessionComplete speaks precomputed COACHING completion prompt with bypassSessionLock=true when difficult words exist, and stays silent when none exist", async () => {
+  it("SessionComplete speaks precomputed COACHING completion prompt without bypassing session lock when difficult words exist, and stays silent when none exist", async () => {
     vi.stubGlobal("AudioContext", class FakeAudioCtx {});
 
     const { unmount } = render(
@@ -1205,13 +1210,12 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
         {
           coaching: true,
           cacheScope: "COACHING",
-          bypassSessionLock: true,
         },
       );
     });
   });
 
-  it("SentenceShooterScreen passes { bookId, cacheScope: 'CATALOG', bypassSessionLock: true, utteranceKind: 'game_sample' } on in-round and result sentence playback", async () => {
+  it("SentenceShooterScreen passes { bookId, cacheScope: 'CATALOG', utteranceKind: 'game_sample' } without bypassSessionLock on in-round and result sentence playback", async () => {
     const user = userEvent.setup();
     const bookId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     const sessionId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
@@ -1373,7 +1377,6 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     expect(speechPlayerPlayMock).toHaveBeenCalledWith("Hoa.", {
       bookId,
       cacheScope: "CATALOG",
-      bypassSessionLock: true,
       utteranceKind: "game_sample",
     });
 
@@ -1388,7 +1391,6 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     expect(speechPlayerPlayMock).toHaveBeenCalledWith("Hoa.", {
       bookId,
       cacheScope: "CATALOG",
-      bypassSessionLock: true,
       utteranceKind: "game_sample",
     });
   });
@@ -1466,26 +1468,35 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
       expect(setCacheContextSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           bookId,
+        }),
+      );
+      expect(setCacheContextSpy).toHaveBeenCalledWith(
+        expect.not.objectContaining({
           bypassSessionLock: true,
         }),
       );
 
-      // Click "Nghe từ" -> passes bypassSessionLock: true
+      // Click "Nghe từ" -> respects active/global session lock without bypassSessionLock: true
       speechPlayerPlayMock.mockClear();
       await user.click(screen.getByRole("button", { name: /Nghe từ/i }));
       expect(speechPlayerPlayMock).toHaveBeenCalledWith(
         "mốt",
         expect.objectContaining({
           wordSample: true,
+        }),
+      );
+      expect(speechPlayerPlayMock).toHaveBeenCalledWith(
+        "mốt",
+        expect.not.objectContaining({
           bypassSessionLock: true,
         }),
       );
 
-      // Click "Nghe đánh vần" -> passes bypassSessionLock: true on playPhonicsLesson
+      // Click "Nghe đánh vần" -> respects active/global session lock without bypassSessionLock: true
       await user.click(screen.getByRole("button", { name: /Nghe đánh vần/i }));
       expect(playPhonicsMock).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({
+        expect.not.objectContaining({
           bypassSessionLock: true,
         }),
       );

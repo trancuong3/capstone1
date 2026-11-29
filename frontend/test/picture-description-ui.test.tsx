@@ -519,9 +519,15 @@ describe("PictureDescriptionScreen", () => {
     );
     await screen.findByText("Chú mèo ngủ trưa trong vườn nắng");
 
-    await user.click(screen.getByRole("button", { name: /Nói bằng Micro/i }));
+    // 0ms auto-mic opens immediately in autopilot mode (or tap Nói bằng Micro if manual)
+    const manualMicBtn = screen.queryByRole("button", {
+      name: /Nói bằng Micro/i,
+    });
+    if (manualMicBtn) {
+      await user.click(manualMicBtn);
+    }
 
-    expect(recorderMock.start).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(recorderMock.start).toHaveBeenCalledTimes(1));
     await waitFor(() => {
       expect(recognitionState.createdCount).toBe(1);
     });
@@ -1138,8 +1144,13 @@ describe("PictureDescriptionScreen", () => {
     // Grade 2 shows audio-first visual hints prominently
     expect(screen.getByTestId("grade-hint-chips")).toBeInTheDocument();
 
-    // 1. Start mic recording and emit partial speech
-    await user.click(screen.getByRole("button", { name: /Nói bằng Micro/i }));
+    // 1. Auto-mic starts immediately at 0ms (or tap Nói bằng Micro) and emits partial speech
+    const manualMicBtn = screen.queryByRole("button", {
+      name: /Nói bằng Micro/i,
+    });
+    if (manualMicBtn) {
+      await user.click(manualMicBtn);
+    }
     await waitFor(() => {
       expect(recognitionState.start).toHaveBeenCalledTimes(1);
     });

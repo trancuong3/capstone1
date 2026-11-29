@@ -173,6 +173,8 @@
     "voiceListening": "Escuchando…",
     "copyReply": "Copiar",
     "copiedReply": "Copiado",
+    "speakReply": "Escuchar",
+    "stopSpeaking": "Detener lectura",
     "feedbackHelpful": "Útil",
     "feedbackNotHelpful": "Poco útil",
     "feedbackThanks": "Gracias por tu opinión",

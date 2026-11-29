@@ -800,6 +800,7 @@ export class BrowserWasmSttClient {
       initTimeoutMs?: number;
       sampleRate?: number;
       voicedDurationMs?: number;
+      interim?: boolean;
       onProgress?: (event: WasmSttProgressEvent) => void;
     } = {},
   ): Promise<BrowserWasmDecodeResult> {
@@ -828,6 +829,9 @@ export class BrowserWasmSttClient {
         Number.isFinite(options.voicedDurationMs)
           ? { voicedDurationMs: options.voicedDurationMs }
           : {}),
+        ...(typeof options.interim === "boolean"
+          ? { interim: options.interim }
+          : {}),
       },
       [copy.buffer],
       decodeTimeoutMs,
@@ -842,6 +846,7 @@ export class BrowserWasmSttClient {
       timeoutMs?: number;
       initTimeoutMs?: number;
       voicedDurationMs?: number;
+      interim?: boolean;
       onProgress?: (event: WasmSttProgressEvent) => void;
     } = {},
   ): Promise<BrowserWasmDecodeResult> {
@@ -858,6 +863,7 @@ export class BrowserWasmSttClient {
       initTimeoutMs: options.initTimeoutMs,
       sampleRate: 16_000,
       voicedDurationMs: options.voicedDurationMs,
+      interim: options.interim,
       onProgress: options.onProgress,
     });
   }

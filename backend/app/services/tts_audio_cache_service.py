@@ -60,12 +60,24 @@ _HIT_LOOKUP_CACHE: "OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]]" 
 _AUDIO_RAM_LRU: "OrderedDict[tuple[str, str], tuple[bytes, str]]" = OrderedDict()
 _AUDIO_RAM_LRU_BYTES = 0
 
-DEFAULT_TTS_CACHE_MAX_BYTES = 150 * 1024 * 1024  # 150 MiB (CATALOG + COACHING partition)
+DEFAULT_TTS_CACHE_MAX_BYTES = 280 * 1024 * 1024  # 280 MiB (CATALOG + COACHING partition)
 DEFAULT_TTS_PRIVATE_OWNER_MAX_BYTES = 12 * 1024 * 1024  # 12 MiB per-parent PRIVATE cap
 DEFAULT_TTS_PRIVATE_GLOBAL_MAX_BYTES = 50 * 1024 * 1024  # 50 MiB global PRIVATE cap
-DEFAULT_TTS_GLOBAL_ACTIVE_MAX_BYTES = 200 * 1024 * 1024  # 200 MiB cross-scope ceiling
+DEFAULT_TTS_GLOBAL_ACTIVE_MAX_BYTES = 330 * 1024 * 1024  # 330 MiB cross-scope ceiling
 DEFAULT_TTS_CACHE_DAILY_EGRESS_LIMIT_BYTES = 300 * 1024 * 1024  # 300 MiB/day
 DEFAULT_TTS_CACHE_BUCKET = "viread-tts-cache"
+
+CANONICAL_LOCAL_VOICE_IDS: tuple[str, ...] = (
+    "local_north_truc_ly",
+    "local_north_ngoc_linh",
+    "local_north_thien_minh",
+    "local_central_ngoc_tran",
+    "local_central_quang_son",
+    "local_south_thuc_doan",
+    "local_south_my_duyen",
+    "local_south_thai_son",
+)
+_CANONICAL_LOCAL_VOICE_SET: frozenset[str] = frozenset(CANONICAL_LOCAL_VOICE_IDS)
 
 
 def _is_constrained_web_runtime() -> bool:
@@ -565,6 +577,18 @@ ALLOWED_COACHING_PHRASES_RAW: tuple[str, ...] = (
     "Không sao đâu, từ này mình luyện thêm sau. Mình sang từ tiếp theo nhé!",
     "Cô chưa lưu được câu trả lời. Con chọn hoặc nói lại giúp cô nhé!",
     "Không sao đâu con! Mình cùng sang câu tiếp theo nhé!",
+    # Game prompts (Sentence Shooter, Phoneme Garden, Memory Scene)
+    "Đọc kỹ câu và bắn từ đúng vào chỗ trống nhé!",
+    "Bắn lần lượt các từ phù hợp vào từng chỗ trống nhé!",
+    "Chọn từ có dấu câu kết thúc phù hợp với ý nghĩa của câu nhé!",
+    "Chọn từ nối hoặc từ chỉ thời gian phù hợp để ghép vào câu nhé!",
+    "Chọn từ chỉ hoạt động phù hợp với câu nhé!",
+    "Chọn đúng từ bé đang ôn luyện để hoàn thành câu nhé!",
+    "Chọn từ đúng ngữ pháp để hoàn thành câu nhé!",
+    "Hoàn thành câu! Tuyệt lắm!",
+    "Hay lắm! Tiếp tục nhé!",
+    "Thử lại nhé! Bé làm được mà!",
+    "Gợi ý đã làm sáng một từ phù hợp. Bé thử bắn từ đó nhé!",
 )
 TIMED_COACHING_PHRASES_RAW: tuple[str, ...] = (
     # Spoken via `/voice/text-to-speech/timed` with `cache_scope="COACHING"` (ReadingVoiceSettings "Nghe thử")
@@ -644,8 +668,23 @@ def extract_phonics_step_texts(normalized_text: str) -> list[str] | None:
     return texts
 
 
+def extract_phonics_unit_text(normalized_text: str | None) -> str | None:
+    """Parse canonical `phonics_unit:<unit>` payload and validate bounded child-safe unit text."""
+    if not normalized_text or not str(normalized_text).startswith(PHONICS_UNIT_PREFIX):
+        return None
+    unit = canonical_tts_text(str(normalized_text)[len(PHONICS_UNIT_PREFIX) :]).strip()
+    if not unit or len(unit) > 48:
+        return None
+    lowered = unit.lower()
+    if "http://" in lowered or "https://" in lowered or "<" in unit or ">" in unit:
+        return None
+    if not _PHONICS_SAFE_STEP_RE.fullmatch(unit):
+        return None
+    return unit
+
+
 def is_coaching_text_allowlisted(normalized_text: str | None) -> bool:
-    """Allow fixed female/male coaching cues and strictly bounded short phonics prompts."""
+    """Allow fixed female/male coaching cues, phonics prompts, and atomic phonics units."""
     if not normalized_text:
         return False
     canonical = canonical_tts_text(normalized_text)
@@ -659,6 +698,9 @@ def is_coaching_text_allowlisted(normalized_text: str | None) -> bool:
         return len(phonics_texts) <= 8 and all(
             len(step) <= 36 and len(step.split()) <= 6 for step in phonics_texts
         )
+    unit_text = extract_phonics_unit_text(canonical)
+    if unit_text is not None:
+        return len(unit_text.split()) <= 4
     return False
 
 
@@ -741,6 +783,14 @@ def _is_storage_not_found_error(exc: BaseException) -> bool:
                 return True
         cur = cur.__cause__ or cur.__context__
     return False
+
+
+PHONICS_UNIT_PREFIX = "phonics_unit:"
+
+
+def canonical_phonics_unit_key(unit: str) -> str:
+    cleaned = canonical_tts_text(str(unit or "")).lower()
+    return f"{PHONICS_UNIT_PREFIX}{cleaned}" if cleaned else ""
 
 
 def canonical_tts_sha256(normalized_text: str) -> str:
@@ -2122,37 +2172,85 @@ class TtsAudioCacheService:
                 )
         return int(total or 0), scoped_repo
 
-    async def _evict_excess_from_partition(
+    async def _get_partition_voice_bytes(
         self,
         *,
-        excess_bytes: int,
+        partition_scopes: tuple[str, ...] | None,
+        partition_owner: UUID | None,
+    ) -> dict[str, int]:
+        assert self.repo is not None
+        by_voice_fn = getattr(self.repo, "active_bytes_by_voice", None)
+        if callable(by_voice_fn):
+            try:
+                counts = await by_voice_fn(
+                    scopes=partition_scopes,
+                    owner_parent_id=partition_owner,
+                )
+                if isinstance(counts, dict):
+                    return {str(k): int(v or 0) for k, v in counts.items() if k}
+            except Exception:
+                pass
+        entries_map = getattr(self.repo, "entries", None)
+        if isinstance(entries_map, dict):
+            totals: dict[str, int] = {}
+            for entry in entries_map.values():
+                if getattr(entry, "Status", None) != "ACTIVE":
+                    continue
+                if partition_scopes is not None and getattr(entry, "Scope", None) not in partition_scopes:
+                    continue
+                if partition_owner is not None and getattr(entry, "OwnerParentId", None) != partition_owner:
+                    continue
+                vid = getattr(entry, "VoiceId", None)
+                if isinstance(vid, str) and vid:
+                    totals[vid] = totals.get(vid, 0) + int(getattr(entry, "ByteSize", 0) or 0)
+            return totals
+        return {}
+
+    async def _collect_lru_eviction_batch(
+        self,
+        *,
+        remaining_to_shed: int,
         partition_scopes: tuple[str, ...] | None,
         partition_owner: UUID | None,
         exclude_ids: list[UUID],
-    ) -> list[tuple[str, str]]:
+        evict_ids: list[UUID],
+        evict_objects: list[tuple[str, str]],
+        protected_voices: set[str] | None = None,
+        running_voice_bytes: dict[str, int] | None = None,
+        per_voice_quota: int = 0,
+    ) -> int:
         assert self.repo is not None
-        if excess_bytes <= 0:
-            return []
-        remaining_to_shed = int(excess_bytes)
-        evict_ids: list[UUID] = []
-        evict_objects: list[tuple[str, str]] = []
         batch_size = 200
+        seen_unselected_ids: set[UUID] = set()
         for _ in range(10):
             if remaining_to_shed <= 0:
                 break
             batch_scoped = True
+            excluded_voice_arg = tuple(sorted(protected_voices)) if protected_voices else None
+            effective_exclude_ids = tuple([*exclude_ids, *seen_unselected_ids])
             try:
                 candidates = await self.repo.list_lru_eviction_candidates(
-                    exclude_ids=tuple(exclude_ids),
+                    exclude_ids=effective_exclude_ids,
                     scopes=partition_scopes,
                     owner_parent_id=partition_owner,
+                    exclude_voice_ids=excluded_voice_arg,
                     limit=batch_size,
                 )
             except TypeError:
                 batch_scoped = False
-                candidates = await self.repo.list_lru_eviction_candidates(
-                    exclude_ids=tuple(exclude_ids), limit=batch_size
-                )
+                try:
+                    candidates = await self.repo.list_lru_eviction_candidates(
+                        exclude_ids=effective_exclude_ids,
+                        scopes=partition_scopes,
+                        owner_parent_id=partition_owner,
+                        limit=batch_size,
+                    )
+                    batch_scoped = True
+                except TypeError:
+                    candidates = await self.repo.list_lru_eviction_candidates(
+                        exclude_ids=effective_exclude_ids,
+                        limit=max(batch_size, len(getattr(self.repo, "entries", {}) or {}) or batch_size),
+                    )
             if not candidates:
                 break
             raw_count = len(candidates)
@@ -2170,15 +2268,101 @@ class TtsAudioCacheService:
             for item in candidates:
                 if remaining_to_shed <= 0:
                     break
-                if item.Id in exclude_ids:
+                if item.Id in exclude_ids or item.Id in seen_unselected_ids:
                     continue
+                voice_id = str(getattr(item, "VoiceId", "") or "")
+                if protected_voices is not None and running_voice_bytes is not None and per_voice_quota > 0:
+                    if voice_id in _CANONICAL_LOCAL_VOICE_SET:
+                        current_voice_bytes = running_voice_bytes.get(voice_id, 0)
+                        if voice_id in protected_voices or current_voice_bytes <= per_voice_quota:
+                            protected_voices.add(voice_id)
+                            seen_unselected_ids.add(item.Id)
+                            continue
                 exclude_ids.append(item.Id)
                 evict_ids.append(item.Id)
                 evict_objects.append((str(item.StorageBucket), str(item.StoragePath)))
-                remaining_to_shed -= int(item.ByteSize or 0)
+                item_bytes = int(item.ByteSize or 0)
+                remaining_to_shed -= item_bytes
+                if running_voice_bytes is not None and voice_id:
+                    after_bytes = max(0, running_voice_bytes.get(voice_id, 0) - item_bytes)
+                    running_voice_bytes[voice_id] = after_bytes
+                    if (
+                        protected_voices is not None
+                        and per_voice_quota > 0
+                        and voice_id in _CANONICAL_LOCAL_VOICE_SET
+                        and after_bytes <= per_voice_quota
+                    ):
+                        protected_voices.add(voice_id)
                 progressed = True
-            if not progressed or raw_count < batch_size:
+            if not progressed and raw_count < batch_size:
                 break
+            if raw_count < batch_size and remaining_to_shed <= 0:
+                break
+            if not progressed and batch_scoped and excluded_voice_arg is None:
+                break
+        return remaining_to_shed
+
+    async def _evict_excess_from_partition(
+        self,
+        *,
+        excess_bytes: int,
+        partition_scopes: tuple[str, ...] | None,
+        partition_owner: UUID | None,
+        exclude_ids: list[UUID],
+        partition_budget: int | None = None,
+    ) -> list[tuple[str, str]]:
+        assert self.repo is not None
+        if excess_bytes <= 0:
+            return []
+        remaining_to_shed = int(excess_bytes)
+        evict_ids: list[UUID] = []
+        evict_objects: list[tuple[str, str]] = []
+
+        use_fair_voice_quota = (
+            partition_owner is None
+            and (partition_scopes is None or "CATALOG" in partition_scopes or "COACHING" in partition_scopes)
+            and partition_budget is not None
+            and int(partition_budget) > 0
+        )
+        if use_fair_voice_quota:
+            per_voice_quota = max(1, int(partition_budget) // len(CANONICAL_LOCAL_VOICE_IDS))
+            running_voice_bytes = await self._get_partition_voice_bytes(
+                partition_scopes=partition_scopes,
+                partition_owner=partition_owner,
+            )
+            has_over_quota_or_foreign = any(
+                (v not in _CANONICAL_LOCAL_VOICE_SET and b > 0) or b > per_voice_quota
+                for v, b in running_voice_bytes.items()
+            )
+            if has_over_quota_or_foreign and running_voice_bytes:
+                protected_voices = {
+                    v
+                    for v in CANONICAL_LOCAL_VOICE_IDS
+                    if running_voice_bytes.get(v, 0) <= per_voice_quota
+                }
+                if protected_voices:
+                    remaining_to_shed = await self._collect_lru_eviction_batch(
+                        remaining_to_shed=remaining_to_shed,
+                        partition_scopes=partition_scopes,
+                        partition_owner=partition_owner,
+                        exclude_ids=exclude_ids,
+                        evict_ids=evict_ids,
+                        evict_objects=evict_objects,
+                        protected_voices=protected_voices,
+                        running_voice_bytes=running_voice_bytes,
+                        per_voice_quota=per_voice_quota,
+                    )
+
+        if remaining_to_shed > 0:
+            await self._collect_lru_eviction_batch(
+                remaining_to_shed=remaining_to_shed,
+                partition_scopes=partition_scopes,
+                partition_owner=partition_owner,
+                exclude_ids=exclude_ids,
+                evict_ids=evict_ids,
+                evict_objects=evict_objects,
+            )
+
         if evict_ids:
             await self.repo.mark_entries_status(evict_ids, status="DELETED")
             with _CACHE_STATE_LOCK:
@@ -2248,7 +2432,7 @@ class TtsAudioCacheService:
             return evicted_objects
 
         if scope in ("CATALOG", "COACHING"):
-            # Tier 1: Public CATALOG + COACHING partition cap
+            # Tier 1: Public CATALOG + COACHING partition cap with 8-voice fair-quota LRU protection
             pub_total, _ = await self._get_partition_active_bytes(
                 partition_scopes=("CATALOG", "COACHING"),
                 partition_owner=None,
@@ -2260,6 +2444,7 @@ class TtsAudioCacheService:
                         partition_scopes=("CATALOG", "COACHING"),
                         partition_owner=None,
                         exclude_ids=exclude_ids,
+                        partition_budget=max_bytes,
                     )
                 )
 
@@ -2288,6 +2473,7 @@ class TtsAudioCacheService:
                             partition_scopes=("CATALOG", "COACHING"),
                             partition_owner=None,
                             exclude_ids=exclude_ids,
+                            partition_budget=max_bytes,
                         )
                     )
             return evicted_objects
@@ -2304,6 +2490,7 @@ class TtsAudioCacheService:
                     partition_scopes=None,
                     partition_owner=None,
                     exclude_ids=exclude_ids,
+                    partition_budget=effective_cap,
                 )
             )
         if evicted_objects:
