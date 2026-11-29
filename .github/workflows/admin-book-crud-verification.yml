@@ -89,7 +89,17 @@ jobs:
         run: npm run build
 
       - name: Install Chromium for Playwright
-        run: npx playwright install --with-deps chromium
+        run: |
+          for mirror_idx in 0 1 2; do
+            if [ "$mirror_idx" -gt 0 ]; then
+              echo "::warning::Retrying Playwright Chromium install with fallback Ubuntu mirror index ${mirror_idx}..."
+              sudo python3 -B ../.github/scripts/configure_ubuntu_apt.py --start-index "$mirror_idx"
+            fi
+            if npx playwright install --with-deps chromium; then
+              exit 0
+            fi
+          done
+          exit 1
 
       - name: Run end-to-end tests
         run: npx playwright test --config=playwright.real-data.config.ts

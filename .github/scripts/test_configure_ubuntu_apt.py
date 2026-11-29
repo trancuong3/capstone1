@@ -113,6 +113,11 @@ class ConfigureUbuntuAptTests(unittest.TestCase):
         self.assertEqual(select_archive("noble", probe), ARCHIVE_MIRRORS[0])
         self.assertEqual(probe.call_count, 4)
 
+    def test_start_index_rotates_preferred_mirror_order(self):
+        probe = MagicMock()
+        self.assertEqual(select_archive("noble", probe, start_index=1), ARCHIVE_MIRRORS[1])
+        self.assertEqual(select_archive("noble", probe, start_index=2), ARCHIVE_MIRRORS[2])
+
     def test_probe_rejects_html_or_https_downgrade_and_accepts_release_metadata(self):
         payload = b"-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nOrigin: Ubuntu\n"
         for final_url, content, valid in (

@@ -1,5 +1,6 @@
 """Use direct, signed Ubuntu archives on disposable GitHub-hosted runners."""
 
+import argparse
 from pathlib import Path
 import re
 from urllib.error import URLError
@@ -24,6 +25,7 @@ SOURCE_URI = re.compile(
     + r")(?=\s|$)"
 )
 NETWORK_OPTIONS = (
+    'Acquire::ForceIPv4 "true";\n'
     'Acquire::Retries "3";\n'
     'Acquire::http::Timeout "30";\n'
     'Acquire::https::Timeout "30";\n'
@@ -40,10 +42,12 @@ def probe_release(url: str) -> None:
             raise ValueError("Archive probe did not return Ubuntu InRelease metadata")
 
 
-def select_archive(codename: str, probe=probe_release) -> str:
+def select_archive(codename: str, probe=probe_release, start_index: int = 0) -> str:
     if not re.fullmatch(r"[a-z][a-z0-9]*", codename):
         raise ValueError("Invalid Ubuntu codename")
-    for archive in ARCHIVE_MIRRORS:
+    offset = start_index % len(ARCHIVE_MIRRORS)
+    ordered_mirrors = ARCHIVE_MIRRORS[offset:] + ARCHIVE_MIRRORS[:offset]
+    for archive in ordered_mirrors:
         try:
             for suite in (codename, f"{codename}-updates", f"{codename}-backports", f"{codename}-security"):
                 probe(f"{archive}dists/{suite}/InRelease")
@@ -100,6 +104,9 @@ def configure(apt_directory: Path, archive: str = ARCHIVE) -> list[Path]:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Configure direct HTTPS Ubuntu APT archives.")
+    parser.add_argument("--start-index", type=int, default=0, help="Rotate preferred mirror list by offset.")
+    args = parser.parse_args()
     release = dict(
         line.split("=", 1)
         for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines()
@@ -107,7 +114,7 @@ if __name__ == "__main__":
     )
     if release.get("ID", "").strip('"') != "ubuntu":
         raise RuntimeError("This CI helper requires an Ubuntu runner")
-    archive = select_archive(release["VERSION_CODENAME"].strip('"'))
+    archive = select_archive(release["VERSION_CODENAME"].strip('"'), start_index=args.start_index)
     changed = configure(Path("/etc/apt"), archive)
     print(f"Configured direct HTTPS Ubuntu archives; {len(changed)} source files updated")
     print("APT retries/timeouts are bounded; incomplete index updates remain fatal")
