@@ -173,6 +173,8 @@
     "voiceListening": "جارٍ الاستماع…",
     "copyReply": "نسخ",
     "copiedReply": "تم النسخ",
+    "speakReply": "استماع",
+    "stopSpeaking": "إيقاف القراءة",
     "feedbackHelpful": "مفيد",
     "feedbackNotHelpful": "غير مفيد",
     "feedbackThanks": "شكراً على ملاحظاتك",

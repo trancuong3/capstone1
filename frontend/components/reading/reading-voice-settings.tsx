@@ -100,11 +100,16 @@ const OFFLINE_LOCAL_VOICE_HEALTH_SNAPSHOT: VoiceEngineHealthSnapshot = {
 
 const PREVIEW_TEXT =
   "Chào con, hôm nay cô trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.";
-const SPEED_PRESETS = [
+const SPEED_PRESETS: readonly {
+  readonly labelKey: string;
+  readonly value: number;
+  readonly showValue?: boolean;
+}[] = [
+  { labelKey: "preferences.slow", value: 0.75, showValue: true },
   { labelKey: "preferences.slow", value: 0.85 },
   { labelKey: "preferences.normal", value: 1.0 },
   { labelKey: "preferences.fast", value: 1.15 },
-] as const;
+];
 const REGION_TABS: readonly {
   readonly id: "all" | VoiceRegion;
   readonly labelKey: string;
@@ -223,6 +228,34 @@ export function ReadingVoiceSettings({
     [appServices?.childService],
   );
   const selectedChildId = childId ?? appStore?.selectedChildId ?? null;
+  const setValidatedSelectedChild = appStore?.setValidatedSelectedChild;
+  const persistChildVoicePreferences = useMemo(() => {
+    if (
+      !selectedChildId ||
+      typeof childService.updateVoicePreferences !== "function"
+    ) {
+      return undefined;
+    }
+    return async (
+      targetChildId: string,
+      payload: Parameters<
+        NonNullable<typeof childService.updateVoicePreferences>
+      >[1],
+    ) => {
+      const updatedChild = await childService.updateVoicePreferences!(
+        targetChildId,
+        payload,
+      );
+      if (
+        updatedChild &&
+        typeof updatedChild === "object" &&
+        "id" in updatedChild
+      ) {
+        setValidatedSelectedChild?.(updatedChild);
+      }
+      return updatedChild;
+    };
+  }, [selectedChildId, childService, setValidatedSelectedChild]);
   const { preferences } = useSpeechPreferences();
   const { volume, setVolume } = useSpeechVolume();
   const teacherPersona = useTeacherPersona();
@@ -357,16 +390,6 @@ export function ReadingVoiceSettings({
             fallbackVoice && fallbackVoice.voice_id !== data.default_voice_id
               ? fallbackVoice.voice_id
               : null;
-          const persistRemovedFallback =
-            selectedChildId &&
-            typeof childService.updateVoicePreferences === "function"
-              ? (
-                  cid: string,
-                  payload: Parameters<
-                    NonNullable<typeof childService.updateVoicePreferences>
-                  >[1],
-                ) => childService.updateVoicePreferences!(cid, payload)
-              : undefined;
           const syncRemovedSessionLock =
             typeof voiceStudio.updateSessionVoiceLock === "function"
               ? (lockInput: {
@@ -381,7 +404,7 @@ export function ReadingVoiceSettings({
               gender: preservedGender,
               region: resolveVoiceRegion(fallbackVoice) ?? preservedRegion,
               childId: selectedChildId,
-              persistToBackend: persistRemovedFallback,
+              persistToBackend: persistChildVoicePreferences,
               syncActiveServerSessionLock: syncRemovedSessionLock,
             });
           } else {
@@ -391,7 +414,7 @@ export function ReadingVoiceSettings({
               gender: "female",
               region: "north",
               childId: selectedChildId,
-              persistToBackend: persistRemovedFallback,
+              persistToBackend: persistChildVoicePreferences,
               syncActiveServerSessionLock: syncRemovedSessionLock,
             });
           }
@@ -402,7 +425,13 @@ export function ReadingVoiceSettings({
         if (mountedRef.current && !controller.signal.aborted)
           setLoadState({ status: "error" });
       });
-  }, [voiceStudio, selectedChildId, childService, t, buildVoiceContextKey]);
+  }, [
+    voiceStudio,
+    selectedChildId,
+    persistChildVoicePreferences,
+    t,
+    buildVoiceContextKey,
+  ]);
 
   function triggerPreviewPlayback(targetGender: VoiceGender) {
     const generation = ++previewGenerationRef.current;
@@ -481,12 +510,7 @@ export function ReadingVoiceSettings({
         ? { modelVersion: selectedOption.model_version }
         : {}),
       childId: selectedChildId,
-      persistToBackend:
-        selectedChildId &&
-        typeof childService.updateVoicePreferences === "function"
-          ? (childId, payload) =>
-              childService.updateVoicePreferences!(childId, payload)
-          : undefined,
+      persistToBackend: persistChildVoicePreferences,
       syncActiveServerSessionLock:
         typeof voiceStudio.updateSessionVoiceLock === "function"
           ? (lockInput) => voiceStudio.updateSessionVoiceLock!(lockInput)
@@ -535,12 +559,7 @@ export function ReadingVoiceSettings({
       region: targetRegion,
       modelVersion: pickedVoice?.model_version ?? undefined,
       childId: selectedChildId,
-      persistToBackend:
-        selectedChildId &&
-        typeof childService.updateVoicePreferences === "function"
-          ? (childId, payload) =>
-              childService.updateVoicePreferences!(childId, payload)
-          : undefined,
+      persistToBackend: persistChildVoicePreferences,
       syncActiveServerSessionLock:
         typeof voiceStudio.updateSessionVoiceLock === "function"
           ? (lockInput) => voiceStudio.updateSessionVoiceLock!(lockInput)
@@ -590,12 +609,7 @@ export function ReadingVoiceSettings({
         gender: preservedGender,
         region: preservedRegion,
         childId: selectedChildId,
-        persistToBackend:
-          selectedChildId &&
-          typeof childService.updateVoicePreferences === "function"
-            ? (childId, payload) =>
-                childService.updateVoicePreferences!(childId, payload)
-            : undefined,
+        persistToBackend: persistChildVoicePreferences,
         syncActiveServerSessionLock:
           typeof voiceStudio.updateSessionVoiceLock === "function"
             ? (lockInput) => voiceStudio.updateSessionVoiceLock!(lockInput)
@@ -702,7 +716,7 @@ export function ReadingVoiceSettings({
       default_voice_id: DEFAULT_LOCAL_VOICE_ID,
       local_worker_ready: false,
       google_tts_available: false,
-      cached_voice_ids: ["local_north_truc_ly", "local_north_thien_minh"],
+      cached_voice_ids: STATIC_LOCAL_VOICES.map((voice) => voice.voice_id),
     }),
     [],
   );
@@ -1035,7 +1049,9 @@ export function ReadingVoiceSettings({
                     onClick={() => change({ speed: preset.value })}
                     type="button"
                   >
-                    {t(preset.labelKey)}
+                    {preset.showValue
+                      ? `${t(preset.labelKey)} (${formatSpeed(preset.value)})`
+                      : t(preset.labelKey)}
                   </button>
                 );
               })}

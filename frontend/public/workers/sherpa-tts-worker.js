@@ -179,10 +179,360 @@ function normalizeGender(gender) {
   return String(gender || "").toLowerCase() === "male" ? "male" : "female";
 }
 
-function resolveEspeakVoiceForRegion(region) {
-  const norm = String(region || "").toLowerCase();
-  if (norm === "central" || norm === "trung") return "vi-vn-x-central";
-  if (norm === "south" || norm === "nam") return "vi-vn-x-south";
+const WORKER_VIET_DIACRITIC_RE =
+  /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ]/u;
+
+const WORKER_VIET_ONSETS = [
+  "ngh",
+  "ng",
+  "nh",
+  "ch",
+  "gh",
+  "gi",
+  "kh",
+  "ph",
+  "qu",
+  "th",
+  "tr",
+  "b",
+  "c",
+  "d",
+  "đ",
+  "g",
+  "h",
+  "k",
+  "l",
+  "m",
+  "n",
+  "p",
+  "q",
+  "r",
+  "s",
+  "t",
+  "v",
+  "x",
+  "",
+];
+const WORKER_VIET_CODAS = ["nh", "ng", "ch", "c", "m", "n", "p", "t", ""];
+const WORKER_VIET_VOWELS = new Set(
+  "aeiouyàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ",
+);
+
+const WORKER_LATIN_LETTER_VIET = {
+  A: "a",
+  B: "bê",
+  C: "xê",
+  D: "đê",
+  E: "e",
+  F: "ép",
+  G: "gờ",
+  H: "hát",
+  I: "i",
+  J: "di",
+  K: "ca",
+  L: "lờ",
+  M: "mờ",
+  N: "nờ",
+  O: "o",
+  P: "pê",
+  Q: "quy",
+  R: "rờ",
+  S: "ét",
+  T: "tê",
+  U: "u",
+  V: "vê",
+  W: "vê kép",
+  X: "ích",
+  Y: "i",
+  Z: "dét",
+};
+
+const WORKER_KNOWN_UPPER_ACRONYMS = new Set([
+  "AI",
+  "TTS",
+  "STT",
+  "OCR",
+  "API",
+  "PDF",
+  "USB",
+  "SIM",
+  "OTP",
+  "QR",
+  "WIFI",
+  "LAN",
+  "APK",
+  "URL",
+  "HTTP",
+  "HTTPS",
+  "CPU",
+  "GPU",
+  "RAM",
+  "THCS",
+  "THPT",
+  "SGK",
+  "NXB",
+  "TV",
+]);
+
+const WORKER_KNOWN_FOREIGN_WORDS = {
+  viread: "Vi Rít",
+  readalong: "Rít Ơ Long",
+  vietocr: "Việt Ô Xê Rờ",
+  wifi: "oai phai",
+  internet: "in tơ nét",
+  email: "i meo",
+  video: "vi đê ô",
+  audio: "ô đi ô",
+  camera: "ca mê ra",
+  micro: "mi cờ rô",
+  quiz: "qui",
+  app: "áp",
+  web: "uép",
+  online: "on lai",
+  offline: "ọp lai",
+  flashcard: "phờ lát các",
+  sticker: "xờ tích cơ",
+  avatar: "a va ta",
+  robot: "rô bốt",
+  ok: "ô kê",
+  okay: "ô kê",
+  youtube: "diu túp",
+  google: "gu gồ",
+  android: "an roi",
+  ipad: "ai pát",
+  iphone: "ai phôn",
+  zalo: "da lô",
+  facebook: "phây búc",
+  tiktok: "tích tóc",
+  sherpa: "sơ pa",
+  onnx: "on ích",
+  wasm: "oa dầm",
+  piper: "pai pơ",
+  supabase: "xu pa bây",
+  vercel: "vơ xeo",
+  english: "tiếng anh",
+  hello: "hê lô",
+  bye: "bai",
+};
+
+function isWorkerVietnameseSyllable(word) {
+  const raw = String(word || "").normalize("NFC");
+  const lower = raw.toLowerCase();
+  if (!lower || lower.length > 8) return false;
+  if (/[fjwz]/u.test(lower)) return false;
+  if (WORKER_VIET_DIACRITIC_RE.test(lower)) return true;
+  if (
+    raw === raw.toUpperCase() &&
+    raw !== lower &&
+    WORKER_KNOWN_UPPER_ACRONYMS.has(raw)
+  ) {
+    return false;
+  }
+  for (const onset of WORKER_VIET_ONSETS) {
+    if (onset && !lower.startsWith(onset)) continue;
+    const rest = lower.slice(onset.length);
+    if (!rest) continue;
+    for (const coda of WORKER_VIET_CODAS) {
+      if (coda && !rest.endsWith(coda)) continue;
+      const nucleus = coda ? rest.slice(0, rest.length - coda.length) : rest;
+      if (!nucleus || nucleus.length > 3) continue;
+      let allVowels = true;
+      for (const ch of nucleus) {
+        if (!WORKER_VIET_VOWELS.has(ch)) {
+          allVowels = false;
+          break;
+        }
+      }
+      if (allVowels) return true;
+    }
+  }
+  return false;
+}
+
+function spellAcronymVietnameseWorker(code) {
+  return Array.from(String(code || "").toUpperCase())
+    .map((ch) => WORKER_LATIN_LETTER_VIET[ch] || ch.toLowerCase())
+    .join(" ");
+}
+
+function transliterateSingleForeignToken(token) {
+  const upper = token.toUpperCase();
+  const lower = token.toLowerCase();
+  if (upper === "SGK") return "sách giáo khoa";
+  if (upper === "NXB") return "nhà xuất bản";
+  if (upper === "TV") return "ti vi";
+  if (
+    token === upper &&
+    token !== lower &&
+    WORKER_KNOWN_UPPER_ACRONYMS.has(upper)
+  ) {
+    return spellAcronymVietnameseWorker(upper);
+  }
+  if (Object.prototype.hasOwnProperty.call(WORKER_KNOWN_FOREIGN_WORDS, lower)) {
+    return WORKER_KNOWN_FOREIGN_WORDS[lower];
+  }
+  if (isWorkerVietnameseSyllable(token)) {
+    return token.length >= 2 && token === upper && token !== lower
+      ? lower
+      : token;
+  }
+  if (token.length <= 4 && /^[A-Z]+$/.test(token)) {
+    return spellAcronymVietnameseWorker(token);
+  }
+
+  let out = lower
+    .replace(/tion\b/g, "sần")
+    .replace(/sion\b/g, "sần")
+    .replace(/ment\b/g, "mừn")
+    .replace(/ing\b/g, "inh")
+    .replace(/igh(t)?/g, (_m, t) => (t ? "ai tờ" : "ai"))
+    .replace(/wh([o])/g, "h$1")
+    .replace(/wh/g, "qu")
+    .replace(/sh/g, "x")
+    .replace(/ck/g, "c")
+    .replace(/f/g, "ph")
+    .replace(/j/g, "gi")
+    .replace(/z/g, "d")
+    .replace(/w/g, "u")
+    .replace(/([bcdfghklmnpqrstvx])\1+/g, "$1")
+    .replace(/oo/g, "u")
+    .replace(/ee/g, "i")
+    .replace(/ea/g, "i")
+    .replace(/ou/g, "ao")
+    .replace(/ow/g, "ao")
+    .replace(/ay\b/g, "ây")
+    .replace(/([bcdfghklmnpqrstvx][aeiouy])e\b/g, "$1");
+
+  out = out
+    .replace(/^bl/, "bờ l")
+    .replace(/^br/, "bờ r")
+    .replace(/^cl/, "cờ l")
+    .replace(/^cr/, "cờ r")
+    .replace(/^dr/, "đờ r")
+    .replace(/^fl/, "phờ l")
+    .replace(/^fr/, "phờ r")
+    .replace(/^gl/, "gờ l")
+    .replace(/^gr/, "gờ r")
+    .replace(/^pl/, "pờ l")
+    .replace(/^pr/, "pờ r")
+    .replace(/^sl/, "xờ l")
+    .replace(/^sm/, "xờ m")
+    .replace(/^sn/, "xờ n")
+    .replace(/^sp/, "xờ p")
+    .replace(/^st/, "xờ t")
+    .replace(/^sc/, "xờ c")
+    .replace(/^sk/, "xờ c");
+
+  out = out
+    .replace(/k\b/g, "c")
+    .replace(/d\b/g, "t")
+    .replace(/b\b/g, "p")
+    .replace(/([^n])g\b/g, "$1c")
+    .replace(/l\b/g, "ồ")
+    .replace(/r\b/g, "ờ")
+    .replace(/s\b/g, "t")
+    .replace(/v\b/g, "vờ")
+    .replace(/x\b/g, "xờ");
+
+  if (!/[aeiouyà-ỹ]/u.test(out)) {
+    return spellAcronymVietnameseWorker(token);
+  }
+  return out;
+}
+
+function sanitizeVietnameseTextForEspeak(rawText) {
+  const nfc = String(rawText || "").normalize("NFC");
+  if (!nfc) return "";
+  return nfc.replace(/(?<!\d)\p{L}+(?!\d)/gu, (token) => {
+    if (WORKER_VIET_DIACRITIC_RE.test(token)) {
+      return token.length >= 2 &&
+        token === token.toUpperCase() &&
+        token !== token.toLowerCase()
+        ? token.toLowerCase()
+        : token;
+    }
+    const lower = token.toLowerCase();
+    if (
+      Object.prototype.hasOwnProperty.call(WORKER_KNOWN_FOREIGN_WORDS, lower)
+    ) {
+      return WORKER_KNOWN_FOREIGN_WORDS[lower];
+    }
+    if (isWorkerVietnameseSyllable(token)) {
+      return token.length >= 2 &&
+        token === token.toUpperCase() &&
+        token !== token.toLowerCase()
+        ? lower
+        : token;
+    }
+    // Split CamelCase tokens like "ReadAlong" so each component transliterates cleanly
+    if (/[a-z][A-Z]/.test(token)) {
+      return token
+        .replace(/([a-z])([A-Z])/g, "$1 $2")
+        .split(/\s+/)
+        .map((part) => transliterateSingleForeignToken(part))
+        .join(" ");
+    }
+    return transliterateSingleForeignToken(token);
+  });
+}
+
+function stripEspeakLangSwitchPhonemes(sentences) {
+  if (!Array.isArray(sentences)) return [];
+  const cleaned = [];
+  for (const sentence of sentences) {
+    if (!Array.isArray(sentence) || sentence.length === 0) continue;
+    const out = [];
+    for (let i = 0; i < sentence.length; i += 1) {
+      const cp = sentence[i];
+      if (cp === 40) {
+        let closeIdx = -1;
+        let validTag = true;
+        for (let j = i + 1; j < sentence.length && j <= i + 16; j += 1) {
+          const innerCp = sentence[j];
+          if (innerCp === 41) {
+            closeIdx = j;
+            break;
+          }
+          const isTagChar =
+            (innerCp >= 97 && innerCp <= 122) ||
+            (innerCp >= 65 && innerCp <= 90) ||
+            (innerCp >= 48 && innerCp <= 57) ||
+            innerCp === 45 ||
+            innerCp === 95;
+          if (!isTagChar) {
+            validTag = false;
+            break;
+          }
+        }
+        if (validTag && closeIdx > i + 1) {
+          i = closeIdx;
+          continue;
+        }
+      }
+      if (cp === 32 && (out.length === 0 || out[out.length - 1] === 32)) {
+        continue;
+      }
+      out.push(cp);
+    }
+    while (out.length > 0 && out[out.length - 1] === 32) {
+      out.pop();
+    }
+    if (out.length > 0) {
+      cleaned.push(out);
+    }
+  }
+  return cleaned;
+}
+
+function phonemizePureVietnamese(piper, text, espeakVoice) {
+  const safeText = sanitizeVietnameseTextForEspeak(text);
+  const rawSentences = piper.phonemize(safeText, espeakVoice || "vi") || [];
+  return stripEspeakLangSwitchPhonemes(rawSentences);
+}
+
+function resolveEspeakVoiceForRegion() {
+  // Always lock eSpeak-NG to Northern "vi" to match Northern VITS acoustic models
+  // (vais1000-medium / diemdam-medium); regional overrides distort vowels & tones.
   return "vi";
 }
 
@@ -763,9 +1113,7 @@ async function ensureTtsReadyForGender(rawGender) {
       // Warm up WebAssembly/ONNX execution kernels right after model load so
       // the user's very first utterance does not pay cold +300-800ms JIT lag.
       try {
-        const warmupPhonemes = (piper.phonemize("a", "vi") || []).filter(
-          (s) => Array.isArray(s) && s.length > 0,
-        );
+        const warmupPhonemes = phonemizePureVietnamese(piper, "a", "vi");
         if (warmupPhonemes.length > 0) {
           generateSamplesWithCancel(instance, warmupPhonemes, 1.0, null);
         }
@@ -982,9 +1330,10 @@ function synthesizePhonicsUnitFloat32(
   if (reqId && cancelledIds.has(reqId)) {
     throw new Error("WASM TTS cancelled");
   }
-  const sentences = piper.phonemize(normalizedUnit, espeakVoice) || [];
-  const phonemeCodepoints = sentences.filter(
-    (s) => Array.isArray(s) && s.length > 0,
+  const phonemeCodepoints = phonemizePureVietnamese(
+    piper,
+    normalizedUnit,
+    espeakVoice,
   );
   if (phonemeCodepoints.length === 0) {
     return null;
@@ -1040,8 +1389,8 @@ function buildPhonicsStepSegments(
     const unitText = units[uIdx];
     const isFinalBlend = step.kind !== "lead_unit" && uIdx === units.length - 1;
     const unitSpeed = isFinalBlend
-      ? Math.max(0.72, Math.min(1.35, speed * 0.92))
-      : Math.min(1.42, Math.max(0.75, speed * 1.06));
+      ? Math.max(0.62, Math.min(1.25, speed * 0.80))
+      : Math.max(0.64, Math.min(1.30, speed * 0.84));
     const normSamples = synthesizePhonicsUnitFloat32(
       piper,
       tts,
@@ -1061,7 +1410,7 @@ function buildPhonicsStepSegments(
 
     if (uIdx < units.length - 1) {
       const isBeforeBlend = units.length >= 2 && uIdx + 1 === units.length - 1;
-      const gapSec = (isBeforeBlend ? 0.21 : 0.115) / speedScaleFactor;
+      const gapSec = (isBeforeBlend ? 0.26 : 0.115) / speedScaleFactor;
       const gapSamples = Math.max(1, Math.round(sr * gapSec));
       segments.push(new Float32Array(gapSamples));
       sampleCount += gapSamples;
@@ -1218,7 +1567,7 @@ self.onmessage = async (event) => {
       const { piper, tts, gender } = await ensureTtsReadyForGender(msg.gender);
       const sr = tts.sampleRate || 22050;
       const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
-      const unitSpeed = Math.min(1.42, Math.max(0.75, speed * 1.06));
+      const unitSpeed = Math.max(0.64, Math.min(1.30, speed * 0.84));
       const useIdbPack = uniqueUnits.length >= 20;
       const idbWarmKey = `phonics-units-v1/${gender}/${espeakVoice}/${unitSpeed.toFixed(3)}`;
 
@@ -1643,7 +1992,7 @@ self.onmessage = async (event) => {
       const sr = tts.sampleRate || 22050;
       const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
       const effectiveSpeed = isWordSample
-        ? Math.max(0.7, Math.min(1.38, speed * 0.96))
+        ? Math.max(0.62, Math.min(1.30, speed * 0.80))
         : Math.max(0.68, Math.min(1.4, speed * 0.92));
       const pauseScale = 1 / Math.max(0.78, Math.sqrt(speed));
 
@@ -1745,9 +2094,10 @@ self.onmessage = async (event) => {
           return;
         }
         const unit = prosodyUnits[uIdx];
-        const sentences = piper.phonemize(unit.text, espeakVoice) || [];
-        const phonemeCodepoints = sentences.filter(
-          (s) => Array.isArray(s) && s.length > 0,
+        const phonemeCodepoints = phonemizePureVietnamese(
+          piper,
+          unit.text,
+          espeakVoice,
         );
         if (phonemeCodepoints.length === 0) continue;
 

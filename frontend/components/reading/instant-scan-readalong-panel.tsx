@@ -379,7 +379,6 @@ export function InstantScanReadAlongPanel({
           text: cleanPassage,
           isPrivateBook: true,
           cacheScope: "PRIVATE",
-          bypassSessionLock: true,
           onWordChange: (index) => {
             setTtsWordIndex(index >= 0 && index < words.length ? index : null);
           },
@@ -392,7 +391,6 @@ export function InstantScanReadAlongPanel({
           speechPlayer.play(cleanPassage, {
             isPrivateBook: true,
             cacheScope: "PRIVATE",
-            bypassSessionLock: true,
             onEnded: () => {
               setTtsWordIndex(null);
               setTtsMode("idle");
@@ -438,7 +436,6 @@ export function InstantScanReadAlongPanel({
         wordSample: true,
         isPrivateBook: true,
         cacheScope: "PRIVATE",
-        bypassSessionLock: true,
         onEnded: () => setTtsMode("idle"),
       });
     } catch (err) {
@@ -463,7 +460,6 @@ export function InstantScanReadAlongPanel({
       await speechPlayer.playPhonicsLesson(activePhonicsLesson, {
         isPrivateBook: true,
         cacheScope: "PRIVATE",
-        bypassSessionLock: true,
         onStepChange: (stepIndex) => setPhonicsStepIndex(stepIndex),
         onEnded: () => {
           setPhonicsStepIndex(null);

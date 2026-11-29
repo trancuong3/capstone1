@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import ipaddress
 import json
 import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
+from urllib.parse import urlparse
 from uuid import uuid4
+
+import httpx
 
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
@@ -72,6 +76,57 @@ DEFAULT_ABANDONED_OCR_PAGE_MAX_AGE_HOURS = 24
 DEFAULT_PARENT_POST_OCR_BACKGROUND_MAX_ITEMS = 25
 
 _CRON_POST_OCR_DRAIN_TASKS: set[asyncio.Task[Any]] = set()
+_DEFAULT_VOICE_WORKER_KEEPWARM_TIMEOUT_SECONDS = 4.0
+
+
+def _resolve_safe_local_voice_keepwarm_url() -> str | None:
+    """Validate optional `LOCAL_VOICE_WORKER_URL` for non-SSRF remote /health keepwarm pings."""
+    raw = (os.getenv("LOCAL_VOICE_WORKER_URL") or "").strip().rstrip("/")
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0", "169.254.169.254", "metadata.google.internal"}:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return None
+    except ValueError:
+        pass
+    return raw
+
+
+async def maybe_ping_local_voice_worker_health(
+    *,
+    timeout_seconds: float = _DEFAULT_VOICE_WORKER_KEEPWARM_TIMEOUT_SECONDS,
+) -> bool:
+    """Send an optional lightweight GET `/health` ping to keep the remote HF Voice Space warm."""
+    base_url = _resolve_safe_local_voice_keepwarm_url()
+    if not base_url:
+        return False
+    parsed = urlparse(base_url)
+    host = (parsed.hostname or "").strip().lower()
+    headers: dict[str, str] = {}
+    hf_token = (os.getenv("HF_TOKEN") or "").strip()
+    if hf_token and host.endswith(".hf.space"):
+        headers["Authorization"] = f"Bearer {hf_token}"
+    target_url = f"{base_url}/health"
+    try:
+        async with httpx.AsyncClient(
+            timeout=max(0.5, float(timeout_seconds)),
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get(target_url, headers=headers or None)
+        return resp.status_code < 500
+    except Exception as exc:
+        logger.warning(
+            "cron_voice_worker_keepwarm_skipped error=%s",
+            type(exc).__name__,
+        )
+        return False
 
 
 async def shutdown_cron_post_ocr_drain_tasks(*, timeout_seconds: float = 5.0) -> None:
@@ -843,6 +898,7 @@ async def run_scheduled_cron_dispatch(
     ocr_jobs_pruned = 0
     abandoned_ocr_pages_retired = 0
     hf_space_keepwarm_pinged = False
+    voice_worker_keepwarm_pinged = False
     ocr_training_maintenance_ran = False
     sweep_errors: list[str] = []
     pending_heartbeats: dict[str, dict[str, Any]] = {}
@@ -1276,6 +1332,25 @@ async def run_scheduled_cron_dispatch(
                     type(exc).__name__,
                 )
 
+    # 15. Optional remote LOCAL_VOICE_WORKER_URL /health warm ping strictly AFTER fast DB sweeps & heartbeats
+    if run_remote_sweeps:
+        budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
+        if budget > 0.25:
+            try:
+                voice_worker_keepwarm_pinged = bool(
+                    await asyncio.wait_for(
+                        maybe_ping_local_voice_worker_health(
+                            timeout_seconds=min(budget, _DEFAULT_VOICE_WORKER_KEEPWARM_TIMEOUT_SECONDS)
+                        ),
+                        timeout=budget,
+                    )
+                )
+            except Exception as exc:
+                logger.warning(
+                    "cron_voice_worker_keepwarm_skipped error=%s",
+                    type(exc).__name__,
+                )
+
     return {
         "ok": True,
         "dispatched_at": current.isoformat(),
@@ -1298,6 +1373,7 @@ async def run_scheduled_cron_dispatch(
         "ocr_jobs_pruned": ocr_jobs_pruned,
         "abandoned_ocr_pages_retired": abandoned_ocr_pages_retired,
         "hf_space_keepwarm_pinged": hf_space_keepwarm_pinged,
+        "voice_worker_keepwarm_pinged": voice_worker_keepwarm_pinged,
         "ocr_training_maintenance_ran": ocr_training_maintenance_ran,
         "sweep_errors": sweep_errors,
     }

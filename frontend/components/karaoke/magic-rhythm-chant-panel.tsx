@@ -437,7 +437,6 @@ export function MagicRhythmChantPanel({
   useEffect(() => {
     speechPlayer.setCacheContext?.({
       ephemeral: true,
-      bypassSessionLock: true,
     });
     return () => {
       speechPlayer.setCacheContext?.(null);
@@ -506,7 +505,6 @@ export function MagicRhythmChantPanel({
       try {
         await speechPlayer.play(text, {
           ephemeral: true,
-          bypassSessionLock: true,
           wordSample: opts?.wordSample,
           speedScale: opts?.speedScale,
           utteranceKind: opts?.wordSample ? "word_sample" : "game_sample",
@@ -676,7 +674,6 @@ export function MagicRhythmChantPanel({
       try {
         await speechPlayer.playPhonicsLesson(lesson, {
           ephemeral: true,
-          bypassSessionLock: true,
           onStepChange: (idx) => setActivePhonicsStep(idx),
         });
       } catch {

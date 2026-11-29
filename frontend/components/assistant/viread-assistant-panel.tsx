@@ -13,10 +13,12 @@ import {
   RotateCcw,
   SendHorizontal,
   Sparkles,
+  Square,
   ThumbsDown,
   ThumbsUp,
   UserCheck,
   UserPlus,
+  Volume2,
   Wifi,
   WifiOff,
   X,
@@ -39,10 +41,20 @@ import {
 } from "react";
 
 import { useI18n } from "@/hooks/use-i18n";
+import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import {
   AssistantRateLimitError,
   sendAssistantMessage,
 } from "@/lib/api/assistant-service";
+import {
+  createSpeechService,
+  type SpeechService,
+} from "@/lib/api/speech-service";
+import { resolveLocalFirstSpeechRecognitionConstructor } from "@/lib/reading/local-segment-speech-recognition";
+import {
+  getActiveSessionVoiceLock,
+  hydrateTeacherVoiceFromChildProfile,
+} from "@/lib/reading/session-voice-lock";
 import {
   readAssistantChildContext,
   requiresSelectedChildForHref,
@@ -125,13 +137,40 @@ interface AssistantSpeechRecognitionInstance {
 type AssistantSpeechRecognitionCtor =
   new () => AssistantSpeechRecognitionInstance;
 
-function getAssistantSpeechRecognitionCtor(): AssistantSpeechRecognitionCtor | null {
+let cachedAssistantSpeechService: SpeechService | null = null;
+function getDefaultAssistantSpeechService(): SpeechService {
+  if (!cachedAssistantSpeechService) {
+    cachedAssistantSpeechService = createSpeechService();
+  }
+  return cachedAssistantSpeechService;
+}
+
+function getAssistantSpeechRecognitionCtor(
+  speechService: SpeechService = getDefaultAssistantSpeechService(),
+  childId?: string | null,
+): AssistantSpeechRecognitionCtor | null {
   if (typeof window === "undefined") return null;
-  const win = window as Window & {
-    SpeechRecognition?: AssistantSpeechRecognitionCtor;
-    webkitSpeechRecognition?: AssistantSpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+  const win = window as unknown as Parameters<
+    typeof resolveLocalFirstSpeechRecognitionConstructor
+  >[0];
+  const resolved = resolveLocalFirstSpeechRecognitionConstructor(
+    win,
+    speechService,
+    () => ({
+      sessionId: childId ? `assistant:${childId}` : "assistant:global",
+    }),
+  );
+  return (resolved as unknown as AssistantSpeechRecognitionCtor) ?? null;
+}
+
+function formatAssistantReplyForSpeech(content: string): string {
+  return content
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function subscribeSpeechSupportStore(): () => void {
@@ -422,6 +461,12 @@ export function ViReadAssistantPanel({
     readonly retryForceLlm: boolean;
   } | null>(null);
 
+  const speechService = useMemo(() => createSpeechService(), []);
+  const speechPlayer = useSpeechPlayer();
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(
+    null,
+  );
+  const speakGenRef = useRef(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -528,6 +573,9 @@ export function ViReadAssistantPanel({
 
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    speakGenRef.current += 1;
+    speechPlayer.stop();
+    setSpeakingMessageId(null);
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -542,7 +590,7 @@ export function ViReadAssistantPanel({
     setRateLimitState(null);
     setCheckingChildMessageId(null);
     setChildContext(null);
-  }, [effectiveRoleScope, activeUserId]);
+  }, [effectiveRoleScope, activeUserId, speechPlayer]);
 
   useEffect(() => {
     if (effectiveRoleScope !== "parent") {
@@ -697,10 +745,17 @@ export function ViReadAssistantPanel({
       return;
     }
 
-    const Ctor = getAssistantSpeechRecognitionCtor();
+    const Ctor = getAssistantSpeechRecognitionCtor(
+      speechService,
+      selectedChildIdForRequest,
+    );
     if (!Ctor) {
       return;
     }
+
+    speakGenRef.current += 1;
+    speechPlayer.stop();
+    setSpeakingMessageId(null);
 
     try {
       const recognition = new Ctor();
@@ -749,7 +804,74 @@ export function ViReadAssistantPanel({
       recognitionRef.current = null;
       setIsListening(false);
     }
-  }, [inputValue, isListening, isSending, locale, stopVoiceRecognition]);
+  }, [
+    inputValue,
+    isListening,
+    isSending,
+    locale,
+    selectedChildIdForRequest,
+    speechPlayer,
+    speechService,
+    stopVoiceRecognition,
+  ]);
+
+  const activeSpeakingMessageId = speechPlayer.isPlaying
+    ? speakingMessageId
+    : null;
+
+  const stopAssistantSpeech = useCallback(() => {
+    speakGenRef.current += 1;
+    speechPlayer.stop();
+    setSpeakingMessageId(null);
+  }, [speechPlayer]);
+
+  const handleToggleSpeakMessage = useCallback(
+    async (messageId: string, content: string) => {
+      if (speakingMessageId === messageId && speechPlayer.isPlaying) {
+        stopAssistantSpeech();
+        return;
+      }
+      stopVoiceRecognition();
+      const gen = ++speakGenRef.current;
+      speechPlayer.stop();
+      const spoken = formatAssistantReplyForSpeech(content);
+      if (!spoken) {
+        setSpeakingMessageId(null);
+        return;
+      }
+      if (
+        effectiveRoleScope === "parent" &&
+        hasValidSelectedChild(effectiveChildContext) &&
+        !getActiveSessionVoiceLock()
+      ) {
+        hydrateTeacherVoiceFromChildProfile(
+          effectiveChildContext.selectedChild,
+        );
+      }
+      setSpeakingMessageId(messageId);
+      try {
+        await speechPlayer.play(spoken, {
+          coaching: true,
+          cacheScope: "COACHING",
+          isPrivateBook: false,
+        });
+      } catch {
+        // Ignore TTS interruption / abort errors.
+      } finally {
+        if (mountedRef.current && speakGenRef.current === gen) {
+          setSpeakingMessageId(null);
+        }
+      }
+    },
+    [
+      effectiveChildContext,
+      effectiveRoleScope,
+      speakingMessageId,
+      speechPlayer,
+      stopAssistantSpeech,
+      stopVoiceRecognition,
+    ],
+  );
 
   const handleCopyMessage = useCallback(
     (messageId: string, content: string) => {
@@ -850,6 +972,7 @@ export function ViReadAssistantPanel({
       const trimmed = rawText.trim();
       if (!trimmed || isSending) return;
       stopVoiceRecognition();
+      stopAssistantSpeech();
 
       const forceLlm = Boolean(options?.forceLlm);
       const skipUserEcho = Boolean(options?.skipUserEcho) || forceLlm;
@@ -1054,6 +1177,7 @@ export function ViReadAssistantPanel({
       onMessagesChange,
       pathname,
       selectedChildIdForRequest,
+      stopAssistantSpeech,
       stopVoiceRecognition,
       t,
     ],
@@ -1415,6 +1539,7 @@ export function ViReadAssistantPanel({
 
   const clearConversation = useCallback(() => {
     stopVoiceRecognition();
+    stopAssistantSpeech();
     abortControllerRef.current?.abort();
     pendingPromptRef.current = null;
     if (onClearMessages) {
@@ -1426,7 +1551,7 @@ export function ViReadAssistantPanel({
     setSendingElapsedSeconds(0);
     setSendingForceLlm(false);
     setIsSending(false);
-  }, [onClearMessages, onMessagesChange, stopVoiceRecognition]);
+  }, [onClearMessages, onMessagesChange, stopAssistantSpeech, stopVoiceRecognition]);
 
   const panelPositionClass = isReadingRoute
     ? "top-[7.25rem] end-2 sm:end-4"
@@ -2093,6 +2218,43 @@ export function ViReadAssistantPanel({
                         : ""}
                     </span>
                   ) : null}
+
+                    <button
+                      aria-label={
+                        activeSpeakingMessageId === msg.id
+                          ? t("common.assistant.stopSpeaking")
+                          : t("common.assistant.speakReply")
+                      }
+                      aria-pressed={activeSpeakingMessageId === msg.id}
+                      className={cn(
+                        "inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-semibold transition-colors hover:bg-white hover:text-ink focus-visible:outline-2 focus-visible:outline-primary",
+                        activeSpeakingMessageId === msg.id
+                          ? "bg-primary/10 text-primary"
+                          : "text-muted",
+                      )}
+                      data-testid="viread-assistant-speak-btn"
+                      onClick={() =>
+                        void handleToggleSpeakMessage(msg.id, msg.content)
+                      }
+                      title={
+                        activeSpeakingMessageId === msg.id
+                          ? t("common.assistant.stopSpeaking")
+                          : t("common.assistant.speakReply")
+                      }
+                      type="button"
+                    >
+                      {activeSpeakingMessageId === msg.id ? (
+                        <>
+                          <Square aria-hidden="true" className="size-2.5" />
+                          <span>{t("common.assistant.stopSpeaking")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 aria-hidden="true" className="size-2.5" />
+                          <span>{t("common.assistant.speakReply")}</span>
+                        </>
+                      )}
+                    </button>
 
                   <button
                     aria-label={

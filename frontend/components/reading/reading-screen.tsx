@@ -2258,6 +2258,11 @@ function ReadingSessionScreen({
     };
   }, [speechPlayer, speechRecorder]);
 
+  const appStoreRef = useRef(appStore);
+  useEffect(() => {
+    appStoreRef.current = appStore;
+  }, [appStore]);
+
   const offlineIdentityRef = useRef({
     parentAccountId: activeParentAccountId,
     childProfileId: activeChildProfileId,
@@ -2304,6 +2309,8 @@ function ReadingSessionScreen({
       offlineSessionCtxRef.current = offlineBootstrap.context;
       setIsOfflinePackMode(true);
       hydrateTeacherVoiceFromChildProfile(offlineBootstrap.child);
+      appStoreRef.current?.selectChild?.(offlineBootstrap.child.id);
+      appStoreRef.current?.setValidatedSelectedChild?.(offlineBootstrap.child);
       setPage(offlineBootstrap.currentPage);
       setPageProgress(offlineBootstrap.pageProgress);
       setPageNavigationError(null);
@@ -2372,6 +2379,8 @@ function ReadingSessionScreen({
               ? (lockInput) => voiceStudio.updateSessionVoiceLock!(lockInput)
               : undefined,
         });
+        appStoreRef.current?.selectChild?.(child.id);
+        appStoreRef.current?.setValidatedSelectedChild?.(child);
         if (
           hydratedChildVoice &&
           getSessionVoiceAudit(sessionId).length === 0

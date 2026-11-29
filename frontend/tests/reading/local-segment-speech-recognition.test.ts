@@ -626,8 +626,13 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
     expect(totalFinals).toBe(1);
   });
 
-  it("disables pause-boundary WASM interims and widens WASM interim cadence to 750ms to prevent worker collision with final flush", async () => {
-    const wasmCalls: Array<{ len: number; voicedDurationMs?: number }> = [];
+  it("enables 220ms cadence and 100ms pause-boundary WASM interims with interim:true while keeping final flush non-interim", async () => {
+    const wasmCalls: Array<{
+      len: number;
+      voicedDurationMs?: number;
+      interim?: boolean;
+    }> = [];
+    const cancelledIds: string[] = [];
     class FakeReadyWasmWorker {
       onmessage: ((e: MessageEvent) => void) | null = null;
       onerror: ((e: ErrorEvent) => void) | null = null;
@@ -636,7 +641,12 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
         id: string;
         samples?: Float32Array;
         voicedDurationMs?: number;
+        interim?: boolean;
       }) {
+        if (msg.type === "cancel") {
+          cancelledIds.push(msg.id);
+          return;
+        }
         queueMicrotask(() => {
           if (msg.type === "init") {
             this.onmessage?.({
@@ -646,6 +656,7 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
             wasmCalls.push({
               len: msg.samples?.length ?? 0,
               voicedDurationMs: msg.voicedDurationMs,
+              interim: msg.interim,
             });
             this.onmessage?.({
               data: {
@@ -687,6 +698,14 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
         { transcribe } as unknown as SpeechService,
         () => ({ sessionId: "sess-wasm-cadence", pageId: "p-1" }),
       );
+      const interims: string[] = [];
+      const finals: string[] = [];
+      rec.onresult = (ev) => {
+        const item = ev.results[ev.resultIndex];
+        if (!item) return;
+        if (item.isFinal) finals.push(item[0].transcript);
+        else interims.push(item[0].transcript);
+      };
       rec.start();
 
       const internal = rec as unknown as {
@@ -700,24 +719,33 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
       const voiced = new Float32Array(640).fill(0.05); // 40ms @ 16kHz
       const silent = new Float32Array(640).fill(0);
 
-      // 400ms speech (below 750ms WASM interim step) + 200ms pause (would trigger pause-boundary on HTTP!)
-      for (let i = 0; i < 10; i += 1) {
+      // 160ms speech (< 180ms WASM minimum voiced gate) -> no interim yet
+      for (let i = 0; i < 4; i += 1) {
         internal.consumeSamples16k(voiced);
-        await Promise.resolve();
       }
-      for (let i = 0; i < 5; i += 1) {
-        internal.consumeSamples16k(silent);
-        await Promise.resolve();
-      }
-      // Pause-boundary WASM interim MUST NOT fire during silence!
+      await Promise.resolve();
       expect(wasmCalls).toHaveLength(0);
 
-      // Continue remaining silence up to SILENCE_FLUSH_MS -> exactly 1 final decode
-      for (let i = 0; i < 12; i += 1) {
+      // +40ms -> 200ms voiced (>= 180ms gate, < 220ms regular step) + 160ms quiet frames
+      // (first quiet frame is ignored as a single-frame glottal dip, remaining 3 = 120ms >= 100ms pause boundary)
+      internal.consumeSamples16k(voiced);
+      for (let i = 0; i < 4; i += 1) {
+        internal.consumeSamples16k(silent);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(wasmCalls).toHaveLength(1);
+      expect(wasmCalls[0]?.interim).toBe(true);
+      expect(interims).toEqual(["nhà em có"]);
+
+      // Continue remaining silence up to SILENCE_FLUSH_MS -> 1 final non-interim decode
+      for (let i = 0; i < 11; i += 1) {
         internal.consumeSamples16k(silent);
       }
       await new Promise((resolve) => setTimeout(resolve, 30));
-      expect(wasmCalls).toHaveLength(1);
+      expect(wasmCalls).toHaveLength(2);
+      expect(wasmCalls[1]?.interim).toBeFalsy();
+      expect(finals).toEqual(["nhà em có"]);
+      expect(cancelledIds).toEqual([]);
       expect(transcribe).not.toHaveBeenCalled();
       rec.abort();
     } finally {

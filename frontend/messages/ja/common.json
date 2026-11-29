@@ -173,6 +173,8 @@
     "voiceListening": "聞き取り中…",
     "copyReply": "コピー",
     "copiedReply": "コピーしました",
+    "speakReply": "聴く",
+    "stopSpeaking": "読み上げを停止",
     "feedbackHelpful": "役に立った",
     "feedbackNotHelpful": "役に立たなかった",
     "feedbackThanks": "ご意見ありがとうございます",

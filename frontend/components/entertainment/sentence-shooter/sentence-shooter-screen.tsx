@@ -283,7 +283,6 @@ function SentenceShooterResultView({
       .play(finalSentence, {
         bookId: summaryBookId,
         cacheScope: "CATALOG",
-        bypassSessionLock: true,
         utteranceKind: "game_sample",
       })
       .catch(() => undefined);
@@ -810,7 +809,6 @@ export function SentenceShooterScreen({
             void speechPlayerRef.current
               .play(shot.token.text.trim(), {
                 wordSample: true,
-                bypassSessionLock: true,
               })
               .catch(() => undefined);
           }
@@ -1477,7 +1475,6 @@ export function SentenceShooterScreen({
           result?.book.id ??
           (effectiveSelectedBookId || initialBookId || null),
         cacheScope: "CATALOG",
-        bypassSessionLock: true,
         utteranceKind: "game_sample",
       })
       .catch(() => undefined);

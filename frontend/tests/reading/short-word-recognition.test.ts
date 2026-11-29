@@ -94,8 +94,9 @@ describe("Short-word AudioQualityMonitor preset & capture timing", () => {
 
   it("stops promptly after a full quiet tail and guards 1-poll energy spikes", () => {
     expect(SHORT_WORD_CONTEXT_RETRY_THRESHOLD).toBe(1);
+    expect(SHORT_WORD_CAPTURE_CONFIG.acousticSettleMs).toBe(20);
     expect(SHORT_WORD_CAPTURE_CONFIG.minCaptureMs).toBe(480);
-    expect(SHORT_WORD_CAPTURE_CONFIG.postSpeechSilenceMs).toBe(520);
+    expect(SHORT_WORD_CAPTURE_CONFIG.postSpeechSilenceMs).toBe(280);
     expect(SHORT_WORD_CAPTURE_CONFIG.noSpeechTimeoutMs).toBe(3_500);
     expect(SHORT_WORD_CAPTURE_CONFIG.maxCaptureMs).toBe(4_800);
 
@@ -103,25 +104,35 @@ describe("Short-word AudioQualityMonitor preset & capture timing", () => {
       shouldAutoStopShortWordCapture({
         elapsedMs: 420,
         speechObserved: true,
-        silenceElapsedMs: 520,
+        silenceElapsedMs: 280,
       }),
     ).toBe(false);
 
+    expect(
+      shouldAutoStopShortWordCapture({
+        elapsedMs: 540,
+        speechObserved: true,
+        silenceElapsedMs: 220,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldAutoStopShortWordCapture({
+        elapsedMs: 540,
+        speechObserved: true,
+        silenceElapsedMs: 280,
+      }),
+    ).toBe(true);
+
+    // Explicit caller overrides remain honored
     expect(
       shouldAutoStopShortWordCapture({
         elapsedMs: 540,
         speechObserved: true,
         silenceElapsedMs: 400,
+        config: { postSpeechSilenceMs: 520 },
       }),
     ).toBe(false);
-
-    expect(
-      shouldAutoStopShortWordCapture({
-        elapsedMs: 540,
-        speechObserved: true,
-        silenceElapsedMs: 520,
-      }),
-    ).toBe(true);
 
     expect(
       shouldAutoStopShortWordCapture({
@@ -528,8 +539,9 @@ describe("12 mandatory recognition test cases for target word 'có'", () => {
     });
 
     it("tightens PHRASE_CAPTURE_CONFIG and rejects mild post-speech room noise in hasShortWordSpeechActivity", () => {
+      expect(PHRASE_CAPTURE_CONFIG.acousticSettleMs).toBe(20);
       expect(PHRASE_CAPTURE_CONFIG.minCaptureMs).toBe(1_000);
-      expect(PHRASE_CAPTURE_CONFIG.postSpeechSilenceMs).toBe(750);
+      expect(PHRASE_CAPTURE_CONFIG.postSpeechSilenceMs).toBe(420);
       expect(PHRASE_CAPTURE_CONFIG.maxCaptureMs).toBe(8_500);
 
       // Mild room noise (rms=0.010, noiseFloor=0.004) after speechObserved must NOT keep resetting silence timer

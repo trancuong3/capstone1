@@ -58,9 +58,9 @@ export type WordPracticeState =
 export const SHORT_WORD_CAPTURE_CONFIG = {
   mode: "short-word" as const,
   pollIntervalMs: 60,
-  acousticSettleMs: 45,
+  acousticSettleMs: 20,
   minCaptureMs: 480,
-  postSpeechSilenceMs: 520,
+  postSpeechSilenceMs: 280,
   noSpeechTimeoutMs: 3_500,
   maxCaptureMs: 4_800,
   softSpeechRmsThreshold: 0.015,
@@ -73,7 +73,7 @@ export const SHORT_WORD_CAPTURE_CONFIG = {
 export const PHRASE_CAPTURE_CONFIG = {
   ...SHORT_WORD_CAPTURE_CONFIG,
   minCaptureMs: 1_000,
-  postSpeechSilenceMs: 750,
+  postSpeechSilenceMs: 420,
   maxCaptureMs: 8_500,
 };
 
@@ -116,30 +116,41 @@ export const VOICE_PROMPTS = {
   technicalFallback: () => "Máy đang bận một chút, con thử lại nhé!",
 } as const;
 
+export interface ShortWordAutoStopConfig {
+  readonly minCaptureMs: number;
+  readonly postSpeechSilenceMs: number;
+  readonly noSpeechTimeoutMs: number;
+  readonly maxCaptureMs: number;
+}
+
 export interface ShortWordAutoStopInput {
   readonly elapsedMs: number;
   readonly speechObserved: boolean;
   readonly silenceElapsedMs: number;
-  readonly config?: {
-    readonly minCaptureMs: number;
-    readonly postSpeechSilenceMs: number;
-    readonly noSpeechTimeoutMs: number;
-    readonly maxCaptureMs: number;
-  };
+  readonly config?: Partial<ShortWordAutoStopConfig>;
 }
 
 export function shouldAutoStopShortWordCapture({
   elapsedMs,
   speechObserved,
   silenceElapsedMs,
-  config = SHORT_WORD_CAPTURE_CONFIG,
+  config,
 }: ShortWordAutoStopInput): boolean {
-  if (elapsedMs >= config.maxCaptureMs) return true;
-  if (!speechObserved && elapsedMs >= config.noSpeechTimeoutMs) return true;
+  const minCaptureMs =
+    config?.minCaptureMs ?? SHORT_WORD_CAPTURE_CONFIG.minCaptureMs;
+  const postSpeechSilenceMs =
+    config?.postSpeechSilenceMs ??
+    SHORT_WORD_CAPTURE_CONFIG.postSpeechSilenceMs;
+  const noSpeechTimeoutMs =
+    config?.noSpeechTimeoutMs ?? SHORT_WORD_CAPTURE_CONFIG.noSpeechTimeoutMs;
+  const maxCaptureMs =
+    config?.maxCaptureMs ?? SHORT_WORD_CAPTURE_CONFIG.maxCaptureMs;
+  if (elapsedMs >= maxCaptureMs) return true;
+  if (!speechObserved && elapsedMs >= noSpeechTimeoutMs) return true;
   if (
     speechObserved &&
-    elapsedMs >= config.minCaptureMs &&
-    silenceElapsedMs >= config.postSpeechSilenceMs
+    elapsedMs >= minCaptureMs &&
+    silenceElapsedMs >= postSpeechSilenceMs
   ) {
     return true;
   }

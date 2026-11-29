@@ -168,7 +168,8 @@ class VoiceWorkerWave0RegressionTests(unittest.TestCase):
             vw.normalize_vietnamese_tts_text("C: Con mèo"),
             "xê, Con mèo",
         )
-        self.assertIn("chỗ trống", vw.normalize_vietnamese_tts_text("Bé cầm … màu đỏ."))
+        self.assertNotIn("chỗ trống", vw.normalize_vietnamese_tts_text("Mẹ ơi… con về."))
+        self.assertIn("chỗ trống", vw.normalize_vietnamese_tts_text("Bé cầm … màu đỏ.", redact_quiz_blanks=True))
         k1 = vw.make_cache_key(voice_id="v1", speed=1.0, mode="sentence", payload="xin chào")
         self.assertEqual(len(k1), 64)
 

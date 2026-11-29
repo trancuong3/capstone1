@@ -490,7 +490,8 @@ class TestVietnameseNormalizerAndTimingProjection(unittest.TestCase):
             normalize_vietnamese_tts_text("Đáp án B: Quyển sách."),
             "Đáp án bê, Quyển sách.",
         )
-        self.assertIn("chỗ trống", normalize_vietnamese_tts_text('Con điền "…" vào ô nhé.'))
+        self.assertNotIn("chỗ trống", normalize_vietnamese_tts_text('Con điền "…" vào ô nhé.'))
+        self.assertIn("chỗ trống", normalize_vietnamese_tts_text('Con điền "…" vào ô nhé.', redact_quiz_blanks=True))
         cleaned_markup = normalize_vietnamese_tts_text("— **Xin chào!!!** [A] → B nam/nữ")
         for forbidden in ("*", "[", "]", "→", "!!!", "—"):
             self.assertNotIn(forbidden, cleaned_markup)

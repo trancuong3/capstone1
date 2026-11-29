@@ -320,6 +320,46 @@ export type SessionDeviceTtsTransport =
 const sessionDeviceTransports = new Map<string, SessionDeviceTtsTransport>();
 const sessionServerAudioServedKeys = new Set<string>();
 
+export type SessionLocalUnconfiguredTargetKind =
+  | "short_uncached"
+  | "timed_uncached"
+  | "phonics_uncached";
+
+const sessionLocalUnconfiguredMissKeys = new Set<string>();
+
+function buildSessionLocalUnconfiguredMissKey(
+  voiceId: string,
+  targetKind: SessionLocalUnconfiguredTargetKind,
+): string {
+  return `${voiceId.trim()}::${targetKind}`;
+}
+
+export function markSessionLocalVoiceUnconfiguredMiss(
+  voiceId: string | null | undefined,
+  targetKind: SessionLocalUnconfiguredTargetKind,
+): void {
+  const cleanVoiceId = voiceId?.trim();
+  if (!cleanVoiceId) return;
+  sessionLocalUnconfiguredMissKeys.add(
+    buildSessionLocalUnconfiguredMissKey(cleanVoiceId, targetKind),
+  );
+}
+
+export function hasSessionLocalVoiceUnconfiguredMiss(
+  voiceId: string | null | undefined,
+  targetKind: SessionLocalUnconfiguredTargetKind,
+): boolean {
+  const cleanVoiceId = voiceId?.trim();
+  if (!cleanVoiceId) return false;
+  return sessionLocalUnconfiguredMissKeys.has(
+    buildSessionLocalUnconfiguredMissKey(cleanVoiceId, targetKind),
+  );
+}
+
+export function clearSessionLocalVoiceUnconfiguredMisses(): void {
+  sessionLocalUnconfiguredMissKeys.clear();
+}
+
 export function getSessionDeviceTransport(
   key: string,
 ): SessionDeviceTtsTransport | null {
@@ -1386,6 +1426,7 @@ export function resetTeacherVoiceForActorSwitch(): void {
     }
   }
   resetSpeechPreferencesForActorSwitch();
+  clearSessionLocalVoiceUnconfiguredMisses();
   setVoicePolicyPreferences({
     region: DEFAULT_POLICY.region,
     modelVersion: DEFAULT_POLICY.modelVersion,
@@ -1629,6 +1670,7 @@ export function resetVoiceLockAndPolicyForTests(): void {
   voiceSwitchedSessions.clear();
   utteranceAudits.clear();
   clearSessionDeviceTransports();
+  clearSessionLocalVoiceUnconfiguredMisses();
   if (typeof window !== "undefined") {
     try {
       window.localStorage.removeItem(PENDING_VOICE_PERSIST_STORAGE_KEY);

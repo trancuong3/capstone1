@@ -1076,7 +1076,17 @@ class LocalFirstAndFallbackPolicyTests(unittest.TestCase):
             elevenlabs_provider=el,
         )
 
-        with _make_app(orch) as client:
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ELEVENLABS_FEMALE_VOICE_ID": "xeRzNgA5BGMAmllSnOuF",
+                    "ELEVENLABS_MALE_VOICE_ID": "",
+                },
+                clear=False,
+            ),
+            _make_app(orch) as client,
+        ):
             status_resp = client.get("/voice/status")
             self.assertEqual(status_resp.status_code, 200)
             status_json = status_resp.json()

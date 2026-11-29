@@ -435,6 +435,7 @@ export function DifficultWordPracticePanel({
   const silenceStartedAtRef = useRef<number | null>(null);
   const browserCollectorRef = useRef(new BrowserTranscriptCollector());
   const browserBestConfRef = useRef<number | null>(null);
+  const verifiedLiveExactRef = useRef<string | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognitionLike | null>(null);
   const stopCaptureLockRef = useRef(false);
   const stopCaptureTokenRef = useRef(0);
@@ -666,7 +667,6 @@ export function DifficultWordPracticePanel({
       pageId: primarySource?.page_id ?? null,
       pageRevisionId: primarySource?.page_revision_id ?? null,
       isPrivateBook: isPrivateBookSource,
-      bypassSessionLock: true,
     });
     return () => {
       setSpeechCacheContext?.(null);
@@ -717,7 +717,6 @@ export function DifficultWordPracticePanel({
     if (typeof prefetchPhonics !== "function" || !corePhonicsLesson) return;
     const controller = new AbortController();
     void prefetchPhonics(corePhonicsLesson, {
-      bypassSessionLock: true,
       bookId: primarySource?.book_id ?? null,
       pageId: primarySource?.page_id ?? null,
       pageRevisionId: primarySource?.page_revision_id ?? null,
@@ -770,7 +769,6 @@ export function DifficultWordPracticePanel({
             wordSample
               ? speechPlayer.play(adaptedText, {
                   wordSample: true,
-                  bypassSessionLock: true,
                   bookId: primarySource?.book_id ?? null,
                   pageId: primarySource?.page_id ?? null,
                   pageRevisionId: primarySource?.page_revision_id ?? null,
@@ -911,7 +909,6 @@ export function DifficultWordPracticePanel({
           await awaitWithFirstAudioDeadline(
             (onFirstAudio) =>
               speechPlayer.playPhonicsLesson(phonicsLesson, {
-                bypassSessionLock: true,
                 bookId: primarySource?.book_id ?? null,
                 pageId: primarySource?.page_id ?? null,
                 pageRevisionId: primarySource?.page_revision_id ?? null,
@@ -1585,7 +1582,10 @@ export function DifficultWordPracticePanel({
           return;
         }
         stopBrowserRecognition();
-        const transcript = browserCollectorRef.current.getTranscript();
+        const transcript =
+          browserCollectorRef.current.getTranscript() ||
+          verifiedLiveExactRef.current ||
+          "";
         const transcriptIntent = transcript
           ? parseVoiceIntent(transcript, { upcomingText: word.display_text })
           : { type: "NONE" as const };
@@ -1731,7 +1731,7 @@ export function DifficultWordPracticePanel({
         const prepared = unpackPreparedShortWordAudio(
           preparedRaw as PreparedShortWordLike | null,
         );
-        if (!prepared) {
+        if (!prepared && !verifiedLiveExactRef.current) {
           releaseEvalControllerIfOwned();
           releaseStopLockIfOwned();
           setRecordedBlob(null);
@@ -1739,8 +1739,8 @@ export function DifficultWordPracticePanel({
           await retryTurn(generation, "silence");
           return;
         }
-        const recording = prepared.blob;
-        const preparedPcm16k = prepared.pcm16k;
+        const recording = prepared?.blob ?? blob;
+        const preparedPcm16k = prepared?.pcm16k ?? null;
         const elapsed =
           quality?.durationMs && quality.durationMs > 0
             ? quality.durationMs
@@ -1932,6 +1932,7 @@ export function DifficultWordPracticePanel({
       stopCaptureLockRef.current = false;
       browserCollectorRef.current.reset();
       browserBestConfRef.current = null;
+      verifiedLiveExactRef.current = null;
       captureStartedAtRef.current = performance.now();
       speechObservedRef.current = false;
       browserPulseRef.current = false;
@@ -1943,11 +1944,20 @@ export function DifficultWordPracticePanel({
           AudioContext?: typeof AudioContext;
           webkitAudioContext?: typeof AudioContext;
         };
+        const liveTrack = speechRecorder.getStream()?.getAudioTracks()[0];
         const injectedCtor =
           win.SpeechRecognition || win.webkitSpeechRecognition;
         const allowParallelRecognition =
           preferAndroidNativeStt ||
-          isInjectedTestSpeechRecognition(injectedCtor);
+          isInjectedTestSpeechRecognition(injectedCtor) ||
+          Boolean(liveTrack) ||
+          (process.env.NODE_ENV !== "test" &&
+            typeof navigator !== "undefined" &&
+            typeof navigator.mediaDevices?.getUserMedia === "function");
+        const activeKeyterms =
+          phraseTurnRef.current && contextPhrase
+            ? [word.display_text, contextPhrase]
+            : [word.display_text];
         const SpeechRec = allowParallelRecognition
           ? (resolveLocalFirstSpeechRecognitionConstructor(
               win as unknown as Parameters<
@@ -1956,7 +1966,7 @@ export function DifficultWordPracticePanel({
               speechService,
               () => ({
                 sessionId: practiceSessionLockId,
-                keyterms: [word.display_text],
+                keyterms: activeKeyterms,
               }),
               () => speechRecorder.getStream()?.getAudioTracks()[0],
               {
@@ -2102,6 +2112,32 @@ export function DifficultWordPracticePanel({
               if (displaySpeech) {
                 setLiveTranscript(displaySpeech);
               }
+              if (isLocalRec && displaySpeech) {
+                const isTargetPhraseTurn =
+                  phraseTurnRef.current && Boolean(contextPhrase);
+                const spokenTokens = tokenizeVietnameseText(displaySpeech);
+                const exactTargetMatch = isTargetPhraseTurn
+                  ? hasTargetTokenSequence(
+                      spokenTokens,
+                      tokenizeVietnameseText(word.display_text),
+                    ) &&
+                    hasTargetTokenSequence(
+                      spokenTokens,
+                      tokenizeVietnameseText(
+                        contextPhrase ?? word.display_text,
+                      ),
+                    )
+                  : normalizeVietnameseWord(displaySpeech) ===
+                    normalizeVietnameseWord(word.display_text);
+                if (exactTargetMatch) {
+                  if (!collected && interimText) {
+                    verifiedLiveExactRef.current = displaySpeech
+                      .normalize("NFC")
+                      .trim();
+                  }
+                  void finalizeCaptureAndEvaluate(generation);
+                }
+              }
             };
             rec.onerror = () => undefined;
             rec.onend = () => {
@@ -2170,7 +2206,8 @@ export function DifficultWordPracticePanel({
       };
       schedulePoll();
     },
-    [
+      [
+      contextPhrase,
       echoGuard,
       finalizeCaptureAndEvaluate,
       phonicsLesson,
@@ -2354,7 +2391,6 @@ export function DifficultWordPracticePanel({
         () =>
           speechPlayer.play(word.display_text, {
             wordSample: true,
-            bypassSessionLock: true,
             bookId: primarySource?.book_id ?? null,
             pageId: primarySource?.page_id ?? null,
             pageRevisionId: primarySource?.page_revision_id ?? null,
