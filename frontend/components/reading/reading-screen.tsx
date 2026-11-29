@@ -983,6 +983,10 @@ function ReadingSessionScreen({
     null,
   );
   const [currentWordId, setCurrentWordId] = useState<string | null>(null);
+  const manualSelectedWordRef = useRef<{
+    readonly pageId: string | null;
+    readonly wordId: string;
+  } | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [connectionState, setConnectionState] =
     useState<ReadingConnectionState>(() =>
@@ -1609,6 +1613,10 @@ function ReadingSessionScreen({
     }
     setCompanionBubble(null);
     setPreviewSnapshot(null);
+    manualSelectedWordRef.current = {
+      pageId: (pageRef.current ?? page)?.page_id ?? null,
+      wordId: word.word_id,
+    };
     setCurrentWordId(word.word_id);
 
     if (speechPlayer.isPlaying) {
@@ -1644,6 +1652,19 @@ function ReadingSessionScreen({
         playbackGeneration === assistantAudioGenerationRef.current
       ) {
         setIsReadingWord(false);
+        if (manualSelectedWordRef.current?.wordId === word.word_id) {
+          setCurrentWordId(word.word_id);
+          const clickedPlan = buildPhonicsLesson(word.text);
+          if (clickedPlan.supported) {
+            void speechPlayer.prefetchPhonics?.(clickedPlan, {
+              bookId: activeCacheBookId,
+              pageId: activeCachePageId,
+              pageRevisionId: activeCachePageRevisionId,
+              isPrivateBook: activeCacheIsPrivate,
+              deviceWasmOnly: true,
+            });
+          }
+        }
       }
     }
   }
@@ -2759,6 +2780,7 @@ function ReadingSessionScreen({
     setRepeatedWordIds(nextRepeatedIds);
     setHesitationWordIds(nextHesitationIds);
 
+    manualSelectedWordRef.current = null;
     setCurrentWordId(snapshot.currentWordId);
 
     const nextSpokenWords = new Set(spokenWordsSetRef.current);
@@ -2816,6 +2838,7 @@ function ReadingSessionScreen({
     // for the session summary and retry queue; only reset page-local previews.
     setLatestTranscript(null);
     setComparisonResult(null);
+    manualSelectedWordRef.current = null;
     setCurrentWordId(null);
   }
 
@@ -3876,9 +3899,16 @@ function ReadingSessionScreen({
             return cand ? { word_id: cand.wordId, text: cand.text } : null;
           })()
         : (() => {
-            const wid = isListeningActiveRef.current
-              ? (engine?.getSnapshot().currentWordId ?? currentWordId)
-              : (currentWordId ?? engine?.getSnapshot().currentWordId);
+            const manualWordId =
+              manualSelectedWordRef.current?.pageId ===
+              (capturePage?.page_id ?? null)
+                ? manualSelectedWordRef.current.wordId
+                : null;
+            const wid =
+              manualWordId ??
+              (isListeningActiveRef.current
+                ? (engine?.getSnapshot().currentWordId ?? currentWordId)
+                : (currentWordId ?? engine?.getSnapshot().currentWordId));
             const found =
               (wid
                 ? capturePage?.words.find((w) => w.word_id === wid)
@@ -4036,11 +4066,18 @@ function ReadingSessionScreen({
     const targetText = retryModeRef.current
       ? retryCandidatesRef.current[retryPositionRef.current]?.text
       : (() => {
-          const wid = isListeningActiveRef.current
-            ? (alignmentEngineRef.current?.getSnapshot().currentWordId ??
-              currentWordId)
-            : (currentWordId ??
-              alignmentEngineRef.current?.getSnapshot().currentWordId);
+          const manualWordId =
+            manualSelectedWordRef.current?.pageId ===
+            (activePage.page_id ?? null)
+              ? manualSelectedWordRef.current.wordId
+              : null;
+          const wid =
+            manualWordId ??
+            (isListeningActiveRef.current
+              ? (alignmentEngineRef.current?.getSnapshot().currentWordId ??
+                currentWordId)
+              : (currentWordId ??
+                alignmentEngineRef.current?.getSnapshot().currentWordId));
           return (
             (wid
               ? activePage.words.find((w) => w.word_id === wid)?.text

@@ -54,6 +54,7 @@ import {
   stripNonSpeechAnnotations,
 } from "@/lib/reading/retry-word-recognition";
 import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
+import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import {
   normalizeVietnameseWord,
   tokenizeVietnameseText,
@@ -1771,7 +1772,7 @@ export function MagicWordQuestPanel({
               dir="ltr"
               lang="vi"
             >
-              {statusMessage}
+              {adaptTextToTeacherPersona(statusMessage, teacherPersona.gender)}
             </p>
             <Button
               className="w-auto!"
@@ -1808,7 +1809,9 @@ export function MagicWordQuestPanel({
             lang="vi"
             role="status"
           >
-            {statusMessage || currentRound.prompt_hint_vi}
+            {statusMessage
+              ? adaptTextToTeacherPersona(statusMessage, teacherPersona.gender)
+              : currentRound.prompt_hint_vi}
           </p>
         </div>
       </div>
