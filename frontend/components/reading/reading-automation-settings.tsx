@@ -59,19 +59,24 @@ function Switch({
 }) {
   const id = useId();
   return (
-    <div className="flex items-start gap-3">
-      <input
-        aria-checked={checked}
-        aria-describedby={`${id}-description`}
-        checked={checked}
-        className="mt-1 size-5 shrink-0 accent-primary"
-        disabled={disabled}
-        id={id}
-        onChange={(event) => onChange(event.target.checked)}
-        role="switch"
-        type="checkbox"
-      />
-      <label className="min-w-0 flex-1" htmlFor={id}>
+    <label
+      className="flex min-h-11 cursor-pointer items-start gap-3"
+      htmlFor={id}
+    >
+      <span className="-m-2.5 mt-[-5px] inline-flex size-11 shrink-0 items-center justify-center">
+        <input
+          aria-checked={checked}
+          aria-describedby={`${id}-description`}
+          checked={checked}
+          className="size-5 shrink-0 accent-primary"
+          disabled={disabled}
+          id={id}
+          onChange={(event) => onChange(event.target.checked)}
+          role="switch"
+          type="checkbox"
+        />
+      </span>
+      <span className="min-w-0 flex-1">
         <span className="block text-sm font-bold text-ink">{label}</span>
         <span
           className={cn("block text-sm text-muted")}
@@ -79,8 +84,8 @@ function Switch({
         >
           {description}
         </span>
-      </label>
-    </div>
+      </span>
+    </label>
   );
 }
 

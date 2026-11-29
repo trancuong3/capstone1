@@ -139,7 +139,7 @@ describe("LanguageSelector", () => {
     mockMatchMedia(true);
     const user = userEvent.setup();
 
-    const { container } = render(
+    const { unmount } = render(
       <I18nProvider>
         <LanguageSelector variant="compact" />
       </I18nProvider>,
@@ -151,8 +151,9 @@ describe("LanguageSelector", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     await user.click(trigger);
 
-    const sheet = container.querySelector('[data-language-sheet="true"]');
+    const sheet = document.body.querySelector('[data-language-sheet="true"]');
     expect(sheet).toBeInTheDocument();
+    expect(sheet?.parentElement).toBe(document.body);
     const dialog = screen.getByRole("dialog", { name: "Chọn ngôn ngữ" });
     expect(dialog.className).toContain("pb-[env(safe-area-inset-bottom)]");
 
@@ -161,7 +162,8 @@ describe("LanguageSelector", () => {
     });
 
     expect(
-      container.querySelector('[data-language-sheet="true"]'),
+      document.body.querySelector('[data-language-sheet="true"]'),
     ).not.toBeInTheDocument();
+    unmount();
   });
 });

@@ -4,10 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 
 import { RefreshCw } from "lucide-react";
 
-import { AdminLoading } from "@/components/admin/admin-ui";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { PaginationBar } from "@/components/common/pagination-bar";
+import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useBookContentReportService } from "@/hooks/use-book-content-report-service";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
@@ -91,37 +91,47 @@ export function ParentBookReportsScreen() {
   const currentPage = Math.floor(offset / limit) + 1;
 
   return (
-    <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-label font-bold text-primary">
+    <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-4 pb-2 sm:gap-6 sm:pb-0">
+      <header className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:gap-4">
+        <div className="flex flex-col gap-2.5 sm:block">
+          <p className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-extrabold tracking-wide text-primary sm:rounded-none sm:bg-transparent sm:px-0 sm:py-0 sm:text-label sm:font-bold sm:tracking-normal">
             {t("bookReports.eyebrow")}
           </p>
-          <h1 className="mt-1 text-heading font-extrabold text-ink">
+          <h1 className="book-title text-[26px] leading-tight text-ink sm:mt-1 sm:text-heading sm:font-extrabold">
             {t("bookReports.heading")}
           </h1>
-          <p className="mt-2 max-w-2xl text-body text-muted">
+          <p className="text-sm leading-relaxed text-muted sm:mt-2 sm:max-w-2xl sm:text-body">
             {t("bookReports.subtitle")}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button
-            className="w-auto"
+            fullWidth={false}
             onClick={() => void load()}
-            size="compact"
+            size="touch"
             variant="secondary"
           >
-            <RefreshCw aria-hidden className="size-4" />
+            <RefreshCw aria-hidden="true" className="size-4" />
             {t("bookReports.reload")}
           </Button>
-          <ButtonLink className="w-auto" href="/books" size="compact">
+          <ButtonLink fullWidth={false} href="/books" size="touch">
             {t("bookReports.libraryLink")}
           </ButtonLink>
         </div>
       </header>
 
       {loading ? (
-        <AdminLoading label={t("bookReports.loading")} />
+        <div
+          aria-busy="true"
+          aria-label={t("bookReports.loading")}
+          className="flex flex-col gap-3"
+        >
+          <span className="sr-only" role="status">
+            {t("bookReports.loading")}
+          </span>
+          <Skeleton className="h-36 w-full rounded-3xl sm:rounded-card" />
+          <Skeleton className="h-36 w-full rounded-3xl sm:rounded-card" />
+        </div>
       ) : error ? (
         <StatusMessage
           tone="error"
@@ -141,37 +151,37 @@ export function ParentBookReportsScreen() {
           description={t("bookReports.emptyDescription")}
         />
       ) : (
-        <div className="grid gap-4">
+        <div className="grid gap-3.5 sm:gap-4">
           {items.map((item) => (
             <article
-              className="rounded-card border border-border bg-white p-4 sm:p-5"
+              className="flex flex-col gap-3 rounded-3xl border border-border bg-white p-4 shadow-2xs sm:block sm:rounded-card sm:p-5 sm:shadow-none"
               key={item.id}
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
+              <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3">
+                <div className="min-w-0 flex-1">
                   <h2
-                    className="viread-learning-content break-words font-semibold text-ink"
+                    className="viread-learning-content break-words text-base font-extrabold leading-snug text-ink sm:text-[18px] sm:font-semibold"
                     dir="ltr"
                     lang="vi"
                   >
                     {item.book_title}
                   </h2>
-                  <p className="mt-1 text-sm text-muted">
+                  <p className="mt-1 text-xs font-semibold text-muted sm:text-sm sm:font-normal">
                     {t(`reportDialog.issueTypes.${item.issue_type}`)}
                     {item.page_number !== null
                       ? t("reportDialog.pageSuffix", { page: item.page_number })
                       : t("reportDialog.wholeBookSuffix")}
                   </p>
                 </div>
-                <span className="rounded-full bg-sky px-3 py-1 text-sm font-semibold text-primary-hover">
+                <span className="shrink-0 rounded-full bg-sky px-3 py-1 text-xs font-extrabold text-primary sm:text-sm sm:font-semibold sm:text-primary-hover">
                   {t(`reportDialog.statuses.${item.status}`)}
                 </span>
               </div>
-              <p className="mt-3 break-words whitespace-pre-wrap text-sm leading-6 text-ink">
+              <p className="break-words whitespace-pre-wrap text-sm leading-relaxed text-ink sm:mt-3 sm:leading-6">
                 {item.description}
               </p>
               {item.reported_text ? (
-                <p className="mt-2 break-words text-sm text-muted">
+                <p className="break-words rounded-2xl border border-border bg-canvas/60 px-3 py-2 text-xs text-muted sm:mt-2 sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:text-sm">
                   {t("bookReports.suspectedPrefix")}
                   <span
                     className="viread-learning-content font-semibold text-ink"
@@ -182,12 +192,15 @@ export function ParentBookReportsScreen() {
                   </span>
                 </p>
               ) : null}
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-muted sm:mt-4">
                 <span className="break-all">
                   {t("bookReports.reportIdPrefix")}
                   <span className="font-mono">{item.id}</span>
                 </span>
-                <time dateTime={item.created_at}>
+                <time
+                  className="font-semibold tabular-nums sm:font-normal"
+                  dateTime={item.created_at}
+                >
                   {formatDateTime(item.created_at, {
                     dateStyle: "medium",
                     timeStyle: "short",
@@ -195,17 +208,17 @@ export function ParentBookReportsScreen() {
                 </time>
               </div>
               {item.scan_run_id ? (
-                <p className="mt-2 break-all text-xs text-muted">
+                <p className="break-all text-xs text-muted sm:mt-2">
                   {t("bookReports.wholeBookScanPrefix")}
                   <span className="font-mono">{item.scan_run_id}</span>
                 </p>
               ) : null}
-              <div className="mt-3">
+              <div className="sm:mt-3">
                 <Button
-                  className="h-9 px-3 text-xs"
                   disabled={loadingDetailId === item.id}
                   fullWidth={false}
                   onClick={() => void toggleDetail(item.id)}
+                  size="touch"
                   type="button"
                   variant="secondary"
                 >
@@ -215,13 +228,16 @@ export function ParentBookReportsScreen() {
                 </Button>
               </div>
               {detailError?.reportId === item.id && loadingDetailId === null ? (
-                <p className="mt-2 text-xs text-danger" role="alert">
+                <p
+                  className="text-xs font-semibold text-danger sm:mt-2 sm:font-normal"
+                  role="alert"
+                >
                   {detailError.message}
                 </p>
               ) : null}
               {selectedDetail?.id === item.id ? (
                 <div
-                  className="mt-3 rounded-control border border-border bg-canvas p-3 text-sm"
+                  className="rounded-2xl border border-border bg-canvas/70 p-3.5 text-sm sm:mt-3 sm:rounded-control sm:bg-canvas sm:p-3"
                   data-testid="parent-report-detail"
                 >
                   <p className="font-bold text-ink">

@@ -1,7 +1,15 @@
 "use client";
 
 import { Bell, Mail, Send } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 
 import { Button } from "@/components/common/button";
 import { Card } from "@/components/common/card";
@@ -98,6 +106,15 @@ type LoadState =
 
 type Notice = { tone: "success" | "error"; message: string };
 
+export interface ParentEmailPreferencesPersistedState {
+  loaded?: {
+    preferences: ParentEmailPreferencesDTO;
+    history: ParentEmailDeliveryDTO[];
+  };
+  draft: ParentEmailPreferencesDTO | null;
+  notice: Notice | null;
+}
+
 function ToggleRow({
   checked,
   description,
@@ -113,41 +130,81 @@ function ToggleRow({
 }) {
   const id = useId();
   return (
-    <div className="flex items-start gap-3 rounded-control border border-border bg-white px-4 py-3">
-      <input
-        aria-checked={checked}
-        aria-describedby={`${id}-desc`}
-        checked={checked}
-        className="mt-1 size-5 shrink-0 accent-primary"
-        disabled={disabled}
-        id={id}
-        onChange={(event) => onChange(event.target.checked)}
-        role="switch"
-        type="checkbox"
-      />
-      <label className="min-w-0 flex-1" htmlFor={id}>
+    <label
+      className="flex min-h-11 cursor-pointer items-start gap-3 rounded-control border border-border bg-white px-4 py-3"
+      htmlFor={id}
+    >
+      <span className="-m-2.5 inline-flex size-11 shrink-0 items-center justify-center">
+        <input
+          aria-checked={checked}
+          aria-describedby={`${id}-desc`}
+          checked={checked}
+          className="size-5 accent-primary"
+          disabled={disabled}
+          id={id}
+          onChange={(event) => onChange(event.target.checked)}
+          role="switch"
+          type="checkbox"
+        />
+      </span>
+      <span className="min-w-0 flex-1">
         <span className="block text-body font-bold text-ink">{label}</span>
         <span className="block text-sm text-muted" id={`${id}-desc`}>
           {description}
         </span>
-      </label>
-    </div>
+      </span>
+    </label>
   );
 }
 
 export function ParentEmailPreferencesCard({
   emailVerified,
+  persistedState,
+  onPersistedStateChange,
 }: {
   emailVerified?: boolean | null;
+  persistedState?: ParentEmailPreferencesPersistedState;
+  onPersistedStateChange?: Dispatch<
+    SetStateAction<ParentEmailPreferencesPersistedState>
+  >;
 }) {
   const service = useMemo(() => createParentNotificationService(), []);
-  const [state, setState] = useState<LoadState>({ status: "loading" });
-  const [draft, setDraft] = useState<ParentEmailPreferencesDTO | null>(null);
+  const [state, setState] = useState<LoadState>(() =>
+    persistedState?.loaded
+      ? { status: "ready", ...persistedState.loaded }
+      : { status: "loading" },
+  );
+  const [draft, setDraftState] = useState<ParentEmailPreferencesDTO | null>(
+    () => persistedState?.draft ?? persistedState?.loaded?.preferences ?? null,
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [isSendingTest, setIsSendingTest] = useState(false);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [notice, setNoticeState] = useState<Notice | null>(
+    () => persistedState?.notice ?? null,
+  );
+
+  const setDraft = useCallback(
+    (next: ParentEmailPreferencesDTO | null) => {
+      setDraftState(next);
+      onPersistedStateChange?.((prev) => ({ ...prev, draft: next }));
+    },
+    [onPersistedStateChange],
+  );
+
+  const setNotice = useCallback(
+    (next: Notice | null) => {
+      setNoticeState(next);
+      onPersistedStateChange?.((prev) => ({ ...prev, notice: next }));
+    },
+    [onPersistedStateChange],
+  );
+
+  const hasPersistedLoaded = Boolean(persistedState?.loaded);
 
   useEffect(() => {
+    if (hasPersistedLoaded) {
+      return;
+    }
     const controller = new AbortController();
     let active = true;
 
@@ -160,7 +217,12 @@ export function ParentEmailPreferencesCard({
         ]);
         if (!active) return;
         setState({ status: "ready", preferences, history });
-        setDraft(preferences);
+        setDraftState((prev) => prev ?? preferences);
+        onPersistedStateChange?.((prev) => ({
+          ...prev,
+          loaded: { preferences, history },
+          draft: prev.draft ?? preferences,
+        }));
       } catch {
         if (active && !controller.signal.aborted) {
           setState({ status: "error" });
@@ -173,7 +235,7 @@ export function ParentEmailPreferencesCard({
       active = false;
       controller.abort();
     };
-  }, [service]);
+  }, [hasPersistedLoaded, onPersistedStateChange, service]);
 
   async function handleSave() {
     if (!draft || isSaving) return;
@@ -194,6 +256,13 @@ export function ParentEmailPreferencesCard({
       setState((prev) =>
         prev.status === "ready" ? { ...prev, preferences: updated } : prev,
       );
+      onPersistedStateChange?.((prev) => ({
+        ...prev,
+        draft: updated,
+        loaded: prev.loaded
+          ? { ...prev.loaded, preferences: updated }
+          : undefined,
+      }));
       setNotice({
         tone: "success",
         message: "Đã lưu cài đặt thông báo email cho phụ huynh.",
@@ -226,6 +295,10 @@ export function ParentEmailPreferencesCard({
         setState((prev) =>
           prev.status === "ready" ? { ...prev, history } : prev,
         );
+        onPersistedStateChange?.((prev) => ({
+          ...prev,
+          loaded: prev.loaded ? { ...prev.loaded, history } : undefined,
+        }));
       } catch {
         // Keep the test-email delivery status notice if history refresh fails transiently.
       }
@@ -249,7 +322,7 @@ export function ParentEmailPreferencesCard({
           <Bell aria-hidden="true" className="size-5" />
         </div>
         <div>
-          <h2 className="text-2xl font-extrabold text-ink">
+          <h2 className="text-lg font-extrabold text-ink sm:text-2xl">
             Thông báo Email cho phụ huynh
           </h2>
           <p className="text-sm text-muted">
@@ -348,7 +421,7 @@ export function ParentEmailPreferencesCard({
                 Ngày gửi báo cáo tuần
               </span>
               <select
-                className="bg-transparent text-body font-semibold text-ink outline-none"
+                className="min-h-11 w-full bg-transparent text-body font-semibold text-ink outline-none"
                 disabled={isSaving || !draft.weekly_digest_enabled}
                 onChange={(event) =>
                   setDraft({
@@ -371,7 +444,7 @@ export function ParentEmailPreferencesCard({
                 Nhắc khi bé nghỉ đọc sau
               </span>
               <select
-                className="bg-transparent text-body font-semibold text-ink outline-none"
+                className="min-h-11 w-full bg-transparent text-body font-semibold text-ink outline-none"
                 disabled={isSaving || !draft.inactivity_alert_enabled}
                 onChange={(event) =>
                   setDraft({
@@ -397,7 +470,7 @@ export function ParentEmailPreferencesCard({
                 Trần chống spam mỗi tuần
               </span>
               <select
-                className="bg-transparent text-body font-semibold text-ink outline-none"
+                className="min-h-11 w-full bg-transparent text-body font-semibold text-ink outline-none"
                 disabled={isSaving}
                 onChange={(event) =>
                   setDraft({
@@ -423,7 +496,7 @@ export function ParentEmailPreferencesCard({
                 Khung giờ yên tĩnh
               </span>
               <select
-                className="bg-transparent text-body font-semibold text-ink outline-none"
+                className="min-h-11 w-full bg-transparent text-body font-semibold text-ink outline-none"
                 disabled={isSaving}
                 onChange={(event) => {
                   const [startStr, endStr] = event.target.value.split("-");
@@ -520,7 +593,9 @@ export function ParentEmailPreferencesCard({
                             {CATEGORY_LABELS[item.category]}
                           </span>
                           <span className="mx-1.5 text-muted">·</span>
-                          <span className="text-muted">{item.subject}</span>
+                          <span className="break-words text-muted">
+                            {item.subject}
+                          </span>
                         </div>
                         {timestamp ? (
                           <div className="text-xs text-muted">{timestamp}</div>

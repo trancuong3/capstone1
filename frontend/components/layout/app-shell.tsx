@@ -29,6 +29,7 @@ import {
 } from "react";
 
 import { ButtonSizeContext } from "@/components/common/button";
+import { registerOverlayLayer } from "@/components/common/modal";
 import {
   ProfileAvatar,
   resolveDisplayName,
@@ -154,6 +155,7 @@ export function AppShell({ children }: AppShellProps) {
   const accountMenuRef = useRef<HTMLDivElement>(null);
   const avatarButtonRef = useRef<HTMLButtonElement>(null);
   const childSwitcherRef = useRef<HTMLDivElement>(null);
+  const childSwitcherButtonRef = useRef<HTMLButtonElement>(null);
   const previousUserIdRef = useRef<string | undefined>(undefined);
 
   const user = authRuntime.session?.user ?? null;
@@ -216,6 +218,7 @@ export function AppShell({ children }: AppShellProps) {
     pathname === "/children/new" &&
     (availableChildren.length === 0 || isFromRegister);
   const normalizedPathname = normalizeRoutePath(pathname);
+  const isReadingPrepRoute = normalizedPathname === "/reading-preparation";
   const isBookCatalogRoute = normalizedPathname === "/books";
   const isBookRoute =
     isBookCatalogRoute || normalizedPathname.startsWith("/books/");
@@ -342,26 +345,33 @@ export function AppShell({ children }: AppShellProps) {
     if (!isAccountMenuVisible) return;
 
     function closeOnOutsidePointer(event: PointerEvent) {
+      const targetElement =
+        event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null;
       if (
         event.target instanceof Node &&
-        !accountMenuRef.current?.contains(event.target)
+        !accountMenuRef.current?.contains(event.target) &&
+        !targetElement?.closest('[data-language-sheet="true"]')
       ) {
         setAccountMenu((current) => ({ ...current, isOpen: false }));
       }
     }
 
-    function closeOnEscape(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape") {
+    const layer = registerOverlayLayer({
+      closeOnEscape: true,
+      onClose: () => {
         setAccountMenu((current) => ({ ...current, isOpen: false }));
         avatarButtonRef.current?.focus();
-      }
-    }
+      },
+    });
 
     document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
     return () => {
+      layer.unregister();
       document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
     };
   }, [isAccountMenuVisible]);
 
@@ -377,17 +387,18 @@ export function AppShell({ children }: AppShellProps) {
       }
     }
 
-    function closeOnEscape(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape") {
+    const layer = registerOverlayLayer({
+      closeOnEscape: true,
+      onClose: () => {
         setChildSwitcherOpenForPath(null);
-      }
-    }
+        childSwitcherButtonRef.current?.focus();
+      },
+    });
 
     document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
     return () => {
+      layer.unregister();
       document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
     };
   }, [isChildSwitcherVisible]);
 
@@ -429,6 +440,14 @@ export function AppShell({ children }: AppShellProps) {
   }
 
   function handleMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (
+      event.target instanceof Element &&
+      event.target.closest(
+        '[data-language-sheet="true"], [data-language-popover="true"], [role="dialog"]',
+      )
+    ) {
+      return;
+    }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
       return;
     }
@@ -487,7 +506,7 @@ export function AppShell({ children }: AppShellProps) {
           tabIndex={-1}
           className={cn(
             "min-h-dvh bg-canvas",
-            isBookCatalogRoute && !isMobileImmersive && "pb-24 sm:pb-8",
+            isBookCatalogRoute && !isMobileImmersive && "pb-24 xl:pb-8",
           )}
         >
           {children}
@@ -519,7 +538,7 @@ export function AppShell({ children }: AppShellProps) {
         </a>
         <header
           className={cn(
-            "parent-topbar sticky top-0 z-30 shrink-0 border-b border-border bg-white/95 px-3 backdrop-blur-sm sm:px-6 xl:static xl:bg-white xl:px-8",
+            "parent-topbar relative shrink-0 border-b border-border bg-white/95 px-3 backdrop-blur-sm sm:sticky sm:top-0 sm:z-30 sm:px-6 xl:static xl:bg-white xl:px-8 xl:backdrop-blur-none",
             isMobileImmersive && "hidden xl:block",
           )}
         >
@@ -556,12 +575,13 @@ export function AppShell({ children }: AppShellProps) {
                                 })
                               : t("navigation.childSwitcher.openAria")
                           }
-                          className="inline-flex min-h-12 max-w-[164px] items-center gap-1.5 rounded-full border border-border bg-sky/70 px-3 text-xs font-bold text-primary-hover transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                          className="inline-flex min-h-12 min-w-0 max-w-[min(148px,40vw)] items-center gap-1.5 rounded-full border border-border bg-sky/70 px-3 text-xs font-bold text-primary-hover transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:max-w-[200px]"
                           onClick={() =>
                             setChildSwitcherOpenForPath((current) =>
                               current === pathname ? null : pathname,
                             )
                           }
+                          ref={childSwitcherButtonRef}
                           type="button"
                         >
                           <span className="truncate">
@@ -641,7 +661,7 @@ export function AppShell({ children }: AppShellProps) {
                       </>
                     ) : (
                       <Link
-                        className="inline-flex min-h-12 max-w-[164px] items-center gap-1.5 rounded-full border border-border bg-sky/70 px-3 text-xs font-bold text-primary-hover transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        className="inline-flex min-h-12 min-w-0 max-w-[min(148px,40vw)] items-center gap-1.5 rounded-full border border-border bg-sky/70 px-3 text-xs font-bold text-primary-hover transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:max-w-[200px]"
                         href="/dashboard?focus=child-selection"
                       >
                         <span className="truncate">
@@ -943,7 +963,13 @@ export function AppShell({ children }: AppShellProps) {
         <SiteFooter className="hidden lg:block" variant="parent" />
 
         {!isChildOnboarding && !isMobileImmersive ? (
-          <MobileBottomNav pathname={pathname} />
+          isReadingPrepRoute ? (
+            <div className="hidden sm:block">
+              <MobileBottomNav pathname={pathname} />
+            </div>
+          ) : (
+            <MobileBottomNav pathname={pathname} />
+          )
         ) : null}
       </div>
     </AiTaskCenterProvider>

@@ -969,7 +969,7 @@ export function SmartOcrBlockReview({
               aria-controls={`ocr-review-panel-${tab.id}`}
               aria-selected={isSelected}
               className={cn(
-                "inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                "inline-flex min-h-11 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
                 isSelected
                   ? "bg-white text-primary shadow-2xs ring-1 ring-border"
                   : "text-muted hover:text-ink",

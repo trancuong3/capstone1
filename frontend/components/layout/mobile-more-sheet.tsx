@@ -2,8 +2,13 @@
 
 import { ChevronRight, X, type LucideIcon } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 
+import {
+  lockBodyScroll,
+  registerOverlayLayer,
+  unlockBodyScroll,
+} from "@/components/common/modal";
 import { useI18n } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
 
@@ -39,27 +44,64 @@ export function MobileMoreSheet({
   items,
 }: MobileMoreSheetProps) {
   const { t } = useI18n();
+  const sectionRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
   const resolvedTitle = title ?? t("navigation.parent.moreTitle");
 
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
     if (!isOpen) return;
-    closeButtonRef.current?.focus();
+    lockBodyScroll();
+    const layer = registerOverlayLayer({
+      closeOnEscape: true,
+      onClose: () => onCloseRef.current(),
+    });
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    closeButtonRef.current?.focus({ preventScroll: true });
 
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    }
-
-    document.addEventListener("keydown", handleKeyDown);
     return () => {
-      document.removeEventListener("keydown", handleKeyDown);
+      layer.unregister();
+      unlockBodyScroll();
+      previouslyFocused?.focus({ preventScroll: true });
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.key !== "Tab" || !sectionRef.current) {
+      return;
+    }
+
+    const focusable = Array.from(
+      sectionRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+    if (focusable.length === 0) {
+      event.preventDefault();
+      return;
+    }
+
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (!sectionRef.current.contains(document.activeElement)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 
   return (
     <div
@@ -76,8 +118,10 @@ export function MobileMoreSheet({
       <section
         aria-labelledby={`${id}-title`}
         aria-modal="true"
-        className="relative z-10 w-full rounded-t-2xl border-t border-border bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 shadow-2xl"
+        className="relative z-10 max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border bg-white px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 shadow-2xl"
         id={id}
+        onKeyDown={handleTabKeyDown}
+        ref={sectionRef}
         role="dialog"
       >
         <div

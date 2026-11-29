@@ -10,7 +10,13 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 
+import {
+  lockBodyScroll,
+  registerOverlayLayer,
+  unlockBodyScroll,
+} from "@/components/common/modal";
 import { useI18n } from "@/hooks/use-i18n";
 import type { LocaleMetadata, SupportedLocale } from "@/lib/i18n/locales";
 import { cn } from "@/lib/utils/cn";
@@ -77,7 +83,11 @@ export function LanguageSelector({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const sheetSectionRef = useRef<HTMLElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const pushedHistoryRef = useRef(false);
+  const ignoringPopstateRef = useRef(false);
+  const ignorePopstateResetTimerRef = useRef<number | null>(null);
 
   const panelId = useId();
   const titleId = useId();
@@ -144,6 +154,34 @@ export function LanguageSelector({
     [normalizedQuery, selectableLocales],
   );
 
+  const rollbackSheetHistory = useCallback(() => {
+    if (!pushedHistoryRef.current) {
+      return;
+    }
+    pushedHistoryRef.current = false;
+    if (typeof window === "undefined") {
+      return;
+    }
+    try {
+      const state = window.history.state as {
+        readonly vireadLanguageSheet?: boolean;
+      } | null;
+      if (state?.vireadLanguageSheet) {
+        ignoringPopstateRef.current = true;
+        if (ignorePopstateResetTimerRef.current !== null) {
+          window.clearTimeout(ignorePopstateResetTimerRef.current);
+        }
+        ignorePopstateResetTimerRef.current = window.setTimeout(() => {
+          ignoringPopstateRef.current = false;
+          ignorePopstateResetTimerRef.current = null;
+        }, 150);
+        window.history.back();
+      }
+    } catch {
+      // Ignore history restrictions in sandboxed WebViews.
+    }
+  }, []);
+
   const closeSelector = useCallback(
     (options?: {
       readonly restoreFocus?: boolean;
@@ -152,35 +190,47 @@ export function LanguageSelector({
       setIsOpen(false);
       setSearchQuery("");
 
-      if (pushedHistoryRef.current) {
+      if (options?.fromPopstate) {
         pushedHistoryRef.current = false;
-        if (!options?.fromPopstate && typeof window !== "undefined") {
-          try {
-            const state = window.history.state as {
-              readonly vireadLanguageSheet?: boolean;
-            } | null;
-            if (state?.vireadLanguageSheet) {
-              window.history.back();
-            }
-          } catch {
-            // Ignore history restrictions in sandboxed WebViews.
-          }
-        }
+      } else {
+        rollbackSheetHistory();
       }
 
       if (options?.restoreFocus) {
-        triggerRef.current?.focus();
+        const previous = previouslyFocusedRef.current;
+        const restoreTarget =
+          previous &&
+          previous !== document.body &&
+          previous.isConnected &&
+          !sheetSectionRef.current?.contains(previous)
+            ? previous
+            : triggerRef.current;
+        restoreTarget?.focus({ preventScroll: true });
       }
+      previouslyFocusedRef.current = null;
     },
-    [],
+    [rollbackSheetHistory],
   );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      previouslyFocusedRef.current = null;
+      return;
+    }
+
+    if (!previouslyFocusedRef.current) {
+      previouslyFocusedRef.current =
+        document.activeElement as HTMLElement | null;
+    }
 
     const focusTimer = window.setTimeout(() => {
       searchInputRef.current?.focus();
     }, 0);
+
+    const layer = registerOverlayLayer({
+      closeOnEscape: true,
+      onClose: () => closeSelector({ restoreFocus: true }),
+    });
 
     function handlePointerDown(event: PointerEvent) {
       if (
@@ -192,22 +242,34 @@ export function LanguageSelector({
       }
     }
 
-    function handleDocumentKeyDown(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeSelector({ restoreFocus: true });
-      }
-    }
-
     document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleDocumentKeyDown);
 
     return () => {
+      layer.unregister();
       window.clearTimeout(focusTimer);
       document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleDocumentKeyDown);
     };
   }, [closeSelector, isOpen, useBottomSheet]);
+
+  useEffect(() => {
+    if (!isOpen || !useBottomSheet) {
+      return;
+    }
+
+    lockBodyScroll();
+    return () => {
+      unlockBodyScroll();
+    };
+  }, [isOpen, useBottomSheet]);
+
+  useEffect(() => {
+    return () => {
+      if (ignorePopstateResetTimerRef.current !== null) {
+        window.clearTimeout(ignorePopstateResetTimerRef.current);
+        ignorePopstateResetTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen || !useBottomSheet || typeof window === "undefined") {
@@ -222,19 +284,24 @@ export function LanguageSelector({
     }
 
     function handlePopState() {
-      if (pushedHistoryRef.current) {
-        pushedHistoryRef.current = false;
+      if (ignoringPopstateRef.current) {
+        ignoringPopstateRef.current = false;
+        if (ignorePopstateResetTimerRef.current !== null) {
+          window.clearTimeout(ignorePopstateResetTimerRef.current);
+          ignorePopstateResetTimerRef.current = null;
+        }
+        return;
       }
-      setIsOpen(false);
-      setSearchQuery("");
-      triggerRef.current?.focus();
+      pushedHistoryRef.current = false;
+      closeSelector({ restoreFocus: true, fromPopstate: true });
     }
 
     window.addEventListener("popstate", handlePopState);
     return () => {
       window.removeEventListener("popstate", handlePopState);
+      rollbackSheetHistory();
     };
-  }, [isOpen, useBottomSheet]);
+  }, [closeSelector, isOpen, rollbackSheetHistory, useBottomSheet]);
 
   const getOptionButtons = useCallback((): HTMLButtonElement[] => {
     return Array.from(
@@ -267,13 +334,19 @@ export function LanguageSelector({
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
+      event.stopPropagation();
       focusOptionAt(0);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
+      event.stopPropagation();
       const options = getOptionButtons();
       focusOptionAt(options.length - 1);
+    } else if (event.key === "Home" || event.key === "End") {
+      event.stopPropagation();
     } else if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopImmediatePropagation?.();
       closeSelector({ restoreFocus: true });
     }
   }
@@ -288,12 +361,14 @@ export function LanguageSelector({
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
+        event.stopPropagation();
         focusOptionAt(
           currentIndex < 0 ? 0 : (currentIndex + 1) % options.length,
         );
         break;
       case "ArrowUp":
         event.preventDefault();
+        event.stopPropagation();
         if (currentIndex <= 0) {
           searchInputRef.current?.focus();
         } else {
@@ -302,16 +377,85 @@ export function LanguageSelector({
         break;
       case "Home":
         event.preventDefault();
+        event.stopPropagation();
         focusOptionAt(0);
         break;
       case "End":
         event.preventDefault();
+        event.stopPropagation();
         focusOptionAt(options.length - 1);
         break;
       case "Escape":
         event.preventDefault();
+        event.stopPropagation();
+        event.nativeEvent.stopImmediatePropagation?.();
         closeSelector({ restoreFocus: true });
         break;
+    }
+  }
+
+  function handlePopoverKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (
+      event.key === "ArrowDown" ||
+      event.key === "ArrowUp" ||
+      event.key === "Home" ||
+      event.key === "End"
+    ) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopImmediatePropagation?.();
+      closeSelector({ restoreFocus: true });
+    }
+  }
+
+  function handleSheetKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (
+      event.key === "ArrowDown" ||
+      event.key === "ArrowUp" ||
+      event.key === "Home" ||
+      event.key === "End"
+    ) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopImmediatePropagation?.();
+      closeSelector({ restoreFocus: true });
+      return;
+    }
+    if (event.key !== "Tab" || !sheetSectionRef.current) {
+      return;
+    }
+
+    const focusable = Array.from(
+      sheetSectionRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+    if (focusable.length === 0) {
+      event.preventDefault();
+      return;
+    }
+
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (!sheetSectionRef.current.contains(document.activeElement)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
     }
   }
 
@@ -512,6 +656,7 @@ export function LanguageSelector({
           )}
           data-language-popover="true"
           id={panelId}
+          onKeyDown={handlePopoverKeyDown}
           role="dialog"
         >
           <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
@@ -526,57 +671,65 @@ export function LanguageSelector({
         </div>
       ) : null}
 
-      {isOpen && useBottomSheet ? (
-        <div
-          className="fixed inset-0 z-50 flex flex-col justify-end"
-          data-language-sheet="true"
-          role="presentation"
-        >
-          <button
-            aria-label={t("common.languageSelector.closeButton")}
-            className="fixed inset-0 bg-ink/40 backdrop-blur-[1px]"
-            onClick={() => closeSelector({ restoreFocus: true })}
-            tabIndex={-1}
-            type="button"
-          />
-          <section
-            aria-labelledby={titleId}
-            aria-modal="true"
-            className="relative z-10 flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border bg-white pt-3 shadow-2xl pb-[env(safe-area-inset-bottom)]"
-            id={panelId}
-            role="dialog"
-          >
+      {isOpen && useBottomSheet && typeof document !== "undefined"
+        ? createPortal(
             <div
-              aria-hidden="true"
-              className="mx-auto mb-2 h-1.5 w-10 shrink-0 rounded-full bg-border"
-            />
-            <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2">
-              <div>
-                <h2 className="text-lg font-extrabold text-ink" id={titleId}>
-                  {t("common.languageSelector.dialogTitle")}
-                </h2>
-                <p className="text-xs font-medium text-muted">
-                  {t("common.languageSelector.currentBadge")}:{" "}
-                  <span className="font-bold text-primary">
-                    {metadata.nativeName}
-                  </span>
-                </p>
-              </div>
+              className="fixed inset-0 z-50 flex flex-col justify-end"
+              data-language-sheet="true"
+              role="presentation"
+            >
               <button
                 aria-label={t("common.languageSelector.closeButton")}
-                className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-canvas hover:text-ink focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                className="fixed inset-0 bg-ink/40 backdrop-blur-[1px]"
                 onClick={() => closeSelector({ restoreFocus: true })}
+                tabIndex={-1}
                 type="button"
+              />
+              <section
+                aria-labelledby={titleId}
+                aria-modal="true"
+                className="relative z-10 flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border bg-white pt-3 shadow-2xl pb-[env(safe-area-inset-bottom)]"
+                id={panelId}
+                onKeyDown={handleSheetKeyDown}
+                ref={sheetSectionRef}
+                role="dialog"
               >
-                <X aria-hidden="true" className="size-5" />
-              </button>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
-              {selectorBody}
-            </div>
-          </section>
-        </div>
-      ) : null}
+                <div
+                  aria-hidden="true"
+                  className="mx-auto mb-2 h-1.5 w-10 shrink-0 rounded-full bg-border"
+                />
+                <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2">
+                  <div>
+                    <h2
+                      className="text-lg font-extrabold text-ink"
+                      id={titleId}
+                    >
+                      {t("common.languageSelector.dialogTitle")}
+                    </h2>
+                    <p className="text-xs font-medium text-muted">
+                      {t("common.languageSelector.currentBadge")}:{" "}
+                      <span className="font-bold text-primary">
+                        {metadata.nativeName}
+                      </span>
+                    </p>
+                  </div>
+                  <button
+                    aria-label={t("common.languageSelector.closeButton")}
+                    className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-canvas hover:text-ink focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    onClick={() => closeSelector({ restoreFocus: true })}
+                    type="button"
+                  >
+                    <X aria-hidden="true" className="size-5" />
+                  </button>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
+                  {selectorBody}
+                </div>
+              </section>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

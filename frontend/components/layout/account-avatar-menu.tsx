@@ -17,6 +17,7 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import { registerOverlayLayer } from "@/components/common/modal";
 import { LanguageSelector } from "@/components/i18n/language-selector";
 import { useI18n } from "@/hooks/use-i18n";
 
@@ -70,30 +71,42 @@ export function AccountAvatarMenu({
     focusItem(0);
 
     function handlePointerDown(event: PointerEvent) {
+      const targetElement =
+        event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null;
       if (
         event.target instanceof Node &&
-        !rootRef.current?.contains(event.target)
+        !rootRef.current?.contains(event.target) &&
+        !targetElement?.closest('[data-language-sheet="true"]')
       ) {
         close();
       }
     }
 
-    function handleDocumentKeyDown(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close(true);
-      }
-    }
+    const layer = registerOverlayLayer({
+      closeOnEscape: true,
+      onClose: () => close(true),
+    });
 
     document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleDocumentKeyDown);
     return () => {
+      layer.unregister();
       document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleDocumentKeyDown);
     };
   }, [open, close, focusItem]);
 
   function handleMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (
+      event.target instanceof Element &&
+      event.target.closest(
+        '[data-language-sheet="true"], [data-language-popover="true"], [role="dialog"]',
+      )
+    ) {
+      return;
+    }
     const items = Array.from(
       menuRef.current?.querySelectorAll<HTMLElement>(itemSelector) ?? [],
     );
@@ -141,7 +154,7 @@ export function AccountAvatarMenu({
       {open ? (
         <div
           aria-label={t("navigation.accountMenu.menuAria")}
-          className="absolute end-0 top-full mt-2 w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-card border border-border bg-white shadow-xl"
+          className="absolute end-0 top-full mt-2 w-[min(20rem,calc(100vw-2rem))] rounded-card border border-border bg-white shadow-xl"
           id={menuId}
           onKeyDown={handleMenuKeyDown}
           ref={menuRef}

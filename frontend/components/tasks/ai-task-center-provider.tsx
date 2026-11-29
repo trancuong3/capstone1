@@ -187,7 +187,7 @@ export function AiTaskCenterProvider({
     };
   }, [actorId, enabled, resolveSessionActor]);
 
-  // Wipe actor-scoped memory cache whenever actor logs out or switches accounts (no sync setState).
+  // Wipe actor-scoped memory cache and reset open drawer state whenever actor/enabled scope changes.
   useEffect(() => {
     latestScopeRef.current = scopeKey;
     if (prevScopeKeyRef.current !== scopeKey) {
@@ -197,6 +197,14 @@ export function AiTaskCenterProvider({
         clearGlobalTasksMemoryCache();
       }
       prevScopeKeyRef.current = scopeKey;
+      const resetPanelOnScopeChange = () => {
+        setPanelState((prev) =>
+          prev.open || prev.scopeKey !== null
+            ? { scopeKey: null, open: false }
+            : prev,
+        );
+      };
+      resetPanelOnScopeChange();
     }
   }, [scopeKey]);
 
