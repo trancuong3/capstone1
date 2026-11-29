@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -524,5 +524,51 @@ describe("AppStoreProvider", () => {
     );
     expect(screen.getByLabelText("Hydrated status")).toHaveTextContent("ready");
     expect(getChild).not.toHaveBeenCalled();
+  });
+
+  it("hydrates ?childId query param under React StrictMode without redirecting to missing", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, "", "/book-scanner?childId=child-one");
+    const getChild = vi
+      .fn()
+      .mockResolvedValue(makeChild("child-one", "parent-1"));
+    const services = {
+      childService: { get: getChild },
+    } as unknown as AppServices;
+
+    try {
+      render(
+        <StrictMode>
+          <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-1")}>
+            <AppServicesContext.Provider value={services}>
+              <AppStoreProvider>
+                <StoreControls />
+                <ValidatedProbe />
+              </AppStoreProvider>
+            </AppServicesContext.Provider>
+          </AuthRuntimeContext.Provider>
+        </StrictMode>,
+      );
+
+      await waitFor(() =>
+        expect(screen.getByLabelText("Probe status")).toHaveTextContent(
+          "ready",
+        ),
+      );
+      expect(screen.getByLabelText("Probe selected")).toHaveTextContent(
+        "child-one",
+      );
+      expect(replaceMock).not.toHaveBeenCalled();
+
+      // Explicit clearSelectedChild after query hydration must redirect rather than re-consuming stale ?childId
+      await user.click(screen.getByRole("button", { name: "Clear" }));
+      await waitFor(() =>
+        expect(replaceMock).toHaveBeenCalledWith(
+          "/dashboard?focus=child-selection&reason=missing",
+        ),
+      );
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
   });
 });

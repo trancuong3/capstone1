@@ -2160,6 +2160,11 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     );
 
     // Wrong #3 (tap replay, then voice wrong "Con vịt" for step 3!)
+    const replayCountBefore = await page.evaluate(() =>
+      (
+        window as unknown as { __autopilotSpeech: { count: () => number } }
+      ).__autopilotSpeech.count(),
+    );
     await page.getByRole("button", { name: "Nghe lại", exact: true }).click();
     await expect
       .poll(() =>
@@ -2169,8 +2174,13 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
           ).__autopilotSpeech.count(),
         ),
       )
-      .toBeGreaterThanOrEqual(2);
+      .toBeGreaterThan(replayCountBefore);
     await page.waitForTimeout(1700);
+    const q2CountBefore = await page.evaluate(() =>
+      (
+        window as unknown as { __autopilotSpeech: { count: () => number } }
+      ).__autopilotSpeech.count(),
+    );
     await page.evaluate(() => {
       (
         window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
@@ -2178,11 +2188,6 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     });
 
     // Explains answer & auto-advances to Q2
-    const q2CountBefore = await page.evaluate(() =>
-      (
-        window as unknown as { __autopilotSpeech: { count: () => number } }
-      ).__autopilotSpeech.count(),
-    );
     await expect(page.getByText("Bé đi đâu buổi sáng?")).toBeVisible({
       timeout: 15_000,
     });

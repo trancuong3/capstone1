@@ -151,7 +151,6 @@ export function useValidatedSelectedChild() {
 
     if (!selectedChildId) {
       if (!consumedQueryChildRef.current && typeof window !== "undefined") {
-        consumedQueryChildRef.current = true;
         const queryChildId = new URLSearchParams(window.location.search)
           .get("childId")
           ?.trim();
@@ -161,6 +160,7 @@ export function useValidatedSelectedChild() {
             active = false;
           };
         }
+        consumedQueryChildRef.current = true;
       }
       replaceRef.current("/dashboard?focus=child-selection&reason=missing");
       return () => {
