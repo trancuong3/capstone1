@@ -35,6 +35,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
+      - name: Cache Robolectric Android SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('android/app/build.gradle') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
       - name: Verify HTTPS frontend gate with offline unit tests
         run: python3 -m unittest discover -s android/scripts -p 'test_verify_frontend.py' -v
       - name: Verify APK quality and secret-audit script unit tests
@@ -46,7 +53,22 @@ jobs:
         env:
           # Only compiled/tested; no APK is produced or uploaded with this test origin.
           VIREAD_FRONTEND_URL: https://example.org
-        run: gradle --no-daemon :app:testDebugUnitTest :app:compileDebugJavaWithJavac :app:lintDebug
+        run: |
+          set -o pipefail
+          LOG_FILE="$(mktemp)"
+          for attempt in 1 2 3; do
+            if gradle --no-daemon :app:testDebugUnitTest :app:compileDebugJavaWithJavac :app:lintDebug 2>&1 | tee "$LOG_FILE"; then
+              rm -f "$LOG_FILE"
+              exit 0
+            fi
+            if grep -q "MavenArtifactFetcher" "$LOG_FILE" && [ "$attempt" -lt 3 ]; then
+              echo "::warning::Transient Robolectric MavenArtifactFetcher failure on attempt ${attempt}; retrying after backoff..."
+              sleep $((attempt * 10))
+              continue
+            fi
+            rm -f "$LOG_FILE"
+            exit 1
+          done
 
   android-apk:
     name: Verified server-backed debug APK
