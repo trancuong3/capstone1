@@ -143,7 +143,7 @@ function normalizeSilenceFlushMs(value?: number): number {
 const MAX_SEGMENT_MS = 3_600;
 const INTERIM_MIN_SPEECH_MS = 140;
 const INTERIM_STEP_MS = 380;
-const WASM_INTERIM_STEP_MS = 450;
+const WASM_INTERIM_STEP_MS = 220;
 const PAUSE_INTERIM_SILENCE_MS = 100;
 const MIN_NEW_VOICED_INTERIM_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.08);
 const WS_PCM_CHUNK_SAMPLES = 1024; // 64ms @ 16kHz mono Int16 LE (2048 bytes)
@@ -2760,7 +2760,6 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     const newVoicedSamples = this.voicedSamples - this.lastInterimVoicedSamples;
     const hasFreshSpeech = newVoicedSamples >= MIN_NEW_VOICED_INTERIM_SAMPLES;
     const isPauseBoundaryInterim =
-      !this.usingWasmStt &&
       hasFreshSpeech &&
       silenceMs >= PAUSE_INTERIM_SILENCE_MS &&
       this.voicedSamples >= INTERIM_MIN_SAMPLES &&
@@ -2887,9 +2886,9 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       0,
       Math.round((this.voicedSamples / TARGET_SAMPLE_RATE) * 1000),
     );
-    // Suppress only WASM rolling interims for < 360ms clips; final flushes in
+    // Suppress only WASM rolling interims for < 180ms clips; final flushes in
     // `flushCurrentSegment` intentionally allow short 90-400ms utterances ("A"/"B"/"C").
-    if (usedWasm && voicedDurationMs < 360) {
+    if (usedWasm && voicedDurationMs < 180) {
       parentSignal?.removeEventListener("abort", forwardAbort);
       if (this.interimAbortController === interimCtrl) {
         this.interimAbortController = null;
@@ -2926,6 +2925,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           initTimeoutMs: 2_000,
           timeoutMs: 4_000,
           voicedDurationMs,
+          interim: true,
         })
       : this.speechService.transcribe(encodeFloat32ToWav16kBlob(combined), {
           filename: "interim.wav",

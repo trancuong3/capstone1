@@ -603,9 +603,11 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
     expect(titleAndStory).toContain("Khu vườn nhỏ của bé na\n");
     expect(titleAndStory).toContain("sách giáo khoa");
     expect(titleAndStory).toContain("nhà xuất bản");
-    expect(titleAndStory).toContain("Câu 1 trên 3");
-    expect(titleAndStory).toContain("98,5 phần trăm");
-    expect(titleAndStory).toContain("ngày 2 tháng 9 năm 1945…");
+    expect(titleAndStory).toContain("Câu một trên ba");
+    expect(titleAndStory).toContain("chín mươi tám phẩy năm phần trăm");
+    expect(titleAndStory).toContain(
+      "ngày hai tháng chín năm một nghìn chín trăm bốn mươi lăm…",
+    );
     expect(titleAndStory).not.toContain("chỗ trống");
 
     const quizAndAcronym = normalizeVietnameseSpeechForWasmTts(

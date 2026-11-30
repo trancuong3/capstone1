@@ -173,6 +173,8 @@
     "voiceListening": "正在聆聽…",
     "copyReply": "複製",
     "copiedReply": "已複製",
+    "speakReply": "朗讀",
+    "stopSpeaking": "停止朗讀",
     "feedbackHelpful": "有幫助",
     "feedbackNotHelpful": "沒幫助",
     "feedbackThanks": "感謝您的回饋",

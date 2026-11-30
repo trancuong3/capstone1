@@ -1076,7 +1076,17 @@ class LocalFirstAndFallbackPolicyTests(unittest.TestCase):
             elevenlabs_provider=el,
         )
 
-        with _make_app(orch) as client:
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ELEVENLABS_FEMALE_VOICE_ID": "xeRzNgA5BGMAmllSnOuF",
+                    "ELEVENLABS_MALE_VOICE_ID": "",
+                },
+                clear=False,
+            ),
+            _make_app(orch) as client,
+        ):
             status_resp = client.get("/voice/status")
             self.assertEqual(status_resp.status_code, 200)
             status_json = status_resp.json()
@@ -1441,6 +1451,7 @@ class LocalFirstAndFallbackPolicyTests(unittest.TestCase):
             with self.assertRaises(VoiceProviderError):
                 await orch.synthesize(
                     text="xin chào",
+                    requested_voice_id="custom_external_voice",
                     speed=1.0,
                     policy=VoicePolicyContext(
                         provider_mode="local_with_google_fallback",
@@ -1448,6 +1459,7 @@ class LocalFirstAndFallbackPolicyTests(unittest.TestCase):
                     ),
                 )
 
+            el.synthesize.assert_awaited_once()
             status_after = await orch.get_status()
             self.assertTrue(status_after["elevenlabs"]["configured"])
             self.assertTrue(status_after["elevenlabs"]["tts_cooldown"])

@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MemoryGameScreen } from "@/components/entertainment/memory-game/memory-game-screen";
@@ -229,7 +235,7 @@ describe("Karaoke Reference Pitch & Solfège Helpers", () => {
   });
 });
 
-describe("PictureDescriptionScreen 3-2-1 Auto-Mic Countdown & Cancellation", () => {
+describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", () => {
   const fetchMock = vi.fn();
 
   beforeEach(() => {
@@ -312,7 +318,7 @@ describe("PictureDescriptionScreen 3-2-1 Auto-Mic Countdown & Cancellation", () 
     vi.unstubAllGlobals();
   });
 
-  it("counts down 3 -> 2 -> 1 on Start and automatically opens the microphone at 0s", async () => {
+  it("opens the microphone immediately at 0ms on Start and keeps typing-after-auto-mic cancellation intact", async () => {
     render(
       <AppServicesProvider>
         <WithSelectedChild childId={TEST_CHILD_ID}>
@@ -326,50 +332,17 @@ describe("PictureDescriptionScreen 3-2-1 Auto-Mic Countdown & Cancellation", () 
       { name: "Khám phá tranh này" },
       { timeout: 4000 },
     );
-    vi.useFakeTimers({
-      shouldAdvanceTime: true,
-      toFake: [
-        "setTimeout",
-        "clearTimeout",
-        "setInterval",
-        "clearInterval",
-        "Date",
-      ],
-    });
-    fireEvent.click(startBtn);
-
-    expect(
-      await screen.findByTestId("picture-mic-countdown"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByTestId("picture-mic-countdown-number"),
-    ).toHaveTextContent("3");
-    expect(recorderMock.start).not.toHaveBeenCalled();
-
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(
-      screen.getByTestId("picture-mic-countdown-number"),
-    ).toHaveTextContent("2");
-
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(
-      screen.getByTestId("picture-mic-countdown-number"),
-    ).toHaveTextContent("1");
-
     await act(async () => {
-      vi.advanceTimersByTime(1000);
+      fireEvent.click(startBtn);
       await Promise.resolve();
     });
+
     expect(
       screen.queryByTestId("picture-mic-countdown"),
     ).not.toBeInTheDocument();
-    expect(recorderMock.start).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(recorderMock.start).toHaveBeenCalledTimes(1));
 
-    // Regression: if child starts typing AFTER 0s auto-mic already activated,
+    // Regression: if child starts typing AFTER 0ms auto-mic already activated,
     // active voice capture is aborted cleanly so the Submit button stays enabled!
     const textarea = screen.getByLabelText("Nội dung bé mô tả bức tranh");
     fireEvent.change(textarea, {
@@ -381,7 +354,7 @@ describe("PictureDescriptionScreen 3-2-1 Auto-Mic Countdown & Cancellation", () 
     ).toBeEnabled();
   });
 
-  it("cancels the 3-2-1 auto-mic countdown immediately if the child starts typing in textarea", async () => {
+  it("opens the microphone immediately without rendering a 3-2-1 countdown and preserves manual typing fallback", async () => {
     render(
       <AppServicesProvider>
         <WithSelectedChild childId={TEST_CHILD_ID}>
@@ -395,32 +368,27 @@ describe("PictureDescriptionScreen 3-2-1 Auto-Mic Countdown & Cancellation", () 
       { name: "Khám phá tranh này" },
       { timeout: 4000 },
     );
-    vi.useFakeTimers({
-      shouldAdvanceTime: true,
-      toFake: [
-        "setTimeout",
-        "clearTimeout",
-        "setInterval",
-        "clearInterval",
-        "Date",
-      ],
+    await act(async () => {
+      fireEvent.click(startBtn);
+      await Promise.resolve();
     });
-    fireEvent.click(startBtn);
 
     expect(
-      await screen.findByTestId("picture-mic-countdown"),
-    ).toBeInTheDocument();
+      screen.queryByTestId("picture-mic-countdown"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("picture-start-countdown-btn"),
+    ).not.toBeInTheDocument();
+    await waitFor(() => expect(recorderMock.start).toHaveBeenCalledTimes(1));
+
     const textarea = screen.getByLabelText("Nội dung bé mô tả bức tranh");
     fireEvent.change(textarea, { target: { value: "Chú mèo cam" } });
 
     expect(
       screen.queryByTestId("picture-mic-countdown"),
     ).not.toBeInTheDocument();
-
-    act(() => {
-      vi.advanceTimersByTime(4000);
-    });
-    expect(recorderMock.start).not.toHaveBeenCalled();
+    expect(recorderMock.cancel).toHaveBeenCalled();
+    expect((textarea as HTMLTextAreaElement).value).toBe("Chú mèo cam");
   });
 
   it("falls back to local MediaRecorder + server STT with keyterms in MemoryGameScreen when SpeechRecognition is absent", async () => {
@@ -676,15 +644,14 @@ describe("PictureDescriptionScreen 3-2-1 Auto-Mic Countdown & Cancellation", () 
         "Date",
       ],
     });
-    fireEvent.click(doneObservingBtn);
-
-    expect(
-      await screen.findByTestId("memory-mic-countdown"),
-    ).toBeInTheDocument();
     await act(async () => {
-      vi.advanceTimersByTime(3000);
+      fireEvent.click(doneObservingBtn);
       await Promise.resolve();
     });
+
+    expect(
+      screen.queryByTestId("memory-mic-countdown"),
+    ).not.toBeInTheDocument();
     expect(recorderMock.start).toHaveBeenCalledTimes(1);
 
     // Clicking stop on recall-voice-btn stops recorder and transcribes via server STT!
@@ -699,7 +666,7 @@ describe("PictureDescriptionScreen 3-2-1 Auto-Mic Countdown & Cancellation", () 
       (screen.getByTestId("recall-textarea") as HTMLTextAreaElement).value,
     ).toContain("diều giấy");
 
-    // Submitting voice RECALL enters REVEAL with 6s Autopilot Round-2 countdown -> auto-opens CREATIVE + 3-2-1 mic countdown!
+    // Submitting voice RECALL enters REVEAL with 6s Autopilot Round-2 countdown -> auto-opens CREATIVE & mic at 0ms!
     await act(async () => {
       fireEvent.click(screen.getByTestId("submit-recall-btn"));
       await Promise.resolve();
@@ -717,7 +684,10 @@ describe("PictureDescriptionScreen 3-2-1 Auto-Mic Countdown & Cancellation", () 
       await Promise.resolve();
     });
     expect(screen.getByTestId("creative-stage")).toBeInTheDocument();
-    expect(screen.getByTestId("memory-mic-countdown")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("memory-mic-countdown"),
+    ).not.toBeInTheDocument();
+    expect(recorderMock.start).toHaveBeenCalledTimes(2);
   });
 
   it("exposes KaraokeStage Autopilot toggle that arms reference melody guide and focus word badges", async () => {

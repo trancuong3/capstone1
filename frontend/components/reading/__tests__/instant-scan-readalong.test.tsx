@@ -189,8 +189,8 @@ describe("InstantScanReadAlongPanel", () => {
       text: "Mèo con đi học.",
       isPrivateBook: true,
       cacheScope: "PRIVATE",
-      bypassSessionLock: true,
     });
+    expect(timedOpts).not.toHaveProperty("bypassSessionLock", true);
 
     // 2. Tap word "học." -> opens Vietnamese PhonicsLessonCard
     await user.click(screen.getByTestId("instant-scan-word-3"));

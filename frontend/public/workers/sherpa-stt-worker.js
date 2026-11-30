@@ -22,6 +22,7 @@ const LEAD_TRIM_SAFETY_MARGIN_SECONDS = 0.08;
 const WARMUP_SILENCE_SAMPLES = Math.round(SAMPLE_RATE * 0.25); // 0.25s = 4000 samples
 const SHORT_TRAIL_CAP_SECONDS = 0.2;
 const TRAILING_PAD_SECONDS = 0.35;
+const INTERIM_MAX_WINDOW_SECONDS = 2.6;
 const IDB_NAME = "viread-wasm-models-v1";
 const IDB_STORE = "files";
 const FETCH_TIMEOUT_MS = 60_000;
@@ -52,9 +53,19 @@ const MODEL_FILES = [
 let wasmModulePromise = null;
 let recognizerPromise = null;
 let recognizerInstance = null;
+let greedyRecognizerInstance = null;
 let loadEpoch = 0;
 const activeFetchControllers = new Set();
 const cancelledIds = new Set();
+
+function freeRecognizerSafely(instance) {
+  if (!instance) return;
+  try {
+    instance.free();
+  } catch {
+    // Ignore cleanup failure
+  }
+}
 
 function trackCancel(id) {
   if (!id) return;
@@ -379,6 +390,7 @@ async function ensureRecognizer() {
     };
 
     let recognizer = null;
+    let usedModifiedBeamSearch = false;
     try {
       const beamRecognizer = new OfflineRecognizerCtor(
         {
@@ -393,6 +405,7 @@ async function ensureRecognizer() {
         (beamRecognizer.handle === undefined || beamRecognizer.handle !== 0)
       ) {
         recognizer = beamRecognizer;
+        usedModifiedBeamSearch = true;
       }
     } catch {
       recognizer = null;
@@ -408,6 +421,30 @@ async function ensureRecognizer() {
       );
     }
 
+    let greedyRecognizer = null;
+    if (usedModifiedBeamSearch) {
+      try {
+        const greedyCandidate = new OfflineRecognizerCtor(
+          {
+            ...baseConfig,
+            decodingMethod: "greedy_search",
+            maxActivePaths: 1,
+          },
+          M,
+        );
+        if (
+          greedyCandidate &&
+          (greedyCandidate.handle === undefined || greedyCandidate.handle !== 0)
+        ) {
+          greedyRecognizer = greedyCandidate;
+        } else {
+          freeRecognizerSafely(greedyCandidate);
+        }
+      } catch {
+        greedyRecognizer = null;
+      }
+    }
+
     // Free ~34 MB from Emscripten MEMFS immediately after ONNX runtime loaded weights.
     for (const spec of MODEL_FILES) {
       try {
@@ -418,11 +455,10 @@ async function ensureRecognizer() {
     }
 
     if (epoch !== loadEpoch) {
-      try {
-        recognizer.free();
-      } catch {
-        // Ignore cleanup failure
+      if (greedyRecognizer && greedyRecognizer !== recognizer) {
+        freeRecognizerSafely(greedyRecognizer);
       }
+      freeRecognizerSafely(recognizer);
       throw new Error("WASM STT init disposed");
     }
 
@@ -444,14 +480,14 @@ async function ensureRecognizer() {
     }
 
     if (epoch !== loadEpoch) {
-      try {
-        recognizer.free();
-      } catch {
-        // Ignore cleanup failure
+      if (greedyRecognizer && greedyRecognizer !== recognizer) {
+        freeRecognizerSafely(greedyRecognizer);
       }
+      freeRecognizerSafely(recognizer);
       throw new Error("WASM STT init disposed");
     }
 
+    greedyRecognizerInstance = greedyRecognizer;
     recognizerInstance = recognizer;
     return recognizer;
   })().catch((err) => {
@@ -647,12 +683,15 @@ self.onmessage = async (event) => {
       }
     }
     activeFetchControllers.clear();
+    if (
+      greedyRecognizerInstance &&
+      greedyRecognizerInstance !== recognizerInstance
+    ) {
+      freeRecognizerSafely(greedyRecognizerInstance);
+    }
+    greedyRecognizerInstance = null;
     if (recognizerInstance) {
-      try {
-        recognizerInstance.free();
-      } catch {
-        // Ignore cleanup failure
-      }
+      freeRecognizerSafely(recognizerInstance);
       recognizerInstance = null;
     }
     recognizerPromise = null;
@@ -686,17 +725,30 @@ self.onmessage = async (event) => {
         cancelledIds.delete(id);
         return;
       }
-      const input =
+      const rawInput =
         msg.samples instanceof Float32Array
           ? msg.samples
           : new Float32Array(msg.samples || 0);
-      if (!input.length) {
+      if (!rawInput.length) {
         self.postMessage({ type: "result", id, text: "", decodeMs: 0 });
         return;
       }
 
+      const sr =
+        typeof msg.sampleRate === "number" && msg.sampleRate > 0
+          ? msg.sampleRate
+          : SAMPLE_RATE;
+      const isInterim = Boolean(msg.interim);
+      let input = rawInput;
+      if (isInterim) {
+        const maxInterimSamples = Math.round(sr * INTERIM_MAX_WINDOW_SECONDS);
+        if (maxInterimSamples > 0 && input.length > maxInterimSamples) {
+          input = input.subarray(input.length - maxInterimSamples);
+        }
+      }
+
       // Early pre-decode silence guard: never feed digital silence or near-zero
-      // noise into Sherpa modified_beam_search so silence always returns "".
+      // noise into Sherpa so silence always returns "".
       let rawPeak = 0;
       let rawSumSq = 0;
       for (let i = 0; i < input.length; i += 1) {
@@ -717,10 +769,6 @@ self.onmessage = async (event) => {
       // Maintain ~0.18s clean lead silence (never double-stacking existing pre-roll),
       // cap excess trailing silence on isolated short words to <= 0.20s, and append
       // 0.35s trailing silence ONLY when *voiced* speech duration >= 1.2s.
-      const sr =
-        typeof msg.sampleRate === "number" && msg.sampleRate > 0
-          ? msg.sampleRate
-          : SAMPLE_RATE;
       const preprocessed = preprocessChildVoice(input, sr);
       const {
         voicedSeconds: estimatedVoicedSeconds,
@@ -733,12 +781,15 @@ self.onmessage = async (event) => {
         self.postMessage({ type: "result", id, text: "", decodeMs: 0 });
         return;
       }
-      const voicedDurationSeconds =
+      const rawVoicedSeconds =
         typeof msg.voicedDurationMs === "number" &&
         Number.isFinite(msg.voicedDurationMs) &&
         msg.voicedDurationMs >= 0
           ? msg.voicedDurationMs / 1000
           : estimatedVoicedSeconds;
+      const voicedDurationSeconds = isInterim
+        ? Math.min(rawVoicedSeconds, input.length / sr)
+        : rawVoicedSeconds;
       let audioForDecode = preprocessed;
       let leadPadSamples = 0;
       const maxPreservedLeadSeconds =
@@ -785,13 +836,17 @@ self.onmessage = async (event) => {
       );
       waveform.set(audioForDecode, leadPadSamples);
 
+      const activeRecognizer =
+        isInterim && greedyRecognizerInstance
+          ? greedyRecognizerInstance
+          : recognizer;
       const t0 = self.performance ? self.performance.now() : Date.now();
-      const stream = recognizer.createStream();
+      const stream = activeRecognizer.createStream();
       let rawText = "";
       try {
         stream.acceptWaveform(sr, waveform);
-        recognizer.decode(stream);
-        const result = recognizer.getResult(stream);
+        activeRecognizer.decode(stream);
+        const result = activeRecognizer.getResult(stream);
         rawText = result && result.text ? String(result.text) : "";
       } finally {
         stream.free();

@@ -359,7 +359,7 @@ export function createVoiceStudioService(): VoiceStudioService {
         default_voice_id: DEFAULT_LOCAL_VOICE_ID,
         local_worker_ready: false,
         google_tts_available: false,
-        cached_voice_ids: ["local_north_truc_ly", "local_north_thien_minh"],
+        cached_voice_ids: STATIC_LOCAL_VOICES.map((voice) => voice.voice_id),
       });
       if (!getBrowserOnlineStatus()) {
         return buildStaticFallback();

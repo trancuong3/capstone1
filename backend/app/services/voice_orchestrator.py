@@ -19,8 +19,10 @@ import logging
 import math
 import time
 import unicodedata
+import wave
 from collections import OrderedDict
 from dataclasses import dataclass, replace
+from io import BytesIO
 from typing import Any, Awaitable, Callable, Literal
 from uuid import UUID
 
@@ -48,13 +50,18 @@ from app.providers.local_voice_provider import (
 )
 from app.request_context import get_request_id
 from app.services.tts_audio_cache_service import (
+    CANONICAL_LOCAL_VOICE_IDS,
+    CachedTtsHit,
     ResolvedCacheTarget,
     TtsAudioCacheService,
     canonical_phonics_key,
+    canonical_phonics_unit_key,
     canonical_tts_text,
+    detect_audio_content_type,
     folded_catalog_tts_text,
     is_tts_cache_enabled,
 )
+from app.services.vietnamese_tts_normalizer import normalize_vietnamese_tts_text
 from app.services.vietnamese_phonics import (
     TONE_CHAR_MAP as _PHONICS_TONE_CHAR_MAP,
     VALID_VIETNAMESE_UNTONED_RHYMES as _VALID_VIETNAMESE_UNTONED_RHYMES,
@@ -67,6 +74,22 @@ from app.services.vietnamese_phonics import (
 logger = logging.getLogger("viread.voice_orchestrator")
 
 MAX_CONTRASTIVE_KEYTERMS = 14
+PEDAGOGICAL_PHONICS_PAUSE_MIN_MS = 380
+PEDAGOGICAL_PHONICS_PAUSE_MAX_MS = 450
+PEDAGOGICAL_PHONICS_PAUSE_DEFAULT_MS = 420
+_PROHIBITED_ENGLISH_ELEVENLABS_VOICE_IDS: frozenset[str] = frozenset(
+    {
+        "cgSgspJ2msm6clMCkdW9",  # Jessica (English-base ElevenLabs default)
+        "JBFqnCBsd6RMkjVDRZzb",  # George (English-base ElevenLabs premade)
+    }
+)
+_MPEG_BITRATES_V1_L3 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+_MPEG_BITRATES_V2_L3 = (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+_MPEG_SAMPLE_RATES = {
+    3: (44100, 48000, 32000),   # MPEG-1
+    2: (22050, 24000, 16000),   # MPEG-2
+    0: (11025, 12000, 8000),    # MPEG-2.5
+}
 _ALL_TONES: tuple[str, ...] = ("ngang", "sac", "huyen", "hoi", "nga", "nang")
 _CHECKED_TONES: tuple[str, ...] = ("sac", "nang")
 _NASAL_CODAS: tuple[str, ...] = ("m", "n", "ng", "nh")
@@ -382,6 +405,395 @@ def _map_local_voice_to_google_backup_with_reason(voice_id: str) -> tuple[str, s
     return backup_id, reason
 
 
+def _clamp_pedagogical_pause_ms(raw_pause_ms: Any) -> int:
+    try:
+        val = (
+            int(raw_pause_ms)
+            if raw_pause_ms is not None
+            else PEDAGOGICAL_PHONICS_PAUSE_DEFAULT_MS
+        )
+    except (TypeError, ValueError):
+        val = PEDAGOGICAL_PHONICS_PAUSE_DEFAULT_MS
+    return max(
+        PEDAGOGICAL_PHONICS_PAUSE_MIN_MS,
+        min(PEDAGOGICAL_PHONICS_PAUSE_MAX_MS, val),
+    )
+
+
+def _resolve_phonics_step_unit_spoken(step: dict[str, Any]) -> str:
+    raw = str(step.get("spoken_text") or "").strip()
+    if not raw:
+        return ""
+    norm = normalize_vietnamese_tts_text(
+        raw,
+        for_phonics_step=True,
+        preserve_line_breaks=False,
+        frame_quoted_targets=False,
+    )
+    return canonical_tts_text(norm or raw).lower()
+
+
+def _assemble_wav_phonics_steps(
+    step_clips: list[tuple[dict[str, Any], CachedTtsHit]],
+) -> tuple[bytes, str, float, list[LocalPhonicsStepTiming]] | None:
+    decoded: list[tuple[dict[str, Any], bytes, int, int, int, int]] = []
+    params: tuple[int, int, int] | None = None
+    for step, hit in step_clips:
+        try:
+            with wave.open(BytesIO(hit.content), "rb") as wf:
+                nch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                sr = wf.getframerate()
+                nframes = wf.getnframes()
+                pcm = wf.readframes(nframes)
+        except Exception:
+            return None
+        if sr <= 0 or nframes <= 0 or not pcm:
+            return None
+        cur_params = (nch, sw, sr)
+        if params is None:
+            params = cur_params
+        elif params != cur_params:
+            return None
+        decoded.append((step, pcm, nframes, nch, sw, sr))
+
+    if not decoded or params is None:
+        return None
+
+    nch, sw, sr = params
+    chunks: list[bytes] = []
+    timings: list[LocalPhonicsStepTiming] = []
+    cur_samples = 0
+    for idx, (step, pcm, nframes, _c, _s, _r) in enumerate(decoded):
+        start_s = round(cur_samples / float(sr), 3)
+        chunks.append(pcm)
+        cur_samples += nframes
+        end_s = round(max(start_s, cur_samples / float(sr)), 3)
+        timings.append(
+            LocalPhonicsStepTiming(
+                id=str(step.get("id") or f"step_{idx}"),
+                index=idx,
+                start=start_s,
+                end=end_s,
+            )
+        )
+        if idx < len(decoded) - 1:
+            pause_ms = _clamp_pedagogical_pause_ms(step.get("pause_after_ms"))
+            pause_frames = max(1, int(round(sr * (pause_ms / 1000.0))))
+            chunks.append(b"\x00" * (pause_frames * nch * sw))
+            cur_samples += pause_frames
+
+    out_buf = BytesIO()
+    with wave.open(out_buf, "wb") as out_wf:
+        out_wf.setnchannels(nch)
+        out_wf.setsampwidth(sw)
+        out_wf.setframerate(sr)
+        out_wf.writeframes(b"".join(chunks))
+    total_dur = round(cur_samples / float(sr), 3)
+    return out_buf.getvalue(), "audio/wav", total_dur, timings
+
+
+def _extract_mp3_frames(
+    blob: bytes,
+) -> tuple[list[bytes], int, int, tuple[int, int, int, int], int] | None:
+    """Parse raw MPEG Layer III frames (excluding ID3 & Xing/VBRI headers) for PyAV-less splice."""
+    if not blob:
+        return None
+    offset = 0
+    if len(blob) >= 10 and blob[:3] == b"ID3":
+        tag_size = (
+            ((blob[6] & 0x7F) << 21)
+            | ((blob[7] & 0x7F) << 14)
+            | ((blob[8] & 0x7F) << 7)
+            | (blob[9] & 0x7F)
+        )
+        offset = min(len(blob), 10 + tag_size)
+    end_limit = len(blob)
+    if end_limit - offset >= 128 and blob[end_limit - 128 : end_limit - 125] == b"TAG":
+        end_limit -= 128
+
+    frames: list[bytes] = []
+    common_sr: int | None = None
+    common_spf: int | None = None
+    template: tuple[int, int, int, int] | None = None
+    template_len = 0
+
+    pos = offset
+    while pos + 4 <= end_limit:
+        b0 = blob[pos]
+        b1 = blob[pos + 1]
+        if b0 != 0xFF or (b1 & 0xE0) != 0xE0:
+            pos += 1
+            continue
+        ver_bits = (b1 >> 3) & 0x03
+        layer_bits = (b1 >> 1) & 0x03
+        if ver_bits == 1 or layer_bits != 1:
+            pos += 1
+            continue
+        b2 = blob[pos + 2]
+        b3 = blob[pos + 3]
+        br_idx = (b2 >> 4) & 0x0F
+        sr_idx = (b2 >> 2) & 0x03
+        padding = (b2 >> 1) & 0x01
+        if br_idx in (0, 15) or sr_idx == 3:
+            pos += 1
+            continue
+        sr_table = _MPEG_SAMPLE_RATES.get(ver_bits)
+        if not sr_table:
+            pos += 1
+            continue
+        sr = sr_table[sr_idx]
+        bitrate_kbps = (
+            _MPEG_BITRATES_V1_L3[br_idx]
+            if ver_bits == 3
+            else _MPEG_BITRATES_V2_L3[br_idx]
+        )
+        if bitrate_kbps <= 0:
+            pos += 1
+            continue
+        spf = 1152 if ver_bits == 3 else 576
+        coeff = 144000 if ver_bits == 3 else 72000
+        frame_len = (coeff * bitrate_kbps) // sr + padding
+        if frame_len < 4 or pos + frame_len > end_limit:
+            break
+        frame_bytes = blob[pos : pos + frame_len]
+        if not frames and (b"Xing" in frame_bytes[:48] or b"Info" in frame_bytes[:48]):
+            pos += frame_len
+            continue
+        if common_sr is None:
+            common_sr = sr
+            common_spf = spf
+        elif common_sr != sr or common_spf != spf:
+            return None
+        frames.append(frame_bytes)
+        if template is None:
+            hdr_b1 = b1 | 0x01  # protection_bit=1 (no CRC word)
+            hdr_b2 = b2 & 0xFD  # padding=0
+            no_pad_len = (coeff * bitrate_kbps) // sr
+            if no_pad_len >= 4:
+                template = (b0, hdr_b1, hdr_b2, b3)
+                template_len = no_pad_len
+        pos += frame_len
+
+    if not frames or common_sr is None or common_spf is None or template is None:
+        return None
+    return frames, common_sr, common_spf, template, template_len
+
+
+def _assemble_mp3_phonics_steps(
+    step_clips: list[tuple[dict[str, Any], CachedTtsHit]],
+) -> tuple[bytes, str, float, list[LocalPhonicsStepTiming]] | None:
+    parsed_steps: list[tuple[dict[str, Any], list[bytes], int, int, bytes]] = []
+    common_sr: int | None = None
+    common_spf: int | None = None
+    for step, hit in step_clips:
+        extracted = _extract_mp3_frames(hit.content)
+        if extracted is None:
+            return None
+        frames, sr, spf, hdr, tmpl_len = extracted
+        if common_sr is None:
+            common_sr = sr
+            common_spf = spf
+        elif common_sr != sr or common_spf != spf:
+            return None
+        silent_frame = bytes(hdr) + (b"\x00" * (tmpl_len - 4))
+        parsed_steps.append((step, frames, sr, spf, silent_frame))
+
+    if not parsed_steps or common_sr is None or common_spf is None:
+        return None
+
+    min_pause_frames = max(1, math.ceil((PEDAGOGICAL_PHONICS_PAUSE_MIN_MS / 1000.0) * common_sr / common_spf))
+    max_pause_frames = max(
+        min_pause_frames,
+        math.floor((PEDAGOGICAL_PHONICS_PAUSE_MAX_MS / 1000.0) * common_sr / common_spf),
+    )
+
+    out_chunks: list[bytes] = []
+    timings: list[LocalPhonicsStepTiming] = []
+    cur_samples = 0
+    for idx, (step, frames, sr, spf, silent_frame) in enumerate(parsed_steps):
+        start_s = round(cur_samples / float(sr), 3)
+        out_chunks.extend(frames)
+        cur_samples += len(frames) * spf
+        end_s = round(max(start_s, cur_samples / float(sr)), 3)
+        timings.append(
+            LocalPhonicsStepTiming(
+                id=str(step.get("id") or f"step_{idx}"),
+                index=idx,
+                start=start_s,
+                end=end_s,
+            )
+        )
+        if idx < len(parsed_steps) - 1:
+            pause_ms = _clamp_pedagogical_pause_ms(step.get("pause_after_ms"))
+            raw_frames = round((pause_ms / 1000.0) * sr / spf)
+            pause_frames = max(min_pause_frames, min(max_pause_frames, raw_frames))
+            out_chunks.append(silent_frame * pause_frames)
+            cur_samples += pause_frames * spf
+
+    total_dur = round(cur_samples / float(sr), 3)
+    return b"".join(out_chunks), "audio/mpeg", total_dur, timings
+
+
+def _assemble_pyav_phonics_steps(
+    step_clips: list[tuple[dict[str, Any], CachedTtsHit]],
+    *,
+    prefer_mp3: bool,
+) -> tuple[bytes, str, float, list[LocalPhonicsStepTiming]] | None:
+    try:
+        import av  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+
+    target_rate: int | None = None
+    decoded_steps: list[tuple[dict[str, Any], bytes, int]] = []
+    try:
+        for step, hit in step_clips:
+            in_buf = BytesIO(hit.content)
+            step_pcm_parts: list[bytes] = []
+            step_samples = 0
+            with av.open(in_buf, mode="r") as in_container:
+                in_stream = next((s for s in in_container.streams if s.type == "audio"), None)
+                if in_stream is None:
+                    return None
+                if target_rate is None:
+                    target_rate = int(getattr(in_stream, "sample_rate", None) or 24000)
+                resampler = av.audio.resampler.AudioResampler(
+                    format="s16",
+                    layout="mono",
+                    rate=target_rate,
+                )
+                for frame in in_container.decode(in_stream):
+                    for resampled in resampler.resample(frame):
+                        plane_bytes = bytes(resampled.planes[0])[: resampled.samples * 2]
+                        if plane_bytes:
+                            step_pcm_parts.append(plane_bytes)
+                            step_samples += resampled.samples
+                for resampled in resampler.resample(None):
+                    plane_bytes = bytes(resampled.planes[0])[: resampled.samples * 2]
+                    if plane_bytes:
+                        step_pcm_parts.append(plane_bytes)
+                        step_samples += resampled.samples
+            if step_samples <= 0:
+                return None
+            decoded_steps.append((step, b"".join(step_pcm_parts), step_samples))
+    except Exception:
+        return None
+
+    if not decoded_steps or not target_rate:
+        return None
+
+    pcm_chunks: list[bytes] = []
+    timings: list[LocalPhonicsStepTiming] = []
+    cur_samples = 0
+    for idx, (step, step_pcm, step_samples) in enumerate(decoded_steps):
+        start_s = round(cur_samples / float(target_rate), 3)
+        pcm_chunks.append(step_pcm)
+        cur_samples += step_samples
+        end_s = round(max(start_s, cur_samples / float(target_rate)), 3)
+        timings.append(
+            LocalPhonicsStepTiming(
+                id=str(step.get("id") or f"step_{idx}"),
+                index=idx,
+                start=start_s,
+                end=end_s,
+            )
+        )
+        if idx < len(decoded_steps) - 1:
+            pause_ms = _clamp_pedagogical_pause_ms(step.get("pause_after_ms"))
+            pause_samples = max(1, int(round(target_rate * (pause_ms / 1000.0))))
+            pcm_chunks.append(b"\x00" * (pause_samples * 2))
+            cur_samples += pause_samples
+
+    combined_pcm = b"".join(pcm_chunks)
+    total_dur = round(cur_samples / float(target_rate), 3)
+
+    if prefer_mp3:
+        try:
+            out_buf = BytesIO()
+            with av.open(out_buf, mode="w", format="mp3") as out_container:
+                out_stream = out_container.add_stream("libmp3lame", rate=target_rate)
+                out_stream.layout = "mono"
+                out_stream.bit_rate = 64_000
+                enc_resampler = av.audio.resampler.AudioResampler(
+                    format="s16p",
+                    layout="mono",
+                    rate=target_rate,
+                )
+                chunk_samples = 1152
+                step_bytes = chunk_samples * 2
+                for pos in range(0, len(combined_pcm), step_bytes):
+                    slice_bytes = combined_pcm[pos : pos + step_bytes]
+                    nsamples = len(slice_bytes) // 2
+                    if nsamples <= 0:
+                        continue
+                    frame = av.AudioFrame(format="s16", layout="mono", samples=nsamples)
+                    frame.rate = target_rate
+                    frame.planes[0].update(slice_bytes)
+                    for rframe in enc_resampler.resample(frame):
+                        for packet in out_stream.encode(rframe):
+                            out_container.mux(packet)
+                for rframe in enc_resampler.resample(None):
+                    for packet in out_stream.encode(rframe):
+                        out_container.mux(packet)
+                for packet in out_stream.encode(None):
+                    out_container.mux(packet)
+            mp3_bytes = out_buf.getvalue()
+            if mp3_bytes:
+                return mp3_bytes, "audio/mpeg", total_dur, timings
+        except Exception:
+            pass
+
+    wav_buf = BytesIO()
+    with wave.open(wav_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(target_rate)
+        wf.writeframes(combined_pcm)
+    return wav_buf.getvalue(), "audio/wav", total_dur, timings
+
+
+def _assemble_atomic_phonics_clips(
+    step_clips: list[tuple[dict[str, Any], CachedTtsHit]],
+    *,
+    accept: str | None = None,
+    audio_format: str | None = None,
+) -> tuple[bytes, str, float, list[LocalPhonicsStepTiming]] | None:
+    if not step_clips:
+        return None
+    detected_types = [
+        detect_audio_content_type(hit.content, hit.content_type)
+        for _step, hit in step_clips
+    ]
+    fmt_clean = (audio_format or "").strip().lower()
+    accept_clean = (accept or "").lower()
+    wants_wav = fmt_clean in {"wav", "audio/wav", "audio/x-wav", "audio/wave"}
+    wants_mp3 = fmt_clean in {"mp3", "audio/mpeg", "audio/mp3"} or (
+        not wants_wav and "audio/mpeg" in accept_clean and "audio/wav" not in accept_clean
+    )
+    all_wav = all(ct == "audio/wav" for ct in detected_types)
+    all_mp3 = all(ct == "audio/mpeg" for ct in detected_types)
+
+    if all_wav and not wants_mp3:
+        wav_res = _assemble_wav_phonics_steps(step_clips)
+        if wav_res is not None:
+            return wav_res
+
+    prefer_mp3 = wants_mp3 or (all_mp3 and not wants_wav)
+    pyav_res = _assemble_pyav_phonics_steps(step_clips, prefer_mp3=prefer_mp3)
+    if pyav_res is not None:
+        return pyav_res
+
+    if all_mp3:
+        mp3_res = _assemble_mp3_phonics_steps(step_clips)
+        if mp3_res is not None:
+            return mp3_res
+
+    if all_wav:
+        return _assemble_wav_phonics_steps(step_clips)
+    return None
+
+
 class VoiceOrchestrator:
     def __init__(
         self,
@@ -694,7 +1106,9 @@ class VoiceOrchestrator:
     def _resolve_elevenlabs_tts_voice(
         self, policy: VoicePolicyContext, requested_voice_id: str
     ) -> str | None:
-        """Allow ElevenLabs TTS ONLY when parent opted into cloud fallback AND gender matches."""
+        """Allow ElevenLabs TTS ONLY when parent opted into cloud fallback, gender matches,
+        and never under English-base fallback voices (Jessica/George) for local_* Vietnamese voices.
+        """
         if not self.elevenlabs.is_configured() or self._is_elevenlabs_tts_in_cooldown():
             return None
         if (
@@ -706,7 +1120,21 @@ class VoiceOrchestrator:
             requested_voice_id,
             explicit_gender=policy.requested_gender,
         )
-        return self.elevenlabs.get_voice_id_for_gender(gender)
+        el_voice_id = self.elevenlabs.get_voice_id_for_gender(gender)
+        if not isinstance(el_voice_id, str) or not el_voice_id.strip():
+            return None
+        clean_el = el_voice_id.strip()
+        if (
+            (requested_voice_id or "").strip().startswith("local_")
+            and clean_el in _PROHIBITED_ENGLISH_ELEVENLABS_VOICE_IDS
+        ):
+            logger.warning(
+                "tts_elevenlabs_blocked_english_voice requested=%s blocked_el=%s",
+                requested_voice_id,
+                clean_el,
+            )
+            return None
+        return clean_el
 
     def _can_use_elevenlabs_stt(self, policy: VoicePolicyContext) -> bool:
         return (
@@ -1443,6 +1871,103 @@ class VoiceOrchestrator:
         self._commit_session_voice_lock(pending_lock)
         return result
 
+    async def _try_assemble_atomic_phonics_from_cache(
+        self,
+        *,
+        steps: list[dict[str, Any]],
+        voice_id: str,
+        speed: float,
+        ctx: VoicePolicyContext,
+        cache_svc: TtsAudioCacheService | None,
+        cache_target: ResolvedCacheTarget | None,
+        background_tasks: Any = None,
+    ) -> LocalPhonicsSpeech | None:
+        if cache_svc is None or not steps:
+            return None
+        if voice_id.startswith("google_") or (
+            voice_id not in CANONICAL_LOCAL_VOICE_IDS and not voice_id.startswith("local_")
+        ):
+            return None
+
+        unit_target = ResolvedCacheTarget(
+            scope="COACHING",
+            owner_parent_id=None,
+            book_id=None,
+            page_id=None,
+            page_revision_id=None,
+            can_store_on_miss=False,
+        )
+
+        step_clips: list[tuple[dict[str, Any], CachedTtsHit]] = []
+        for idx, step in enumerate(steps):
+            raw_spoken = str(step.get("spoken_text") or "").strip()
+            if not raw_spoken:
+                return None
+            unit_spoken = _resolve_phonics_step_unit_spoken(step)
+            raw_lower = canonical_tts_text(raw_spoken).lower()
+
+            candidate_keys: list[tuple[ResolvedCacheTarget, str]] = []
+            if unit_spoken:
+                unit_key = canonical_phonics_unit_key(unit_spoken)
+                if unit_key:
+                    candidate_keys.append((unit_target, unit_key))
+            if raw_lower and raw_lower != unit_spoken:
+                raw_unit_key = canonical_phonics_unit_key(raw_lower)
+                if raw_unit_key:
+                    candidate_keys.append((unit_target, raw_unit_key))
+
+            is_word_step = str(step.get("id") or "").strip().lower() == "word" or (
+                len(steps) > 1 and idx == len(steps) - 1
+            )
+            if is_word_step and cache_target is not None:
+                word_canon = canonical_tts_text(raw_spoken)
+                if word_canon:
+                    candidate_keys.append((cache_target, word_canon))
+                if raw_lower and raw_lower != word_canon:
+                    candidate_keys.append((cache_target, raw_lower))
+
+            hit: CachedTtsHit | None = None
+            for target_for_step, lookup_key in candidate_keys:
+                hit = await cache_svc.lookup_cached_audio(
+                    target=target_for_step,
+                    normalized_text=lookup_key,
+                    voice_id=voice_id,
+                    model_version=None,
+                    preferred_model_version=LOCAL_TTS_MODEL_VERSION,
+                    speed=speed,
+                    accept=ctx.accept,
+                    audio_format=ctx.audio_format,
+                    require_word_timings=False,
+                    background_tasks=background_tasks,
+                )
+                if hit is not None and hit.content:
+                    break
+            if hit is None or not hit.content:
+                return None
+            step_clips.append((step, hit))
+
+        assembled = _assemble_atomic_phonics_clips(
+            step_clips,
+            accept=ctx.accept,
+            audio_format=ctx.audio_format,
+        )
+        if assembled is None:
+            return None
+        audio_bytes, content_type, duration_seconds, timings = assembled
+        return LocalPhonicsSpeech(
+            audio=audio_bytes,
+            content_type=content_type,
+            duration_seconds=duration_seconds,
+            step_timings=timings,
+            resolved_voice_id=voice_id,
+            region=self._voice_region(voice_id),
+            model_version=LOCAL_TTS_MODEL_VERSION,
+            provider="precomputed_cache",
+            cache_hit=True,
+            cache_scope=step_clips[0][1].scope,
+            cached_speed=step_clips[0][1].cached_speed,
+        )
+
     async def synthesize_phonics(
         self,
         *,
@@ -1562,6 +2087,27 @@ class VoiceOrchestrator:
                             cache_scope=hit.scope,
                             cached_speed=hit.cached_speed,
                         )
+
+            if not is_google_voice:
+                assembled_speech = await self._try_assemble_atomic_phonics_from_cache(
+                    steps=steps,
+                    voice_id=voice_id,
+                    speed=speed,
+                    ctx=ctx,
+                    cache_svc=cache_svc,
+                    cache_target=cache_target,
+                    background_tasks=background_tasks,
+                )
+                if assembled_speech is not None:
+                    logger.info(
+                        "tts_phonics_ok provider=precomputed_cache assembled=1 voice=%s steps=%d ms=%.1f session=%s request_id=%s",
+                        voice_id,
+                        len(steps),
+                        (time.perf_counter() - t0) * 1000,
+                        ctx.session_id or "-",
+                        get_request_id(),
+                    )
+                    return assembled_speech
 
             if is_google_voice:
                 speech = await self.google.synthesize_phonics(

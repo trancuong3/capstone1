@@ -17,6 +17,7 @@ const recorder = {
   start: vi.fn(async () => {}),
   stop: vi.fn(async () => new Blob(["recording"], { type: "audio/webm" })),
   cancel: vi.fn(),
+  getStream: () => null,
   getIsSpeaking: () => false,
   audioLevel: 0,
   getQuality: vi.fn(() => ({

@@ -96,21 +96,21 @@ describe("Vietnamese retry recognition", () => {
       shouldAutoStopShortWordCapture({
         elapsedMs: 500,
         speechObserved: true,
-        silenceElapsedMs: 420,
+        silenceElapsedMs: 220,
       }),
     ).toBe(false);
     expect(
       shouldAutoStopShortWordCapture({
         elapsedMs: 420,
         speechObserved: true,
-        silenceElapsedMs: 520,
+        silenceElapsedMs: 280,
       }),
     ).toBe(false);
     expect(
       shouldAutoStopShortWordCapture({
         elapsedMs: 600,
         speechObserved: true,
-        silenceElapsedMs: 520,
+        silenceElapsedMs: 280,
       }),
     ).toBe(true);
   });
