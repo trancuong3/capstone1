@@ -1,0 +1,17 @@
+.agent-library/
+android/
+docs/
+frontend/
+supabase/
+backend/test_*.py
+backend/tests/
+ai/vietocr_v2/
+ai/karaoke_processing/
+karaoke_processing/
+colab-enterprise-dispatcher/
+**/.env
+**/.env.*
+**/*.pt
+**/*.pth
+**/*.onnx
+**/__pycache__/
