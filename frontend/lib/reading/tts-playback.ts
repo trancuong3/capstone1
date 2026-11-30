@@ -3663,6 +3663,9 @@ export class TtsPlayback {
           voice.requestedVoiceId ?? voice.cacheVoiceId,
         );
         const wasmClient = getBrowserWasmTtsClient();
+        // Foreground playback or the engine preloader owns model initialization.
+        // A speculative cue must not start downloading a speech model.
+        if (!wasmClient.isReady(preferredGender) || this.current) return;
         const normalizedSpoken = wordSample
           ? normalizePhonicsSpeechTextForTts(spokenText)
           : normalizeVietnameseSpeechForWasmTts(spokenText);

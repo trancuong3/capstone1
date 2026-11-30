@@ -337,7 +337,7 @@ test("ReadingScreen: Bắc · Trung · Nam selector, local-first Google fallback
   await centralVoiceRadio.click();
   await expect(centralVoiceRadio).toBeChecked();
 
-  await dialog.getByRole("button", { name: "Chậm" }).click();
+  await dialog.getByRole("button", { name: "Chậm", exact: true }).click();
   await expect(dialog).toContainText("0,85×");
 
   await onlineBackupBtn.click();

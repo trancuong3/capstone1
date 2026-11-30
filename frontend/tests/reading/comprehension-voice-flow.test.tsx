@@ -403,7 +403,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     expect(QuizRecognition.instances).toHaveLength(0);
   });
 
-  it("waits 260ms for bare single-letter 'A', cancels on interim speech, and commits cross-segment self-correction 'B'", async () => {
+  it("waits 850ms for bare single-letter 'A', cancels on interim speech, and commits cross-segment self-correction 'B'", async () => {
     vi.useFakeTimers();
     let now = 1_000;
     vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -454,17 +454,17 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     );
     expect(submitAnswer).not.toHaveBeenCalled();
 
-    // Bare single-letter "A" previews A and does NOT submit at 150ms (< 260ms)
+    // Bare single-letter "A" previews A and does NOT submit at 500ms (< 850ms)
     act(() => lastRec().say("A"));
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(500);
     });
     expect(submitAnswer).not.toHaveBeenCalled();
 
-    // New interim speech cancels the 260ms settle timer cleanly
+    // New interim speech cancels the 850ms settle timer cleanly
     act(() => lastRec().sayInterim("à không"));
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(300);
+      await vi.advanceTimersByTimeAsync(500);
     });
     expect(submitAnswer).not.toHaveBeenCalled();
 
@@ -736,7 +736,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     );
   });
 
-  it("dispatches question prompt before prefetching choices A/B/C from index 0 and aborts in-flight prefetch on barge-in", async () => {
+  it("dispatches question prompt before prefetching choices B/C and aborts in-flight prefetch on barge-in", async () => {
     const callOrder: string[] = [];
     let capturedSignal: AbortSignal | undefined;
     let resolveQuestionPlay: () => void = () => undefined;
@@ -788,9 +788,9 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     );
 
     await waitFor(() => expect(callOrder.length).toBeGreaterThanOrEqual(2));
-    // Question prompt MUST be dispatched before Choice A prefetch from index 0
+    // Question prompt MUST be dispatched before Choice B prefetch
     expect(callOrder[0]).toBe("play:Mi cầm gì che mưa?");
-    expect(callOrder[1]).toBe("prefetch:Đáp án A: Chiếc ô");
+    expect(callOrder[1]).toBe("prefetch:Đáp án B: Quả táo");
     expect(capturedSignal).toBeDefined();
     expect(capturedSignal?.aborted).toBe(false);
 

@@ -969,7 +969,9 @@ test("AUTO-DW-02: max attempts advances, voice 'từ tiếp theo'/'dừng luyệ
     page.getByRole("button", { name: "Lưu lại kết quả" }),
   ).toBeVisible({ timeout: 10_000 });
   await page.getByRole("button", { name: "Lưu lại kết quả" }).click();
-  expect(fixtureState.evaluateRequests.length).toBeGreaterThanOrEqual(2);
+  await expect
+    .poll(() => fixtureState.evaluateRequests.length)
+    .toBeGreaterThanOrEqual(2);
   expect(fixtureState.evaluateRequests[1].request_id).toBe(
     fixtureState.evaluateRequests[0].request_id,
   );

@@ -911,8 +911,8 @@ test("Flow 2: Picture Description V4 (AI Teacher modes, scaffolding, voice contr
     page.getByText("Trong khu vườn có những nhân vật hoặc con vật nào?"),
   ).toBeVisible();
 
-  // Verify voice controls (mic start -> live transcript -> stop -> STT transcription)
-  await page.getByRole("button", { name: "Nói bằng Micro" }).click();
+  // Autopilot starts the microphone when the picture session opens.
+  await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toBeVisible();
   await expect(page.getByTestId("live-voice-transcript")).toBeVisible();
   await page.evaluate(() => {
     const win = window as unknown as {

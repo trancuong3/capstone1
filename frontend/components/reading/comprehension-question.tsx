@@ -240,10 +240,6 @@ function resolveBestSpeechAlternative(
     typeof item.onsetAt === "number" && Number.isFinite(item.onsetAt)
       ? item.onsetAt
       : null;
-  const audioEndedAt =
-    typeof item.audioEndedAt === "number" && Number.isFinite(item.audioEndedAt)
-      ? item.audioEndedAt
-      : null;
   const now = performance.now();
 
   if (
@@ -251,7 +247,6 @@ function resolveBestSpeechAlternative(
       text: alts[0].transcript,
       receivedAt: now,
       onsetAt,
-      audioEndedAt,
     }).accept
   ) {
     return { kind: "echo_blocked" };
@@ -270,7 +265,6 @@ function resolveBestSpeechAlternative(
         text: candidate.transcript,
         receivedAt: now,
         onsetAt,
-        audioEndedAt,
       }).accept
     ) {
       continue;
@@ -335,7 +329,7 @@ function hasBrowserAudioOrVoiceApi(): boolean {
 const REMIND_SILENCE_MS = 10_000;
 const SECOND_REMIND_SILENCE_MS = 12_000;
 const MAX_SILENCE_REMINDERS = 2;
-const BARE_LETTER_SETTLE_MS = 260;
+const BARE_LETTER_SETTLE_MS = 850;
 
 function hasQuizVoiceCapabilities(): boolean {
   if (typeof window === "undefined") return false;
@@ -432,9 +426,6 @@ export function ComprehensionQuestion({
 
   const mountedRef = useRef(false);
   const flowGenRef = useRef(0);
-  const listeningGenRef = useRef(0);
-  const isReadingPromptsRef = useRef(false);
-  const armReminderAfterReadRef = useRef<(() => void) | null>(null);
   const playbackSeqRef = useRef(0);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const prefetchAbortRef = useRef<AbortController | null>(null);
@@ -481,9 +472,6 @@ export function ComprehensionQuestion({
   }, []);
 
   const stopVoiceRecognition = useCallback(() => {
-    isReadingPromptsRef.current = false;
-    listeningGenRef.current = 0;
-    armReminderAfterReadRef.current = null;
     clearRemindTimer();
     clearVoiceSettleTimer();
     clearRestartTimer();
@@ -522,9 +510,6 @@ export function ComprehensionQuestion({
     void preloadReadingVoiceEngines();
     const cleanupVoice = () => {
       flowGenRef.current += 1;
-      isReadingPromptsRef.current = false;
-      listeningGenRef.current = 0;
-      armReminderAfterReadRef.current = null;
       prefetchAbortRef.current?.abort();
       prefetchAbortRef.current = null;
       clearRemindTimer();
@@ -635,11 +620,7 @@ export function ComprehensionQuestion({
   );
 
   const startVoiceListenRef = useRef<
-    (
-      value: ComprehensionQuestionViewModelUI,
-      gen: number,
-      options?: { readonly keepReadingPhase?: boolean },
-    ) => void
+    (value: ComprehensionQuestionViewModelUI, gen: number) => void
   >(() => undefined);
   const readQuestionAloudRef = useRef<
     (value: ComprehensionQuestionViewModelUI) => Promise<void>
@@ -927,11 +908,7 @@ export function ComprehensionQuestion({
   );
 
   const startVoiceListen = useCallback(
-    (
-      value: ComprehensionQuestionViewModelUI,
-      gen: number,
-      listenOptions?: { readonly keepReadingPhase?: boolean },
-    ) => {
+    (value: ComprehensionQuestionViewModelUI, gen: number) => {
       if (
         !mountedRef.current ||
         gen !== flowGenRef.current ||
@@ -939,7 +916,6 @@ export function ComprehensionQuestion({
       ) {
         return;
       }
-      listeningGenRef.current = gen;
       const rawCtor = getSpeechRecognitionCtor();
       const freshHealth =
         getVoiceEngineHealthForRouting() ?? getFreshVoiceEngineHealth();
@@ -981,10 +957,7 @@ export function ComprehensionQuestion({
           setVoicePhase("idle");
           return;
         }
-        const keepReading = Boolean(listenOptions?.keepReadingPhase);
         stopVoiceRecognition();
-        isReadingPromptsRef.current = keepReading;
-        listeningGenRef.current = gen;
 
         let rec: BrowserSpeechRecognition;
         try {
@@ -999,9 +972,7 @@ export function ComprehensionQuestion({
         rec.lang = "vi-VN";
         rec.maxAlternatives = QUIZ_MAX_ALTERNATIVES;
         recognitionRef.current = rec;
-        if (!keepReading || !isReadingPromptsRef.current) {
-          setVoicePhase("listening");
-        }
+        setVoicePhase("listening");
 
         let processedUpTo = -1;
         let fatalError = false;
@@ -1040,7 +1011,6 @@ export function ComprehensionQuestion({
 
         const armReminder = () => {
           clearRemindTimer();
-          if (isReadingPromptsRef.current) return;
           if (silenceReminderCountRef.current >= MAX_SILENCE_REMINDERS) return;
           const delayMs =
             silenceReminderCountRef.current === 0
@@ -1073,19 +1043,6 @@ export function ComprehensionQuestion({
           }, delayMs);
         };
 
-        armReminderAfterReadRef.current = () => {
-          if (
-            !mountedRef.current ||
-            gen !== flowGenRef.current ||
-            voicePausedRef.current ||
-            recognitionRef.current !== rec
-          ) {
-            return;
-          }
-          setVoicePhase("listening");
-          armReminder();
-        };
-
         armReminder();
 
         rec.onresult = (event) => {
@@ -1099,33 +1056,13 @@ export function ComprehensionQuestion({
           ) {
             return;
           }
-          // Check interim provisional highlight (EchoGuard-guarded, previews only, NEVER submits!)
+          // Check interim provisional highlight (only previews, NEVER submits!)
           for (let idx = event.results.length - 1; idx >= 0; idx -= 1) {
             const item = event.results[idx];
             if (!item || item.isFinal) continue;
             if (!isItemFencedIn(item)) continue;
             const interimText = item[0]?.transcript?.trim() ?? "";
             if (interimText) {
-              const interimOnset =
-                typeof item.onsetAt === "number" &&
-                Number.isFinite(item.onsetAt)
-                  ? item.onsetAt
-                  : null;
-              const interimAudioEnded =
-                typeof item.audioEndedAt === "number" &&
-                Number.isFinite(item.audioEndedAt)
-                  ? item.audioEndedAt
-                  : null;
-              if (
-                !echoGuard.evaluate({
-                  text: interimText,
-                  receivedAt: performance.now(),
-                  onsetAt: interimOnset,
-                  audioEndedAt: interimAudioEnded,
-                }).accept
-              ) {
-                continue;
-              }
               // Cancel any pending bare-letter settle timer as soon as the child speaks again
               clearVoiceSettleTimer();
               armReminder();
@@ -1246,9 +1183,8 @@ export function ComprehensionQuestion({
                 .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ")
                 .split(/\s+/u)
                 .filter((w) => w && !SETTLE_IGNORED_POLITE.has(w));
-              // Bare single-letter utterance ("A", "A ạ") waits 260ms so cross-segment
+              // Bare single-letter utterance ("A", "A ạ") waits 850ms so cross-segment
               // self-correction ("A" -> "à không, con chọn B") can retract cleanly.
-              // Explicit prefixes ("Đáp án B", "Câu B") settle immediately at 0ms.
               const settleMs =
                 analysis.matchedBy === "letter" && meaningfulWords.length <= 1
                   ? BARE_LETTER_SETTLE_MS
@@ -1423,16 +1359,16 @@ export function ComprehensionQuestion({
       }
 
       // Start the question prompt first so it gets first priority on the local voice
-      // worker (lowest TTFA), then pre-fetch all choices from index 0 in background
-      // with an AbortSignal tied to stopAllVoice() / unmount.
+      // worker (lowest TTFA), then pre-fetch choices B/C/D in background with an
+      // AbortSignal tied to stopAllVoice() / unmount.
       // Never apply teacher-persona rewrite to story questions or answer choices!
       const questionPromise = speakGuarded(value.question.prompt, gen, {
         adaptPersona: false,
       });
 
-      if (value.choices.length > 0) {
-        const prefetchChoices = value.choices.map((choice, offset) => {
-          const letter = choiceLetterForSpeech(choice, offset);
+      if (value.choices.length > 1) {
+        const prefetchChoices = value.choices.slice(1).map((choice, offset) => {
+          const letter = choiceLetterForSpeech(choice, offset + 1);
           return `Đáp án ${letter}: ${choice.label}`;
         });
         const prefetchController = new AbortController();
@@ -1502,19 +1438,10 @@ export function ComprehensionQuestion({
 
       if (!(await questionPromise)) return;
 
-      // Enable EchoGuard-guarded early voice capture once the question stem finishes.
-      isReadingPromptsRef.current = true;
-      if (!voicePausedRef.current) {
-        startVoiceListenRef.current(value, gen, { keepReadingPhase: true });
-      }
-
       for (let i = 0; i < value.choices.length; i += 1) {
         const choice = value.choices[i];
         const letter = choiceLetterForSpeech(choice, i);
-        if (!mountedRef.current || gen !== flowGenRef.current) {
-          isReadingPromptsRef.current = false;
-          return;
-        }
+        if (!mountedRef.current || gen !== flowGenRef.current) return;
         setReadingChoiceId(choice.id);
         const ok = await speakGuarded(
           `Đáp án ${letter}: ${choice.label}`,
@@ -1522,31 +1449,17 @@ export function ComprehensionQuestion({
           { adaptPersona: false },
         );
         if (!ok) {
-          isReadingPromptsRef.current = false;
           if (mountedRef.current) setReadingChoiceId(null);
           return;
         }
       }
 
-      if (!mountedRef.current || gen !== flowGenRef.current) {
-        isReadingPromptsRef.current = false;
-        return;
-      }
+      if (!mountedRef.current || gen !== flowGenRef.current) return;
       setReadingChoiceId(null);
-      if (!(await speakGuarded(prompts.next("quizAskChoice"), gen))) {
-        isReadingPromptsRef.current = false;
-        return;
-      }
+      if (!(await speakGuarded(prompts.next("quizAskChoice"), gen))) return;
 
-      isReadingPromptsRef.current = false;
       if (mountedRef.current && gen === flowGenRef.current) {
-        if (armReminderAfterReadRef.current && recognitionRef.current) {
-          armReminderAfterReadRef.current();
-        } else if (listeningGenRef.current !== gen) {
-          startVoiceListenRef.current(value, gen);
-        } else {
-          setVoicePhase("listening");
-        }
+        startVoiceListenRef.current(value, gen);
       }
     },
     [prompts, sessionId, speakGuarded, speechService, stopAllVoice],
