@@ -530,7 +530,7 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     player.dispose();
   });
 
-  it("unlocks prefetch() into SHARED_WASM_CLAUSE_CACHE at priority 'low' without prepareWordSampleAudio re-encoding", async () => {
+  it("prefetches warm WASM cues at low priority without downloading a cold model or re-encoding samples", async () => {
     vi.stubGlobal("Worker", StubWasmWorker);
     setCachedVoiceEngineHealth(HOSTED_UNCONFIGURED_HEALTH);
     setVoicePolicyPreferences({
@@ -581,15 +581,12 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     };
 
     const prefetcher = new TtsPlayback(speech, studio);
-    // 1. Even before isReady flips true, uncached prompt where shouldSkipBackendTtsForVoice=true pre-warms SHARED_WASM_CLAUSE_CACHE at priority 'low'
     await prefetcher.prefetch("Chào con đọc sách nhé.");
     expect(speech.synthesize).not.toHaveBeenCalled();
-    expect(synthCalls).toEqual([
-      { text: "Chào con đọc sách nhé.", priority: "low", wordSample: false },
-    ]);
+    expect(synthCalls).toEqual([]);
 
-    // 2. Once WASM is warm, wordSample prefetch also pre-populates SHARED_WASM_CLAUSE_CACHE and skips OfflineAudioContext re-encoding
     isReadySpy.mockReturnValue(true);
+    await prefetcher.prefetch("Chào con đọc sách nhé.");
     await prefetcher.prefetch("mèo", { wordSample: true });
     expect(speech.synthesize).not.toHaveBeenCalled();
     expect(prepareSpy).not.toHaveBeenCalled();
