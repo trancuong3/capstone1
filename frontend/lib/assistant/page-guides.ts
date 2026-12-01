@@ -308,11 +308,12 @@ const PAGE_GUIDES: readonly PageGuideConfig[] = [
     promptsVi: [
       "Chuyến Tàu Đọc 5 Phút gồm những chặng nào?",
       "Cần chọn hồ sơ bé trước khi lên tàu không?",
-      "Xem huy hiệu bé đạt được ở đâu?",
+      "Xem tiến bộ đọc của bé ở đâu?",
     ],
     promptsEn: [
       "What steps are inside the 5-Minute Reading Train?",
       "Do I need a selected child profile first?",
+      "Where can I see my child's reading progress?",
     ],
     actions: [
       {
@@ -575,10 +576,12 @@ const PAGE_GUIDES: readonly PageGuideConfig[] = [
     promptsVi: [
       "Trò chơi Mô tả tranh AI hoạt động thế nào?",
       "Micro không nhận giọng khi chơi trò chơi?",
+      "Cách chọn hồ sơ bé trước khi chơi?",
     ],
     promptsEn: [
       "How does AI Picture Description work?",
       "Mic not working during the game?",
+      "How do I select a child profile before playing?",
     ],
     actions: [
       {
