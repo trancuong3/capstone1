@@ -12,7 +12,7 @@ dynamic = ["dependencies"]
 packages = []
 
 [tool.setuptools.dynamic]
-dependencies = { file = ["backend/requirements-web.txt"] }
+dependencies = { file = ["backend/requirements-web-common.txt"] }
 
 [tool.vercel]
 entrypoint = "vercel_api:app"

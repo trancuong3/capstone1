@@ -18,7 +18,14 @@ REPO_ROOT = BACKEND_DIR.parent
 
 class TestWebLightweightStartupAndHealth(unittest.TestCase):
     def test_requirements_web_excludes_heavy_ocr_dependencies(self):
-        web_req = (BACKEND_DIR / "requirements-web.txt").read_text(encoding="utf-8")
+        web_common = (BACKEND_DIR / "requirements-web-common.txt").read_text(
+            encoding="utf-8"
+        )
+        web_entry = (BACKEND_DIR / "requirements-web.txt").read_text(encoding="utf-8")
+        self.assertIn("-r requirements-web-common.txt", web_entry)
+        self.assertIn("pypdfium2==", web_common)
+        self.assertNotIn("pymupdf==", web_common)
+        web_req = web_common + web_entry
         full_req = (BACKEND_DIR / "requirements.txt").read_text(encoding="utf-8")
 
         for forbidden in (
