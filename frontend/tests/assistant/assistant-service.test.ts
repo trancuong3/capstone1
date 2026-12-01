@@ -580,17 +580,9 @@ describe("assistant-service and bandwidth detection", () => {
 
   it("provides contextual guides for new parent/admin routes and enforces 4-way scope + ViRead-only domain guards", () => {
     // New Parent guides
-    const achievementsGuide = resolvePageGuide("/achievements", "vi");
-    expect(achievementsGuide.title).toBe("Vườn Âm Vị & Huy hiệu");
-    expect(achievementsGuide.actions.map((a) => a.href)).toEqual([
-      "/learning-train",
-      "/reports",
-    ]);
-
     const trainGuide = resolvePageGuide("/learning-train", "en");
     expect(trainGuide.title).toBe("5-Minute Reading Train");
     expect(trainGuide.actions.map((a) => a.href)).toEqual([
-      "/achievements",
       "/reading-preparation",
     ]);
 
@@ -699,21 +691,6 @@ describe("assistant-service and bandwidth detection", () => {
       "high",
     );
     expect(greeting.provider_id).toBe("viread_offline_guide");
-
-    const phonemeGarden = resolveOfflineAssistantReply(
-      "Mở Vườn Âm Vị và huy hiệu của bé",
-      "/dashboard",
-      "vi",
-      "high",
-    );
-    expect(phonemeGarden.provider_id).toBe("viread_offline_guide");
-    expect(phonemeGarden.navigation_offer).toEqual(
-      expect.objectContaining({
-        href: "/achievements",
-        requires_child_selection: true,
-        scenario_id: "phoneme_garden_achievements",
-      }),
-    );
 
     const learningTrain = resolveOfflineAssistantReply(
       "Chuyến Tàu Đọc 5 Phút cho bé",

@@ -1,4 +1,4 @@
-"""HTTP routes for Feature #3: Regional Phonetic Profile & Ear-Before-Voice Trainer.
+"""HTTP routes for regional phonetic profiles and alignment.
 
 Mounted at prefix `/dialect` in `backend/app/api/router.py`.
 All endpoints: PARENT_PRIVATE (require_parent_id + child ownership + Cache-Control: private, no-store).
@@ -15,9 +15,6 @@ from app.api.deps import get_db, require_parent_id
 from app.schemas.regional_phonetics import (
     AlignmentEvaluateRequest,
     AlignmentEvaluateResponse,
-    EarTrainer30sResponse,
-    EarTrainerCompleteRequest,
-    EarTrainerCompleteResponse,
     RegionalPhoneticProfileResponse,
     RegionalPhoneticProfileUpdate,
 )
@@ -94,39 +91,3 @@ async def evaluate_alignment(
 ) -> AlignmentEvaluateResponse:
     _apply_no_store(response)
     return await RegionalPhoneticService(db).evaluate_alignment(parent_id, child_id, payload)
-
-
-# ─── Ear Trainer ─────────────────────────────────────────────────────────────
-
-
-@router.get(
-    "/children/{child_id}/ear-trainer-30s",
-    response_model=EarTrainer30sResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Generate 30-second Tai Thính Miệng Xinh ear-before-voice minimal pair drill",
-)
-async def get_ear_trainer_30s(
-    child_id: UUID,
-    response: Response,
-    parent_id: UUID = Depends(require_parent_id),
-    db: AsyncSession = Depends(get_db),
-) -> EarTrainer30sResponse:
-    _apply_no_store(response)
-    return await RegionalPhoneticService(db).get_ear_trainer(parent_id, child_id)
-
-
-@router.post(
-    "/children/{child_id}/ear-trainer-30s/complete",
-    response_model=EarTrainerCompleteResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Record completion of 30-second ear trainer drill",
-)
-async def complete_ear_trainer_30s(
-    child_id: UUID,
-    payload: EarTrainerCompleteRequest,
-    response: Response,
-    parent_id: UUID = Depends(require_parent_id),
-    db: AsyncSession = Depends(get_db),
-) -> EarTrainerCompleteResponse:
-    _apply_no_store(response)
-    return await RegionalPhoneticService(db).complete_ear_trainer(parent_id, child_id, payload)

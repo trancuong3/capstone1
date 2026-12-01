@@ -39,7 +39,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.deps import get_current_parent_id, get_db
-from app.api.router import api_router
+from app.api.routes.phoneme_garden import router as phoneme_garden_router
 from app.models import (
     Book,
     ChildProfile,
@@ -163,7 +163,7 @@ def _build_client(
     actor_holder: dict[str, UUID],
 ) -> TestClient:
     app = FastAPI()
-    app.include_router(api_router)
+    app.include_router(phoneme_garden_router, prefix="/phoneme-garden")
 
     async def _override_db():
         yield _GardenFakeAsyncSession(state)
@@ -488,7 +488,7 @@ class Feat7PhonemeGardenTests(unittest.TestCase):
 
         # Unauthenticated app without auth override -> 401
         raw_app = FastAPI()
-        raw_app.include_router(api_router)
+        raw_app.include_router(phoneme_garden_router, prefix="/phoneme-garden")
         unauth_client = TestClient(raw_app)
         unauth_res = unauth_client.get(
             f"/phoneme-garden/children/{ids['child_a']}/summary"

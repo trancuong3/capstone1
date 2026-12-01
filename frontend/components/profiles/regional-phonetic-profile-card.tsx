@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Ear, Lock, ShieldCheck, Volume2 } from "lucide-react";
+import { CheckCircle2, Lock, ShieldCheck, Volume2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/common/button";
@@ -56,7 +56,6 @@ export interface RegionalPhoneticProfileCardProps {
   readonly service?: RegionalPhoneticService;
   readonly compact?: boolean;
   readonly className?: string;
-  readonly onOpenEarTrainer?: () => void;
   readonly onProfileSaved?: (profile: PhoneticProfile) => void;
 }
 
@@ -67,7 +66,6 @@ export function RegionalPhoneticProfileCard({
   service = defaultRegionalPhoneticService,
   compact = false,
   className,
-  onOpenEarTrainer,
   onProfileSaved,
 }: RegionalPhoneticProfileCardProps) {
   const t = useRegionalDialectTranslations();
@@ -201,21 +199,6 @@ export function RegionalPhoneticProfileCard({
             {t("profileCardSubtitle")}
           </p>
         </div>
-
-        {onOpenEarTrainer ? (
-          <Button
-            className="min-h-11"
-            data-testid="profile-card-open-ear-trainer-btn"
-            fullWidth={false}
-            onClick={onOpenEarTrainer}
-            size="compact"
-            type="button"
-            variant="secondary"
-          >
-            <Ear aria-hidden="true" className="size-4 text-primary" />
-            {t("openEarTrainerFromCard")}
-          </Button>
-        ) : null}
       </div>
 
       {/* 4 Regional Phonetic Profile Options */}

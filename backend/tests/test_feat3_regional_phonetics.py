@@ -25,7 +25,6 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -254,72 +253,13 @@ class Feat3RegionalPhoneticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(helper_out["strict_sgk_accuracy"], round(2 / 3, 4))
         self.assertEqual(helper_out["regional_tolerant_accuracy"], 1.0)
 
-    def test_ear_trainer_30s_generation_weak_category_bias_and_completion(self) -> None:
+    def test_retired_ear_trainer_endpoints_are_unavailable(self) -> None:
         state, ids = _seed_households()
-        actor = {"actor_id": ids["parent_a"]}
-        client = _build_client(state, actor)
+        client = _build_client(state, {"actor_id": ids["parent_a"]})
+        trainer_path = f"/dialect/children/{ids['child_a']}/ear-trainer-30s"
 
-        client.put(
-            f"/dialect/children/{ids['child_a']}/profile",
-            json={"phonetic_profile": "CENTRAL_TOLERANT"},
-        )
-
-        # Mock active weak words so ear trainer biases toward child's struggled categories (`s_x`, `hoi_nga`)
-        with patch(
-            "app.services.regional_phonetics_service.list_active_weak_words_for_child",
-            new=AsyncMock(return_value=["chim sẻ", "ngõ cũ"]),
-        ):
-            res_drill = client.get(f"/dialect/children/{ids['child_a']}/ear-trainer-30s")
-
-        self.assertEqual(res_drill.status_code, 200)
-        self.assertEqual(res_drill.headers.get("cache-control"), "private, no-store")
-        drill = res_drill.json()
-        self.assertEqual(drill["phonetic_profile"], "CENTRAL_TOLERANT")
-        self.assertEqual(drill["total_rounds"], 3)
-        self.assertEqual(drill["duration_seconds"], 30)
-        self.assertEqual(len(drill["rounds"]), 3)
-        categories = [r["phonics_category"] for r in drill["rounds"]]
-        self.assertIn("s_x", categories)
-        self.assertIn("hoi_nga", categories)
-
-        for r in drill["rounds"]:
-            self.assertIn(r["target_word"], r["options"])
-            self.assertIn(r["distractor_word"], r["options"])
-            self.assertEqual(len(r["options"]), 2)
-            self.assertGreaterEqual(len(r["contrastive_keyterms"]), 2)
-            self.assertIn(r["target_word"], r["contrastive_keyterms"])
-
-        # Complete via STT-free Phase A calm tap fallback
-        res_calm = client.post(
-            f"/dialect/children/{ids['child_a']}/ear-trainer-30s/complete",
-            json={
-                "rounds_attempted": 3,
-                "rounds_correct": 3,
-                "phase_b_spoken": False,
-                "practiced_words": [r["target_word"] for r in drill["rounds"]],
-            },
-        )
-        self.assertEqual(res_calm.status_code, 200)
-        self.assertEqual(res_calm.headers.get("cache-control"), "private, no-store")
-        calm_body = res_calm.json()
-        self.assertEqual(calm_body["accuracy"], 1.0)
-        self.assertEqual(calm_body["completion_mode"], "CALM_TAP")
-        self.assertEqual(calm_body["xp_earned"], 30)
-
-        # Complete with optional Phase B spoken echo
-        res_voice = client.post(
-            f"/dialect/children/{ids['child_a']}/ear-trainer-30s/complete",
-            json={
-                "rounds_attempted": 3,
-                "rounds_correct": 2,
-                "phase_b_spoken": True,
-            },
-        )
-        self.assertEqual(res_voice.status_code, 200)
-        voice_body = res_voice.json()
-        self.assertAlmostEqual(voice_body["accuracy"], round(2 / 3, 4))
-        self.assertEqual(voice_body["completion_mode"], "VOICE_ECHO")
-        self.assertEqual(voice_body["xp_earned"], 25)
+        self.assertEqual(client.get(trainer_path).status_code, 404)
+        self.assertEqual(client.post(f"{trainer_path}/complete", json={}).status_code, 404)
 
     def test_cross_parent_403_and_missing_child_404_isolation(self) -> None:
         state, ids = _seed_households()
@@ -345,24 +285,9 @@ class Feat3RegionalPhoneticsTests(unittest.IsolatedAsyncioTestCase):
             ).status_code,
             403,
         )
-        self.assertEqual(
-            client.get(f"/dialect/children/{other_child}/ear-trainer-30s").status_code,
-            403,
-        )
-        self.assertEqual(
-            client.post(
-                f"/dialect/children/{other_child}/ear-trainer-30s/complete",
-                json={"rounds_attempted": 3, "rounds_correct": 2, "phase_b_spoken": False},
-            ).status_code,
-            403,
-        )
 
         # Missing child -> 404
         self.assertEqual(client.get(f"/dialect/children/{missing_child}/profile").status_code, 404)
-        self.assertEqual(
-            client.get(f"/dialect/children/{missing_child}/ear-trainer-30s").status_code,
-            404,
-        )
 
 
 if __name__ == "__main__":
