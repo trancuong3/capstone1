@@ -765,7 +765,6 @@ class AssistantApiRouteTests(unittest.TestCase):
             "/entertainment/sentence-shooter",
             "/entertainment/picture-description",
             "/karaoke",
-            "/achievements",
             "/learning-train",
         }
         non_gated_routes = {
@@ -814,6 +813,7 @@ class AssistantApiRouteTests(unittest.TestCase):
                 )
 
         self.assertTrue(child_gated_routes.issubset(seen_hrefs))
+        self.assertNotIn("/achievements", seen_hrefs)
         self.assertTrue(non_gated_routes.issubset(seen_hrefs))
 
     def test_resolve_navigation_offer_child_gate_and_public_scope_isolation(self) -> None:
@@ -1147,7 +1147,6 @@ class AssistantApiRouteTests(unittest.TestCase):
 
     def test_full_parent_and_admin_kb_and_context_coverage(self) -> None:
         parent_queries = [
-            ("Vườn Âm Vị & Huy hiệu và Hộ chiếu Tem Đọc Sách ở đâu?", "/achievements", "achievements_phoneme_garden"),
             ("Chuyến Tàu Đọc 5 Phút gồm những toa nào?", "/learning-train", "learning_train_daily_practice"),
             ("Family StoryWeaver và Huy hiệu Độ đọc Tiếng Việt hoạt động sao?", "/my-books", "family_storyweaver_and_readability"),
             ("Đọc đôi Duet Reading và WASM ngoại tuyến + đếm ngược tức thì?", "/reading/s1", "duet_reading_wasm_countdown"),
@@ -1158,13 +1157,6 @@ class AssistantApiRouteTests(unittest.TestCase):
             matches = retrieve_kb_matches(query, role_scope="parent", current_path=path)
             self.assertTrue(matches, msg=f"No parent KB matches for: {query}")
             self.assertIn(expected_id, [m.article.id for m in matches])
-
-        # Child-gated offers for /achievements and /learning-train
-        ach_offer = resolve_navigation_offer("Mở Vườn Âm Vị & Huy hiệu", role_scope="parent", current_path="/dashboard")
-        self.assertIsNotNone(ach_offer)
-        assert ach_offer is not None
-        self.assertEqual(ach_offer.href, "/achievements")
-        self.assertTrue(ach_offer.requires_child_selection)
 
         train_offer = resolve_navigation_offer("Mở Chuyến Tàu Đọc 5 Phút", role_scope="parent", current_path="/dashboard")
         self.assertIsNotNone(train_offer)

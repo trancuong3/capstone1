@@ -7,8 +7,6 @@ import {
   BookOpen,
   Brain,
   Coffee,
-  Ear,
-  Flower2,
   HelpCircle,
   Mic,
   Music2,
@@ -34,7 +32,6 @@ import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { ToyCannon } from "@/components/entertainment/sentence-shooter/toy-cannon";
-import { TaiThinhEarTrainerModal } from "@/components/entertainment/tai-thinh-ear-trainer-modal";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
 import {
   AppStoreContext,
@@ -51,10 +48,6 @@ import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child"
 import { createAdaptiveLearningService } from "@/lib/api/adaptive-learning-service";
 import { createChildService } from "@/lib/api/child-service";
 import {
-  createRegionalPhoneticService,
-  type RegionalPhoneticService,
-} from "@/lib/api/regional-phonetics-service";
-import {
   createVocabularyNotebookService,
   type VocabularyNotebookListDTO,
   type VocabularyNotebookService,
@@ -64,8 +57,6 @@ import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { preloadReadingVoiceEngines } from "@/lib/reading/voice-preloader";
 import { cn } from "@/lib/utils/cn";
-import { usePhonemeGardenTranslations } from "@/messages/features/phoneme_garden";
-import { useRegionalDialectTranslations } from "@/messages/features/regional_dialect";
 import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
 import type {
   CrossGameRecommendationDTO,
@@ -79,7 +70,6 @@ const ONBOARDING_STORAGE_KEY = "viread:entertainment-v4-onboarding-done";
 interface Props {
   readonly initialRecommendations?: EntertainmentRecommendationsDTO | null;
   readonly vocabularyService?: VocabularyNotebookService;
-  readonly regionalPhoneticService?: RegionalPhoneticService;
 }
 
 function ViReadMascot({ reducedMotion }: { readonly reducedMotion: boolean }) {
@@ -230,22 +220,14 @@ function HubSelectedChildSync({
 export function EntertainmentScreen({
   initialRecommendations = null,
   vocabularyService,
-  regionalPhoneticService,
 }: Props = {}) {
   const isMobile = useIsMobileViewport();
   const tRaw = useTranslations("entertainment");
   const tGlossary = useWordGlossaryTranslations();
-  const tDialect = useRegionalDialectTranslations();
-  const tGarden = usePhonemeGardenTranslations();
   const resolvedVocabService = useMemo(
     () => vocabularyService ?? createVocabularyNotebookService(),
     [vocabularyService],
   );
-  const resolvedDialectService = useMemo(
-    () => regionalPhoneticService ?? createRegionalPhoneticService(),
-    [regionalPhoneticService],
-  );
-  const [earTrainerOpen, setEarTrainerOpen] = useState(false);
   const teacherPersona = useTeacherPersona();
   const t = useCallback(
     (
@@ -789,22 +771,6 @@ export function EntertainmentScreen({
                   : tGlossary("hubNotebookButtonEmpty")}
               </Button>
             ) : null}
-            {activeChildId ? (
-              <ButtonLink
-                className="min-h-11 sm:min-h-12 sm:px-4"
-                data-testid="hub-open-phoneme-garden-link"
-                fullWidth={false}
-                href={`/achievements?childId=${encodeURIComponent(activeChildId)}`}
-                size={isMobile ? "touch" : "compact"}
-                variant="secondary"
-              >
-                <Flower2
-                  aria-hidden="true"
-                  className="size-4 text-emerald-700"
-                />
-                {tGarden("hubHeaderBadge")}
-              </ButtonLink>
-            ) : null}
             <Button
               className="min-h-11 sm:min-h-12 sm:px-4"
               fullWidth={false}
@@ -1017,37 +983,6 @@ export function EntertainmentScreen({
         sourceSurface="entertainment"
       />
 
-      {activeChildId ? (
-        <aside
-          aria-label={tDialect("entertainmentCardTitle")}
-          className="flex flex-col justify-between gap-3 rounded-card border border-sky-200/90 bg-gradient-to-r from-sky-50/85 via-white to-amber-50/75 p-4 shadow-xs sm:flex-row sm:items-center sm:p-5"
-          data-testid="hub-tai-thinh-card"
-        >
-          <div className="min-w-0 flex-1 space-y-1">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-0.5 text-xs font-extrabold text-sky-900 shadow-xs">
-              <Ear aria-hidden="true" className="size-3.5 text-primary" />
-              {tDialect("entertainmentCardBadge")}
-            </span>
-            <h3 className="text-base font-extrabold text-ink sm:text-lg">
-              {tDialect("entertainmentCardTitle")}
-            </h3>
-            <p className="text-xs leading-relaxed text-muted sm:text-sm">
-              {tDialect("entertainmentCardDesc")}
-            </p>
-          </div>
-          <Button
-            className="min-h-12 w-full shrink-0 sm:w-auto"
-            data-testid="hub-open-tai-thinh-btn"
-            fullWidth={false}
-            onClick={() => setEarTrainerOpen(true)}
-            size={isMobile ? "touch" : "compact"}
-            type="button"
-          >
-            <Ear aria-hidden="true" className="size-4" />
-            {tDialect("entertainmentCardCta")}
-          </Button>
-        </aside>
-      ) : null}
       {/* 4 Child-First Play & Learn Zones */}
       {isMobile ? (
         <ul className="m-0 flex list-none flex-col gap-4 p-0">
@@ -1702,26 +1637,16 @@ export function EntertainmentScreen({
       ) : null}
 
       {activeChildId ? (
-        <>
-          <VocabularyNotebookDrawer
-            childAlias={profileBadgeAlias}
-            childId={activeChildId}
-            initialNotebook={activeChildNotebook}
-            onClose={() => setNotebookDrawerOpen(false)}
-            onNotebookChange={setNotebookData}
-            open={notebookDrawerOpen}
-            service={resolvedVocabService}
-            speechPlayer={speechPlayer}
-          />
-          <TaiThinhEarTrainerModal
-            childAlias={profileBadgeAlias}
-            childId={activeChildId}
-            isOpen={earTrainerOpen}
-            onClose={() => setEarTrainerOpen(false)}
-            service={resolvedDialectService}
-            speechPlayer={speechPlayer}
-          />
-        </>
+        <VocabularyNotebookDrawer
+          childAlias={profileBadgeAlias}
+          childId={activeChildId}
+          initialNotebook={activeChildNotebook}
+          onClose={() => setNotebookDrawerOpen(false)}
+          onNotebookChange={setNotebookData}
+          open={notebookDrawerOpen}
+          service={resolvedVocabService}
+          speechPlayer={speechPlayer}
+        />
       ) : null}
 
       {/* Healthy Natural Break Cue (Anti-Addiction, Zero Dark Patterns) */}

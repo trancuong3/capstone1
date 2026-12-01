@@ -112,7 +112,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "ViRead (ReadAlong Vision) helps parents and Grade 1–5 children practice Vietnamese reading:\n"
             "• Curated books with grade readability badges plus paper book camera scanning.\n"
             "• Word-by-word read-aloud with speech recognition, model TTS voice, 5-Minute Reading Train, and AI Tutor quizzes.\n"
-            "• Progress analytics, Phoneme Garden badges, email reminders, and language games.\n"
+            "• Progress analytics, email reminders, and language games.\n"
             "Sign in (/login) or Register (/register) to start your family workspace."
         ),
         detailed_answer_en=(
@@ -120,7 +120,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "1. Register a parent account at /register and add separate profiles per child (Grades 1–5).\n"
             "2. Browse graded books or digitize family books via Book Scanner and Family StoryWeaver.\n"
             "3. Practice read-aloud sessions with speech recognition, model TTS voices, Duet Reading, and AI Tutor comprehension checks.\n"
-            "4. Track analytics, Milestone Certificates, Phoneme Garden achievements, and kids language games.\n"
+            "4. Track analytics, Milestone Certificates, and kids language games.\n"
             "Sign in (/login) or create an account (/register) to begin."
         ),
         actions=(
@@ -492,28 +492,28 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "ViRead đồng hành cùng ba mẹ và bé tiểu học (lớp 1–5) luyện đọc tiếng Việt:\n"
             "• Chọn sách có huy hiệu độ đọc theo lớp hoặc tự tạo/quét sách gia đình tại Sách của tôi (/my-books) & Quét sách (/book-scanner).\n"
             "• Bé đọc to theo từng từ (hỗ trợ Đọc đôi cùng ba mẹ, WASM ngoại tuyến, AI Tutor đọc hiểu) hoặc luyện nhanh trên Chuyến Tàu Đọc 5 Phút (/learning-train).\n"
-            "• Theo dõi Tiến bộ (/reports), Vườn Âm Vị & Huy hiệu (/achievements), Từ cần luyện, nhắc đọc qua email và Góc giải trí (/entertainment)."
+            "• Theo dõi Tiến bộ (/reports), Từ cần luyện, nhắc đọc qua email và Góc giải trí (/entertainment)."
         ),
         detailed_answer_vi=(
             "ViRead (ReadAlong Vision) là nền tảng luyện đọc tiếng Việt dành cho gia đình có bé từ lớp 1 đến lớp 5:\n"
             "1. Tạo hồ sơ bé (/children) theo từng lớp để lưu tủ sách, huy hiệu và tiến độ riêng.\n"
             "2. Chọn sách ở mục Sách (/books) có đánh giá độ đọc tiếng Việt, quét sách giấy (/book-scanner) hoặc sáng tác truyện Family StoryWeaver tại Sách của tôi (/my-books).\n"
             "3. Cho bé vào buổi đọc tương tác (/reading-preparation → /reading) với nhận diện giọng nói (gồm WASM ngoại tuyến), giọng đọc mẫu AI Teacher Persona, Đọc đôi (Duet Reading) và câu hỏi đọc hiểu AI Tutor.\n"
-            "4. Ôn nhanh mỗi ngày qua Chuyến Tàu Đọc 5 Phút (/learning-train), xem Báo cáo Tiến bộ (/reports), Chứng nhận cột mốc, Vườn Âm Vị (/achievements) và đặt lịch email tại Quản lý đọc (/reading-management).\n"
+            "4. Ôn nhanh mỗi ngày qua Chuyến Tàu Đọc 5 Phút (/learning-train), xem Báo cáo Tiến bộ (/reports), Chứng nhận cột mốc và đặt lịch email tại Quản lý đọc (/reading-management).\n"
             "5. Mở rộng vốn từ qua Góc giải trí (/entertainment): Karaoke đồng dao (/karaoke), Memory Game, Ghép câu và Mô tả tranh AI."
         ),
         short_answer_en=(
             "ViRead helps parents and Grade 1–5 children practice Vietnamese reading:\n"
             "• Pick graded books or scan/weave family stories in My Books (/my-books) & Book Scanner (/book-scanner).\n"
             "• Read aloud with speech recognition (including offline WASM), Duet Reading, 5-Minute Reading Train (/learning-train), and AI Tutor quizzes.\n"
-            "• Track Progress (/reports), Phoneme Garden (/achievements), Difficult Words, email reminders, and Entertainment games (/entertainment)."
+            "• Track Progress (/reports), Difficult Words, email reminders, and Entertainment games (/entertainment)."
         ),
         detailed_answer_en=(
             "ViRead (ReadAlong Vision) is a family reading companion for Grade 1–5 learners:\n"
             "1. Create separate child profiles (/children) by grade.\n"
             "2. Browse graded Books (/books), scan paper pages (/book-scanner), or create custom Family StoryWeaver books in My Books (/my-books).\n"
             "3. Run guided sessions (/reading-preparation → /reading) with speech recognition (including on-device WASM), AI Teacher Voice Persona, Duet Reading, and AI Tutor comprehension checks.\n"
-            "4. Practice daily with the 5-Minute Reading Train (/learning-train), review Progress Reports (/reports), Milestone Certificates, Phoneme Garden (/achievements), and Reading Management (/reading-management).\n"
+            "4. Practice daily with the 5-Minute Reading Train (/learning-train), review Progress Reports (/reports), Milestone Certificates, and Reading Management (/reading-management).\n"
             "5. Enjoy Entertainment (/entertainment): Kids Karaoke (/karaoke), Memory Game, Sentence Shooter, and Picture Description."
         ),
         actions=(
@@ -528,7 +528,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
         followups_en=(
             "How do I create a child profile?",
-            "What are 5-Minute Reading Train and Phoneme Garden?",
+            "How does the 5-Minute Reading Train work?",
             "How do I scan a book or use Family StoryWeaver?",
         ),
     ),
@@ -2035,63 +2035,6 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
     ),
     KbArticle(
-        id="achievements_phoneme_garden",
-        title_vi="Vườn Âm Vị & Huy hiệu + Hộ chiếu Tem Đọc Sách",
-        title_en="Phoneme Garden, Badges & Book Stamp Passport",
-        scopes=_PARENT_ONLY,
-        route_prefixes=("/achievements", "/dashboard"),
-        keywords=(
-            "vuon am vi",
-            "huy hieu",
-            "ho chieu doc sach",
-            "ho chieu tem",
-            "tem doc sach",
-            "thanh tich",
-            "chuoi ngay doc",
-            "achievements",
-            "phoneme garden",
-            "badges",
-            "passport",
-            "book stamp",
-        ),
-        short_answer_vi=(
-            "Vườn Âm Vị & Huy hiệu (/achievements — cần chọn hồ sơ bé trước):\n"
-            "• Theo dõi từng âm/vần tiếng Việt bé đã làm chủ dưới dạng những bông hoa nở trong Vườn Âm Vị.\n"
-            "• Mở Hộ chiếu Tem Đọc Sách để xem tem thưởng theo chuỗi ngày đọc đều đặn, mục tiêu tuần và lời nhắn động viên bằng giọng ba mẹ."
-        ),
-        detailed_answer_vi=(
-            "Khám phá Vườn Âm Vị & Huy hiệu (/achievements) dành riêng cho từng bé (nhớ chọn hồ sơ bé trước):\n"
-            "1. Vườn Âm Vị (Phoneme Garden): thống kê mức độ thuần thục các âm, vần, thanh điệu tiếng Việt qua các buổi đọc và luyện từ khó của bé.\n"
-            "2. Hộ chiếu Tem Đọc Sách (Reading Passport): lưu các con dấu cột mốc đọc sách lành mạnh theo chuỗi ngày đọc & mục tiêu tuần (không gây nghiện).\n"
-            "3. Huy hiệu thành tích & ghi nhận nỗ lực giúp bé hứng thú duy trì thói quen đọc mỗi ngày."
-        ),
-        short_answer_en=(
-            "Phoneme Garden & Badges (/achievements — select a child profile first):\n"
-            "• Watch your child's mastered Vietnamese phonemes bloom inside the Phoneme Garden.\n"
-            "• Open the Book Stamp Passport to see healthy reading-streak stamps and milestone badges."
-        ),
-        detailed_answer_en=(
-            "Inside Phoneme Garden & Achievements (/achievements, requires an active child profile):\n"
-            "1. Phoneme Garden tracks Vietnamese sound, rhyme, and tone mastery from reading sessions.\n"
-            "2. Book Stamp Passport awards intrinsic stamps for consistent reading streaks and completed weekly goals.\n"
-            "3. Every garden and badge collection is tracked independently per child."
-        ),
-        actions=(
-            KbAction("Mở Vườn Âm Vị & Huy hiệu", "Open Achievements", "/achievements"),
-            KbAction("Chuyến Tàu Đọc 5 Phút", "5-Min Reading Train", "/learning-train"),
-        ),
-        followups_vi=(
-            "Chuyến Tàu Đọc 5 Phút hoạt động thế nào?",
-            "Làm sao tải Chứng nhận cột mốc cho bé?",
-            "Tại sao phải chọn hồ sơ bé trước khi mở trang này?",
-        ),
-        followups_en=(
-            "How does the 5-Minute Reading Train work?",
-            "How do I download Milestone Certificates?",
-            "Why must I select a child profile first?",
-        ),
-    ),
-    KbArticle(
         id="learning_train_daily_practice",
         title_vi="Chuyến Tàu Đọc 5 Phút hàng ngày",
         title_en="Daily 5-Minute Reading Train",
@@ -2118,7 +2061,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "Chuyến Tàu Đọc 5 Phút (/learning-train) giúp bé duy trì nhịp đọc đều đặn ngay cả những ngày bận rộn (cần chọn hồ sơ bé trước):\n"
             "1. Tự động cá nhân hóa theo trình độ và các từ bé từng vấp.\n"
             "2. Gồm 3 toa ngắn: Toa 1 (âm/vần & từ mục tiêu), Toa 2 (đọc cụm câu theo nhịp + kiểm tra micro), Toa 3 (ghép câu hoàn chỉnh).\n"
-            "3. Đồng bộ giọng Cô/Thầy AI (Teacher Persona) và ghi nhận trực tiếp vào chuỗi ngày đọc & Vườn Âm Vị (/achievements)."
+            "3. Đồng bộ giọng Cô/Thầy AI (Teacher Persona) và ghi nhận trực tiếp vào chuỗi ngày đọc."
         ),
         short_answer_en=(
             "The 5-Minute Reading Train (/learning-train — select a child first) is a 3-car daily adaptive workout:\n"
@@ -2130,11 +2073,10 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "How the 5-Minute Reading Train (/learning-train) works (requires an active child profile):\n"
             "1. Adapts automatically to your child's grade and recent difficult words.\n"
             "2. Runs through 3 focused cars: sounds/words, rhythmic phrase reading, and sentence building.\n"
-            "3. Syncs with your chosen AI Teacher Voice Persona and updates streaks and Phoneme Garden (/achievements)."
+            "3. Syncs with your chosen AI Teacher Voice Persona and updates streaks."
         ),
         actions=(
             KbAction("Mở Chuyến Tàu Đọc 5 Phút", "Open Reading Train", "/learning-train"),
-            KbAction("Vườn Âm Vị & Huy hiệu", "Phoneme Garden", "/achievements"),
         ),
         followups_vi=(
             "Vườn Âm Vị & Huy hiệu xem ở đâu?",
@@ -2142,7 +2084,6 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "Làm sao đặt lịch nhắc đọc hàng tuần?",
         ),
         followups_en=(
-            "Where is Phoneme Garden?",
             "How do I switch AI Teacher Voice Persona?",
             "How do I schedule weekly reading reminders?",
         ),
@@ -2308,7 +2249,6 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "Cách đổi mật khẩu tài khoản ViRead?",
         ),
         followups_en=(
-            "Where is Phoneme Garden?",
             "How do I view detailed session reports?",
             "How do I change my ViRead password?",
         ),
@@ -2348,7 +2288,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         detailed_answer_en=(
             "ViRead Android APK tips:\n"
             "1. Open Android Settings → Apps → ViRead → Permissions and allow Microphone & Camera.\n"
-            "2. Use the compact header child switcher before entering Books, Scanner, Reading Train, or Achievements.\n"
+            "2. Use the compact header child switcher before entering Books, Scanner, or Reading Train.\n"
             "3. Switch the assistant to Data Saver mode when on slow mobile connections."
         ),
         actions=(
@@ -2932,28 +2872,6 @@ PAGE_CONTEXT_SPECS: tuple[PageContextSpec, ...] = (
         ),
     ),
     PageContextSpec(
-        prefix="/achievements",
-        scopes=_PARENT_ONLY,
-        title_vi="Vườn Âm Vị & Huy hiệu",
-        title_en="Phoneme Garden & Achievements",
-        greeting_vi="Cùng xem các bông hoa âm vị đã nở, huy hiệu và Hộ chiếu Tem Đọc Sách của bé nhé!",
-        greeting_en="Explore your child's blooming Phoneme Garden, badges, and Book Stamp Passport!",
-        prompts_vi=(
-            "Vườn Âm Vị & Hộ chiếu Tem Đọc Sách hoạt động thế nào?",
-            "Chuyến Tàu Đọc 5 Phút giúp bé luyện gì mỗi ngày?",
-            "Làm sao tải Chứng nhận cột mốc cho bé?",
-        ),
-        prompts_en=(
-            "How do Phoneme Garden & Book Stamp Passport work?",
-            "How does the 5-Minute Reading Train work?",
-            "How do I download Milestone Certificates?",
-        ),
-        actions=(
-            KbAction("Chuyến Tàu Đọc 5 Phút", "5-Min Reading Train", "/learning-train"),
-            KbAction("Xem Tiến bộ", "View Progress", "/reports"),
-        ),
-    ),
-    PageContextSpec(
         prefix="/learning-train",
         scopes=_PARENT_ONLY,
         title_vi="Chuyến Tàu Đọc 5 Phút",
@@ -2962,16 +2880,13 @@ PAGE_CONTEXT_SPECS: tuple[PageContextSpec, ...] = (
         greeting_en="Ready for today's 3-car 5-Minute Reading Train with your AI Teacher!",
         prompts_vi=(
             "Chuyến Tàu Đọc 5 Phút gồm 3 toa luyện gì?",
-            "Vườn Âm Vị & Huy hiệu lưu kết quả ở đâu?",
             "Đổi giọng Cô giáo / Thầy giáo AI ở đâu?",
         ),
         prompts_en=(
             "What are the 3 cars in the 5-Minute Reading Train?",
-            "Where are Phoneme Garden & badges saved?",
             "How do I change AI Teacher Voice Persona?",
         ),
         actions=(
-            KbAction("Vườn Âm Vị & Huy hiệu", "Achievements", "/achievements"),
             KbAction("Chuẩn bị buổi đọc", "Reading Prep", "/reading-preparation"),
         ),
     ),
@@ -3672,7 +3587,7 @@ _DEFAULT_PARENT_CONTEXT = PageContextSpec(
     ),
     prompts_en=(
         "How do I start a reading session?",
-        "What are 5-Minute Reading Train and Phoneme Garden?",
+        "How does the 5-Minute Reading Train work?",
         "How do I fix microphone issues?",
     ),
     actions=(
@@ -4627,7 +4542,7 @@ def format_off_topic_reply(
         if use_en:
             reply = (
                 "I specialize exclusively in ViRead! I can guide you on child profiles, graded books, scanning paper books, "
-                "5-Minute Reading Train, Phoneme Garden, Duet Reading, progress reports, difficult words, reminders, and kids games."
+                "5-Minute Reading Train, Duet Reading, progress reports, difficult words, reminders, and kids games."
             )
         else:
             reply = (
@@ -4860,25 +4775,6 @@ _NAV_RULES: tuple[_NavRule, ...] = (
         reason_en="View, switch, and manage your child profiles.",
         requires_child_selection=False,
         scenario_id="child_selection_gate_and_switching",
-    ),
-    _NavRule(
-        href="/achievements",
-        phrases=(
-            "vuon am vi",
-            "huy hieu",
-            "ho chieu doc sach",
-            "ho chieu tem",
-            "tem doc sach",
-            "phoneme garden",
-            "achievements",
-            "book stamp",
-        ),
-        label_vi="Đi đến Vườn Âm Vị & Huy hiệu",
-        label_en="Go to Phoneme Garden & Badges",
-        reason_vi="Xem các bông hoa âm vị đã nở, huy hiệu và Hộ chiếu Tem Đọc Sách của bé.",
-        reason_en="Explore your child's Phoneme Garden, badges, and reading passport.",
-        requires_child_selection=True,
-        scenario_id="achievements_phoneme_garden",
     ),
     _NavRule(
         href="/learning-train",
@@ -5528,7 +5424,7 @@ def format_kb_answer(
             reply = (
                 (
                     "I'm the ViRead Support Assistant. I can help with child profiles, graded books & Family StoryWeaver, "
-                    "Book Scanner, 5-Minute Reading Train, Phoneme Garden, Duet Reading, progress reports, difficult words, reminders, and games."
+                    "Book Scanner, 5-Minute Reading Train, Duet Reading, progress reports, difficult words, reminders, and games."
                 )
                 if use_en
                 else (

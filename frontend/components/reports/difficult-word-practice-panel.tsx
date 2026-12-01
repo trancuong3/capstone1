@@ -6,7 +6,6 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
-  Ear,
   Mic,
   Pause,
   Play,
@@ -21,9 +20,7 @@ import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { StatusMessage } from "@/components/common/status-message";
-import { TaiThinhEarTrainerModal } from "@/components/entertainment/tai-thinh-ear-trainer-modal";
 import { RegionalPhoneticProfileCard } from "@/components/profiles/regional-phonetic-profile-card";
-import { CreateMicroStoryModal } from "@/components/reports/create-micro-story-modal";
 import { PhonicsLessonCard } from "@/components/reading/phonics-lesson-card";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
@@ -39,7 +36,6 @@ import { translateMessage } from "@/lib/i18n/formatter";
 import { normalizeLocale, type SupportedLocale } from "@/lib/i18n/locales";
 import { readLocaleCookie } from "@/lib/i18n/persistence";
 import { getCachedLocaleMessages } from "@/messages/loader";
-import { useMicroStoryTranslations } from "@/messages/features/micro_story";
 import { useRegionalDialectTranslations } from "@/messages/features/regional_dialect";
 import { viMessages } from "@/messages/vi";
 import { prepareShortWordAudio } from "@/lib/reading/short-word-audio";
@@ -350,10 +346,7 @@ export function DifficultWordPracticePanel({
   const { formatDateTime } = useI18n();
   const t = useTranslations("difficultWords");
   const tCommon = useTranslations("common");
-  const tMicroStory = useMicroStoryTranslations();
   const tDialect = useRegionalDialectTranslations();
-  const [showMicroStoryModal, setShowMicroStoryModal] = useState(false);
-  const [showEarTrainerModal, setShowEarTrainerModal] = useState(false);
   const { difficultWordService } = useReportServices();
   const teacherPersona = useTeacherPersona();
   const speechService = useMemo(() => createSpeechService(), []);
@@ -2926,38 +2919,6 @@ export function DifficultWordPracticePanel({
           {t("practice.listenSample")}
         </Button>
 
-        <Button
-          className="min-h-14 rounded-2xl sm:w-auto"
-          data-testid="practice-open-micro-story-cta"
-          disabled={isBusyActive}
-          onClick={() => {
-            flowGenerationRef.current += 1;
-            cleanupRef.current();
-            setFlowState("IDLE");
-            setShowMicroStoryModal(true);
-          }}
-          variant="secondary"
-        >
-          <Sparkles aria-hidden="true" className="size-4 text-primary" />
-          {tMicroStory("ctaButton")}
-        </Button>
-
-        <Button
-          className="min-h-14 rounded-2xl sm:w-auto"
-          data-testid="practice-open-tai-thinh-cta"
-          disabled={isBusyActive}
-          onClick={() => {
-            flowGenerationRef.current += 1;
-            cleanupRef.current();
-            setFlowState("IDLE");
-            setShowEarTrainerModal(true);
-          }}
-          variant="secondary"
-        >
-          <Ear aria-hidden="true" className="size-4 text-primary" />
-          {tDialect("practiceDialectBtn")}
-        </Button>
-
         {recordedBlob ? (
           <Button
             className="min-h-14 rounded-2xl sm:w-auto"
@@ -3076,25 +3037,9 @@ export function DifficultWordPracticePanel({
             childAlias={child.alias}
             childId={child.id}
             compact
-            onOpenEarTrainer={() => setShowEarTrainerModal(true)}
           />
         </div>
       </details>
-
-      <CreateMicroStoryModal
-        child={child}
-        isOpen={showMicroStoryModal}
-        onClose={() => setShowMicroStoryModal(false)}
-      />
-
-      <TaiThinhEarTrainerModal
-        childAlias={child.alias}
-        childId={child.id}
-        isOpen={showEarTrainerModal}
-        onClose={() => setShowEarTrainerModal(false)}
-        speechPlayer={speechPlayer}
-        speechService={speechService}
-      />
     </section>
   );
 }

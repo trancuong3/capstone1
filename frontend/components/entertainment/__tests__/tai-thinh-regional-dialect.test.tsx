@@ -388,9 +388,7 @@ describe("Feature #3: Regional Phonetic Profile & 30s Tai Thính Miệng Xinh Tr
     ).toHaveTextContent(regionalDialectVi.earTrainerModeVoiceBadge);
   });
 
-  it("launches 30s TaiThinhEarTrainerModal cleanly from EntertainmentScreen hub CTA", async () => {
-    const user = userEvent.setup();
-    const dialectService = makeMockDialectService("CENTRAL_TOLERANT");
+  it("omits the retired listening drill and garden from the entertainment hub", () => {
     const vocabService: VocabularyNotebookService = {
       explainWord: vi.fn(),
       listNotebook: vi.fn(async () => ({
@@ -428,21 +426,15 @@ describe("Feature #3: Regional Phonetic Profile & 30s Tai Thính Miệng Xinh Tr
               recommendations: [],
               natural_break_reminder_vi: "Nghỉ mắt dịu nhẹ nhé!",
             }}
-            regionalPhoneticService={dialectService}
             vocabularyService={vocabService}
           />
         </WithSelectedChild>
       </AppServicesContext.Provider>,
     );
 
-    const launchBtn = await screen.findByTestId("hub-open-tai-thinh-btn");
-    await user.click(launchBtn);
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("tai-thinh-ear-trainer-modal"),
-      ).toBeInTheDocument();
-    });
-    expect(dialectService.getEarTrainer).toHaveBeenCalledWith(TEST_CHILD_ID);
+    expect(screen.queryByTestId("hub-tai-thinh-card")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("hub-open-phoneme-garden-link"),
+    ).not.toBeInTheDocument();
   });
 });

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools==77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "viread-api-recovery"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dynamic = ["dependencies"]
+
+[tool.setuptools]
+packages = []
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["backend/requirements-web-common.txt"] }
+
+[tool.vercel]
+entrypoint = "vercel_api:app"

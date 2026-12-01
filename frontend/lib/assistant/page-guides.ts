@@ -298,33 +298,6 @@ const PAGE_GUIDES: readonly PageGuideConfig[] = [
     ],
   },
   {
-    prefix: "/achievements",
-    titleVi: "Vườn Âm Vị & Huy hiệu",
-    titleEn: "Phoneme Garden & Badges",
-    greetingVi:
-      "Theo dõi hoa âm vị tiếng Việt bé đã nở và bộ sưu tập huy hiệu rèn luyện!",
-    greetingEn:
-      "Explore your child's blooming Vietnamese phonemes and earned achievement badges!",
-    promptsVi: [
-      "Vườn Âm Vị giúp bé luyện những gì?",
-      "Cách mở khóa thêm huy hiệu cho bé?",
-      "Chuyến Tàu Đọc 5 Phút hoạt động thế nào?",
-    ],
-    promptsEn: [
-      "What does the Phoneme Garden track?",
-      "How does my child unlock more badges?",
-      "How does the 5-Minute Reading Train work?",
-    ],
-    actions: [
-      {
-        labelVi: "Tàu Đọc 5 Phút",
-        labelEn: "5-Min Train",
-        href: "/learning-train",
-      },
-      { labelVi: "Xem Tiến bộ", labelEn: "Progress", href: "/reports" },
-    ],
-  },
-  {
     prefix: "/learning-train",
     titleVi: "Chuyến Tàu Đọc 5 Phút",
     titleEn: "5-Minute Reading Train",
@@ -335,19 +308,14 @@ const PAGE_GUIDES: readonly PageGuideConfig[] = [
     promptsVi: [
       "Chuyến Tàu Đọc 5 Phút gồm những chặng nào?",
       "Cần chọn hồ sơ bé trước khi lên tàu không?",
-      "Xem huy hiệu bé đạt được ở đâu?",
+      "Xem tiến bộ đọc của bé ở đâu?",
     ],
     promptsEn: [
       "What steps are inside the 5-Minute Reading Train?",
       "Do I need a selected child profile first?",
-      "Where can I view earned badges?",
+      "Where can I see my child's reading progress?",
     ],
     actions: [
-      {
-        labelVi: "Vườn Âm Vị",
-        labelEn: "Phoneme Garden",
-        href: "/achievements",
-      },
       {
         labelVi: "Chuẩn bị đọc",
         labelEn: "Reading Prep",
@@ -537,7 +505,6 @@ const PAGE_GUIDES: readonly PageGuideConfig[] = [
         labelEn: "Difficult Words",
         href: "/reports/difficult-words",
       },
-      { labelVi: "Vườn Âm Vị", labelEn: "Achievements", href: "/achievements" },
     ],
   },
   {
@@ -609,12 +576,12 @@ const PAGE_GUIDES: readonly PageGuideConfig[] = [
     promptsVi: [
       "Trò chơi Mô tả tranh AI hoạt động thế nào?",
       "Micro không nhận giọng khi chơi trò chơi?",
-      "Cách mở Vườn Âm Vị xem huy hiệu của bé?",
+      "Cách chọn hồ sơ bé trước khi chơi?",
     ],
     promptsEn: [
       "How does AI Picture Description work?",
       "Mic not working during the game?",
-      "How do I open Phoneme Garden badges?",
+      "How do I select a child profile before playing?",
     ],
     actions: [
       {
@@ -622,7 +589,6 @@ const PAGE_GUIDES: readonly PageGuideConfig[] = [
         labelEn: "Entertainment",
         href: "/entertainment",
       },
-      { labelVi: "Vườn Âm Vị", labelEn: "Achievements", href: "/achievements" },
     ],
   },
   {
@@ -1828,29 +1794,6 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
   {
     scopes: ["parent"],
     keywords: [
-      "vuon am vi",
-      "huy hieu",
-      "thanh tich",
-      "phoneme garden",
-      "achievements",
-      "badges",
-    ],
-    replyVi:
-      "Vườn Âm Vị & Huy hiệu (`/achievements`):\n• Hiển thị các âm/vần tiếng Việt bé đã luyện thành thạo như những bông hoa nở rộ cùng bộ sưu tập huy hiệu.\n• Cần chọn hồ sơ bé trước để mở đúng vườn âm vị riêng của bé.",
-    replyEn:
-      "Phoneme Garden & Badges (`/achievements`):\n• Tracks mastered Vietnamese phonemes as blooming flowers alongside your child's earned badges.\n• Select a child profile first to view that child's personal Phoneme Garden.",
-    actions: [
-      { labelVi: "Vườn Âm Vị", labelEn: "Achievements", href: "/achievements" },
-      {
-        labelVi: "Tàu Đọc 5 Phút",
-        labelEn: "5-Min Train",
-        href: "/learning-train",
-      },
-    ],
-  },
-  {
-    scopes: ["parent"],
-    keywords: [
       "chuyen tau",
       "tau doc 5 phut",
       "5 phut",
@@ -1867,7 +1810,6 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
         labelEn: "5-Min Train",
         href: "/learning-train",
       },
-      { labelVi: "Vườn Âm Vị", labelEn: "Achievements", href: "/achievements" },
     ],
   },
   {
@@ -2294,9 +2236,9 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
       "grade",
     ],
     replyVi:
-      "ViRead — Nền tảng luyện đọc tiếng Việt cho học sinh lớp 1–5:\n• Kho sách phân cấp độ khó, Quét sách giấy OCR, Chuyến Tàu Đọc 5 Phút, Vườn Âm Vị & Huy hiệu.\n• Chấm đọc theo câu bằng AI + WASM ngoại tuyến, Chế độ đọc đôi Duet, Karaoke đồng dao, Góc giải trí & Báo cáo phụ huynh (có cả bản Android APK).",
+      "ViRead — Nền tảng luyện đọc tiếng Việt cho học sinh lớp 1–5:\n• Kho sách phân cấp độ khó, Quét sách giấy OCR, Chuyến Tàu Đọc 5 Phút.\n• Chấm đọc theo câu bằng AI + WASM ngoại tuyến, Chế độ đọc đôi Duet, Karaoke đồng dao, Góc giải trí & Báo cáo phụ huynh (có cả bản Android APK).",
     replyEn:
-      "ViRead — Vietnamese reading platform for Grades 1–5:\n• Grade-leveled library, AI Paper Book Scanner, 5-Minute Reading Train, Phoneme Garden & Badges.\n• AI + offline WASM pronunciation feedback, Duet Reading, Kids Karaoke, learning games, and parent reports (including Android APK).",
+      "ViRead — Vietnamese reading platform for Grades 1–5:\n• Grade-leveled library, AI Paper Book Scanner, 5-Minute Reading Train.\n• AI + offline WASM pronunciation feedback, Duet Reading, Kids Karaoke, learning games, and parent reports (including Android APK).",
     actions: [
       { labelVi: "Đăng nhập", labelEn: "Sign in", href: "/login" },
       { labelVi: "Đăng ký", labelEn: "Register", href: "/register" },
@@ -2531,21 +2473,6 @@ function resolveOfflineNavigationOffer(
       labelEn: "Go to Child Profiles",
       reasonVi: "Quản lý hoặc chuyển đổi giữa hồ sơ các bé trong gia đình bạn.",
       reasonEn: "Manage or switch between your family's child profiles.",
-    },
-    {
-      phrases: [
-        "vuon am vi",
-        "huy hieu",
-        "thanh tich",
-        "phoneme garden",
-        "achievements",
-      ],
-      href: "/achievements",
-      scenarioId: "phoneme_garden_achievements",
-      labelVi: "Đi đến Vườn Âm Vị & Huy hiệu",
-      labelEn: "Go to Phoneme Garden & Badges",
-      reasonVi: "Xem hoa âm vị đã nở và bộ sưu tập huy hiệu của bé.",
-      reasonEn: "View blooming phonemes and earned badges for your child.",
     },
     {
       phrases: [

@@ -554,7 +554,7 @@ class ViReadAssistantService:
             f"{tuning.style_hint}\n"
             "STRICT PARENT OWN-SCOPE ISOLATION RULES:\n"
             "1. Ground every feature, button name, and navigation path strictly in the VERIFIED_VIREAD_KNOWLEDGE block below. "
-            "Do not deny features listed there (such as Phoneme Garden /achievements, 5-Minute Reading Train /learning-train, "
+            "Do not deny features listed there (such as 5-Minute Reading Train /learning-train, "
             "Family StoryWeaver /my-books, Duet Reading, Memory Game /entertainment/memory-game, AI Task Center /studio/tasks, or Session Voice Lock).\n"
             "2. When <VERIFIED_OWN_ACCOUNT_SUMMARY> is provided below, ground all child names, grades, session counts, weak words, and private book counts strictly in that verified block; never invent stats or expose raw IDs/emails.\n"
             "3. Never invent non-existent pages, paid plans, or hidden buttons. If something isn't covered, suggest Help & Support (/help-support) or vireadforyou@gmail.com.\n"
