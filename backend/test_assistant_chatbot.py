@@ -765,7 +765,6 @@ class AssistantApiRouteTests(unittest.TestCase):
             "/entertainment/sentence-shooter",
             "/entertainment/picture-description",
             "/karaoke",
-            "/achievements",
             "/learning-train",
         }
         non_gated_routes = {
@@ -814,6 +813,7 @@ class AssistantApiRouteTests(unittest.TestCase):
                 )
 
         self.assertTrue(child_gated_routes.issubset(seen_hrefs))
+        self.assertNotIn("/achievements", seen_hrefs)
         self.assertTrue(non_gated_routes.issubset(seen_hrefs))
 
     def test_resolve_navigation_offer_child_gate_and_public_scope_isolation(self) -> None:
