@@ -149,10 +149,12 @@ function createWorkerHarness() {
   };
 
   let onGenerateHook: ((unitText: string, speed: number) => void) | null = null;
+  let brokenUnit: "phonemes" | "silence" | null = null;
 
   const mockPiper = {
     initialize: () => 0,
     phonemize(text: string) {
+      if (brokenUnit === "phonemes" && text === "nờ") return [];
       const id = nextCodepoint++;
       codepointToUnit.set(id, text);
       return [[id]];
@@ -178,7 +180,10 @@ function createWorkerHarness() {
       cfg.callback?.();
       const samples = new Float32Array(2205);
       for (let i = 0; i < samples.length; i += 1) {
-        samples[i] = 0.25 * Math.sin((2 * Math.PI * 440 * i) / 22050);
+        samples[i] =
+          brokenUnit === "silence" && unitText === "nờ"
+            ? 0
+            : 0.25 * Math.sin((2 * Math.PI * 440 * i) / 22050);
       }
       return { samples, sampleRate: 22050 };
     },
@@ -302,6 +307,9 @@ function createWorkerHarness() {
     postedMessages,
     timeline,
     generatedCalls,
+    breakUnit(mode: "phonemes" | "silence") {
+      brokenUnit = mode;
+    },
     setOnGenerateHook(fn: ((unitText: string, speed: number) => void) | null) {
       onGenerateHook = fn;
     },
@@ -715,6 +723,38 @@ describe("BrowserWasmTtsClient streaming phonics & warmup", () => {
 });
 
 describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible warmup", () => {
+  it.each(["phonemes", "silence"] as const)(
+    "rejects missing %s instead of silently dropping a spelling unit",
+    async (mode) => {
+      const harness = createWorkerHarness();
+      await harness.dispatch({
+        type: "init",
+        id: "integrity_init",
+        gender: "female",
+      });
+      harness.breakUnit(mode);
+      await harness.dispatch({
+        type: "synthesize_phonics_stream",
+        id: "integrity_stream",
+        gender: "female",
+        speed: 1,
+        steps: [{ index: 0, spokenText: "i, nờ, in", pauseAfterMs: 360 }],
+      });
+      expect(
+        harness.postedMessages.some(
+          (message) =>
+            message.type === "error" && message.id === "integrity_stream",
+        ),
+      ).toBe(true);
+      expect(
+        harness.postedMessages.some(
+          (message) =>
+            message.type === "phonics_step" &&
+            message.id === "integrity_stream",
+        ),
+      ).toBe(false);
+    },
+  );
   it("caches duplicate phonics units in PHONICS_UNIT_CACHE so generateWithConfig runs once per unique unit", async () => {
     const harness = createWorkerHarness();
 

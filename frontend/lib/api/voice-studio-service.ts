@@ -483,18 +483,12 @@ export function createVoiceStudioService(): VoiceStudioService {
         activeLock?.speed ??
         (hasExplicitGlobalSpeed ? speechPrefs.speed : undefined);
       const effectiveVoiceId = getEffectiveVoiceId();
-      const defaultVoiceOverride =
-        effectiveVoiceId !== DEFAULT_LOCAL_VOICE_ID ||
-        policy.region !== "north" ||
-        speechMeta.gender === "male"
-          ? effectiveVoiceId
-          : null;
       const resolvedRequestVoiceId =
         options.voiceId ??
         activeLock?.voiceId ??
         (options.voiceId === null
-          ? defaultVoiceOverride
-          : (speechPrefs.voiceId ?? defaultVoiceOverride));
+          ? effectiveVoiceId
+          : (speechPrefs.voiceId ?? effectiveVoiceId));
       const cacheVoiceId =
         resolvedRequestVoiceId ?? effectiveVoiceId ?? DEFAULT_LOCAL_VOICE_ID;
       const cacheModelVersion =

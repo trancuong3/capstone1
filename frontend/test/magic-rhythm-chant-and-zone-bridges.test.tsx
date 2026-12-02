@@ -1,4 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -12,6 +18,7 @@ import {
   buildDeterministicChantAttemptUuid,
   getMagicChantSessionStorageKey,
   MagicRhythmChantPanel,
+  evaluateChantTranscript,
 } from "@/components/karaoke/magic-rhythm-chant-panel";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { resetAllApiCachesForTests } from "@/lib/api/read-cache";
@@ -248,6 +255,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     resetAllApiCachesForTests();
     window.sessionStorage.clear();
     vi.unstubAllGlobals();
@@ -375,6 +383,162 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
     expect(
       await screen.findByTestId("magic-rhythm-chant-panel"),
     ).toBeInTheDocument();
+  });
+
+  it("preserves the full target token boundary when comparing generated chant speech", () => {
+    expect(
+      evaluateChantTranscript("lung linh", "Sao lung linh", "lung linhx"),
+    ).toBe("INCORRECT");
+  });
+
+  it("does not reuse an assessment request after remounting the same cached activity", async () => {
+    const user = userEvent.setup();
+    const evaluate = vi
+      .fn<NonNullable<DifficultWordService["evaluatePracticeWord"]>>()
+      .mockResolvedValueOnce(buildPracticeAttempt("NO_CLEAR_AUDIO"))
+      .mockResolvedValueOnce(buildPracticeAttempt("CORRECT"));
+    const panel = (
+      <MagicRhythmChantPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicRhythmChant: vi.fn(async () => buildSampleChant()),
+          completeMagicRhythmChant: vi.fn(),
+        }}
+        difficultWordService={{ evaluatePracticeWord: evaluate }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLibrary={vi.fn()}
+      />
+    );
+    let view = render(panel);
+    for (let turn = 0; turn < 2; turn++) {
+      await screen.findByTestId("magic-rhythm-chant-panel");
+      for (let beat = 0; beat < 4; beat++)
+        await user.click(screen.getByTestId("magic-chant-beat-pad"));
+      await user.click(screen.getByTestId("magic-chant-speak-btn"));
+      await user.click(await screen.findByTestId("magic-chant-stop-speak-btn"));
+      await waitFor(() => expect(evaluate).toHaveBeenCalledTimes(turn + 1));
+      if (turn === 0) {
+        view.unmount();
+        view = render(panel);
+      }
+    }
+    await screen.findByTestId("magic-chant-line-cleared");
+    expect(evaluate.mock.calls[0][1].request_id).not.toBe(
+      evaluate.mock.calls[1][1].request_id,
+    );
+  });
+
+  it("returns to retry after backgrounding an in-flight assessment and ignores its late result", async () => {
+    const user = userEvent.setup();
+    let resolveAttempt!: (value: DifficultWordPracticeAttemptDTO) => void;
+    const evaluate = vi.fn<
+      NonNullable<DifficultWordService["evaluatePracticeWord"]>
+    >(
+      () =>
+        new Promise((resolve) => {
+          resolveAttempt = resolve;
+        }),
+    );
+    render(
+      <MagicRhythmChantPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicRhythmChant: vi.fn(async () => buildSampleChant()),
+          completeMagicRhythmChant: vi.fn(),
+        }}
+        difficultWordService={{ evaluatePracticeWord: evaluate }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLibrary={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-rhythm-chant-panel");
+    for (let beat = 0; beat < 4; beat++)
+      await user.click(screen.getByTestId("magic-chant-beat-pad"));
+    await user.click(screen.getByTestId("magic-chant-speak-btn"));
+    await user.click(await screen.findByTestId("magic-chant-stop-speak-btn"));
+    await waitFor(() => expect(evaluate).toHaveBeenCalledOnce());
+    act(() => document.dispatchEvent(new Event("viread:android-background")));
+    await waitFor(() =>
+      expect(screen.getByTestId("magic-chant-speak-btn")).toBeEnabled(),
+    );
+    await act(async () => {
+      resolveAttempt(buildPracticeAttempt("CORRECT"));
+    });
+    expect(
+      screen.queryByTestId("magic-chant-line-cleared"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not reopen the microphone when backgrounded during post-TTS cooldown", async () => {
+    const user = userEvent.setup();
+    render(
+      <MagicRhythmChantPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicRhythmChant: vi.fn(async () => buildSampleChant()),
+          completeMagicRhythmChant: vi.fn(),
+        }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLibrary={vi.fn()}
+      />,
+    );
+    const cooldownStart = Date.now();
+    await screen.findByTestId("magic-rhythm-chant-panel");
+    for (let beat = 0; beat < 4; beat++)
+      await user.click(screen.getByTestId("magic-chant-beat-pad"));
+    vi.useFakeTimers();
+    vi.setSystemTime(cooldownStart);
+    fireEvent.click(screen.getByTestId("magic-chant-speak-btn"));
+    act(() => document.dispatchEvent(new Event("viread:android-background")));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(recorderMock.start).not.toHaveBeenCalled();
+  });
+
+  it("uses a fresh request identity for new audio after an unclear chant attempt", async () => {
+    const user = userEvent.setup();
+    const evaluate = vi
+      .fn<NonNullable<DifficultWordService["evaluatePracticeWord"]>>()
+      .mockResolvedValueOnce(buildPracticeAttempt("NO_CLEAR_AUDIO"))
+      .mockResolvedValueOnce(buildPracticeAttempt("CORRECT"));
+    render(
+      <MagicRhythmChantPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicRhythmChant: vi.fn(async () => buildSampleChant()),
+          completeMagicRhythmChant: vi.fn(),
+        }}
+        difficultWordService={{ evaluatePracticeWord: evaluate }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLibrary={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-rhythm-chant-panel");
+    // A complete beat sequence unlocks the microphone.
+    for (let i = 0; i < 4; i++)
+      await user.click(screen.getByTestId("magic-chant-beat-pad"));
+    for (let i = 0; i < 2; i++) {
+      await user.click(await screen.findByTestId("magic-chant-speak-btn"));
+      await user.click(await screen.findByTestId("magic-chant-stop-speak-btn"));
+      await waitFor(() => expect(evaluate).toHaveBeenCalledTimes(i + 1));
+    }
+    await screen.findByTestId("magic-chant-line-cleared");
+    expect(evaluate.mock.calls[0][1].request_id).not.toBe(
+      evaluate.mock.calls[1][1].request_id,
+    );
   });
 
   it("completes 80 BPM beat tapping + voice graduation with SRS hygiene (evaluatePracticeWord once per unique weak word) and purges sessionStorage", async () => {

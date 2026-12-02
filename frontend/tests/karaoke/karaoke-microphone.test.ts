@@ -105,6 +105,47 @@ describe("the child's singing microphone", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reports time-located wrong words and emits opt-in transcript comparison diagnostics", async () => {
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    sessionStorage.setItem("viread:speech-debug", "1");
+    try {
+      const song: KaraokeLyrics = {
+        format_version: 2,
+        lines: [
+          {
+            id: "line",
+            text: "bé hát vui",
+            start_ms: 1000,
+            end_ms: 3400,
+            syllables: ["bé", "hát", "vui"].map((text, i) => ({
+              id: `s${i}`,
+              text,
+              start_ms: 1000 + i * 800,
+              end_ms: 1800 + i * 800,
+            })),
+          },
+        ],
+      };
+      const view = mount(song);
+      const capture = await startSinging(view);
+      act(() => sing(capture, 1850, 2550, "nói"));
+      expect(view.result.current.liveScore?.lineScores[0].words[1].state).toBe(
+        "different",
+      );
+      expect(debug).toHaveBeenCalledWith(
+        "[ViRead speech assessment]",
+        expect.objectContaining({
+          source: "karaoke",
+          expected: "bé hát vui",
+          heard: "nói",
+          verdict: "matched:0 different:1 omitted:0 unknown:2",
+        }),
+      );
+    } finally {
+      sessionStorage.removeItem("viread:speech-debug");
+    }
+  });
+
   it.each(["drained", "network", "timeout"] as const)(
     "settles measured quiet only after successful drain (%s)",
     async (ending) => {

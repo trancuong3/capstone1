@@ -296,7 +296,7 @@ export function KaraokeScoreCard({
             </span>
             <div className="text-start">
               <p className="text-xs font-extrabold uppercase tracking-wide text-primary">
-                Tổng điểm thực lực Karaoke
+                Điểm bài hát
               </p>
               <p
                 data-testid="karaoke-pro-total-score"
@@ -338,66 +338,74 @@ export function KaraokeScoreCard({
             {proScore.headlineVi}
           </p>
 
-          {/* 3-Pillar Visual Breakdown */}
-          <div
-            data-testid="karaoke-pro-pillars"
-            className="grid gap-2.5 sm:grid-cols-3"
-          >
-            <PillarRow
-              label="Tông giọng"
-              score={proScore.pitchScore}
-              weightPct={Math.round(proScore.weights.pitch * 100)}
-              insight={proScore.pitchInsightVi}
-              colorClass="bg-gradient-to-r from-emerald-500 to-teal-400"
-            />
-            <PillarRow
-              label="Nhịp điệu"
-              score={proScore.rhythmScore}
-              weightPct={Math.round(proScore.weights.rhythm * 100)}
-              insight={proScore.rhythmInsightVi}
-              colorClass="bg-gradient-to-r from-sky-500 to-indigo-500"
-            />
-            <PillarRow
-              label="Đúng lời"
-              score={proScore.lyricsScore}
-              weightPct={Math.round(proScore.weights.lyrics * 100)}
-              insight={proScore.lyricsInsightVi}
-              colorClass="bg-gradient-to-r from-violet-500 to-fuchsia-500"
-            />
-          </div>
-
-          {proScore.suggestedKeyShift !== null && onApplySuggestedKeyShift && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-amber-300 bg-amber-50 px-3 py-2 text-start text-xs font-bold text-amber-950">
-              <span>
-                Gợi ý: thử chỉnh tông sang{" "}
-                <strong>
-                  {proScore.suggestedKeyShift > 0
-                    ? `+${proScore.suggestedKeyShift}`
-                    : proScore.suggestedKeyShift}{" "}
-                  bán âm
-                </strong>{" "}
-                cho hợp giọng bé hơn nhé!
-              </span>
-              <Button
-                variant="secondary"
-                size="compact"
-                className="sm:w-auto"
-                onClick={() =>
-                  onApplySuggestedKeyShift(proScore.suggestedKeyShift!)
-                }
+          <details className="rounded-control border border-border bg-white p-3 text-start">
+            <summary className="min-h-11 cursor-pointer content-center text-sm font-bold text-primary">
+              Chi tiết giọng hát và nhịp
+            </summary>
+            <div className="mt-3 grid gap-3">
+              {/* 3-Pillar Visual Breakdown */}
+              <div
+                data-testid="karaoke-pro-pillars"
+                className="grid gap-2.5 sm:grid-cols-3"
               >
-                Áp dụng tông gợi ý
-              </Button>
-            </div>
-          )}
+                <PillarRow
+                  label="Tông giọng"
+                  score={proScore.pitchScore}
+                  weightPct={Math.round(proScore.weights.pitch * 100)}
+                  insight={proScore.pitchInsightVi}
+                  colorClass="bg-gradient-to-r from-emerald-500 to-teal-400"
+                />
+                <PillarRow
+                  label="Nhịp điệu"
+                  score={proScore.rhythmScore}
+                  weightPct={Math.round(proScore.weights.rhythm * 100)}
+                  insight={proScore.rhythmInsightVi}
+                  colorClass="bg-gradient-to-r from-sky-500 to-indigo-500"
+                />
+                <PillarRow
+                  label="Đúng lời"
+                  score={proScore.lyricsScore}
+                  weightPct={Math.round(proScore.weights.lyrics * 100)}
+                  insight={proScore.lyricsInsightVi}
+                  colorClass="bg-gradient-to-r from-violet-500 to-fuchsia-500"
+                />
+              </div>
 
-          {/* Song Pitch Overview Chart */}
-          <SongPitchOverviewChart
-            targetNotes={targetNotes}
-            dspFrames={dspFrames}
-            durationMs={durationMs}
-            keyShift={proScore.keyShift}
-          />
+              {proScore.suggestedKeyShift !== null &&
+                onApplySuggestedKeyShift && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-amber-300 bg-amber-50 px-3 py-2 text-start text-xs font-bold text-amber-950">
+                    <span>
+                      Gợi ý: thử chỉnh tông sang{" "}
+                      <strong>
+                        {proScore.suggestedKeyShift > 0
+                          ? `+${proScore.suggestedKeyShift}`
+                          : proScore.suggestedKeyShift}{" "}
+                        bán âm
+                      </strong>{" "}
+                      cho hợp giọng bé hơn nhé!
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="compact"
+                      className="sm:w-auto"
+                      onClick={() =>
+                        onApplySuggestedKeyShift(proScore.suggestedKeyShift!)
+                      }
+                    >
+                      Áp dụng tông gợi ý
+                    </Button>
+                  </div>
+                )}
+
+              {/* Song Pitch Overview Chart */}
+              <SongPitchOverviewChart
+                targetNotes={targetNotes}
+                dspFrames={dspFrames}
+                durationMs={durationMs}
+                keyShift={proScore.keyShift}
+              />
+            </div>
+          </details>
 
           {/* 1-tap Practice Worst Line */}
           {onPractice && proScore.worstLine && (

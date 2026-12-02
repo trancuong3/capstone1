@@ -1622,128 +1622,141 @@ export function KaraokeStage({
           <Mic aria-hidden className={isMobile ? "size-4" : "size-5"} />
           {t("karaoke.stage.scoredMode")}
         </Button>
-        <button
-          type="button"
-          data-testid="karaoke-autopilot-toggle"
-          aria-pressed={autopilotActive}
-          onClick={() => {
-            const next = !autopilotActive;
-            setAutopilotActive(next);
-            if (next) {
-              autopilotAppliedRef.current = false;
-              ensureMusicalMetadataLoaded();
-              if (scoring.supported && !scoredMode) {
-                setScoredMode(true);
-                setSpeakerBacking(true);
-                player.setMuted(false);
-              }
-              if (
-                targetNotes.length > 0 &&
-                !userToggledMelodyGuideRef.current
-              ) {
-                setMelodyGuideEnabled(true);
-              }
-            } else {
-              cancelAutopilotCoach();
-            }
-          }}
-          className={`inline-flex min-h-14 items-center gap-2 rounded-control border px-4 py-2.5 text-sm font-extrabold ${
-            autopilotActive
-              ? "border-emerald-400 bg-emerald-50 text-emerald-950 shadow-xs"
-              : "border-border bg-white text-slate-800 hover:bg-sky/50"
-          }`}
-        >
-          <Sparkles aria-hidden className="size-4 text-emerald-600" />
-          {autopilotActive ? "Tự động dẫn dắt: Bật" : "Tự động dẫn dắt"}
-        </button>
-        {targetNotes.length > 0 && (
-          <>
+      </div>
+      <details className="rounded-control border border-border bg-white/80 p-3">
+        <summary className="min-h-11 cursor-pointer content-center text-sm font-bold text-primary">
+          Thêm cách luyện
+        </summary>
+        <div className="mt-3 grid gap-3">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              data-testid="karaoke-melody-guide-toggle"
-              aria-pressed={melodyGuideEnabled}
+              data-testid="karaoke-autopilot-toggle"
+              aria-pressed={autopilotActive}
               onClick={() => {
-                userToggledMelodyGuideRef.current = true;
-                const nextEnabled = !melodyGuideEnabled;
-                setMelodyGuideEnabled(nextEnabled);
-                if (!nextEnabled) {
-                  melodySynthRef.current?.stop();
+                const next = !autopilotActive;
+                setAutopilotActive(next);
+                if (next) {
+                  autopilotAppliedRef.current = false;
+                  ensureMusicalMetadataLoaded();
+                  if (scoring.supported && !scoredMode) {
+                    setScoredMode(true);
+                    setSpeakerBacking(true);
+                    player.setMuted(false);
+                  }
+                  if (
+                    targetNotes.length > 0 &&
+                    !userToggledMelodyGuideRef.current
+                  ) {
+                    setMelodyGuideEnabled(true);
+                  }
+                } else {
+                  cancelAutopilotCoach();
                 }
               }}
               className={`inline-flex min-h-14 items-center gap-2 rounded-control border px-4 py-2.5 text-sm font-extrabold ${
-                melodyGuideEnabled
-                  ? "border-amber-400 bg-amber-50 text-amber-950 shadow-xs"
+                autopilotActive
+                  ? "border-emerald-400 bg-emerald-50 text-emerald-950 shadow-xs"
                   : "border-border bg-white text-slate-800 hover:bg-sky/50"
               }`}
             >
-              <Music2 aria-hidden className="size-4 text-amber-600" />
-              {melodyGuideEnabled ? "Đàn dẫn âm mẫu: Bật" : "Đàn dẫn âm mẫu"}
+              <Sparkles aria-hidden className="size-4 text-emerald-600" />
+              {autopilotActive ? "Tự động dẫn dắt: Bật" : "Tự động dẫn dắt"}
             </button>
-            <button
-              type="button"
-              data-testid="karaoke-vocal-warmup-button"
-              disabled={player.playing || countdown !== null}
-              onClick={() => {
-                if (!melodySynthRef.current) {
-                  melodySynthRef.current = createReferenceMelodySynth();
-                }
-                void melodySynthRef.current.playWarmupSequence(
-                  player.keyShift,
-                  (_step, stepLabel) => {
-                    setWarmupStepLabel(stepLabel);
-                  },
-                );
-              }}
-              className="inline-flex min-h-14 items-center gap-2 rounded-control border border-indigo-200 bg-indigo-50/80 px-4 py-2.5 text-sm font-extrabold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50"
+            {targetNotes.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  data-testid="karaoke-melody-guide-toggle"
+                  aria-pressed={melodyGuideEnabled}
+                  onClick={() => {
+                    userToggledMelodyGuideRef.current = true;
+                    const nextEnabled = !melodyGuideEnabled;
+                    setMelodyGuideEnabled(nextEnabled);
+                    if (!nextEnabled) {
+                      melodySynthRef.current?.stop();
+                    }
+                  }}
+                  className={`inline-flex min-h-14 items-center gap-2 rounded-control border px-4 py-2.5 text-sm font-extrabold ${
+                    melodyGuideEnabled
+                      ? "border-amber-400 bg-amber-50 text-amber-950 shadow-xs"
+                      : "border-border bg-white text-slate-800 hover:bg-sky/50"
+                  }`}
+                >
+                  <Music2 aria-hidden className="size-4 text-amber-600" />
+                  {melodyGuideEnabled
+                    ? "Đàn dẫn âm mẫu: Bật"
+                    : "Đàn dẫn âm mẫu"}
+                </button>
+                <button
+                  type="button"
+                  data-testid="karaoke-vocal-warmup-button"
+                  disabled={player.playing || countdown !== null}
+                  onClick={() => {
+                    if (!melodySynthRef.current) {
+                      melodySynthRef.current = createReferenceMelodySynth();
+                    }
+                    void melodySynthRef.current.playWarmupSequence(
+                      player.keyShift,
+                      (_step, stepLabel) => {
+                        setWarmupStepLabel(stepLabel);
+                      },
+                    );
+                  }}
+                  className="inline-flex min-h-14 items-center gap-2 rounded-control border border-indigo-200 bg-indigo-50/80 px-4 py-2.5 text-sm font-extrabold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50"
+                >
+                  <Sparkles aria-hidden className="size-4 text-indigo-600" />
+                  {warmupStepLabel
+                    ? `Thử giọng: ${warmupStepLabel}`
+                    : "Thử giọng 3 nốt (Thấp–Vừa–Cao)"}
+                </button>
+              </>
+            )}
+          </div>
+          {songMatchedFocusWords.length > 0 && (
+            <div
+              data-testid="karaoke-focus-words-banner"
+              className="flex flex-wrap items-center gap-2 rounded-control border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-bold text-amber-950"
             >
-              <Sparkles aria-hidden className="size-4 text-indigo-600" />
-              {warmupStepLabel
-                ? `Thử giọng: ${warmupStepLabel}`
-                : "Thử giọng 3 nốt (Thấp–Vừa–Cao)"}
-            </button>
-          </>
-        )}
-      </div>
-      {songMatchedFocusWords.length > 0 && (
-        <div
-          data-testid="karaoke-focus-words-banner"
-          className="flex flex-wrap items-center gap-2 rounded-control border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-bold text-amber-950"
-        >
-          <span>⭐ Từ bé đang luyện có trong bài hát:</span>
-          {songMatchedFocusWords.map((word) => (
-            <span
-              key={word}
-              className="rounded-full border border-amber-400 bg-white px-2.5 py-0.5 font-extrabold text-amber-900"
-            >
-              {word}
-            </span>
-          ))}
+              <span>⭐ Từ bé đang luyện có trong bài hát:</span>
+              {songMatchedFocusWords.map((word) => (
+                <span
+                  key={word}
+                  className="rounded-full border border-amber-400 bg-white px-2.5 py-0.5 font-extrabold text-amber-900"
+                >
+                  {word}
+                </span>
+              ))}
+            </div>
+          )}
+          <div
+            role="group"
+            aria-label={t("karaoke.stage.practiceModeGroupAria")}
+            className={
+              isMobile ? "grid grid-cols-2 gap-2" : "flex flex-wrap gap-2"
+            }
+          >
+            {PRACTICE_MODES.map((item) => {
+              const active = practiceMode === item.mode;
+              return (
+                <button
+                  key={item.mode}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => selectPracticeMode(item.mode)}
+                  className={`min-h-11 rounded-control border px-3 py-2 text-xs font-bold ${reducedMotion ? "" : "transition "}sm:text-sm ${
+                    active
+                      ? "border-primary bg-primary text-white"
+                      : "border-border bg-white text-slate-800 hover:bg-sky/50"
+                  }`}
+                >
+                  {item.labelVi}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      )}
-      <div
-        role="group"
-        aria-label={t("karaoke.stage.practiceModeGroupAria")}
-        className={isMobile ? "grid grid-cols-2 gap-2" : "flex flex-wrap gap-2"}
-      >
-        {PRACTICE_MODES.map((item) => {
-          const active = practiceMode === item.mode;
-          return (
-            <button
-              key={item.mode}
-              type="button"
-              aria-pressed={active}
-              onClick={() => selectPracticeMode(item.mode)}
-              className={`min-h-11 rounded-control border px-3 py-2 text-xs font-bold ${reducedMotion ? "" : "transition "}sm:text-sm ${
-                active
-                  ? "border-primary bg-primary text-white"
-                  : "border-border bg-white text-slate-800 hover:bg-sky/50"
-              }`}
-            >
-              {item.labelVi}
-            </button>
-          );
-        })}
-      </div>
+      </details>
 
       {scoredMode && practiceMode !== "RHYTHM_TAP" && (
         <div className="grid gap-2 rounded-control bg-sky p-3">
@@ -1988,22 +2001,27 @@ export function KaraokeStage({
         </div>
       ) : (
         <>
-          <PitchHighwayCanvas
-            targetNotes={targetNotes}
-            keyShift={player.keyShift}
-            getCurrentMs={player.getCurrentMs}
-            subscribeClock={player.subscribeClock}
-            getPitchRing={scoring.getPitchRing}
-            getLatestPitchSample={scoring.getLatestPitchSample}
-            playing={player.playing}
-            listening={scoring.listening}
-            scoredMode={scoredMode && practiceMode !== "RHYTHM_TAP"}
-            sttAvailable={scoring.sttAvailable}
-            beatGridMs={resolvedProfile.beatGridMs}
-            phraseStartsMs={phraseStartsMs}
-            reducedMotion={reducedMotion}
-            focusWords={focusWords}
-          />
+          <details className="rounded-control border border-border bg-white/80 p-3">
+            <summary className="min-h-11 cursor-pointer content-center text-sm font-bold text-primary">
+              Xem giai điệu khi hát
+            </summary>
+            <PitchHighwayCanvas
+              targetNotes={targetNotes}
+              keyShift={player.keyShift}
+              getCurrentMs={player.getCurrentMs}
+              subscribeClock={player.subscribeClock}
+              getPitchRing={scoring.getPitchRing}
+              getLatestPitchSample={scoring.getLatestPitchSample}
+              playing={player.playing}
+              listening={scoring.listening}
+              scoredMode={scoredMode && practiceMode !== "RHYTHM_TAP"}
+              sttAvailable={scoring.sttAvailable}
+              beatGridMs={resolvedProfile.beatGridMs}
+              phraseStartsMs={phraseStartsMs}
+              reducedMotion={reducedMotion}
+              focusWords={focusWords}
+            />
+          </details>
           <div
             className={`${styles.lyrics} rounded-card bg-white/80 px-4`}
             aria-label={t("karaoke.lyrics.regionAria")}
@@ -2150,16 +2168,6 @@ export function KaraokeStage({
                             })}
                           </span>
                         )}
-                        {scoring.liveTelemetry?.voiced &&
-                          scoring.liveTelemetry.frequencyHz && (
-                            <span className="rounded-full border border-indigo-300 bg-indigo-50 px-3 py-1 text-indigo-900">
-                              {t("karaoke.stage.livePitchHz", {
-                                hz: Math.round(
-                                  scoring.liveTelemetry.frequencyHz,
-                                ),
-                              })}
-                            </span>
-                          )}
                       </div>
                     )}
                     {scoredMode &&
@@ -2383,42 +2391,47 @@ export function KaraokeStage({
               <option value={1}>{t("karaoke.stage.tempoNormal")}</option>
             </select>
           </label>
-          <div
-            role="group"
-            aria-label="Chỉnh tông mục tiêu"
-            data-testid="karaoke-key-shift-controls"
-            className="flex items-center gap-1.5 rounded-control border border-border bg-white px-2.5 py-1.5"
-          >
-            <span className="text-xs font-extrabold text-muted">Tông:</span>
-            <button
-              type="button"
-              aria-label="Hạ tông 1 bán âm"
-              disabled={player.keyShift <= -3}
-              onClick={() => player.setKeyShift(player.keyShift - 1)}
-              className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
+          <details className="rounded-control border border-border bg-white px-3 py-1.5">
+            <summary className="min-h-11 cursor-pointer content-center text-xs font-bold text-primary">
+              Chỉnh tông bài hát
+            </summary>
+            <div
+              role="group"
+              aria-label="Chỉnh tông mục tiêu"
+              data-testid="karaoke-key-shift-controls"
+              className="flex items-center gap-1.5 rounded-control border border-border bg-white px-2.5 py-1.5"
             >
-              −
-            </button>
-            <button
-              type="button"
-              aria-label="Đặt lại tông chuẩn 0 bán âm"
-              onClick={() => player.setKeyShift(0)}
-              className="min-h-12 min-w-16 rounded-control px-2 text-sm font-extrabold text-ink tabular-nums hover:bg-cream"
-            >
-              {player.keyShift > 0
-                ? `+${player.keyShift}`
-                : `${player.keyShift}`}
-            </button>
-            <button
-              type="button"
-              aria-label="Tăng tông 1 bán âm"
-              disabled={player.keyShift >= 3}
-              onClick={() => player.setKeyShift(player.keyShift + 1)}
-              className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
-            >
-              +
-            </button>
-          </div>
+              <span className="text-xs font-extrabold text-muted">Tông:</span>
+              <button
+                type="button"
+                aria-label="Hạ tông 1 bán âm"
+                disabled={player.keyShift <= -3}
+                onClick={() => player.setKeyShift(player.keyShift - 1)}
+                className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                aria-label="Đặt lại tông chuẩn 0 bán âm"
+                onClick={() => player.setKeyShift(0)}
+                className="min-h-12 min-w-16 rounded-control px-2 text-sm font-extrabold text-ink tabular-nums hover:bg-cream"
+              >
+                {player.keyShift > 0
+                  ? `+${player.keyShift}`
+                  : `${player.keyShift}`}
+              </button>
+              <button
+                type="button"
+                aria-label="Tăng tông 1 bán âm"
+                disabled={player.keyShift >= 3}
+                onClick={() => player.setKeyShift(player.keyShift + 1)}
+                className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
+              >
+                +
+              </button>
+            </div>
+          </details>
         </div>
       </div>
       <details className="min-w-0 rounded-2xl border border-border bg-white/85 px-3.5 py-2 sm:rounded-control sm:bg-white/70 sm:p-4">

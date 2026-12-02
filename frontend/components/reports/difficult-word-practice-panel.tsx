@@ -716,7 +716,6 @@ export function DifficultWordPracticePanel({
       pageRevisionId: primarySource?.page_revision_id ?? null,
       isPrivateBook: isPrivateBookSource,
       cacheScope: isPrivateBookSource ? "PRIVATE" : "COACHING",
-      deviceWasmOnly: true,
       signal: controller.signal,
     });
     return () => {

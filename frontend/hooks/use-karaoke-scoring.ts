@@ -43,6 +43,7 @@ import {
   type ProKaraokeScore,
 } from "@/lib/karaoke/pro-karaoke-scoring";
 import { extractLyricSpans } from "@/lib/karaoke/musical-practice";
+import { traceSpeechAssessment } from "@/lib/reading/speech-assessment-trace";
 
 export interface KaraokeScoringOptions {
   headphoneMode?: boolean;
@@ -781,6 +782,42 @@ class KaraokeMicSession {
           previewWords: outcome.preview,
           liveTranscript: outcome.transcript,
         };
+        const finals = Array.from(event.results)
+          .slice(event.resultIndex ?? 0)
+          .filter((result) => result.isFinal);
+        if (finals.length) {
+          const range =
+            "captureRange" in outcome ? outcome.captureRange : undefined;
+          const relevantLines =
+            this.activeLyrics?.lines.filter((line) =>
+              range && line.start_ms !== null && line.end_ms !== null
+                ? line.start_ms < range.end && line.end_ms > range.start
+                : true,
+            ) ?? [];
+          const words =
+            this.snapshot.liveScore?.lineScores
+              .filter((line) =>
+                relevantLines.some((lyric) => lyric.id === line.lineId),
+              )
+              .flatMap((line) => line.words) ?? [];
+          traceSpeechAssessment({
+            source: "karaoke",
+            engine: this.provider.id,
+            expected: relevantLines.map((line) => line.text).join(" "),
+            heard: finals
+              .map((result) => result[0]?.transcript ?? "")
+              .join(" "),
+            verdict: ["matched", "different", "omitted", "unknown"]
+              .map(
+                (state) =>
+                  `${state}:${words.filter((word) => word.state === state).length}`,
+              )
+              .join(" "),
+            reason: outcome.transcript
+              ? "accepted-final"
+              : "unlocated-or-rejected-final",
+          });
+        }
         this.update(this.snapshot.status);
       };
       if (!probe) {

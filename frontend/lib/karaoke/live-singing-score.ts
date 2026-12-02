@@ -286,7 +286,18 @@ export class LiveSingingAttempt {
     const exactCore =
       core.length === heard.length &&
       core.every((word, i) => covers(word) && word.text === heard[i]);
-    const words = exactCore ? core : eligible;
+    // ASR speech boundaries usually lie a few milliseconds inside a syllable.
+    // When timing covers the phrase and token counts agree, its position is
+    // known even if every word is wrong. Do not let the backwards lag window
+    // add the previous syllable only because the current text differs.
+    const nearTimedCoverage = (word: TimedWord) => {
+      if (word.start === null || word.end === null) return false;
+      const tolerance = Math.min(150, (word.end - word.start) * 0.2);
+      return fromMs <= word.start + tolerance && toMs >= word.end - tolerance;
+    };
+    const timedCore =
+      core.length === heard.length && core.every(nearTimedCoverage);
+    const words = exactCore || timedCore ? core : eligible;
     const anchors = uniqueAnchors(words, heard);
     const mark = (word: TimedWord, state: LiveWordState) => {
       if (word.state === "unknown") decisions.set(word.id, state);
@@ -333,6 +344,7 @@ export class LiveSingingAttempt {
         gap.length === heardCount &&
         (anchored ||
           gap.every(covers) ||
+          (timedCore && words === core && gap.every(nearTimedCoverage)) ||
           ((sameLineLeft || sameLineRight) &&
             gap.every(
               (word) =>

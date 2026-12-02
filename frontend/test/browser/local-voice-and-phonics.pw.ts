@@ -361,15 +361,18 @@ test("ReadingScreen: Bắc · Trung · Nam selector, local-first Google fallback
 
   const card = page.getByTestId("phonics-lesson-card");
   await expect(card).toBeVisible();
-  await expect.poll(() => phonicsCalls.length).toBe(1);
-  expect(phonicsCalls[0]?.steps.map((s) => s.spoken_text)).toEqual([
+  // Selected-voice warmup and playback can each request the lesson. Assert
+  // the actual latest lesson/voice, rather than a single network request.
+  await expect
+    .poll(() => phonicsCalls.at(-1)?.voice_id)
+    .toBe("local_central_ngoc_tran");
+  expect(phonicsCalls.at(-1)?.steps.map((s) => s.spoken_text)).toEqual([
     "ô, tờ, ốt.",
     "mờ, ốt.",
     "sắc, mốt.",
     "mốt.",
   ]);
-  expect(phonicsCalls[0]?.voice_id).toBe("local_central_ngoc_tran");
-  expect(phonicsCalls[0]?.provider_mode ?? "local_only").toBe("local_only");
+  expect(phonicsCalls.at(-1)?.provider_mode ?? "local_only").toBe("local_only");
 
   const overflow = await page.evaluate(
     () =>

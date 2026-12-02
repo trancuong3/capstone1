@@ -40,6 +40,7 @@ import {
   TtsPlayback,
 } from "@/lib/reading/tts-playback";
 import {
+  getVoiceEngineStatus,
   setCachedVoiceEngineHealth,
   type VoiceEngineHealthSnapshot,
 } from "@/lib/reading/voice-engine-status";
@@ -303,6 +304,11 @@ describe("regional voice sync & instant WASM TTS routing", () => {
 
     // 1. First uncached dynamic prompt hits backend (health=null), gets LOCAL_VOICE_UNCONFIGURED -> WASM fallback
     await player.play("Một câu mới chưa dựng trước.");
+    expect(getVoiceEngineStatus().tts).toMatchObject({
+      voiceId: "local_north_thien_minh",
+      fallbackUsed: true,
+    });
+    expect(player.getFallbackNotice()).toContain("giọng dự phòng");
     expect(synthesizeMock).toHaveBeenCalledTimes(1);
     expect(wasmSynthSpy).toHaveBeenCalledTimes(1);
 

@@ -786,7 +786,14 @@ export function setActiveVoiceSession(sessionId: string | null): void {
 
 export function getActiveSessionVoiceLock(): SessionVoiceLock | null {
   if (!activeSessionId) return null;
-  return getSessionVoiceLock(activeSessionId);
+  const existing = getSessionVoiceLock(activeSessionId);
+  const selectedAt = getSpeechPreferencesMeta().globalSelectionUpdatedAt;
+  // storage events update the shared preference, but sessionStorage and memory
+  // locks belong to this tab. Reconcile before *any* feature reads the lock so
+  // short speech, phonics and timed page audio all request the same new voice.
+  if (existing && selectedAt > Date.parse(existing.lockedAt))
+    return lockSessionVoice(activeSessionId);
+  return existing;
 }
 
 export function releaseSessionVoiceLock(sessionId: string): void {

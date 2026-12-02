@@ -181,6 +181,7 @@ export class CaptureWindows {
         changed: ok,
         preview: emptyPreview,
         transcript: ok ? finalTranscript : "",
+        captureRange: ranges[0],
       };
     }
     if (finals.length === 1 && finals[0].usable && ranges.length > 1) {
@@ -193,6 +194,7 @@ export class CaptureWindows {
         changed: ok,
         preview: emptyPreview,
         transcript: ok ? finalTranscript : "",
+        captureRange: merged,
       };
     }
     if (ranges.length !== finals.length) {
@@ -208,6 +210,9 @@ export class CaptureWindows {
       changed,
       preview: emptyPreview,
       transcript: changed ? finalTranscript : "",
+      captureRange: ranges.length
+        ? { start: ranges[0].start, end: ranges.at(-1)!.end }
+        : undefined,
     };
   }
 }

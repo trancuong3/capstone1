@@ -589,6 +589,7 @@ class MagicWordQuestService:
             str(parent_id),
             str(child_id_val),
             child_grade,
+            payload.teacher_gender or "female",
             tuple((normalize_focus_phrase(w), is_weak) for w, is_weak in round_entries),
         )
 
