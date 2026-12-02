@@ -448,6 +448,7 @@ describe("Karaoke Library & Player Mobile UI (< 768px)", () => {
     expect(freeBtn.className).toContain("min-h-11");
     expect(freeBtn.className).toContain("w-auto");
 
+    fireEvent.click(screen.getByText("Thêm cách luyện", { exact: true }));
     const practiceGroup = screen.getByRole("group", { name: "Kiểu luyện hát" });
     expect(practiceGroup.className).toContain("grid-cols-2");
     for (const label of [

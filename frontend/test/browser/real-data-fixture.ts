@@ -2,6 +2,7 @@ import { expect, type Page, type Route } from "@playwright/test";
 import { createPlaywrightAuthFixtureHeaders } from "../../lib/auth/playwright-auth-fixture";
 import type { VoiceEngineHealthSnapshot } from "../../lib/reading/voice-engine-status";
 import type { ProcessingCapabilities } from "../../types/karaoke-processing";
+import { fulfillPhonicsFixture } from "./phonics-fixture";
 
 export const PLAYWRIGHT_ORIGIN = `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT ?? "3106"}`;
 
@@ -696,6 +697,8 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
         can_play_whole_word: true,
       });
     }
+    if (path === "/voice/text-to-speech/phonics")
+      return fulfillPhonicsFixture(route, headers);
     if (request.method() === "POST" && path === "/voice/text-to-speech") {
       const bytes = 3200;
       const audio = Buffer.alloc(44 + bytes);

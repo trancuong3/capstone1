@@ -1,4 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -8,6 +14,7 @@ import {
   buildDeterministicQuestAttemptUuid,
   getMagicQuestSessionStorageKey,
   MagicWordQuestPanel,
+  evaluateTranscriptAgainstTarget,
 } from "@/components/entertainment/sentence-shooter/magic-word-quest-panel";
 import {
   MAGIC_QUEST_BOOK_ID,
@@ -267,6 +274,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     window.sessionStorage.clear();
     vi.unstubAllGlobals();
   });
@@ -597,6 +605,162 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
     await user.click(screen.getByTestId("magic-dissolve-btn"));
     expect(screen.getByTestId("magic-dissolved-message")).toHaveTextContent(
       "Cuộn phép thuật đã bay về bầu trời sao — còn 2 chữ giỏi đã ở lại cùng Bé Sao rồi!",
+    );
+  });
+
+  it("preserves the full target token boundary when comparing generated activity speech", () => {
+    expect(
+      evaluateTranscriptAgainstTarget(
+        "lung linh",
+        "Đèn lung linh",
+        "lung linhx",
+      ),
+    ).toBe("INCORRECT");
+  });
+
+  it("does not reuse an assessment request after remounting the same cached activity", async () => {
+    const user = userEvent.setup();
+    const evaluate = vi
+      .fn<NonNullable<DifficultWordService["evaluatePracticeWord"]>>()
+      .mockResolvedValueOnce(buildPracticeAttempt("NO_CLEAR_AUDIO"))
+      .mockResolvedValueOnce(buildPracticeAttempt("CORRECT"));
+    const panel = (
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        difficultWordService={{ evaluatePracticeWord: evaluate }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />
+    );
+    let view = render(panel);
+    for (let turn = 0; turn < 2; turn++) {
+      await screen.findByTestId("magic-word-quest-panel");
+      await user.click(
+        screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`),
+      );
+      await user.click(screen.getByTestId("magic-speak-btn"));
+      await user.click(await screen.findByTestId("magic-stop-speak-btn"));
+      await waitFor(() => expect(evaluate).toHaveBeenCalledTimes(turn + 1));
+      if (turn === 0) {
+        view.unmount();
+        view = render(panel);
+      }
+    }
+    await screen.findByTestId("magic-round-cleared");
+    expect(evaluate.mock.calls[0][1].request_id).not.toBe(
+      evaluate.mock.calls[1][1].request_id,
+    );
+  });
+
+  it("returns to retry after backgrounding an in-flight assessment and ignores its late result", async () => {
+    const user = userEvent.setup();
+    let resolveAttempt!: (value: DifficultWordPracticeAttemptDTO) => void;
+    const evaluate = vi.fn<
+      NonNullable<DifficultWordService["evaluatePracticeWord"]>
+    >(
+      () =>
+        new Promise((resolve) => {
+          resolveAttempt = resolve;
+        }),
+    );
+    render(
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        difficultWordService={{ evaluatePracticeWord: evaluate }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-word-quest-panel");
+    await user.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await user.click(screen.getByTestId("magic-speak-btn"));
+    await user.click(await screen.findByTestId("magic-stop-speak-btn"));
+    await waitFor(() => expect(evaluate).toHaveBeenCalledOnce());
+    act(() => document.dispatchEvent(new Event("viread:android-background")));
+    await waitFor(() =>
+      expect(screen.getByTestId("magic-speak-btn")).toBeEnabled(),
+    );
+    await act(async () => {
+      resolveAttempt(buildPracticeAttempt("CORRECT"));
+    });
+    expect(screen.queryByTestId("magic-round-cleared")).not.toBeInTheDocument();
+  });
+
+  it("does not reopen the microphone when backgrounded during post-TTS cooldown", async () => {
+    const user = userEvent.setup();
+    render(
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />,
+    );
+    const cooldownStart = Date.now();
+    await screen.findByTestId("magic-word-quest-panel");
+    await user.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await user.click(screen.getByTestId("magic-listen-slow-btn"));
+    vi.useFakeTimers();
+    vi.setSystemTime(cooldownStart);
+    fireEvent.click(screen.getByTestId("magic-speak-btn"));
+    act(() => document.dispatchEvent(new Event("viread:android-background")));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(recorderMock.start).not.toHaveBeenCalled();
+  });
+
+  it("uses a fresh request identity for new audio after an unclear weak-word attempt", async () => {
+    const user = userEvent.setup();
+    const evaluate = vi
+      .fn<NonNullable<DifficultWordService["evaluatePracticeWord"]>>()
+      .mockResolvedValueOnce(buildPracticeAttempt("NO_CLEAR_AUDIO"))
+      .mockResolvedValueOnce(buildPracticeAttempt("CORRECT"));
+    render(
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        difficultWordService={{ evaluatePracticeWord: evaluate }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-word-quest-panel");
+    await user.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    for (let i = 0; i < 2; i++) {
+      await user.click(await screen.findByTestId("magic-speak-btn"));
+      await user.click(await screen.findByTestId("magic-stop-speak-btn"));
+      await waitFor(() => expect(evaluate).toHaveBeenCalledTimes(i + 1));
+    }
+    await screen.findByTestId("magic-round-cleared");
+    expect(evaluate.mock.calls[0][1].request_id).not.toBe(
+      evaluate.mock.calls[1][1].request_id,
     );
   });
 

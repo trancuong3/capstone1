@@ -166,13 +166,14 @@ describe("voice studio service", () => {
     });
   });
 
-  it("omits the voice when the default is used", async () => {
+  it("sends the same explicit default voice used by short speech and phonics", async () => {
     fetchMock.mockResolvedValue(json(timedBody));
     await createVoiceStudioService().synthesizeTimed(["Bé", "Na"], {
       voiceId: null,
     });
     expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({
       words: ["Bé", "Na"],
+      voice_id: "local_north_truc_ly",
     });
   });
 

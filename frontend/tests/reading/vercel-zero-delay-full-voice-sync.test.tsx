@@ -773,9 +773,9 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
 
     setCachedVoiceEngineHealth(HOSTED_UNCONFIGURED_HEALTH);
     applyGlobalTeacherVoiceSelection({
-      voiceId: "local_central_quang_son",
+      voiceId: "local_north_thien_minh",
       gender: "male",
-      region: "central",
+      region: "north",
       speed: 1.0,
     });
 

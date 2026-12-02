@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { fulfillPhonicsFixture } from "./phonics-fixture";
 import {
   ids,
   installApiFixture,
@@ -64,6 +65,7 @@ async function installReading(
     voice_id?: string;
     speed?: number;
     word_sample?: boolean;
+    cache_scope?: string;
   }[] = [];
   const headers = {
     "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
@@ -233,6 +235,8 @@ async function installReading(
         })),
       });
     }
+    if (path === "/voice/text-to-speech/phonics")
+      return fulfillPhonicsFixture(route, headers);
     if (path === "/voice/text-to-speech") {
       prompts.push(
         route.request().postDataJSON() as {
@@ -564,8 +568,13 @@ test("Phase 3: unavailable TTS produces a safe recoverable error with zero OS vo
     "0",
   );
   expect(fixture.requests).toHaveLength(1);
+  // Speculative COACHING warmups may fail before/after playback. The explicit
+  // page playback must make exactly one CATALOG fallback attempt.
   expect(
-    fixture.prompts.filter((prompt) => prompt.text === fixture.text),
+    fixture.prompts.filter(
+      (prompt) =>
+        prompt.text === fixture.text && prompt.cache_scope === "CATALOG",
+    ),
   ).toHaveLength(1);
   expect(await page.evaluate(() => window.__ttsProbe.microphoneRequests)).toBe(
     0,
@@ -934,9 +943,8 @@ test("Dashboard AI teacher selection auto-plays precomputed greeting, persists p
     name: "Nghe đọc mẫu cả trang",
   });
   await expect(readPageBtn).toBeVisible();
-  await readPageBtn.click();
-  await expect.poll(() => timedPayloads.length).toBe(1);
-  expect(timedPayloads[0]?.voice_id).toBe("local_south_thai_son");
+  // Sample an uncached word first. Once timed page audio exists, the player can
+  // reuse its word slice without issuing another request (Tier 0).
   await page.getByRole("button", { name: "Bé", exact: true }).click();
   await expect
     .poll(() =>
@@ -945,6 +953,13 @@ test("Dashboard AI teacher selection auto-plays precomputed greeting, persists p
       ),
     )
     .toBe(true);
+  // Verify page transport on a fresh mount, independent of word playback and
+  // its automatic microphone resume. The selected voice must survive reload.
+  await page.reload();
+  await expect(readPageBtn).toBeVisible();
+  await readPageBtn.click();
+  await expect.poll(() => timedPayloads.length).toBe(1);
+  expect(timedPayloads[0]?.voice_id).toBe("local_south_thai_son");
 
   // 5. Navigating to Difficult Words report keeps Thầy Thái Sơn hydrated across routes
   await page.goto(`/reports/difficult-words?childId=${ids.child}`);

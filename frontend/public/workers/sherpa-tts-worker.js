@@ -1336,7 +1336,7 @@ function synthesizePhonicsUnitFloat32(
     espeakVoice,
   );
   if (phonemeCodepoints.length === 0) {
-    return null;
+    throw new Error("WASM phonics unit has no phonemes");
   }
   const generated = generateSamplesWithCancel(
     tts,
@@ -1344,6 +1344,16 @@ function synthesizePhonicsUnitFloat32(
     unitSpeed,
     reqId,
   );
+  // Never cache or play a missing letter/rhyme as successful spelling. Let the
+  // player try a complete fallback lesson when the model cannot voice a unit.
+  let peak = 0;
+  for (const sample of generated.samples) {
+    if (!Number.isFinite(sample))
+      throw new Error("WASM phonics unit produced invalid audio");
+    peak = Math.max(peak, Math.abs(sample));
+  }
+  if (peak <= 0.00001)
+    throw new Error("WASM phonics unit produced silent audio");
   const normSamples = trimAndNormalizeFloat32(
     generated.samples,
     generated.sampleRate || sr,
@@ -1378,6 +1388,7 @@ function buildPhonicsStepSegments(
   reqId,
 ) {
   const units = splitPhonicsStepUnits(step);
+  if (!units.length) throw new Error("WASM phonics step has no spoken units");
   const speedScaleFactor = Math.sqrt(speed);
   const segments = [];
   let sampleCount = 0;
@@ -1569,7 +1580,7 @@ self.onmessage = async (event) => {
       const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
       const unitSpeed = Math.max(0.64, Math.min(1.3, speed * 0.84));
       const useIdbPack = uniqueUnits.length >= 20;
-      const idbWarmKey = `phonics-units-v1/${gender}/${espeakVoice}/${unitSpeed.toFixed(3)}`;
+      const idbWarmKey = `phonics-units-v2/${gender}/${espeakVoice}/${unitSpeed.toFixed(3)}`;
 
       if (useIdbPack) {
         let db = null;

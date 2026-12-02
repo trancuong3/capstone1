@@ -1,4 +1,5 @@
 import { expect, type Page, type Route } from "@playwright/test";
+import { fulfillPhonicsFixture } from "./phonics-fixture";
 import { ids, installApiFixture } from "./real-data-fixture";
 
 export const readingWords = ["Bé", "mèo", "đọc"].map((text, index) => ({
@@ -340,6 +341,8 @@ export async function installReadingExperience(
           },
         ],
       });
+    if (path === "/voice/text-to-speech/phonics")
+      return fulfillPhonicsFixture(route, headers);
     if (path === "/voice/text-to-speech")
       return route.fulfill({ headers, contentType: "audio/wav", body: wav() });
     if (path === "/voice/speech-to-text") {

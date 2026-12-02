@@ -566,6 +566,12 @@ describe("Pro Karaoke UI Components & Lifecycle Cleanup", () => {
     expect(screen.getByTestId("karaoke-pro-rank")).toHaveTextContent("S");
     expect(screen.getByTestId("karaoke-pro-pillars")).toBeInTheDocument();
     expect(
+      screen.getByTestId("karaoke-pro-pillars").closest("details"),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId("karaoke-pro-pillars").closest("details"),
+    ).not.toHaveAttribute("open");
+    expect(
       screen.getByTestId("karaoke-pitch-overview-chart"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("karaoke-local-vocal-replay")).toHaveTextContent(
@@ -687,7 +693,7 @@ describe("Pro Karaoke UI Components & Lifecycle Cleanup", () => {
     getContextSpy.mockRestore();
   });
 
-  it("exposes Key Shift (-3..+3) and Mic Latency calibration controls on KaraokeStage", () => {
+  it("keeps technical tools closed until requested and exposes key/latency controls when opened", () => {
     class DummyAudio extends EventTarget {
       src = "";
       preload = "";
@@ -720,6 +726,10 @@ describe("Pro Karaoke UI Components & Lifecycle Cleanup", () => {
     expect(
       screen.getByTestId("karaoke-key-shift-controls"),
     ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("karaoke-key-shift-controls").closest("details"),
+    ).not.toHaveAttribute("open");
+    fireEvent.click(screen.getByText("Chỉnh tông bài hát", { exact: true }));
 
     const upBtn = screen.getByRole("button", { name: "Tăng tông 1 bán âm" });
     fireEvent.click(upBtn);
@@ -728,6 +738,9 @@ describe("Pro Karaoke UI Components & Lifecycle Cleanup", () => {
       "+2",
     );
 
+    fireEvent.click(
+      screen.getByText("Âm lượng và thông tin bài hát", { exact: true }),
+    );
     const latencySlider = screen.getByRole("slider", {
       name: "Hiệu chỉnh độ trễ micro",
     });

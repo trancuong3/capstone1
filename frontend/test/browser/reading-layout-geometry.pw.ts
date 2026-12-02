@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { fulfillPhonicsFixture } from "./phonics-fixture";
 import { ids, installApiFixture } from "./real-data-fixture";
 
 const PAGE_1_ID = ids.page;
@@ -471,6 +472,9 @@ async function installLongReadingSession(
         ],
       });
     }
+    // The public phonics catalog remains available when live synthesis is down.
+    if (path === "/voice/text-to-speech/phonics")
+      return fulfillPhonicsFixture(route, corsHeaders);
     if (path.startsWith("/voice/text-to-speech")) {
       if (options.voiceStatusUnavailable) {
         voice503Counts.tts += 1;
@@ -1117,8 +1121,8 @@ test.describe("Reading screen viewport-bounded layout & scroll geometry", () => 
         ).__geomSpeech.spoken(),
       ),
     ).toEqual([]);
-    // Local TTS is unavailable, so preload fails closed without probing
-    // /voice/text-to-speech or triggering STT / online fallback.
+    // Local synthesis is unavailable: no short/timed generation, STT or
+    // online fallback. Public cached phonics may still use the selected voice.
     expect(voice503Counts.tts).toBe(0);
     expect(voice503Counts.stt).toBe(0);
   });

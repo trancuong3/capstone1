@@ -1691,7 +1691,6 @@ function ReadingSessionScreen({
               pageId: activeCachePageId,
               pageRevisionId: activeCachePageRevisionId,
               isPrivateBook: activeCacheIsPrivate,
-              deviceWasmOnly: true,
             });
           }
         }
@@ -1769,7 +1768,6 @@ function ReadingSessionScreen({
     const timer = window.setTimeout(() => {
       if (controller.signal.aborted) return;
       void prefetchSpeech(pageSampleText, {
-        deviceWasmOnly: true,
         signal: controller.signal,
       });
     }, 120);
@@ -1811,7 +1809,6 @@ function ReadingSessionScreen({
         pageId: page.page_id ?? activeCachePageId,
         pageRevisionId: page.page_revision_id ?? activeCachePageRevisionId,
         isPrivateBook: activeCacheIsPrivate,
-        deviceWasmOnly: true,
         signal: controller.signal,
       }).then(() => {
         if (controller.signal.aborted || currentWordId) return;
@@ -1825,7 +1822,6 @@ function ReadingSessionScreen({
               pageRevisionId:
                 page.page_revision_id ?? activeCachePageRevisionId,
               isPrivateBook: activeCacheIsPrivate,
-              deviceWasmOnly: true,
               signal: controller.signal,
             });
           }
@@ -4031,7 +4027,6 @@ function ReadingSessionScreen({
             if (isCurrent()) {
               void speechPlayer.prefetch?.("Đến lượt con đọc nhé.", {
                 coaching: true,
-                deviceWasmOnly: true,
               });
             }
           }, 350);
@@ -4130,7 +4125,6 @@ function ReadingSessionScreen({
       pageId: activePage.page_id ?? activeCachePageId,
       pageRevisionId: activePage.page_revision_id ?? activeCachePageRevisionId,
       isPrivateBook: activeCacheIsPrivate,
-      deviceWasmOnly: true,
     });
   }
 

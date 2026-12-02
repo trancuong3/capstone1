@@ -807,6 +807,49 @@ test("child live scoring confirms actual syllables and preserves song results af
   expect(base.unexpected).toEqual([]);
 });
 
+test("child scoring counts a wrong timed syllable separately from skips", async ({
+  page,
+}, info) => {
+  await installScoringCapture(page);
+  const { state } = await fixture(page);
+  const lyrics = syllableLyrics();
+  lyrics.lines[0].end_ms = 11000;
+  lyrics.lines[0].syllables![2].end_ms = 11000;
+  state.lyrics = lyrics;
+  await enter(page);
+  await page
+    .getByRole("link", { name: `Hát bài ${state.title}`, exact: true })
+    .click();
+  const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
+  await stage
+    .getByRole("button", { name: "Hát có chấm điểm", exact: true })
+    .click();
+  await stage.getByRole("button", { name: "Bắt đầu hát", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      (window as unknown as ScoringPage).__singingFixture.listening &&
+      !(window as unknown as ScoringPage).__singingFixture.audio.paused,
+  );
+  await page.evaluate(() =>
+    (window as unknown as ScoringPage).__singingFixture.sing(1.8, 2.5, "nói"),
+  );
+  await expect(stage.getByTestId("karaoke-live-feedback")).toContainText(
+    "Chưa đúng: 1",
+  );
+  await expect(stage.getByTestId("karaoke-live-feedback")).toContainText(
+    "Bỏ qua: 0",
+  );
+  await expect(stage.locator('[data-word-state="different"]')).toHaveCount(1);
+  await stage
+    .getByRole("button", { name: "Kết thúc & chấm điểm", exact: true })
+    .click();
+  const result = stage.getByRole("region", { name: "Kết quả đúng lời" });
+  await expect(result.getByTestId("karaoke-score-breakdown")).toContainText(
+    "Chưa đúng1",
+  );
+  await result.screenshot({ path: info.outputPath("karaoke-wrong-word.png") });
+});
+
 test("child scoring counts stopping singing across recognition slices in live and final results", async ({
   page,
 }, info) => {

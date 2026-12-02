@@ -41,20 +41,18 @@ import {
   type SpeechService,
 } from "@/lib/api/speech-service";
 import { EchoGuard } from "@/lib/reading/echo-guard";
+import { createSpeechCaptureId } from "@/lib/reading/speech-capture-id";
+import { traceSpeechAssessment } from "@/lib/reading/speech-assessment-trace";
 import {
   buildPhonicsLesson,
   type PhonicsLessonPlan,
 } from "@/lib/reading/phonics-lesson";
-import { matchPhonicsSpelling } from "@/lib/reading/phonics-spelling";
 import {
   classifyPracticePhraseTranscript,
   stripNonSpeechAnnotations,
 } from "@/lib/reading/retry-word-recognition";
 import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
-import {
-  normalizeVietnameseWord,
-  tokenizeVietnameseText,
-} from "@/lib/reading/vietnamese-text";
+import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
 import {
   preloadReadingVoiceEngines,
   tryTranscribeWithWarmWasm,
@@ -248,7 +246,7 @@ function interpolateDissolveMessage(
     .replace(/\{count\}/gu, String(count));
 }
 
-function evaluateChantTranscript(
+export function evaluateChantTranscript(
   targetWord: string,
   lineText: string,
   rawTranscript: string,
@@ -259,31 +257,7 @@ function evaluateChantTranscript(
   const phraseVerdict = classifyPracticePhraseTranscript(targetWord, cleaned, {
     contextPhrase: lineText,
   });
-  if (phraseVerdict === "CORRECT") return "CORRECT";
-
-  const targetTokens = tokenizeVietnameseText(targetWord)
-    .map((tok) => normalizeVietnameseWord(tok))
-    .filter(Boolean);
-  const spokenTokens = tokenizeVietnameseText(cleaned)
-    .map((tok) => normalizeVietnameseWord(tok))
-    .filter(Boolean);
-  if (!spokenTokens.length) return "NO_CLEAR_AUDIO";
-
-  if (targetTokens.length === 1) {
-    const targetNorm = targetTokens[0]!;
-    if (spokenTokens.includes(targetNorm)) return "CORRECT";
-    const phonics = matchPhonicsSpelling(spokenTokens, targetNorm);
-    if (phonics?.matched) return "CORRECT";
-  } else if (targetTokens.length > 1) {
-    if (spokenTokens.join(" ").includes(targetTokens.join(" "))) {
-      return "CORRECT";
-    }
-  }
-
-  if (phraseVerdict === "NOT_RECOGNIZED" || phraseVerdict === "UNCERTAIN") {
-    return "UNCERTAIN";
-  }
-  return "INCORRECT";
+  return phraseVerdict === "NOT_RECOGNIZED" ? "NO_CLEAR_AUDIO" : phraseVerdict;
 }
 
 type ChantPhase = "LOADING" | "ERROR" | "PLAYING" | "FINALE" | "DISSOLVED";
@@ -377,6 +351,9 @@ export function MagicRhythmChantPanel({
   const echoGuardRef = useRef(new EchoGuard());
   const lastAudioEndedAtRef = useRef(0);
   const playbackSeqRef = useRef(0);
+  const captureGenerationRef = useRef(0);
+  const captureAbortRef = useRef<AbortController | null>(null);
+  const captureRequestIdRef = useRef<string | null>(null);
   const pulseOriginMsRef = useRef<number>(0);
   const pulseTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const autoNextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -396,6 +373,10 @@ export function MagicRhythmChantPanel({
   }, []);
 
   const clearTimers = useCallback(() => {
+    captureGenerationRef.current += 1;
+    captureAbortRef.current?.abort();
+    captureAbortRef.current = null;
+    captureRequestIdRef.current = null;
     stopPulse();
     if (autoNextTimerRef.current !== null) {
       clearTimeout(autoNextTimerRef.current);
@@ -464,7 +445,9 @@ export function MagicRhythmChantPanel({
       setIsPlayingPhonics(false);
       setActivePhonicsStep(null);
       suspendWoodblockAudio();
-      setLineStep((prev) => (prev === "LISTENING" ? "READY_TO_SPEAK" : prev));
+      setLineStep((prev) =>
+        prev === "LISTENING" || prev === "EVALUATING" ? "READY_TO_SPEAK" : prev,
+      );
     };
     const onVisibility = () => {
       if (document.hidden) {
@@ -843,23 +826,42 @@ export function MagicRhythmChantPanel({
 
   const stopAndEvaluateRecording = useCallback(async () => {
     if (!chant || !currentLine) return;
+    const controller = captureAbortRef.current;
+    const generation = captureGenerationRef.current;
+    const requestId = captureRequestIdRef.current;
+    if (!controller || !requestId) return;
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      controller === captureAbortRef.current &&
+      generation === captureGenerationRef.current;
     if (capturePollRef.current !== null) {
       clearInterval(capturePollRef.current);
       capturePollRef.current = null;
     }
 
-    const qualitySnapshot = recorderRef.current.getQuality?.();
+    let qualitySnapshot = recorderRef.current.getQuality?.();
     setLineStep("EVALUATING");
     setStatusMessage(t("karaoke.magicChant.evaluatingStatus"));
 
     let audioBlob: Blob | null = null;
     try {
       audioBlob = await recorderRef.current.stop();
+      qualitySnapshot = recorderRef.current.getQuality?.() ?? qualitySnapshot;
     } catch {
       audioBlob = null;
     }
 
+    if (!isCurrent()) return;
     if (!audioBlob || audioBlob.size === 0) {
+      traceSpeechAssessment({
+        source: "magic_rhythm_chant",
+        expected: currentLine.target_word,
+        heard: "",
+        verdict: "NO_CLEAR_AUDIO",
+        reason: "empty_capture",
+        audioBytes: 0,
+        quality: qualitySnapshot?.status,
+      });
       setLineStep("READY_TO_SPEAK");
       setStatusMessage(
         t("karaoke.magicChant.unclearVoiceRetry", {
@@ -879,28 +881,31 @@ export function MagicRhythmChantPanel({
       typeof resolvedDifficultWordService.evaluatePracticeWord === "function";
 
     const receivedAt = Date.now();
+    let heardText = "";
+    let failureReason: string | undefined;
     let verdict: "CORRECT" | "INCORRECT" | "UNCERTAIN" | "NO_CLEAR_AUDIO" =
       "UNCERTAIN";
 
     try {
       if (shouldEvaluateDurableWeakWord) {
         const attempt =
-          await resolvedDifficultWordService.evaluatePracticeWord!(child.id, {
-            request_id: buildDeterministicChantAttemptUuid(
-              chant.chant_id,
-              currentLine.line_number,
-              strikeCount + 1,
-            ),
-            normalized_word: normTarget,
-            display_text: currentLine.target_word,
-            context_phrase: currentLine.line_text,
-            audio: audioBlob,
-            filename: "magic-chant-word.webm",
-            audio_duration_ms: qualitySnapshot?.speechDurationMs ?? null,
-            audio_quality_status: qualitySnapshot?.status ?? null,
-            book_id: undefined,
-          });
+          await resolvedDifficultWordService.evaluatePracticeWord!(
+            child.id,
+            {
+              request_id: requestId,
+              normalized_word: normTarget,
+              display_text: currentLine.target_word,
+              context_phrase: currentLine.line_text,
+              audio: audioBlob,
+              filename: "magic-chant-word.webm",
+              audio_duration_ms: qualitySnapshot?.speechDurationMs ?? null,
+              audio_quality_status: qualitySnapshot?.status ?? null,
+              book_id: undefined,
+            },
+            controller?.signal,
+          );
         const spokenText = attempt.spoken_transcript ?? "";
+        heardText = spokenText;
         if (spokenText) {
           const echoCheck = echoGuardRef.current.evaluate({
             text: spokenText,
@@ -935,8 +940,10 @@ export function MagicRhythmChantPanel({
                 languageCode: "vi",
                 keyterms: [currentLine.target_word],
                 source: "magic_rhythm_chant",
+                signal: controller?.signal,
               })
             ).text ?? "");
+        heardText = rawText;
         const echoCheck = echoGuardRef.current.evaluate({
           text: rawText,
           receivedAt,
@@ -951,10 +958,22 @@ export function MagicRhythmChantPanel({
           );
         }
       }
-    } catch {
+    } catch (error) {
       verdict = "NO_CLEAR_AUDIO";
+      failureReason =
+        error instanceof Error ? error.name : "recognition_failed";
     }
 
+    if (!isCurrent()) return;
+    traceSpeechAssessment({
+      source: "magic_rhythm_chant",
+      expected: currentLine.target_word,
+      heard: heardText,
+      verdict,
+      reason: failureReason,
+      audioBytes: audioBlob.size,
+      quality: qualitySnapshot?.status,
+    });
     if (verdict === "CORRECT") {
       const nextSpoken = spokenCorrectCount + 1;
       setSpokenCorrectCount(nextSpoken);
@@ -1037,6 +1056,13 @@ export function MagicRhythmChantPanel({
     if (!currentLine) return;
     // Pause 80 BPM woodblock pulse & any TTS BEFORE opening microphone (zero audio bleed).
     clearTimers();
+    const controller = new AbortController();
+    captureAbortRef.current = controller;
+    const generation = captureGenerationRef.current;
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      controller === captureAbortRef.current &&
+      generation === captureGenerationRef.current;
     speechPlayer.stop();
     suspendWoodblockAudio();
     setIsPlayingPhonics(false);
@@ -1055,12 +1081,15 @@ export function MagicRhythmChantPanel({
       });
     }
 
+    if (!isCurrent()) return;
     try {
+      captureRequestIdRef.current = createSpeechCaptureId();
       await recorderRef.current.start({
         retainStream: true,
         mode: "short-word",
       });
     } catch {
+      if (!isCurrent()) return;
       setMicMode("NO_MIC_FALLBACK");
       setMicFallbackBanner(true);
       setLineStep("READY_TO_SPEAK");
@@ -1068,6 +1097,11 @@ export function MagicRhythmChantPanel({
       return;
     }
 
+    if (!isCurrent()) {
+      if (!captureAbortRef.current)
+        recorderRef.current.cancel({ retainStream: false });
+      return;
+    }
     setLineStep("LISTENING");
     setStatusMessage(t("karaoke.magicChant.listeningStatus"));
 

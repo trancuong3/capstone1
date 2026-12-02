@@ -73,6 +73,21 @@ async function finishPreparation() {
 }
 
 describe("child karaoke stage", () => {
+  it("keeps extra practice choices closed until requested while start and scoring stay visible", () => {
+    stage();
+    expect(screen.getByRole("button", { name: "Bắt đầu hát" })).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Hát có chấm điểm" }),
+    ).toBeVisible();
+    const helpers = screen
+      .getByTestId("karaoke-autopilot-toggle")
+      .closest("details");
+    expect(helpers).not.toBeNull();
+    expect(helpers).not.toHaveAttribute("open");
+    fireEvent.click(screen.getByText("Thêm cách luyện", { exact: true }));
+    expect(helpers).toHaveAttribute("open");
+    expect(screen.getByTestId("karaoke-autopilot-toggle")).toBeVisible();
+  });
   it("sounds 3, 2, 1 and a distinct start cue, and stops sound on cancel or unmount", async () => {
     const contexts: {
       frequencies: number[];

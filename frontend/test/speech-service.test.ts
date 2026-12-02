@@ -176,6 +176,7 @@ describe("speech service", () => {
         method: "POST",
         body: JSON.stringify({
           text: "Bé đọc cùng mình nhé.",
+          voice_id: "local_north_truc_ly",
         }),
         cache: "no-store",
         credentials: "omit",

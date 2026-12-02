@@ -1069,7 +1069,7 @@ function buildWasmPhonicsStepsCacheKey(
   steps: readonly PhonicsLessonStep[],
 ): string {
   return JSON.stringify([
-    "wasm_phonics_steps",
+    "wasm_phonics_steps_v2",
     gender,
     region,
     speed,
@@ -2704,14 +2704,27 @@ export class TtsPlayback {
 
     const isUnconfiguredHosted = isPermanentlyHostedLocalUnconfigured();
     const markWasmUsage = () => {
+      const voiceMismatch = !doesWasmMatchRequestedVoiceTimbre(
+        operation.voice.requestedVoiceId,
+      );
       recordTtsEngineUsage({
         provider: "wasm_tts",
-        fallbackUsed: !isUnconfiguredHosted,
-        fallbackReason: isUnconfiguredHosted ? null : "LOCAL_TTS_UNAVAILABLE",
-        voiceId: operation.voice.requestedVoiceId,
+        fallbackUsed: voiceMismatch || !isUnconfiguredHosted,
+        fallbackReason:
+          voiceMismatch || !isUnconfiguredHosted
+            ? "LOCAL_TTS_UNAVAILABLE"
+            : null,
+        voiceId:
+          preferredGender === "male"
+            ? "local_north_thien_minh"
+            : "local_north_truc_ly",
         voiceGender: preferredGender,
       });
-      this.setFallbackNotice(null);
+      this.setFallbackNotice(
+        voiceMismatch
+          ? "Giọng đã chọn chưa sẵn sàng. Đang dùng giọng dự phòng trên máy."
+          : null,
+      );
     };
 
     const clauses = options.wordSample
@@ -3747,6 +3760,7 @@ export class TtsPlayback {
     }
     if (
       options.deviceWasmOnly ||
+      isNoLiveServerTtsKnown(voice) ||
       typeof this.speech.synthesize !== "function"
     ) {
       return;
@@ -3893,16 +3907,20 @@ export class TtsPlayback {
     const wasmReady = Boolean(wasmClient?.isReady(preferredGender));
 
     const useDeviceWasmPath =
-      Boolean(pinnedTransport) ||
-      shouldSkipBackendTtsForVoice(voice, hasPhonicsCacheTarget, {
-        isPrivateBook,
-        isPhonics: true,
-        targetKind:
-          hasPhonicsCacheTarget && !isPrivateBook
-            ? undefined
-            : "phonics_uncached",
-      }) ||
-      (!hasLiveServerTts && wasmReady);
+      (doesWasmMatchRequestedVoiceTimbre(
+        voice.requestedVoiceId ?? voice.cacheVoiceId,
+      ) ||
+        !getBrowserOnlineStatus()) &&
+      (Boolean(pinnedTransport) ||
+        shouldSkipBackendTtsForVoice(voice, hasPhonicsCacheTarget, {
+          isPrivateBook,
+          isPhonics: true,
+          targetKind:
+            hasPhonicsCacheTarget && !isPrivateBook
+              ? undefined
+              : "phonics_uncached",
+        }) ||
+        (!hasLiveServerTts && wasmReady));
 
     if (useDeviceWasmPath) {
       if (!wasmClient || !wasmReady) return;
@@ -3997,7 +4015,9 @@ export class TtsPlayback {
 
     if (options.deviceWasmOnly) return;
     if (typeof this.speech.synthesizePhonics !== "function") return;
-    if (!hasLiveServerTts) return;
+    // An unavailable live worker can still serve the selected voice from its
+    // catalog cache. Do not replace that timbre with another WASM model.
+    if (!hasLiveServerTts && !hasPhonicsCacheTarget) return;
 
     const phonicsKey = buildBackendPhonicsCacheKey(voice, lesson.steps);
     if (
@@ -4942,21 +4962,31 @@ export class TtsPlayback {
             const recordWasmPhonicsUsage = () => {
               const isUnconfiguredHosted =
                 isPermanentlyHostedLocalUnconfigured();
+              const timbreMatches = doesWasmMatchRequestedVoiceTimbre(
+                operation.voice.requestedVoiceId ??
+                  operation.voice.cacheVoiceId,
+              );
+              const actualVoiceId =
+                preferredGender === "male"
+                  ? "local_north_thien_minh"
+                  : "local_north_truc_ly";
               this.pinSessionToDeviceTts(operation, "wasm_tts");
               recordTtsEngineUsage({
                 provider: "wasm_tts",
-                fallbackUsed: !isUnconfiguredHosted,
+                fallbackUsed: !timbreMatches || !isUnconfiguredHosted,
                 fallbackReason: isUnconfiguredHosted
                   ? null
                   : "LOCAL_TTS_UNAVAILABLE",
-                voiceId: operation.voice.requestedVoiceId,
+                voiceId: actualVoiceId,
                 voiceGender: preferredGender,
               });
               recordPhonicsUtterance({
                 provider: "wasm_tts",
-                voiceId: operation.voice.cacheVoiceId,
+                voiceId: actualVoiceId,
               });
-              this.setFallbackNotice(null);
+              this.setFallbackNotice(
+                timbreMatches ? null : getBrowserFallbackVoiceNotice(),
+              );
             };
             const waitCancellableStepPause = async (pauseAfterMs: number) => {
               const pauseMs = clampPhonicsStepPauseMs(pauseAfterMs, 100);
@@ -5396,7 +5426,7 @@ export class TtsPlayback {
             }
 
             const wasmPhonicsKey = JSON.stringify([
-              "wasm_phonics",
+              "wasm_phonics_v2",
               preferredGender,
               operation.voice.region,
               operation.voice.speed,
@@ -5698,174 +5728,6 @@ export class TtsPlayback {
           return;
         }
 
-        const tryPlayPhonicsViaCachedWordSynthesize =
-          async (): Promise<boolean> => {
-            const wholeStep =
-              lesson.steps.find((s) => s.kind === "whole_syllable") ??
-              lesson.steps[lesson.steps.length - 1];
-            if (!wholeStep) return false;
-            const focusWord = normalizeVietnameseWord(
-              lesson.focusSyllable || wholeStep.spokenText,
-            );
-            const syllableCandidates = lesson.syllables
-              .map((s) => normalizeVietnameseWord(s))
-              .filter(Boolean);
-            const wordList =
-              syllableCandidates.length > 1
-                ? syllableCandidates
-                : focusWord
-                  ? [focusWord]
-                  : [];
-            if (!wordList.length) return false;
-
-            const wordCacheMeta = this.resolveCacheMeta(
-              { ...options, cacheScope: undefined, coaching: false },
-              "CATALOG",
-              true,
-            );
-            const fetchSingleWord = async (
-              word: string,
-            ): Promise<{
-              readonly audio: Blob;
-              readonly cachedSpeed: number | null;
-              readonly key: string;
-            } | null> => {
-              const stepKey = JSON.stringify([
-                operation.voice.provider,
-                operation.voice.cacheVoiceId,
-                operation.voice.modelVersion,
-                operation.voice.speed,
-                word,
-                true,
-              ]);
-              const cached = isEphemeral
-                ? undefined
-                : this.shortCache.get(stepKey);
-              if (cached) {
-                return {
-                  audio: cached.audio,
-                  cachedSpeed: cached.cachedSpeed,
-                  key: stepKey,
-                };
-              }
-              try {
-                let blob = await this.wait(
-                  operation,
-                  this.speech.synthesize(word, {
-                    voiceId: operation.voice.requestedVoiceId ?? undefined,
-                    speed: operation.voice.speed,
-                    wordSample: true,
-                    ...(operation.voice.bypassSessionLock
-                      ? { bypassSessionLock: true }
-                      : {}),
-                    ...wordCacheMeta,
-                    signal: operation.controller.signal,
-                  }),
-                );
-                this.ensure(operation);
-                const meta = getSynthesizedAudioMeta(blob);
-                const cachedSpeed = meta?.cachedSpeed ?? null;
-                blob = await this.wait(operation, prepareWordSampleAudio(blob));
-                if (meta) {
-                  setSynthesizedAudioMeta(blob, meta);
-                }
-                if (!isEphemeral) {
-                  this.cacheShort(stepKey, {
-                    audio: blob,
-                    usedFallbackVoice: Boolean(meta?.usedFallbackVoice),
-                    cachedSpeed,
-                  });
-                }
-                return { audio: blob, cachedSpeed, key: stepKey };
-              } catch (err) {
-                this.ensure(operation);
-                if (isAbort(err)) throw err;
-                return null;
-              }
-            };
-
-            const parallelResults = await Promise.all(
-              wordList.map((word) => fetchSingleWord(word)),
-            );
-            const fetchedBlobs = parallelResults.filter(
-              (
-                item,
-              ): item is {
-                readonly audio: Blob;
-                readonly cachedSpeed: number | null;
-                readonly key: string;
-              } => item !== null,
-            );
-            if (!fetchedBlobs.length && focusWord && wordList.length > 1) {
-              const focusItem = await fetchSingleWord(focusWord);
-              if (focusItem) fetchedBlobs.push(focusItem);
-            }
-            if (!fetchedBlobs.length) return false;
-
-            this.setFallbackNotice(null);
-            let fallbackElapsed = 0;
-            let activeItem: {
-              readonly audio: Blob;
-              readonly cachedSpeed: number | null;
-              readonly key: string;
-            } | null = null;
-            try {
-              for (let i = 0; i < fetchedBlobs.length; i += 1) {
-                await this.waitIfPaused(operation);
-                this.ensure(operation);
-                const item = fetchedBlobs[i];
-                activeItem = item;
-                const rate = computeEffectivePlaybackRate(
-                  operation.voice.speed,
-                  item.cachedSpeed,
-                );
-                fallbackElapsed += await this.playAudio(
-                  operation,
-                  item.audio,
-                  undefined,
-                  0,
-                  (duration) =>
-                    this.started(operation, () => {
-                      options.onPlay?.(duration);
-                      options.onStepChange?.(wholeStep.index, wholeStep);
-                    }),
-                  undefined,
-                  (time, duration) =>
-                    options.onTimeUpdate?.(
-                      fallbackElapsed + time,
-                      fallbackElapsed + duration,
-                    ),
-                  rate,
-                );
-              }
-            } catch (playFallbackError) {
-              this.ensure(operation);
-              if (
-                isAbort(playFallbackError) ||
-                playFallbackError instanceof PartialPlaybackError
-              ) {
-                throw playFallbackError;
-              }
-              if (activeItem) {
-                const cachedEntry = this.shortCache.get(activeItem.key);
-                if (cachedEntry && cachedEntry.audio === activeItem.audio) {
-                  this.shortCacheBytes = Math.max(
-                    0,
-                    this.shortCacheBytes - cachedEntry.audio.size,
-                  );
-                  this.shortCache.delete(activeItem.key);
-                }
-              }
-              if (fallbackElapsed > 0) {
-                throw playFallbackError;
-              }
-              return false;
-            }
-            this.ensure(operation);
-            options.onEnded?.();
-            return true;
-          };
-
         // Preferred path: single combined step-timed WAV from `/voice/text-to-speech/phonics`
         if (this.speech.synthesizePhonics) {
           const coreSteps = lesson.steps.filter(
@@ -6027,17 +5889,6 @@ export class TtsPlayback {
                     "phonics_uncached",
                   );
                 }
-                const hasCatalogWordCacheTarget =
-                  !isEphemeral &&
-                  Boolean(
-                    options.bookId ||
-                    options.pageId ||
-                    options.pageRevisionId ||
-                    options.cacheScope === "CATALOG" ||
-                    this.defaultCacheContext?.bookId ||
-                    this.defaultCacheContext?.pageId ||
-                    this.defaultCacheContext?.pageRevisionId,
-                  );
                 // If live server TTS is configured (not a local worker outage
                 // without permitted cloud TTS) and only `/text-to-speech/phonics`
                 // failed transiently, spell every step sequentially through
@@ -6115,26 +5966,46 @@ export class TtsPlayback {
                       modelVersion: operation.voice.modelVersion,
                     });
                     options.onStepChange?.(step.index, step);
-                    stepSeqElapsed += await this.playAudio(
-                      operation,
-                      stepBlob,
-                      undefined,
-                      0,
-                      (duration) =>
-                        this.started(operation, () =>
-                          options.onPlay?.(duration),
+                    try {
+                      stepSeqElapsed += await this.playAudio(
+                        operation,
+                        stepBlob,
+                        undefined,
+                        0,
+                        (duration) =>
+                          this.started(operation, () =>
+                            options.onPlay?.(duration),
+                          ),
+                        undefined,
+                        (time, duration) =>
+                          options.onTimeUpdate?.(
+                            stepSeqElapsed + time,
+                            stepSeqElapsed + duration,
+                          ),
+                        computeEffectivePlaybackRate(
+                          operation.voice.speed,
+                          stepCachedSpeed,
                         ),
-                      undefined,
-                      (time, duration) =>
-                        options.onTimeUpdate?.(
-                          stepSeqElapsed + time,
-                          stepSeqElapsed + duration,
-                        ),
-                      computeEffectivePlaybackRate(
-                        operation.voice.speed,
-                        stepCachedSpeed,
-                      ),
-                    );
+                      );
+                    } catch (playError) {
+                      // A failed step must be fetched again on retry. Keep
+                      // autoplay/cancellation separate from corrupt audio and
+                      // never restart a partially heard lesson in another voice.
+                      if (
+                        !isAbort(playError) &&
+                        !isNotAllowedError(playError)
+                      ) {
+                        const cached = this.shortCache.get(stepKey);
+                        if (cached?.audio === stepBlob) {
+                          this.shortCacheBytes = Math.max(
+                            0,
+                            this.shortCacheBytes - cached.audio.size,
+                          );
+                          this.shortCache.delete(stepKey);
+                        }
+                      }
+                      throw playError;
+                    }
                     await this.wait(
                       operation,
                       new Promise<void>((resolve) => {
@@ -6175,17 +6046,9 @@ export class TtsPlayback {
                   await playPhonicsViaBrowser();
                   return;
                 }
-                // If this session has ALREADY served Offline VieNeu / server audio,
-                // keep the exact same locked voice via cached whole-word fallback
-                // BEFORE falling back to on-device Browser/Android TTS so we never
-                // mix two different voices in one session!
+                // A phonics lesson must retain every spelling step. A cached
+                // whole-word sample cannot stand in for missing spelling audio.
                 if (this.hasPriorServerAudioInSession(operation)) {
-                  if (
-                    !isLocalWorkerUnconfiguredOrUnavailable &&
-                    (await tryPlayPhonicsViaCachedWordSynthesize())
-                  ) {
-                    return;
-                  }
                   if (canUseAllowedDeviceFallbackTts(operation, error)) {
                     this.pinSessionToDeviceTts(operation);
                     await playPhonicsViaBrowser();
@@ -6201,23 +6064,8 @@ export class TtsPlayback {
                   }
                 } else {
                   if (canUseAllowedDeviceFallbackTts(operation, error)) {
-                    const servedCachedWords =
-                      !isHostedNoLiveServerTts(error) &&
-                      !isLocalOutageNoCloud &&
-                      (await tryPlayPhonicsViaCachedWordSynthesize());
-                    if (servedCachedWords) {
-                      return;
-                    }
                     this.pinSessionToDeviceTts(operation);
                     await playPhonicsViaBrowser();
-                    return;
-                  }
-                  if (
-                    (!isLocalOutageNoCloud ||
-                      (isLocalVoiceUnconfiguredError(error) &&
-                        hasCatalogWordCacheTarget)) &&
-                    (await tryPlayPhonicsViaCachedWordSynthesize())
-                  ) {
                     return;
                   }
                   if (

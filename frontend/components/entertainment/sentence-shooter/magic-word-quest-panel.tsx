@@ -44,21 +44,19 @@ import {
   type SpeechService,
 } from "@/lib/api/speech-service";
 import { EchoGuard } from "@/lib/reading/echo-guard";
+import { createSpeechCaptureId } from "@/lib/reading/speech-capture-id";
+import { traceSpeechAssessment } from "@/lib/reading/speech-assessment-trace";
 import {
   buildPhonicsLesson,
   type PhonicsLessonPlan,
 } from "@/lib/reading/phonics-lesson";
-import { matchPhonicsSpelling } from "@/lib/reading/phonics-spelling";
 import {
   classifyPracticePhraseTranscript,
   stripNonSpeechAnnotations,
 } from "@/lib/reading/retry-word-recognition";
 import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
-import {
-  normalizeVietnameseWord,
-  tokenizeVietnameseText,
-} from "@/lib/reading/vietnamese-text";
+import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
 import {
   preloadReadingVoiceEngines,
   tryTranscribeWithWarmWasm,
@@ -216,13 +214,7 @@ function interpolateDissolveMessage(
     .replace(/\{count\}/gu, String(count));
 }
 
-function normalizePhraseTokens(text: string): string[] {
-  return tokenizeVietnameseText(text)
-    .map((tok) => normalizeVietnameseWord(tok))
-    .filter(Boolean);
-}
-
-function evaluateTranscriptAgainstTarget(
+export function evaluateTranscriptAgainstTarget(
   targetWord: string,
   sentenceText: string,
   rawTranscript: string,
@@ -233,27 +225,9 @@ function evaluateTranscriptAgainstTarget(
   const phraseVerdict = classifyPracticePhraseTranscript(targetWord, cleaned, {
     contextPhrase: sentenceText,
   });
-  if (phraseVerdict === "CORRECT") return "CORRECT";
-
-  const targetTokens = normalizePhraseTokens(targetWord);
-  const spokenTokens = normalizePhraseTokens(cleaned);
-  if (!spokenTokens.length) return "NO_CLEAR_AUDIO";
-
-  if (targetTokens.length === 1) {
-    const targetNorm = targetTokens[0]!;
-    if (spokenTokens.includes(targetNorm)) return "CORRECT";
-    const phonics = matchPhonicsSpelling(spokenTokens, targetNorm);
-    if (phonics?.matched) return "CORRECT";
-  } else if (targetTokens.length > 1) {
-    const joinedTarget = targetTokens.join(" ");
-    const joinedSpoken = spokenTokens.join(" ");
-    if (joinedSpoken.includes(joinedTarget)) return "CORRECT";
-  }
-
-  if (phraseVerdict === "NOT_RECOGNIZED" || phraseVerdict === "UNCERTAIN") {
-    return "UNCERTAIN";
-  }
-  return "INCORRECT";
+  // Keep the shared token/diacritic/spelling decision. Substring matching can
+  // turn a genuinely incorrect word into a false success ("linhx" vs "linh").
+  return phraseVerdict === "NOT_RECOGNIZED" ? "NO_CLEAR_AUDIO" : phraseVerdict;
 }
 
 export function MagicWordQuestPanel({
@@ -324,6 +298,9 @@ export function MagicWordQuestPanel({
   const echoGuardRef = useRef(new EchoGuard());
   const lastTtsEndedAtRef = useRef(0);
   const playbackSeqRef = useRef(0);
+  const captureGenerationRef = useRef(0);
+  const captureAbortRef = useRef<AbortController | null>(null);
+  const captureRequestIdRef = useRef<string | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
   const autoMicTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoNextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -331,6 +308,10 @@ export function MagicWordQuestPanel({
   const previousChildIdRef = useRef<string>(child.id);
 
   const clearTimers = useCallback(() => {
+    captureGenerationRef.current += 1;
+    captureAbortRef.current?.abort();
+    captureAbortRef.current = null;
+    captureRequestIdRef.current = null;
     if (autoMicTimerRef.current !== null) {
       clearTimeout(autoMicTimerRef.current);
       autoMicTimerRef.current = null;
@@ -406,7 +387,9 @@ export function MagicWordQuestPanel({
       setIsPlayingPhonics(false);
       setActivePhonicsStep(null);
       suspendShooterAudio();
-      setRoundStep((prev) => (prev === "LISTENING" ? "READY_TO_SPEAK" : prev));
+      setRoundStep((prev) =>
+        prev === "LISTENING" || prev === "EVALUATING" ? "READY_TO_SPEAK" : prev,
+      );
     };
     const onVisibility = () => {
       if (document.hidden) {
@@ -761,23 +744,42 @@ export function MagicWordQuestPanel({
 
   const stopAndEvaluateRecording = useCallback(async () => {
     if (!quest || !currentRound) return;
+    const controller = captureAbortRef.current;
+    const generation = captureGenerationRef.current;
+    const requestId = captureRequestIdRef.current;
+    if (!controller || !requestId) return;
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      controller === captureAbortRef.current &&
+      generation === captureGenerationRef.current;
     if (capturePollRef.current !== null) {
       clearInterval(capturePollRef.current);
       capturePollRef.current = null;
     }
 
-    const qualitySnapshot = recorderRef.current.getQuality?.();
+    let qualitySnapshot = recorderRef.current.getQuality?.();
     setRoundStep("EVALUATING");
     setStatusMessage(t("sentenceShooter.magicQuest.evaluatingStatus"));
 
     let audioBlob: Blob | null = null;
     try {
       audioBlob = await recorderRef.current.stop();
+      qualitySnapshot = recorderRef.current.getQuality?.() ?? qualitySnapshot;
     } catch {
       audioBlob = null;
     }
 
+    if (!isCurrent()) return;
     if (!audioBlob || audioBlob.size === 0) {
+      traceSpeechAssessment({
+        source: "magic_word_quest",
+        expected: currentRound.target_word,
+        heard: "",
+        verdict: "NO_CLEAR_AUDIO",
+        reason: "empty_capture",
+        audioBytes: 0,
+        quality: qualitySnapshot?.status,
+      });
       setRoundStep("READY_TO_SPEAK");
       setStatusMessage(
         t("sentenceShooter.magicQuest.unclearVoiceRetry", {
@@ -797,28 +799,31 @@ export function MagicWordQuestPanel({
       typeof resolvedDifficultWordService.evaluatePracticeWord === "function";
 
     const receivedAt = Date.now();
+    let heardText = "";
+    let failureReason: string | undefined;
     let verdict: "CORRECT" | "INCORRECT" | "UNCERTAIN" | "NO_CLEAR_AUDIO" =
       "UNCERTAIN";
 
     try {
       if (shouldEvaluateDurableWeakWord) {
         const attempt =
-          await resolvedDifficultWordService.evaluatePracticeWord!(child.id, {
-            request_id: buildDeterministicQuestAttemptUuid(
-              quest.quest_id,
-              currentRound.round_number,
-              strikeCount + 1,
-            ),
-            normalized_word: normTarget,
-            display_text: currentRound.target_word,
-            context_phrase: currentRound.sentence_text,
-            audio: audioBlob,
-            filename: "magic-quest-word.webm",
-            audio_duration_ms: qualitySnapshot?.speechDurationMs ?? null,
-            audio_quality_status: qualitySnapshot?.status ?? null,
-            book_id: undefined,
-          });
+          await resolvedDifficultWordService.evaluatePracticeWord!(
+            child.id,
+            {
+              request_id: requestId,
+              normalized_word: normTarget,
+              display_text: currentRound.target_word,
+              context_phrase: currentRound.sentence_text,
+              audio: audioBlob,
+              filename: "magic-quest-word.webm",
+              audio_duration_ms: qualitySnapshot?.speechDurationMs ?? null,
+              audio_quality_status: qualitySnapshot?.status ?? null,
+              book_id: undefined,
+            },
+            controller?.signal,
+          );
         const spokenText = attempt.spoken_transcript ?? "";
+        heardText = spokenText;
         if (spokenText) {
           const echoCheck = echoGuardRef.current.evaluate({
             text: spokenText,
@@ -856,8 +861,10 @@ export function MagicWordQuestPanel({
                 languageCode: "vi",
                 keyterms: [currentRound.target_word],
                 source: "magic_word_quest",
+                signal: controller?.signal,
               })
             ).text ?? "");
+        heardText = rawText;
         const echoCheck = echoGuardRef.current.evaluate({
           text: rawText,
           receivedAt,
@@ -872,10 +879,22 @@ export function MagicWordQuestPanel({
           );
         }
       }
-    } catch {
+    } catch (error) {
       verdict = "NO_CLEAR_AUDIO";
+      failureReason =
+        error instanceof Error ? error.name : "recognition_failed";
     }
 
+    if (!isCurrent()) return;
+    traceSpeechAssessment({
+      source: "magic_word_quest",
+      expected: currentRound.target_word,
+      heard: heardText,
+      verdict,
+      reason: failureReason,
+      audioBytes: audioBlob.size,
+      quality: qualitySnapshot?.status,
+    });
     if (verdict === "CORRECT") {
       const nextSpoken = spokenCorrectCount + 1;
       setSpokenCorrectCount(nextSpoken);
@@ -963,6 +982,13 @@ export function MagicWordQuestPanel({
   const startVoiceCapture = useCallback(async () => {
     if (!currentRound) return;
     clearTimers();
+    const controller = new AbortController();
+    captureAbortRef.current = controller;
+    const generation = captureGenerationRef.current;
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      controller === captureAbortRef.current &&
+      generation === captureGenerationRef.current;
     speechPlayer.stop();
     setIsPlayingPhonics(false);
     setActivePhonicsStep(null);
@@ -980,12 +1006,15 @@ export function MagicWordQuestPanel({
       });
     }
 
+    if (!isCurrent()) return;
     try {
+      captureRequestIdRef.current = createSpeechCaptureId();
       await recorderRef.current.start({
         retainStream: true,
         mode: "short-word",
       });
     } catch {
+      if (!isCurrent()) return;
       setMicMode("NO_MIC_FALLBACK");
       setMicFallbackBanner(true);
       setRoundStep("READY_TO_SPEAK");
@@ -993,6 +1022,11 @@ export function MagicWordQuestPanel({
       return;
     }
 
+    if (!isCurrent()) {
+      if (!captureAbortRef.current)
+        recorderRef.current.cancel({ retainStream: false });
+      return;
+    }
     setRoundStep("LISTENING");
     setStatusMessage(t("sentenceShooter.magicQuest.listeningStatus"));
 
