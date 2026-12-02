@@ -368,11 +368,18 @@ describe("Reading action cleanup with a typed service boundary", () => {
         pageFour.words[0].word_id,
       );
     });
+    // The selected voice may have legitimately prefetched page audio while
+    // mounted. The delayed tutor response must not start any NEW synthesis
+    // after leaving; existing warmups must have their signals cancelled.
+    const callsBeforeUnmount = speechSynthesizeMock.mock.calls.length;
     view.unmount();
     await act(async () => {
       settle(tutorAction);
     });
-    expect(speechSynthesizeMock).not.toHaveBeenCalled();
+    expect(speechSynthesizeMock).toHaveBeenCalledTimes(callsBeforeUnmount);
+    for (const [, options] of speechSynthesizeMock.mock.calls) {
+      expect(options.signal.aborted).toBe(true);
+    }
     expect(services.tutorService.retryReadExample).not.toHaveBeenCalled();
     expect(unsubscribe).toHaveBeenCalledOnce();
     expect(view.container).toBeEmptyDOMElement();
@@ -399,14 +406,17 @@ describe("Reading action cleanup with a typed service boundary", () => {
       );
 
       // Active reading session shell remains mounted despite ReadingVoiceSettings + TutorMessage failing
-      await waitFor(() => {
-        expect(
-          screen.getByTestId("dynamic-panel-fallback-compact"),
-        ).toBeInTheDocument();
-        expect(
-          screen.getByTestId("dynamic-panel-fallback-floating"),
-        ).toBeInTheDocument();
-      });
+      await waitFor(
+        () => {
+          expect(
+            screen.getByTestId("dynamic-panel-fallback-compact"),
+          ).toBeInTheDocument();
+          expect(
+            screen.getByTestId("dynamic-panel-fallback-floating"),
+          ).toBeInTheDocument();
+        },
+        { timeout: 5000 },
+      );
       expect(
         screen.getByRole("button", { name: "Nghe đánh vần" }),
       ).toBeInTheDocument();

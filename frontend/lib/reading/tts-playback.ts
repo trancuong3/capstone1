@@ -5965,26 +5965,46 @@ export class TtsPlayback {
                       modelVersion: operation.voice.modelVersion,
                     });
                     options.onStepChange?.(step.index, step);
-                    stepSeqElapsed += await this.playAudio(
-                      operation,
-                      stepBlob,
-                      undefined,
-                      0,
-                      (duration) =>
-                        this.started(operation, () =>
-                          options.onPlay?.(duration),
+                    try {
+                      stepSeqElapsed += await this.playAudio(
+                        operation,
+                        stepBlob,
+                        undefined,
+                        0,
+                        (duration) =>
+                          this.started(operation, () =>
+                            options.onPlay?.(duration),
+                          ),
+                        undefined,
+                        (time, duration) =>
+                          options.onTimeUpdate?.(
+                            stepSeqElapsed + time,
+                            stepSeqElapsed + duration,
+                          ),
+                        computeEffectivePlaybackRate(
+                          operation.voice.speed,
+                          stepCachedSpeed,
                         ),
-                      undefined,
-                      (time, duration) =>
-                        options.onTimeUpdate?.(
-                          stepSeqElapsed + time,
-                          stepSeqElapsed + duration,
-                        ),
-                      computeEffectivePlaybackRate(
-                        operation.voice.speed,
-                        stepCachedSpeed,
-                      ),
-                    );
+                      );
+                    } catch (playError) {
+                      // A failed step must be fetched again on retry. Keep
+                      // autoplay/cancellation separate from corrupt audio and
+                      // never restart a partially heard lesson in another voice.
+                      if (
+                        !isAbort(playError) &&
+                        !isNotAllowedError(playError)
+                      ) {
+                        const cached = this.shortCache.get(stepKey);
+                        if (cached?.audio === stepBlob) {
+                          this.shortCacheBytes = Math.max(
+                            0,
+                            this.shortCacheBytes - cached.audio.size,
+                          );
+                          this.shortCache.delete(stepKey);
+                        }
+                      }
+                      throw playError;
+                    }
                     await this.wait(
                       operation,
                       new Promise<void>((resolve) => {

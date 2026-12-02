@@ -874,12 +874,15 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     await privWordPlay;
   });
 
-  it("gracefully falls back to cached word synthesize when /phonics returns 503 while laptop is offline", async () => {
+  it("keeps an unavailable offline phonics lesson incomplete while still allowing an explicit whole-word sample", async () => {
     setSpeechPreferences({ voiceId: "local_north_truc_ly", speed: 0.9 });
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => false,
+    });
     const plan = buildPhonicsLesson("mốt");
     expect(plan.supported).toBe(true);
     if (!plan.supported) return;
-
     speech.synthesizePhonics.mockRejectedValueOnce(
       Object.assign(new Error("LOCAL_VOICE_UNCONFIGURED"), {
         status: 503,
@@ -896,40 +899,50 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       cachedSpeed: 1.0,
     });
     speech.synthesize.mockResolvedValueOnce(cachedWordBlob);
-
     const onStepChange = vi.fn();
     const onEnded = vi.fn();
     const { result } = renderHook(() => useSpeechPlayer());
-    act(() => {
+    act(() =>
       result.current.setCacheContext?.({
         bookId: "catalog-book-1",
         pageId: "catalog-page-1",
         isPrivateBook: false,
-      });
-    });
-
-    const playback = result.current.playPhonicsLesson(plan, {
-      cacheScope: "COACHING",
-      onStepChange,
-      onEnded,
-    });
-    const fallbackAudio = await audioAt(0);
-    expect(speech.synthesizePhonics).toHaveBeenCalledOnce();
-    expect(speech.synthesize).toHaveBeenCalledWith(
-      "mốt",
-      expect.objectContaining({
-        wordSample: true,
-        cacheScope: "CATALOG",
-        bookId: "catalog-book-1",
-        pageId: "catalog-page-1",
       }),
     );
-    expect(fallbackAudio.playbackRate).toBeCloseTo(0.9, 5);
-    const wholeStep = plan.steps.find((s) => s.kind === "whole_syllable");
-    expect(onStepChange).toHaveBeenCalledWith(wholeStep?.index, wholeStep);
-    act(() => fallbackAudio.finish());
-    await playback;
-    expect(onEnded).toHaveBeenCalledOnce();
+    try {
+      await expect(
+        result.current.playPhonicsLesson(plan, {
+          cacheScope: "COACHING",
+          onStepChange,
+          onEnded,
+        }),
+      ).rejects.toThrow();
+      expect(speech.synthesizePhonics).toHaveBeenCalledOnce();
+      expect(speech.synthesize).not.toHaveBeenCalled();
+      expect(onStepChange).not.toHaveBeenCalled();
+      expect(onEnded).not.toHaveBeenCalled();
+      expect(AudioFixture.instances).toHaveLength(0);
+      expect(result.current.fallbackNotice).toMatch(
+        /chưa sẵn sàng|không tự đổi giọng/i,
+      );
+      // The separately labelled "Nghe từ" action is still allowed; it must not
+      // masquerade as the missing spelling lesson or emit its completion event.
+      const sample = result.current.play("mốt", { wordSample: true });
+      const audio = await audioAt(0);
+      expect(speech.synthesize).toHaveBeenCalledWith(
+        "mốt",
+        expect.objectContaining({
+          wordSample: true,
+          voiceId: "local_north_truc_ly",
+        }),
+      );
+      expect(audio.playbackRate).toBeCloseTo(0.9, 5);
+      act(() => audio.finish());
+      await sample;
+      expect(onEnded).not.toHaveBeenCalled();
+    } finally {
+      delete (navigator as unknown as { onLine?: boolean }).onLine;
+    }
   });
 
   it("handles Android WebView local_only /phonics 503: spells every phonics step via on-device Android native TTS on LOCAL_VOICE_UNCONFIGURED without 'tạm bận'", async () => {
@@ -997,7 +1010,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     }
   });
 
-  it("does not replay phonics via Android native TTS if cached word fallback already started playing and errored mid-playback", async () => {
+  it("does not replay phonics via Android native TTS if a complete-step fallback started and errored mid-playback", async () => {
     const sent: Array<Record<string, unknown>> = [];
     const port: ViReadNativeSpeechPort = {
       onmessage: null,
@@ -1025,7 +1038,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       expect(plan.supported).toBe(true);
       if (!plan.supported) return;
 
-      // Transient local worker error (NOT LOCAL_VOICE_UNCONFIGURED) -> falls back to server word audio without OS voice switch
+      // A transient phonics endpoint error falls back to each actual spelling step in the same voice.
       speech.synthesizePhonics.mockRejectedValueOnce(
         Object.assign(new Error("worker busy"), {
           status: 503,
@@ -1036,21 +1049,27 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       const cachedWordBlob = new Blob(["cached-mot-partial"], {
         type: "audio/mpeg",
       });
-      speech.synthesize
-        .mockRejectedValueOnce(new Error("step-1-busy"))
-        .mockResolvedValueOnce(cachedWordBlob);
+      speech.synthesize.mockResolvedValueOnce(cachedWordBlob);
 
       const { result } = renderHook(() => useSpeechPlayer());
       const playback = result.current.playPhonicsLesson(plan, {
         cacheScope: "COACHING",
       });
+      const rejection = expect(playback).rejects.toThrow();
       const startedAudio = await audioAt(0);
       startedAudio.currentTime = 0.4;
       act(() => {
         startedAudio.onerror?.();
       });
 
-      await expect(playback).rejects.toThrow();
+      await rejection;
+      expect(speech.synthesize).toHaveBeenCalledWith(
+        plan.steps[0].spokenText,
+        expect.objectContaining({
+          phonicsStep: true,
+          voiceId: "local_north_truc_ly",
+        }),
+      );
       expect(sent.filter((m) => m.action === "speak")).toHaveLength(0);
     } finally {
       releaseSessionVoiceLock("android-partial-lock-test");
@@ -1059,7 +1078,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     }
   });
 
-  it("evicts undecodable cached word audio on pre-start phonics fallback error", async () => {
+  it("evicts undecodable cached step audio and retries the complete phonics lesson", async () => {
     const sent: Array<Record<string, unknown>> = [];
     const port: ViReadNativeSpeechPort = {
       onmessage: null,
@@ -1097,30 +1116,36 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       const badMp3 = new Blob(["corrupt-mp3"], { type: "audio/mpeg" });
       const goodWav = new Blob(["good-wav"], { type: "audio/wav" });
       speech.synthesize
-        .mockRejectedValueOnce(new Error("step-busy-1"))
-        .mockResolvedValueOnce(badMp3)
-        .mockRejectedValueOnce(new Error("step-busy-2"))
-        .mockResolvedValueOnce(goodWav);
+        .mockResolvedValue(goodWav)
+        .mockResolvedValueOnce(badMp3);
 
       const { result } = renderHook(() => useSpeechPlayer());
       const firstPlay = result.current.playPhonicsLesson(plan, {
         cacheScope: "COACHING",
       });
+      const rejection = expect(firstPlay).rejects.toThrow();
       const failedAudio = await audioAt(0);
       failedAudio.currentTime = 0;
       act(() => {
         failedAudio.onerror?.();
       });
-      await expect(firstPlay).rejects.toThrow();
+      await rejection;
 
       // Next call refetches fresh audio instead of reusing the evicted bad blob
+      const steps: number[] = [];
       const secondPlay = result.current.playPhonicsLesson(plan, {
         cacheScope: "COACHING",
+        onStepChange: (index) => steps.push(index),
       });
-      const freshAudio = await audioAt(1);
-      act(() => freshAudio.finish());
+      for (let index = 0; index < plan.steps.length; index++) {
+        const freshAudio = await audioAt(index + 1);
+        act(() => freshAudio.finish());
+      }
       await secondPlay;
-      expect(speech.synthesize).toHaveBeenCalledTimes(4);
+      expect(speech.synthesize).toHaveBeenCalledTimes(plan.steps.length + 1);
+      expect(speech.synthesize.mock.calls[0][0]).toBe(plan.steps[0].spokenText);
+      expect(speech.synthesize.mock.calls[1][0]).toBe(plan.steps[0].spokenText);
+      expect(steps).toEqual(plan.steps.map((step) => step.index));
     } finally {
       releaseSessionVoiceLock("android-evict-lock-test");
       resetAndroidNativeSpeechBridgeForTests();
