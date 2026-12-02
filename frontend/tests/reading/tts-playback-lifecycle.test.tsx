@@ -157,6 +157,52 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
+  it("skips speculative server TTS during a known outage and resumes the selected voice after recovery", async () => {
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleTtsFallback: false,
+    });
+    const health = {
+      default_mode: "local_only" as const,
+      default_voice_id: "local_south_thai_son",
+      local: { available: false, stt_ready: false, tts_ready: false },
+      google: {
+        stt_configured: true,
+        tts_configured: true,
+        stt_cooldown: false,
+        tts_cooldown: false,
+      },
+    };
+    setCachedVoiceEngineHealth(health);
+    lockSessionVoice("prefetch-outage", {
+      voiceId: "local_south_thai_son",
+      region: "south",
+      speed: 0.85,
+    });
+    const { result, unmount } = renderHook(() => useSpeechPlayer());
+    const prefetch = result.current.prefetch;
+    if (!prefetch) throw new Error("Speech prefetch is missing");
+    await prefetch("Con đọc tiếp nhé.", { coaching: true });
+    expect(speech.synthesize).not.toHaveBeenCalled();
+    expect(synthesis.speak).not.toHaveBeenCalled();
+
+    setCachedVoiceEngineHealth({
+      ...health,
+      local: { available: true, stt_ready: true, tts_ready: true },
+    });
+    await prefetch("Con đọc tiếp nhé.", { coaching: true });
+    expect(speech.synthesize).toHaveBeenCalledExactlyOnceWith(
+      "Con đọc tiếp nhé.",
+      expect.objectContaining({
+        voiceId: "local_south_thai_son",
+        speed: 0.85,
+        cacheScope: "COACHING",
+      }),
+    );
+    expect(AudioFixture.instances).toEqual([]);
+    unmount();
+  });
+
   it("synthesizes word samples ('thức', 'thực', 'mốt') and coaching in the locked voice with zero OS/static speaker switching", async () => {
     lockSessionVoice("session_locked_south", {
       voiceId: "local_south_thuc_doan",

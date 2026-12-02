@@ -1425,6 +1425,7 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
   const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
   await expect(stage).toBeVisible({ timeout: 30_000 });
 
+  await stage.getByText("Thêm cách luyện", { exact: true }).click();
   // Verify all 4 Musical Practice Mode switcher buttons
   const practiceGroup = stage.getByRole("group", { name: "Kiểu luyện hát" });
   const fullSongBtn = practiceGroup.getByRole("button", {
@@ -3620,6 +3621,7 @@ test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=
   );
 
   await practiceWeakestBtn.click();
+  await stage.getByText("Thêm cách luyện", { exact: true }).click();
   await expect(
     stage.getByRole("button", { name: "Luyện đoạn khó", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");

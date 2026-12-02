@@ -3760,6 +3760,7 @@ export class TtsPlayback {
     }
     if (
       options.deviceWasmOnly ||
+      isNoLiveServerTtsKnown(voice) ||
       typeof this.speech.synthesize !== "function"
     ) {
       return;
