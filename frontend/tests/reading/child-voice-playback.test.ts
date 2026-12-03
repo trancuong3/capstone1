@@ -107,6 +107,50 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("child guidance playback", () => {
+  it("offline readers use the selected device voice without any synthesis HTTP call", async () => {
+    setCachedVoiceEngineHealth({
+      local: { available: true, tts_ready: true },
+      google: { tts_configured: true },
+    } as never);
+    setVoicePolicyPreferences({
+      providerMode: "local_with_google_fallback",
+      allowGoogleTtsFallback: true,
+    });
+    vi.spyOn(speechSynthesis, "getVoices").mockReturnValue([
+      {
+        ...browserVoice,
+        name: "Microsoft NamMinh Online",
+        voiceURI: "network-vi-male",
+        localService: false,
+      },
+      browserVoice,
+    ]);
+    setSpeechPreferences({ voiceId: "local_north_thien_minh" });
+    lockSessionVoice("child-voice", {
+      voiceId: "local_north_thien_minh",
+      forceUpdate: true,
+    });
+    const synthesize = vi.fn();
+    const synthesizeTimed = vi.fn();
+    const p = new TtsPlayback(
+      { synthesize } as unknown as SpeechService,
+      { synthesizeTimed } as unknown as VoiceStudioService,
+    );
+    players.push(p);
+    const done = p.playWithWordTimings(["Bé", "đọc", "sách"], {
+      text: "Bé đọc sách.",
+      deviceOnly: true,
+    });
+    void done.catch(() => {});
+    await vi.advanceTimersByTimeAsync(100);
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0].voice).toBe(browserVoice);
+    spoken[0].onstart?.();
+    spoken[0].onend?.();
+    await done;
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(synthesizeTimed).not.toHaveBeenCalled();
+  });
   it("keeps the current voice and rate when preferences change between steps", async () => {
     const p = player();
     const plan = lesson();

@@ -55,12 +55,16 @@ guidance lane, per-turn voice snapshot, routing and volume fixes:
 | Chant instruction              | `components/karaoke/magic-rhythm-chant-panel.tsx`                             |
 | APK/WebView                    | Same frontend player plus `ViReadNativeSpeechBridge.java`                     |
 
-Exceptions still requiring follow-up: the offline-pack panel/bridge plays saved
-recordings directly and cannot prove their voice identity from current pack
-metadata. Parent encouragement notes and recorded-child replay are deliberate
-recordings rather than selectable synthesized teacher voices. Karaoke music was
-not changed. The offline-pack voice-identity exception means the original
-all-surfaces synchronization goal is not yet fully met.
+The offline-pack panel and the main offline reading path now also use the shared
+player with `deviceOnly`. They do not play an unidentified saved recording as
+the currently chosen teacher, and they cannot call a TTS service even when cloud
+fallback was enabled elsewhere. A usable installed device voice or cached WASM
+model is therefore required for speech while fully disconnected. Existing packs
+and their files remain intact. This deliberately trades unknown-voice recording
+playback for the selected shared offline voice. Page/close cleanup cancels it.
+
+Parent encouragement notes and recorded-child replay are deliberate recordings
+rather than selectable synthesized teacher voices. Karaoke music was not changed.
 
 ## Measurements
 
@@ -139,7 +143,17 @@ Fresh focused receipts after the production edits:
   fallback. Their expectations now require offline availability, accurate
   mismatch reporting, and selection of a matching offline male voice when one
   exists. The new volume and network-only regressions did not fail. The updated
-  Android suite must still be rerun; compilation is not listening acceptance.
+  Android suite subsequently passed **JVM tests + Java compile + lintDebug** on
+  GitHub run `47085059776`, job `144178779048` (`BUILD SUCCESSFUL in 42s`). This
+  source is unchanged by the subsequent frontend offline-reader patch.
+- Shared voice/preview fixture corrections: **44 passed / 2 files**.
+- Offline-reader follow-up: **103 passed / 3 files**, then a fresh **21 passed /
+  2 files** after fixing the pack text field/fixture. Fresh TypeScript and scoped
+  ESLint passed after this follow-up. Counts overlap; they are not summed.
+- The broad frontend run started while remediation was ongoing and used earlier
+  fixtures. Its final aggregate is historical evidence, not a frozen-source
+  release gate. Fresh scoped runs and CI on the final PR head are the completion
+  gates for the patch; neither substitutes for real audio acceptance.
 - PR: <https://github.com/trancuong3/capstone1/pull/250>, draft, unmerged.
 
 No deployment configuration, database schema, Supabase/RLS, OCR runtime, hosted
@@ -148,9 +162,10 @@ is authorized by this report.
 
 ## Remaining acceptance
 
-1. Finish final frontend/CI and Android checks on a host with working loopback.
-2. Resolve offline-pack audio identity and route it through the shared guidance
-   policy before claiming all-surfaces synchronization.
+1. Finish final frontend/CI on the final PR head. Android native compile/tests/lint
+   have passed; physical Android playback remains separate.
+2. Test the shared offline readers on a disconnected device with voice/model
+   assets already prepared, including missing-assets recovery.
 3. Make the requested public book available to the testing account, then check
    both buttons using bé, sớm, nắng, thấp, thập and a short punctuated passage.
 4. Capture at least 20 prepared speaker-output onsets per flow and separate

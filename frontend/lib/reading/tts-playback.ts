@@ -130,6 +130,8 @@ export type PlaybackState =
   | "error";
 
 export interface SpeechPlayOptions {
+  /** Offline reader: synthesize on-device; never call a TTS service. */
+  deviceOnly?: boolean;
   /** Normalize & prepare crisp single-word model in the locked voice. */
   wordSample?: boolean;
   /** Spoken coaching / guidance utterance in the locked voice. */
@@ -158,6 +160,7 @@ export interface SpeechPlayOptions {
 }
 
 export interface WordTimedPlayOptions {
+  deviceOnly?: boolean;
   /** Verified page text, preserving its punctuation and paragraphs. */
   text?: string;
   /** Verified public-catalog precomputed MP3 URL (cached in Cache Storage). */
@@ -229,6 +232,7 @@ interface Operation {
   /** Frozen after the first device audio starts; never change engine mid-turn. */
   deviceTransport?: SessionDeviceTtsTransport;
   browserVoice?: SpeechSynthesisVoice;
+  offlineOnly?: boolean;
   resumeWait?: () => void;
 }
 
@@ -528,19 +532,25 @@ function isNoLiveServerTtsKnown(voice?: ResolvedOperationVoice): boolean {
   return true;
 }
 
-function isAllowedVietnameseBrowserVoice(voice: SpeechSynthesisVoice): boolean {
+function isAllowedVietnameseBrowserVoice(
+  voice: SpeechSynthesisVoice,
+  offlineOnly = false,
+): boolean {
   return (
     (voice.lang ?? "").toLowerCase().startsWith("vi") &&
-    (getVoicePolicyPreferences().providerMode !== "local_only" ||
+    ((!offlineOnly &&
+      getVoicePolicyPreferences().providerMode !== "local_only") ||
       voice.localService !== false)
   );
 }
 
-function hasVietnameseBrowserVoice(): boolean {
+function hasVietnameseBrowserVoice(offlineOnly = false): boolean {
   if (!canUseBrowserSpeechSynthesis()) return false;
   try {
     const voices = window.speechSynthesis.getVoices?.() ?? [];
-    return voices.some(isAllowedVietnameseBrowserVoice);
+    return voices.some((voice) =>
+      isAllowedVietnameseBrowserVoice(voice, offlineOnly),
+    );
   } catch {
     return false;
   }
@@ -1242,13 +1252,16 @@ function pickVietnameseBrowserVoice(
   synth: SpeechSynthesis,
   preferredGender?: VoiceGender,
   pinKey?: string | null,
+  offlineOnly = false,
 ): {
   readonly voice: SpeechSynthesisVoice | null;
   readonly genderMismatch: boolean;
 } {
   try {
     const voices = synth.getVoices?.() ?? [];
-    const viVoices = voices.filter(isAllowedVietnameseBrowserVoice);
+    const viVoices = voices.filter((voice) =>
+      isAllowedVietnameseBrowserVoice(voice, offlineOnly),
+    );
     if (!viVoices.length) return { voice: null, genderMismatch: false };
 
     const resolvedPinKey =
@@ -1342,11 +1355,17 @@ async function resolveVietnameseBrowserVoice(
   signal: AbortSignal,
   preferredGender?: VoiceGender,
   pinKey?: string | null,
+  offlineOnly = false,
 ): Promise<{
   readonly voice: SpeechSynthesisVoice | null;
   readonly genderMismatch: boolean;
 }> {
-  const existing = pickVietnameseBrowserVoice(synth, preferredGender, pinKey);
+  const existing = pickVietnameseBrowserVoice(
+    synth,
+    preferredGender,
+    pinKey,
+    offlineOnly,
+  );
   if (existing.voice) return existing;
   try {
     const voices = synth.getVoices?.() ?? [];
@@ -1371,7 +1390,9 @@ async function resolveVietnameseBrowserVoice(
       } catch {
         // Ignore cleanup errors
       }
-      resolve(pickVietnameseBrowserVoice(synth, preferredGender, pinKey));
+      resolve(
+        pickVietnameseBrowserVoice(synth, preferredGender, pinKey, offlineOnly),
+      );
     };
     const onVoicesChanged = () => done();
     signal.addEventListener("abort", done, { once: true });
@@ -3012,7 +3033,7 @@ export class TtsPlayback {
     const readyBrowserFallback =
       !operation.deviceTransport &&
       !isAndroid &&
-      hasVietnameseBrowserVoice() &&
+      hasVietnameseBrowserVoice(operation.offlineOnly) &&
       (!hasWasmVietnameseTts() ||
         !getBrowserWasmTtsClient().isReady(preferredGender));
     const wasmSupported =
@@ -3192,6 +3213,7 @@ export class TtsPlayback {
           operation.controller.signal,
           preferredGender,
           pinKey,
+          operation.offlineOnly,
         );
     this.ensure(operation);
     if (
@@ -4289,6 +4311,19 @@ export class TtsPlayback {
           ? normalizeVietnameseWord(text)
           : text.normalize("NFC");
         if (!spokenText.trim()) throw unavailable();
+        if (options.deviceOnly) {
+          operation.offlineOnly = true;
+          this.pinSessionToDeviceTts(operation);
+          await this.playDeviceFallbackSpeech(operation, spokenText, {
+            wordSample: options.wordSample,
+            onStart: (duration) =>
+              this.started(operation, () => options.onPlay?.(duration)),
+            onTime: options.onTimeUpdate,
+          });
+          this.ensure(operation);
+          options.onEnded?.();
+          return;
+        }
 
         const kind =
           options.utteranceKind ??
@@ -6557,6 +6592,18 @@ export class TtsPlayback {
 
         const canMap = hasMatchingSpeechWords(text, words);
         if (!canMap) options.onWordChange?.(-1);
+        if (options.deviceOnly) {
+          operation.offlineOnly = true;
+          this.pinSessionToDeviceTts(operation);
+          await this.playDeviceFallbackSpeech(operation, text, {
+            words,
+            onStart: () => this.started(operation, () => options.onPlay?.()),
+            onWord: canMap ? options.onWordChange : undefined,
+          });
+          this.ensure(operation);
+          options.onEnded?.();
+          return;
+        }
 
         if (
           (!getBrowserOnlineStatus() ||

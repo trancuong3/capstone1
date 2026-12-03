@@ -184,7 +184,6 @@ import {
   buildOfflineCompletedCurrentPageProgress,
   buildOfflineNavigatedProgress,
   isUuidString,
-  playOfflineCachedPageAudio,
   resolveOfflineReadingSessionFallback,
   type OfflineReadingSessionContext,
 } from "@/lib/offline/offline-reading-bridge";
@@ -3578,23 +3577,21 @@ function ReadingSessionScreen({
       (isOfflinePackMode ||
         (typeof navigator !== "undefined" && navigator.onLine === false))
     ) {
-      return playOfflineCachedPageAudio({
-        parentAccountId: offlineCtx.parentAccountId,
-        childProfileId: offlineCtx.childProfileId,
-        bookId: offlineCtx.loadedPack.book.id,
-        page,
-        onPlay: () => {
-          audioPlayed = true;
-          options.onPlay?.();
-        },
-        onWordChange: options.onWordChange,
-        onEnded: options.onEnded,
-      })
-        .then((played) => {
-          if (!played) {
-            playbackFailed = true;
-            throw new Error("OFFLINE_PAGE_AUDIO_UNAVAILABLE");
-          }
+      return speechPlayer
+        .playWithWordTimings(words, {
+          text: sampleText,
+          deviceOnly: true,
+          ephemeral: true,
+          onPlay: () => {
+            audioPlayed = true;
+            options.onPlay?.();
+          },
+          onWordChange: options.onWordChange,
+          onEnded: options.onEnded,
+        })
+        .catch((error: unknown) => {
+          playbackFailed = true;
+          throw error;
         })
         .finally(() => {
           if (playbackFailed && !audioPlayed) {
