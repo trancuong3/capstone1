@@ -122,6 +122,26 @@ No before/after score is assigned for clarity, tones, rasp/cutoff, or naturalnes
   existing warnings after the guidance-lane lint fix. Formatting and all 11
   i18n catalogs passed. Final command receipts are appended before handoff.
 
+Fresh focused receipts after the production edits:
+
+- Five suites / **116 passed**, including `reading-screen`,
+  `local-voice-and-phonics-sync`, `vercel-zero-delay-full-voice-sync`,
+  `child-voice-playback` and `native-speech-bridge`.
+- Full `npm run verify` passed i18n, formatting, lint (ten existing warnings)
+  and TypeScript, then entered the complete unit suite. One preview watchdog
+  fixture still specified a network voice in `local_only`; changing that
+  fixture to an available local voice passed the isolated regression
+  (**1 passed, 34 intentionally filtered out**). The suite's remaining results
+  are not represented as a full green gate until the command completes.
+- GitHub Android CI compiled production and test Java successfully, then ran
+  **62 JVM tests, 60 passed / 2 failed**. The two previous tests expected network
+  voices to count as offline options and to override an available offline
+  fallback. Their expectations now require offline availability, accurate
+  mismatch reporting, and selection of a matching offline male voice when one
+  exists. The new volume and network-only regressions did not fail. The updated
+  Android suite must still be rerun; compilation is not listening acceptance.
+- PR: <https://github.com/trancuong3/capstone1/pull/250>, draft, unmerged.
+
 No deployment configuration, database schema, Supabase/RLS, OCR runtime, hosted
 service plan, or dependency manifest was changed. No merge or paid-service setup
 is authorized by this report.

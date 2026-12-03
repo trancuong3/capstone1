@@ -579,7 +579,7 @@ public final class ViReadNativeSpeechBridgeTest {
         Voice chosen = ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices);
         assertNotNull(chosen);
         assertEquals("vi-vn-offline-high", chosen.getName());
-        assertEquals(3, ViReadNativeSpeechBridge.countUsableVietnameseVoices(voices));
+        assertEquals(2, ViReadNativeSpeechBridge.countUsableVietnameseVoices(voices));
 
         // openTtsInstallSettings available vs unavailable
         BridgeHarness h = new BridgeHarness();
@@ -593,7 +593,7 @@ public final class ViReadNativeSpeechBridgeTest {
     }
 
     @Test
-    public void selectBestVietnameseVoicePrioritizesGenderOverOfflineAndNeverMatchesVietnamAsMale() {
+    public void selectBestVietnameseVoiceRequiresOfflineAndNeverMatchesVietnamAsMale() {
         Locale viVn = Locale.forLanguageTag("vi-VN");
         Voice offlineFemaleVietnamNamed = new Voice(
                 "vi-vn-x-vietnam-female",
@@ -624,13 +624,20 @@ public final class ViReadNativeSpeechBridgeTest {
 
         Set<Voice> voices = new HashSet<>(Arrays.asList(
                 offlineFemaleVietnamNamed, offlineFemaleGft, onlineMaleVid));
-        assertTrue(ViReadNativeSpeechBridge.hasUsableVietnameseVoiceWithGender(voices, "male"));
+        assertFalse(ViReadNativeSpeechBridge.hasUsableVietnameseVoiceWithGender(voices, "male"));
         assertTrue(ViReadNativeSpeechBridge.hasUsableVietnameseVoiceWithGender(voices, "female"));
 
-        // Selecting male MUST pick the male voice even when female voice is offline
+        // A network-only male voice is not an offline option. Report the
+        // available female fallback honestly rather than silently going online.
         Voice chosenMale = ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices, "male");
         assertNotNull(chosenMale);
-        assertEquals("vi-vn-x-vid-network", chosenMale.getName());
+        assertFalse(chosenMale.isNetworkConnectionRequired());
+        assertTrue(ViReadNativeSpeechBridge.isVoiceGenderMismatch(chosenMale, "male"));
+        Voice offlineMale = new Voice("vi-vn-x-vid-local", viVn,
+                Voice.QUALITY_NORMAL, Voice.LATENCY_NORMAL, false, Collections.emptySet());
+        voices.add(offlineMale);
+        assertEquals("vi-vn-x-vid-local",
+                ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices, "male").getName());
 
         // Selecting female picks an offline female voice
         Voice chosenFemale = ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices, "female");
