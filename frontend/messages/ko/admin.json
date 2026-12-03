@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "내장 동기 가사 (ID3/LRC)",
         "EMBEDDED_UNSYNCED": "내장 가사 (USLT)",
         "ADMIN_TEXT": "관리자 제공 가사",
+        "LOCAL_TRANSCRIPTION": "노래에서 인식한 가사",
         "GROQ_WHISPER": "자동 음성 전사 (Groq Whisper)",
         "NONE": "가사 없음",
         "MATCHED_RECORDING": "일치하는 게시된 녹음"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "첫 번째 가사 줄\n두 번째 가사 줄",
       "applyInlineLyricsBtn": "가사 적용 및 빠른 타이밍 분할",
       "flaggedLinesAria": "빠른 확인이 필요한 줄",
-      "flaggedLinesTitle": "빠른 확인이 필요한 {count}개 줄:",
+      "flaggedLinesTitle": "가사 {count}줄 확인",
       "flaggedLinePrefix": "{number}줄",
       "flagNeedsReview": "맞춤법 확인",
       "flagNeedsTimingCheck": "타이밍 확인",

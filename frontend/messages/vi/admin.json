@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "Lời đồng bộ nhúng sẵn (ID3/LRC)",
         "EMBEDDED_UNSYNCED": "Lời nhúng sẵn (USLT)",
         "ADMIN_TEXT": "Lời Quản trị viên cung cấp",
+        "LOCAL_TRANSCRIPTION": "Lời nghe từ giọng hát",
         "GROQ_WHISPER": "Nhận diện tự động (Groq Whisper)",
         "NONE": "Chưa có lời bài hát",
         "MATCHED_RECORDING": "Bản thu trùng khớp trong thư viện"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "Cháu lên ba cháu đi mẫu giáo\nCô thương cháu vì cháu không khóc nhè",
       "applyInlineLyricsBtn": "Áp dụng lời & chia mốc nhanh",
       "flaggedLinesAria": "Các dòng cần kiểm tra nhanh",
-      "flaggedLinesTitle": "Có {count} dòng cần kiểm tra nhanh (Review by Exception):",
+      "flaggedLinesTitle": "Kiểm tra {count} câu",
       "flaggedLinePrefix": "Dòng {number}",
       "flagNeedsReview": "Cần rà lại chính tả",
       "flagNeedsTimingCheck": "Cần kiểm tra nhịp",

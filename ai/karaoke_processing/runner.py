@@ -45,14 +45,16 @@ def run(request):
     if step == "verify_reference":
         from media_engine import verify_reference
         return verify_reference(audio, _media(root, request["reference"]))
-    if step == "align":
+    if step in {"align", "transcribe"}:
         from ctc_engine import LocalSingingAligner, decode_audio
-        texts = request["texts"]
-        if (not isinstance(texts, list) or not 1 <= len(texts) <= 10000
+        texts = request.get("texts") if step == "align" else None
+        if step == "align" and (not isinstance(texts, list) or not 1 <= len(texts) <= 10000
                 or any(not isinstance(item, str) or not 1 <= len(item) <= 300 for item in texts)
                 or sum(map(len, texts)) > 50000):
             raise ValueError("LYRICS_NOT_MATCHED")
         evidence = LocalSingingAligner(request["model_path"]).align(decode_audio(audio), texts)
+        if texts is None:
+            texts = evidence["recognized_text"].split()
         for index, (unit, text) in enumerate(zip(evidence["units"], texts)):
             unit.update(index=index, text=text)
             unit.pop("ctc_end_ms", None)

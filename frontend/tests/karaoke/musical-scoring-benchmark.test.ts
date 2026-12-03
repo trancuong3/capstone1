@@ -696,13 +696,13 @@ describe("12-scenario synthetic PCM musical karaoke scientific benchmark", () =>
         lyricsAcc: () => 1.0,
       },
     );
-    expect(singingNoRef.pitchBasis).toBe("VOCAL_STEADINESS_AND_CONTOUR");
-    expect(flatDroneNoRef.pitchBasis).toBe("VOCAL_STEADINESS_AND_CONTOUR");
-    expect(singingNoRef.pitchScore!).toBeGreaterThanOrEqual(75);
-    expect(flatDroneNoRef.pitchScore!).toBeLessThanOrEqual(35);
-    expect(flatDroneNoRef.overallScore!).toBeLessThanOrEqual(
-      singingNoRef.overallScore! - 12,
-    );
+    expect(singingNoRef.pitchBasis).toBe("UNAVAILABLE");
+    expect(flatDroneNoRef.pitchBasis).toBe("UNAVAILABLE");
+    expect(singingNoRef.pitchScore).toBeNull();
+    expect(flatDroneNoRef.pitchScore).toBeNull();
+    expect(singingNoRef.weightsUsed.pitch).toBe(0);
+    expect(singingNoRef.vocalSteadinessScore).toBeGreaterThanOrEqual(75);
+    expect(flatDroneNoRef.vocalSteadinessScore).toBeLessThanOrEqual(35);
   });
 
   it("Scenarios 8, 9, 10: silence, white/pink room noise, and 50/60Hz hum return INSUFFICIENT_EVIDENCE", () => {

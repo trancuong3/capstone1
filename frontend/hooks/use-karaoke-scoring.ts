@@ -180,6 +180,7 @@ class KaraokeMicSession {
   private stopSignal: (() => void) | null = null;
   private signalContext: AudioContext | null = null;
   private signalClassifier = new SingingSignalClassifier();
+  private evidenceTrack: MediaStreamTrack | null = null;
   private musicalMonitor: BrowserMusicalMonitor | null = null;
   private sessionAnalyzer: MusicalDspAnalyzer | null = null;
   private companionStream: MediaStream | null = null;
@@ -403,6 +404,7 @@ class KaraokeMicSession {
       void this.signalContext.close().catch(() => {});
     }
     this.signalContext = null;
+    this.evidenceTrack = null;
     if (!this.stream) return;
     for (const track of this.stream.getTracks()) {
       track.onended = null;
@@ -634,6 +636,7 @@ class KaraokeMicSession {
       this.drainingSlice = true;
       this.timer = setTimeout(() => {
         if (this.recognition !== recognition || !this.drainingSlice) return;
+        this.evidenceTrack = null;
         this.release(true, true);
         this.update("armed");
         this.open(false);
@@ -738,7 +741,15 @@ class KaraokeMicSession {
         } else {
           capturing = true;
           windows.started();
-          this.attempt?.beginCapture(windows.captureId);
+          const track = this.trackInput
+            ? this.stream?.getAudioTracks()[0]
+            : null;
+          if (track && this.evidenceTrack === track) {
+            this.attempt?.beginTranscriptGroup(windows.captureId);
+          } else {
+            this.attempt?.beginCapture(windows.captureId);
+          }
+          this.evidenceTrack = track ?? null;
           if (this.trackInput && this.stream) {
             this.stopSignal = monitorSingingTrack(
               this.stream,

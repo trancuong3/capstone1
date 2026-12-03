@@ -183,6 +183,7 @@
       "repeatLine": "行をリピート",
       "audioErrorTitle": "音楽の再生に問題が発生しました",
       "audioErrorDesc": "音楽を再読み込みして、もう一度試してください。",
+      "soundControls": "速さとキー",
       "tempoLabel": "歌唱速度",
       "tempoSlow": "遅い · 0.75×",
       "tempoNormal": "標準 · 1×",

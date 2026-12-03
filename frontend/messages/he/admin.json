@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "מילים מסונכרנות מוטמעות (ID3/LRC)",
         "EMBEDDED_UNSYNCED": "מילים מוטמעות (USLT)",
         "ADMIN_TEXT": "מילים שסופקו ע״י המנהל",
+        "LOCAL_TRANSCRIPTION": "מילים שזוהו מתוך השירה",
         "GROQ_WHISPER": "תמלול אוטומטי (Groq Whisper)",
         "NONE": "אין מילים עדיין",
         "MATCHED_RECORDING": "הקלטה שפורסמה תואמת"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "מילות שורה 1\nמילות שורה 2",
       "applyInlineLyricsBtn": "החל מילים ותזמון מהיר",
       "flaggedLinesAria": "שורות הדורשות בדיקה מהירה",
-      "flaggedLinesTitle": "{count} שורות דורשות בדיקה מהירה:",
+      "flaggedLinesTitle": "בדיקת {count} שורות",
       "flaggedLinePrefix": "שורה {number}",
       "flagNeedsReview": "בדוק איות",
       "flagNeedsTimingCheck": "בדוק תזמון",

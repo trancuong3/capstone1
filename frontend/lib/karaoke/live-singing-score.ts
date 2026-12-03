@@ -39,6 +39,7 @@ interface TimedWord extends LiveWord {
   playedMs: number;
   quietMs: number;
   uncertainAudio: boolean;
+  timingBasis: KaraokeLine["timing_basis"];
   position: number;
 }
 interface Anchor {
@@ -77,8 +78,9 @@ function wordsInLine(
         syllableId: segment === line ? null : segment.id,
         text,
         state: "unknown",
-        start: segment.start_ms,
-        end: segment.end_ms,
+        start: line.timing_basis ? line.start_ms : segment.start_ms,
+        end: line.timing_basis ? line.end_ms : segment.end_ms,
+        timingBasis: line.timing_basis,
         clockStart,
         clockEnd,
         playedMs: 0,
@@ -281,6 +283,7 @@ export class LiveSingingAttempt {
     const covers = (word: TimedWord) =>
       word.start !== null &&
       word.end !== null &&
+      word.timingBasis !== "estimated" &&
       word.start >= fromMs &&
       word.end <= toMs;
     const exactCore =
@@ -291,7 +294,12 @@ export class LiveSingingAttempt {
     // known even if every word is wrong. Do not let the backwards lag window
     // add the previous syllable only because the current text differs.
     const nearTimedCoverage = (word: TimedWord) => {
-      if (word.start === null || word.end === null) return false;
+      if (
+        word.timingBasis === "estimated" ||
+        word.start === null ||
+        word.end === null
+      )
+        return false;
       const tolerance = Math.min(150, (word.end - word.start) * 0.2);
       return fromMs <= word.start + tolerance && toMs >= word.end - tolerance;
     };
@@ -333,6 +341,7 @@ export class LiveSingingAttempt {
         right !== after && words[right.expected].lineIndex === gap[0].lineIndex;
       const anchored = interior && sameLineLeft && sameLineRight;
       const nearCovers = (word: TimedWord) =>
+        word.timingBasis !== "estimated" &&
         word.start !== null &&
         word.end !== null &&
         fromMs <= word.start + 400 &&
@@ -349,7 +358,9 @@ export class LiveSingingAttempt {
             gap.every(
               (word) =>
                 nearCovers(word) ||
-                (word.syllableId !== null && overlaps(word, fromMs, toMs)),
+                (!word.timingBasis &&
+                  word.syllableId !== null &&
+                  overlaps(word, fromMs, toMs)),
             )))
       )
         gap.forEach((word) => mark(word, "different"));
@@ -450,6 +461,7 @@ export class LiveSingingAttempt {
     for (const word of this.words) {
       if (
         word.state !== "unknown" ||
+        word.timingBasis === "estimated" ||
         word.start === null ||
         word.end === null ||
         word.uncertainAudio

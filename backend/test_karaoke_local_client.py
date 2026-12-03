@@ -113,7 +113,8 @@ class LocalClientTests(unittest.IsolatedAsyncioTestCase):
                 raise StopAtStep()
         job = SimpleNamespace(mode="VOCAL_TRACK", input_audio_path="fixture/source.mp3",
                               input_audio_sha256="a" * 64, input_audio_size_bytes=10,
-                              input_duration_ms=1000, lyrics_snapshot_sha256="d" * 64)
+                              input_duration_ms=1000, lyrics_snapshot_sha256="d" * 64,
+                              input_lyrics={"lines": [{"text": "la"}]})
         with self.assertRaises(StopAtStep):
             await KaraokeProcessingPipeline(self.client).process(job, ProbeContext())
         identity = dict(vocal="b" * 64, final_audio="c" * 64, lyrics="d" * 64,

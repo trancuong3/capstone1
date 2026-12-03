@@ -43,6 +43,29 @@ def _words(tokens, separator):
     return words
 
 
+def heard_word_matches(forced_tokens, greedy_tokens, separator="|"):
+    """Compare the unconstrained decode at the same occurrence on the audio clock."""
+    greedy = _words(greedy_tokens, separator)
+    position = 0
+    result = []
+    for expected in _words(forced_tokens, separator):
+        start, end = expected["start"], expected["end"]
+        while position < len(greedy) and greedy[position]["end"] <= start:
+            position += 1
+        verdict = None
+        for i in range(position, len(greedy)):
+            heard = greedy[i]
+            if heard["start"] >= end:
+                break
+            overlap = min(end, heard["end"]) - max(start, heard["start"])
+            if (overlap >= 0.6 * max(end - start, heard["end"] - heard["start"])
+                    and heard["support"] >= MIN_WORD_SUPPORT):
+                verdict = heard["text"] == expected["text"]
+                break
+        result.append(verdict)
+    return result
+
+
 def trusted_delimiters(expected_words, forced_tokens, greedy_tokens, separator="|"):
     forced = _words(forced_tokens, separator)
     greedy = _words(greedy_tokens, separator)

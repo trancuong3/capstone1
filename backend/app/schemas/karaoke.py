@@ -44,6 +44,7 @@ class Syllable(LyricLine):
 
 class SyllableLine(LyricLine):
     syllables: list[Syllable] | None = Field(default=None, max_length=150)
+    timing_basis: Literal["line", "estimated"] | None = None
 
 
 def canonical_lyric_text(value: str) -> str:
@@ -91,8 +92,10 @@ class Lyrics(Contract):
     def serialize_version(self, handler):
         # Do not add a v2 field to existing v1 JSON when saving a draft.
         result = handler(self)
-        if self.format_version == 1:
-            for line in result.get("lines", []):
+        for line in result.get("lines", []):
+            if line.get("timing_basis") is None:
+                line.pop("timing_basis", None)
+            if self.format_version == 1:
                 line.pop("syllables", None)
         return result
 

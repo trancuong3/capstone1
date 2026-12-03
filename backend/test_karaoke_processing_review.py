@@ -58,7 +58,7 @@ class WorkerApplyTests(unittest.IsolatedAsyncioTestCase):
                 state = SimpleNamespace(song=SimpleNamespace(revision=4), draft=draft)
                 job = SimpleNamespace(
                     id=uuid4(), song_id=uuid4(), lease_token=uuid4(), draft_version_id=draft.id,
-                    base_revision=3 if condition == "edited" else 4, lyrics_text_sha256=text_hash,
+                    base_revision=3 if condition == "edited" else 4, lyrics_text_sha256=text_hash, input_lyrics=lyrics,
                     lyrics_snapshot_sha256=snapshot_hash, base_audio_sha256=draft.audio_sha256,
                     base_reference_sha256=None, provenance={"simple_auto_apply": condition != "advanced"},
                 )

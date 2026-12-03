@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import {
   PLAYWRIGHT_ORIGIN,
   installApiFixture,
@@ -53,7 +54,13 @@ async function fixture(page: Page) {
       },
     );
   const data = songDetail();
-  const state = { data, conflict: false, requests: [] as string[] };
+  const state = {
+    data,
+    conflict: false,
+    requests: [] as string[],
+    importKey: "",
+    analysisReady: false,
+  };
   async function respond(route: Route, json: unknown, status = 200) {
     await route.fulfill({
       status,
@@ -96,6 +103,56 @@ async function fixture(page: Page) {
       if (request.method() === "OPTIONS") return respond(route, null, 204);
       expect(request.headers().authorization).toMatch(/^Bearer /);
       state.requests.push(`${request.method()} ${path}`);
+      if (
+        path === "/karaoke/admin/songs/simple-import" ||
+        (state.importKey &&
+          path ===
+            `/karaoke/admin/songs/simple-import/${state.importKey}/resume`)
+      ) {
+        if (path.endsWith("simple-import")) {
+          const body = request.postDataBuffer()?.toString("latin1") ?? "";
+          state.importKey =
+            /name="creation_request_id"\r\n\r\n([a-f0-9-]{36})/i.exec(
+              body,
+            )?.[1] ?? "";
+          if (!state.importKey)
+            return respond(route, { detail: "Missing upload intent" }, 422);
+        }
+        const version = data.draft!;
+        const pending = !state.analysisReady;
+        return respond(
+          route,
+          {
+            song_id: songId,
+            version_id: versionId,
+            revision: data.revision,
+            title: version.title,
+            author: version.author,
+            duration_ms: version.duration_ms,
+            has_cover: false,
+            audio_type: "UNKNOWN",
+            lyrics_source: pending ? "NONE" : "LOCAL_TRANSCRIPTION",
+            lyrics_line_count: pending ? 0 : version.lyrics.lines.length,
+            flagged_lines: [],
+            requires_lyrics_input: false,
+            guidance_vi: "",
+            ready_to_publish: false,
+            missing_checks: [],
+            lifecycle_state: pending ? "TRANSCRIBING_LYRICS" : "NEEDS_REVIEW",
+            pending_analysis: pending,
+            song: pending
+              ? {
+                  ...data,
+                  draft: {
+                    ...version,
+                    lyrics: { format_version: 1, lines: [] },
+                  },
+                }
+              : data,
+          },
+          path.endsWith("simple-import") ? 201 : 200,
+        );
+      }
       if (path.endsWith("/validation"))
         return respond(route, {
           valid: true,
@@ -172,6 +229,39 @@ async function assertNoHorizontalOverflow(page: Page) {
     ),
   ).toBe(true);
 }
+
+test("one MP3 upload resumes analysis after reload and opens the recognized lyrics", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  await page
+    .context()
+    .unroute("http://127.0.0.1:8000/karaoke/admin/processing-capabilities");
+  await page.goto("/admin/karaoke/new");
+  await page.getByLabel("Chọn file nhạc MP3").setInputFiles({
+    name: "sample.mp3",
+    mimeType: "audio/mpeg",
+    buffer: readFileSync(
+      new URL("../../../docs/karaoke-demo/ngoi-sao-nho.mp3", import.meta.url),
+    ),
+  });
+  await expect.poll(() => state.importKey).toMatch(/^[a-f0-9-]{36}$/);
+  await expect(page).toHaveURL(new RegExp("upload=" + state.importKey));
+  state.analysisReady = true;
+  await page.reload();
+  await expect(
+    page.getByText("Lời nghe từ giọng hát", { exact: false }),
+  ).toBeVisible();
+  expect(
+    state.requests.filter(
+      (request) => request === "POST /karaoke/admin/songs/simple-import",
+    ),
+  ).toHaveLength(1);
+  expect(state.requests).toContain(
+    `POST /karaoke/admin/songs/simple-import/${state.importKey}/resume`,
+  );
+  await assertNoHorizontalOverflow(page);
+});
 
 test("upgrades a draft to syllables, marks/undoes, saves/reloads and previews before publish", async ({
   page,

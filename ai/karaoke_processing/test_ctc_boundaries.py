@@ -1,7 +1,7 @@
 """Pure event-evidence tests; no model, media, or music-quality claims."""
 from copy import deepcopy
 import unittest
-from ctc_boundaries import trusted_delimiters
+from ctc_boundaries import heard_word_matches, trusted_delimiters
 
 
 def tokens():
@@ -14,6 +14,10 @@ def tokens():
 
 class CTCDelimiterTests(unittest.TestCase):
     def test_same_greedy_event_can_support_a_held_word_end(self):
+        heard = tokens()
+        heard[0] = {**heard[0], "text": "m"}
+        self.assertEqual(heard_word_matches(tokens(), heard), [False, True])
+        self.assertEqual(heard_word_matches(tokens(), []), [None, None])
         result = trusted_delimiters(["ba", "ba"], tokens(), tokens())
         self.assertEqual(result, {0: dict(time_ms=1750, support=.99)})
         self.assertNotEqual(result[0]["time_ms"], 1920)

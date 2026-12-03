@@ -46,6 +46,8 @@ def derive_musical_profile_from_lyrics(
     for line in lines:
         if not isinstance(line, dict):
             continue
+        if line.get("timing_basis") == "estimated":
+            continue
         start_ms = line.get("start_ms")
         end_ms = line.get("end_ms")
         if (
@@ -57,18 +59,13 @@ def derive_musical_profile_from_lyrics(
 
         syllables = line.get("syllables")
         added_syllable_beat = False
-        if isinstance(syllables, list) and syllables:
+        if line.get("timing_basis") != "line" and isinstance(syllables, list) and syllables:
             for syl in syllables:
                 if isinstance(syl, dict) and isinstance(syl.get("start_ms"), int):
                     beats.append(syl["start_ms"])
                     added_syllable_beat = True
         if not added_syllable_beat and isinstance(start_ms, int) and isinstance(end_ms, int) and end_ms > start_ms:
-            text = str(line.get("text") or "").strip()
-            tokens = [tok for tok in text.split() if tok]
-            count = max(1, min(8, len(tokens)))
-            step = (end_ms - start_ms) / count
-            for idx in range(count):
-                beats.append(int(round(start_ms + idx * step)))
+            beats.append(start_ms)
 
     unique_beats = sorted(set(beats))
     if len(unique_beats) < 2:
@@ -80,7 +77,7 @@ def derive_musical_profile_from_lyrics(
         if 180 <= (unique_beats[i] - unique_beats[i - 1]) <= 1600
     ]
     if not iois:
-        return unique_beats, 100.0, phrase_windows
+        return unique_beats, None, phrase_windows
 
     med_ioi = float(median(iois))
     bpm = 60_000.0 / med_ioi

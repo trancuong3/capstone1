@@ -1,6 +1,7 @@
 """One-file Admin Karaoke Simple Mode import, background pipeline bridge & safe publish."""
 import logging
 import asyncio
+from bisect import bisect_left
 from datetime import datetime, timezone
 import math
 import os
@@ -46,6 +47,7 @@ from app.schemas.karaoke_simple_import import (
     SimplePublishRequest,
 )
 from app.services.karaoke_lyrics import timing_issues
+from app.services.karaoke_import_recovery import KaraokeImportRecovery, ImportAlreadyExists
 from app.services.karaoke_transcript_agreement import transcript_agreement
 from app.services.karaoke_media_service import (
     _strip_control_chars,
@@ -116,6 +118,7 @@ def _upgrade_synced_lyrics_to_syllables(lyrics_dict: dict, duration_ms: int) -> 
                 "start_ms": start_ms,
                 "end_ms": end_ms,
                 "syllables": syllables,
+                "timing_basis": line.get("timing_basis") or "line",
             }
         )
     return Lyrics.model_validate({"format_version": 2, "lines": v2_lines}).model_dump(mode="json")
@@ -193,6 +196,7 @@ def distribute_plain_lyrics(
             "text": line_text,
             "start_ms": start_ms,
             "end_ms": end_ms,
+            "timing_basis": "estimated",
         }
         if can_use_v2:
             syllables = distribute_syllables_for_line(line_text, start_ms, end_ms)
@@ -443,6 +447,8 @@ def map_whisper_verbose_json(
                 entry["syllables"] = syllables
 
         built_lines.append(entry)
+        if estimated_timing:
+            entry["timing_basis"] = "line"
 
         avg_lp = seg["avg_logprob"]
         no_speech = seg["no_speech_prob"]
@@ -494,22 +500,35 @@ def verify_imported_lyrics(
     expected: dict, recognized: dict | None, unreliable_line_ids: frozenset[str] = frozenset(),
 ) -> list[FlaggedLyricLine]:
     """Compare supplied lyrics to recognized words at their original recording positions."""
-    recognized_units = [
-        unit for line in (recognized or {}).get("lines", [])
-        if line["id"] not in unreliable_line_ids
-        for unit in (line.get("syllables") or [line])
-    ]
-    flags = []
-    for index, line in enumerate(expected.get("lines", [])):
-        start, end = line.get("start_ms"), line.get("end_ms")
-        candidates = []
-        for unit in recognized_units:
-            unit_start, unit_end = unit.get("start_ms"), unit.get("end_ms")
-            if (start is None or end is None or unit_start is None or unit_end is None):
+    lines = expected.get("lines", [])
+    windows = sorted((line["start_ms"], line["end_ms"], index) for index, line in enumerate(lines)
+                     if line.get("start_ms") is not None and line.get("end_ms") is not None)
+    ends = [end for _, end, _ in windows]
+    candidates_by_line = [[] for _ in lines]
+    for heard in (recognized or {}).get("lines", []):
+        if heard["id"] in unreliable_line_ids:
+            continue
+        for unit in heard.get("syllables") or [heard]:
+            start, end = unit.get("start_ms"), unit.get("end_ms")
+            if start is None or end is None or end <= start:
                 continue
-            midpoint = (unit_start + unit_end) / 2
-            if start - 400 <= midpoint <= end + 400:
-                candidates.extend(_normalize_match_token(word) for word in unit["text"].split())
+            midpoint = (start + end) / 2
+            best = None
+            # Valid lyric intervals are ordered and non-overlapping. A recognized
+            # occurrence belongs to at most one line, including adjacent refrains.
+            for pos in range(bisect_left(ends, midpoint - 400), len(windows)):
+                left, right, index = windows[pos]
+                if left > midpoint + 400:
+                    break
+                rank = (max(left - midpoint, midpoint - right, 0),
+                        -max(0, min(right, end) - max(left, start)), abs(midpoint - (left + right) / 2), index)
+                if best is None or rank < best:
+                    best = rank
+            if best is not None:
+                candidates_by_line[best[-1]].extend(_normalize_match_token(word) for word in unit["text"].split())
+    flags = []
+    for index, line in enumerate(lines):
+        candidates = candidates_by_line[index]
         words = [_normalize_match_token(word) for word in line["text"].split()]
         agreement = transcript_agreement([word for word in words if word], [word for word in candidates if word])
         if agreement < 0.8:
@@ -775,6 +794,8 @@ class KaraokeSimpleImportService:
         self.storage = storage or KaraokeStorage()
         self.karaoke = KaraokeService(repository, self.storage)
         self.transcriber = transcriber or transcribe_with_groq_whisper
+        self.has_transcriber = transcriber is not None or _groq_transcribe_enabled()
+        self.imports = KaraokeImportRecovery(self)
         self._explicit_processing_service = processing_service
         self.processing_config = _load_processing_config(processing_config)
         self._worker_online_probe = worker_online_probe
@@ -882,6 +903,7 @@ class KaraokeSimpleImportService:
         source_method_map: dict[LyricsSource, str] = {
             "EMBEDDED_SYNCED": "ID3_LRC",
             "GROQ_WHISPER": "WHISPER_DRAFT",
+            "LOCAL_TRANSCRIPTION": "AUDIO_DSP",
             "MATCHED_RECORDING": "ID3_LRC",
             "EMBEDDED_UNSYNCED": "LYRICS_TIMING",
             "ADMIN_TEXT": "LYRICS_TIMING",
@@ -972,6 +994,7 @@ class KaraokeSimpleImportService:
         rights_confirmed: bool = False,
         child_safe_confirmed: bool = False,
         auto_publish: bool = False,
+        creation_request_id: UUID | None = None,
     ) -> SimpleImportResult:
         if min_grade < 1 or max_grade > 5 or min_grade > max_grade:
             raise HTTPException(422, "Invalid grade range")
@@ -996,6 +1019,20 @@ class KaraokeSimpleImportService:
         resolved_author = _safe_clean_optional(author, 200) or meta["author"]
         resolved_source_note = _safe_clean_optional(source_note, 1000)
         resolved_usage_note = _safe_clean_optional(usage_note, 1000)
+        request_hash = None
+        if creation_request_id:
+            request_hash = fingerprint(dict(
+                operation="simple-import-v1", sha256=audio_sha256, filename=filename,
+                title=title, author=author, grades=[min_grade, max_grade], lyrics=lyrics_text,
+                audio_type=audio_type, bpm=bpm, auto_transcribe=auto_transcribe,
+                background=enable_background_processing, auto_publish=auto_publish,
+                source=resolved_source_note, usage=resolved_usage_note,
+                rights=rights_confirmed, child_safe=child_safe_confirmed,
+            ))
+            async with self.repository.read():
+                previous = await self.imports.existing(actor_id, creation_request_id, request_hash)
+            if previous:
+                return await self.imports.read(actor_id, creation_request_id)
 
         # Resolve lyrics strictly in priority order (NEVER fabricate song lyrics via LLM!).
         resolved_lyrics: dict = {"format_version": 1, "lines": []}
@@ -1011,9 +1048,13 @@ class KaraokeSimpleImportService:
             else ""
         )
 
+        worker_online = await self.is_worker_online()
+        background = worker_online and enable_background_processing and self._processing_service() is not None
+        defer_cloud = bool(creation_request_id and self.has_transcriber and auto_transcribe
+                          and audio_type != "INSTRUMENTAL_ONLY" and not background)
         matched_recording = None
         if (not cleaned_admin_lyrics and not meta["synced_lyrics"]
-                and not meta["unsynced_lyrics"] and audio_type != "INSTRUMENTAL_ONLY"):
+                and not meta["unsynced_lyrics"]):
             try:
                 async with self.repository.read():
                     matched_recording = await self.repository.matching_recording(audio_sha256, duration_ms)
@@ -1072,6 +1113,8 @@ class KaraokeSimpleImportService:
             if not resolved_author:
                 resolved_author = matched_recording["author"]
             guidance_vi = "Đã tìm đúng bản thu trong thư viện và khôi phục lời đã đồng bộ."
+        elif (background or defer_cloud) and auto_transcribe and audio_type != "INSTRUMENTAL_ONLY":
+            guidance_vi = "Đã nhận bản thu. Hệ thống sẽ tách giọng và tự điền lời vào bản nháp."
         elif auto_transcribe and audio_type != "INSTRUMENTAL_ONLY":
             transcribed = await self.transcriber(audio_bytes, filename, duration_ms)
             if transcribed is not None:
@@ -1106,7 +1149,7 @@ class KaraokeSimpleImportService:
                     "ngay bên dưới để tiếp tục."
                 )
 
-        if (auto_transcribe and audio_type != "INSTRUMENTAL_ONLY"
+        if (auto_transcribe and not background and not defer_cloud and audio_type != "INSTRUMENTAL_ONLY"
                 and lyrics_source in {"EMBEDDED_SYNCED", "EMBEDDED_UNSYNCED", "ADMIN_TEXT"}):
             comparison = await self.transcriber(audio_bytes, filename, duration_ms)
             verification_flags = verify_imported_lyrics(
@@ -1130,7 +1173,6 @@ class KaraokeSimpleImportService:
                 ))
             guidance_vi = "Đã lưu lời vào bản nháp. Hãy nghe lại các dòng có mốc thời gian cần kiểm tra."
 
-        worker_online = await self.is_worker_online()
         if (
             worker_online
             and enable_background_processing
@@ -1142,6 +1184,22 @@ class KaraokeSimpleImportService:
                 resolved_lyrics = upgraded_v2
 
         # Allocate storage paths before creating the draft so failed uploads never create empty songs.
+        pending = None
+        original_vocal = bool(matched_recording and matched_recording.get("original_vocal"))
+        matched_backing = lyrics_source == "MATCHED_RECORDING" and not original_vocal
+        if creation_request_id and not matched_backing and audio_type != "INSTRUMENTAL_ONLY":
+            if background and auto_transcribe and self.has_transcriber and not resolved_lyrics["lines"]:
+                pending = "TRANSCRIBE"
+            elif background and (resolved_lyrics["lines"] or auto_transcribe):
+                pending = "WORKER"
+            elif defer_cloud and not original_vocal:
+                pending = "VERIFY" if resolved_lyrics["lines"] else "TRANSCRIBE"
+        trusted_timing = (matched_backing or lyrics_source == "EMBEDDED_SYNCED") or (
+            lyrics_source == "ADMIN_TEXT" and has_lrc_timestamps(cleaned_admin_lyrics)
+        )
+        if (creation_request_id and pending is None and auto_publish and trusted_timing
+                and not flagged_lines and rights_confirmed and child_safe_confirmed):
+            pending = "PUBLISH"
         song_id, draft_version_id = uuid4(), uuid4()
         audio_path = f"songs/{song_id}/versions/{draft_version_id}/audio/{uuid4()}.mp3"
         cover_path = (
@@ -1164,6 +1222,10 @@ class KaraokeSimpleImportService:
 
             async with self.repository.write():
                 await self.karaoke._actor(actor_id, "admin")
+                if creation_request_id:
+                    await self.repository.creation_lock()
+                    if await self.imports.existing(actor_id, creation_request_id, request_hash):
+                        raise ImportAlreadyExists()
                 state = await self.repository.create(
                     actor_id,
                     {
@@ -1191,11 +1253,25 @@ class KaraokeSimpleImportService:
                 state.draft.timed_audio_sha256 = None if timing_errors else audio_sha256
                 state.draft.updated_at = utcnow()
                 await self.repository.bump(state.song, 1)
+                if creation_request_id:
+                    state.song.creation_request_id = creation_request_id
+                    state.song.creation_request_fingerprint = request_hash
+                    await self.repository.add_import_receipt(
+                        song_id=song_id, draft_version_id=draft_version_id, base_revision=state.song.revision,
+                        pending=pending, data=dict(
+                            audio_type=audio_type, bpm=bpm, lyrics_source=lyrics_source, guidance=guidance_vi,
+                            flags=[flag.model_dump(mode="json") for flag in flagged_lines],
+                            rights=rights_confirmed, child_safe=child_safe_confirmed, auto_publish=auto_publish,
+                            trusted_timing=trusted_timing, background=background,
+                        ),
+                    )
                 draft_snapshot = state.snapshot().draft
                 detail = await self.karaoke._detail(state)
-        except BaseException:
+        except BaseException as exc:
             for path in uploaded_paths:
                 await self.karaoke._cleanup(path, song_id)
+            if isinstance(exc, ImportAlreadyExists):
+                return await self.imports.read(actor_id, creation_request_id)
             raise
 
         # Step D: Best-effort save musical profile (gracefully skipped if table unmigrated).
@@ -1211,20 +1287,23 @@ class KaraokeSimpleImportService:
             lyrics_dict=resolved_lyrics,
         )
 
+        if pending:
+            return await self.imports.read(actor_id, creation_request_id)
+
         # Step E: Non-blocking handoff to background KaraokeProcessingJob when worker is online.
         processing_queued = False
         processing_job_id: UUID | None = None
         processing_notice: str | None = None
         handoff_failed = False
 
-        if worker_online and enable_background_processing and lyrics_source != "MATCHED_RECORDING":
+        if worker_online and enable_background_processing and not matched_backing:
             proc_service = self._processing_service()
             v2_lyrics = _ensure_v2_lyrics_for_processing(resolved_lyrics, duration_ms)
             if audio_type == "INSTRUMENTAL_ONLY":
                 processing_notice = (
                     "File nhạc nền không lời không cần tách giọng nền — sẵn sàng dùng ngay."
                 )
-            elif v2_lyrics is None:
+            elif v2_lyrics is None and (not auto_transcribe or resolved_lyrics.get("lines")):
                 processing_notice = (
                     "Chưa có đủ lời bài hát để xếp hàng tách giọng/căn nhịp tự động. "
                     "Hãy thêm lời và kích hoạt xử lý nền bất cứ lúc nào."
@@ -1296,9 +1375,6 @@ class KaraokeSimpleImportService:
         published = False
         # Timing estimated from text or recognized by ASR still needs a listener.
         # Accept synchronized lyrics from the recording or the admin's timed LRC.
-        trusted_timing = lyrics_source in {"EMBEDDED_SYNCED", "MATCHED_RECORDING"} or (
-            lyrics_source == "ADMIN_TEXT" and has_lrc_timestamps(cleaned_admin_lyrics)
-        )
         if flagged_lines or (auto_publish and not trusted_timing):
             missing_checks.append("LYRICS_REVIEW_REQUIRED")
         if auto_publish and not missing_checks:
@@ -1326,6 +1402,8 @@ class KaraokeSimpleImportService:
                     guidance_vi = "Đã lưu bản nháp. Mở bản nháp để kiểm tra và thử xuất bản lại."
 
         return SimpleImportResult(
+            rights_confirmed=rights_confirmed,
+            child_safe_confirmed=child_safe_confirmed,
             song_id=song_id,
             version_id=draft_version_id,
             revision=detail.revision,
@@ -1392,14 +1470,16 @@ class KaraokeSimpleImportService:
             else draft.lyrics
         )
         v2_lyrics = _ensure_v2_lyrics_for_processing(raw_lyrics, draft.duration_ms)
-        if v2_lyrics is None:
+        transcribe_missing = (not (raw_lyrics or {}).get("lines") and
+                              (payload.audio_type != "INSTRUMENTAL_ONLY" or payload.mode == "INSTRUMENTAL_WITH_REFERENCE"))
+        if v2_lyrics is None and not transcribe_missing:
             raise HTTPException(
                 422,
                 {"code": "LYRICS_REQUIRED", "message_key": "LYRICS_REQUIRED"},
             )
 
         current_revision = payload.expected_revision
-        if payload.lyrics is not None or v2_lyrics != draft.lyrics:
+        if v2_lyrics is not None and (payload.lyrics is not None or v2_lyrics != draft.lyrics):
             saved = await self.karaoke.save(
                 actor_id,
                 song_id,

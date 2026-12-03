@@ -183,6 +183,7 @@
       "repeatLine": "重複這句",
       "audioErrorTitle": "音樂播放出現問題",
       "audioErrorDesc": "請重新載入音樂並再試一次。",
+      "soundControls": "速度和音調",
       "tempoLabel": "唱歌速度",
       "tempoSlow": "慢速 · 0.75×",
       "tempoNormal": "正常 · 1×",

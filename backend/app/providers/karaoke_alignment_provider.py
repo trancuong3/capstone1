@@ -1,6 +1,6 @@
 """Bounded, backend-light contracts for a singing aligner (not speech STT)."""
 from typing import Literal, Protocol
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 
 class UnitEvidence(BaseModel):
@@ -11,6 +11,7 @@ class UnitEvidence(BaseModel):
     start_ms: StrictInt | None = Field(default=None, ge=0, le=300000)
     end_ms: StrictInt | None = Field(default=None, ge=0, le=300000)
     acoustic_support: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    matches_free_decode: StrictBool | None = None
     end_evidence: Literal["silence_boundary", "energy_valley", "ctc_delimiter", "unsupported"] = "unsupported"
 
 

@@ -225,6 +225,16 @@ const MusicalSummaryPanel = memo(function MusicalSummaryPanel({
           <p className="text-xs text-muted">
             {t("karaoke.stage.musicalSummary.pitchBasisPrefix")}{" "}
             <strong>{evaluation.pitchBasisLabelVi}</strong>
+            {evaluation.vocalSteadinessScore != null && (
+              <span>
+                {" "}
+                ·{" "}
+                {t(
+                  "karaoke.musicalScoring.pitchBasis.VOCAL_STEADINESS_AND_CONTOUR",
+                )}{" "}
+                {evaluation.vocalSteadinessScore}/100
+              </span>
+            )}
             {evaluation.speakerBleedSuspected
               ? ` · ${t("karaoke.stage.musicalSummary.speakerBleedNote")}`
               : ""}
@@ -2377,62 +2387,67 @@ export function KaraokeStage({
           }}
           className="min-h-12 w-full accent-primary"
         />
-        <div className="flex flex-wrap items-center justify-center gap-4">
-          <label className="flex flex-wrap items-center justify-center gap-3 font-bold">
-            {t("karaoke.stage.tempoLabel")}
-            <select
-              aria-label={t("karaoke.stage.tempoLabel")}
-              className="min-h-11 rounded-control border border-border bg-white px-3.5 sm:min-h-14 sm:px-4"
-              value={player.rate}
-              onChange={(event) => player.setRate(Number(event.target.value))}
-            >
-              <option value={0.75}>{t("karaoke.stage.tempoSlow")}</option>
-              <option value={0.85}>{t("karaoke.stage.tempoSegment")}</option>
-              <option value={1}>{t("karaoke.stage.tempoNormal")}</option>
-            </select>
-          </label>
-          <details className="rounded-control border border-border bg-white px-3 py-1.5">
-            <summary className="min-h-11 cursor-pointer content-center text-xs font-bold text-primary">
-              Chỉnh tông bài hát
-            </summary>
-            <div
-              role="group"
-              aria-label="Chỉnh tông mục tiêu"
-              data-testid="karaoke-key-shift-controls"
-              className="flex items-center gap-1.5 rounded-control border border-border bg-white px-2.5 py-1.5"
-            >
-              <span className="text-xs font-extrabold text-muted">Tông:</span>
-              <button
-                type="button"
-                aria-label="Hạ tông 1 bán âm"
-                disabled={player.keyShift <= -3}
-                onClick={() => player.setKeyShift(player.keyShift - 1)}
-                className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
+        <details className="rounded-control border border-border bg-white px-3">
+          <summary className="min-h-11 cursor-pointer content-center font-bold text-primary">
+            {t("karaoke.stage.soundControls")}
+          </summary>
+          <div className="flex flex-wrap items-center justify-center gap-4 pb-3">
+            <label className="flex flex-wrap items-center justify-center gap-3 font-bold">
+              {t("karaoke.stage.tempoLabel")}
+              <select
+                aria-label={t("karaoke.stage.tempoLabel")}
+                className="min-h-11 rounded-control border border-border bg-white px-3.5 sm:min-h-14 sm:px-4"
+                value={player.rate}
+                onChange={(event) => player.setRate(Number(event.target.value))}
               >
-                −
-              </button>
-              <button
-                type="button"
-                aria-label="Đặt lại tông chuẩn 0 bán âm"
-                onClick={() => player.setKeyShift(0)}
-                className="min-h-12 min-w-16 rounded-control px-2 text-sm font-extrabold text-ink tabular-nums hover:bg-cream"
+                <option value={0.75}>{t("karaoke.stage.tempoSlow")}</option>
+                <option value={0.85}>{t("karaoke.stage.tempoSegment")}</option>
+                <option value={1}>{t("karaoke.stage.tempoNormal")}</option>
+              </select>
+            </label>
+            <details className="rounded-control border border-border bg-white px-3 py-1.5">
+              <summary className="min-h-11 cursor-pointer content-center text-xs font-bold text-primary">
+                Chỉnh tông bài hát
+              </summary>
+              <div
+                role="group"
+                aria-label="Chỉnh tông mục tiêu"
+                data-testid="karaoke-key-shift-controls"
+                className="flex items-center gap-1.5 rounded-control border border-border bg-white px-2.5 py-1.5"
               >
-                {player.keyShift > 0
-                  ? `+${player.keyShift}`
-                  : `${player.keyShift}`}
-              </button>
-              <button
-                type="button"
-                aria-label="Tăng tông 1 bán âm"
-                disabled={player.keyShift >= 3}
-                onClick={() => player.setKeyShift(player.keyShift + 1)}
-                className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
-              >
-                +
-              </button>
-            </div>
-          </details>
-        </div>
+                <span className="text-xs font-extrabold text-muted">Tông:</span>
+                <button
+                  type="button"
+                  aria-label="Hạ tông 1 bán âm"
+                  disabled={player.keyShift <= -3}
+                  onClick={() => player.setKeyShift(player.keyShift - 1)}
+                  className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  aria-label="Đặt lại tông chuẩn 0 bán âm"
+                  onClick={() => player.setKeyShift(0)}
+                  className="min-h-12 min-w-16 rounded-control px-2 text-sm font-extrabold text-ink tabular-nums hover:bg-cream"
+                >
+                  {player.keyShift > 0
+                    ? `+${player.keyShift}`
+                    : `${player.keyShift}`}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Tăng tông 1 bán âm"
+                  disabled={player.keyShift >= 3}
+                  onClick={() => player.setKeyShift(player.keyShift + 1)}
+                  className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
+                >
+                  +
+                </button>
+              </div>
+            </details>
+          </div>
+        </details>
       </div>
       <details className="min-w-0 rounded-2xl border border-border bg-white/85 px-3.5 py-2 sm:rounded-control sm:bg-white/70 sm:p-4">
         <summary className="flex min-h-11 cursor-pointer items-center font-bold text-primary">

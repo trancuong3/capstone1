@@ -183,6 +183,7 @@
       "repeatLine": "문장 반복",
       "audioErrorTitle": "음악 재생에 문제가 있습니다",
       "audioErrorDesc": "음악을 다시 불러온 후 시도해 보세요.",
+      "soundControls": "속도와 음정",
       "tempoLabel": "노래 속도",
       "tempoSlow": "느리게 · 0.75×",
       "tempoNormal": "보통 · 1×",

@@ -57,7 +57,7 @@ def lyrics(start=0, end=1000):
 class MemoryRepository:
     """Transactional service double; SQL behavior is covered separately."""
     def __init__(self):
-        self.songs, self.versions = {}, {}
+        self.songs, self.versions, self.import_receipts = {}, {}, {}
         self.actors = {ADMIN: ("admin", 1), PARENT: ("parent", 1), INACTIVE: ("admin", 0)}
         self.children = {(PARENT, CHILD): 2}
         self.in_transaction = False
@@ -73,20 +73,36 @@ class MemoryRepository:
 
     @asynccontextmanager
     async def write(self):
-        old_songs, old_versions = deepcopy(self.songs), deepcopy(self.versions)
+        old_songs, old_versions, old_receipts = deepcopy((self.songs, self.versions, self.import_receipts))
         self.in_transaction = True
         try:
             yield
             if self.fail_commit:
                 raise SQLAlchemyError("isolated commit failure")
         except BaseException:
-            self.songs, self.versions = old_songs, old_versions
+            self.songs, self.versions, self.import_receipts = old_songs, old_versions, old_receipts
             raise
         finally:
             self.in_transaction = False
 
     async def actor(self, actor_id):
         return self.actors.get(actor_id)
+
+    async def creation_lock(self):
+        assert self.in_transaction
+
+    async def creation_state(self, actor_id, key):
+        for song in self.songs.values():
+            if song.created_by == actor_id and song.creation_request_id == key:
+                return await self.state(song.id)
+        return None
+
+    async def add_import_receipt(self, **values):
+        from app.models.karaoke import KaraokeImportReceipt
+        self.import_receipts[values["song_id"]] = KaraokeImportReceipt(**values)
+
+    async def import_receipt(self, song_id, *, lock=False):
+        return self.import_receipts.get(song_id)
 
     async def child_grade(self, actor_id, child_id):
         return self.children.get((actor_id, child_id))
@@ -156,6 +172,10 @@ class MemoryStorage:
         self.objects[path] = data
         if self.on_upload:
             self.on_upload()
+
+    def download(self, path, song_id, expected_size):
+        self.verify(path, song_id, expected_size)
+        return self.objects[path]
 
     def verify(self, path, song_id, expected_size=None):
         self.assert_no_db_lock()

@@ -102,13 +102,13 @@ class KaraokeProcessingService:
             fail(503, "MEDIA_UNAVAILABLE")
         return info
 
-    async def _source(self, state, mode, source_kind):
+    async def _source(self, state, mode, source_kind, *, transcribe_missing=False):
         draft = state.draft
         lyrics = Lyrics.model_validate(draft.lyrics)
         if (lyrics.format_version != 2 or not lyrics.lines
                 or any(not line.syllables or
                        canonical_lyric_text(" ".join(unit.text for unit in line.syllables)) != canonical_lyric_text(line.text)
-                       for line in lyrics.lines)):
+                       for line in lyrics.lines)) and not (transcribe_missing and not lyrics.lines):
             fail(422, "INVALID_LYRICS")
         source = dict(path=draft.audio_path, sha256=draft.audio_sha256,
                       size_bytes=draft.audio_size_bytes, duration_ms=draft.duration_ms)
@@ -179,7 +179,9 @@ class KaraokeProcessingService:
             self._enabled()
             origin = await self._retry_source(state, retry_id, request) if retry_id else request
             mode, source_kind = origin.mode, origin.source_kind
-            lyrics, source, reference = await self._source(state, mode, source_kind)
+            if retry_id:
+                auto_apply = (origin.provenance or {}).get("simple_auto_apply") is True
+            lyrics, source, reference = await self._source(state, mode, source_kind, transcribe_missing=auto_apply)
             initial = state.snapshot()
         await self._verified(song_id, source["path"], source["sha256"],
                              source["size_bytes"], source["duration_ms"])
@@ -310,6 +312,15 @@ class KaraokeProcessingService:
             lyrics=job.result_lyrics, quality_flags=quality_flags(job),
         )
 
+    @staticmethod
+    def _validate_result_lyrics(job, result_lyrics, provenance):
+        lyrics = Lyrics.model_validate(result_lyrics)
+        expected = job.lyrics_text_sha256
+        if not job.input_lyrics.get("lines") and (job.provenance or {}).get("simple_auto_apply"):
+            expected = provenance.get("transcribed_text_sha256")
+        if not lyrics.lines or lyrics.format_version != 2 or lyrics_hashes(result_lyrics)[0] != expected:
+            fail(422, "INVALID_PROVIDER_RESULT")
+
     async def apply_result(self, actor, song_id, job_id, request):
         async with self.repository.write():
             state = await self._state(actor, song_id, lock=True)
@@ -324,9 +335,7 @@ class KaraokeProcessingService:
             fail(409, "PROCESSING_NOT_READY")
         await self._verified(song_id, candidate.result_audio_path, candidate.result_audio_sha256,
                              candidate.result_audio_size_bytes, candidate.result_duration_ms)
-        lyrics = Lyrics.model_validate(candidate.result_lyrics)
-        if lyrics.format_version != 2 or lyrics_hashes(lyrics.model_dump(mode="json"))[0] != candidate.lyrics_text_sha256:
-            fail(422, "INVALID_PROVIDER_RESULT")
+        self._validate_result_lyrics(candidate, candidate.result_lyrics, candidate.provenance or {})
         stale = False
         async with self.repository.write():
             state = await self._state(actor, song_id, lock=True)
@@ -365,9 +374,7 @@ class KaraokeProcessingService:
         values = {**result.values, "provenance": {
             **result.values["provenance"], "simple_auto_apply": True,
         }}
-        lyrics = Lyrics.model_validate(values["result_lyrics"])
-        if lyrics.format_version != 2 or lyrics_hashes(lyrics.model_dump(mode="json"))[0] != job.lyrics_text_sha256:
-            fail(422, "INVALID_PROVIDER_RESULT")
+        self._validate_result_lyrics(job, values["result_lyrics"], values["provenance"])
         if not await self.repository.finish(
             claimed.id, claimed.lease_token, status=result.status, result=values
         ):

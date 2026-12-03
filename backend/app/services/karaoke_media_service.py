@@ -209,6 +209,7 @@ def _build_monotonic_timed_lines(
                     "start_ms": start_ms,
                     "end_ms": end_ms,
                     "syllables": syllables,
+                    "timing_basis": "line",
                 }
             )
         if all_fit and v2_lines:

@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "كلمات متزامنة مدمجة (ID3/LRC)",
         "EMBEDDED_UNSYNCED": "كلمات مدمجة (USLT)",
         "ADMIN_TEXT": "كلمات مقدّمة من المسؤول",
+        "LOCAL_TRANSCRIPTION": "كلمات مستخرجة من الغناء",
         "GROQ_WHISPER": "تفريغ تلقائي (Groq Whisper)",
         "NONE": "لا توجد كلمات بعد",
         "MATCHED_RECORDING": "تسجيل منشور مطابق"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "السطر الأول من الكلمات\nالسطر الثاني من الكلمات",
       "applyInlineLyricsBtn": "تطبيق الكلمات والتوقيت السريع",
       "flaggedLinesAria": "أسطر تحتاج مراجعة سريعة",
-      "flaggedLinesTitle": "تحتاج {count} أسطر إلى مراجعة سريعة:",
+      "flaggedLinesTitle": "مراجعة {count} أسطر",
       "flaggedLinePrefix": "السطر {number}",
       "flagNeedsReview": "مراجعة الإملاء",
       "flagNeedsTimingCheck": "مراجعة التوقيت",

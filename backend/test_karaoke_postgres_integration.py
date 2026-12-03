@@ -21,7 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.models.karaoke import KaraokeSong, KaraokeSongVersion
+from app.models.karaoke import KaraokeImportReceipt, KaraokeSong, KaraokeSongVersion
 from app.models.profile import ChildProfile, Profile
 from app.repositories.karaoke_repository import KaraokeRepository
 from app.schemas.karaoke import DraftWrite, RevisionRequest, SongCreate, VisibilityRequest
@@ -118,6 +118,8 @@ async def prepare_database():
                 await connection.execute(processing_sql)
                 await connection.execute("CREATE TABLE public.karaoke_processing_test_marker (fingerprint text NOT NULL)")
                 await connection.execute("INSERT INTO public.karaoke_processing_test_marker VALUES ($1)", processing_hash)
+        receipt_schema = MIGRATION.parent / "20261203010000_karaoke_import_receipts.sql"
+        await connection.execute(receipt_schema.read_text(encoding="utf-8"))
         _prepared = True
     finally:
         await connection.close()
@@ -193,7 +195,10 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
     async def test_migration_schema_private_bucket_and_rls_against_legacy_policy(self):
         connection = await connect()
         try:
-            for model in (KaraokeSong, KaraokeSongVersion):
+            for role in ("anon", "authenticated"):
+                self.assertFalse(await connection.fetchval(
+                    "SELECT has_table_privilege($1, 'public.karaoke_import_receipts', 'SELECT,INSERT,UPDATE,DELETE')", role))
+            for model in (KaraokeSong, KaraokeSongVersion, KaraokeImportReceipt):
                 columns = await connection.fetch("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1", model.__tablename__)
                 self.assertEqual({r["column_name"] for r in columns}, {c.name for c in model.__table__.columns})
                 enabled = await connection.fetchval("SELECT relrowsecurity FROM pg_class WHERE oid=$1::regclass", "public." + model.__tablename__)

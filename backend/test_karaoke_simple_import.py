@@ -209,6 +209,13 @@ class Mp3MetadataAndLrcTests(unittest.TestCase):
 
 
 class WhisperMappingTests(unittest.IsolatedAsyncioTestCase):
+    def test_one_recognized_word_cannot_verify_two_nearby_refrains(self):
+        lines = [{"id": str(uuid4()), "text": "la", "start_ms": n * 1000, "end_ms": (n + 1) * 1000}
+                 for n in range(2)]
+        actual = {"lines": [{**lines[0], "start_ms": 870, "end_ms": 990}]}
+        flags = verify_imported_lyrics({"lines": lines}, actual)
+        self.assertEqual([flag.line_index for flag in flags], [1])
+
     def test_supplied_lyrics_require_matching_words_at_the_correct_time(self):
         lyrics = {"format_version": 1, "lines": [
             {"id": str(uuid4()), "text": "Bé đi học", "start_ms": 0, "end_ms": 3000},
@@ -450,7 +457,9 @@ class FakeProcessingService:
         if state.song.revision != req.expected_revision:
             raise HTTPException(409, "REVISION_CONFLICT")
         lyrics = Lyrics.model_validate(state.draft.lyrics)
-        if lyrics.format_version != 2 or not lyrics.lines or any(not line.syllables for line in lyrics.lines):
+        if (lyrics.lines or not auto_apply) and (
+            lyrics.format_version != 2 or not lyrics.lines or any(not line.syllables for line in lyrics.lines)
+        ):
             raise HTTPException(422, "INVALID_LYRICS")
 
         now = utcnow()
@@ -874,6 +883,80 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
             all(f["flag"] == "NEEDS_TIMING_CHECK" for f in body["flagged_lines"])
         )
 
+    def test_single_vocal_mp3_without_lyrics_is_queued_without_waiting_for_cloud_asr(self):
+        transcribe = AsyncMock(side_effect=AssertionError("Must run after draft creation"))
+        client, repo, _, service = self._build_client(
+            transcriber=transcribe, worker_online_probe=lambda: True,
+        )
+        proc = FakeProcessingService(repo, service.karaoke)
+        service._explicit_processing_service = proc
+        service.karaoke.processing = proc.repository
+        response = client.post(
+            "/api/v1/karaoke/admin/songs/simple-import",
+            files={"audio": ("untagged.mp3", mp3_fixture(frames=200), "audio/mpeg")},
+            data={"audio_type": "VOCAL_FULL"},
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        result = response.json()
+        self.assertTrue(result["processing_queued"])
+        self.assertFalse(result["requires_lyrics_input"])
+        self.assertEqual(result["lifecycle_state"], "QUEUED")
+        self.assertTrue(result["song"]["draft"]["has_audio"])
+        self.assertFalse(result["published"])
+        transcribe.assert_not_awaited()
+
+    def test_recover_upload_after_lost_response_and_fill_original_draft_once(self):
+        lyrics, flags = map_whisper_verbose_json({"segments": [
+            {"text": "Bé đi học", "start": 0.2, "end": 2.1},
+        ]}, 4000)
+        transcribe = AsyncMock(return_value=(lyrics, flags))
+        client, repo, storage, service = self._build_client(transcriber=transcribe, worker_online_probe=lambda: False)
+        key = uuid4()
+        url = "/api/v1/karaoke/admin/songs/simple-import"
+        form = {"creation_request_id": str(key)}
+        files = {"audio": ("one.mp3", mp3_fixture(frames=200), "audio/mpeg")}
+        with patch("app.api.routes.karaoke_simple_import.finish_karaoke_import", new_callable=AsyncMock):
+            first = client.post(url, files=files, data=form)
+            self.assertEqual(first.status_code, 201, first.text)
+            self.assertTrue(first.json()["pending_analysis"])
+            transcribe.assert_not_awaited()
+            second = client.post(url, files=files, data=form)
+            self.assertEqual(second.json()["song_id"], first.json()["song_id"])
+            self.assertEqual(len(repo.songs), 1)
+            self.assertEqual(len(storage.objects), 1)
+            conflict = client.post(url, files=files, data={**form, "title": "Different request"})
+            self.assertEqual(conflict.status_code, 409)
+            asyncio.run(service.imports.finish(ADMIN, key))
+            asyncio.run(service.imports.finish(ADMIN, key))
+            transcribe.assert_awaited_once()
+            recovered = client.post(f"{url}/{key}/resume")
+            self.assertEqual(recovered.status_code, 200, recovered.text)
+            data = recovered.json()
+            self.assertFalse(data["pending_analysis"])
+            self.assertEqual(data["lyrics_source"], "GROQ_WHISPER")
+            self.assertEqual(data["song"]["draft"]["lyrics"]["lines"][0]["text"], "Bé đi học")
+            self.assertEqual(data["revision"], first.json()["revision"] + 1)
+
+    def test_edited_draft_fences_late_cloud_transcription(self):
+        client, repo, _, service = self._build_client(worker_online_probe=lambda: False)
+        key = uuid4()
+        with patch("app.api.routes.karaoke_simple_import.finish_karaoke_import", new_callable=AsyncMock):
+            result = client.post("/api/v1/karaoke/admin/songs/simple-import",
+                files={"audio": ("sample.mp3", mp3_fixture(frames=200), "audio/mpeg")},
+                data={"creation_request_id": str(key)}).json()
+        from uuid import UUID
+        song = repo.songs[UUID(result["song_id"])]
+        async def edit_during_asr(*args):
+            song.revision += 1
+            repo.versions[UUID(result["version_id"])].title = "Tên admin vừa sửa"
+            return map_whisper_verbose_json({"segments": [{"text": "Bé đi học", "start": 0, "end": 2}]}, 4000)
+        service.transcriber = edit_during_asr
+        asyncio.run(service.imports.finish(ADMIN, key))
+        data = asyncio.run(service.imports.read(ADMIN, key))
+        self.assertFalse(data.pending_analysis)
+        self.assertEqual(data.title, "Tên admin vừa sửa")
+        self.assertEqual(data.lyrics_line_count, 0)
+
     def test_simple_import_auto_queues_background_job_when_worker_online(self):
         client, repo, _, service = self._build_client(
             worker_online_probe=lambda: True,
@@ -911,14 +994,14 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         job_obj = proc.repository.jobs[_UUID(job_id)]
         self.assertTrue(job_obj.provenance["simple_auto_apply"])
 
-        # Initial poll -> QUEUED + beat grid/BPM derived from lyrics
+        # This repository double does not store musical profiles. The two true
+        # line starts remain useful, but they cannot establish tempo by themselves.
         status_queued = client.get(f"/api/v1/karaoke/admin/songs/{song_id}/simple-processing")
         self.assertEqual(status_queued.status_code, 200, status_queued.text)
         q_data = status_queued.json()
         self.assertEqual(q_data["lifecycle_state"], "QUEUED")
         self.assertTrue(q_data["has_beat_grid"])
-        self.assertIsNotNone(q_data["bpm"])
-        self.assertGreater(q_data["bpm"], 0)
+        self.assertIsNone(q_data["bpm"])
 
         # Simulate worker progress: SEPARATING_AUDIO -> ALIGNING_LYRICS -> ANALYZING_MELODY -> READY
         job_obj.status = "RUNNING"
