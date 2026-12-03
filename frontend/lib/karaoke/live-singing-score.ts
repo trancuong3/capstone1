@@ -473,7 +473,10 @@ export class LiveSingingAttempt {
       const end = word.end;
       const duration = end - word.start;
       if (duration <= 0) continue;
-      if (capturedEndMs >= end && word.quietMs >= duration * 0.98) {
+      // Allow a short gap at a monitor boundary once the rest was observed as
+      // quiet. Any actual voice or uncertain sample still blocks the verdict.
+      const gapAllowance = Math.min(120, duration * 0.06);
+      if (capturedEndMs >= end && word.quietMs >= duration - gapAllowance) {
         word.state = "omitted";
         word.phase = "settled";
         changed = true;

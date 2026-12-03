@@ -111,7 +111,7 @@ export function monitorSingingTrack(
       previousMedia = media;
       previousWall = now;
       const mediaDelta = media - from;
-      if (mediaDelta <= 0 || wallDelta <= 0 || mediaDelta > 2 * wallDelta + 60)
+      if (mediaDelta < 0 || wallDelta <= 0 || mediaDelta > 2 * wallDelta + 60)
         return;
       const sampleCount = Math.round((audioDelta * rate) / 1000);
       if (
@@ -137,7 +137,8 @@ export function monitorSingingTrack(
               now - audioDelta * (1 - after / sampleCount),
             )
           : "uncertain";
-        observe(from + (i / sampleCount) * mediaDelta, end, activity);
+        if (mediaDelta > 0)
+          observe(from + (i / sampleCount) * mediaDelta, end, activity);
       }
     };
     if (context.state !== "running") {
