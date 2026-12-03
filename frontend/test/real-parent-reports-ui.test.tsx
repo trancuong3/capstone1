@@ -454,11 +454,16 @@ describe("Parent report UI through real adapters and HTTP test doubles", () => {
   });
   it("practice starts real backend attempt and handles unmigrated 503 safely", async () => {
     const user = userEvent.setup();
-    fetchMock.mockResolvedValueOnce(
-      Response.json(
-        { detail: "DIFFICULT_WORD_PRACTICE_STORAGE_UNAVAILABLE" },
-        { status: 503 },
-      ),
+    const practiceStartUrl = `http://127.0.0.1:8000/system/difficult-words/${childId}/practice/start`;
+    const isPracticeStart = (url: string, init?: RequestInit) =>
+      url === practiceStartUrl && init?.method === "POST";
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      isPracticeStart(url, init)
+        ? Response.json(
+            { detail: "DIFFICULT_WORD_PRACTICE_STORAGE_UNAVAILABLE" },
+            { status: 503 },
+          )
+        : readyResponse(url),
     );
     render(
       <AppServicesProvider>
@@ -469,7 +474,9 @@ describe("Parent report UI through real adapters and HTTP test doubles", () => {
     expect(
       await screen.findByText(/lưu lịch sử luyện từ hiện chưa sẵn sàng/i),
     ).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      fetchMock.mock.calls.filter(([url, init]) => isPracticeStart(url, init)),
+    ).toHaveLength(1);
     expect(screen.queryByText(/mô phỏng chữ/)).not.toBeInTheDocument();
   });
 
