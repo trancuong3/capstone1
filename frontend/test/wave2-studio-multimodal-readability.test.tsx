@@ -217,7 +217,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
     render(<FamilyStoryweaverModal isOpen onClose={vi.fn()} />);
 
     const submitBtn = screen.getByRole("button", {
-      name: /Tạo sách mỏng ngay/i,
+      name: /Tạo truyện/i,
     });
     fireEvent.click(submitBtn);
 
@@ -347,9 +347,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
       await screen.findByRole("option", { name: /Bé Test \(Lớp 2\)/i }),
     ).toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /Tạo sách mỏng ngay/i }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: /Tạo truyện/i }));
 
     await waitFor(() => {
       expect(createStoryweaverMock).toHaveBeenCalledWith(

@@ -303,7 +303,7 @@ describe("Hosted Audit Regressions (DEF-H01..DEF-H10)", () => {
     });
     expect(
       screen.getByTestId("ocr-worker-offline-banner").textContent,
-    ).toContain("tạm nghỉ");
+    ).toContain("tạm dừng nhận diện chữ");
   });
 
   it("DEF-H07: real ServiceError from LOCAL_VOICE_UNCONFIGURED is detected and immediately switches to WASM", () => {

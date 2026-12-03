@@ -286,10 +286,7 @@ function ProgressReportContent({
             return;
           }
 
-          const [periods, prefetchedReportOutcome] = await Promise.all([
-            periodsPromise,
-            reportPromise ?? Promise.resolve(null),
-          ]);
+          const periods = await periodsPromise;
           if (!active) return;
 
           const periodsValue = periods ?? { items: [], next_cursor: null };
@@ -307,11 +304,7 @@ function ProgressReportContent({
             return;
           }
 
-          const finalOutcome =
-            prefetchedReportOutcome ??
-            (await toReportOutcome(
-              reportService.get(child.id, window ?? undefined),
-            ));
+          const finalOutcome = await reportPromise;
           if (!active) return;
           const { report, reportStatus } = resolveReportStatus(finalOutcome);
           setState({
@@ -341,10 +334,7 @@ function ProgressReportContent({
         const reportPromise = toReportOutcome(
           reportService.get(child.id, window ?? undefined),
         );
-        const [periods, prefetchedReportOutcome] = await Promise.all([
-          periodsPromise,
-          reportPromise ?? Promise.resolve(null),
-        ]);
+        const periods = await periodsPromise;
         if (!active) return;
         const periodsValue = periods ?? { items: [], next_cursor: null };
         const periodsError = periods === null;
@@ -360,11 +350,7 @@ function ProgressReportContent({
           });
           return;
         }
-        const finalOutcome =
-          prefetchedReportOutcome ??
-          (await toReportOutcome(
-            reportService.get(child.id, window ?? undefined),
-          ));
+        const finalOutcome = await reportPromise;
         if (!active) return;
         const { report, reportStatus } = resolveReportStatus(finalOutcome);
         setState({

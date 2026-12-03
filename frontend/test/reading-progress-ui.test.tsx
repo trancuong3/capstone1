@@ -329,20 +329,28 @@ describe("Saved reading progress UI", () => {
     ).toHaveLength(1);
   });
 
-  it("skips latest progress request when saved periods list is empty to avoid unnecessary 404", async () => {
-    fetchMock.mockImplementation(async (url: string) =>
-      url.includes("/periods")
-        ? Response.json({ items: [], next_cursor: null })
-        : respond(url),
-    );
-    renderReport();
-    await screen.findByText("Chưa có báo cáo đã lưu");
-    expect(
-      fetchMock.mock.calls.some(([url]) =>
-        String(url).endsWith(`/system/progress/${TEST_CHILD_ID}`),
-      ),
-    ).toBe(false);
-  });
+  it.each(["not-found", "pending"])(
+    "keeps the empty state without waiting for a %s speculative latest report",
+    async (outcome) => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes("/periods")
+          ? Response.json({ items: [], next_cursor: null })
+          : String(url).endsWith(`/system/progress/${TEST_CHILD_ID}`)
+            ? outcome === "pending"
+              ? new Promise<Response>(() => {})
+              : Response.json({ detail: "No saved report" }, { status: 404 })
+            : respond(url),
+      );
+      renderReport();
+      await screen.findByText("Chưa có báo cáo đã lưu");
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).endsWith(`/system/progress/${TEST_CHILD_ID}`),
+        ),
+      ).toBe(true);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
 
   it("dispatches periods and progress requests concurrently when an explicit period is selected", async () => {
     let resolvePeriods!: (response: Response) => void;
