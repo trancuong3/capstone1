@@ -1453,6 +1453,10 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
   // Switch through SEGMENT and LINE_PRACTICE
   await segmentBtn.click();
   await expect(segmentBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    stage.getByRole("combobox", { name: "Tốc độ hát" }),
+  ).toBeHidden();
+  await stage.getByText("Tốc độ và tông", { exact: true }).click();
   await expect(stage.getByRole("combobox", { name: "Tốc độ hát" })).toHaveValue(
     "0.85",
   );
@@ -1798,11 +1802,15 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   ).toBeVisible();
   await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
   await expect(page.getByText("Đã tự tách ảnh bìa MP3")).toBeVisible();
-  await expect(
-    page.getByText(/Có 2 dòng cần kiểm tra nhanh \(Review by Exception\)/),
-  ).toBeVisible();
+  const reviewSummary = page.getByText("Kiểm tra 2 câu", { exact: true });
+  await expect(reviewSummary).toBeVisible();
+  await expect(page.getByLabel("Sửa nhanh dòng 1")).toBeHidden();
+  await reviewSummary.click();
   await expect(page.getByLabel("Sửa nhanh dòng 1")).toHaveValue(
     "Em vui đến trường",
+  );
+  await expect(page.getByLabel("Sửa nhanh dòng 2")).toHaveValue(
+    "Ngôi sao sáng trên trời",
   );
 
   // Step 3: Compliance checkboxes start UNCHECKED and block publish until both checked
