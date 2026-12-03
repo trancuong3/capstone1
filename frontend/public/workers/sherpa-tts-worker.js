@@ -1203,11 +1203,26 @@ function trimAndNormalizeFloat32(rawSamples, sampleRate, options = {}) {
     lastActive -= 1;
   }
 
-  const startIdx = firstActive < lastActive ? firstActive : 0;
-  const endIdx = firstActive < lastActive ? lastActive + 1 : rawSamples.length;
+  // Keep real quiet consonants and breath releases around the detected vowel.
+  // The previous hard threshold replaced these samples with digital silence;
+  // fading the now-exposed vowel also weakened its attack.
+  const startIdx =
+    firstActive < lastActive
+      ? Math.max(0, firstActive - Math.round(sr * 0.06))
+      : 0;
+  const endIdx =
+    firstActive < lastActive
+      ? Math.min(rawSamples.length, lastActive + 1 + Math.round(sr * 0.08))
+      : rawSamples.length;
   const activeLen = Math.max(0, endIdx - startIdx);
-  const leadSamples = Math.max(0, Math.round(sr * leadSec));
-  const tailSamples = Math.max(0, Math.round(sr * tailSec));
+  const leadSamples = Math.max(
+    0,
+    Math.round(sr * leadSec) - (firstActive - startIdx),
+  );
+  const tailSamples = Math.max(
+    0,
+    Math.round(sr * tailSec) - (endIdx - lastActive - 1),
+  );
   const totalSamples = Math.max(1, leadSamples + activeLen + tailSamples);
   const out = new Float32Array(totalSamples);
   if (activeLen === 0) {
@@ -1580,7 +1595,7 @@ self.onmessage = async (event) => {
       const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
       const unitSpeed = Math.max(0.64, Math.min(1.3, speed * 0.84));
       const useIdbPack = uniqueUnits.length >= 20;
-      const idbWarmKey = `phonics-units-v2/${gender}/${espeakVoice}/${unitSpeed.toFixed(3)}`;
+      const idbWarmKey = `phonics-units-v3/${gender}/${espeakVoice}/${unitSpeed.toFixed(3)}`;
 
       if (useIdbPack) {
         let db = null;

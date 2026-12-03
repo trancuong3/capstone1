@@ -137,6 +137,7 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async (words: readonly string[]) => timed(words));
   Object.values(synthesis).forEach((mock) => mock.mockClear());
+  synthesis.getVoices.mockReturnValue([{ lang: "vi-VN", localService: true }]);
   vi.stubGlobal("Audio", AudioFixture);
   vi.stubGlobal("speechSynthesis", synthesis);
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -627,7 +628,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       allowGoogleTtsFallback: true,
     });
     vi.stubGlobal("SpeechSynthesisUtterance", class {});
-    synthesis.getVoices.mockReturnValueOnce([
+    synthesis.getVoices.mockReturnValue([
       { lang: "en-US", localService: true },
     ]);
     setCachedVoiceEngineHealth({
@@ -1077,7 +1078,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
         forceUpdate: true,
       });
       setVoicePolicyPreferences({
-        providerMode: "local_only",
+        providerMode: "local_with_google_fallback",
         allowGoogleTtsFallback: false,
       });
       const plan = buildPhonicsLesson("mốt");
@@ -1145,7 +1146,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
         forceUpdate: true,
       });
       setVoicePolicyPreferences({
-        providerMode: "local_only",
+        providerMode: "local_with_google_fallback",
         allowGoogleTtsFallback: false,
       });
       const plan = buildPhonicsLesson("mốt");

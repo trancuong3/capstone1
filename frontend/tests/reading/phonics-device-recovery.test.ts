@@ -103,7 +103,7 @@ describe("phonics device recovery", () => {
     ["tròn", "local_north_truc_ly"],
     ["mốt", "local_north_thien_minh"],
   ])(
-    "spells and replays every step of %s with %s after WASM fails",
+    "spells and replays every step of %s with %s while WASM is cold",
     async (word, voiceId) => {
       setSpeechPreferences({ voiceId, speed: 0.9 });
       lockSessionVoice("phonics-device-recovery", {
@@ -148,10 +148,7 @@ describe("phonics device recovery", () => {
       expect(serverPhonics).not.toHaveBeenCalled();
       expect(singleWav).not.toHaveBeenCalled();
       expect(synthesize).not.toHaveBeenCalled();
-      expect(stream).toHaveBeenCalledOnce();
-      expect(stream.mock.calls[0]?.[1]).toEqual(
-        expect.objectContaining({ initTimeoutMs: 4000, stepTimeoutMs: 4000 }),
-      );
+      expect(stream).not.toHaveBeenCalled();
       expect(spoken.every((item) => item.voice === browserVoice)).toBe(true);
       expect(getVoiceEngineStatus().tts.provider).toBe("browser");
       expect(getVoiceEngineStatus().tts.voiceGender).toBe("female");
@@ -163,7 +160,7 @@ describe("phonics device recovery", () => {
       expect(spoken.map((item) => item.text)).toEqual(
         lesson.steps.map((step) => step.spokenText.normalize("NFC")),
       );
-      expect(stream).toHaveBeenCalledOnce();
+      expect(stream).not.toHaveBeenCalled();
       expect(synthesize).not.toHaveBeenCalled();
     },
   );

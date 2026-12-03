@@ -149,10 +149,10 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
       default: true,
     } as SpeechSynthesisVoice;
     const maleNamMinhVoice = {
-      name: "Microsoft NamMinh Online (Natural) - Vietnamese (Vietnam)",
+      name: "Microsoft NamMinh - Vietnamese (Vietnam)",
       voiceURI: "Microsoft NamMinh",
       lang: "vi-VN",
-      localService: false,
+      localService: true,
       default: false,
     } as SpeechSynthesisVoice;
 
@@ -304,10 +304,10 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
       onloadedmetadata: (() => void) | null = null;
       play = vi.fn(async () => {
         this.paused = false;
-        queueMicrotask(() => {
+        setTimeout(() => {
           this.onloadedmetadata?.();
           this.onended?.();
-        });
+        }, 0);
       });
       pause = vi.fn();
       removeAttribute = vi.fn();

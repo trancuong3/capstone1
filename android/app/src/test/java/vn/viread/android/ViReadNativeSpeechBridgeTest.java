@@ -167,6 +167,7 @@ public final class ViReadNativeSpeechBridgeTest {
         String lastText;
         float lastRate;
         float lastPitch;
+        float lastVolume = 1.0f;
         String lastVoiceGender;
         String lastVoiceId;
         String lastUtteranceId;
@@ -199,6 +200,11 @@ public final class ViReadNativeSpeechBridgeTest {
         @Override
         public boolean isReady() {
             return ready;
+        }
+
+        @Override
+        public void setVolume(float volume) {
+            lastVolume = volume;
         }
 
         @Override
@@ -479,6 +485,17 @@ public final class ViReadNativeSpeechBridgeTest {
     }
 
     @Test
+    public void speakUsesSharedVolumeAndClampsOutOfRangeValues() throws Exception {
+        BridgeHarness h = new BridgeHarness();
+        h.sendTrusted("{\"action\":\"speak\",\"requestId\":\"vol-1\",\"text\":\"bé\",\"volume\":0.65}");
+        assertEquals(0.65f, h.tts.lastVolume, 0.001f);
+        h.sendTrusted("{\"action\":\"speak\",\"requestId\":\"vol-2\",\"text\":\"bé\",\"volume\":4}");
+        assertEquals(1.0f, h.tts.lastVolume, 0.001f);
+        h.sendTrusted("{\"action\":\"speak\",\"requestId\":\"vol-3\",\"text\":\"bé\"}");
+        assertEquals(1.0f, h.tts.lastVolume, 0.001f);
+    }
+
+    @Test
     public void speakValidatesTextClampsRateStreamsRangesAndReleasesAudioFocus() throws Exception {
         BridgeHarness h = new BridgeHarness();
 
@@ -562,7 +579,7 @@ public final class ViReadNativeSpeechBridgeTest {
         Voice chosen = ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices);
         assertNotNull(chosen);
         assertEquals("vi-vn-offline-high", chosen.getName());
-        assertEquals(3, ViReadNativeSpeechBridge.countUsableVietnameseVoices(voices));
+        assertEquals(2, ViReadNativeSpeechBridge.countUsableVietnameseVoices(voices));
 
         // openTtsInstallSettings available vs unavailable
         BridgeHarness h = new BridgeHarness();
@@ -576,7 +593,7 @@ public final class ViReadNativeSpeechBridgeTest {
     }
 
     @Test
-    public void selectBestVietnameseVoicePrioritizesGenderOverOfflineAndNeverMatchesVietnamAsMale() {
+    public void selectBestVietnameseVoiceRequiresOfflineAndNeverMatchesVietnamAsMale() {
         Locale viVn = Locale.forLanguageTag("vi-VN");
         Voice offlineFemaleVietnamNamed = new Voice(
                 "vi-vn-x-vietnam-female",
@@ -607,13 +624,20 @@ public final class ViReadNativeSpeechBridgeTest {
 
         Set<Voice> voices = new HashSet<>(Arrays.asList(
                 offlineFemaleVietnamNamed, offlineFemaleGft, onlineMaleVid));
-        assertTrue(ViReadNativeSpeechBridge.hasUsableVietnameseVoiceWithGender(voices, "male"));
+        assertFalse(ViReadNativeSpeechBridge.hasUsableVietnameseVoiceWithGender(voices, "male"));
         assertTrue(ViReadNativeSpeechBridge.hasUsableVietnameseVoiceWithGender(voices, "female"));
 
-        // Selecting male MUST pick the male voice even when female voice is offline
+        // A network-only male voice is not an offline option. Report the
+        // available female fallback honestly rather than silently going online.
         Voice chosenMale = ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices, "male");
         assertNotNull(chosenMale);
-        assertEquals("vi-vn-x-vid-network", chosenMale.getName());
+        assertFalse(chosenMale.isNetworkConnectionRequired());
+        assertTrue(ViReadNativeSpeechBridge.isVoiceGenderMismatch(chosenMale, "male"));
+        Voice offlineMale = new Voice("vi-vn-x-vid-local", viVn,
+                Voice.QUALITY_NORMAL, Voice.LATENCY_NORMAL, false, Collections.emptySet());
+        voices.add(offlineMale);
+        assertEquals("vi-vn-x-vid-local",
+                ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices, "male").getName());
 
         // Selecting female picks an offline female voice
         Voice chosenFemale = ViReadNativeSpeechBridge.selectBestVietnameseVoice(voices, "female");
@@ -1258,6 +1282,14 @@ public final class ViReadNativeSpeechBridgeTest {
         assertEquals(2, engine.getCachedViVoicesCountForTest());
         assertTrue(engine.hasMaleFromCacheOrEmpty());
         assertTrue(engine.hasFemaleFromCacheOrAvailability(true));
+    }
+
+    @Test
+    public void nativeVoiceSelectionRejectsNetworkOnlyVietnameseVoices() {
+        Voice networkVoice = new Voice("vi-vn-x-vid-network", Locale.forLanguageTag("vi-VN"),
+                Voice.QUALITY_HIGH, Voice.LATENCY_LOW, true, Collections.emptySet());
+        assertNull(ViReadNativeSpeechBridge.selectBestVietnameseVoice(
+                Collections.singleton(networkVoice), "male", "north"));
     }
 
     @Test

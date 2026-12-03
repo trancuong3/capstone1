@@ -11,6 +11,7 @@ import {
 } from "@/components/entertainment/sentence-shooter/magic-word-quest-panel";
 import { OfflinePackAndQrPanel } from "@/components/books/offline-pack-and-qr-panel";
 import { I18nProvider } from "@/components/i18n/i18n-provider";
+import * as speechPlayerHook from "@/hooks/use-speech-player";
 import type { SpeechService } from "@/lib/api/speech-service";
 import {
   createVoiceStudioService,
@@ -165,10 +166,10 @@ function makeAudioMock(
     load = vi.fn();
     play = vi.fn(async () => {
       createdAudios.push(this);
-      queueMicrotask(() => {
+      setTimeout(() => {
         this.onloadedmetadata?.();
         this.onended?.();
-      });
+      }, 0);
     });
   }
   vi.stubGlobal("Audio", MockAudio);
@@ -506,7 +507,20 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
     expect(DEFAULT_VOLUME).toBe(1.0);
   });
 
-  it("applies saved speech speed and unified volume in OfflinePackAndQrPanel audio playback", async () => {
+  it("routes OfflinePackAndQrPanel through shared device speech instead of unlabelled saved audio", async () => {
+    const play = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(speechPlayerHook, "useSpeechPlayer").mockReturnValue({
+      play,
+      stop: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      playPhonicsLesson: vi.fn(),
+      playWithWordTimings: vi.fn(),
+      isPlaying: false,
+      isPaused: false,
+      state: "idle",
+      fallbackNotice: null,
+    });
     const createdAudios: Array<{
       volume: number;
       playbackRate: number;
@@ -540,7 +554,7 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
           {
             page_id: "p1",
             page_number: 1,
-            text_content: "Bé đọc sách",
+            text: "Bé đọc sách",
             words: [
               { word_id: "w1", word_index: 0, text: "Bé" },
               { word_id: "w2", word_index: 1, text: "đọc" },
@@ -590,10 +604,15 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
     listenBtn.click();
 
     await new Promise((r) => setTimeout(r, 20));
-    expect(createdAudios.length).toBeGreaterThan(0);
-    expect(createdAudios[0]?.playbackRate).toBe(0.8);
-    expect(createdAudios[0]?.preservesPitch).toBe(true);
-    expect(createdAudios[0]?.volume).toBe(0.65);
+    expect(play).toHaveBeenCalledWith(
+      "Bé đọc sách",
+      expect.objectContaining({
+        deviceOnly: true,
+        ephemeral: true,
+        utteranceKind: "page_sample",
+      }),
+    );
+    expect(createdAudios).toHaveLength(0);
   });
 
   it("normalizes ALL-CAPS Vietnamese titles, SGK/NXB, fractions, dates, and preserves line breaks for WASM prosody", () => {

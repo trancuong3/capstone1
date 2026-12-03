@@ -21,11 +21,8 @@ import { StatusMessage } from "@/components/common/status-message";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { renderQrCodeSvg } from "@/lib/books/qr-code-svg";
-import {
-  getSpeechPreferences,
-  getSpeechVolume,
-} from "@/lib/reading/speech-preferences";
 import {
   enqueueOfflineReadingSession,
   fetchAndSaveOfflineReadingPack,
@@ -55,6 +52,8 @@ export function OfflinePackAndQrPanel({
   const t = useTranslations("books");
   const tCommon = useTranslations("common");
   const { formatNumber } = useI18n();
+  const speechPlayer = useSpeechPlayer();
+  const stopSpeech = speechPlayer.stop;
 
   const [storedPack, setStoredPack] = useState<StoredOfflineReadingPack | null>(
     null,
@@ -75,7 +74,10 @@ export function OfflinePackAndQrPanel({
     Record<string, string[]>
   >({});
   const readerStartedAtRef = useRef<string>(new Date().toISOString());
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  useEffect(
+    () => () => stopSpeech(),
+    [stopSpeech, readerPageIndex, offlineReaderOpen],
+  );
 
   const packStages = useMemo(
     () => [
@@ -188,7 +190,7 @@ export function OfflinePackAndQrPanel({
 
   const handleFinishOfflineSession = useCallback(async () => {
     if (!storedPack || !userId.trim()) return;
-    audioRef.current?.pause();
+    stopSpeech();
     const pagesPayload = storedPack.pack.pages.map((p) => {
       const clickedIds = new Set(practicedByPage[p.page_id] ?? []);
       const spokenTokens =
@@ -255,6 +257,7 @@ export function OfflinePackAndQrPanel({
     practicedByPage,
     refreshLocalState,
     storedPack,
+    stopSpeech,
     t,
     userId,
   ]);
@@ -519,26 +522,39 @@ export function OfflinePackAndQrPanel({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <VoiceEngineBadge compact />
-                {storedPack.cachedAudioByPageId[activeOfflinePage.page_id] ||
-                activeOfflinePage.tts_audio_url ? (
+                {activeOfflinePage.words.length > 0 ? (
                   <Button
                     className="w-auto"
                     fullWidth={false}
                     onClick={() => {
-                      const src =
-                        storedPack.cachedAudioByPageId[
-                          activeOfflinePage.page_id
-                        ] ?? activeOfflinePage.tts_audio_url;
-                      if (!src) return;
-                      if (!audioRef.current) {
-                        audioRef.current = new Audio();
-                      }
-                      const prefs = getSpeechPreferences();
-                      audioRef.current.src = src;
-                      audioRef.current.playbackRate = prefs.speed;
-                      audioRef.current.preservesPitch = true;
-                      audioRef.current.volume = getSpeechVolume();
-                      void audioRef.current.play().catch(() => undefined);
+                      void speechPlayer
+                        .play(
+                          activeOfflinePage.text ||
+                            activeOfflinePage.words
+                              .map((word) => word.text)
+                              .join(" "),
+                          {
+                            deviceOnly: true,
+                            ephemeral: true,
+                            utteranceKind: "page_sample",
+                          },
+                        )
+                        .catch((error: unknown) => {
+                          if (
+                            error &&
+                            typeof error === "object" &&
+                            "name" in error &&
+                            error.name === "AbortError"
+                          )
+                            return;
+                          setStatusBanner({
+                            tone: "error",
+                            text:
+                              error instanceof Error
+                                ? error.message
+                                : tCommon("states.error"),
+                          });
+                        });
                     }}
                     size="compact"
                     type="button"
@@ -552,7 +568,7 @@ export function OfflinePackAndQrPanel({
                   className="w-auto"
                   fullWidth={false}
                   onClick={() => {
-                    audioRef.current?.pause();
+                    stopSpeech();
                     setOfflineReaderOpen(false);
                   }}
                   size="compact"

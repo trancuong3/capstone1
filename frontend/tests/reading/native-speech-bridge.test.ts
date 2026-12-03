@@ -120,6 +120,7 @@ describe("Android Native Speech Bridge Client (window.ViReadNativeSpeech)", () =
     const speakPromise = speakWithAndroidNativeTts("Mèo con đi học", {
       rate: 2.0,
       pitch: 1.0,
+      volume: 0.65,
       onStart,
       onRangeStart: (s, e) => ranges.push([s, e]),
     });
@@ -129,6 +130,7 @@ describe("Android Native Speech Bridge Client (window.ViReadNativeSpeech)", () =
       text: "Mèo con đi học",
       rate: 1.4,
       pitch: 1.0,
+      volume: 0.65,
     });
     const reqId = String(port.sent[0].requestId);
     port.emit({ type: "tts_start", requestId: reqId });

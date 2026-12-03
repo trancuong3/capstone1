@@ -2307,10 +2307,10 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
         paused: false,
         getVoices: () => [
           {
-            name: "Microsoft NamMinh Online (Natural) - Vietnamese (Vietnam)",
-            voiceURI: "Microsoft NamMinh Online",
+            name: "Microsoft NamMinh - Vietnamese (Vietnam)",
+            voiceURI: "Microsoft NamMinh local",
             lang: "vi-VN",
-            localService: false,
+            localService: true,
           } as SpeechSynthesisVoice,
         ],
         speak: vi.fn((u: { onstart?: () => void }) => {

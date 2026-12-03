@@ -931,8 +931,15 @@ export function DifficultWordPracticePanel({
             });
           }
         }
-      } catch {
+      } catch (error) {
         if (!mountedRef.current || generation !== flowGenerationRef.current)
+          return;
+        if (
+          error &&
+          typeof error === "object" &&
+          "name" in error &&
+          error.name === "AbortError"
+        )
           return;
         speechPlayer.stop();
         setSampleError(t("practice.phonicsLockedBusy"));
