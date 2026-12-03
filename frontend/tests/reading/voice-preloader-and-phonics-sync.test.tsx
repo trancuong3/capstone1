@@ -25,6 +25,7 @@ import {
   TtsPlayback,
 } from "@/lib/reading/tts-playback";
 import {
+  fetchVoiceEngineHealth,
   resetVoiceEngineStatus,
   setCachedVoiceEngineHealth,
 } from "@/lib/reading/voice-engine-status";
@@ -413,6 +414,53 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
     expect(snap.sttStatus).toBe("ready");
     expect(snap.ttsStatus).toBe("ready");
     expect(snap.startedAt).not.toBeNull();
+  });
+
+  it("does not synthesize a cue from a previous preload after the voice state is reset", async () => {
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "http://127.0.0.1:8000");
+    vi.spyOn(browserAuth, "getBrowserAccessToken").mockResolvedValue(
+      "test-token",
+    );
+    let releaseVoices!: () => void;
+    vi.stubGlobal("speechSynthesis", {
+      getVoices: () => [],
+      addEventListener: (_event: string, listener: () => void) => {
+        releaseVoices = listener;
+      },
+      removeEventListener: vi.fn(),
+    });
+    const posts: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts.push(new URL(String(input)).pathname);
+          return new Response(new Uint8Array([1]), {
+            headers: { "content-type": "audio/mpeg" },
+          });
+        }
+        return Response.json({
+          default_mode: "local_only",
+          default_voice_id: "local_north_truc_ly",
+          local: { available: true, stt_ready: true, tts_ready: true },
+          google: {
+            stt_configured: false,
+            tts_configured: false,
+            stt_cooldown: false,
+            tts_cooldown: false,
+          },
+        });
+      }),
+    );
+
+    const oldPreload = preloadReadingVoiceEngines();
+    await fetchVoiceEngineHealth();
+    resetVoiceEngineStatus();
+    resetVoicePreloaderForTests();
+    releaseVoices();
+    await oldPreload;
+    expect(posts).toEqual([]);
+    expect(getVoicePreloadState().ttsStatus).toBe("idle");
   });
 
   it("does not probe /voice/text-to-speech when local TTS is unavailable during initial or concurrent preload", async () => {
