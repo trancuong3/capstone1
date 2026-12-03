@@ -2052,6 +2052,8 @@ export class TtsPlayback {
     if (!key) return;
     const resolvedTransport: SessionDeviceTtsTransport =
       transport ??
+      getSessionDeviceTransport(key) ??
+      this.sessionDeviceTransport.get(key) ??
       (hasWasmVietnameseTts() && !isAndroidNativeSpeechAvailable()
         ? "wasm_tts"
         : isAndroidNativeSpeechAvailable()
@@ -2928,6 +2930,7 @@ export class TtsPlayback {
     operation: Operation,
     text: string,
     options: {
+      readonly skipWasm?: boolean;
       readonly wordSample?: boolean;
       readonly words?: readonly string[];
       readonly onStart?: (duration: number) => void;
@@ -2949,7 +2952,7 @@ export class TtsPlayback {
     );
     const isAndroid = isAndroidNativeSpeechAvailable();
     const androidCaps = isAndroid ? getCachedAndroidSpeechCapabilities() : null;
-    const wasmSupported = hasWasmVietnameseTts();
+    const wasmSupported = !options.skipWasm && hasWasmVietnameseTts();
     const androidCapsUnresolvedMale = Boolean(
       isAndroid && !androidCaps && preferredGender === "male" && wasmSupported,
     );
@@ -2960,35 +2963,43 @@ export class TtsPlayback {
           androidCaps.hasFemaleViVoice === false)),
     );
     const tryOrder: SessionDeviceTtsTransport[] =
-      pinnedTransport === "wasm_tts"
+      pinnedTransport === "browser"
         ? [
-            "wasm_tts",
-            ...(isAndroid ? ["android_native" as const] : []),
             "browser",
+            ...(wasmSupported ? ["wasm_tts" as const] : []),
+            ...(isAndroid ? ["android_native" as const] : []),
           ]
-        : pinnedTransport === "android_native" &&
-            isAndroid &&
-            !androidGenderMismatch
+        : pinnedTransport === "wasm_tts"
           ? [
-              "android_native",
-              ...(wasmSupported ? ["wasm_tts" as const] : []),
+              "wasm_tts",
+              ...(isAndroid ? ["android_native" as const] : []),
               "browser",
             ]
-          : isAndroid && !androidGenderMismatch && !androidCapsUnresolvedMale
+          : pinnedTransport === "android_native" &&
+              isAndroid &&
+              !androidGenderMismatch
             ? [
                 "android_native",
                 ...(wasmSupported ? ["wasm_tts" as const] : []),
                 "browser",
               ]
-            : [
-                ...(wasmSupported ? ["wasm_tts" as const] : []),
-                ...(isAndroid ? ["android_native" as const] : []),
-                "browser",
-              ];
+            : isAndroid && !androidGenderMismatch && !androidCapsUnresolvedMale
+              ? [
+                  "android_native",
+                  ...(wasmSupported ? ["wasm_tts" as const] : []),
+                  "browser",
+                ]
+              : [
+                  ...(wasmSupported ? ["wasm_tts" as const] : []),
+                  ...(isAndroid ? ["android_native" as const] : []),
+                  "browser",
+                ];
 
     const allowBrowserFallback =
       canUseGoogleTtsFallback() ||
-      (isHostedNoLiveServerTts() && hasVietnameseBrowserVoice()) ||
+      ((isNoLiveServerTtsAvailable(undefined, operation.voice) ||
+        Boolean(pinnedTransport)) &&
+        hasVietnameseBrowserVoice()) ||
       Boolean(
         operation.voice.bypassSessionLock &&
         operation.voice.utteranceKind === "voice_preview",
@@ -3051,11 +3062,12 @@ export class TtsPlayback {
         continue;
       }
       if (canUseBrowserSpeechSynthesis() && allowBrowserFallback) {
-        const elapsedSec = await this.playBrowserSpeech(
-          operation,
-          text,
-          options,
-        );
+        const elapsedSec = await this.playBrowserSpeech(operation, text, {
+          ...options,
+          allowGenderFallback: Boolean(
+            options.skipWasm || pinnedTransport === "browser",
+          ),
+        });
         this.pinSessionToDeviceTts(operation, "browser");
         options.onTransportChosen?.("browser");
         return elapsedSec;
@@ -3070,6 +3082,7 @@ export class TtsPlayback {
     operation: Operation,
     text: string,
     options: {
+      readonly allowGenderFallback?: boolean;
       readonly words?: readonly string[];
       readonly onStart?: (duration: number) => void;
       readonly onWord?: (index: number) => void;
@@ -3094,7 +3107,10 @@ export class TtsPlayback {
         pinKey,
       );
     this.ensure(operation);
-    if (!resolvedVoice || (genderMismatch && hasWasmVietnameseTts())) {
+    if (
+      !resolvedVoice ||
+      (genderMismatch && hasWasmVietnameseTts() && !options.allowGenderFallback)
+    ) {
       this.setFallbackNotice(getLockedVoiceUnavailableNotice());
       throw unavailable();
     }
@@ -3105,7 +3121,7 @@ export class TtsPlayback {
         ? "BROWSER_VOICE_GENDER_MISMATCH"
         : "LOCAL_TTS_UNAVAILABLE",
       voiceId: operation.voice.requestedVoiceId,
-      voiceGender: preferredGender,
+      voiceGender: inferBrowserVoiceGender(resolvedVoice) ?? preferredGender,
     });
     this.setFallbackNotice(
       genderMismatch
@@ -4917,6 +4933,7 @@ export class TtsPlayback {
           options.ephemeral || this.defaultCacheContext?.ephemeral,
         );
         const playPhonicsViaBrowser = async () => {
+          let wasmFailed = false;
           const preferredGender = resolveVoiceGender(
             operation.voice.requestedVoiceId,
           );
@@ -5223,6 +5240,11 @@ export class TtsPlayback {
                       region: operation.voice.region,
                       speed: operation.voice.speed,
                       priority: "high",
+                      // Leave time for device recovery before practice's 16s
+                      // first-audio deadline when a Vietnamese voice is ready.
+                      ...(hasVietnameseBrowserVoice()
+                        ? { initTimeoutMs: 4_000, stepTimeoutMs: 4_000 }
+                        : {}),
                       signal: operation.controller.signal,
                       onStepReady: (evt) => {
                         const slotIdx = splitColdStep0
@@ -5421,7 +5443,9 @@ export class TtsPlayback {
                 if (anyAudioPlayed) {
                   throw new PartialPlaybackError();
                 }
-                // Before any audio plays, fall back cleanly to single-WAV WASM or per-step fallback.
+                // A failed model load affects every WASM synthesis API. A warm
+                // worker can still serve single-WAV if only streaming failed.
+                wasmFailed = !wasmClient.isReady(preferredGender);
               }
             }
 
@@ -5436,7 +5460,10 @@ export class TtsPlayback {
                 s.pauseAfterMs,
               ]),
             ]);
-            if (typeof wasmClient.synthesizePhonics === "function") {
+            if (
+              !wasmFailed &&
+              typeof wasmClient.synthesizePhonics === "function"
+            ) {
               try {
                 let cachedWasmPhonics = isEphemeral
                   ? null
@@ -5602,13 +5629,18 @@ export class TtsPlayback {
                 ) {
                   throw wasmPhonicsError;
                 }
-                // Fall back cleanly to per-step browser/device speech when single-WAV fails.
+                wasmFailed = !wasmClient.isReady(preferredGender);
               }
             }
           }
 
           const warmupNextPhonicsStepViaWasm = (nextIdx: number) => {
-            if (!hasWasmVietnameseTts() || nextIdx >= lesson.steps.length) {
+            if (
+              !canTrySingleWavWasm ||
+              wasmFailed ||
+              !hasWasmVietnameseTts() ||
+              nextIdx >= lesson.steps.length
+            ) {
               return;
             }
             const nextStep = lesson.steps[nextIdx];
@@ -5653,6 +5685,7 @@ export class TtsPlayback {
               operation,
               step.spokenText.normalize("NFC"),
               {
+                skipWasm: wasmFailed,
                 onStart: (duration) =>
                   this.started(operation, () => options.onPlay?.(duration)),
                 onTime: (time, duration) =>

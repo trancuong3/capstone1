@@ -97,6 +97,13 @@ jobs:
           tests/reading/reading-async-cleanup.test.tsx
           test/speech-service.test.ts
 
+      - name: Run phonics device recovery on desktop and mobile
+        run: >-
+          npx playwright test
+          --config=playwright.real-data.config.ts
+          local-voice-and-phonics.pw.ts
+          --grep "completes every spelling step"
+
       - name: ESLint for retry reading changes
         run: >-
           npx eslint
