@@ -63,6 +63,22 @@ const recorderMock = vi.hoisted(() => ({
   getSettings: vi.fn(() => ({})),
 }));
 
+const shortWordMock = vi.hoisted(() => ({
+  warm: vi.fn(),
+  prepare: vi.fn(),
+}));
+
+vi.mock("@/lib/reading/voice-preloader", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/reading/voice-preloader")>()),
+  preloadReadingVoiceEngines: vi.fn(),
+  tryTranscribeWithWarmWasm: shortWordMock.warm,
+}));
+
+vi.mock("@/lib/reading/short-word-audio", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/reading/short-word-audio")>()),
+  prepareShortWordAudio: shortWordMock.prepare,
+}));
+
 const routerMock = vi.hoisted(() => ({
   replace: vi.fn(),
   push: vi.fn(),
@@ -271,10 +287,15 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
       new Blob(["spoken-audio"], { type: "audio/webm" }),
     );
     recorderMock.cancel.mockReset();
+    shortWordMock.warm.mockReset();
+    shortWordMock.warm.mockResolvedValue({ handled: false, text: "" });
+    shortWordMock.prepare.mockReset();
+    shortWordMock.prepare.mockImplementation(async (blob: Blob) => blob);
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     window.sessionStorage.clear();
     vi.unstubAllGlobals();
   });
@@ -606,6 +627,257 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
     expect(screen.getByTestId("magic-dissolved-message")).toHaveTextContent(
       "Cuộn phép thuật đã bay về bầu trời sao — còn 2 chữ giỏi đã ở lại cùng Bé Sao rồi!",
     );
+  });
+
+  it("uses conditioned on-device speech for weak words instead of requiring server STT", async () => {
+    const user = userEvent.setup();
+    const conditioned = new Blob(["conditioned-16khz-pcm"], {
+      type: "audio/wav",
+    });
+    shortWordMock.prepare.mockResolvedValue(conditioned);
+    shortWordMock.warm.mockResolvedValue({ handled: true, text: "lung linh" });
+    const evaluate = vi.fn<
+      NonNullable<DifficultWordService["evaluatePracticeWord"]>
+    >(async (_childId, input) =>
+      buildPracticeAttempt(
+        input.browser_transcript === "lung linh" ? "CORRECT" : "NO_CLEAR_AUDIO",
+        input.browser_transcript ?? "",
+      ),
+    );
+    const transcribe = vi
+      .fn()
+      .mockRejectedValue(new Error("server STT unavailable"));
+    render(
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        difficultWordService={{ evaluatePracticeWord: evaluate }}
+        speechService={{ transcribe }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-word-quest-panel");
+    await user.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await user.click(screen.getByTestId("magic-speak-btn"));
+    await user.click(await screen.findByTestId("magic-stop-speak-btn"));
+    await waitFor(() => expect(evaluate).toHaveBeenCalledOnce());
+    expect(evaluate.mock.calls[0][1]).toMatchObject({
+      audio: conditioned,
+      filename: "magic-quest-word.wav",
+      browser_transcript: "lung linh",
+      audio_quality_status: "BROWSER_WASM_VERIFIED",
+    });
+    expect(evaluate.mock.calls[0][1].browser_confidence).toBeUndefined();
+    expect(shortWordMock.warm).toHaveBeenCalledWith(
+      conditioned,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(transcribe).not.toHaveBeenCalled();
+    await screen.findByTestId("magic-round-cleared");
+  });
+
+  it.each(["", "[tiếng nhạc]"])(
+    "does not send empty/annotation-only on-device output as verified speech: %s",
+    async (text) => {
+      const user = userEvent.setup();
+      shortWordMock.warm.mockResolvedValue({ handled: true, text });
+      const evaluate =
+        vi.fn<NonNullable<DifficultWordService["evaluatePracticeWord"]>>();
+      render(
+        <MagicWordQuestPanel
+          child={{ ...childFixture, id: TEST_CHILD_ID }}
+          adaptiveService={{
+            createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+            completeMagicWordQuest: vi.fn(),
+          }}
+          difficultWordService={{ evaluatePracticeWord: evaluate }}
+          speechPlayer={makeMockSpeechPlayer()}
+          calmSound={false}
+          reducedMotion
+          autopilotEnabled={false}
+          onExitToLobby={vi.fn()}
+        />,
+      );
+      await screen.findByTestId("magic-word-quest-panel");
+      await user.click(
+        screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`),
+      );
+      await user.click(screen.getByTestId("magic-speak-btn"));
+      await user.click(await screen.findByTestId("magic-stop-speak-btn"));
+      await waitFor(() => expect(shortWordMock.warm).toHaveBeenCalledOnce());
+      await waitFor(() =>
+        expect(screen.getByTestId("magic-speak-btn")).toBeEnabled(),
+      );
+      expect(evaluate).not.toHaveBeenCalled();
+      expect(
+        screen.queryByTestId("magic-round-cleared"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("magic-phonics-hint"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(["nắng", "nặng"])(
+    "compares the actual isolated device word with Vietnamese tone intact: %s",
+    async (spoken) => {
+      const user = userEvent.setup();
+      const quest = buildSampleQuest();
+      const round = quest.rounds[0]!;
+      round.target_word = round.normalized_word = "nắng";
+      round.is_weak_target = false;
+      round.sentence_text = "Bé đi dưới ánh nắng vàng.";
+      shortWordMock.warm.mockResolvedValue({ handled: true, text: spoken });
+      const transcribe = vi.fn();
+      const evaluate = vi.fn();
+      render(
+        <MagicWordQuestPanel
+          child={{ ...childFixture, id: TEST_CHILD_ID }}
+          adaptiveService={{
+            createMagicWordQuest: vi.fn(async () => quest),
+            completeMagicWordQuest: vi.fn(),
+          }}
+          difficultWordService={{ evaluatePracticeWord: evaluate }}
+          speechService={{ transcribe }}
+          speechPlayer={makeMockSpeechPlayer()}
+          calmSound={false}
+          reducedMotion
+          autopilotEnabled={false}
+          onExitToLobby={vi.fn()}
+        />,
+      );
+      await screen.findByTestId("magic-word-quest-panel");
+      await user.click(
+        screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`),
+      );
+      await user.click(screen.getByTestId("magic-speak-btn"));
+      await user.click(await screen.findByTestId("magic-stop-speak-btn"));
+      if (spoken === "nắng") {
+        await screen.findByTestId("magic-round-cleared");
+      } else {
+        await waitFor(() =>
+          expect(screen.getByTestId("magic-speak-btn")).toBeEnabled(),
+        );
+        expect(
+          screen.queryByTestId("magic-round-cleared"),
+        ).not.toBeInTheDocument();
+      }
+      expect(evaluate).not.toHaveBeenCalled();
+      expect(transcribe).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts the child's short repetition after the sample cooldown instead of treating it as echo", async () => {
+    const user = userEvent.setup();
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const quest = buildSampleQuest();
+    quest.rounds[0]!.is_weak_target = false;
+    shortWordMock.warm.mockResolvedValue({ handled: true, text: "lung linh" });
+    render(
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => quest),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-word-quest-panel");
+    await user.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await user.click(screen.getByTestId("magic-listen-slow-btn"));
+    now += 1000;
+    await user.click(screen.getByTestId("magic-speak-btn"));
+    await user.click(await screen.findByTestId("magic-stop-speak-btn"));
+    await screen.findByTestId("magic-round-cleared");
+  });
+
+  it("does not persist late on-device speech after leaving the activity", async () => {
+    const user = userEvent.setup();
+    let resolveDecode!: (value: { handled: boolean; text: string }) => void;
+    shortWordMock.warm.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDecode = resolve;
+        }),
+    );
+    const evaluate = vi.fn();
+    render(
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        difficultWordService={{ evaluatePracticeWord: evaluate }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-word-quest-panel");
+    await user.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await user.click(screen.getByTestId("magic-speak-btn"));
+    await user.click(await screen.findByTestId("magic-stop-speak-btn"));
+    await waitFor(() => expect(shortWordMock.warm).toHaveBeenCalledOnce());
+    const signal = shortWordMock.warm.mock.calls[0][1].signal;
+    act(() => document.dispatchEvent(new Event("viread:android-background")));
+    expect(signal.aborted).toBe(true);
+    await act(async () => {
+      resolveDecode({ handled: true, text: "lung linh" });
+    });
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("magic-round-cleared")).not.toBeInTheDocument();
+  });
+
+  it("shows microphone preparation and blocks competing samples until capture is ready", async () => {
+    const user = userEvent.setup();
+    let openMicrophone!: () => void;
+    recorderMock.start.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          openMicrophone = resolve;
+        }),
+    );
+    render(
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-word-quest-panel");
+    await user.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await user.click(screen.getByTestId("magic-speak-btn"));
+    expect(screen.getByTestId("magic-speak-btn")).toBeDisabled();
+    expect(screen.getByTestId("magic-listen-slow-btn")).toBeDisabled();
+    expect(screen.getByTestId("magic-listen-sentence-btn")).toBeDisabled();
+    expect(
+      screen.queryByTestId("magic-stop-speak-btn"),
+    ).not.toBeInTheDocument();
+    await act(async () => openMicrophone());
+    expect(screen.getByTestId("magic-stop-speak-btn")).toBeEnabled();
   });
 
   it("preserves the full target token boundary when comparing generated activity speech", () => {

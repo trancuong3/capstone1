@@ -44,6 +44,7 @@ import {
   type SpeechService,
 } from "@/lib/api/speech-service";
 import { EchoGuard } from "@/lib/reading/echo-guard";
+import { hasShortWordBlockingAudioIssue } from "@/lib/reading/audio-quality";
 import { createSpeechCaptureId } from "@/lib/reading/speech-capture-id";
 import { traceSpeechAssessment } from "@/lib/reading/speech-assessment-trace";
 import {
@@ -54,6 +55,8 @@ import {
   classifyPracticePhraseTranscript,
   stripNonSpeechAnnotations,
 } from "@/lib/reading/retry-word-recognition";
+import { hasUsableTranscript } from "@/lib/reading/recognition-evidence";
+import { prepareShortWordAudio } from "@/lib/reading/short-word-audio";
 import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
@@ -76,7 +79,9 @@ import type {
 import type { ChildProfileDTO } from "@/types/child";
 
 const MAGIC_QUEST_STORAGE_PREFIX = "viread:magic-quest:";
-const POST_TTS_COOLDOWN_MS = 300;
+// Longer than EchoGuard's 800ms onset-overlap window. Once listening opens,
+// a child repeating the sample must not be mistaken for the speaker's echo.
+const POST_TTS_COOLDOWN_MS = 900;
 
 export function getMagicQuestSessionStorageKey(
   childId: string,
@@ -178,6 +183,7 @@ type QuestPhase = "LOADING" | "ERROR" | "PLAYING" | "FINALE" | "DISSOLVED";
 type RoundStep =
   | "TAP_CHOICE"
   | "READY_TO_SPEAK"
+  | "PREPARING"
   | "LISTENING"
   | "EVALUATING"
   | "ROUND_CLEARED";
@@ -301,6 +307,8 @@ export function MagicWordQuestPanel({
   const captureGenerationRef = useRef(0);
   const captureAbortRef = useRef<AbortController | null>(null);
   const captureRequestIdRef = useRef<string | null>(null);
+  const captureStartedAtRef = useRef<number | null>(null);
+  const captureEvaluatingRef = useRef(false);
   const activeAbortRef = useRef<AbortController | null>(null);
   const autoMicTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoNextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -312,6 +320,8 @@ export function MagicWordQuestPanel({
     captureAbortRef.current?.abort();
     captureAbortRef.current = null;
     captureRequestIdRef.current = null;
+    captureStartedAtRef.current = null;
+    captureEvaluatingRef.current = false;
     if (autoMicTimerRef.current !== null) {
       clearTimeout(autoMicTimerRef.current);
       autoMicTimerRef.current = null;
@@ -388,7 +398,9 @@ export function MagicWordQuestPanel({
       setActivePhonicsStep(null);
       suspendShooterAudio();
       setRoundStep((prev) =>
-        prev === "LISTENING" || prev === "EVALUATING" ? "READY_TO_SPEAK" : prev,
+        prev === "PREPARING" || prev === "LISTENING" || prev === "EVALUATING"
+          ? "READY_TO_SPEAK"
+          : prev,
       );
     };
     const onVisibility = () => {
@@ -747,7 +759,9 @@ export function MagicWordQuestPanel({
     const controller = captureAbortRef.current;
     const generation = captureGenerationRef.current;
     const requestId = captureRequestIdRef.current;
-    if (!controller || !requestId) return;
+    if (!controller || !requestId || captureEvaluatingRef.current) return;
+    captureEvaluatingRef.current = true;
+    const captureStartedAt = captureStartedAtRef.current;
     const isCurrent = () =>
       !controller.signal.aborted &&
       controller === captureAbortRef.current &&
@@ -770,14 +784,18 @@ export function MagicWordQuestPanel({
     }
 
     if (!isCurrent()) return;
-    if (!audioBlob || audioBlob.size === 0) {
+    if (
+      !audioBlob ||
+      audioBlob.size === 0 ||
+      hasShortWordBlockingAudioIssue(qualitySnapshot)
+    ) {
       traceSpeechAssessment({
         source: "magic_word_quest",
         expected: currentRound.target_word,
         heard: "",
         verdict: "NO_CLEAR_AUDIO",
-        reason: "empty_capture",
-        audioBytes: 0,
+        reason: audioBlob?.size ? "unusable_capture" : "empty_capture",
+        audioBytes: audioBlob?.size ?? 0,
         quality: qualitySnapshot?.status,
       });
       setRoundStep("READY_TO_SPEAK");
@@ -805,7 +823,39 @@ export function MagicWordQuestPanel({
       "UNCERTAIN";
 
     try {
-      if (shouldEvaluateDurableWeakWord) {
+      // Use the same gentle gain and onset/coda padding as difficult-word
+      // practice. Raw WebM bypassed this conditioning in generated quests.
+      const recording = await prepareShortWordAudio(audioBlob);
+      if (!isCurrent()) return;
+      const filename = recording?.type.includes("wav")
+        ? "magic-quest-word.wav"
+        : "magic-quest-word.webm";
+      const wasmAttempt = recording
+        ? await tryTranscribeWithWarmWasm(recording, {
+            voicedDurationMs: qualitySnapshot?.speechDurationMs,
+            signal: controller.signal,
+          })
+        : { handled: true, text: "" };
+      if (!isCurrent()) return;
+      const deviceText = stripNonSpeechAnnotations(wasmAttempt.text).trim();
+      const checkEcho = (text: string) =>
+        echoGuardRef.current.evaluate({
+          text,
+          receivedAt,
+          // Capture only opens after the echo cooldown. Retain that evidence
+          // instead of rejecting every matching word received within 1.5s.
+          onsetAt: captureStartedAt,
+          audioEndedAt: receivedAt,
+        }).accept;
+      if (!recording || (wasmAttempt.handled && !deviceText)) {
+        verdict = "NO_CLEAR_AUDIO";
+        failureReason = "no_speech_transcript";
+      } else if (deviceText && !checkEcho(deviceText)) {
+        verdict = "NO_CLEAR_AUDIO";
+        failureReason = "tts_echo";
+      } else if (shouldEvaluateDurableWeakWord) {
+        // Persist real on-device recognition through the existing assessment
+        // contract. Never substitute the expected word or invent confidence.
         const attempt =
           await resolvedDifficultWordService.evaluatePracticeWord!(
             child.id,
@@ -814,10 +864,13 @@ export function MagicWordQuestPanel({
               normalized_word: normTarget,
               display_text: currentRound.target_word,
               context_phrase: currentRound.sentence_text,
-              audio: audioBlob,
-              filename: "magic-quest-word.webm",
+              audio: recording,
+              filename,
               audio_duration_ms: qualitySnapshot?.speechDurationMs ?? null,
-              audio_quality_status: qualitySnapshot?.status ?? null,
+              audio_quality_status: deviceText
+                ? "BROWSER_WASM_VERIFIED"
+                : (qualitySnapshot?.status ?? null),
+              browser_transcript: deviceText || undefined,
               book_id: undefined,
             },
             controller?.signal,
@@ -825,11 +878,7 @@ export function MagicWordQuestPanel({
         const spokenText = attempt.spoken_transcript ?? "";
         heardText = spokenText;
         if (spokenText) {
-          const echoCheck = echoGuardRef.current.evaluate({
-            text: spokenText,
-            receivedAt,
-          });
-          if (!echoCheck.accept) {
+          if (!checkEcho(spokenText)) {
             verdict = "NO_CLEAR_AUDIO";
           }
         }
@@ -850,26 +899,19 @@ export function MagicWordQuestPanel({
         // SRS Hygiene (Correction #3): Starter words, confidence filler words, or a
         // 2nd contextual round of an already-evaluated weak word use lightweight STT
         // without creating synthetic `difficult_word_practice_attempts` rows.
-        const wasmAttempt = await tryTranscribeWithWarmWasm(audioBlob, {
-          voicedDurationMs: qualitySnapshot?.speechDurationMs,
-        });
-        const rawText = wasmAttempt.handled
-          ? wasmAttempt.text
-          : ((
-              await resolvedSpeechService.transcribe(audioBlob, {
-                filename: "magic-quest-word.webm",
-                languageCode: "vi",
-                keyterms: [currentRound.target_word],
-                source: "magic_word_quest",
-                signal: controller?.signal,
-              })
-            ).text ?? "");
+        let rawText = deviceText;
+        if (!wasmAttempt.handled) {
+          const result = await resolvedSpeechService.transcribe(recording, {
+            filename,
+            languageCode: "vi",
+            source: "magic_word_quest",
+            signal: controller.signal,
+          });
+          // The expected word is a comparison target, not transcription evidence.
+          rawText = hasUsableTranscript(result) ? result.text : "";
+        }
         heardText = rawText;
-        const echoCheck = echoGuardRef.current.evaluate({
-          text: rawText,
-          receivedAt,
-        });
-        if (!echoCheck.accept) {
+        if (!checkEcho(rawText)) {
           verdict = "NO_CLEAR_AUDIO";
         } else {
           verdict = evaluateTranscriptAgainstTarget(
@@ -982,6 +1024,10 @@ export function MagicWordQuestPanel({
   const startVoiceCapture = useCallback(async () => {
     if (!currentRound) return;
     clearTimers();
+    setRoundStep("PREPARING");
+    setStatusMessage(
+      t("sentenceShooter.magicQuest.autoMicCountdown", { seconds: 1 }),
+    );
     const controller = new AbortController();
     captureAbortRef.current = controller;
     const generation = captureGenerationRef.current;
@@ -989,19 +1035,19 @@ export function MagicWordQuestPanel({
       !controller.signal.aborted &&
       controller === captureAbortRef.current &&
       generation === captureGenerationRef.current;
+    const wasPlaying = echoGuardRef.current.isPlaying();
     speechPlayer.stop();
     setIsPlayingPhonics(false);
     setActivePhonicsStep(null);
 
     const sinceTtsEnd = Date.now() - lastTtsEndedAtRef.current;
-    if (
-      echoGuardRef.current.isPlaying() ||
-      sinceTtsEnd < POST_TTS_COOLDOWN_MS
-    ) {
+    if (wasPlaying || sinceTtsEnd < POST_TTS_COOLDOWN_MS) {
       await new Promise<void>((resolve) => {
         setTimeout(
           resolve,
-          Math.max(60, POST_TTS_COOLDOWN_MS - Math.max(0, sinceTtsEnd)),
+          wasPlaying
+            ? POST_TTS_COOLDOWN_MS
+            : Math.max(60, POST_TTS_COOLDOWN_MS - Math.max(0, sinceTtsEnd)),
         );
       });
     }
@@ -1027,6 +1073,7 @@ export function MagicWordQuestPanel({
         recorderRef.current.cancel({ retainStream: false });
       return;
     }
+    captureStartedAtRef.current = Date.now();
     setRoundStep("LISTENING");
     setStatusMessage(t("sentenceShooter.magicQuest.listeningStatus"));
 
@@ -1441,6 +1488,10 @@ export function MagicWordQuestPanel({
 
   const isTargetLoaded = roundStep !== "TAP_CHOICE";
   const isRoundCleared = roundStep === "ROUND_CLEARED";
+  const isCaptureBusy =
+    roundStep === "PREPARING" ||
+    roundStep === "LISTENING" ||
+    roundStep === "EVALUATING";
   const isLastRound = roundIndex + 1 >= quest.rounds.length;
 
   return (
@@ -1541,7 +1592,7 @@ export function MagicWordQuestPanel({
               setMicMode((prev) =>
                 prev === "VOICE" ? "NO_MIC_FALLBACK" : "VOICE",
               );
-              if (roundStep === "LISTENING") {
+              if (isCaptureBusy) {
                 setRoundStep("READY_TO_SPEAK");
               }
             }}
@@ -1602,7 +1653,7 @@ export function MagicWordQuestPanel({
           <Button
             className="w-auto!"
             data-testid="magic-listen-sentence-btn"
-            disabled={roundStep === "LISTENING" || roundStep === "EVALUATING"}
+            disabled={isCaptureBusy}
             onClick={() => void playEphemeralSpeech(currentRound.sentence_text)}
             size="compact"
             type="button"
@@ -1720,22 +1771,28 @@ export function MagicWordQuestPanel({
                 <Button
                   className="min-h-13 w-auto! px-6"
                   data-testid="magic-speak-btn"
-                  disabled={roundStep === "EVALUATING"}
-                  isLoading={roundStep === "EVALUATING"}
+                  disabled={
+                    roundStep === "PREPARING" || roundStep === "EVALUATING"
+                  }
+                  isLoading={
+                    roundStep === "PREPARING" || roundStep === "EVALUATING"
+                  }
                   onClick={() => void startVoiceCapture()}
                   type="button"
                 >
                   <Mic aria-hidden="true" className="size-5" />
-                  {t("sentenceShooter.magicQuest.speakNowBtn")}
+                  {roundStep === "PREPARING"
+                    ? t("sentenceShooter.magicQuest.autoMicCountdown", {
+                        seconds: 1,
+                      })
+                    : t("sentenceShooter.magicQuest.speakNowBtn")}
                 </Button>
               )}
 
               <Button
                 className="min-h-12 w-auto!"
                 data-testid="magic-listen-slow-btn"
-                disabled={
-                  roundStep === "LISTENING" || roundStep === "EVALUATING"
-                }
+                disabled={isCaptureBusy}
                 onClick={() =>
                   void playEphemeralSpeech(currentRound.target_word, {
                     wordSample: true,

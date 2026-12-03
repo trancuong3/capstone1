@@ -38,6 +38,7 @@ import {
 } from "@/lib/reading/session-voice-lock";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import {
+  fetchVoiceEngineHealth,
   getVoiceEngineHealthForRouting,
   getVoiceEngineStatus,
   mapLocalVoiceToGoogleBackup,
@@ -2519,99 +2520,141 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     expect(hasPendingSessionVoiceSwitch("sess-cross-tab-server")).toBe(false);
   });
 
-  it("strips synthetic game_* and practice_* client session IDs across services and keeps region tabs unlocked in ReadingVoiceSettings", async () => {
-    vi.stubEnv("NEXT_PUBLIC_API_URL", "http://127.0.0.1:8000");
-    const user = userEvent.setup();
-    const fetchSpy = vi
-      .fn()
-      .mockImplementation(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.includes("/text-to-speech/timed")) {
-          return new Response(
-            JSON.stringify({
-              audio_base64: btoa("RIFF"),
-              content_type: "audio/mpeg",
-              duration_seconds: 0.4,
-              words: [{ index: 0, start: 0, end: 0.4 }],
-              resolved_voice_id: "local_north_thien_minh",
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          );
-        }
-        return new Response(new Uint8Array([1, 2, 3]), {
-          status: 200,
-          headers: { "content-type": "audio/mpeg" },
-        });
+  it.each(["game_memory_11111111", "practice_child_11111111"])(
+    "strips synthetic client session ID %s across services and keeps region tabs unlocked in ReadingVoiceSettings",
+    async (sessionId) => {
+      vi.stubEnv("NEXT_PUBLIC_API_URL", "http://127.0.0.1:8000");
+      const user = userEvent.setup();
+      const fetchSpy = vi
+        .fn()
+        .mockImplementation(
+          async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input);
+            const path = new URL(url).pathname;
+            const method = init?.method ?? "GET";
+            if (path === "/voice/status" && method === "GET") {
+              return Response.json({
+                default_mode: "local_only",
+                default_voice_id: "local_north_thien_minh",
+                local: { available: true, stt_ready: true, tts_ready: true },
+                google: {
+                  stt_configured: false,
+                  tts_configured: false,
+                  stt_cooldown: false,
+                  tts_cooldown: false,
+                },
+              });
+            }
+            if (path === "/voice/text-to-speech/timed" && method === "POST") {
+              return new Response(
+                JSON.stringify({
+                  audio_base64: btoa("RIFF"),
+                  content_type: "audio/mpeg",
+                  duration_seconds: 0.4,
+                  words: [{ index: 0, start: 0, end: 0.4 }],
+                  resolved_voice_id: "local_north_thien_minh",
+                }),
+                {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                },
+              );
+            }
+            if (path !== "/voice/text-to-speech" || method !== "POST") {
+              throw new Error(`Unexpected voice request: ${path}`);
+            }
+            return new Response(new Uint8Array([1, 2, 3]), {
+              status: 200,
+              headers: { "content-type": "audio/mpeg" },
+            });
+          },
+        );
+      vi.stubGlobal("fetch", fetchSpy);
+
+      const actualStudioMod = await vi.importActual<
+        typeof import("@/lib/api/voice-studio-service")
+      >("@/lib/api/voice-studio-service");
+      const realStudio = actualStudioMod.createVoiceStudioService();
+      const realSpeech = createSpeechService();
+
+      applyGlobalTeacherVoiceSelection({
+        voiceId: "local_north_thien_minh",
+        gender: "male",
+        region: "north",
+        modelVersion: "vieneu-v3-turbo-onnx-hybrid-3.8.5",
       });
-    vi.stubGlobal("fetch", fetchSpy);
+      setVoicePolicyPreferences({
+        modelVersion: "vieneu-v3-turbo-onnx-hybrid-3.8.5",
+      });
+      lockSessionVoice(sessionId);
 
-    const actualStudioMod = await vi.importActual<
-      typeof import("@/lib/api/voice-studio-service")
-    >("@/lib/api/voice-studio-service");
-    const realStudio = actualStudioMod.createVoiceStudioService();
-    const realSpeech = createSpeechService();
+      // A legitimate health refresh may overlap these writes on a slower runner.
+      const healthRefresh = fetchVoiceEngineHealth();
+      await realSpeech.synthesize("Xin chào.", { cacheScope: "COACHING" });
+      await realStudio.synthesizeTimed(["Xin"]);
+      await realStudio.updateSessionVoiceLock?.({
+        sessionId,
+        voiceId: "local_south_thai_son",
+      });
+      await healthRefresh;
 
-    applyGlobalTeacherVoiceSelection({
-      voiceId: "local_north_thien_minh",
-      gender: "male",
-      region: "north",
-      modelVersion: "vieneu-v3-turbo-onnx-hybrid-3.8.5",
-    });
-    setVoicePolicyPreferences({
-      modelVersion: "vieneu-v3-turbo-onnx-hybrid-3.8.5",
-    });
-    lockSessionVoice("game_memory_11111111");
-
-    await realSpeech.synthesize("Xin chào.", { cacheScope: "COACHING" });
-    await realStudio.synthesizeTimed(["Xin"]);
-    await realStudio.updateSessionVoiceLock?.({
-      sessionId: "game_memory_11111111",
-      voiceId: "local_south_thai_son",
-    });
-
-    // Neither /text-to-speech nor /text-to-speech/timed sends synthetic game_* session_id,
-    // and updateSessionVoiceLock is a no-op for synthetic client locks
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
-    for (const call of fetchSpy.mock.calls) {
-      const body = JSON.parse(String((call[1] as RequestInit)?.body ?? "{}"));
-      expect(body.session_id).toBeUndefined();
-    }
-
-    // Inside ReadingVoiceSettings while game_memory_* is active, clicking Miền Nam tab MUST switch voice
-    // and preview before listVoices resolves still honors active male persona
-    let resolveListVoices!: (val: unknown) => void;
-    listVoicesMock.mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveListVoices = resolve;
-      }),
-    );
-    const previewSpy = vi.fn().mockResolvedValue(undefined);
-    render(
-      <ReadingVoiceSettings onPreview={previewSpy} onStopPreview={vi.fn()} />,
-    );
-    await user.click(screen.getByRole("button", { name: "Giọng đọc" }));
-    expect(
-      screen.queryByTestId("session-voice-lock-badge"),
-    ).not.toBeInTheDocument();
-
-    // Preview while listVoices is still loading speaks male "thầy trò mình"
-    await user.click(screen.getByRole("button", { name: "Nghe thử" }));
-    await waitFor(() => {
-      expect(previewSpy).toHaveBeenCalledWith(
-        "Chào con, hôm nay thầy trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
+      // Health reads are allowed; require exactly the two intended speech writes
+      // so an accidental synthetic /session-lock request still fails this test.
+      const speechCalls = fetchSpy.mock.calls.filter(
+        ([input, init]) =>
+          new URL(String(input)).pathname !== "/voice/status" ||
+          (init?.method ?? "GET") !== "GET",
       );
-    });
+      expect(
+        speechCalls.map(([input, init]) => ({
+          path: new URL(String(input)).pathname,
+          method: init?.method ?? "GET",
+        })),
+      ).toEqual([
+        { path: "/voice/text-to-speech", method: "POST" },
+        { path: "/voice/text-to-speech/timed", method: "POST" },
+      ]);
+      for (const call of speechCalls) {
+        const body = JSON.parse(String((call[1] as RequestInit)?.body ?? "{}"));
+        expect(body.session_id).toBeUndefined();
+      }
 
-    resolveListVoices({
-      voices: [...STATIC_LOCAL_VOICES],
-      default_voice_id: "local_north_truc_ly",
-      local_worker_ready: true,
-    });
-    await user.click(await screen.findByRole("button", { name: "Miền Nam" }));
-    await waitFor(() => {
-      expect(getEffectiveVoiceId()).toBe("local_south_thai_son");
-    });
-  });
+      // Inside ReadingVoiceSettings while game_memory_* is active, clicking Miền Nam tab MUST switch voice
+      // and preview before listVoices resolves still honors active male persona
+      let resolveListVoices!: (val: unknown) => void;
+      listVoicesMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveListVoices = resolve;
+        }),
+      );
+      const previewSpy = vi.fn().mockResolvedValue(undefined);
+      render(
+        <ReadingVoiceSettings onPreview={previewSpy} onStopPreview={vi.fn()} />,
+      );
+      await user.click(screen.getByRole("button", { name: "Giọng đọc" }));
+      expect(
+        screen.queryByTestId("session-voice-lock-badge"),
+      ).not.toBeInTheDocument();
+
+      // Preview while listVoices is still loading speaks male "thầy trò mình"
+      await user.click(screen.getByRole("button", { name: "Nghe thử" }));
+      await waitFor(() => {
+        expect(previewSpy).toHaveBeenCalledWith(
+          "Chào con, hôm nay thầy trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
+        );
+      });
+
+      resolveListVoices({
+        voices: [...STATIC_LOCAL_VOICES],
+        default_voice_id: "local_north_truc_ly",
+        local_worker_ready: true,
+      });
+      await user.click(await screen.findByRole("button", { name: "Miền Nam" }));
+      await waitFor(() => {
+        expect(getEffectiveVoiceId()).toBe("local_south_thai_son");
+      });
+    },
+  );
 
   it("deduplicates concurrent prefetch and play in TtsPlayback and clears activeSessionLock when ComprehensionQuestion unmounts", async () => {
     // 1. Concurrent prefetch + play with bypassSessionLock shares 1 single synthesize call
