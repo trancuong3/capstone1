@@ -3065,7 +3065,7 @@ export class TtsPlayback {
         const elapsedSec = await this.playBrowserSpeech(operation, text, {
           ...options,
           allowGenderFallback: Boolean(
-            options.skipWasm || lastError || pinnedTransport === "browser",
+            options.skipWasm || pinnedTransport === "browser",
           ),
         });
         this.pinSessionToDeviceTts(operation, "browser");

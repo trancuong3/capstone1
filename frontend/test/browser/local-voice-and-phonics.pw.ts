@@ -305,24 +305,34 @@ async function installVoiceAndPhonicsFixture(page: Page) {
 
 async function installPhonicsOutage(page: Page) {
   await installVoiceAndPhonicsFixture(page);
-  await page.route("**/voice/status", (route) =>
-    route.fulfill({
+  const headers = {
+    "access-control-allow-origin": `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT ?? "3106"}`,
+    "access-control-allow-headers":
+      "authorization,content-type,accept,x-voice-policy-mode,x-allow-google-stt-fallback,x-allow-google-tts-fallback,x-voice-region,x-voice-session-id,x-voice-page-id,x-voice-turn-id,x-voice-lock-update",
+    "access-control-allow-methods": "GET,POST,OPTIONS",
+  };
+  await page.route("**/voice/status", (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    return route.fulfill({
       json: {
         default_mode: "local_only",
         default_voice_id: "local_north_truc_ly",
         local: { available: false, tts_ready: false, stt_ready: false },
         google: { tts_configured: false, stt_configured: false },
       },
-      headers: { "access-control-allow-origin": "*" },
-    }),
-  );
-  await page.route("**/voice/text-to-speech/phonics", (route) =>
-    route.fulfill({
+      headers,
+    });
+  });
+  await page.route("**/voice/text-to-speech/phonics", (route) => {
+    if (route.request().method() === "OPTIONS")
+      return route.fulfill({ status: 204, headers });
+    return route.fulfill({
       status: 503,
       json: { detail: { code: "LOCAL_VOICE_UNAVAILABLE" } },
-      headers: { "access-control-allow-origin": "*" },
-    }),
-  );
+      headers,
+    });
+  });
   await page.route("**/workers/sherpa-tts-worker.js", (route) =>
     route.fulfill({
       contentType: "application/javascript",
