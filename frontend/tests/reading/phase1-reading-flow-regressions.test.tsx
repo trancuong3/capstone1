@@ -254,7 +254,7 @@ describe("Phase 1 Reading Flow Regressions (STT, TTS, SessionLock, Preview Highl
     expect(headerValue).toBe("1");
   });
 
-  it("allows LOCAL_VOICE_UNCONFIGURED fallback inside locked session only when opted-in and supports Android TTS pause/resume", async () => {
+  it("uses offline Android TTS inside a locked local_only session without server opt-in and supports pause/resume", async () => {
     const spokenTexts: string[] = [];
     let currentReqId = "";
     const port: ViReadNativeSpeechPort = {
@@ -323,22 +323,17 @@ describe("Phase 1 Reading Flow Regressions (STT, TTS, SessionLock, Preview Highl
       synthesizeTimed: vi.fn(),
     } as unknown as VoiceStudioService;
 
-    // 1. local_only + locked session + transient local worker error (NOT LOCAL_VOICE_UNCONFIGURED) -> blocked
+    // A ready offline Android engine needs neither a server failure nor cloud
+    // opt-in before reading. Keep the paused first utterance under our control.
     setVoicePolicyPreferences({
       providerMode: "local_only",
       allowGoogleTtsFallback: false,
     });
     lockSessionVoice("sess-android-pause", { voiceId: "local_north_truc_ly" });
-    vi.mocked(speech.synthesize).mockRejectedValueOnce(
-      new Error("worker down"),
-    );
     const player = new TtsPlayback(speech, studio);
-    await expect(player.play("Chào các bạn nhỏ.")).rejects.toThrow();
-    expect(spokenTexts).toHaveLength(0);
-
-    // 2. Hosted LOCAL_VOICE_UNCONFIGURED on Android WebView -> speaks via on-device Android Native TTS & supports pause/resume
     const playbackPromise = player.play("Chào các bạn nhỏ.");
     await vi.waitFor(() => expect(spokenTexts).toHaveLength(1));
+    expect(speech.synthesize).not.toHaveBeenCalled();
 
     player.pause();
     expect(player.getState()).toBe("paused");
@@ -349,6 +344,7 @@ describe("Phase 1 Reading Flow Regressions (STT, TTS, SessionLock, Preview Highl
 
     expect(spokenTexts).toHaveLength(2);
     expect(spokenTexts[1]).toBe("các bạn nhỏ.");
+    expect(speech.synthesize).not.toHaveBeenCalled();
     player.dispose();
   });
 

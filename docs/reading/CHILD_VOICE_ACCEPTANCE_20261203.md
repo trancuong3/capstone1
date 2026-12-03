@@ -162,6 +162,17 @@ is authorized by this report.
 
 ## Remaining acceptance
 
+CI follow-up for PR #250 (`a47c68b6`): the three failed frontend jobs all reported
+the same two regressions, with 3,921 tests passing and one skipped. The Android
+pause/resume fixture awaited a rejection even though offline native playback was
+now intentionally available. The warm-WASM fixture still expected a server call.
+Both contracts now reflect offline-first playback. Pause/resume and the exact
+remaining phrase are retained; a separate cold-model scenario still checks one
+failed phonics request followed by every spelling step without per-step HTTP.
+Fresh local verification: 11/11 tests passed, TypeScript, scoped ESLint, Prettier
+and whitespace checks passed. Runtime code, test timeouts and CI gates were not
+changed in this follow-up. New CI results are tracked on the PR.
+
 1. Finish final frontend/CI on the final PR head. Android native compile/tests/lint
    have passed; physical Android playback remains separate.
 2. Test the shared offline readers on a disconnected device with voice/model

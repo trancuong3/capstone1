@@ -31,6 +31,7 @@ import {
 import { setSynthesizedAudioMeta } from "@/lib/reading/synthesized-audio-meta";
 import {
   computeEffectivePlaybackRate,
+  resetSharedPhonicsCachesForTests,
   TtsPlayback,
 } from "@/lib/reading/tts-playback";
 import {
@@ -731,7 +732,8 @@ describe("Zero-delay local voice previews, speed-invariant caches & dead-worker 
     expect(speechMock.synthesize).not.toHaveBeenCalled();
     expect(wordHighlights.length).toBeGreaterThan(0);
 
-    // 2. Fresh session without prior pin: playPhonicsLesson skips BOTH per-step synthesize AND cached-word synthesize on LOCAL_TTS_TIMEOUT
+    // 2. A new session still reuses the ready offline model warmed above, so
+    // spelling needs no backend request even if the health snapshot is stale.
     clearSessionDeviceTransports();
     lockSessionVoice("phonics-no-triple-stall", {
       voiceId: "local_north_truc_ly",
@@ -751,10 +753,37 @@ describe("Zero-delay local voice previews, speed-invariant caches & dead-worker 
       await vi.runAllTimersAsync();
       await phonicsPlay;
 
-      expect(speechMock.synthesizePhonics).toHaveBeenCalledTimes(1);
+      expect(speechMock.synthesizePhonics).not.toHaveBeenCalled();
       expect(speechMock.synthesize).not.toHaveBeenCalled();
       expect(stepIndices.length).toBe(lesson.steps.length);
     }
+
+    // A cold model retains the original outage regression: one failed phonics
+    // request, then every real spelling step on-device, without per-step HTTP.
+    resetBrowserWasmTtsForTests();
+    resetSharedPhonicsCachesForTests();
+    clearSessionDeviceTransports();
+    lockSessionVoice("phonics-cold-no-triple-stall", {
+      voiceId: "local_north_truc_ly",
+      speed: 0.9,
+      forceUpdate: true,
+    });
+    const coldPlayer = new TtsPlayback(speechMock, studioMock);
+    coldPlayer.setCacheContext({ bookId: "book-1", pageId: "page-1" });
+    if (lesson.supported) {
+      const coldSteps: number[] = [];
+      const coldPlay = coldPlayer.playPhonicsLesson(lesson, {
+        onStepChange: (index) => coldSteps.push(index),
+      });
+      await vi.runAllTimersAsync();
+      await coldPlay;
+      expect(speechMock.synthesizePhonics).toHaveBeenCalledTimes(1);
+      expect(speechMock.synthesize).not.toHaveBeenCalled();
+      expect(coldSteps).toEqual(lesson.steps.map((step) => step.index));
+    }
+    player.dispose();
+    freshPlayer.dispose();
+    coldPlayer.dispose();
 
     // 3. Even in JSDOM without WASM, playPhonicsLesson fails fast after 1 call (0 per-step or whole-word retries)
     vi.unstubAllGlobals();
