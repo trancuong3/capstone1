@@ -844,6 +844,42 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
     expect(screen.queryByTestId("magic-round-cleared")).not.toBeInTheDocument();
   });
 
+  it("shows microphone preparation and blocks competing samples until capture is ready", async () => {
+    const user = userEvent.setup();
+    let openMicrophone!: () => void;
+    recorderMock.start.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          openMicrophone = resolve;
+        }),
+    );
+    render(
+      <MagicWordQuestPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+          completeMagicWordQuest: vi.fn(),
+        }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound={false}
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLobby={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-word-quest-panel");
+    await user.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await user.click(screen.getByTestId("magic-speak-btn"));
+    expect(screen.getByTestId("magic-speak-btn")).toBeDisabled();
+    expect(screen.getByTestId("magic-listen-slow-btn")).toBeDisabled();
+    expect(screen.getByTestId("magic-listen-sentence-btn")).toBeDisabled();
+    expect(
+      screen.queryByTestId("magic-stop-speak-btn"),
+    ).not.toBeInTheDocument();
+    await act(async () => openMicrophone());
+    expect(screen.getByTestId("magic-stop-speak-btn")).toBeEnabled();
+  });
+
   it("preserves the full target token boundary when comparing generated activity speech", () => {
     expect(
       evaluateTranscriptAgainstTarget(

@@ -183,6 +183,7 @@ type QuestPhase = "LOADING" | "ERROR" | "PLAYING" | "FINALE" | "DISSOLVED";
 type RoundStep =
   | "TAP_CHOICE"
   | "READY_TO_SPEAK"
+  | "PREPARING"
   | "LISTENING"
   | "EVALUATING"
   | "ROUND_CLEARED";
@@ -397,7 +398,9 @@ export function MagicWordQuestPanel({
       setActivePhonicsStep(null);
       suspendShooterAudio();
       setRoundStep((prev) =>
-        prev === "LISTENING" || prev === "EVALUATING" ? "READY_TO_SPEAK" : prev,
+        prev === "PREPARING" || prev === "LISTENING" || prev === "EVALUATING"
+          ? "READY_TO_SPEAK"
+          : prev,
       );
     };
     const onVisibility = () => {
@@ -1021,6 +1024,10 @@ export function MagicWordQuestPanel({
   const startVoiceCapture = useCallback(async () => {
     if (!currentRound) return;
     clearTimers();
+    setRoundStep("PREPARING");
+    setStatusMessage(
+      t("sentenceShooter.magicQuest.autoMicCountdown", { seconds: 1 }),
+    );
     const controller = new AbortController();
     captureAbortRef.current = controller;
     const generation = captureGenerationRef.current;
@@ -1481,6 +1488,10 @@ export function MagicWordQuestPanel({
 
   const isTargetLoaded = roundStep !== "TAP_CHOICE";
   const isRoundCleared = roundStep === "ROUND_CLEARED";
+  const isCaptureBusy =
+    roundStep === "PREPARING" ||
+    roundStep === "LISTENING" ||
+    roundStep === "EVALUATING";
   const isLastRound = roundIndex + 1 >= quest.rounds.length;
 
   return (
@@ -1581,7 +1592,7 @@ export function MagicWordQuestPanel({
               setMicMode((prev) =>
                 prev === "VOICE" ? "NO_MIC_FALLBACK" : "VOICE",
               );
-              if (roundStep === "LISTENING") {
+              if (isCaptureBusy) {
                 setRoundStep("READY_TO_SPEAK");
               }
             }}
@@ -1642,7 +1653,7 @@ export function MagicWordQuestPanel({
           <Button
             className="w-auto!"
             data-testid="magic-listen-sentence-btn"
-            disabled={roundStep === "LISTENING" || roundStep === "EVALUATING"}
+            disabled={isCaptureBusy}
             onClick={() => void playEphemeralSpeech(currentRound.sentence_text)}
             size="compact"
             type="button"
@@ -1760,22 +1771,28 @@ export function MagicWordQuestPanel({
                 <Button
                   className="min-h-13 w-auto! px-6"
                   data-testid="magic-speak-btn"
-                  disabled={roundStep === "EVALUATING"}
-                  isLoading={roundStep === "EVALUATING"}
+                  disabled={
+                    roundStep === "PREPARING" || roundStep === "EVALUATING"
+                  }
+                  isLoading={
+                    roundStep === "PREPARING" || roundStep === "EVALUATING"
+                  }
                   onClick={() => void startVoiceCapture()}
                   type="button"
                 >
                   <Mic aria-hidden="true" className="size-5" />
-                  {t("sentenceShooter.magicQuest.speakNowBtn")}
+                  {roundStep === "PREPARING"
+                    ? t("sentenceShooter.magicQuest.autoMicCountdown", {
+                        seconds: 1,
+                      })
+                    : t("sentenceShooter.magicQuest.speakNowBtn")}
                 </Button>
               )}
 
               <Button
                 className="min-h-12 w-auto!"
                 data-testid="magic-listen-slow-btn"
-                disabled={
-                  roundStep === "LISTENING" || roundStep === "EVALUATING"
-                }
+                disabled={isCaptureBusy}
                 onClick={() =>
                   void playEphemeralSpeech(currentRound.target_word, {
                     wordSample: true,
