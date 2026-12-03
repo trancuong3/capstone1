@@ -2052,6 +2052,8 @@ export class TtsPlayback {
     if (!key) return;
     const resolvedTransport: SessionDeviceTtsTransport =
       transport ??
+      getSessionDeviceTransport(key) ??
+      this.sessionDeviceTransport.get(key) ??
       (hasWasmVietnameseTts() && !isAndroidNativeSpeechAvailable()
         ? "wasm_tts"
         : isAndroidNativeSpeechAvailable()
