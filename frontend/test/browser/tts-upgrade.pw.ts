@@ -872,6 +872,7 @@ test("Dashboard AI teacher selection auto-plays precomputed greeting, persists p
   });
 
   await page.goto("/dashboard");
+  await page.locator("summary").filter({ hasText: "Giọng đọc cho bé" }).click();
   const section = page.getByTestId("ai-teacher-voice-section");
   const previewBtn = page.getByTestId("teacher-voice-preview-btn");
   await expect(section).toBeVisible();
@@ -928,6 +929,7 @@ test("Dashboard AI teacher selection auto-plays precomputed greeting, persists p
 
   // 3. Reloading /dashboard hydrates the persisted child voice_preferences (Thầy Thái Sơn · Miền Nam)
   await page.reload();
+  await page.locator("summary").filter({ hasText: "Giọng đọc cho bé" }).click();
   await expect(page.getByTestId("teacher-card-male")).toHaveAttribute(
     "aria-checked",
     "true",
@@ -1220,6 +1222,7 @@ test("Pure-offline cross-feature Male Teacher sync: Dashboard -> Difficult Words
   // 1. Select Thầy giáo AI on Dashboard BEFORE clicking child card, then click child card:
   // bundled static VieNeu MP3 plays immediately with ZERO error and pre-child Male selection is preserved!
   await page.goto("/dashboard");
+  await page.locator("summary").filter({ hasText: "Giọng đọc cho bé" }).click();
   const section = page.getByTestId("ai-teacher-voice-section");
   await expect(section).toBeVisible();
   await page.getByTestId("teacher-card-male").click();

@@ -117,14 +117,16 @@ jobs:
       - name: Full frontend TypeScript check
         run: npx tsc --noEmit
 
-      - name: Verify Parent page loading on desktop and mobile
+      - name: Verify Parent loading and voice settings on desktop and mobile
         env:
-          PLAYWRIGHT_ROUTE_FILTER: /dashboard,/my-books,/reading-management
+          PLAYWRIGHT_ROUTE_FILTER: /dashboard,/my-books,/reading-management,/reading,/reports,/entertainment/sentence-shooter
         run: >-
           npx playwright test
           --config=playwright.real-data.config.ts
           my-books-and-management.pw.ts
-          --grep "Parent page loading and concise guidance"
+          local-voice-and-phonics.pw.ts
+          tts-upgrade.pw.ts
+          --grep "Parent page loading and concise guidance|Dashboard AI teacher selection|Pure-offline cross-feature|Dashboard AiTeacherVoiceSection"
 
       - name: Run realtime device permission and scanner navigation tests
         run: >-
