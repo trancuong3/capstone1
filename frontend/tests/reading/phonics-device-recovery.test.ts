@@ -98,9 +98,18 @@ afterEach(() => {
 });
 
 describe("phonics device recovery", () => {
-  it.each(["Mỗi", "tròn"])(
-    "spells every step of %s after WASM fails during a local worker outage",
-    async (word) => {
+  it.each([
+    ["Mỗi", "local_north_truc_ly"],
+    ["tròn", "local_north_truc_ly"],
+    ["mốt", "local_north_thien_minh"],
+  ])(
+    "spells and replays every step of %s with %s after WASM fails",
+    async (word, voiceId) => {
+      setSpeechPreferences({ voiceId, speed: 0.9 });
+      lockSessionVoice("phonics-device-recovery", {
+        voiceId,
+        forceUpdate: true,
+      });
       const lesson = buildPhonicsLesson(word);
       if (!lesson.supported) throw new Error("Expected supported lesson");
       const fail = () =>
@@ -145,6 +154,17 @@ describe("phonics device recovery", () => {
       );
       expect(spoken.every((item) => item.voice === browserVoice)).toBe(true);
       expect(getVoiceEngineStatus().tts.provider).toBe("browser");
+      expect(getVoiceEngineStatus().tts.voiceGender).toBe("female");
+
+      // Keep the working device voice on replay without starting the failed
+      // model again, including when it differs from the requested gender.
+      spoken.length = 0;
+      await player.playPhonicsLesson(lesson, { isPrivateBook: true });
+      expect(spoken.map((item) => item.text)).toEqual(
+        lesson.steps.map((step) => step.spokenText.normalize("NFC")),
+      );
+      expect(stream).toHaveBeenCalledOnce();
+      expect(synthesize).not.toHaveBeenCalled();
     },
   );
 });

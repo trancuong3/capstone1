@@ -3062,7 +3062,9 @@ export class TtsPlayback {
       if (canUseBrowserSpeechSynthesis() && allowBrowserFallback) {
         const elapsedSec = await this.playBrowserSpeech(operation, text, {
           ...options,
-          allowGenderFallback: Boolean(options.skipWasm || lastError),
+          allowGenderFallback: Boolean(
+            options.skipWasm || lastError || pinnedTransport === "browser",
+          ),
         });
         this.pinSessionToDeviceTts(operation, "browser");
         options.onTransportChosen?.("browser");
@@ -3117,7 +3119,7 @@ export class TtsPlayback {
         ? "BROWSER_VOICE_GENDER_MISMATCH"
         : "LOCAL_TTS_UNAVAILABLE",
       voiceId: operation.voice.requestedVoiceId,
-      voiceGender: preferredGender,
+      voiceGender: inferBrowserVoiceGender(resolvedVoice) ?? preferredGender,
     });
     this.setFallbackNotice(
       genderMismatch
