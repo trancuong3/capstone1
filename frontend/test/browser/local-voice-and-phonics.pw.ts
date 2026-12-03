@@ -303,6 +303,122 @@ async function installVoiceAndPhonicsFixture(page: Page) {
   return { phonicsCalls };
 }
 
+async function installPhonicsOutage(page: Page) {
+  await installVoiceAndPhonicsFixture(page);
+  await page.route("**/voice/status", (route) =>
+    route.fulfill({
+      json: {
+        default_mode: "local_only",
+        default_voice_id: "local_north_truc_ly",
+        local: { available: false, tts_ready: false, stt_ready: false },
+        google: { tts_configured: false, stt_configured: false },
+      },
+      headers: { "access-control-allow-origin": "*" },
+    }),
+  );
+  await page.route("**/voice/text-to-speech/phonics", (route) =>
+    route.fulfill({
+      status: 503,
+      json: { detail: { code: "LOCAL_VOICE_UNAVAILABLE" } },
+      headers: { "access-control-allow-origin": "*" },
+    }),
+  );
+  await page.route("**/workers/sherpa-tts-worker.js", (route) =>
+    route.fulfill({
+      contentType: "application/javascript",
+      body: `self.onmessage = ({data}) => self.postMessage({
+        type: "error", id: data.id, message: "Fixture: model download unavailable"
+      });`,
+    }),
+  );
+  await page.addInitScript(() => {
+    const spoken: string[] = [];
+    Object.assign(window, { __phonicsRecoverySpoken: spoken });
+    localStorage.setItem(
+      "viread.speech-preferences.v1",
+      JSON.stringify({ voiceId: "local_north_truc_ly", speed: 1 }),
+    );
+    const voice = {
+      lang: "vi-VN",
+      name: "Microsoft HoaiMy",
+      voiceURI: "offline-vietnamese-female",
+      localService: true,
+    };
+    class Utterance {
+      onstart?: () => void;
+      onend?: () => void;
+      constructor(readonly text: string) {}
+    }
+    Object.defineProperty(window, "SpeechSynthesisUtterance", {
+      configurable: true,
+      value: Utterance,
+    });
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        getVoices: () => [voice],
+        speak: (utterance: Utterance) => {
+          spoken.push(utterance.text);
+          setTimeout(() => {
+            utterance.onstart?.();
+            utterance.onend?.();
+          }, 20);
+        },
+        cancel() {},
+        pause() {},
+        resume() {},
+        addEventListener() {},
+        removeEventListener() {},
+        speaking: false,
+        pending: false,
+        paused: false,
+      },
+    });
+  });
+}
+
+for (const flow of ["reading", "difficult-words"] as const) {
+  test(`${flow}: completes every spelling step when server and WASM model are unavailable`, async ({
+    page,
+  }) => {
+    await installPhonicsOutage(page);
+    await page.goto(
+      flow === "reading"
+        ? `/reading/${ids.session}?state=reading`
+        : `/reports/difficult-words?childId=${ids.child}&word=m%E1%BB%91t`,
+    );
+    if (flow === "reading") {
+      await page.getByRole("button", { name: "mốt", exact: true }).click();
+      await page
+        .getByRole("button", { name: "Nghe đánh vần", exact: true })
+        .click();
+    } else {
+      const card = page.getByTestId("phonics-lesson-card");
+      await expect(card).toBeVisible();
+      await card.getByRole("button", { name: /Nghe đánh vần/ }).click();
+    }
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __phonicsRecoverySpoken: string[] })
+              .__phonicsRecoverySpoken,
+        ),
+      )
+      .toEqual(
+        expect.arrayContaining(["ô, tờ, ốt.", "mờ, ốt.", "sắc, mốt.", "mốt."]),
+      );
+    await expect(
+      page.getByText(/Giọng đánh vần đã khóa đang tạm bận/),
+    ).toHaveCount(0);
+    await expect(
+      page.getByTestId("phonics-lesson-card").getByRole("button", {
+        name: /Nghe đánh vần/,
+      }),
+    ).toBeEnabled();
+  });
+}
+
 test("ReadingScreen: Bắc · Trung · Nam selector, local-first Google fallback toggles, and in-place 'mốt' phonics", async ({
   page,
 }) => {
