@@ -184,6 +184,7 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     await expect(
       page.getByRole("heading", { name: "Sách của tôi" }),
     ).toBeVisible();
+    await page.getByText("Sách chỉ dành cho gia đình", { exact: true }).click();
     await expect(page.getByText(/Chỉ bạn và các hồ sơ trẻ/)).toBeVisible();
 
     // 2. Create private book
