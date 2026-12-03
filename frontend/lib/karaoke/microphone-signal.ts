@@ -113,6 +113,9 @@ export function monitorSingingTrack(
       const mediaDelta = media - from;
       if (mediaDelta < 0 || wallDelta <= 0 || mediaDelta > 2 * wallDelta + 60)
         return;
+      // A stalled player can advance a few milliseconds while the mic continues
+      // to fill its buffer. That audio cannot be assigned to that lyric span.
+      if (mediaDelta > 0 && mediaDelta + 100 < audioDelta * 0.5) return;
       const sampleCount = Math.round((audioDelta * rate) / 1000);
       if (
         !(sampleCount > 0 && sampleCount <= samples.length) ||
