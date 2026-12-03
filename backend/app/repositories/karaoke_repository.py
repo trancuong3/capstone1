@@ -83,14 +83,32 @@ class KaraokeRepository:
             ))
         return SongState(song, draft, published)
 
-    async def create(self, actor_id, values):
+    async def create(self, actor_id, values, *, song_id=None, draft_version_id=None):
         now = utcnow()
-        song = KaraokeSong(id=uuid4(), status="DRAFT", revision=1,
+        song = KaraokeSong(id=song_id or uuid4(), status="DRAFT", revision=1,
                            created_by=actor_id, created_at=now, updated_at=now)
         self.db.add(song)
         await self.db.flush()
-        draft = await self.add_draft(song.id, actor_id, 1, values)
+        draft = await self.add_draft(song.id, actor_id, 1, values, version_id=draft_version_id)
         return SongState(song, draft, None)
+
+    async def matching_recording(self, sha256, duration_ms):
+        """Only reuse a uniquely identified published recording with bound lyrics."""
+        rows = (await self.db.scalars(
+            select(KaraokeSongVersion).join(
+                KaraokeSong, KaraokeSong.published_version_id == KaraokeSongVersion.id
+            ).where(
+                KaraokeSong.status == "PUBLISHED",
+                KaraokeSongVersion.state == "PUBLISHED",
+                KaraokeSongVersion.audio_sha256 == sha256,
+                KaraokeSongVersion.timed_audio_sha256 == sha256,
+                KaraokeSongVersion.duration_ms == duration_ms,
+            ).limit(2)
+        )).all()
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        return {"title": row.title, "author": row.author, "lyrics": deepcopy(row.lyrics)}
 
     async def creation_lock(self):
         # A short, independent lock serializes optional create intent keys.
@@ -102,10 +120,10 @@ class KaraokeRepository:
         ))
         return await self.state(song.id) if song else None
 
-    async def add_draft(self, song_id, actor_id, version_no, values):
+    async def add_draft(self, song_id, actor_id, version_no, values, *, version_id=None):
         now = utcnow()
         version = KaraokeSongVersion(
-            id=uuid4(), song_id=song_id, version_no=version_no, state="DRAFT",
+            id=version_id or uuid4(), song_id=song_id, version_no=version_no, state="DRAFT",
             created_by=actor_id, created_at=now, updated_at=now, **values,
         )
         self.db.add(version)

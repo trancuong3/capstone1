@@ -2775,6 +2775,7 @@
       "publishedDescPrefix": "Bài hát",
       "publishedDescSuffix": "đã sẵn sàng trong thư viện Karaoke cho học sinh lớp {min}–{max}.",
       "addAnotherBtn": "Thêm bài hát khác",
+      "addFromSameSourceBtn": "Thêm bài cùng nguồn",
       "goToListBtn": "Về danh sách bài hát",
       "step1Heading": "Bước 1 — Chọn 1 file MP3",
       "selectedFile": "Đã chọn: {name}",
@@ -2798,7 +2799,8 @@
         "EMBEDDED_UNSYNCED": "Lời nhúng sẵn (USLT)",
         "ADMIN_TEXT": "Lời Quản trị viên cung cấp",
         "GROQ_WHISPER": "Nhận diện tự động (Groq Whisper)",
-        "NONE": "Chưa có lời bài hát"
+        "NONE": "Chưa có lời bài hát",
+        "MATCHED_RECORDING": "Bản thu trùng khớp trong thư viện"
       },
       "lifecycle": {
         "UPLOADED": "Đã tải lên tức thì (0đ)",
@@ -2815,7 +2817,8 @@
       "suggestedTitleLabel": "Tên bài hát gợi ý (tự đọc từ file / thẻ ID3)",
       "suggestedTitleAria": "Tên bài hát gợi ý",
       "suggestedTitlePlaceholder": "Để trống để máy chủ tự đọc từ thẻ ID3",
-      "step1OptionsSummary": "Tùy chọn nhanh: dán sẵn lời / tải file .lrc / chọn lớp & tác giả",
+      "step1OptionsSummary": "Tùy chọn trước khi tải lên",
+      "autoPublishHint": "Để tự xuất bản bài đủ điều kiện, hãy ghi nguồn nhạc, quyền sử dụng và xác nhận hai mục bên dưới trước khi chọn MP3.",
       "step1AuthorLabel": "Tác giả / ca sĩ (tùy chọn)",
       "step1AuthorAria": "Tác giả (tùy chọn)",
       "step1AuthorPlaceholder": "Tự đọc từ thẻ ID3 nếu có",

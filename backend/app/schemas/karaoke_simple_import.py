@@ -22,6 +22,7 @@ LyricsSource = Literal[
     "EMBEDDED_UNSYNCED",
     "ADMIN_TEXT",
     "GROQ_WHISPER",
+    "MATCHED_RECORDING",
     "NONE",
 ]
 FlagKind = Literal["NEEDS_REVIEW", "NEEDS_TIMING_CHECK"]
@@ -65,6 +66,7 @@ class SimpleImportResult(Contract):
     requires_lyrics_input: bool
     guidance_vi: str
     ready_to_publish: bool
+    published: bool = False
     missing_checks: list[str] = Field(default_factory=list)
     lifecycle_state: SimplePipelineLifecycleState = "UPLOADED"
     worker_online: bool = False

@@ -42,12 +42,14 @@ async def simple_import_song(
     lyrics_text: str | None = Form(default=None),
     audio_type: AudioType = Form(default="UNKNOWN"),
     bpm: float | None = Form(default=None),
+    estimated_bpm: float | None = Form(default=None, ge=30, le=240),
     auto_transcribe: bool = Form(default=True),
     enable_background_processing: bool = Form(default=True),
     source_note: str | None = Form(default=None),
     usage_note: str | None = Form(default=None),
     rights_confirmed: bool = Form(default=False),
     child_safe_confirmed: bool = Form(default=False),
+    auto_publish: bool = Form(default=False),
     actor_id: UUID = Depends(require_admin_id),
     service: KaraokeSimpleImportService = Depends(get_karaoke_simple_import_service),
 ):
@@ -91,12 +93,14 @@ async def simple_import_song(
         lyrics_text=resolved_lyrics_text,
         audio_type=resolved_audio_type,
         bpm=resolved_bpm,
+        estimated_bpm=estimated_bpm if type(estimated_bpm) in (int, float) else None,
         auto_transcribe=resolved_auto_transcribe,
         enable_background_processing=resolved_enable_bg,
         source_note=resolved_source_note,
         usage_note=resolved_usage_note,
         rights_confirmed=resolved_rights_confirmed,
         child_safe_confirmed=resolved_child_safe_confirmed,
+        auto_publish=auto_publish is True,
     )
 
 

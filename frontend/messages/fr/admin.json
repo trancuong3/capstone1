@@ -2775,6 +2775,7 @@
       "publishedDescPrefix": "La chanson",
       "publishedDescSuffix": "est disponible dans la bibliothèque Karaoké pour les niveaux {min}–{max}.",
       "addAnotherBtn": "Ajouter une autre chanson",
+      "addFromSameSourceBtn": "Ajouter une chanson de la même source",
       "goToListBtn": "Aller à la liste",
       "step1Heading": "Étape 1 — Choisir 1 fichier MP3",
       "selectedFile": "Sélectionné : {name}",
@@ -2798,7 +2799,8 @@
         "EMBEDDED_UNSYNCED": "Paroles intégrées (USLT)",
         "ADMIN_TEXT": "Paroles fournies par l'admin",
         "GROQ_WHISPER": "Transcription auto (Groq Whisper)",
-        "NONE": "Aucune parole pour l'instant"
+        "NONE": "Aucune parole pour l'instant",
+        "MATCHED_RECORDING": "Enregistrement publié correspondant"
       },
       "lifecycle": {
         "UPLOADED": "Importé instantanément (gratuit)",
@@ -2815,7 +2817,8 @@
       "suggestedTitleLabel": "Titre suggéré (fichier / tag ID3)",
       "suggestedTitleAria": "Titre suggéré",
       "suggestedTitlePlaceholder": "Laisser vide pour lire les tags ID3 automatiquement",
-      "step1OptionsSummary": "Options rapides : coller paroles / joindre .lrc / niveaux & artiste",
+      "step1OptionsSummary": "Options avant l’importation",
+      "autoPublishHint": "Pour publier automatiquement un morceau admissible, indiquez sa source et ses droits d’utilisation et confirmez les deux points avant de choisir le MP3.",
       "step1AuthorLabel": "Auteur / artiste (optionnel)",
       "step1AuthorAria": "Auteur (optionnel)",
       "step1AuthorPlaceholder": "Lu depuis l'ID3 si présent",

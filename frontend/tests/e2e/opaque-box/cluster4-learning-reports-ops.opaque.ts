@@ -2427,25 +2427,13 @@ test.describe("Cluster 4 - F-15: Karaoke Ecosystem", () => {
         buffer: makeMinimalMp3Buffer(),
       });
 
-      await page
-        .getByRole("button", { name: /Tải lên và phân tích|Tiếp tục/ })
-        .first()
-        .click();
-
       await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
       await page
-        .getByRole("button", { name: /Tiếp tục|Bước tiếp/ })
-        .first()
-        .click();
-
-      const checkboxes = page.locator('input[type="checkbox"]');
-      const count = await checkboxes.count();
-      for (let i = 0; i < count; i += 1) {
-        const box = checkboxes.nth(i);
-        if (!(await box.isChecked())) {
-          await box.check();
-        }
-      }
+        .getByLabel("Tôi xác nhận quyền sử dụng bài hát phù hợp")
+        .check();
+      await page
+        .getByLabel("Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5")
+        .check();
 
       const publishBtn = page.getByRole("button", { name: "Xuất bản ngay" });
       await expect(publishBtn).toBeEnabled();
@@ -2684,25 +2672,16 @@ test.describe("Cluster 4 - F-15: Karaoke Ecosystem", () => {
         mimeType: "audio/mpeg",
         buffer: makeMinimalMp3Buffer(),
       });
-      await page
-        .getByRole("button", { name: /Tải lên và phân tích|Tiếp tục/ })
-        .first()
-        .click();
-      await page
-        .getByRole("button", { name: /Tiếp tục|Bước tiếp/ })
-        .first()
-        .click();
-
       const publishBtn = page.getByRole("button", { name: "Xuất bản ngay" });
+      await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
       await expect(publishBtn).toBeDisabled();
-
-      const checkboxes = page.locator('input[type="checkbox"]');
-      await checkboxes.first().check();
+      await page
+        .getByLabel("Tôi xác nhận quyền sử dụng bài hát phù hợp")
+        .check();
       await expect(publishBtn).toBeDisabled();
-
-      if ((await checkboxes.count()) > 1) {
-        await checkboxes.nth(1).check();
-      }
+      await page
+        .getByLabel("Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5")
+        .check();
       await expect(publishBtn).toBeEnabled();
       assertNoUnexpectedPageErrors(errors);
     } finally {
@@ -2753,21 +2732,20 @@ test.describe("Cluster 4 - F-15: Karaoke Ecosystem", () => {
       });
       await expect(page.getByRole("alert").first()).toBeVisible();
 
+      await page
+        .getByText("Tùy chọn trước khi tải lên", { exact: true })
+        .click();
+      await page.getByLabel("Từ lớp bước 1").selectOption("5");
+      await page.getByLabel("Đến lớp bước 1").selectOption("1");
       await mp3Input.setInputFiles({
         name: "valid.mp3",
         mimeType: "audio/mpeg",
         buffer: makeMinimalMp3Buffer(),
       });
-      await page.locator("details summary").first().click();
-      const gradeSelects = page.locator("details select");
-      await gradeSelects.nth(0).selectOption("5");
-      await gradeSelects.nth(1).selectOption("1");
-      await page
-        .getByRole("button", { name: /Tải lên và phân tích|Tiếp tục/ })
-        .first()
-        .click();
 
-      await expect(page.getByRole("alert").first()).toBeVisible();
+      await expect(page.getByRole("alert").first()).toContainText(
+        "Lớp bắt đầu không được lớn hơn lớp kết thúc.",
+      );
       expect(importPostCount).toBe(0);
       assertNoUnexpectedPageErrors(errors);
     } finally {

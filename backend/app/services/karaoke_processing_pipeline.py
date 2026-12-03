@@ -11,7 +11,6 @@ from app.providers.karaoke_local_aligner_client import ALIGNMENT_MODEL, ALIGNMEN
 from app.providers.karaoke_local_aligner_client import KaraokeEngineError
 from app.schemas.karaoke import Lyrics
 from app.services.karaoke_alignment import FLAG_NAMESPACE, MAPPING_VERSION, lyric_units, map_alignment_to_lyrics
-from app.services.karaoke_melody_extractor import extract_melody_profile
 from app.services.karaoke_processing_review import fingerprint, lyrics_hashes, quality_flags
 
 
@@ -135,6 +134,8 @@ class KaraokeProcessingPipeline:
         await context.download(final_audio, "validated-output")
         melody_profile = None
         try:
+            from app.services.karaoke_melody_extractor import extract_melody_profile
+
             melody_profile = await run_in_threadpool(
                 extract_melody_profile,
                 stems.payload["vocal"],

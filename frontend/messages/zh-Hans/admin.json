@@ -2775,6 +2775,7 @@
       "publishedDescPrefix": "歌曲",
       "publishedDescSuffix": "已上架至 {min}–{max} 年级卡拉OK曲库。",
       "addAnotherBtn": "继续添加歌曲",
+      "addFromSameSourceBtn": "添加同一来源的歌曲",
       "goToListBtn": "前往歌曲列表",
       "step1Heading": "第 1 步 — 选择 1 个 MP3 文件",
       "selectedFile": "已选：{name}",
@@ -2798,7 +2799,8 @@
         "EMBEDDED_UNSYNCED": "内嵌文本歌词（USLT）",
         "ADMIN_TEXT": "管理员提供的歌词",
         "GROQ_WHISPER": "自动语音转写（Groq Whisper）",
-        "NONE": "暂无歌词"
+        "NONE": "暂无歌词",
+        "MATCHED_RECORDING": "匹配的已发布录音"
       },
       "lifecycle": {
         "UPLOADED": "已即时上传（零成本）",
@@ -2815,7 +2817,8 @@
       "suggestedTitleLabel": "建议歌曲名（读取自文件名或 ID3）",
       "suggestedTitleAria": "建议歌曲名",
       "suggestedTitlePlaceholder": "留空则由服务器自动读取 ID3 标签",
-      "step1OptionsSummary": "快捷选项：粘贴歌词 / 上传 .lrc / 年级与作者",
+      "step1OptionsSummary": "上传前选项",
+      "autoPublishHint": "要自动发布符合条件的歌曲，请在选择 MP3 前填写来源和使用权限，并确认下方两项。",
       "step1AuthorLabel": "作者 / 演唱者（可选）",
       "step1AuthorAria": "作者（可选）",
       "step1AuthorPlaceholder": "若存在 ID3 信息则自动读取",

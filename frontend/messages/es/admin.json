@@ -2775,6 +2775,7 @@
       "publishedDescPrefix": "La canción",
       "publishedDescSuffix": "ya está lista en Karaoke para los grados {min}–{max}.",
       "addAnotherBtn": "Añadir otra canción",
+      "addFromSameSourceBtn": "Añadir una canción de la misma fuente",
       "goToListBtn": "Ir a la lista",
       "step1Heading": "Paso 1 — Elegir 1 archivo MP3",
       "selectedFile": "Seleccionado: {name}",
@@ -2798,7 +2799,8 @@
         "EMBEDDED_UNSYNCED": "Letra incrustada (USLT)",
         "ADMIN_TEXT": "Letra proporcionada por admin",
         "GROQ_WHISPER": "Transcrita automáticamente (Groq Whisper)",
-        "NONE": "Aún sin letra"
+        "NONE": "Aún sin letra",
+        "MATCHED_RECORDING": "Grabación publicada coincidente"
       },
       "lifecycle": {
         "UPLOADED": "Subido al instante (sin coste)",
@@ -2815,7 +2817,8 @@
       "suggestedTitleLabel": "Título sugerido (archivo / ID3)",
       "suggestedTitleAria": "Título sugerido de la canción",
       "suggestedTitlePlaceholder": "Déjalo vacío para leer etiquetas ID3 en el servidor",
-      "step1OptionsSummary": "Opciones rápidas: pegar letra / adjuntar .lrc / grados y artista",
+      "step1OptionsSummary": "Opciones antes de subir",
+      "autoPublishHint": "Para publicar automáticamente una canción apta, indica la fuente y los derechos de uso y confirma ambos puntos antes de elegir el MP3.",
       "step1AuthorLabel": "Autor / artista (opcional)",
       "step1AuthorAria": "Autor (opcional)",
       "step1AuthorPlaceholder": "Se lee de ID3 si está disponible",

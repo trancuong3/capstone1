@@ -131,8 +131,8 @@ class KaraokeProcessingService:
                              duration_ms=draft.reference_duration_ms)
         return lyrics.model_dump(mode="json"), source, reference
 
-    async def start(self, actor, song_id, request):
-        return await self._enqueue(actor, song_id, request)
+    async def start(self, actor, song_id, request, *, auto_apply=False):
+        return await self._enqueue(actor, song_id, request, auto_apply=auto_apply)
 
     async def retry(self, actor, song_id, job_id, request):
         return await self._enqueue(actor, song_id, request, retry_id=job_id)
@@ -161,13 +161,14 @@ class KaraokeProcessingService:
                 fail(422, "POSSIBLE_CHARGE_ACK_REQUIRED")
         elif previous.retry_policy in {"NONE", "NEEDS_INPUT_CHANGE"}:
             fail(422, "INPUT_CHANGE_REQUIRED")
-        return previous.mode, previous.source_kind
+        return previous
 
-    async def _enqueue(self, actor, song_id, request, retry_id=None):
+    async def _enqueue(self, actor, song_id, request, retry_id=None, *, auto_apply=False):
         self.replayed = False
         request_hash = fingerprint({
             "request": request.model_dump(mode="json", exclude={"idempotency_key"}),
             "retry_of_job_id": retry_id,
+            **({"auto_apply": True} if auto_apply else {}),
         })
         async with self.repository.read():
             state = await self._state(actor, song_id)
@@ -176,8 +177,8 @@ class KaraokeProcessingService:
                 return replay
             self._draft(state, request)
             self._enabled()
-            mode, source_kind = ((request.mode, request.source_kind) if retry_id is None
-                                else await self._retry_source(state, retry_id, request))
+            origin = await self._retry_source(state, retry_id, request) if retry_id else request
+            mode, source_kind = origin.mode, origin.source_kind
             lyrics, source, reference = await self._source(state, mode, source_kind)
             initial = state.snapshot()
         await self._verified(song_id, source["path"], source["sha256"],
@@ -202,7 +203,8 @@ class KaraokeProcessingService:
                 self.repository.stale(active)
                 await self.repository.db.flush()
             if retry_id:
-                await self._retry_source(state, retry_id, request, lock=True)
+                previous = await self._retry_source(state, retry_id, request, lock=True)
+                auto_apply = (previous.provenance or {}).get("simple_auto_apply") is True
             day = utcnow().astimezone(timezone.utc).date()
             if not await self.repository.quota_available(actor, source["duration_ms"], self.config, day):
                 fail(429, "PROCESSING_LIMIT_REACHED")
@@ -229,6 +231,8 @@ class KaraokeProcessingService:
                 "lyrics_snapshot_sha256": snapshot_hash, "source": source, "reference": reference,
                 "mode": mode, "source_kind": source_kind,
             })
+            if auto_apply:
+                values["provenance"] = {"simple_auto_apply": True}
             job = await self.repository.enqueue(values)
             result = self._dto(state, job)
         return result
@@ -335,49 +339,83 @@ class KaraokeProcessingService:
                 self.repository.stale(job)
                 stale = True
             else:
-                draft = state.draft
-                draft.audio_path, draft.audio_sha256 = job.result_audio_path, job.result_audio_sha256
-                draft.audio_size_bytes, draft.duration_ms = job.result_audio_size_bytes, job.result_duration_ms
-                draft.lyrics = deepcopy(job.result_lyrics)
-                errors = [i for i in content_issues(draft, require_binding=False) if i.field in {"audio", "lyrics"}]
-                draft.timed_audio_sha256 = None if errors else draft.audio_sha256
-                draft.requires_processing_review, draft.origin_job_id = True, job.id
-                clear_review(draft)
-                draft.updated_at = utcnow()
-                await self.repository.songs.bump(state.song, request.expected_revision)
-                job.status, job.applied_revision = "APPLIED", state.song.revision
-                job.applied_at = job.updated_at = utcnow()
-                melody_profile = (
-                    job.provenance.get("melody_profile")
-                    if isinstance(job.provenance, dict)
-                    else None
-                )
-                if isinstance(melody_profile, dict) and hasattr(self.repository, "db"):
-                    from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
-                    from app.services.karaoke_melody_extractor import build_musical_profile_payload
-
-                    try:
-                        practice_repo = KaraokePracticeRepository(self.repository.db)
-                        payload_json = build_musical_profile_payload(
-                            melody_profile, draft.lyrics if isinstance(draft.lyrics, dict) else None
-                        )
-                        await practice_repo.upsert_musical_profile(
-                            draft.id,
-                            bpm=payload_json.get("bpm"),
-                            audio_type="DUAL_TRACK",
-                            has_pitch_contour=bool(payload_json.get("pitch_contour")),
-                            has_beat_grid=bool(payload_json.get("beat_grid_ms")),
-                            source_method="AUDIO_DSP",
-                            profile_json=payload_json,
-                        )
-                        await practice_repo.save_version_melody_profile(draft.id, melody_profile)
-                    except Exception:
-                        # Non-fatal: aligned lyrics & audio remain applied cleanly.
-                        pass
+                await self._apply_locked(state, job)
                 result = await self.songs._detail(state)
         if stale:
             fail(409, "STALE_INPUT")
         return result
+
+    async def finish_worker_result(self, claimed, result):
+        """Finish a lease and optionally apply the verified output in the same transaction."""
+        opted_in = (getattr(claimed, "provenance", None) or {}).get("simple_auto_apply") is True
+        if not opted_in:
+            return await self.repository.finish(
+                claimed.id, claimed.lease_token, status=result.status, result=result.values
+            )
+
+        # Match admission/cancel lock order. An edit or lease loss between output
+        # verification and commit must never replace a newer draft.
+        state = await self.repository.songs.state(claimed.song_id, lock=True)
+        job = await self.repository.locked_running(claimed.id, claimed.lease_token)
+        if job is None:
+            return False
+        if state is None or not snapshot_matches(state, job):
+            self.repository.stale(job)
+            return False
+        values = {**result.values, "provenance": {
+            **result.values["provenance"], "simple_auto_apply": True,
+        }}
+        lyrics = Lyrics.model_validate(values["result_lyrics"])
+        if lyrics.format_version != 2 or lyrics_hashes(lyrics.model_dump(mode="json"))[0] != job.lyrics_text_sha256:
+            fail(422, "INVALID_PROVIDER_RESULT")
+        if not await self.repository.finish(
+            claimed.id, claimed.lease_token, status=result.status, result=values
+        ):
+            return False
+        await self._apply_locked(state, job)
+        return True
+
+    async def _apply_locked(self, state, job):
+        """Copy a verified result onto its locked, fingerprint-matched draft."""
+        draft = state.draft
+        draft.audio_path, draft.audio_sha256 = job.result_audio_path, job.result_audio_sha256
+        draft.audio_size_bytes, draft.duration_ms = job.result_audio_size_bytes, job.result_duration_ms
+        draft.lyrics = deepcopy(job.result_lyrics)
+        errors = [i for i in content_issues(draft, require_binding=False) if i.field in {"audio", "lyrics"}]
+        draft.timed_audio_sha256 = None if errors else draft.audio_sha256
+        draft.requires_processing_review, draft.origin_job_id = True, job.id
+        clear_review(draft)
+        draft.updated_at = utcnow()
+        await self.repository.songs.bump(state.song, job.base_revision)
+        job.status, job.applied_revision = "APPLIED", state.song.revision
+        job.applied_at = job.updated_at = utcnow()
+        melody_profile = (
+            job.provenance.get("melody_profile")
+            if isinstance(job.provenance, dict)
+            else None
+        )
+        if isinstance(melody_profile, dict) and hasattr(self.repository, "db"):
+            try:
+                from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
+                from app.services.karaoke_melody_extractor import build_musical_profile_payload
+
+                practice_repo = KaraokePracticeRepository(self.repository.db)
+                payload_json = build_musical_profile_payload(
+                    melody_profile, draft.lyrics if isinstance(draft.lyrics, dict) else None
+                )
+                await practice_repo.upsert_musical_profile(
+                    draft.id,
+                    bpm=payload_json.get("bpm"),
+                    audio_type="DUAL_TRACK",
+                    has_pitch_contour=bool(payload_json.get("pitch_contour")),
+                    has_beat_grid=bool(payload_json.get("beat_grid_ms")),
+                    source_method="AUDIO_DSP",
+                    profile_json=payload_json,
+                )
+                await practice_repo.save_version_melody_profile(draft.id, melody_profile)
+            except Exception:
+                # Non-fatal: aligned lyrics & audio remain applied cleanly.
+                pass
 
     async def _reference(self, state):
         draft = state.draft

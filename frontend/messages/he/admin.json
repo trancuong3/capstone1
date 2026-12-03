@@ -2775,6 +2775,7 @@
       "publishedDescPrefix": "השיר",
       "publishedDescSuffix": "זמין כעת בספריית הקריוקי לכיתות {min}–{max}.",
       "addAnotherBtn": "הוסף שיר נוסף",
+      "addFromSameSourceBtn": "הוספת שיר מאותו מקור",
       "goToListBtn": "עבור לרשימת השירים",
       "step1Heading": "שלב 1 — בחר קובץ MP3 אחד",
       "selectedFile": "נבחר: {name}",
@@ -2798,7 +2799,8 @@
         "EMBEDDED_UNSYNCED": "מילים מוטמעות (USLT)",
         "ADMIN_TEXT": "מילים שסופקו ע״י המנהל",
         "GROQ_WHISPER": "תמלול אוטומטי (Groq Whisper)",
-        "NONE": "אין מילים עדיין"
+        "NONE": "אין מילים עדיין",
+        "MATCHED_RECORDING": "הקלטה שפורסמה תואמת"
       },
       "lifecycle": {
         "UPLOADED": "הועלה מיידית (ללא עלות)",
@@ -2815,7 +2817,8 @@
       "suggestedTitleLabel": "שם שיר מוצע (מהקובץ / ID3)",
       "suggestedTitleAria": "שם שיר מוצע",
       "suggestedTitlePlaceholder": "השאר ריק כדי שהשרת יקרא תגיות ID3",
-      "step1OptionsSummary": "אפשרויות מהירות: הדבקת מילים / קובץ .lrc / כיתות ואמן",
+      "step1OptionsSummary": "אפשרויות לפני ההעלאה",
+      "autoPublishHint": "כדי לפרסם אוטומטית שיר שעומד בתנאים, יש להזין מקור וזכויות שימוש ולאשר את שני הסעיפים לפני בחירת קובץ ה־MP3.",
       "step1AuthorLabel": "מחבר / אמן (אופציונלי)",
       "step1AuthorAria": "מחבר (אופציונלי)",
       "step1AuthorPlaceholder": "נקרא אוטומטית מ-ID3 אם קיים",

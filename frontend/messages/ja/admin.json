@@ -2775,6 +2775,7 @@
       "publishedDescPrefix": "曲「",
       "publishedDescSuffix": "」が {min}〜{max}年生向けカラオケライブラリに公開されました。",
       "addAnotherBtn": "別の曲を追加",
+      "addFromSameSourceBtn": "同じ提供元の曲を追加",
       "goToListBtn": "曲一覧へ",
       "step1Heading": "ステップ1 — MP3ファイルを1つ選択",
       "selectedFile": "選択済み：{name}",
@@ -2798,7 +2799,8 @@
         "EMBEDDED_UNSYNCED": "埋め込み歌詞（USLT）",
         "ADMIN_TEXT": "管理者入力の歌詞",
         "GROQ_WHISPER": "自動文字起こし（Groq Whisper）",
-        "NONE": "歌詞なし"
+        "NONE": "歌詞なし",
+        "MATCHED_RECORDING": "一致する公開済み録音"
       },
       "lifecycle": {
         "UPLOADED": "即時アップロード完了（無料）",
@@ -2815,7 +2817,8 @@
       "suggestedTitleLabel": "曲名候補（ファイル名 / ID3タグから取得）",
       "suggestedTitleAria": "曲名候補",
       "suggestedTitlePlaceholder": "空欄の場合はサーバーがID3タグを読み取ります",
-      "step1OptionsSummary": "かんたん設定：歌詞貼り付け / .lrc / 学年・作者",
+      "step1OptionsSummary": "アップロード前の設定",
+      "autoPublishHint": "条件を満たす曲を自動公開するには、MP3 を選ぶ前に出典と利用権を入力し、以下の2項目を確認してください。",
       "step1AuthorLabel": "作者 / アーティスト（任意）",
       "step1AuthorAria": "作者（任意）",
       "step1AuthorPlaceholder": "ID3タグにあれば自動で読み込みます",

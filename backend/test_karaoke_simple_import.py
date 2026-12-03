@@ -1,20 +1,25 @@
 """Tests for Admin Karaoke One-File Simple Mode (ID3v2, LRC, Groq Whisper, Safe Publish)."""
 import os
+import asyncio
 
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@127.0.0.1:1/test")
 os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from email.parser import BytesParser
+from email.policy import default as email_policy
 from io import BytesIO
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from mutagen.id3 import APIC, ID3, SYLT, TCOM, TIT2, TPE1, USLT
+from mutagen.id3 import APIC, ID3, SYLT, TBPM, TCOM, TIT2, TPE1, USLT
 from PIL import Image
 
 from app.api.deps import require_admin_id
@@ -37,7 +42,9 @@ from app.services.karaoke_simple_import_service import (
     map_whisper_verbose_json,
     resolve_simple_lifecycle_state,
     transcribe_with_groq_whisper,
+    verify_imported_lyrics,
 )
+from app.services.karaoke_processing_review import fingerprint
 from test_karaoke import ADMIN, MemoryRepository, MemoryStorage, PARENT, mp3_fixture
 
 
@@ -47,11 +54,16 @@ def _png_bytes(width: int = 32, height: int = 32) -> bytes:
     return buf.getvalue()
 
 
+async def _recognized_embedded_fixture(audio_bytes, filename, duration_ms):
+    return extract_mp3_metadata(audio_bytes, filename)["synced_lyrics"], []
+
+
 def _mp3_with_id3(
     *,
     frames: int = 200,
     title: str | None = None,
     artist: str | None = None,
+    bpm: str | None = None,
     composer: str | None = None,
     cover_bytes: bytes | None = None,
     cover_mime: str = "image/png",
@@ -60,6 +72,8 @@ def _mp3_with_id3(
 ) -> bytes:
     raw_mp3 = mp3_fixture(frames=frames)
     tags = ID3()
+    if bpm is not None:
+        tags.add(TBPM(encoding=3, text=[bpm]))
     if title is not None:
         tags.add(TIT2(encoding=3, text=[title]))
     if artist is not None:
@@ -150,7 +164,7 @@ class Mp3MetadataAndLrcTests(unittest.TestCase):
             uslt_text=lrc,
         )
         meta = extract_mp3_metadata(data, "03_Bac_Kim_Thang_[HQ].mp3")
-        self.assertEqual(meta["title"], "Bac Kim Thang")
+        self.assertEqual(meta["title"], "Bắc Kim Thang")
         self.assertEqual(meta["author"], "Dân ca Nam Bộ")
         # Corrupt APIC must be ignored safely without failing MP3 import.
         self.assertIsNone(meta["cover_bytes"])
@@ -162,6 +176,14 @@ class Mp3MetadataAndLrcTests(unittest.TestCase):
         self.assertEqual(len(synced["lines"]), 2)
         self.assertEqual(synced["lines"][0]["start_ms"], 500)
         self.assertEqual(synced["lines"][1]["start_ms"], 3200)
+
+    def test_lrc_artist_and_tempo_belong_to_the_uploaded_recording(self):
+        data = _mp3_with_id3(
+            bpm="114", uslt_text="[ti:Đi học]\n[ar:Bùi Đình Thảo]\n[00:01.00]Hôm qua em tới trường"
+        )
+        meta = extract_mp3_metadata(data, "track_001.mp3")
+        self.assertEqual((meta["title"], meta["author"], meta["bpm"]), ("Đi học", "Bùi Đình Thảo", 114))
+        self.assertIsNone(extract_mp3_metadata(_mp3_with_id3(bpm="NaN"))["bpm"])
 
     def test_parse_lrc_text_returns_syllable_timed_lyrics_with_honest_confidence(self):
         lrc = (
@@ -187,6 +209,50 @@ class Mp3MetadataAndLrcTests(unittest.TestCase):
 
 
 class WhisperMappingTests(unittest.IsolatedAsyncioTestCase):
+    def test_supplied_lyrics_require_matching_words_at_the_correct_time(self):
+        lyrics = {"format_version": 1, "lines": [
+            {"id": str(uuid4()), "text": "Bé đi học", "start_ms": 0, "end_ms": 3000},
+            {"id": str(uuid4()), "text": "Em yêu trường", "start_ms": 6000, "end_ms": 9000},
+        ]}
+        self.assertEqual(verify_imported_lyrics(lyrics, lyrics), [])
+        self.assertEqual(len(verify_imported_lyrics(lyrics, None)), 2)
+        recognized = {"lines": [
+            {**lyrics["lines"][0], "start_ms": 6000, "end_ms": 9000},
+            {**lyrics["lines"][1], "start_ms": 0, "end_ms": 3000},
+        ]}
+        self.assertEqual(len(verify_imported_lyrics(lyrics, recognized)), 2)
+        self.assertEqual(len(verify_imported_lyrics(
+            lyrics, lyrics, frozenset([lyrics["lines"][0]["id"]]),
+        )), 1)
+
+    async def test_transient_provider_response_is_retried_once(self):
+        attempts = []
+        def respond(request):
+            attempts.append(request)
+            if len(attempts) == 1:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"segments": [{"start": 0, "end": 2, "text": "Bé hát"}]})
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-only", "KARAOKE_ADMIN_GROQ_LYRICS_ENABLED": "true"}):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+                result = await transcribe_with_groq_whisper(b"mp3", "sample.mp3", 2000, http_client=client)
+        self.assertIsNotNone(result)
+        self.assertEqual(len(attempts), 2)
+
+    def test_confident_promotional_hallucination_is_not_used_as_song_lyrics(self):
+        payload = {"segments": [
+            {"start": start, "end": start + 29.98,
+             "text": "Hãy subscribe cho kênh để không bỏ lỡ những video hấp dẫn",
+             "avg_logprob": -0.05, "no_speech_prob": 0}
+            for start in (0, 30, 60)
+        ]}
+        lyrics, flags = map_whisper_verbose_json(payload, 90000)
+        self.assertEqual(lyrics["lines"], [])
+        self.assertEqual(flags, [])
+        # An ordinary lyric about school registration remains available.
+        payload["segments"].append({"start": 0, "end": 3, "text": "Em đăng ký học hát"})
+        lyrics, _ = map_whisper_verbose_json(payload, 90000)
+        self.assertEqual([line["text"] for line in lyrics["lines"]], ["Em đăng ký học hát"])
+
     async def test_groq_whisper_maps_words_and_flags_low_confidence_segments(self):
         mock_payload = {
             "text": "Cháu lên ba\nĐoạn hát hơi nhỏ\nTiếng ồn nền",
@@ -223,14 +289,25 @@ class WhisperMappingTests(unittest.IsolatedAsyncioTestCase):
             ],
         }
 
-        class FakeResponse:
-            status_code = 200
+        audio = mp3_fixture(frames=240)
+        requests = []
 
-            def json(self):
-                return mock_payload
-
-        fake_client = AsyncMock()
-        fake_client.post = AsyncMock(return_value=FakeResponse())
+        async def receive(request):
+            requests.append(request)
+            content_type = request.headers["content-type"].encode()
+            message = BytesParser(policy=email_policy).parsebytes(
+                b"Content-Type: " + content_type + b"\r\n\r\n" + await request.aread()
+            )
+            parts = list(message.iter_parts())
+            granularities = [
+                part.get_payload(decode=True) for part in parts
+                if part.get_param("name", header="content-disposition") == "timestamp_granularities[]"
+            ]
+            self.assertCountEqual(granularities, [b"segment", b"word"])
+            file_part = next(part for part in parts if part.get_filename())
+            self.assertEqual(file_part.get_filename(), "song.mp3")
+            self.assertEqual(file_part.get_payload(decode=True), audio)
+            return httpx.Response(200, json=mock_payload)
 
         with patch.dict(
             os.environ,
@@ -240,12 +317,10 @@ class WhisperMappingTests(unittest.IsolatedAsyncioTestCase):
             },
             clear=False,
         ):
-            result = await transcribe_with_groq_whisper(
-                mp3_fixture(frames=240),
-                "song.mp3",
-                6200,
-                http_client=fake_client,
-            )
+            async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as client:
+                result = await transcribe_with_groq_whisper(
+                    audio, "song.mp3", 6200, http_client=client
+                )
 
         self.assertIsNotNone(result)
         lyrics_dict, flagged = result
@@ -262,8 +337,8 @@ class WhisperMappingTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(flagged[1].no_speech_prob, 0.68)
 
         # Verify request hit Groq OpenAI-compatible transcriptions endpoint.
-        call_args = fake_client.post.call_args
-        self.assertIn("api.groq.com/openai/v1/audio/transcriptions", call_args.args[0])
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].url.path, "/openai/v1/audio/transcriptions")
 
     def test_map_whisper_handles_overlapping_segments_without_timing_errors(self):
         payload = {
@@ -273,9 +348,21 @@ class WhisperMappingTests(unittest.IsolatedAsyncioTestCase):
             ]
         }
         lyrics_dict, flagged = map_whisper_verbose_json(payload, 3500)
-        self.assertEqual(flagged, [])
+        self.assertEqual([f.flag for f in flagged], ["NEEDS_TIMING_CHECK"] * 2)
         validated = Lyrics.model_validate(lyrics_dict)
         self.assertEqual(timing_issues(validated, 3500), [])
+
+    def test_partial_word_and_invalid_timestamps_require_review(self):
+        payload = {"segments": [{
+            "start": 0, "end": 4, "text": "ba mẹ", "words": [
+                {"word": "ban", "start": 1.5, "end": 2.2},
+                None, {"word": "mẹ", "start": "bad", "end": float("nan")},
+            ],
+        }]}
+        lyrics, flagged = map_whisper_verbose_json(payload, 4000)
+        self.assertEqual([flag.flag for flag in flagged], ["NEEDS_TIMING_CHECK"])
+        self.assertEqual(lyrics["lines"][0]["syllables"][0]["start_ms"], 0)
+        self.assertEqual(timing_issues(Lyrics.model_validate(lyrics), 4000), [])
 
 
 class FakeProcessingRepo:
@@ -352,7 +439,7 @@ class FakeProcessingService:
             quality_flags=[],
         )
 
-    async def start(self, actor_id, song_id, req):
+    async def start(self, actor_id, song_id, req, *, auto_apply=False):
         intent_key = (song_id, req.draft_version_id, req.idempotency_key)
         if intent_key in self._intents:
             self.replayed = True
@@ -384,7 +471,7 @@ class FakeProcessingService:
             applied_revision=None,
             safe_error_code=None,
             retry_policy="SAFE_RETRY",
-            provenance={"pitch_contour": [{"t_ms": 500, "midi": 64.0}]},
+            provenance={"simple_auto_apply": auto_apply, "pitch_contour": [{"t_ms": 500, "midi": 64.0}]},
             lyrics_result=state.draft.lyrics,
             result_audio_duration_ms=state.draft.duration_ms,
             input_duration_ms=state.draft.duration_ms,
@@ -441,7 +528,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         service = KaraokeSimpleImportService(
             repo,
             storage,
-            transcriber=transcriber,
+            transcriber=transcriber or AsyncMock(return_value=None),
             processing_service=processing_service,
             processing_config=processing_config,
             worker_online_probe=worker_online_probe,
@@ -457,6 +544,26 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
 
         app.dependency_overrides[get_karaoke_simple_import_service] = _override_service
         return TestClient(app), repo, storage, service
+
+    def test_failed_storage_and_commit_leave_no_song_or_partial_media(self):
+        mp3 = _mp3_with_id3(cover_bytes=_png_bytes(), uslt_text="Bé hát")
+        for failure in ("cover", "commit"):
+            with self.subTest(failure=failure):
+                client, repo, storage, _ = self._build_client()
+                def fail_after_upload():
+                    if failure == "cover" and len(storage.objects) == 2:
+                        raise HTTPException(503, "Storage timeout")
+                storage.on_upload = fail_after_upload
+                repo.fail_commit = failure == "commit"
+                with TestClient(client.app, raise_server_exceptions=False) as http:
+                    response = http.post(
+                        "/api/v1/karaoke/admin/songs/simple-import",
+                        files={"audio": ("audio.mp3", mp3, "audio/mpeg")},
+                    )
+                self.assertGreaterEqual(response.status_code, 500)
+                self.assertEqual(repo.songs, {})
+                self.assertEqual(repo.versions, {})
+                self.assertEqual(storage.objects, {})
 
     def test_simple_import_embedded_id3_cover_and_sylt_then_safe_publish(self):
         client, _, storage, _ = self._build_client()
@@ -483,7 +590,8 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         self.assertTrue(body["has_cover"])
         self.assertEqual(body["lyrics_source"], "EMBEDDED_SYNCED")
         self.assertEqual(body["lyrics_line_count"], 2)
-        self.assertEqual(body["flagged_lines"], [])
+        self.assertEqual(len(body["flagged_lines"]), 2)
+        self.assertTrue(all(line["flag"] == "NEEDS_REVIEW" for line in body["flagged_lines"]))
         self.assertFalse(body["requires_lyrics_input"])
         self.assertFalse(body["ready_to_publish"])
         self.assertIn("RIGHTS_CONFIRMATION_REQUIRED", body["missing_checks"])
@@ -590,6 +698,117 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         )
         self.assertEqual(blocked.status_code, 422)
 
+    def test_automatic_publication_requires_trusted_timing_notes_and_confirmations(self):
+        client, _, _, _ = self._build_client(
+            worker_online_probe=lambda: False, transcriber=_recognized_embedded_fixture,
+        )
+        synced = _mp3_with_id3(
+            frames=240, title="Con cò", sylt_entries=[("Con cò", 300), ("Đi chơi", 2600)]
+        )
+        consent = {"auto_publish": "true", "rights_confirmed": "true",
+                   "child_safe_confirmed": "true", "source_note": "Thư viện trường",
+                   "usage_note": "Dùng cho lớp 1"}
+        for audio, overrides, expected in [
+            (synced, {}, True),
+            (synced, {"auto_publish": "false"}, False),
+            (synced, {"rights_confirmed": "false"}, False),
+            (synced, {"child_safe_confirmed": "false"}, False),
+            (synced, {"source_note": ""}, False),
+            (synced, {"usage_note": ""}, False),
+            (mp3_fixture(frames=240), {"lyrics_text": "Con cò\nĐi chơi"}, False),
+            (_mp3_with_id3(sylt_entries=[("Con cò", 120000)]), {}, False),
+            (mp3_fixture(frames=240), {"lyrics_text": "[02:00.00]Con cò"}, False),
+        ]:
+            with self.subTest(overrides=overrides):
+                response = client.post(
+                    "/api/v1/karaoke/admin/songs/simple-import",
+                    files={"audio": ("con-co.mp3", audio, "audio/mpeg")},
+                    data={**consent, **overrides},
+                )
+                self.assertEqual(response.status_code, 201, response.text)
+                body = response.json()
+                self.assertEqual(body["published"], expected)
+                self.assertEqual(body["song"]["published"] is not None, expected)
+                self.assertEqual(body["song"]["draft"] is None, expected)
+
+    def test_browser_estimate_is_only_used_when_bpm_is_missing(self):
+        client, _, _, _ = self._build_client(worker_online_probe=lambda: False)
+        for tag, explicit, expected in [("108", None, 108), (None, None, 96), ("108", "120", 120)]:
+            response = client.post(
+                "/api/v1/karaoke/admin/songs/simple-import",
+                files={"audio": ("track.mp3", _mp3_with_id3(bpm=tag, uslt_text="Bé hát"), "audio/mpeg")},
+                data={"estimated_bpm": "96", **({"bpm": explicit} if explicit else {})},
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            self.assertEqual(response.json()["bpm"], expected)
+
+    def test_exact_recording_recovers_published_lyrics_without_copying_consent(self):
+        transcriber = AsyncMock(return_value=None)
+        client, _, _, _ = self._build_client(
+            transcriber=transcriber, worker_online_probe=lambda: False,
+        )
+        audio = mp3_fixture(frames=240)
+        first = client.post(
+            "/api/v1/karaoke/admin/songs/simple-import",
+            files={"audio": ("recording.mp3", audio, "audio/mpeg")},
+            data={"title": "Bài của bé", "lyrics_text": "[00:00.50]Bé đi học",
+                  "auto_publish": "true", "rights_confirmed": "true",
+                  "child_safe_confirmed": "true", "source_note": "Thư viện",
+                  "usage_note": "Lớp một", "audio_type": "INSTRUMENTAL_ONLY"},
+        )
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertTrue(first.json()["published"])
+        second = client.post(
+            "/api/v1/karaoke/admin/songs/simple-import",
+            files={"audio": ("unknown.mp3", audio, "audio/mpeg")},
+        )
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(second.json()["lyrics_source"], "MATCHED_RECORDING")
+        self.assertEqual(second.json()["title"], "Bài của bé")
+        self.assertFalse(second.json()["published"])
+        self.assertIn("RIGHTS_CONFIRMATION_REQUIRED", second.json()["missing_checks"])
+        self.assertEqual(second.json()["song"]["draft"]["source_note"], "")
+        transcriber.assert_not_called()
+        third = client.post(
+            "/api/v1/karaoke/admin/songs/simple-import",
+            files={"audio": ("unknown.mp3", mp3_fixture(frames=241), "audio/mpeg")},
+        )
+        self.assertEqual(third.status_code, 201, third.text)
+        self.assertEqual(third.json()["lyrics_source"], "NONE")
+        transcriber.assert_awaited_once()
+
+    def test_handoff_or_publish_failure_returns_the_committed_draft(self):
+        audio = _mp3_with_id3(
+            frames=240, title="Con cò", sylt_entries=[("Con cò", 300), ("Đi chơi", 2600)]
+        )
+        for stage, expected_check in [
+            ("queue", "PROCESSING_UNAVAILABLE"), ("publish", "PUBLISH_UNAVAILABLE")
+        ]:
+            with self.subTest(stage=stage):
+                client, repo, _, service = self._build_client(
+                    transcriber=_recognized_embedded_fixture,
+                    worker_online_probe=lambda: stage == "queue",
+                    processing_service=SimpleNamespace(
+                        repository=None, start=AsyncMock(side_effect=HTTPException(503))
+                    ),
+                )
+                with patch.object(service, "simple_publish", side_effect=HTTPException(503)) as publish:
+                    response = client.post(
+                        "/api/v1/karaoke/admin/songs/simple-import",
+                        files={"audio": ("con-co.mp3", audio, "audio/mpeg")},
+                        data={"auto_publish": "true", "enable_background_processing": "true",
+                              "rights_confirmed": "true", "child_safe_confirmed": "true",
+                              "source_note": "Thư viện trường", "usage_note": "Dùng cho lớp 1"},
+                    )
+                self.assertEqual(response.status_code, 201, response.text)
+                body = response.json()
+                self.assertEqual(len(repo.songs), 1)
+                self.assertFalse(body["published"])
+                self.assertFalse(body["ready_to_publish"])
+                self.assertEqual(body["song"]["draft"]["id"], body["version_id"])
+                self.assertIn(expected_check, body["missing_checks"])
+                self.assertEqual(publish.await_count, int(stage == "publish"))
+
     def test_simple_import_groq_whisper_flags_low_confidence_for_review(self):
         async def fake_transcriber(audio_bytes, filename, duration_ms):
             return map_whisper_verbose_json(
@@ -625,9 +844,10 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         body = resp.json()
         self.assertEqual(body["lyrics_source"], "GROQ_WHISPER")
         self.assertEqual(body["lyrics_line_count"], 2)
-        self.assertEqual(len(body["flagged_lines"]), 1)
-        self.assertEqual(body["flagged_lines"][0]["flag"], "NEEDS_REVIEW")
-        self.assertEqual(body["flagged_lines"][0]["line_index"], 1)
+        self.assertEqual(
+            [(line["line_index"], line["flag"]) for line in body["flagged_lines"]],
+            [(0, "NEEDS_TIMING_CHECK"), (1, "NEEDS_REVIEW")],
+        )
 
     def test_simple_import_plain_lyrics_flags_timing_check_and_rejects_non_admin(self):
         # Non-admin actor is rejected with 403.
@@ -689,6 +909,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         from uuid import UUID as _UUID
 
         job_obj = proc.repository.jobs[_UUID(job_id)]
+        self.assertTrue(job_obj.provenance["simple_auto_apply"])
 
         # Initial poll -> QUEUED + beat grid/BPM derived from lyrics
         status_queued = client.get(f"/api/v1/karaoke/admin/songs/{song_id}/simple-processing")
@@ -767,7 +988,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         d1 = resp_opt_out.json()
         self.assertFalse(d1["processing_queued"])
         self.assertIsNone(d1["processing_job_id"])
-        self.assertEqual(d1["lifecycle_state"], "READY_FOR_REVIEW")
+        self.assertEqual(d1["lifecycle_state"], "NEEDS_REVIEW")
 
         resp_inst = client.post(
             "/api/v1/karaoke/admin/songs/simple-import",
@@ -977,7 +1198,7 @@ class SimplePipelineLifecycleUnitTests(unittest.TestCase):
         svc_off = KaraokeSimpleImportService(
             repo, storage, processing_config=KaraokeProcessingConfig(enabled=False)
         )
-        self.assertFalse(svc_off.is_worker_online())
+        self.assertFalse(asyncio.run(svc_off.is_worker_online()))
 
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -1010,9 +1231,38 @@ class SimplePipelineLifecycleUnitTests(unittest.TestCase):
             self.assertTrue(cfg_on.configured)
             svc_on = KaraokeSimpleImportService(repo, storage, processing_config=cfg_on)
             with patch.dict("os.environ", {"KARAOKE_PROCESSING_WORKER_ONLINE": "false"}):
-                self.assertFalse(svc_on.is_worker_online())
+                self.assertFalse(asyncio.run(svc_on.is_worker_online()))
             with patch.dict("os.environ", {"KARAOKE_PROCESSING_WORKER_ONLINE": "true"}):
-                self.assertTrue(svc_on.is_worker_online())
+                self.assertTrue(asyncio.run(svc_on.is_worker_online()))
+
+    def test_worker_liveness_requires_recent_heartbeat_for_this_pipeline(self):
+        repo = MemoryRepository()
+        repo.db = object()
+        config = SimpleNamespace(enabled=True, configured=True, heartbeat_seconds=20,
+                                 pipeline_version="local-v5")
+        service = KaraokeSimpleImportService(repo, MemoryStorage(repo), processing_config=config)
+        now = datetime.now(timezone.utc)
+        source = fingerprint(config.pipeline_version)
+        cases = [
+            (now, source, None, True),
+            (now - timedelta(seconds=61), source, None, False),
+            (now + timedelta(minutes=1), source, None, False),
+            (now, fingerprint("old-version"), None, False),
+            (now, source, "WORKER_UNAVAILABLE", False),
+            (None, source, None, False),
+        ]
+        with patch.dict("os.environ", {"KARAOKE_PROCESSING_WORKER_ONLINE": ""}), patch(
+            "app.services.karaoke_simple_import_service.get_worker_telemetry", return_value={}
+        ):
+            for timestamp, version, error, expected in cases:
+                with self.subTest(timestamp=timestamp, version=version, error=error), patch(
+                    "app.services.karaoke_simple_import_service.read_persisted_worker_heartbeats",
+                    new=AsyncMock(return_value={"karaoke_processing": {
+                        "last_success_at": timestamp.isoformat() if timestamp else None,
+                        "last_source": version, "last_error_code": error,
+                    }}),
+                ):
+                    self.assertEqual(asyncio.run(service.is_worker_online()), expected)
 
 
 if __name__ == "__main__":

@@ -67,7 +67,6 @@ const MEMORY_ATTEMPT_RECALL_ID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc2";
 const MEMORY_ATTEMPT_CREATIVE_ID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc3";
 
 const KARAOKE_SESSION_ID = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
-const SIMPLE_JOB_ID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
 
 const CORS_HEADERS = {
   "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
@@ -1530,6 +1529,8 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   const demoDir = path.resolve(process.cwd(), "..", "docs", "karaoke-demo");
   const demoMp3 = readFileSync(path.join(demoDir, "ngoi-sao-nho.mp3"));
   const baseDetail = songDetail();
+  let imports = 0;
+  let publishes = 0;
   const lyrics2Lines = {
     format_version: 2 as const,
     lines: [
@@ -1665,6 +1666,20 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
         url.pathname === "/karaoke/admin/songs/simple-import" &&
         req.method() === "POST"
       ) {
+        imports++;
+        const form = await new Response(
+          new Uint8Array(req.postDataBuffer() ?? []),
+          {
+            headers: { "content-type": req.headers()["content-type"] },
+          },
+        ).formData();
+        const audio = form.get("audio");
+        expect(audio).toBeInstanceOf(File);
+        expect((audio as File).name).toBe("01 - Ngoi Sao Nho (Official).mp3");
+        expect((audio as File).size).toBe(demoMp3.length);
+        expect(form.get("title")).toBeNull();
+        expect(form.get("rights_confirmed")).toBe("false");
+        expect(form.get("child_safe_confirmed")).toBe("false");
         await respondJson(route, {
           song_id: songId,
           version_id: versionId,
@@ -1705,7 +1720,7 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
           lifecycle_state: "UPLOADED",
           worker_online: true,
           processing_queued: false,
-          processing_job_id: SIMPLE_JOB_ID,
+          processing_job_id: null,
           processing_notice: "Sẵn sàng kiểm tra nhanh và xuất bản tức thì.",
           song: baseDetail,
         });
@@ -1725,6 +1740,7 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
         return;
       }
       if (url.pathname === `/karaoke/admin/songs/${songId}/simple-publish`) {
+        publishes++;
         const body = req.postDataJSON() as {
           rights_confirmed: boolean;
           child_safe_confirmed: boolean;
@@ -1767,18 +1783,12 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
     page.getByRole("heading", { name: "Thêm nhanh 1 file MP3" }),
   ).toBeVisible();
 
-  // Upload 1 MP3 file -> auto title extraction & client audio classification
+  // Selecting the file starts import and preserves the embedded title.
   await page.getByLabel("Chọn file nhạc MP3").setInputFiles({
     name: "01 - Ngoi Sao Nho (Official).mp3",
     mimeType: "audio/mpeg",
     buffer: demoMp3,
   });
-  await expect(page.getByTestId("audio-type-badge")).toBeVisible();
-  await expect(page.getByLabel("Tên bài hát gợi ý")).toHaveValue(
-    "Ngoi Sao Nho",
-  );
-
-  await page.getByRole("button", { name: "Tự động tạo karaoke" }).click();
 
   // Step 2: Auto metadata/lyrics extraction + Review by Exception
   await expect(
@@ -1807,6 +1817,8 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   await expect(rightsBox).not.toBeChecked();
   await expect(childSafeBox).not.toBeChecked();
   await expect(publishBtn).toBeDisabled();
+  expect(imports).toBe(1);
+  expect(publishes).toBe(0);
 
   await assertViewportHealth(page, `admin-karaoke-${testInfo.project.name}`, [
     publishBtn,
@@ -1825,6 +1837,8 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   await expect(
     page.getByRole("link", { name: "Về danh sách bài hát" }),
   ).toBeVisible();
+  expect(imports).toBe(1);
+  expect(publishes).toBe(1);
 
   expect(pageErrors).toEqual([]);
   expect(base.unexpected).toEqual([]);

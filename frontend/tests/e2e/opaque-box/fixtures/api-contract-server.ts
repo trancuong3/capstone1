@@ -7,11 +7,9 @@ import {
 import type { AddressInfo } from "node:net";
 
 import {
-  OPAQUE_ADMIN_ID,
   OPAQUE_BOOK_ID,
   OPAQUE_CHILD_ID,
   OPAQUE_CRON_SECRET,
-  OPAQUE_PARENT_ID,
   OPAQUE_SESSION_ID,
   makeAdminCatalogItem,
   makeAdminHealthSnapshot,
@@ -430,18 +428,20 @@ export async function startApiContractServer(
       return;
     }
 
-    if (method === "GET" && pathname === "/studio/tasks") {
-      const actorRole =
-        requestUrl.searchParams.get("actor_role") === "admin"
-          ? "admin"
-          : "parent";
+    if (
+      method === "GET" &&
+      ["/studio/tasks", "/studio/admin/tasks", "/studio/parent/tasks"].includes(
+        pathname,
+      )
+    ) {
+      const isAdmin =
+        pathname === "/studio/admin/tasks" ||
+        (pathname === "/studio/tasks" &&
+          requestUrl.searchParams.get("actor_role") === "admin");
       writeJson(
         res,
         200,
-        makeGlobalTaskList({
-          actor_id: actorRole === "admin" ? OPAQUE_ADMIN_ID : OPAQUE_PARENT_ID,
-          actor_role: actorRole,
-        }),
+        makeGlobalTaskList({ actor_role: isAdmin ? "admin" : "parent" }),
       );
       return;
     }

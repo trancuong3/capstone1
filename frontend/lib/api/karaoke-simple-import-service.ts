@@ -29,6 +29,7 @@ export const simpleLyricsSourceSchema = z.enum([
   "EMBEDDED_UNSYNCED",
   "ADMIN_TEXT",
   "GROQ_WHISPER",
+  "MATCHED_RECORDING",
   "NONE",
 ]);
 
@@ -71,6 +72,7 @@ export const simpleImportResultSchema = z.object({
   requires_lyrics_input: z.boolean(),
   guidance_vi: z.string(),
   ready_to_publish: z.boolean(),
+  published: z.boolean().optional(),
   missing_checks: z.array(z.string()),
   lifecycle_state: simplePipelineLifecycleStateSchema
     .optional()
@@ -93,6 +95,7 @@ export const simpleProcessingStatusSchema = z.object({
   job_id: z.guid().nullable().optional().default(null),
   job_status: processingStatusSchema.nullable().optional().default(null),
   job_stage: processingStageSchema.nullable().optional().default(null),
+  progress_pct: z.number().min(0).max(100).nullable().optional(),
   can_apply: z.boolean(),
   review_required: z.boolean(),
   reviewed: z.boolean(),
@@ -126,8 +129,10 @@ export interface SimpleImportInput {
   lyrics_text?: string;
   audio_type?: SimpleAudioType;
   bpm?: number | null;
+  estimated_bpm?: number | null;
   auto_transcribe?: boolean;
   enable_background_processing?: boolean;
+  auto_publish?: boolean;
   source_note?: string;
   usage_note?: string;
   rights_confirmed?: boolean;
@@ -198,7 +203,12 @@ export function createKaraokeSimpleImportService() {
       if (input.bpm !== undefined && input.bpm !== null) {
         form.set("bpm", String(input.bpm));
       }
+      if (input.estimated_bpm != null) {
+        form.set("estimated_bpm", String(input.estimated_bpm));
+      }
       form.set("auto_transcribe", String(input.auto_transcribe ?? true));
+      if (input.auto_publish !== undefined)
+        form.set("auto_publish", String(input.auto_publish));
       if (input.enable_background_processing !== undefined) {
         form.set(
           "enable_background_processing",

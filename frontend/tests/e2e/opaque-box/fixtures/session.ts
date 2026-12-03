@@ -413,6 +413,13 @@ function buildDefaultMockBody(
   if (method === "GET" && pathname === "/studio/tasks") {
     return { status: 200, body: makeGlobalTaskList() };
   }
+  if (
+    method === "GET" &&
+    (pathname === "/studio/admin/tasks" || pathname === "/studio/parent/tasks")
+  ) {
+    const portal = pathname === "/studio/admin/tasks" ? "admin" : "parent";
+    return { status: 200, body: makeGlobalTaskList({ actor_role: portal }) };
+  }
   if (method === "GET" && pathname === "/voice/status") {
     return { status: 200, body: { available: false, mode: "browser" } };
   }

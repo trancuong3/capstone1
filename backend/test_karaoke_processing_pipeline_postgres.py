@@ -120,6 +120,20 @@ class ProcessingPipelinePostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(applied.processing_review.required)
         self.assertFalse(applied.processing_review.reviewed)
 
+    async def test_simple_import_worker_applies_once_and_keeps_attestation_pending(self):
+        queued = await self.proc.start(self.admin, self.song_id, self.request, auto_apply=True)
+        finished = await self.process(queued)
+        self.assertEqual(finished.status, "APPLIED")
+        self.assertEqual(finished.applied_revision, self.detail.revision + 1)
+        self.assertTrue(finished.quality_flags)
+        detail = await self.service.detail(self.admin, self.song_id)
+        self.assertTrue(detail.processing_review.required)
+        self.assertFalse(detail.processing_review.reviewed)
+        self.assertIsNone(detail.published)
+        replay = await self.proc.apply_result(self.admin, self.song_id, queued.id, self.draft_request())
+        self.assertEqual(replay.revision, detail.revision)
+        self.assertEqual(replay.draft.audio_sha256, detail.draft.audio_sha256)
+
     async def test_cancel_retry_reuses_completed_artifacts_and_remaps_warning_ids(self):
         first = await self.process()
         await self.proc.cancel(self.admin, self.song_id, first.id,

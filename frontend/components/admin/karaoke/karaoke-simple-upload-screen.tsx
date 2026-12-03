@@ -32,7 +32,6 @@ import { isServiceError } from "@/lib/api/service-error";
 import { translateRuntime } from "@/lib/i18n/runtime";
 import {
   classifyAudioFile,
-  cleanFilenameToTitle,
   type AudioClassificationResult,
 } from "@/lib/karaoke/audio-type-classifier";
 import { importLyrics } from "@/lib/karaoke/lyrics-import";
@@ -54,6 +53,8 @@ import type {
 } from "@/types/karaoke";
 
 const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
+const CLIENT_CLASSIFICATION_TIMEOUT_MS = 8000;
+const MIN_INSTRUMENTAL_CONFIDENCE_TO_SKIP_TRANSCRIPTION = 0.85;
 const PIPELINE_POLL_INTERVAL_MS = 3000;
 
 const SIMPLE_JOB_STAGE_PCT: Record<string, number> = {
@@ -319,7 +320,7 @@ export function KaraokeSimpleUploadScreen({
   onSwitchWizard,
 }: {
   simpleService?: KaraokeSimpleImportService;
-  classifier?: (file: File) => Promise<AudioClassificationResult>;
+  classifier?: typeof classifyAudioFile;
   onSwitchAdvanced?: (songId?: string) => void;
   onSwitchWizard?: () => void;
 }) {
@@ -353,7 +354,6 @@ export function KaraokeSimpleUploadScreen({
     SimpleAudioType | "AUTO"
   >("AUTO");
   const [step1Title, setStep1Title] = useState("");
-  const [step1TitleDirty, setStep1TitleDirty] = useState(false);
   const [step1Author, setStep1Author] = useState("");
   const [step1MinGrade, setStep1MinGrade] = useState(1);
   const [step1MaxGrade, setStep1MaxGrade] = useState(5);
@@ -390,8 +390,8 @@ export function KaraokeSimpleUploadScreen({
   const [author, setAuthor] = useState("");
   const [minGrade, setMinGrade] = useState(1);
   const [maxGrade, setMaxGrade] = useState(5);
-  const [sourceNote, setSourceNote] = useState(defaultSourceNote);
-  const [usageNote, setUsageNote] = useState(defaultUsageNote);
+  const [sourceNote, setSourceNote] = useState("");
+  const [usageNote, setUsageNote] = useState("");
   const [rightsConfirmed, setRightsConfirmed] = useState(false);
   const [childSafeConfirmed, setChildSafeConfirmed] = useState(false);
 
@@ -406,10 +406,14 @@ export function KaraokeSimpleUploadScreen({
   const tapRegionRef = useRef<HTMLDivElement | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   const pipelineRequestRef = useRef<AbortController | null>(null);
-  const classifyRunId = useRef(0);
+  const previewRequestRef = useRef<AbortController | null>(null);
+  const classificationRequest = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
+      previewRequestRef.current?.abort();
+      classificationRequest.current?.abort();
+      classificationRequest.current = null;
       requestRef.current?.abort();
       pipelineRequestRef.current?.abort();
     };
@@ -445,11 +449,6 @@ export function KaraokeSimpleUploadScreen({
     };
   }, [localAudioUrl]);
 
-  const effectiveAudioType: SimpleAudioType =
-    audioTypeOverride === "AUTO"
-      ? (classification?.audioType ?? "UNKNOWN")
-      : audioTypeOverride;
-
   const effectiveLifecycle: SimplePipelineLifecycleState =
     processingStatus?.lifecycle_state ??
     imported?.lifecycle_state ??
@@ -459,9 +458,7 @@ export function KaraokeSimpleUploadScreen({
   const effectiveBpm = processingStatus?.bpm ?? imported?.bpm ?? null;
   const isPipelineRunning = ACTIVE_PIPELINE_STATES.has(effectiveLifecycle);
   const tCommon = useTranslations("common");
-  const backendPipelinePct = (
-    processingStatus as { progress_pct?: number | null } | null
-  )?.progress_pct;
+  const backendPipelinePct = processingStatus?.progress_pct;
   const hasBackendPipelinePct =
     typeof backendPipelinePct === "number" &&
     Number.isFinite(backendPipelinePct);
@@ -494,12 +491,11 @@ export function KaraokeSimpleUploadScreen({
   });
 
   const loadDraftPreview = useCallback(
-    (
-      songId: string,
-      revision: number,
-      versionId: string,
-      signal?: AbortSignal,
-    ) => {
+    (songId: string, revision: number, versionId: string) => {
+      previewRequestRef.current?.abort();
+      const controller = new AbortController();
+      previewRequestRef.current = controller;
+      const { signal } = controller;
       adminService
         .preview(songId, revision, versionId, signal)
         .then((loadedPreview) => {
@@ -510,6 +506,42 @@ export function KaraokeSimpleUploadScreen({
         });
     },
     [adminService],
+  );
+
+  const showAppliedDraft = useCallback(
+    (applied: SimpleProcessingStatus) => {
+      const updatedDraft = applied.song.draft;
+      if (!updatedDraft) return;
+      const updatedLyrics = updatedDraft.lyrics;
+      const nextVersionId = updatedDraft.id;
+      setProcessingStatus(applied);
+      setProcessingReviewConfirmed(Boolean(applied.reviewed));
+      setImported((prev) =>
+        prev
+          ? {
+              ...prev,
+              revision: applied.revision,
+              version_id: nextVersionId,
+              bpm: applied.bpm ?? prev.bpm,
+              lifecycle_state: applied.lifecycle_state,
+              worker_online: applied.worker_online,
+              processing_queued: false,
+              processing_job_id: applied.job_id ?? prev.processing_job_id,
+              lyrics_line_count: updatedLyrics.lines.length,
+              song: applied.song,
+            }
+          : prev,
+      );
+      setLyrics(updatedLyrics);
+      setFlaggedLines(
+        mapQualityFlagsToFlaggedLines(applied, updatedLyrics.lines, (key) =>
+          t(`karaoke.review.flags.${key}`),
+        ),
+      );
+      setNotice(t("karaoke.simpleUpload.pipelineAppliedNotice"));
+      loadDraftPreview(applied.song_id, applied.revision, nextVersionId);
+    },
+    [loadDraftPreview, t],
   );
 
   // Poll background processing cleanly only while an asynchronous job is active.
@@ -539,6 +571,14 @@ export function KaraokeSimpleUploadScreen({
       try {
         const nextStatus = await getStatus(songId, controller.signal);
         if (stopped || controller.signal.aborted) return;
+        if (
+          nextStatus.job_status === "APPLIED" &&
+          nextStatus.song.draft &&
+          nextStatus.draft_version_id === nextStatus.song.draft.id
+        ) {
+          showAppliedDraft(nextStatus);
+          return;
+        }
         setProcessingStatus(nextStatus);
         if (ACTIVE_PIPELINE_STATES.has(nextStatus.lifecycle_state)) {
           scheduleNext();
@@ -550,6 +590,7 @@ export function KaraokeSimpleUploadScreen({
           (err.status === 401 || err.status === 403 || err.status === 404)
         ) {
           stopped = true;
+          setError(karaokeErrorMessage(err));
           return;
         }
         scheduleNext();
@@ -585,12 +626,18 @@ export function KaraokeSimpleUploadScreen({
     imported?.processing_queued,
     processingStatus,
     publishedDetail,
+    showAppliedDraft,
   ]);
 
   async function handleFileSelection(file: File | null) {
+    if (!file || requestRef.current || imported) return;
+    classificationRequest.current?.abort();
+    classificationRequest.current = null;
+    setClassifying(false);
+    setSelectedFile(null);
+    setClassification(null);
     setError("");
     setNotice("");
-    if (!file) return;
     if (!/\.mp3$/i.test(file.name)) {
       setError(t("karaoke.simpleUpload.errors.mp3Only"));
       return;
@@ -605,28 +652,35 @@ export function KaraokeSimpleUploadScreen({
     }
 
     setSelectedFile(file);
-    if (!step1TitleDirty) {
-      setStep1Title(cleanFilenameToTitle(file.name));
-    }
-
-    const runId = ++classifyRunId.current;
     setClassifying(true);
-    setClassification(null);
+    const controller = new AbortController();
+    classificationRequest.current = controller;
+    const ended = new Promise<null>((resolve) => {
+      controller.signal.addEventListener("abort", () => resolve(null), {
+        once: true,
+      });
+    });
+    const deadline = window.setTimeout(
+      () => controller.abort(),
+      CLIENT_CLASSIFICATION_TIMEOUT_MS,
+    );
+    let detected: AudioClassificationResult | null = null;
     try {
-      const result = await classifier(file);
-      if (classifyRunId.current === runId) {
-        setClassification(result);
-        if (result.audioType === "INSTRUMENTAL_ONLY") {
-          setAutoTranscribe(false);
-        } else if (result.audioType === "VOCAL_FULL") {
-          setAutoTranscribe(true);
-        }
-      }
+      detected = await Promise.race([
+        ended,
+        classifier(file, controller.signal),
+      ]);
+    } catch {
+      // Server-side metadata and transcription still work without Web Audio.
     } finally {
-      if (classifyRunId.current === runId) {
-        setClassifying(false);
-      }
+      window.clearTimeout(deadline);
+      controller.abort();
     }
+    if (classificationRequest.current !== controller) return;
+    classificationRequest.current = null;
+    setClassifying(false);
+    setClassification(detected);
+    await handleAutoCreate(file, detected);
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
@@ -658,13 +712,26 @@ export function KaraokeSimpleUploadScreen({
     }
   }
 
-  async function handleAutoCreate() {
-    if (!selectedFile || importing) return;
+  async function handleAutoCreate(
+    file: File,
+    detected: AudioClassificationResult | null,
+  ) {
+    if (requestRef.current || importing) return;
+    let audioType = audioTypeOverride;
+    if (audioType === "AUTO") {
+      audioType = detected?.audioType ?? "UNKNOWN";
+      if (
+        audioType === "INSTRUMENTAL_ONLY" &&
+        (detected?.confidence ?? 0) <
+          MIN_INSTRUMENTAL_CONFIDENCE_TO_SKIP_TRANSCRIPTION
+      ) {
+        audioType = "UNKNOWN";
+      }
+    }
     if (step1MinGrade > step1MaxGrade) {
       setError(t("karaoke.simpleUpload.errors.invalidGradeRange"));
       return;
     }
-    requestRef.current?.abort();
     pipelineRequestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
@@ -675,25 +742,38 @@ export function KaraokeSimpleUploadScreen({
     try {
       const result = await importService.simpleImport(
         {
-          audio: selectedFile,
+          audio: file,
           title: step1Title.trim() || undefined,
           author: step1Author.trim() || undefined,
           min_grade: step1MinGrade,
           max_grade: step1MaxGrade,
           lyrics_text: step1LyricsText.trim() || undefined,
-          audio_type: effectiveAudioType,
-          bpm: classification?.estimatedBpm ?? null,
+          audio_type: audioType,
+          estimated_bpm: detected?.estimatedBpm ?? null,
           auto_transcribe:
-            effectiveAudioType === "INSTRUMENTAL_ONLY" ? false : autoTranscribe,
+            audioType === "INSTRUMENTAL_ONLY" ? false : autoTranscribe,
           enable_background_processing: enableBackgroundProcessing,
-          rights_confirmed: false,
-          child_safe_confirmed: false,
+          source_note: sourceNote.trim() || undefined,
+          usage_note: usageNote.trim() || undefined,
+          rights_confirmed: rightsConfirmed,
+          child_safe_confirmed: childSafeConfirmed,
+          auto_publish:
+            rightsConfirmed &&
+            childSafeConfirmed &&
+            Boolean(sourceNote.trim() && usageNote.trim()),
         },
         controller.signal,
       );
       if (controller.signal.aborted) return;
 
       setImported(result);
+      if (result.published && result.song.published) {
+        setPublishedDetail(result.song);
+        setMinGrade(result.song.published.min_grade);
+        setMaxGrade(result.song.published.max_grade);
+        setNotice("");
+        return;
+      }
       setProcessingStatus(null);
       setProcessingReviewConfirmed(false);
       const draft = result.song.draft;
@@ -703,23 +783,19 @@ export function KaraokeSimpleUploadScreen({
       setAuthor(result.author);
       setMinGrade(draft?.min_grade ?? step1MinGrade);
       setMaxGrade(draft?.max_grade ?? step1MaxGrade);
-      setSourceNote(draft?.source_note?.trim() || defaultSourceNote);
-      setUsageNote(draft?.usage_note?.trim() || defaultUsageNote);
-      // Always start UNCHECKED so admin makes an explicit safety & rights confirmation.
-      setRightsConfirmed(false);
-      setChildSafeConfirmed(false);
+      setSourceNote(
+        draft?.source_note?.trim() || sourceNote.trim() || defaultSourceNote,
+      );
+      setUsageNote(
+        draft?.usage_note?.trim() || usageNote.trim() || defaultUsageNote,
+      );
       setPublishedDetail(null);
       setTapSyncActive(false);
       setTapIndex(0);
       setTapStarts([]);
       setNotice(result.guidance_vi);
 
-      loadDraftPreview(
-        result.song_id,
-        result.revision,
-        result.version_id,
-        controller.signal,
-      );
+      loadDraftPreview(result.song_id, result.revision, result.version_id);
     } catch (err) {
       if (!controller.signal.aborted) {
         setError(karaokeErrorMessage(err));
@@ -811,42 +887,7 @@ export function KaraokeSimpleUploadScreen({
       );
       if (controller.signal.aborted) return;
 
-      const updatedDraft = applied.song.draft;
-      const updatedLyrics = updatedDraft?.lyrics ?? lyrics;
-      const nextVersionId = updatedDraft?.id ?? draftId;
-      setProcessingStatus(applied);
-      setProcessingReviewConfirmed(Boolean(applied.reviewed));
-      setImported((prev) =>
-        prev
-          ? {
-              ...prev,
-              revision: applied.revision,
-              version_id: nextVersionId,
-              bpm: applied.bpm ?? prev.bpm,
-              lifecycle_state: applied.lifecycle_state,
-              worker_online: applied.worker_online,
-              processing_queued: false,
-              processing_job_id: applied.job_id ?? prev.processing_job_id,
-              lyrics_line_count: updatedLyrics.lines.length,
-              song: applied.song,
-            }
-          : prev,
-      );
-      if (updatedLyrics.lines.length > 0) {
-        setLyrics(updatedLyrics);
-        setFlaggedLines(
-          mapQualityFlagsToFlaggedLines(applied, updatedLyrics.lines, (key) =>
-            t(`karaoke.review.flags.${key}`),
-          ),
-        );
-      }
-      setNotice(t("karaoke.simpleUpload.pipelineAppliedNotice"));
-      loadDraftPreview(
-        applied.song_id,
-        applied.revision,
-        nextVersionId,
-        controller.signal,
-      );
+      showAppliedDraft(applied);
     } catch (err) {
       if (!controller.signal.aborted) {
         setError(karaokeErrorMessage(err));
@@ -1068,6 +1109,7 @@ export function KaraokeSimpleUploadScreen({
     !publishing &&
     !processingBusy &&
     !isPipelineRunning &&
+    !processingStatus?.can_apply &&
     rightsConfirmed &&
     childSafeConfirmed &&
     (!requiresProcessingReview || processingReviewConfirmed) &&
@@ -1199,13 +1241,15 @@ export function KaraokeSimpleUploadScreen({
     }
   }
 
-  function resetForAnotherSong() {
+  function resetForAnotherSong(keepSource = false) {
+    previewRequestRef.current?.abort();
+    classificationRequest.current?.abort();
+    classificationRequest.current = null;
     pipelineRequestRef.current?.abort();
     setSelectedFile(null);
     setClassification(null);
     setAudioTypeOverride("AUTO");
     setStep1Title("");
-    setStep1TitleDirty(false);
     setStep1Author("");
     setStep1MinGrade(1);
     setStep1MaxGrade(5);
@@ -1223,8 +1267,12 @@ export function KaraokeSimpleUploadScreen({
     setTapSyncActive(false);
     setTapIndex(0);
     setTapStarts([]);
-    setSourceNote(defaultSourceNote);
-    setUsageNote(defaultUsageNote);
+    setSourceNote(
+      keepSource ? publishedDetail?.published?.source_note || sourceNote : "",
+    );
+    setUsageNote(
+      keepSource ? publishedDetail?.published?.usage_note || usageNote : "",
+    );
     setRightsConfirmed(false);
     setChildSafeConfirmed(false);
     setPublishedDetail(null);
@@ -1335,8 +1383,15 @@ export function KaraokeSimpleUploadScreen({
             })}
           </StatusMessage>
           <div className="flex flex-wrap gap-3">
-            <Button className="sm:w-auto" onClick={resetForAnotherSong}>
+            <Button className="sm:w-auto" onClick={() => resetForAnotherSong()}>
               {t("karaoke.simpleUpload.addAnotherBtn")}
+            </Button>
+            <Button
+              className="sm:w-auto"
+              variant="secondary"
+              onClick={() => resetForAnotherSong(true)}
+            >
+              {t("karaoke.simpleUpload.addFromSameSourceBtn")}
             </Button>
             <ButtonLink
               href="/admin/karaoke"
@@ -1355,100 +1410,36 @@ export function KaraokeSimpleUploadScreen({
             {t("karaoke.simpleUpload.step1Heading")}
           </h2>
 
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragActive(true);
-            }}
-            onDragLeave={() => setDragActive(false)}
-            onDrop={handleDrop}
-            className={`grid gap-3 rounded-card border-2 border-dashed p-6 text-center transition-colors ${
-              dragActive
-                ? "border-primary bg-sky"
-                : "border-border bg-sky/40 hover:border-primary/60"
-            }`}
-          >
-            <p className="text-lg font-bold">
-              {selectedFile
-                ? t("karaoke.simpleUpload.selectedFile", {
-                    name: selectedFile.name,
-                  })
-                : t("karaoke.simpleUpload.dropzonePrompt")}
-            </p>
-            <p className="text-sm text-muted">
-              {t("karaoke.simpleUpload.dropzoneHint")}
-            </p>
-            <div className="mx-auto">
-              <label className="inline-flex min-h-12 cursor-pointer items-center justify-center rounded-control bg-white px-5 py-2.5 font-bold text-primary-hover shadow-sm ring-1 ring-border hover:bg-sky">
-                <span>
-                  {selectedFile
-                    ? t("karaoke.simpleUpload.chooseOtherMp3Btn")
-                    : t("karaoke.simpleUpload.chooseMp3Btn")}
-                </span>
-                <input
-                  aria-label={t("karaoke.simpleUpload.chooseMp3Aria")}
-                  type="file"
-                  accept=".mp3,audio/mpeg"
-                  className="sr-only"
-                  onChange={(e) =>
-                    void handleFileSelection(e.target.files?.[0] ?? null)
-                  }
-                />
+          <details className="rounded-control border border-border bg-white p-4">
+            <summary className="cursor-pointer font-bold text-primary-hover">
+              {t("karaoke.simpleUpload.step1OptionsSummary")}
+            </summary>
+            <fieldset
+              disabled={classifying || importing}
+              className="mt-4 grid gap-4 md:grid-cols-2"
+            >
+              <label className="flex items-center gap-2 text-sm font-semibold">
+                {t("karaoke.simpleUpload.audioTypeLabel")}
+                <select
+                  aria-label={t("karaoke.simpleUpload.audioTypeAria")}
+                  className="min-h-10 rounded-control border border-border bg-white px-2.5 py-1 text-sm"
+                  value={audioTypeOverride}
+                  onChange={(e) => {
+                    const next = e.target.value as SimpleAudioType | "AUTO";
+                    setAudioTypeOverride(next);
+                  }}
+                >
+                  <option value="AUTO">
+                    {t("karaoke.simpleUpload.audioTypes.AUTO")}
+                  </option>
+                  <option value="VOCAL_FULL">
+                    {t("karaoke.simpleUpload.audioTypes.VOCAL_FULL")}
+                  </option>
+                  <option value="INSTRUMENTAL_ONLY">
+                    {t("karaoke.simpleUpload.audioTypes.INSTRUMENTAL_ONLY")}
+                  </option>
+                </select>
               </label>
-            </div>
-          </div>
-
-          {selectedFile ? (
-            <div className="grid gap-3 rounded-control border border-border bg-white p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    data-testid="audio-type-badge"
-                    className="inline-flex items-center rounded-md bg-sky px-3 py-1 text-sm font-bold text-primary-hover"
-                  >
-                    {classifying
-                      ? t("karaoke.simpleUpload.analyzingAudio")
-                      : t(
-                          `karaoke.simpleUpload.audioTypes.${effectiveAudioType}`,
-                        )}
-                  </span>
-                  {classification?.estimatedBpm ? (
-                    <span className="inline-flex items-center rounded-md bg-success-surface px-2.5 py-1 text-sm font-semibold text-success-ink">
-                      ~{classification.estimatedBpm} BPM
-                    </span>
-                  ) : null}
-                </div>
-                <label className="flex items-center gap-2 text-sm font-semibold">
-                  {t("karaoke.simpleUpload.audioTypeLabel")}
-                  <select
-                    aria-label={t("karaoke.simpleUpload.audioTypeAria")}
-                    className="min-h-10 rounded-control border border-border bg-white px-2.5 py-1 text-sm"
-                    value={audioTypeOverride}
-                    onChange={(e) => {
-                      const next = e.target.value as SimpleAudioType | "AUTO";
-                      setAudioTypeOverride(next);
-                      if (next === "INSTRUMENTAL_ONLY") {
-                        setAutoTranscribe(false);
-                      }
-                    }}
-                  >
-                    <option value="AUTO">
-                      {t("karaoke.simpleUpload.audioTypes.AUTO")}
-                    </option>
-                    <option value="VOCAL_FULL">
-                      {t("karaoke.simpleUpload.audioTypes.VOCAL_FULL")}
-                    </option>
-                    <option value="INSTRUMENTAL_ONLY">
-                      {t("karaoke.simpleUpload.audioTypes.INSTRUMENTAL_ONLY")}
-                    </option>
-                  </select>
-                </label>
-              </div>
-              {classification?.guidanceVi ? (
-                <p className="text-sm text-muted">
-                  {classification.guidanceVi}
-                </p>
-              ) : null}
               <label className="grid gap-1.5 text-sm font-bold">
                 {t("karaoke.simpleUpload.suggestedTitleLabel")}
                 <input
@@ -1462,19 +1453,11 @@ export function KaraokeSimpleUploadScreen({
                     "karaoke.simpleUpload.suggestedTitlePlaceholder",
                   )}
                   onChange={(e) => {
-                    setStep1TitleDirty(true);
                     setStep1Title(e.target.value.normalize("NFC"));
                   }}
                 />
               </label>
-            </div>
-          ) : null}
 
-          <details className="rounded-control border border-border bg-white p-4">
-            <summary className="cursor-pointer font-bold text-primary-hover">
-              {t("karaoke.simpleUpload.step1OptionsSummary")}
-            </summary>
-            <div className="mt-4 grid gap-4 md:grid-cols-2">
               <label className="grid gap-1.5 font-bold">
                 {t("karaoke.simpleUpload.step1AuthorLabel")}
                 <input
@@ -1558,8 +1541,10 @@ export function KaraokeSimpleUploadScreen({
               <label className="flex items-center gap-2 text-sm font-semibold md:col-span-2">
                 <input
                   type="checkbox"
-                  checked={autoTranscribe}
-                  disabled={effectiveAudioType === "INSTRUMENTAL_ONLY"}
+                  checked={
+                    audioTypeOverride !== "INSTRUMENTAL_ONLY" && autoTranscribe
+                  }
+                  disabled={audioTypeOverride === "INSTRUMENTAL_ONLY"}
                   onChange={(e) => setAutoTranscribe(e.target.checked)}
                 />
                 {t("karaoke.simpleUpload.autoTranscribeLabel")}
@@ -1574,19 +1559,104 @@ export function KaraokeSimpleUploadScreen({
                 />
                 {t("karaoke.simpleUpload.enableBackgroundProcessingLabel")}
               </label>
-            </div>
+              <p className="text-sm font-semibold md:col-span-2">
+                {t("karaoke.simpleUpload.autoPublishHint")}
+              </p>
+              <label className="grid gap-1.5 font-bold">
+                {t("karaoke.simpleUpload.sourceNoteLabel")}
+                <input
+                  className={karaokeInputClass}
+                  maxLength={1000}
+                  value={sourceNote}
+                  onChange={(e) => setSourceNote(e.target.value)}
+                />
+              </label>
+              <label className="grid gap-1.5 font-bold">
+                {t("karaoke.simpleUpload.usageNoteLabel")}
+                <input
+                  className={karaokeInputClass}
+                  maxLength={1000}
+                  value={usageNote}
+                  onChange={(e) => setUsageNote(e.target.value)}
+                />
+              </label>
+              <label className="flex min-h-11 items-center gap-3 text-sm font-semibold">
+                <input
+                  type="checkbox"
+                  checked={rightsConfirmed}
+                  onChange={(e) => setRightsConfirmed(e.target.checked)}
+                />
+                {t("karaoke.simpleUpload.rightsConfirmLabel")}
+              </label>
+              <label className="flex min-h-11 items-center gap-3 text-sm font-semibold">
+                <input
+                  type="checkbox"
+                  checked={childSafeConfirmed}
+                  onChange={(e) => setChildSafeConfirmed(e.target.checked)}
+                />
+                {t("karaoke.simpleUpload.childSafeConfirmLabel")}
+              </label>
+            </fieldset>
           </details>
 
-          <div className="flex flex-wrap gap-3">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={handleDrop}
+            className={`grid gap-3 rounded-card border-2 border-dashed p-6 text-center transition-colors ${
+              dragActive
+                ? "border-primary bg-sky"
+                : "border-border bg-sky/40 hover:border-primary/60"
+            }`}
+          >
+            <p className="text-lg font-bold">
+              {selectedFile
+                ? t("karaoke.simpleUpload.selectedFile", {
+                    name: selectedFile.name,
+                  })
+                : t("karaoke.simpleUpload.dropzonePrompt")}
+            </p>
+            <p className="text-sm text-muted">
+              {t("karaoke.simpleUpload.dropzoneHint")}
+            </p>
+            <div className="mx-auto">
+              <label className="inline-flex min-h-12 cursor-pointer items-center justify-center rounded-control bg-white px-5 py-2.5 font-bold text-primary-hover shadow-sm ring-1 ring-border hover:bg-sky">
+                <span>
+                  {selectedFile
+                    ? t("karaoke.simpleUpload.chooseOtherMp3Btn")
+                    : t("karaoke.simpleUpload.chooseMp3Btn")}
+                </span>
+                <input
+                  aria-label={t("karaoke.simpleUpload.chooseMp3Aria")}
+                  type="file"
+                  disabled={importing}
+                  accept=".mp3,audio/mpeg"
+                  className="sr-only"
+                  onChange={(e) =>
+                    void handleFileSelection(e.target.files?.[0] ?? null)
+                  }
+                />
+              </label>
+            </div>
+          </div>
+
+          {classifying ? (
+            <p role="status">{t("karaoke.simpleUpload.analyzingAudio")}</p>
+          ) : null}
+
+          {selectedFile && error && !classifying && !importing ? (
             <Button
-              disabled={!selectedFile || importing}
-              isLoading={importing}
               className="sm:w-auto"
-              onClick={() => void handleAutoCreate()}
+              onClick={() =>
+                void handleAutoCreate(selectedFile, classification)
+              }
             >
               {t("karaoke.simpleUpload.autoCreateBtn")}
             </Button>
-          </div>
+          ) : null}
           {importing ? (
             <AiProgressBar
               active
@@ -1758,7 +1828,8 @@ export function KaraokeSimpleUploadScreen({
               </div>
             ) : null}
 
-            {lyrics.lines.length === 0 ? (
+            {isPipelineRunning || processingBusy ? null : lyrics.lines
+                .length === 0 ? (
               <div className="grid gap-3 rounded-control border-2 border-warning bg-warning-surface/40 p-4">
                 <p className="font-bold">
                   {t("karaoke.simpleUpload.missingLyricsPrompt")}
