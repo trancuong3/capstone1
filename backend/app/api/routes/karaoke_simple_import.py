@@ -71,6 +71,11 @@ async def simple_import_song(
     resolved_bpm = (
         float(bpm) if isinstance(bpm, (int, float)) and not isinstance(bpm, bool) else None
     )
+    resolved_estimated_bpm = (
+        float(estimated_bpm)
+        if isinstance(estimated_bpm, (int, float)) and not isinstance(estimated_bpm, bool)
+        else None
+    )
     resolved_auto_transcribe = auto_transcribe if isinstance(auto_transcribe, bool) else True
     resolved_enable_bg = (
         enable_background_processing
@@ -83,6 +88,7 @@ async def simple_import_song(
     resolved_child_safe_confirmed = (
         child_safe_confirmed if isinstance(child_safe_confirmed, bool) else False
     )
+    resolved_auto_publish = auto_publish if isinstance(auto_publish, bool) else False
     return await service.simple_import(
         actor_id,
         audio=audio,
@@ -93,14 +99,14 @@ async def simple_import_song(
         lyrics_text=resolved_lyrics_text,
         audio_type=resolved_audio_type,
         bpm=resolved_bpm,
-        estimated_bpm=estimated_bpm if type(estimated_bpm) in (int, float) else None,
+        estimated_bpm=resolved_estimated_bpm,
         auto_transcribe=resolved_auto_transcribe,
         enable_background_processing=resolved_enable_bg,
         source_note=resolved_source_note,
         usage_note=resolved_usage_note,
         rights_confirmed=resolved_rights_confirmed,
         child_safe_confirmed=resolved_child_safe_confirmed,
-        auto_publish=auto_publish is True,
+        auto_publish=resolved_auto_publish,
     )
 
 

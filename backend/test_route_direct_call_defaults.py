@@ -744,12 +744,14 @@ class RouteDirectCallDefaultsTests(unittest.IsolatedAsyncioTestCase):
             lyrics_text=None,
             audio_type="UNKNOWN",
             bpm=None,
+            estimated_bpm=None,
             auto_transcribe=True,
             enable_background_processing=True,
             source_note=None,
             usage_note=None,
             rights_confirmed=False,
             child_safe_confirmed=False,
+            auto_publish=False,
         )
         self.assertIs(
             si_svc.simple_import.await_args.kwargs["rights_confirmed"], False
