@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "Paroles synchronisées intégrées (ID3/LRC)",
         "EMBEDDED_UNSYNCED": "Paroles intégrées (USLT)",
         "ADMIN_TEXT": "Paroles fournies par l'admin",
+        "LOCAL_TRANSCRIPTION": "Paroles reconnues dans le chant",
         "GROQ_WHISPER": "Transcription auto (Groq Whisper)",
         "NONE": "Aucune parole pour l'instant",
         "MATCHED_RECORDING": "Enregistrement publié correspondant"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "Paroles ligne 1\nParoles ligne 2",
       "applyInlineLyricsBtn": "Appliquer paroles & minutage rapide",
       "flaggedLinesAria": "Lignes nécessitant une vérification",
-      "flaggedLinesTitle": "{count} lignes nécessitent une vérification :",
+      "flaggedLinesTitle": "Vérifier {count} lignes",
       "flaggedLinePrefix": "Ligne {number}",
       "flagNeedsReview": "Vérifier l'orthographe",
       "flagNeedsTimingCheck": "Vérifier le minutage",

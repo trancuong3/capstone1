@@ -183,6 +183,7 @@
       "repeatLine": "إعادة السطر",
       "audioErrorTitle": "مشكلة في تشغيل الموسيقى",
       "audioErrorDesc": "يرجى إعادة تحميل الموسيقى والمحاولة مرة أخرى.",
+      "soundControls": "السرعة وطبقة الصوت",
       "tempoLabel": "سرعة الغناء",
       "tempoSlow": "بطيء · 0.75×",
       "tempoNormal": "عادي · 1×",

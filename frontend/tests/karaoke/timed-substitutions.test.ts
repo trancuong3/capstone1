@@ -24,6 +24,36 @@ const states = (a: LiveSingingAttempt) =>
   a.result().lineScores[0].words.map((w) => w.state);
 
 describe("time-located lyric substitutions", () => {
+  it("only counts quiet from verified time ranges, including a complete line and an early stop", () => {
+    for (const basis of [undefined, "line", "estimated"] as const) {
+      const attempt = new LiveSingingAttempt({
+        ...lyrics,
+        lines: [{ ...lyrics.lines[0], timing_basis: basis }],
+      });
+      for (let t = 1000; t < 1800; t += 100)
+        attempt.observeAudio(t, t + 100, "quiet");
+      attempt.settleThrough(1800);
+      expect(states(attempt)).toEqual([
+        basis ? "unknown" : "omitted",
+        "unknown",
+        "unknown",
+      ]);
+      for (let t = 1800; t < 3400; t += 100)
+        attempt.observeAudio(t, t + 100, "quiet");
+      attempt.settleThrough(3400);
+      expect(states(attempt)).toEqual(
+        Array(3).fill(basis === "estimated" ? "unknown" : "omitted"),
+      );
+    }
+  });
+  it("uses surrounding words to identify a substitution on a line with estimated timing", () => {
+    const attempt = new LiveSingingAttempt({
+      ...lyrics,
+      lines: [{ ...lyrics.lines[0], timing_basis: "estimated" }],
+    });
+    attempt.accept("bé hất vui", 1050, 3350);
+    expect(states(attempt)).toEqual(["matched", "different", "matched"]);
+  });
   it("counts an isolated wrong word instead of letting the lag window absorb it", () => {
     const a = new LiveSingingAttempt(lyrics);
     a.accept("nói", 1850, 2550);

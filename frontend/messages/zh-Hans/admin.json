@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "内嵌同步歌词（ID3/LRC）",
         "EMBEDDED_UNSYNCED": "内嵌文本歌词（USLT）",
         "ADMIN_TEXT": "管理员提供的歌词",
+        "LOCAL_TRANSCRIPTION": "从人声识别的歌词",
         "GROQ_WHISPER": "自动语音转写（Groq Whisper）",
         "NONE": "暂无歌词",
         "MATCHED_RECORDING": "匹配的已发布录音"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "第一行歌词\n第二行歌词",
       "applyInlineLyricsBtn": "应用歌词并快速分割时间",
       "flaggedLinesAria": "需要快速检查的歌词行",
-      "flaggedLinesTitle": "有 {count} 行需要快速复核（异常优先）：",
+      "flaggedLinesTitle": "检查 {count} 句",
       "flaggedLinePrefix": "第 {number} 行",
       "flagNeedsReview": "检查拼写",
       "flagNeedsTimingCheck": "检查时间轴",

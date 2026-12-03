@@ -486,7 +486,8 @@ function extractSyllableWindows(
       startMs: line.start_ms,
       endMs: line.end_ms,
     });
-    if (line.syllables?.length) {
+    if (line.timing_basis === "estimated") continue;
+    if (!line.timing_basis && line.syllables?.length) {
       for (const s of line.syllables) {
         if (s.start_ms !== null && s.end_ms !== null && s.end_ms > s.start_ms) {
           syllables.push({
@@ -499,18 +500,13 @@ function extractSyllableWindows(
         }
       }
     } else {
-      const tokens = line.text.trim().split(/\s+/).filter(Boolean);
-      const count = Math.max(1, Math.min(8, tokens.length));
-      const span = (line.end_ms - line.start_ms) / count;
-      for (let k = 0; k < count; k++) {
-        syllables.push({
-          lineIndex: i,
-          lineId: line.id,
-          startMs: Math.round(line.start_ms + k * span),
-          endMs: Math.round(line.start_ms + (k + 1) * span),
-          text: tokens[k] ?? line.text,
-        });
-      }
+      syllables.push({
+        lineIndex: i,
+        lineId: line.id,
+        startMs: line.start_ms,
+        endMs: line.end_ms,
+        text: line.text,
+      });
     }
   }
   return { lines, syllables };

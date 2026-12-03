@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import aliased
 
-from app.models.karaoke import KaraokeSong, KaraokeSongVersion, utcnow
+from app.models.karaoke import KaraokeImportReceipt, KaraokeSong, KaraokeSongVersion, utcnow
 from app.models.profile import ChildProfile, Profile
 
 
@@ -105,6 +105,26 @@ class KaraokeRepository:
                 KaraokeSongVersion.duration_ms == duration_ms,
             ).limit(2)
         )).all()
+        if not rows:
+            # A previously uploaded vocal MP3 has a different hash from its published backing.
+            # Reuse its reviewed text only when the source and final media share a proven clock.
+            from app.models.karaoke_processing import KaraokeProcessingJob as Job
+            origins = (await self.db.execute(
+                select(KaraokeSongVersion, Job.provenance["timeline_offset_ms"].as_integer())
+                .join(KaraokeSong, KaraokeSong.published_version_id == KaraokeSongVersion.id)
+                .join(Job, Job.id == KaraokeSongVersion.origin_job_id)
+                .where(KaraokeSong.status == "PUBLISHED", KaraokeSongVersion.state == "PUBLISHED",
+                       KaraokeSongVersion.reviewed_at.is_not(None),
+                       KaraokeSongVersion.timed_audio_sha256 == KaraokeSongVersion.audio_sha256,
+                       Job.status == "APPLIED", Job.mode == "VOCAL_TRACK", Job.input_audio_sha256 == sha256,
+                       Job.input_duration_ms == duration_ms,
+                       Job.result_audio_sha256 == KaraokeSongVersion.audio_sha256).limit(2)
+            )).all()
+            if len(origins) == 1:
+                version, offset = origins[0]
+                if offset == 0 and version.duration_ms == duration_ms:
+                    return {"title": version.title, "author": version.author,
+                            "lyrics": deepcopy(version.lyrics), "original_vocal": True}
         if len(rows) != 1:
             return None
         row = rows[0]
@@ -119,6 +139,26 @@ class KaraokeRepository:
             KaraokeSong.created_by == actor_id, KaraokeSong.creation_request_id == key,
         ))
         return await self.state(song.id) if song else None
+
+    async def next_pending_import(self):
+        return (await self.db.execute(
+            select(KaraokeSong.created_by, KaraokeSong.creation_request_id)
+            .join(KaraokeImportReceipt, KaraokeImportReceipt.song_id == KaraokeSong.id)
+            .join(Profile, Profile.Id == KaraokeSong.created_by)
+            .where(KaraokeImportReceipt.pending.is_not(None),
+                   or_(KaraokeImportReceipt.lease_until.is_(None), KaraokeImportReceipt.lease_until <= func.now()),
+                   Profile.Role == "admin", Profile.Active == 1)
+            .order_by(KaraokeSong.updated_at, KaraokeSong.id).limit(1)
+        )).first()
+
+    async def add_import_receipt(self, **values):
+        self.db.add(KaraokeImportReceipt(**values))
+
+    async def import_receipt(self, song_id, *, lock=False):
+        query = select(KaraokeImportReceipt).where(KaraokeImportReceipt.song_id == song_id)
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        return await self.db.scalar(query)
 
     async def add_draft(self, song_id, actor_id, version_no, values, *, version_id=None):
         now = utcnow()

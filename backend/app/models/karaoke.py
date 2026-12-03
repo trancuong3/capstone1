@@ -15,6 +15,17 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
+class KaraokeImportReceipt(Base):
+    __tablename__ = "karaoke_import_receipts"
+    song_id = Column(UUID(as_uuid=True), ForeignKey("karaoke_songs.id", ondelete="CASCADE"), primary_key=True)
+    draft_version_id = Column(UUID(as_uuid=True), nullable=False)
+    base_revision = Column(Integer, nullable=False)
+    data = Column(JSONB, nullable=False)
+    pending = Column(String(16))
+    lease_token = Column(UUID(as_uuid=True))
+    lease_until = Column(DateTime(timezone=True))
+
+
 class KaraokeSong(Base):
     __tablename__ = "karaoke_songs"
     __table_args__ = (

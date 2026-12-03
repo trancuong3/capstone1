@@ -491,11 +491,13 @@ def test_derive_musical_profile_handles_v1_line_only_lyrics():
             ],
         }
     )
-    assert len(beats) == 8
-    assert beats[0] == 0
-    assert beats[4] == 2000
-    assert bpm == _approx(120.0)
+    assert beats == [0, 2000]
+    assert bpm is None
     assert len(phrases) == 2
+    assert derive_musical_profile_from_lyrics({"lines": [{
+        "text": "Một hai", "timing_basis": "estimated", "start_ms": 0, "end_ms": 1000,
+        "syllables": [{"start_ms": 0}, {"start_ms": 500}],
+    }]}) == ([], None, [])
 
 
 def test_karaoke_practice_closes_difficult_word_mastery_loop():

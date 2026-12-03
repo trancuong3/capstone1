@@ -183,6 +183,7 @@
       "repeatLine": "Repetir frase",
       "audioErrorTitle": "Problema con la reproducción de música",
       "audioErrorDesc": "Por favor, recargue la música e inténtelo de nuevo.",
+      "soundControls": "Velocidad y tono",
       "tempoLabel": "Velocidad de canto",
       "tempoSlow": "Lento · 0.75×",
       "tempoNormal": "Normal · 1×",

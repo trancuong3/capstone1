@@ -23,6 +23,7 @@ LyricsSource = Literal[
     "ADMIN_TEXT",
     "GROQ_WHISPER",
     "MATCHED_RECORDING",
+    "LOCAL_TRANSCRIPTION",
     "NONE",
 ]
 FlagKind = Literal["NEEDS_REVIEW", "NEEDS_TIMING_CHECK"]
@@ -72,6 +73,9 @@ class SimpleImportResult(Contract):
     worker_online: bool = False
     processing_queued: bool = False
     processing_job_id: UUID | None = None
+    pending_analysis: bool = False
+    rights_confirmed: bool = False
+    child_safe_confirmed: bool = False
     processing_notice: str | None = None
     song: AdminDetail
 

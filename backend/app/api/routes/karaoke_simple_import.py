@@ -1,7 +1,8 @@
 """Admin Karaoke One-File Simple Mode & Background Pipeline Bridge HTTP endpoints (mounted under /karaoke)."""
+import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -19,6 +20,17 @@ from app.schemas.karaoke_simple_import import (
 from app.services.karaoke_simple_import_service import KaraokeSimpleImportService
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+async def finish_karaoke_import(actor_id: UUID, key: UUID):
+    from app.database.session import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        try:
+            await KaraokeSimpleImportService(KaraokeRepository(db)).imports.finish(actor_id, key)
+        except (HTTPException, SQLAlchemyError, ValueError) as exc:
+            logger.warning("karaoke_import_completion_deferred error=%s", type(exc).__name__)
 
 
 async def get_karaoke_simple_import_service(db=Depends(get_db)):
@@ -50,6 +62,8 @@ async def simple_import_song(
     rights_confirmed: bool = Form(default=False),
     child_safe_confirmed: bool = Form(default=False),
     auto_publish: bool = Form(default=False),
+    creation_request_id: UUID | None = Form(default=None),
+    background_tasks: BackgroundTasks = None,
     actor_id: UUID = Depends(require_admin_id),
     service: KaraokeSimpleImportService = Depends(get_karaoke_simple_import_service),
 ):
@@ -89,7 +103,8 @@ async def simple_import_song(
         child_safe_confirmed if isinstance(child_safe_confirmed, bool) else False
     )
     resolved_auto_publish = auto_publish if isinstance(auto_publish, bool) else False
-    return await service.simple_import(
+    key = creation_request_id if isinstance(creation_request_id, UUID) else None
+    result = await service.simple_import(
         actor_id,
         audio=audio,
         title=resolved_title,
@@ -107,7 +122,21 @@ async def simple_import_song(
         rights_confirmed=resolved_rights_confirmed,
         child_safe_confirmed=resolved_child_safe_confirmed,
         auto_publish=resolved_auto_publish,
+        **({"creation_request_id": key} if key else {}),
     )
+    if key and result.pending_analysis and background_tasks is not None:
+        background_tasks.add_task(finish_karaoke_import, actor_id, key)
+    return result
+
+
+@router.post("/admin/songs/simple-import/{key}/resume", response_model=SimpleImportResult)
+async def resume_simple_import(key: UUID, background_tasks: BackgroundTasks,
+                               actor_id: UUID = Depends(require_admin_id),
+                               service: KaraokeSimpleImportService = Depends(get_karaoke_simple_import_service)):
+    result = await service.imports.read(actor_id, key)
+    if result.pending_analysis:
+        background_tasks.add_task(finish_karaoke_import, actor_id, key)
+    return result
 
 
 @router.post(

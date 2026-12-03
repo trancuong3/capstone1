@@ -183,6 +183,7 @@
       "repeatLine": "Repeat line",
       "audioErrorTitle": "Music playback issue",
       "audioErrorDesc": "Please reload the music and try again.",
+      "soundControls": "Speed and key",
       "tempoLabel": "Singing speed",
       "tempoSlow": "Slow · 0.75×",
       "tempoNormal": "Normal · 1×",

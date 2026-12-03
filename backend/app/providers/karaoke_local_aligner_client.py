@@ -165,6 +165,14 @@ class LocalKaraokeClient:
 
     async def align(self, audio, texts, workspace, cancel):
         result = await self._call("align", audio, workspace, cancel, texts=texts)
+        return self._validated_evidence(result)
+
+    async def transcribe(self, audio, workspace, cancel):
+        result = await self._call("transcribe", audio, workspace, cancel)
+        return self._validated_evidence(result)
+
+    @staticmethod
+    def _validated_evidence(result):
         try:
             evidence = AlignmentEvidence.model_validate(result)
             if evidence.model_revision != ALIGNMENT_MODEL or evidence.boundary_version != ALIGNMENT_BOUNDARIES:

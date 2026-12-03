@@ -33,6 +33,7 @@ def lyrics_hashes(value):
     snapshot = Lyrics.model_validate(value).model_dump(mode="json")
     text = deepcopy(snapshot)
     for line in text["lines"]:
+        line.pop("timing_basis", None)
         line.pop("start_ms", None)
         line.pop("end_ms", None)
         for unit in line.get("syllables") or []:

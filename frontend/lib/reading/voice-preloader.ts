@@ -879,6 +879,8 @@ export function preloadReadingVoiceEngines(
       androidCapsPromise,
       browserVoicesPromise,
     ]);
+    // A reset may have retired this preload while device readiness was pending.
+    if (activePreloadPromise !== preload) return;
     const health = fetchedHealth ?? getFreshVoiceEngineHealth();
 
     const policy = getVoicePolicyPreferences();
@@ -911,6 +913,7 @@ export function preloadReadingVoiceEngines(
     } else if (wasmSupported) {
       earlyWasmStarted = true;
       await startWasmSttWarmup();
+      if (activePreloadPromise !== preload) return;
     } else {
       updateState({
         sttStatus: "ready",
@@ -958,10 +961,11 @@ export function preloadReadingVoiceEngines(
     void earlyWasmTtsStarted;
   };
 
-  activePreloadPromise = run().finally(() => {
-    activePreloadPromise = null;
+  const preload: Promise<void> = run().finally(() => {
+    if (activePreloadPromise === preload) activePreloadPromise = null;
   });
-  return activePreloadPromise;
+  activePreloadPromise = preload;
+  return preload;
 }
 
 /**

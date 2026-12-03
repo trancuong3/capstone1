@@ -280,6 +280,7 @@ test("Ngôi sao nhỏ highlights the current v2 syllable while seeking and with 
     .click();
   const seek = page.getByRole("slider", { name: "Vị trí phát" });
   await expect(seek).toBeEnabled();
+  await page.getByText("Tốc độ và tông", { exact: true }).click();
   await page.getByRole("combobox", { name: "Tốc độ hát" }).selectOption("0.75");
   await page.getByRole("button", { name: "Bắt đầu hát", exact: true }).click();
   await page.getByRole("button", { name: "Tạm dừng", exact: true }).click();
@@ -988,6 +989,7 @@ test("child stage supports preparation, practice, slow loops, enlarged view and 
   await stage
     .getByRole("button", { name: "Luyện câu 2: Bé hát, vui!", exact: true })
     .click();
+  await stage.getByText("Tốc độ và tông", { exact: true }).click();
   await stage
     .getByRole("combobox", { name: "Tốc độ hát" })
     .selectOption("0.75");

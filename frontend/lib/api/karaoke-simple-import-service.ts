@@ -30,6 +30,7 @@ export const simpleLyricsSourceSchema = z.enum([
   "ADMIN_TEXT",
   "GROQ_WHISPER",
   "MATCHED_RECORDING",
+  "LOCAL_TRANSCRIPTION",
   "NONE",
 ]);
 
@@ -80,6 +81,9 @@ export const simpleImportResultSchema = z.object({
   worker_online: z.boolean().optional().default(false),
   processing_queued: z.boolean().optional().default(false),
   processing_job_id: z.guid().nullable().optional().default(null),
+  pending_analysis: z.boolean().optional(),
+  rights_confirmed: z.boolean().optional(),
+  child_safe_confirmed: z.boolean().optional(),
   processing_notice: z.string().nullable().optional().default(null),
   song: adminKaraokeDetailSchema,
 });
@@ -122,6 +126,7 @@ export type SimpleProcessingStatus = z.infer<
 
 export interface SimpleImportInput {
   audio: File;
+  creation_request_id?: string;
   title?: string;
   author?: string;
   min_grade?: number;
@@ -182,6 +187,12 @@ export function createKaraokeSimpleImportService() {
     ): Promise<SimpleImportResult> {
       const form = new FormData();
       form.set("audio", input.audio);
+      if (input.creation_request_id) {
+        form.set(
+          "creation_request_id",
+          z.guid().parse(input.creation_request_id),
+        );
+      }
       if (input.title !== undefined && input.title.trim()) {
         form.set("title", input.title.trim());
       }
@@ -255,6 +266,17 @@ export function createKaraokeSimpleImportService() {
         },
       );
     },
+    resumeSimpleImport(
+      key: string,
+      signal?: AbortSignal,
+    ): Promise<SimpleImportResult> {
+      return requestApi(
+        `${SIMPLE_ROOT}/simple-import/${z.guid().parse(key)}/resume`,
+        simpleImportResultSchema,
+        signal,
+        { method: "POST" },
+      );
+    },
     getSimpleProcessingStatus(
       songId: string,
       signal?: AbortSignal,
@@ -315,6 +337,9 @@ export function createKaraokeSimpleImportService() {
   };
 }
 
-export type KaraokeSimpleImportService = ReturnType<
-  typeof createKaraokeSimpleImportService
->;
+type SimpleImportClient = ReturnType<typeof createKaraokeSimpleImportService>;
+export type KaraokeSimpleImportService = Omit<
+  SimpleImportClient,
+  "resumeSimpleImport"
+> &
+  Partial<Pick<SimpleImportClient, "resumeSimpleImport">>;

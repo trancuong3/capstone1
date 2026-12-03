@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "埋め込み同期歌詞（ID3/LRC）",
         "EMBEDDED_UNSYNCED": "埋め込み歌詞（USLT）",
         "ADMIN_TEXT": "管理者入力の歌詞",
+        "LOCAL_TRANSCRIPTION": "歌声から認識した歌詞",
         "GROQ_WHISPER": "自動文字起こし（Groq Whisper）",
         "NONE": "歌詞なし",
         "MATCHED_RECORDING": "一致する公開済み録音"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "1行目の歌詞\n2行目の歌詞",
       "applyInlineLyricsBtn": "歌詞を適用して仮タイミングを作成",
       "flaggedLinesAria": "確認が必要な行",
-      "flaggedLinesTitle": "確認が必要な行が {count} 件あります：",
+      "flaggedLinesTitle": "{count}行を確認",
       "flaggedLinePrefix": "{number}行目",
       "flagNeedsReview": "スペル確認",
       "flagNeedsTimingCheck": "タイミング確認",

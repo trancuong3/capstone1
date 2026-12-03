@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { SingingSignalClassifier } from "@/lib/karaoke/microphone-signal";
+import { describe, expect, it, vi } from "vitest";
+import {
+  monitorSingingTrack,
+  SingingSignalClassifier,
+} from "@/lib/karaoke/microphone-signal";
 
 function frame(amplitude: number) {
   return Float32Array.from(
@@ -9,6 +12,61 @@ function frame(amplitude: number) {
 }
 
 describe("singing signal evidence", () => {
+  it("reads quiet and voice from the PCM history when a mobile timer is delayed", () => {
+    vi.useFakeTimers();
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const track = { readyState: "live", enabled: true, muted: false };
+    const analyser = {
+      fftSize: 0,
+      disconnect() {},
+      getFloatTimeDomainData(samples: Float32Array) {
+        samples.fill(0);
+        // One audible 40 ms block halfway through this delayed callback.
+        samples.fill(0.04, samples.length - 4800, samples.length - 4160);
+      },
+    };
+    const context = {
+      state: "running",
+      sampleRate: 16000,
+      get currentTime() {
+        return clock / 1000;
+      },
+      createMediaStreamSource: () => ({ connect() {}, disconnect() {} }),
+      createAnalyser: () => analyser,
+    } as unknown as AudioContext;
+    const classifier = new SingingSignalClassifier();
+    classifier.sample(frame(0.04), 0);
+    const observe = vi.fn();
+    const stop = monitorSingingTrack(
+      { getAudioTracks: () => [track] } as unknown as MediaStream,
+      () => clock,
+      observe,
+      classifier,
+      context,
+    );
+    try {
+      clock += 600;
+      vi.advanceTimersByTime(50);
+      expect(observe.mock.calls[0]).toEqual([1000, 1040, "quiet"]);
+      expect(observe.mock.calls.at(-1)?.[1]).toBe(1600);
+      expect(
+        observe.mock.calls.some(([, , activity]) => activity === "voice"),
+      ).toBe(true);
+      track.muted = true;
+      clock += 50;
+      vi.advanceTimersByTime(50);
+      expect(observe.mock.calls.at(-1)?.[2]).toBe("uncertain");
+      observe.mockClear();
+      clock += 3000;
+      vi.advanceTimersByTime(50);
+      expect(observe).not.toHaveBeenCalled();
+    } finally {
+      stop();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
   it("recognizes stopping after audible singing with a normal microphone noise floor", () => {
     const signal = new SingingSignalClassifier();
     for (let t = 0; t < 1000; t += 50) signal.sample(frame(0.04), t);

@@ -328,9 +328,19 @@ class KaraokeProcessingWorker:
             async with repo.write():
                 job = await repo.claim(self.config)
         if job is None:
+            # Resume a committed upload if the API process exited before its background callback.
+            # finish() claims its own short lease and releases the transaction before doing I/O.
+            from app.services.karaoke_simple_import_service import KaraokeSimpleImportService
+            async with self.sessions() as db:
+                repo = KaraokeProcessingRepository(db)
+                async with repo.read():
+                    intent = await repo.songs.next_pending_import()
+                if intent:
+                    service = KaraokeSimpleImportService(repo.songs, self.storage_factory(), processing_config=self.config)
+                    await service.imports.finish(*intent)
             record_worker_success("karaoke_processing")
             await self._publish_health()
-            return False
+            return bool(intent)
         await self.process(job, shutdown)
         record_worker_success("karaoke_processing")
         await self._publish_health()

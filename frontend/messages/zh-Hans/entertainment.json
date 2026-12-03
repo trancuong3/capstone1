@@ -183,6 +183,7 @@
       "repeatLine": "循环句子",
       "audioErrorTitle": "音乐播放出现故障",
       "audioErrorDesc": "请重新加载音乐后再试。",
+      "soundControls": "速度和音调",
       "tempoLabel": "演唱速度",
       "tempoSlow": "慢速 · 0.75×",
       "tempoNormal": "正常 · 1×",

@@ -27,6 +27,7 @@ const lyricUnitSchema = z
   .strict();
 export const syllableSchema = lyricUnitSchema;
 export const lyricLineSchema = lyricUnitSchema.extend({
+  timing_basis: z.enum(["line", "estimated"]).optional(),
   syllables: z.array(syllableSchema).max(150).optional(),
 });
 export const lyricsSchema = z

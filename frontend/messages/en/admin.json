@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "Embedded Synced Lyrics (ID3/LRC)",
         "EMBEDDED_UNSYNCED": "Embedded Lyrics (USLT)",
         "ADMIN_TEXT": "Admin-Provided Lyrics",
+        "LOCAL_TRANSCRIPTION": "Lyrics from the vocal track",
         "GROQ_WHISPER": "Auto-Transcribed (Groq Whisper)",
         "NONE": "No Lyrics Yet",
         "MATCHED_RECORDING": "Matching published recording"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "Line 1 lyrics\nLine 2 lyrics",
       "applyInlineLyricsBtn": "Apply Lyrics & Quick Timing",
       "flaggedLinesAria": "Lines needing quick review",
-      "flaggedLinesTitle": "{count} lines need quick review (Review by Exception):",
+      "flaggedLinesTitle": "Review {count} lines",
       "flaggedLinePrefix": "Line {number}",
       "flagNeedsReview": "Check spelling",
       "flagNeedsTimingCheck": "Check timing",

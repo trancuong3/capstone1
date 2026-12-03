@@ -91,32 +91,58 @@ export function monitorSingingTrack(
     context ??= new AudioContext();
     source = context.createMediaStreamSource(stream);
     analyser = context.createAnalyser();
-    analyser.fftSize = 2048;
+    // Keep enough recent PCM to measure the interval when a mobile UI tick is late.
+    analyser.fftSize = 32768;
     source.connect(analyser);
     const samples = new Float32Array(analyser.fftSize);
     let previousMedia = clock();
     let previousWall = performance.now();
+    const rate = context.sampleRate;
+    let previousAudio = context.currentTime * 1000;
     sampleNow = (forceFlush = false) => {
       if (closed && !forceFlush) return;
       const now = performance.now();
       const media = clock();
       const from = previousMedia;
       const wallDelta = now - previousWall;
+      const audioTime = (context?.currentTime ?? 0) * 1000;
+      const audioDelta = audioTime - previousAudio;
+      previousAudio = audioTime;
       previousMedia = media;
       previousWall = now;
-      if (media <= from || media - from > 350 || wallDelta > 450) return;
-      const track = stream.getAudioTracks()[0];
-      let activity: SingingActivity = "uncertain";
+      const mediaDelta = media - from;
+      if (mediaDelta < 0 || wallDelta <= 0 || mediaDelta > 2 * wallDelta + 60)
+        return;
+      // A stalled player can advance a few milliseconds while the mic continues
+      // to fill its buffer. That audio cannot be assigned to that lyric span.
+      if (mediaDelta > 0 && mediaDelta + 100 < audioDelta * 0.5) return;
+      const sampleCount = Math.round((audioDelta * rate) / 1000);
       if (
+        !(sampleCount > 0 && sampleCount <= samples.length) ||
+        Math.abs(audioDelta - wallDelta) > 100
+      )
+        return;
+      const track = stream.getAudioTracks()[0];
+      const live =
         context?.state === "running" &&
         track?.readyState === "live" &&
         track.enabled &&
-        !track.muted
-      ) {
-        analyser!.getFloatTimeDomainData(samples);
-        activity = classifier.sample(samples, now);
+        !track.muted;
+      if (live) analyser!.getFloatTimeDomainData(samples);
+      const block = Math.max(1, Math.round(rate * 0.04));
+      const first = samples.length - sampleCount;
+      for (let i = 0; i < sampleCount; i += block) {
+        const after = Math.min(i + block, sampleCount);
+        const end = from + (after / sampleCount) * mediaDelta;
+        const activity = live
+          ? classifier.sample(
+              samples.subarray(first + i, first + after),
+              now - audioDelta * (1 - after / sampleCount),
+            )
+          : "uncertain";
+        if (mediaDelta > 0)
+          observe(from + (i / sampleCount) * mediaDelta, end, activity);
       }
-      observe(from, media, activity);
     };
     if (context.state !== "running") {
       void context.resume().catch(() => {});

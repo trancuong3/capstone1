@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "Letra sincronizada incrustada (ID3/LRC)",
         "EMBEDDED_UNSYNCED": "Letra incrustada (USLT)",
         "ADMIN_TEXT": "Letra proporcionada por admin",
+        "LOCAL_TRANSCRIPTION": "Letra de la pista vocal",
         "GROQ_WHISPER": "Transcrita automáticamente (Groq Whisper)",
         "NONE": "Aún sin letra",
         "MATCHED_RECORDING": "Grabación publicada coincidente"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "Verso 1 de letra\nVerso 2 de letra",
       "applyInlineLyricsBtn": "Aplicar letra y tiempo rápido",
       "flaggedLinesAria": "Líneas que requieren revisión",
-      "flaggedLinesTitle": "{count} líneas requieren revisión rápida:",
+      "flaggedLinesTitle": "Revisar {count} líneas",
       "flaggedLinePrefix": "Línea {number}",
       "flagNeedsReview": "Revisar ortografía",
       "flagNeedsTimingCheck": "Revisar tiempo",
