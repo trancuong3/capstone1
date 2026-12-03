@@ -5629,7 +5629,7 @@ export class TtsPlayback {
                 ) {
                   throw wasmPhonicsError;
                 }
-                wasmFailed = true;
+                wasmFailed = !wasmClient.isReady(preferredGender);
               }
             }
           }
