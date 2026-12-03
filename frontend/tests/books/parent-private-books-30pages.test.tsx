@@ -215,7 +215,7 @@ describe("ParentPrivateBookManager 30-page mixed state view", () => {
       within(filterGroup).getByRole("button", { name: "Sẵn sàng thêm (28)" }),
     ).toBeInTheDocument();
     expect(
-      within(filterGroup).getByRole("button", { name: "Chờ / Cần Admin (1)" }),
+      within(filterGroup).getByRole("button", { name: "Chờ xem xét (1)" }),
     ).toBeInTheDocument();
     expect(
       within(filterGroup).getByRole("button", { name: "Lỗi kiểm tra (1)" }),
@@ -223,9 +223,7 @@ describe("ParentPrivateBookManager 30-page mixed state view", () => {
 
     // Actionable guidance shown alongside Page 7 without exposing raw LOCAL_OCR_UNAVAILABLE code
     expect(screen.queryByText(/LOCAL_OCR_UNAVAILABLE/)).not.toBeInTheDocument();
-    expect(
-      screen.getByText(/Hệ thống kiểm tra đang tạm nghỉ hoặc khởi động/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Chưa thể kiểm tra trang này/)).toBeInTheDocument();
 
     // Overview chips paginate at 16/page and submissions paginate at 10/page (30 total)
     expect(screen.getByText("Đang xem 1–16 / 30 trang")).toBeInTheDocument();

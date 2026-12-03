@@ -265,6 +265,8 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     const { container } = renderDashboard();
 
     await screen.findByText("Bé An");
+    expect(screen.queryByTestId("ai-teacher-voice-section")).toBeNull();
+    await user.click(screen.getByText("Giọng đọc cho bé"));
     const voiceSection = await screen.findByTestId("ai-teacher-voice-section");
     expect(voiceSection).toBeInTheDocument();
 

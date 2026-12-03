@@ -266,10 +266,9 @@ function ProgressReportContent({
           const periodsPromise = reportService
             .listPeriods(requestedChildId)
             .catch(() => null);
-          const reportPromise =
-            window !== null
-              ? toReportOutcome(reportService.get(requestedChildId, window))
-              : null;
+          const reportPromise = toReportOutcome(
+            reportService.get(requestedChildId, window ?? undefined),
+          );
 
           const children = await childrenPromise;
           if (!children.length) {
@@ -339,10 +338,9 @@ function ProgressReportContent({
         const periodsPromise = reportService
           .listPeriods(child.id)
           .catch(() => null);
-        const reportPromise =
-          window !== null
-            ? toReportOutcome(reportService.get(child.id, window))
-            : null;
+        const reportPromise = toReportOutcome(
+          reportService.get(child.id, window ?? undefined),
+        );
         const [periods, prefetchedReportOutcome] = await Promise.all([
           periodsPromise,
           reportPromise ?? Promise.resolve(null),

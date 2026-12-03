@@ -77,7 +77,7 @@ test.describe("E2E-M1 Opaque-Box Smoke Suite", () => {
         }),
       ).toBeVisible();
       await expect(parent.page.locator("#child-selection-title")).toHaveText(
-        "Chọn hồ sơ trẻ",
+        "Chọn bé",
       );
 
       const hasNoHorizontalOverflow = await parent.page.evaluate(() => {

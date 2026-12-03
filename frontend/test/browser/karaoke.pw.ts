@@ -386,9 +386,9 @@ test("dashboard → selected child → library → native player → leave stops
     .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
     .click();
   await expect(page).toHaveURL(/\/dashboard$/);
-  await expect(
-    page.getByRole("region", { name: "Chọn hồ sơ trẻ" }),
-  ).toHaveClass(/family-profiles-prompt/);
+  await expect(page.getByRole("region", { name: "Chọn bé" })).toHaveClass(
+    /family-profiles-prompt/,
+  );
   await page
     .getByRole("button", { name: `${child.alias}, lớp ${child.grade}` })
     .click();

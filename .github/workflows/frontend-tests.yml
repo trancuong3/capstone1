@@ -117,6 +117,15 @@ jobs:
       - name: Full frontend TypeScript check
         run: npx tsc --noEmit
 
+      - name: Verify Parent page loading on desktop and mobile
+        env:
+          PLAYWRIGHT_ROUTE_FILTER: /dashboard,/my-books,/reading-management
+        run: >-
+          npx playwright test
+          --config=playwright.real-data.config.ts
+          my-books-and-management.pw.ts
+          --grep "Parent page loading and concise guidance"
+
       - name: Run realtime device permission and scanner navigation tests
         run: >-
           npm test --

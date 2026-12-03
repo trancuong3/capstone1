@@ -241,11 +241,9 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
 
     const offlineBanner = page.getByTestId("ocr-worker-offline-banner");
     await expect(offlineBanner).toBeVisible();
-    await expect(offlineBanner).toContainText(
-      "Chức năng nhận diện chữ (OCR) hiện chưa sẵn sàng",
-    );
+    await expect(offlineBanner).toContainText("Đang tạm dừng nhận diện chữ");
     await expect(
-      page.getByRole("button", { name: "Chụp / Tải ảnh vào hàng chờ OCR" }),
+      page.getByRole("button", { name: "Chụp hoặc tải ảnh để xử lý sau" }),
     ).toBeVisible();
 
     const [png1, png2] = await makeTestPngBuffers(page, ["#fef3c7", "#dbeafe"]);
@@ -540,24 +538,20 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
 
     const listBanner = page.getByTestId("ocr-worker-offline-banner");
     await expect(listBanner).toBeVisible();
-    await expect(listBanner).toContainText(
-      "Chức năng nhận diện chữ (OCR) hiện chưa sẵn sàng",
-    );
+    await expect(listBanner).toContainText("Đang tạm dừng nhận diện chữ");
     await expect(
       page.getByTestId(`book-waiting-ocr-${ids.book}`),
-    ).toContainText("Chờ OCR mở lại");
+    ).toContainText("Đang chờ nhận diện chữ");
 
     await page.locator(`a[href="/my-books/${ids.book}"]`).click();
     await page.waitForURL(new RegExp(`/my-books/${ids.book}$`));
 
     const detailBanner = page.getByTestId("private-book-worker-offline-notice");
     await expect(detailBanner).toBeVisible();
-    await expect(detailBanner).toContainText(
-      "Chức năng nhận diện chữ (OCR) hiện chưa sẵn sàng",
-    );
+    await expect(detailBanner).toContainText("Đang tạm dừng nhận diện chữ");
 
     const uploadBtn = page.getByRole("button", {
-      name: "Tải trang & đưa vào hàng chờ OCR",
+      name: "Tải trang lên để xử lý sau",
     });
     await expect(uploadBtn).toBeVisible();
 
