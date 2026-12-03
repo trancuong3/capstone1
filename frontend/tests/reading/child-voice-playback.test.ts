@@ -202,6 +202,48 @@ describe("child guidance playback", () => {
     p.stop();
     await expect(done).rejects.toMatchObject({ name: "AbortError" });
   });
+
+  it("starts a stalled warm-model lesson on the ready offline voice in under a second", async () => {
+    const synthesizeWholeLesson = vi.fn();
+    vi.mocked(wasm.getBrowserWasmTtsClient).mockReturnValue({
+      isReady: () => true,
+      synthesizePhonicsStream: stream,
+      synthesizePhonics: synthesizeWholeLesson,
+    } as never);
+    const plan = lesson("thấp");
+    const onPlay = vi.fn();
+    const onStepChange = vi.fn();
+    const p = player();
+    const done = p.playPhonicsLesson(plan, { onPlay, onStepChange });
+    void done.catch(() => {});
+
+    await vi.advanceTimersByTimeAsync(800);
+    expect(spoken).toHaveLength(1);
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(stream.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(synthesizeWholeLesson).not.toHaveBeenCalled();
+    expect(onStepChange).not.toHaveBeenCalled();
+
+    for (const [index, step] of plan.steps.entries()) {
+      const utterance = spoken[index];
+      expect(utterance.text).toBe(step.spokenText.normalize("NFC"));
+      expect(utterance.voice).toBe(browserVoice);
+      expect(utterance.rate).toBe(0.9);
+      expect(utterance.pitch).toBe(1);
+      utterance.onstart?.();
+      expect(onStepChange).toHaveBeenLastCalledWith(step.index, step);
+      utterance.onend?.();
+      if (index < plan.steps.length - 1) {
+        await vi.advanceTimersByTimeAsync(step.pauseAfterMs - 1);
+        expect(spoken).toHaveLength(index + 1);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(650);
+      }
+    }
+    await done;
+    expect(onPlay).toHaveBeenCalledTimes(1);
+  });
   it.each(["bé", "sớm", "nắng", "thấp", "thập"])(
     "dispatches every real spelling step of %s without awaiting a cold model",
     async (word) => {

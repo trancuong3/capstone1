@@ -9,7 +9,15 @@ import {
   sessionPageProgressSchema,
 } from "@/lib/api/reading-service";
 import { getApiBaseUrl } from "@/lib/supabase/config";
-import type { ReadingPageDTO } from "@/types/reading";
+import type {
+  ReadingPageDTO,
+  ReadingSessionPageProgressDTO,
+} from "@/types/reading";
+
+interface ReadingPageSelection {
+  readonly page: ReadingPageDTO;
+  readonly progress: ReadingSessionPageProgressDTO;
+}
 
 export interface PageMatchService {
   retryCurrentPage(sessionId: string): Promise<ReadingPageDTO>;
@@ -17,6 +25,17 @@ export interface PageMatchService {
     sessionId: string,
     selectedPageId: string,
   ): Promise<ReadingPageDTO>;
+  prefetchPage?(
+    sessionId: string,
+    pageId: string,
+    revisionId: string,
+    signal: AbortSignal,
+  ): Promise<ReadingPageDTO>;
+  selectPageWithProgress?(
+    sessionId: string,
+    selectedPageId: string,
+    prefetch?: { readonly page: ReadingPageDTO | null },
+  ): Promise<ReadingPageSelection>;
 }
 
 export const cameraSpotlightPointSchema = z.tuple([z.number(), z.number()]);
@@ -393,31 +412,59 @@ export async function scanCameraFrameGlobal(
 }
 
 export function createPageMatchService(): PageMatchService {
-  return {
-    async retryCurrentPage(sessionId: string): Promise<ReadingPageDTO> {
-      return requestApi(
-        `/reading/sessions/${encodeURIComponent(sessionId)}/page`,
-        readingPageDtoSchema,
-      );
-    },
+  const getCurrentPage = (sessionId: string) =>
+    requestApi(
+      `/reading/sessions/${encodeURIComponent(sessionId)}/page`,
+      readingPageDtoSchema,
+      undefined,
+      { bypassCache: true },
+    );
 
-    async selectPage(
-      sessionId: string,
-      selectedPageId: string,
-    ): Promise<ReadingPageDTO> {
-      await requestApi(
-        `/reading/sessions/${encodeURIComponent(sessionId)}/navigate`,
-        sessionPageProgressSchema,
-        undefined,
-        {
-          method: "POST",
-          body: { target_page_id: selectedPageId },
-        },
-      );
+  async function selectPageWithProgress(
+    sessionId: string,
+    selectedPageId: string,
+    prefetch?: { readonly page: ReadingPageDTO | null },
+  ): Promise<ReadingPageSelection> {
+    const progress = await requestApi(
+      `/reading/sessions/${encodeURIComponent(sessionId)}/navigate`,
+      sessionPageProgressSchema,
+      undefined,
+      {
+        method: "POST",
+        body: { target_page_id: selectedPageId },
+      },
+    );
+    const selected = progress.pages[progress.current_index];
+    const prefetchedPage = prefetch?.page;
+    const page =
+      prefetchedPage &&
+      selected?.page_id === selectedPageId &&
+      progress.current_page_id === selectedPageId &&
+      prefetchedPage.page_id === selectedPageId &&
+      prefetchedPage.page_revision_id === selected.page_revision_id
+        ? prefetchedPage
+        : await getCurrentPage(sessionId);
+    return { page, progress };
+  }
+
+  return {
+    retryCurrentPage: getCurrentPage,
+    selectPage: async (sessionId, selectedPageId) => {
+      const { page } = await selectPageWithProgress(sessionId, selectedPageId);
+      return page;
+    },
+    prefetchPage: (sessionId, pageId, revisionId, signal) => {
+      const query = new URLSearchParams({
+        session_id: sessionId,
+        revision_id: revisionId,
+      });
       return requestApi(
-        `/reading/sessions/${encodeURIComponent(sessionId)}/page`,
+        `/reading/pages/${encodeURIComponent(pageId)}?${query}`,
         readingPageDtoSchema,
+        signal,
+        { bypassCache: true, maxRetries: 0 },
       );
     },
+    selectPageWithProgress,
   };
 }

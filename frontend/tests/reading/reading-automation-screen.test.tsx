@@ -382,6 +382,69 @@ describe("automatic reading flow on the reading screen", () => {
     expect(speechPlayerMock.play).not.toHaveBeenCalled(); // no needless help
   }, 30_000);
 
+  it("shows the next verified page within two seconds even if the old mic never sends onend", async () => {
+    const completedProgress: ReadingSessionPageProgressDTO = {
+      ...pageProgressFixture,
+      completed_pages: 1,
+      pages: [
+        { ...pageProgressFixture.pages[0], status: "COMPLETED" },
+        pageProgressFixture.pages[1],
+      ],
+    };
+    const advancedProgress: ReadingSessionPageProgressDTO = {
+      ...completedProgress,
+      current_page_id: pageFive.page_id,
+      current_page_number: pageFive.page_number,
+      current_index: 1,
+      pages: [
+        completedProgress.pages[0],
+        { ...completedProgress.pages[1], status: "IN_PROGRESS" },
+      ],
+    };
+    const delayed = <T,>(value: T) =>
+      new Promise<T>((resolve) => setTimeout(() => resolve(value), 650));
+    const prefetchPage = vi.fn().mockResolvedValue(pageFive);
+    const selectPageWithProgress = vi.fn(() =>
+      delayed({ page: pageFive, progress: advancedProgress }),
+    );
+    services.pageMatchService.prefetchPage = prefetchPage;
+    services.pageMatchService.selectPageWithProgress = selectPageWithProgress;
+    services.readingService.completeCurrentPage.mockImplementation(() =>
+      delayed(completedProgress),
+    );
+
+    const recognition = await startWithFakeClock();
+    vi.spyOn(recognition, "stop").mockImplementation(() => undefined);
+    speechRecorderMock.stop.mockImplementation(
+      () => new Promise(() => undefined),
+    );
+
+    act(() => recognition.say("Bé mèo nhỏ đang"));
+    await act(async () => vi.advanceTimersByTimeAsync(700));
+    await act(async () => vi.advanceTimersByTimeAsync(1_150));
+
+    expect(screen.getByLabelText("Trang sách 5")).toBeInTheDocument();
+    expect(prefetchPage).toHaveBeenCalledWith(
+      TEST_SESSION_ID,
+      pageFive.page_id,
+      pageFive.page_revision_id,
+      expect.any(AbortSignal),
+    );
+    expect(selectPageWithProgress).toHaveBeenCalledExactlyOnceWith(
+      TEST_SESSION_ID,
+      pageFive.page_id,
+      expect.objectContaining({ page: pageFive }),
+    );
+    expect(
+      services.readingService.completeCurrentPage,
+    ).toHaveBeenCalledExactlyOnceWith(TEST_SESSION_ID, pageFour.page_id);
+    expect(services.readingService.getPageProgress).toHaveBeenCalledTimes(1);
+    expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+      retainStream: false,
+    });
+    expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+  });
+
   it("with automatic page turning off the page is not turned or saved until the child asks", async () => {
     setAutomationPreferences({ autoAdvance: false });
     const user = userEvent.setup();

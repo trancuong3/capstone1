@@ -977,6 +977,7 @@ const pinnedBrowserVoiceUris = new Map<string, string>();
 
 const MAX_SHARED_WASM_PHONICS_LESSONS = 48;
 const MAX_SHARED_BACKEND_PHONICS_LESSONS = 32;
+const PHONICS_WASM_FIRST_STEP_BUDGET_MS = 500;
 
 interface SharedWasmPhonicsStepBlob {
   readonly stepIndex: number;
@@ -3034,7 +3035,8 @@ export class TtsPlayback {
       !operation.deviceTransport &&
       !isAndroid &&
       hasVietnameseBrowserVoice(operation.offlineOnly) &&
-      (!hasWasmVietnameseTts() ||
+      (options.skipWasm ||
+        !hasWasmVietnameseTts() ||
         !getBrowserWasmTtsClient().isReady(preferredGender));
     const wasmSupported =
       !options.skipWasm && !readyBrowserFallback && hasWasmVietnameseTts();
@@ -5061,9 +5063,12 @@ export class TtsPlayback {
           const preferredGender = resolveVoiceGender(
             operation.voice.requestedVoiceId,
           );
+          const hasReadyOfflineBrowserVoice =
+            !isAndroidNativeSpeechAvailable() &&
+            hasVietnameseBrowserVoice(true);
           const readyBrowserFallback =
             !isAndroidNativeSpeechAvailable() &&
-            hasVietnameseBrowserVoice() &&
+            (hasReadyOfflineBrowserVoice || hasVietnameseBrowserVoice()) &&
             (!hasWasmVietnameseTts() ||
               !getBrowserWasmTtsClient().isReady(preferredGender));
           let wasmFailed = readyBrowserFallback;
@@ -5233,6 +5238,13 @@ export class TtsPlayback {
             // micro-split on cold Step 0 so the first phoneme speaks immediately!)
             if (typeof streamClient.synthesizePhonicsStream === "function") {
               let anyAudioPlayed = false;
+              const streamController = new AbortController();
+              const abortStream = () => streamController.abort();
+              operation.controller.signal.addEventListener(
+                "abort",
+                abortStream,
+                { once: true },
+              );
               try {
                 interface StepDeferred {
                   readonly promise: Promise<SharedWasmPhonicsStepBlob>;
@@ -5377,8 +5389,9 @@ export class TtsPlayback {
                       ...(hasVietnameseBrowserVoice()
                         ? { initTimeoutMs: 4_000, stepTimeoutMs: 4_000 }
                         : {}),
-                      signal: operation.controller.signal,
+                      signal: streamController.signal,
                       onStepReady: (evt) => {
+                        if (streamController.signal.aborted) return;
                         const slotIdx = splitColdStep0
                           ? evt.sequenceIndex
                           : cachedPrefixCount + evt.sequenceIndex;
@@ -5504,10 +5517,16 @@ export class TtsPlayback {
                   await this.waitIfPaused(operation);
                   this.ensure(operation);
                   const slot = playbackSlots[slotIdx];
-                  const stepAudio = await this.wait(
-                    operation,
-                    slot.deferred.promise,
-                  );
+                  const stepAudio =
+                    slotIdx === 0 &&
+                    hasReadyOfflineBrowserVoice &&
+                    !slot.deferred.settled
+                      ? await withRequestDeadline(
+                          () => slot.deferred.promise,
+                          operation.controller.signal,
+                          PHONICS_WASM_FIRST_STEP_BUDGET_MS,
+                        )
+                      : await this.wait(operation, slot.deferred.promise);
                   this.ensure(operation);
                   if (slotIdx === 0) {
                     recordWasmPhonicsUsage();
@@ -5577,7 +5596,21 @@ export class TtsPlayback {
                 }
                 // A failed model load affects every WASM synthesis API. A warm
                 // worker can still serve single-WAV if only streaming failed.
-                wasmFailed = !wasmClient.isReady(preferredGender);
+                // When the first step missed its budget, the ready device voice
+                // can take over before any step has played. Do not queue another
+                // attempt in the worker that just stalled.
+                const missedStart =
+                  streamError instanceof DOMException &&
+                  streamError.name === "TimeoutError";
+                if (missedStart) operation.offlineOnly = true;
+                wasmFailed =
+                  missedStart || !wasmClient.isReady(preferredGender);
+              } finally {
+                operation.controller.signal.removeEventListener(
+                  "abort",
+                  abortStream,
+                );
+                abortStream();
               }
             }
 

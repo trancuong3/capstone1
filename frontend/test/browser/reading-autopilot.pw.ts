@@ -70,6 +70,8 @@ async function installAutopilotSession(
     disableMediaRecorder?: boolean;
     disableAutoMicPulse?: boolean;
     ttsDelayMs?: number;
+    pageWriteDelayMs?: number;
+    omitRecognitionEndOnStop?: boolean;
     failAnswerCount?: number;
     sttResults?: Array<{ status: number; text?: string }>;
   } = {},
@@ -257,10 +259,11 @@ async function installAutopilotSession(
     return json(route, { ok: true });
   });
 
-  await page.route("http://127.0.0.1:8000/reading/**", (route) => {
+  await page.route("http://127.0.0.1:8000/reading/**", async (route) => {
     if (route.request().method() === "OPTIONS")
       return route.fulfill({ status: 204, headers: corsHeaders });
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(route.request().url());
+    const path = url.pathname;
     if (path.startsWith("/reading/history")) return route.fallback();
     if (path === base) {
       return json(route, {
@@ -276,6 +279,15 @@ async function installAutopilotSession(
     if (path === base + "/page") {
       return json(route, pages[currentIndex]);
     }
+    const requestedPage = pages.find(
+      (p) => path === `/reading/pages/${p.page_id}`,
+    );
+    if (
+      requestedPage &&
+      url.searchParams.get("revision_id") === requestedPage.page_revision_id
+    ) {
+      return json(route, requestedPage);
+    }
     if (path === base + "/progress") {
       return json(route, progress());
     }
@@ -288,6 +300,10 @@ async function installAutopilotSession(
       }
       const idx = pages.findIndex((p) => p.page_id === pageId);
       if (idx >= 0) completedPages[idx] = true;
+      if (options.pageWriteDelayMs)
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.pageWriteDelayMs),
+        );
       return json(route, progress());
     }
     if (path === base + "/navigate") {
@@ -296,6 +312,10 @@ async function installAutopilotSession(
       };
       const idx = pages.findIndex((p) => p.page_id === body?.target_page_id);
       if (idx >= 0) currentIndex = idx;
+      if (options.pageWriteDelayMs)
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.pageWriteDelayMs),
+        );
       return json(route, progress());
     }
     if (path === base + "/practice-state") {
@@ -546,7 +566,7 @@ async function installAutopilotSession(
   }
 
   await page.addInitScript(
-    ({ disableAutoMicPulse }: { disableAutoMicPulse: boolean }) => {
+    ({ disableAutoMicPulse, omitRecognitionEndOnStop }) => {
       type RecInstance = {
         onresult: ((event: unknown) => void) | null;
         onend: (() => void) | null;
@@ -583,7 +603,7 @@ async function installAutopilotSession(
           this.onend?.();
         }
         stop() {
-          this.onend?.();
+          if (!omitRecognitionEndOnStop) this.onend?.();
         }
         say(transcript: string, confidence = 0.95) {
           this.results.push({
@@ -754,7 +774,10 @@ async function installAutopilotSession(
         },
       });
     },
-    { disableAutoMicPulse: Boolean(options.disableAutoMicPulse) },
+    {
+      disableAutoMicPulse: Boolean(options.disableAutoMicPulse),
+      omitRecognitionEndOnStop: Boolean(options.omitRecognitionEndOnStop),
+    },
   );
 
   const stateParam = options.initialState ?? "ready";
@@ -779,6 +802,53 @@ async function assertNoHorizontalOverflow(page: Page) {
 }
 
 test.describe("ViRead automatic reading flow (E2E)", () => {
+  test("final recognition displays the next page in under 2s", async ({
+    page,
+  }) => {
+    const harness = await installAutopilotSession(page, {
+      pageWriteDelayMs: 600,
+      omitRecognitionEndOnStop: true,
+      disableMediaRecorder: true,
+    });
+    await page.getByRole("button", { name: "Bắt đầu đọc" }).click();
+    await page.waitForFunction(
+      () =>
+        (
+          window as unknown as {
+            __autopilotSpeech: { count: () => number };
+          }
+        ).__autopilotSpeech.count() >= 1,
+    );
+
+    const milliseconds = await page.evaluate(async () => {
+      const speech = (
+        window as unknown as {
+          __autopilotSpeech: { say: (text: string) => void };
+        }
+      ).__autopilotSpeech;
+      const start = performance.now();
+      speech.say("Bé mèo nhỏ đang");
+      return new Promise<number>((resolve, reject) => {
+        function frame() {
+          const elapsed = performance.now() - start;
+          if (
+            document.querySelector('[aria-label="Trang sách 2"] [data-word-id]')
+          )
+            resolve(elapsed);
+          else if (elapsed > 10_000) reject(new Error("Page 2 did not render"));
+          else requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+      });
+    });
+    console.log(
+      `Page turn from confirmed speech: ${Math.round(milliseconds)} ms`,
+    );
+    expect(milliseconds).toBeLessThan(2_000);
+    expect(harness.completeCalls).toEqual([PAGE_1_ID]);
+    expect(harness.currentPageIndex()).toBe(1);
+  });
+
   test("G5: Start once -> 0 extra clicks across fluent 2-page reading with auto page turn and responsive layout", async ({
     page,
   }, testInfo) => {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createPageMatchService } from "@/lib/api/page-match-service";
+import type { ReadingPageDTO } from "@/types/reading";
 
 vi.mock("@/lib/supabase/client", () => ({
   createBrowserSupabaseClient: () => ({
@@ -131,5 +132,58 @@ describe("real PageMatchService", () => {
     expect(fetchMock.mock.calls[0][0]).toBe(
       `http://127.0.0.1:8000/reading/sessions/${sessionId}/page`,
     );
+  });
+
+  it("uses a matching prefetch once navigation is confirmed, including one that finishes during the write", async () => {
+    const service = createPageMatchService();
+    const prepared: { page: ReadingPageDTO | null } = { page: null };
+    fetchMock.mockImplementationOnce(async () => {
+      prepared.page = {
+        ...page,
+        words: [{ ...page.words[0], bbox: [0.1, 0.2, 0.12, 0.04] }],
+      };
+      return Response.json(progress);
+    });
+
+    const result = await service.selectPageWithProgress!(
+      sessionId,
+      pageId,
+      prepared,
+    );
+
+    expect(result.progress).toEqual(progress);
+    expect(result.page).toBe(prepared.page);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("requests the session's current page when the prefetched revision differs", async () => {
+    const service = createPageMatchService();
+    const controller = new AbortController();
+    const stalePage = { ...page, page_revision_id: wordId };
+    fetchMock
+      .mockResolvedValueOnce(Response.json(stalePage))
+      .mockResolvedValueOnce(Response.json(progress))
+      .mockResolvedValueOnce(Response.json(page));
+
+    const prefetched = await service.prefetchPage!(
+      sessionId,
+      pageId,
+      wordId,
+      controller.signal,
+    );
+    const result = await service.selectPageWithProgress!(sessionId, pageId, {
+      page: prefetched,
+    });
+
+    expect(result.page).toEqual(page);
+    const urls = fetchMock.mock.calls.map(([url]) => new URL(String(url)));
+    expect(urls[0].pathname).toBe(`/reading/pages/${pageId}`);
+    expect(urls[0].searchParams.get("session_id")).toBe(sessionId);
+    expect(urls[0].searchParams.get("revision_id")).toBe(wordId);
+    expect(urls.map((url) => url.pathname)).toEqual([
+      `/reading/pages/${pageId}`,
+      `/reading/sessions/${sessionId}/navigate`,
+      `/reading/sessions/${sessionId}/page`,
+    ]);
   });
 });

@@ -6,7 +6,7 @@ import {
   readyVoiceStatus,
 } from "./real-data-fixture";
 
-function silentWav(seconds: number): string {
+function fixtureWav(seconds: number, withSignal = false): string {
   const bytes = Math.max(3200, Math.round(16_000 * 2 * seconds));
   const audio = Buffer.alloc(44 + bytes);
   audio.write("RIFF");
@@ -22,10 +22,21 @@ function silentWav(seconds: number): string {
   audio.writeUInt16LE(16, 34);
   audio.write("data", 36);
   audio.writeUInt32LE(bytes, 40);
+  if (withSignal) {
+    for (let i = 0; i < bytes / 2; i++) {
+      audio.writeInt16LE(
+        Math.round(9000 * Math.sin((2 * Math.PI * 440 * i) / 16_000)),
+        44 + 2 * i,
+      );
+    }
+  }
   return audio.toString("base64");
 }
 
-async function installVoiceAndPhonicsFixture(page: Page) {
+async function installVoiceAndPhonicsFixture(
+  page: Page,
+  withPhonicsSignal = false,
+) {
   await installApiFixture(page);
 
   const corsHeaders = {
@@ -252,7 +263,7 @@ async function installVoiceAndPhonicsFixture(page: Page) {
       };
       phonicsCalls.push(body);
       return respond(route, {
-        audio_base64: silentWav(1.2),
+        audio_base64: fixtureWav(1.2, withPhonicsSignal),
         content_type: "audio/wav",
         duration_seconds: 1.2,
         step_timings: body.steps.map((s, idx) => ({
@@ -270,7 +281,7 @@ async function installVoiceAndPhonicsFixture(page: Page) {
     if (path === "/voice/text-to-speech/timed") {
       const body = route.request().postDataJSON() as { words: string[] };
       return respond(route, {
-        audio_base64: silentWav(1.0),
+        audio_base64: fixtureWav(1.0),
         content_type: "audio/wav",
         duration_seconds: 1.0,
         words: body.words.map((_w, i) => ({
@@ -294,13 +305,114 @@ async function installVoiceAndPhonicsFixture(page: Page) {
           "x-voice-fallback": "0",
         },
         contentType: "audio/wav",
-        body: Buffer.from(silentWav(0.4), "base64"),
+        body: Buffer.from(fixtureWav(0.4), "base64"),
       });
     }
     return respond(route, {}, 404);
   });
 
   return { phonicsCalls };
+}
+
+interface PhonicsSignalProbe {
+  arm(): void;
+  elapsedMs: number | null;
+  preservesPitch: boolean | null;
+}
+
+async function probeFirstDecodedPhonicsAudio(page: Page) {
+  await page.addInitScript(() => {
+    let clickedAt: number | null = null;
+    let context: AudioContext | null = null;
+    const attached = new WeakSet<HTMLMediaElement>();
+    const probe: PhonicsSignalProbe = {
+      arm() {
+        context ??= new AudioContext();
+        clickedAt = performance.now();
+        void context.resume();
+      },
+      elapsedMs: null,
+      preservesPitch: null,
+    };
+    Object.assign(window, { __phonicsSignalProbe: probe });
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (
+        context &&
+        clickedAt !== null &&
+        this.src.startsWith("blob:") &&
+        !attached.has(this)
+      ) {
+        attached.add(this);
+        const analyzer = context.createAnalyser();
+        context.createMediaElementSource(this).connect(analyzer);
+        analyzer.connect(context.destination);
+        const samples = new Uint8Array(analyzer.fftSize);
+        const measure = () => {
+          if (clickedAt === null || probe.elapsedMs !== null) return;
+          analyzer.getByteTimeDomainData(samples);
+          const elapsed = performance.now() - clickedAt;
+          if (samples.some((sample) => Math.abs(sample - 128) > 4)) {
+            probe.elapsedMs = elapsed;
+            probe.preservesPitch = this.preservesPitch;
+          } else if (elapsed < 10_000) {
+            requestAnimationFrame(measure);
+          }
+        };
+        requestAnimationFrame(measure);
+      }
+      return play.call(this);
+    };
+  });
+}
+
+for (const flow of ["reading", "difficult-words"] as const) {
+  test(`${flow}: first phonics audio signal starts in under 1s`, async ({
+    page,
+  }) => {
+    await installVoiceAndPhonicsFixture(page, true);
+    await probeFirstDecodedPhonicsAudio(page);
+    if (flow === "reading") {
+      await page.goto(`/reading/${ids.session}?state=reading`);
+      await page.getByRole("button", { name: "mốt", exact: true }).click();
+    } else {
+      await page.goto(
+        `/reports/difficult-words?childId=${ids.child}&word=m%E1%BB%91t`,
+      );
+    }
+
+    const spell = (
+      flow === "reading" ? page : page.getByTestId("phonics-lesson-card")
+    ).getByRole("button", { name: "Nghe đánh vần", exact: true });
+    await expect(spell).toBeEnabled();
+    await spell.evaluate((element) => {
+      const probe = (
+        window as unknown as { __phonicsSignalProbe: PhonicsSignalProbe }
+      ).__phonicsSignalProbe;
+      element.addEventListener("click", () => probe.arm(), {
+        capture: true,
+        once: true,
+      });
+    });
+    await spell.click();
+
+    const sample = await page.waitForFunction(() => {
+      const probe = (
+        window as unknown as { __phonicsSignalProbe: PhonicsSignalProbe }
+      ).__phonicsSignalProbe;
+      return probe.elapsedMs === null
+        ? null
+        : { elapsedMs: probe.elapsedMs, preservesPitch: probe.preservesPitch };
+    });
+    const result = await sample.jsonValue();
+    if (!result) throw new Error("Expected a decoded phonics signal");
+    const { elapsedMs, preservesPitch } = result;
+    console.log(
+      `${flow} first decoded phonics signal: ${Math.round(elapsedMs)} ms`,
+    );
+    expect(elapsedMs).toBeLessThan(1_000);
+    expect(preservesPitch).toBe(true);
+  });
 }
 
 async function installPhonicsOutage(page: Page) {

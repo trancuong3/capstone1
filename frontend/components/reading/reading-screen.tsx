@@ -858,6 +858,17 @@ interface FrozenPageAssessment extends PageTranscriptBucket {
 type RetryWordItem = RetryWordRecord;
 
 const RETRY_CAPTURE_POLL_MS = SHORT_WORD_CAPTURE_CONFIG.pollIntervalMs;
+const PHONICS_CAPTURE_RELEASE_MS = 120;
+
+interface ListeningStopOptions {
+  readonly finishAlignment?: boolean;
+  readonly preserveAlignment?: boolean;
+  readonly forPassageHelp?: boolean;
+  readonly skipBlockingUpload?: boolean;
+  readonly nonBlockingDrain?: boolean;
+  readonly releaseRecognitionImmediately?: boolean;
+  readonly confirmedTranscriptOnly?: boolean;
+}
 
 const sessionStandbyRecognizers = new Map<
   string,
@@ -1527,6 +1538,10 @@ function ReadingSessionScreen({
     readonly promise: Promise<boolean>;
   } | null>(null);
   const resumeCaptureAfterPageTurnRef = useRef(false);
+  const nextPagePrefetchRef = useRef<{
+    sessionId: string;
+    page: ReadingPageDTO | null;
+  } | null>(null);
   const pageRef = useRef<ReadingPageDTO | null>(page);
   const pageProgressRef = useRef<ReadingSessionPageProgressDTO | null>(
     pageProgress,
@@ -1655,6 +1670,15 @@ function ReadingSessionScreen({
 
     // Fire word-sample TTS cache lookup / synthesis immediately in parallel
     // with microphone teardown so the audio is ready as soon as mic releases.
+    const clickedPlan = buildPhonicsLesson(word.text);
+    if (clickedPlan.supported) {
+      void speechPlayer.prefetchPhonics?.(clickedPlan, {
+        bookId: activeCacheBookId,
+        pageId: activeCachePageId,
+        pageRevisionId: activeCachePageRevisionId,
+        isPrivateBook: activeCacheIsPrivate,
+      });
+    }
     void speechPlayer.prefetch?.(word.text, { wordSample: true });
 
     setIsReadingWord(true);
@@ -1683,15 +1707,6 @@ function ReadingSessionScreen({
         setIsReadingWord(false);
         if (manualSelectedWordRef.current?.wordId === word.word_id) {
           setCurrentWordId(word.word_id);
-          const clickedPlan = buildPhonicsLesson(word.text);
-          if (clickedPlan.supported) {
-            void speechPlayer.prefetchPhonics?.(clickedPlan, {
-              bookId: activeCacheBookId,
-              pageId: activeCachePageId,
-              pageRevisionId: activeCachePageRevisionId,
-              isPrivateBook: activeCacheIsPrivate,
-            });
-          }
         }
       }
     }
@@ -2608,6 +2623,49 @@ function ReadingSessionScreen({
     );
   }, [loadState.status, services.readingSocketAdapter, sessionId]);
 
+  const upcomingPage =
+    pageProgress?.persisted && pageProgress.current_page_id === page?.page_id
+      ? pageProgress.pages[pageProgress.current_index + 1]
+      : undefined;
+  const upcomingPageId = upcomingPage?.page_id;
+  const upcomingRevisionId = upcomingPage?.page_revision_id;
+  useEffect(() => {
+    if (
+      loadState.status !== "ready" ||
+      !upcomingPageId ||
+      !upcomingRevisionId ||
+      offlineSessionCtxRef.current ||
+      !services.pageMatchService.prefetchPage
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    const entry = { sessionId, page: null as ReadingPageDTO | null };
+    nextPagePrefetchRef.current = entry;
+    void services.pageMatchService
+      .prefetchPage(
+        sessionId,
+        upcomingPageId,
+        upcomingRevisionId,
+        controller.signal,
+      )
+      .then((result) => {
+        if (!controller.signal.aborted) entry.page = result;
+      })
+      .catch(() => undefined);
+    return () => {
+      controller.abort();
+      if (nextPagePrefetchRef.current === entry)
+        nextPagePrefetchRef.current = null;
+    };
+  }, [
+    loadState.status,
+    services.pageMatchService,
+    sessionId,
+    upcomingPageId,
+    upcomingRevisionId,
+  ]);
+
   useEffect(() => {
     if (
       loadState.status !== "ready" ||
@@ -2624,11 +2682,36 @@ function ReadingSessionScreen({
     if (!nextPage) return;
 
     let active = true;
-    void services.pageMatchService
-      .selectPage(sessionId, nextPage.page_id)
-      .then(async (matchedPage) => {
-        const progress =
-          await services.readingService.getPageProgress(sessionId);
+    const loadNextPage = async () => {
+      const offline = offlineSessionCtxRef.current;
+      if (offline) {
+        const navigation = buildOfflineNavigatedProgress(
+          pageProgress,
+          offline.loadedPack,
+          nextPage.page_id,
+        );
+        if (!navigation) throw new Error("Offline page missing from pack");
+        return { page: navigation.nextPage, progress: navigation.nextProgress };
+      }
+      const prepared = nextPagePrefetchRef.current;
+      if (services.pageMatchService.selectPageWithProgress) {
+        return services.pageMatchService.selectPageWithProgress(
+          sessionId,
+          nextPage.page_id,
+          prepared?.sessionId === sessionId ? prepared : undefined,
+        );
+      }
+      const matched = await services.pageMatchService.selectPage(
+        sessionId,
+        nextPage.page_id,
+      );
+      return {
+        page: matched,
+        progress: await services.readingService.getPageProgress(sessionId),
+      };
+    };
+    void loadNextPage()
+      .then(({ page: matchedPage, progress }) => {
         if (!active) return;
         setPreviewSnapshot(null);
         setLatestTranscript(null);
@@ -3135,7 +3218,10 @@ function ReadingSessionScreen({
             return;
           }
           const progress = pageProgressRef.current;
-          if (progress && progress.current_index + 1 < progress.total_pages) {
+          if (
+            progress?.persisted &&
+            progress.current_index + 1 < progress.total_pages
+          ) {
             resumeCaptureAfterPageTurnRef.current = true;
             setUiState("page-turn");
           }
@@ -3145,7 +3231,7 @@ function ReadingSessionScreen({
           const progress = pageProgressRef.current;
           if (
             automationRef.current.autoAdvance &&
-            progress &&
+            progress?.persisted &&
             progress.current_index + 1 >= progress.total_pages
           ) {
             void handleLastPageAutoComplete();
@@ -3189,6 +3275,7 @@ function ReadingSessionScreen({
       automationRef.current,
       {
         ...AUTO_HELP_LADDER_CONFIG,
+        autoAdvanceDelayMs: 0,
         maxAttemptsPerWord: 3,
         hesitationMinMs: 4_000,
         hesitationMaxMs: 9_000,
@@ -3254,7 +3341,7 @@ function ReadingSessionScreen({
         },
         true,
         false,
-        true,
+        "align-passage",
       );
       if (isCurrent()) {
         const started = await startListeningRef.current();
@@ -3321,7 +3408,7 @@ function ReadingSessionScreen({
         },
         true,
         false,
-        true,
+        "align-passage",
       );
       if (!isCurrent()) return;
       if (engine.getSnapshot().currentWordId !== null) {
@@ -3470,7 +3557,7 @@ function ReadingSessionScreen({
         },
         true,
         false,
-        true,
+        "align-passage",
       );
       if (!isCurrent()) return;
       if (engine.getSnapshot().currentWordId !== null) {
@@ -3817,7 +3904,6 @@ function ReadingSessionScreen({
         },
         true,
         false,
-        false,
       );
       if (!isCurrent()) return;
       const started = await startListeningRef.current();
@@ -3850,7 +3936,6 @@ function ReadingSessionScreen({
             await speakGuarded(doneText, { coaching: true });
           },
           true,
-          false,
           false,
         );
         if (!isCurrent()) return;
@@ -3961,7 +4046,7 @@ function ReadingSessionScreen({
     clearPhonicsAutoHideTimer();
     setCompanionBubble(null);
     setActivePhonicsLesson({ wordId: target.word_id, plan });
-    setActivePhonicsStepIndex(plan.supported ? 0 : null);
+    setActivePhonicsStepIndex(null);
     setPhonicsStatusHint(null);
     setIsAnalyzingPhonicsAi(false);
     if (resumeRetryAfter && retryModeRef.current) {
@@ -4008,7 +4093,6 @@ function ReadingSessionScreen({
               if (aiPlan && aiPlan.supported) {
                 plan = aiPlan;
                 setActivePhonicsLesson({ wordId: target.word_id, plan });
-                setActivePhonicsStepIndex(0);
               }
             } finally {
               if (mountedRef.current) {
@@ -4044,7 +4128,11 @@ function ReadingSessionScreen({
         },
         true,
         false,
-        !allowInterrupt && wasListening,
+        allowInterrupt
+          ? "fast-phonics"
+          : wasListening
+            ? "align-passage"
+            : "standard",
       );
       if (!isCurrent()) return;
       lastFailedTtsActionRef.current = null;
@@ -5245,7 +5333,7 @@ function ReadingSessionScreen({
   }
 
   async function stopBrowserRecognition(
-    options: { nonBlockingDrain?: boolean } = {},
+    options: { nonBlockingDrain?: boolean; releaseImmediately?: boolean } = {},
   ): Promise<void> {
     if (sttRestartTimerRef.current !== null && typeof window !== "undefined") {
       window.clearTimeout(sttRestartTimerRef.current);
@@ -5259,6 +5347,7 @@ function ReadingSessionScreen({
     const recognition = recognitionRef.current;
     if (!recognition) {
       browserTranscriptCollectorRef.current.completeRecognitionCycle();
+      if (options.releaseImmediately) browserStopResolveRef.current?.();
       return;
     }
 
@@ -5268,8 +5357,9 @@ function ReadingSessionScreen({
     // while draining in-flight network/WASM uploads asynchronously — never
     // stall TTS start up to 4.5s waiting for STT uploads to finish.
     if (
-      options.nonBlockingDrain &&
-      recognition instanceof LocalSegmentSpeechRecognition
+      options.releaseImmediately ||
+      (options.nonBlockingDrain &&
+        recognition instanceof LocalSegmentSpeechRecognition)
     ) {
       if (recognitionRef.current === recognition) {
         recognitionRef.current = null;
@@ -5280,6 +5370,7 @@ function ReadingSessionScreen({
         // Ignore stop errors
       }
       browserTranscriptCollectorRef.current.completeRecognitionCycle();
+      if (options.releaseImmediately) browserStopResolveRef.current?.();
       return;
     }
     // Allow LocalSegmentSpeechRecognition full WS flush/drain budget (3500-4000ms)
@@ -5449,13 +5540,7 @@ function ReadingSessionScreen({
   }
 
   async function stopListeningAndTranscribe(
-    options: {
-      finishAlignment?: boolean;
-      preserveAlignment?: boolean;
-      forPassageHelp?: boolean;
-      skipBlockingUpload?: boolean;
-      nonBlockingDrain?: boolean;
-    } = {},
+    options: ListeningStopOptions = {},
   ): Promise<string> {
     if (listeningStopRef.current) return listeningStopRef.current;
     const pending = finishListening(options);
@@ -5467,13 +5552,9 @@ function ReadingSessionScreen({
     }
   }
 
-  async function finishListening(options: {
-    finishAlignment?: boolean;
-    preserveAlignment?: boolean;
-    forPassageHelp?: boolean;
-    skipBlockingUpload?: boolean;
-    nonBlockingDrain?: boolean;
-  }): Promise<string> {
+  async function finishListening(
+    options: ListeningStopOptions,
+  ): Promise<string> {
     // Snapshot the page before waiting for asynchronous recorder/provider work.
     const targetPage = pageRef.current ?? page;
     const targetEngine = alignmentEngineRef.current;
@@ -5484,10 +5565,20 @@ function ReadingSessionScreen({
       nonBlockingDrain: Boolean(
         options.nonBlockingDrain ?? options.skipBlockingUpload,
       ),
+      releaseImmediately:
+        options.releaseRecognitionImmediately ||
+        options.confirmedTranscriptOnly,
     });
 
+    if (options.confirmedTranscriptOnly) {
+      // Final speech is already in the collector. Release the mic without
+      // waiting for a second recording of the same confirmed words.
+      isUsingRecorderRef.current = false;
+      speechRecorder.cancel({ retainStream: false });
+    }
     const stopRecorderPromise =
-      isUsingRecorderRef.current || speechRecorder.isRecording
+      !options.confirmedTranscriptOnly &&
+      (isUsingRecorderRef.current || speechRecorder.isRecording)
         ? (async (): Promise<Blob | null> => {
             try {
               return await speechRecorder.stop();
@@ -5705,8 +5796,10 @@ function ReadingSessionScreen({
     play: () => Promise<void>,
     resumeForPractice = false,
     resumeAfterPlayback = true,
-    alignBeforePassageHelp = false,
+    captureMode: "standard" | "align-passage" | "fast-phonics" = "standard",
   ): Promise<void> {
+    const alignBeforePassageHelp = captureMode === "align-passage";
+    const fastPhonicsStart = captureMode === "fast-phonics";
     retryPlayback.stop();
     const wasListening =
       isMicRecording ||
@@ -5738,7 +5831,7 @@ function ReadingSessionScreen({
         retryRecorderActiveRef.current = false;
         isUsingRecorderRef.current = false;
         speechRecorder.cancel({ retainStream: false });
-        await stopBrowserRecognition();
+        await stopBrowserRecognition({ releaseImmediately: fastPhonicsStart });
         if (mountedRef.current) setIsMicRecording(false);
       } else if (
         isMicRecording ||
@@ -5757,12 +5850,21 @@ function ReadingSessionScreen({
               forPassageHelp: alignBeforePassageHelp,
               nonBlockingDrain: !alignBeforePassageHelp,
               skipBlockingUpload: true,
+              releaseRecognitionImmediately: fastPhonicsStart,
+              confirmedTranscriptOnly:
+                fastPhonicsStart &&
+                Boolean(
+                  browserTranscriptCollectorRef.current.getTranscript().trim(),
+                ),
             }),
             new Promise<void>((resolve) => {
-              stopTimeoutId = window.setTimeout(() => {
-                stopTimedOut = true;
-                resolve();
-              }, 1_500);
+              stopTimeoutId = window.setTimeout(
+                () => {
+                  stopTimedOut = true;
+                  resolve();
+                },
+                fastPhonicsStart ? PHONICS_CAPTURE_RELEASE_MS : 1_500,
+              );
             }),
           ]);
         } catch {
@@ -5774,6 +5876,9 @@ function ReadingSessionScreen({
           if (stopTimedOut) {
             isListeningActiveRef.current = false;
             isUsingRecorderRef.current = false;
+            if (fastPhonicsStart) {
+              void stopBrowserRecognition({ releaseImmediately: true });
+            }
             speechRecorder.cancel({ retainStream: false });
           }
           if (mountedRef.current) setIsMicRecording(false);
@@ -5786,6 +5891,7 @@ function ReadingSessionScreen({
         isUsingRecorderRef.current = false;
         await stopBrowserRecognition({
           nonBlockingDrain: !alignBeforePassageHelp,
+          releaseImmediately: fastPhonicsStart,
         });
       }
 
@@ -6701,8 +6807,29 @@ function ReadingSessionScreen({
     if (inFlightPageSaveRef.current?.key === key) {
       return inFlightPageSaveRef.current.promise;
     }
-    const promise = services.readingService
-      .completeCurrentPage(sessionId, targetPageId)
+    const offline = offlineSessionCtxRef.current;
+    const progress = pageProgressRef.current;
+    const save =
+      offline && progress?.current_page_id === targetPageId
+        ? (async () => {
+            void enqueueOfflineSessionEvent({
+              parentAccountId: offline.parentAccountId,
+              childProfileId: offline.childProfileId,
+              clientSessionId: offline.clientSessionId,
+              bookId: offline.loadedPack.book.id,
+              pageId: targetPageId,
+              pageRevisionId: targetRevisionId,
+              eventKind: "PAGE_READ",
+              transcript:
+                transcriptsListRef.current.join(" ").trim() || undefined,
+            }).catch(() => undefined);
+            return buildOfflineCompletedCurrentPageProgress(
+              progress,
+              targetPageId,
+            );
+          })()
+        : services.readingService.completeCurrentPage(sessionId, targetPageId);
+    const promise = save
       .then((nextProgress) => {
         savedPageProgressKeysRef.current.add(key);
         if (failedPageProgressKeyRef.current === key) {
@@ -6820,6 +6947,9 @@ function ReadingSessionScreen({
       await stopListeningAndTranscribe({
         finishAlignment: false,
         preserveAlignment: true,
+        confirmedTranscriptOnly: Boolean(
+          browserTranscriptCollectorRef.current.getTranscript().trim(),
+        ),
       });
       if (!mountedRef.current || alignmentEngineRef.current !== completedEngine)
         return;
