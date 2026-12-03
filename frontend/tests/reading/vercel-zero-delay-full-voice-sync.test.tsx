@@ -165,10 +165,10 @@ function makeAudioMock(
     load = vi.fn();
     play = vi.fn(async () => {
       createdAudios.push(this);
-      queueMicrotask(() => {
+      setTimeout(() => {
         this.onloadedmetadata?.();
         this.onended?.();
-      });
+      }, 0);
     });
   }
   vi.stubGlobal("Audio", MockAudio);

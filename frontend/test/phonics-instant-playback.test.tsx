@@ -807,9 +807,14 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
     };
     const playback = new TtsPlayback(mockSpeech, mockStudio);
     vi.spyOn(
-      playback as unknown as { playAudio: () => Promise<number> },
+      playback as unknown as {
+        playAudio: (...args: unknown[]) => Promise<number>;
+      },
       "playAudio",
-    ).mockResolvedValue(0.2);
+    ).mockImplementation(async (...args) => {
+      (args[4] as ((duration: number) => void) | undefined)?.(0.2);
+      return 0.2;
+    });
 
     await playback.playPhonicsLesson(lesson, {
       bookId: "private-book-1",
@@ -951,9 +956,14 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
       { listVoices: vi.fn(), synthesizeTimed: vi.fn() },
     );
     vi.spyOn(
-      playback as unknown as { playAudio: () => Promise<number> },
+      playback as unknown as {
+        playAudio: (...args: unknown[]) => Promise<number>;
+      },
       "playAudio",
-    ).mockResolvedValue(0.2);
+    ).mockImplementation(async (...args) => {
+      (args[4] as ((duration: number) => void) | undefined)?.(0.2);
+      return 0.2;
+    });
 
     await playback.prefetchPhonics(coreLesson);
     const stepHighlights: number[] = [];

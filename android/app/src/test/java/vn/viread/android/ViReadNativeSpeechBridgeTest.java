@@ -167,6 +167,7 @@ public final class ViReadNativeSpeechBridgeTest {
         String lastText;
         float lastRate;
         float lastPitch;
+        float lastVolume = 1.0f;
         String lastVoiceGender;
         String lastVoiceId;
         String lastUtteranceId;
@@ -199,6 +200,11 @@ public final class ViReadNativeSpeechBridgeTest {
         @Override
         public boolean isReady() {
             return ready;
+        }
+
+        @Override
+        public void setVolume(float volume) {
+            lastVolume = volume;
         }
 
         @Override
@@ -476,6 +482,17 @@ public final class ViReadNativeSpeechBridgeTest {
         assertTrue(cap.getBoolean("sttAvailable"));
         assertTrue(cap.getBoolean("onDeviceSttAvailable"));
         assertEquals("android-webview", cap.getString("platform"));
+    }
+
+    @Test
+    public void speakUsesSharedVolumeAndClampsOutOfRangeValues() throws Exception {
+        BridgeHarness h = new BridgeHarness();
+        h.sendTrusted("{\"action\":\"speak\",\"requestId\":\"vol-1\",\"text\":\"bé\",\"volume\":0.65}");
+        assertEquals(0.65f, h.tts.lastVolume, 0.001f);
+        h.sendTrusted("{\"action\":\"speak\",\"requestId\":\"vol-2\",\"text\":\"bé\",\"volume\":4}");
+        assertEquals(1.0f, h.tts.lastVolume, 0.001f);
+        h.sendTrusted("{\"action\":\"speak\",\"requestId\":\"vol-3\",\"text\":\"bé\"}");
+        assertEquals(1.0f, h.tts.lastVolume, 0.001f);
     }
 
     @Test
@@ -1258,6 +1275,14 @@ public final class ViReadNativeSpeechBridgeTest {
         assertEquals(2, engine.getCachedViVoicesCountForTest());
         assertTrue(engine.hasMaleFromCacheOrEmpty());
         assertTrue(engine.hasFemaleFromCacheOrAvailability(true));
+    }
+
+    @Test
+    public void nativeVoiceSelectionRejectsNetworkOnlyVietnameseVoices() {
+        Voice networkVoice = new Voice("vi-vn-x-vid-network", Locale.forLanguageTag("vi-VN"),
+                Voice.QUALITY_HIGH, Voice.LATENCY_LOW, true, Collections.emptySet());
+        assertNull(ViReadNativeSpeechBridge.selectBestVietnameseVoice(
+                Collections.singleton(networkVoice), "male", "north"));
     }
 
     @Test

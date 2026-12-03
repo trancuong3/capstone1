@@ -184,6 +184,8 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
             return null;
         }
 
+        default void setVolume(float volume) {}
+
         void stop();
 
         void shutdown();
@@ -257,6 +259,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         final String text;
         final float rate;
         final float pitch;
+        final float volume;
         @Nullable final String voiceGender;
         @Nullable final String voiceId;
         @Nullable final String voiceRegion;
@@ -268,6 +271,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                 String text,
                 float rate,
                 float pitch,
+                float volume,
                 @Nullable String voiceGender,
                 @Nullable String voiceId,
                 @Nullable String voiceRegion,
@@ -277,6 +281,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
             this.text = text;
             this.rate = rate;
             this.pitch = pitch;
+            this.volume = volume;
             this.voiceGender = voiceGender;
             this.voiceId = voiceId;
             this.voiceRegion = voiceRegion;
@@ -733,6 +738,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                 MIN_SPEECH_PITCH,
                 MAX_SPEECH_PITCH,
                 1.0f);
+        float volume = clampFloat((float) payload.optDouble("volume", 1.0), 0.0f, 1.0f, 1.0f);
         String rawVoiceId = payload.isNull("voiceId") ? null : payload.optString("voiceId", null);
         String normalizedVoiceId = null;
         if (rawVoiceId != null) {
@@ -771,6 +777,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
                 rawText,
                 rate,
                 pitch,
+                volume,
                 voiceGender,
                 normalizedVoiceId,
                 voiceRegion,
@@ -915,6 +922,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
             }
         };
 
+        ttsEngine.setVolume(request.volume);
         boolean queued = ttsEngine.speak(
                 request.text,
                 request.rate,
@@ -2042,6 +2050,11 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         if (!"vi".equalsIgnoreCase(voice.getLocale().getLanguage())) {
             return false;
         }
+        // Device speech must keep working without the network. Online native
+        // voices are not an offline substitute for a missing Vietnamese pack.
+        if (voice.isNetworkConnectionRequired()) {
+            return false;
+        }
         Set<String> features = voice.getFeatures();
         return features == null
                 || !features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED);
@@ -2328,6 +2341,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         private final Context appContext;
         private TextToSpeech tts;
         private volatile boolean ready;
+        private float volume = 1.0f;
         private int initSeq;
         private volatile TtsCallback activeCallback;
         @Nullable private Voice pinnedVoice;
@@ -2342,6 +2356,11 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
 
         AndroidTtsEngine(Context appContext) {
             this.appContext = appContext;
+        }
+
+        @Override
+        public void setVolume(float value) {
+            volume = clampFloat(value, 0.0f, 1.0f, 1.0f);
         }
 
         @Override
@@ -2653,10 +2672,12 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
             activeCallback = callback;
             try {
                 configureVietnameseVoice(tts, voiceGender, voiceId, voiceRegion);
+                if (pinnedVoice == null || pinnedVoice.isNetworkConnectionRequired()) return false;
                 tts.setAudioAttributes(attributes);
                 tts.setSpeechRate(rate);
                 tts.setPitch(pitch);
                 Bundle params = new Bundle();
+                params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume);
                 int res = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
                 return res == TextToSpeech.SUCCESS;
             } catch (Throwable ex) {

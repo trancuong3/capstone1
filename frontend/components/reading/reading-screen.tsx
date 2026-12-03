@@ -3705,6 +3705,7 @@ function ReadingSessionScreen({
     lesson: SupportedPhonicsLessonPlan,
     onStep?: (stepIdx: number) => void,
   ): Promise<void> {
+    const generation = assistantAudioGenerationRef.current;
     const id = `assistant-${(assistantPlaybackSeqRef.current += 1)}`;
     const fullSpoken = lesson.steps.map((s) => s.spokenText).join(" ");
     echoGuard.playbackStarted(id, fullSpoken, performance.now());
@@ -3725,7 +3726,9 @@ function ReadingSessionScreen({
       playbackFailed = true;
       throw err;
     } finally {
-      setIsPlayingPhonicsLesson(false);
+      if (generation === assistantAudioGenerationRef.current) {
+        setIsPlayingPhonicsLesson(false);
+      }
       if (playbackFailed) {
         echoGuard.discardPlayback(id);
       } else {
@@ -4075,13 +4078,26 @@ function ReadingSessionScreen({
           setRetryFeedback("waiting");
         }
       }
-    } catch {
+    } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "name" in error &&
+        error.name === "AbortError"
+      )
+        return;
       if (isCurrent()) {
         lastFailedTtsActionRef.current = "phonics";
         setPhonicsStatusHint(t("session.phonicsLockedVoiceBusy"));
-        if (shouldResumeRetry && retryModeRef.current) {
+        if (wasListening && !retryModeRef.current) {
+          const resumed = await startListeningRef.current();
+          if (isCurrent()) setIsMicRecording(resumed);
+        } else if (shouldResumeRetry && retryModeRef.current) {
           retryProcessingRef.current = false;
           setRetryFeedback("not-recognized");
+          const candidate =
+            retryCandidatesRef.current[retryPositionRef.current];
+          if (candidate && isCurrent()) await startRetryRecognition(candidate);
         }
       }
     }

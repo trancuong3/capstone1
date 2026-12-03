@@ -44,6 +44,7 @@ export interface AndroidSpeechCapabilities {
 export interface AndroidNativeTtsSpeakOptions {
   readonly rate?: number;
   readonly pitch?: number;
+  readonly volume?: number;
   readonly voiceGender?: "male" | "female" | null;
   readonly voiceId?: string | null;
   readonly voiceRegion?: "north" | "central" | "south" | null;
@@ -561,6 +562,10 @@ export async function speakWithAndroidNativeTts(
       text: normalized,
       rate,
       pitch,
+      volume:
+        typeof opts.volume === "number" && Number.isFinite(opts.volume)
+          ? Math.max(0, Math.min(1, opts.volume))
+          : 1,
       ...(opts.voiceGender ? { voiceGender: opts.voiceGender } : {}),
       ...(opts.voiceId ? { voiceId: opts.voiceId } : {}),
       ...(opts.voiceRegion ? { voiceRegion: opts.voiceRegion } : {}),
