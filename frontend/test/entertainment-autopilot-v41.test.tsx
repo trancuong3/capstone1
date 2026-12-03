@@ -1502,11 +1502,12 @@ describe("Child Autopilot UX V4.1", () => {
     fireEvent.change(recallInput, { target: { value: "con mèo vàng" } });
     fireEvent.click(screen.getByRole("button", { name: /Mở tranh/i }));
     await screen.findByTestId("reveal-stage");
-    expect(
-      speechPlayMock.mock.calls.some(([text]) =>
-        String(text).includes("con mèo"),
-      ),
-    ).toBe(true);
+    await waitFor(() => {
+      expect(speechPlayMock).toHaveBeenCalledWith(
+        expect.stringContaining("Bé đã ôn các từ: con mèo"),
+        expect.objectContaining({ utteranceKind: "game_prompt" }),
+      );
+    });
     memView.unmount();
 
     // 3) H1 VAD edge cases: (a) recorder starts in child-passage mode, (b) unclear STT does NOT auto-submit old draft,
