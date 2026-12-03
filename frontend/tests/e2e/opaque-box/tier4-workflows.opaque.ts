@@ -1106,11 +1106,6 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
           mimeType: "audio/mpeg",
           buffer: makeMinimalMp3Buffer(),
         });
-      await admin.page
-        .getByRole("button", { name: "Tự động tạo karaoke" })
-        .click();
-
-      await expect(admin.page.getByTestId("audio-type-badge")).toBeVisible();
       await expect(
         admin.page.getByTestId("simple-pipeline-card"),
       ).toBeVisible();
@@ -1125,26 +1120,33 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
         .getByLabel("Tôi xác nhận nội dung phù hợp trẻ em lớp 1–5")
         .check();
       await admin.page.getByRole("button", { name: "Xuất bản ngay" }).click();
-      await expect(admin.page.getByText("Đã xuất bản bài hát")).toBeVisible();
+      await expect(
+        admin.page.getByText("Đã xuất bản bài hát", { exact: true }),
+      ).toBeVisible();
 
       const publishedCard = sharedState.karaokeCatalogSongs[0] as {
         song_id: string;
         version_id: string;
+        title: string;
       };
 
       // 2. Parent /karaoke -> /karaoke/[songId] -> save practice -> /reports
       await parent.page.goto("/karaoke", { waitUntil: "domcontentloaded" });
       await parent.page
-        .locator(`a[href*="/karaoke/${publishedCard.song_id}"]`)
-        .first()
+        .getByRole("link", {
+          name: `Hát bài ${publishedCard.title}`,
+          exact: true,
+        })
         .click();
       await expect(parent.page).toHaveURL(
         new RegExp(`/karaoke/${publishedCard.song_id}`),
       );
-      await expect(parent.page.getByTestId("karaoke-stage")).toBeVisible();
-      await expect(
-        parent.page.getByTestId("karaoke-active-line"),
-      ).toBeVisible();
+      const stage = parent.page.getByRole("region", {
+        name: "Hát cùng bé",
+        exact: true,
+      });
+      await expect(stage).toBeVisible();
+      await expect(stage.getByTestId("karaoke-active-line")).toBeVisible();
       await expect(
         parent.page.locator(".viread-learning-content").first(),
       ).toHaveAttribute("dir", "ltr");
@@ -1179,6 +1181,11 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
       expect(saveRes.status).toBe(201);
 
       await parent.page.goto("/reports", { waitUntil: "domcontentloaded" });
+      await parent.page
+        .getByText("Học tập qua Giải trí & Kỹ năng ngôn ngữ (V4.0)", {
+          exact: true,
+        })
+        .click();
       await expect(
         parent.page.getByText("Karaoke thiếu nhi").first(),
       ).toBeVisible();

@@ -49,6 +49,7 @@ import {
   OPAQUE_REV_2_ID,
   OPAQUE_WORD_1_ID,
   makeAdaptiveRecommendations,
+  makeAdminDraftPreview,
   makeAdminKaraokeSongDetail,
   makeAdminKaraokeSongSummary,
   makeAdminProcessingCapabilities,
@@ -2917,6 +2918,17 @@ export function createTier34ApiHandler(
           job_id: OPAQUE_C4_KARAOKE_JOB_ID,
         }),
       };
+    }
+
+    const karaokeDraftPreview =
+      /^\/karaoke\/admin\/songs\/([^/]+)\/draft\/preview$/u.exec(ctx.pathname);
+    if (ctx.method === "GET" && karaokeDraftPreview) {
+      const song = state.karaokeAdminSongs.find(
+        (s) => s.song_id === karaokeDraftPreview[1],
+      );
+      return song
+        ? { status: 200, body: makeAdminDraftPreview(ctx.url.origin, song) }
+        : { status: 404, body: { detail: "KARAOKE_SONG_NOT_FOUND" } };
     }
 
     const karaokeSimplePublishMatch =

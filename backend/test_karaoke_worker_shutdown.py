@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from app.jobs.karaoke_processing_worker import KaraokeProcessingWorker, _settle_heartbeat
@@ -12,6 +12,23 @@ from app.providers.karaoke_local_aligner_client import KaraokeLeaseLost
 
 
 class KaraokeWorkerShutdownTests(unittest.IsolatedAsyncioTestCase):
+    async def test_health_reports_state_changes_without_flooding_database(self):
+        worker = KaraokeProcessingWorker(object(), SimpleNamespace(pipeline_version="fixture"))
+        with patch("app.jobs.karaoke_processing_worker.time.monotonic", return_value=100), patch(
+            "app.jobs.karaoke_processing_worker.persist_worker_heartbeat_with_factory",
+            new_callable=AsyncMock,
+        ) as persist:
+            await worker._publish_health()
+            await worker._publish_health()
+            self.assertEqual(persist.await_count, 1)
+            await worker._publish_health(ok=False)
+            await worker._publish_health(ok=False)
+            self.assertEqual(persist.await_count, 2)
+            self.assertEqual(persist.call_args.kwargs["error_code"], "WORKER_UNAVAILABLE")
+            await worker._publish_health()
+            self.assertEqual(persist.await_count, 3)
+            self.assertIsNone(persist.call_args.kwargs["error_code"])
+
     async def assert_process_cleanup(self, cancel_during_close=False):
         started, release = asyncio.Event(), asyncio.Event()
         state = {"closed": False, "cancelled": False}

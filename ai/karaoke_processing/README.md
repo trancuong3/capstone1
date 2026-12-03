@@ -92,7 +92,10 @@ Check configuration without starting a model or worker:
 ```
 
 Readiness does not prove an idle worker is alive, credentials have quota,
-or alignment quality is acceptable. Use supervisor/process health for liveness.
+or alignment quality is acceptable. Simple import checks recent worker heartbeats,
+including the pipeline identity, before offering automatic background processing.
+The standalone worker loads backend, repository and workspace `.env` files in that
+order, without overriding process settings. Start it separately from the web API.
 Apply the additive migration separately with deployment approval; startup never
 runs migrations. Keep the existing manual editor available.
 
@@ -109,8 +112,11 @@ drain existing jobs even if API enqueue is disabled. Ctrl+C/SIGTERM stops claims
 and cancels the owned engine process tree. Ambiguous DB results retain ledger
 and media. Expired local operations can safely retry under attempt limits;
 ambiguous nonlocal calls still require explicit possible-charge acknowledgment.
-Completed artifacts are hash-verified before reuse; outputs remain private and
-never automatically apply, attest or publish.
+Completed artifacts are hash-verified before reuse. Jobs started by Simple Mode
+automatically apply their result to the same unchanged draft under the worker's
+lease and revision checks. Other jobs retain explicit apply. Applying a result
+keeps its review requirement and never supplies rights attestations or publishes
+an unreviewed model result.
 
 Claims and expired-lease recovery are restricted to the configured pipeline
 version. A worker never claims, fails or requeues a different version's jobs.

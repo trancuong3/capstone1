@@ -2775,6 +2775,7 @@
       "publishedDescPrefix": "الأغنية",
       "publishedDescSuffix": "أصبحت جاهزة الآن في مكتبة الكاريوكي للصفوف {min}–{max}.",
       "addAnotherBtn": "أضف أغنية أخرى",
+      "addFromSameSourceBtn": "إضافة أغنية من المصدر نفسه",
       "goToListBtn": "اذهب لقائمة الأغاني",
       "step1Heading": "الخطوة ١ — اختر ملف MP3 واحدًا",
       "selectedFile": "المختار: {name}",
@@ -2798,7 +2799,8 @@
         "EMBEDDED_UNSYNCED": "كلمات مدمجة (USLT)",
         "ADMIN_TEXT": "كلمات مقدّمة من المسؤول",
         "GROQ_WHISPER": "تفريغ تلقائي (Groq Whisper)",
-        "NONE": "لا توجد كلمات بعد"
+        "NONE": "لا توجد كلمات بعد",
+        "MATCHED_RECORDING": "تسجيل منشور مطابق"
       },
       "lifecycle": {
         "UPLOADED": "تم الرفع فوريًا (مجانًا)",
@@ -2815,7 +2817,8 @@
       "suggestedTitleLabel": "عنوان الأغنية المقترح (من الملف / ID3)",
       "suggestedTitleAria": "عنوان الأغنية المقترح",
       "suggestedTitlePlaceholder": "اتركه فارغًا ليقرأ الخادم وسوم ID3 تلقائيًا",
-      "step1OptionsSummary": "خيارات سريعة: لصق الكلمات / إرفاق .lrc / الصفوف والفنان",
+      "step1OptionsSummary": "خيارات قبل الرفع",
+      "autoPublishHint": "لنشر الأغنية المؤهلة تلقائيًا، أدخل المصدر وحقوق الاستخدام وأكّد البندين أدناه قبل اختيار ملف MP3.",
       "step1AuthorLabel": "المؤلف / الفنان (اختياري)",
       "step1AuthorAria": "المؤلف (اختياري)",
       "step1AuthorPlaceholder": "يُقرأ تلقائيًا من ID3 إذا وُجد",

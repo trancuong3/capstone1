@@ -2775,6 +2775,7 @@
       "publishedDescPrefix": "Das Lied",
       "publishedDescSuffix": "ist nun in der Karaoke-Bibliothek für Klassen {min}–{max} verfügbar.",
       "addAnotherBtn": "Weiteres Lied hinzufügen",
+      "addFromSameSourceBtn": "Lied aus derselben Quelle hinzufügen",
       "goToListBtn": "Zur Liederliste",
       "step1Heading": "Schritt 1 — 1 MP3-Datei wählen",
       "selectedFile": "Ausgewählt: {name}",
@@ -2798,7 +2799,8 @@
         "EMBEDDED_UNSYNCED": "Eingebettete Texte (USLT)",
         "ADMIN_TEXT": "Vom Admin bereitgestellter Text",
         "GROQ_WHISPER": "Automatisch transkribiert (Groq Whisper)",
-        "NONE": "Noch kein Liedtext"
+        "NONE": "Noch kein Liedtext",
+        "MATCHED_RECORDING": "Übereinstimmende veröffentlichte Aufnahme"
       },
       "lifecycle": {
         "UPLOADED": "Sofort hochgeladen (kostenlos)",
@@ -2815,7 +2817,8 @@
       "suggestedTitleLabel": "Vorgeschlagener Titel (Dateiname / ID3)",
       "suggestedTitleAria": "Vorgeschlagener Songtitel",
       "suggestedTitlePlaceholder": "Leer lassen, damit der Server ID3-Tags liest",
-      "step1OptionsSummary": "Schnelloptionen: Text / .lrc / Klassen & Künstler",
+      "step1OptionsSummary": "Optionen vor dem Hochladen",
+      "autoPublishHint": "Für die automatische Veröffentlichung geeigneter Lieder gib vor der MP3-Auswahl Quelle und Nutzungsrechte an und bestätige beide Punkte.",
       "step1AuthorLabel": "Autor / Künstler (optional)",
       "step1AuthorAria": "Autor (optional)",
       "step1AuthorPlaceholder": "Aus ID3 übernommen, falls vorhanden",

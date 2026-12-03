@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import signal
 import tempfile
+import time
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -19,10 +20,13 @@ from app.providers.karaoke_local_aligner_client import (
 from app.repositories.karaoke_processing_repository import KaraokeProcessingRepository, freeze
 from app.services.karaoke_alignment import AlignmentRejected
 from app.services.karaoke_media_service import inspect_audio
+from app.services.karaoke_processing_service import KaraokeProcessingService
 from app.services.karaoke_processing_pipeline import KaraokeProcessingPipeline, MediaAsset
 from app.services.karaoke_processing_review import fingerprint, snapshot_matches
 from app.services.karaoke_storage_service import KaraokeStorage
-from app.services.worker_telemetry import record_worker_error, record_worker_success
+from app.services.worker_telemetry import (
+    record_worker_error, record_worker_success, persist_worker_heartbeat_with_factory,
+)
 
 logger = logging.getLogger(__name__)
 LOCAL_PROOF = {"execution": "OFFLINE_LOCAL_V1", "external_charge_possible": False}
@@ -216,6 +220,20 @@ class KaraokeProcessingWorker:
     def __init__(self, sessions, config, *, storage_factory=KaraokeStorage, client_factory=LocalKaraokeClient):
         self.sessions, self.config = sessions, config
         self.storage_factory, self.client_factory = storage_factory, client_factory
+        self._last_health_write = 0.0
+        self._last_health_ok = None
+
+    async def _publish_health(self, *, ok=True):
+        now = time.monotonic()
+        if self._last_health_ok == ok and now - self._last_health_write < 15:
+            return
+        self._last_health_write = now
+        self._last_health_ok = ok
+        await persist_worker_heartbeat_with_factory(
+            self.sessions, "karaoke_processing", execution_mode="local_worker",
+            ok=ok, source=fingerprint(self.config.pipeline_version),
+            error_code=None if ok else "WORKER_UNAVAILABLE",
+        )
 
     async def _heartbeat(self, job, cancel, finished):
         while not finished.is_set() and not cancel.is_set():
@@ -232,6 +250,8 @@ class KaraokeProcessingWorker:
                 if not alive:
                     cancel.set()
                     return
+                record_worker_success("karaoke_processing")
+                await self._publish_health()
             except Exception:
                 logger.warning("karaoke_heartbeat_unavailable job_id=%s", job.id)
                 cancel.set()
@@ -257,8 +277,8 @@ class KaraokeProcessingWorker:
             async with self.sessions() as db:
                 repo = KaraokeProcessingRepository(db)
                 async with repo.write():
-                    applied = await repo.finish(job.id, job.lease_token,
-                                               status=result.status, result=result.values)
+                    service = KaraokeProcessingService(repo, context.storage, self.config)
+                    applied = await service.finish_worker_result(job, result)
             logger.info("karaoke_job_finished job_id=%s staged=%s", job.id, applied)
         except KaraokeLeaseLost:
             logger.info("karaoke_job_fenced job_id=%s", job.id)
@@ -309,9 +329,11 @@ class KaraokeProcessingWorker:
                 job = await repo.claim(self.config)
         if job is None:
             record_worker_success("karaoke_processing")
+            await self._publish_health()
             return False
         await self.process(job, shutdown)
         record_worker_success("karaoke_processing")
+        await self._publish_health()
         return True
 
     async def run(self, shutdown):
@@ -322,6 +344,7 @@ class KaraokeProcessingWorker:
                 except Exception as exc:
                     record_worker_error("karaoke_processing", exc)
                     logger.warning("karaoke_worker_poll_unavailable")
+                    await self._publish_health(ok=False)
                     worked = False
                 if not worked:
                     try:
@@ -332,6 +355,12 @@ class KaraokeProcessingWorker:
 
 
 async def _main(once):
+    from dotenv import load_dotenv
+
+    # Load flags before checking enablement. DB configuration is imported later.
+    backend_root = Path(__file__).resolve().parents[2]
+    for root in (backend_root, backend_root.parent, backend_root.parent.parent):
+        load_dotenv(root / ".env", override=False)
     config = KaraokeProcessingConfig.from_env()
     if not config.worker_enabled:
         logger.info("karaoke_worker_disabled")

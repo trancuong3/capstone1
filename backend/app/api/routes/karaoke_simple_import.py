@@ -42,12 +42,14 @@ async def simple_import_song(
     lyrics_text: str | None = Form(default=None),
     audio_type: AudioType = Form(default="UNKNOWN"),
     bpm: float | None = Form(default=None),
+    estimated_bpm: float | None = Form(default=None, ge=30, le=240),
     auto_transcribe: bool = Form(default=True),
     enable_background_processing: bool = Form(default=True),
     source_note: str | None = Form(default=None),
     usage_note: str | None = Form(default=None),
     rights_confirmed: bool = Form(default=False),
     child_safe_confirmed: bool = Form(default=False),
+    auto_publish: bool = Form(default=False),
     actor_id: UUID = Depends(require_admin_id),
     service: KaraokeSimpleImportService = Depends(get_karaoke_simple_import_service),
 ):
@@ -69,6 +71,11 @@ async def simple_import_song(
     resolved_bpm = (
         float(bpm) if isinstance(bpm, (int, float)) and not isinstance(bpm, bool) else None
     )
+    resolved_estimated_bpm = (
+        float(estimated_bpm)
+        if isinstance(estimated_bpm, (int, float)) and not isinstance(estimated_bpm, bool)
+        else None
+    )
     resolved_auto_transcribe = auto_transcribe if isinstance(auto_transcribe, bool) else True
     resolved_enable_bg = (
         enable_background_processing
@@ -81,6 +88,7 @@ async def simple_import_song(
     resolved_child_safe_confirmed = (
         child_safe_confirmed if isinstance(child_safe_confirmed, bool) else False
     )
+    resolved_auto_publish = auto_publish if isinstance(auto_publish, bool) else False
     return await service.simple_import(
         actor_id,
         audio=audio,
@@ -91,12 +99,14 @@ async def simple_import_song(
         lyrics_text=resolved_lyrics_text,
         audio_type=resolved_audio_type,
         bpm=resolved_bpm,
+        estimated_bpm=resolved_estimated_bpm,
         auto_transcribe=resolved_auto_transcribe,
         enable_background_processing=resolved_enable_bg,
         source_note=resolved_source_note,
         usage_note=resolved_usage_note,
         rights_confirmed=resolved_rights_confirmed,
         child_safe_confirmed=resolved_child_safe_confirmed,
+        auto_publish=resolved_auto_publish,
     )
 
 

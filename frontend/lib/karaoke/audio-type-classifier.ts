@@ -339,6 +339,41 @@ function estimateBpmFromEnvelope(
 export function classifyAudioBuffer(
   buffer: AudioBufferLike,
 ): AudioClassificationResult {
+  if (buffer.duration > MAX_ANALYSIS_SECONDS) {
+    // Sample the opening, middle and ending independently. A long instrumental
+    // break must not hide a sung verse elsewhere in the recording.
+    const windowLength = Math.floor(
+      (buffer.sampleRate * MAX_ANALYSIS_SECONDS) / 3,
+    );
+    const positions = [
+      0,
+      Math.floor((buffer.length - windowLength) / 2),
+      buffer.length - windowLength,
+    ];
+    const results = positions.map((start) =>
+      classifyAudioBuffer({
+        sampleRate: buffer.sampleRate,
+        numberOfChannels: buffer.numberOfChannels,
+        length: windowLength,
+        duration: windowLength / buffer.sampleRate,
+        getChannelData: (channel: number) =>
+          buffer.getChannelData(channel).subarray(start, start + windowLength),
+      }),
+    );
+    const sung = results.filter((result) => result.audioType === "VOCAL_FULL");
+    if (sung.length)
+      return sung.sort((a, b) => b.confidence - a.confidence)[0]!;
+    const weakest = results.reduce((a, b) =>
+      a.confidence < b.confidence ? a : b,
+    );
+    if (results.every((result) => result.audioType === "INSTRUMENTAL_ONLY"))
+      return weakest;
+    return {
+      ...weakest,
+      audioType: "UNKNOWN",
+      guidanceVi: translateRuntime("admin.karaoke.classifier.unknown"),
+    };
+  }
   const { sampleRate, length, numberOfChannels } = buffer;
   const duration =
     Number.isFinite(buffer.duration) && buffer.duration > 0
@@ -560,6 +595,7 @@ function getAudioContextCtor(): BrowserAudioContextCtor | null {
 /** Decode an uploaded File in the browser (0 MB server RAM) and classify its audio type. */
 export async function classifyAudioFile(
   file: File,
+  signal?: AbortSignal,
 ): Promise<AudioClassificationResult> {
   const Ctor = getAudioContextCtor();
   if (!Ctor || typeof file.arrayBuffer !== "function") {
@@ -581,10 +617,19 @@ export async function classifyAudioFile(
   }
 
   let ctx: InstanceType<BrowserAudioContextCtor> | null = null;
+  function closeContext() {
+    const active = ctx;
+    ctx = null;
+    if (active) void active.close().catch(() => {});
+  }
+  signal?.addEventListener("abort", closeContext, { once: true });
   try {
+    signal?.throwIfAborted();
     const raw = await file.arrayBuffer();
+    signal?.throwIfAborted();
     ctx = new Ctor();
-    const decoded = await ctx.decodeAudioData(raw.slice(0));
+    const decoded = await ctx.decodeAudioData(raw);
+    signal?.throwIfAborted();
     return classifyAudioBuffer(decoded);
   } catch {
     return {
@@ -601,8 +646,7 @@ export async function classifyAudioFile(
       },
     };
   } finally {
-    if (ctx) {
-      await ctx.close().catch(() => {});
-    }
+    signal?.removeEventListener("abort", closeContext);
+    closeContext();
   }
 }

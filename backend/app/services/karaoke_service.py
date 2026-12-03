@@ -588,11 +588,6 @@ class KaraokeService:
 
     async def extract_melody(self, actor_id, song_id):
         """Admin backfill/re-extract reference `melody_profile` from reference or song audio."""
-        from app.services.karaoke_melody_extractor import (
-            build_musical_profile_payload,
-            extract_melody_profile,
-        )
-
         async with self.repository.read():
             await self._actor(actor_id, "admin")
             state = await self._state(song_id)
@@ -634,6 +629,16 @@ class KaraokeService:
             download_path, download_size = audio_path, audio_size
         else:
             raise HTTPException(422, "Karaoke audio is required for melody extraction")
+
+        try:
+            from app.services.karaoke_melody_extractor import (
+                build_musical_profile_payload,
+                extract_melody_profile,
+            )
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"scipy", "numpy"}:
+                raise
+            raise HTTPException(503, "Melody analysis is unavailable") from None
 
         audio_bytes = await run_in_threadpool(
             self.storage.download, download_path, song_id, download_size

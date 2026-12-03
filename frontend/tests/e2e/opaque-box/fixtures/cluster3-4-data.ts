@@ -2848,6 +2848,22 @@ export function makeKaraokePracticeSession(
   };
 }
 
+export function makeAdminDraftPreview(
+  apiBaseUrl: string,
+  song: Record<string, unknown>,
+): Record<string, unknown> {
+  const draft = song.draft as Record<string, unknown>;
+  return makeKaraokePlayback(apiBaseUrl, {
+    song_id: song.song_id,
+    version_id: draft.id,
+    revision: song.revision,
+    title: draft.title,
+    author: draft.author,
+    duration_ms: draft.duration_ms,
+    lyrics: draft.lyrics,
+  });
+}
+
 export function makeKaraokeMusicalProfile(
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
@@ -3813,6 +3829,16 @@ export function makeCluster4DefaultHandlers(
           limit: 20,
           offset: 0,
         },
+      };
+    }
+    if (
+      method === "GET" &&
+      pathname ===
+        `/karaoke/admin/songs/${adminKaraokeDetail.song_id}/draft/preview`
+    ) {
+      return {
+        status: 200,
+        body: makeAdminDraftPreview(apiBaseUrl, adminKaraokeDetail),
       };
     }
     if (

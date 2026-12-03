@@ -98,24 +98,37 @@ class MemoryRepository:
         draft = next((v for v in self.versions.values() if v.song_id == song_id and v.state == "DRAFT"), None)
         return SongState(song, draft, self.versions.get(song.published_version_id))
 
-    async def create(self, actor_id, values):
+    async def create(self, actor_id, values, *, song_id=None, draft_version_id=None):
         now = utcnow()
-        song = KaraokeSong(id=uuid4(), status="DRAFT", revision=1, published_version_id=None,
+        song = KaraokeSong(id=song_id or uuid4(), status="DRAFT", revision=1, published_version_id=None,
                            created_by=actor_id, created_at=now, updated_at=now)
         self.songs[song.id] = song
-        draft = await self.add_draft(song.id, actor_id, 1, values)
+        draft = await self.add_draft(song.id, actor_id, 1, values, version_id=draft_version_id)
         return SongState(song, draft, None)
 
-    async def add_draft(self, song_id, actor_id, version_no, values):
+    async def add_draft(self, song_id, actor_id, version_no, values, *, version_id=None):
         now = utcnow()
         defaults = dict(audio_path=None, cover_path=None, audio_sha256=None,
                         timed_audio_sha256=None, audio_size_bytes=None, duration_ms=None,
                         lyrics={"format_version": 1, "lines": []})
-        version = KaraokeSongVersion(id=uuid4(), song_id=song_id, version_no=version_no,
+        version = KaraokeSongVersion(id=version_id or uuid4(), song_id=song_id, version_no=version_no,
                                      state="DRAFT", created_by=actor_id, created_at=now,
                                      updated_at=now, published_at=None, **{**defaults, **values})
         self.versions[version.id] = version
         return version
+
+    async def matching_recording(self, sha256, duration_ms):
+        rows = [
+            self.versions[song.published_version_id]
+            for song in self.songs.values()
+            if song.status == "PUBLISHED" and song.published_version_id in self.versions
+            and self.versions[song.published_version_id].audio_sha256 == sha256
+            and self.versions[song.published_version_id].timed_audio_sha256 == sha256
+            and self.versions[song.published_version_id].duration_ms == duration_ms
+        ]
+        if len(rows) != 1:
+            return None
+        return {"title": rows[0].title, "author": rows[0].author, "lyrics": deepcopy(rows[0].lyrics)}
 
     async def next_version(self, song_id):
         return max(v.version_no for v in self.versions.values() if v.song_id == song_id) + 1

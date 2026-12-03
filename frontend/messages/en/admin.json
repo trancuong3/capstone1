@@ -2775,6 +2775,7 @@
       "publishedDescPrefix": "Song",
       "publishedDescSuffix": "is now ready in the Karaoke library for grades {min}–{max}.",
       "addAnotherBtn": "Add Another Song",
+      "addFromSameSourceBtn": "Add a song from the same source",
       "goToListBtn": "Go to Song List",
       "step1Heading": "Step 1 — Choose 1 MP3 File",
       "selectedFile": "Selected: {name}",
@@ -2798,7 +2799,8 @@
         "EMBEDDED_UNSYNCED": "Embedded Lyrics (USLT)",
         "ADMIN_TEXT": "Admin-Provided Lyrics",
         "GROQ_WHISPER": "Auto-Transcribed (Groq Whisper)",
-        "NONE": "No Lyrics Yet"
+        "NONE": "No Lyrics Yet",
+        "MATCHED_RECORDING": "Matching published recording"
       },
       "lifecycle": {
         "UPLOADED": "Uploaded Instantly (0 cost)",
@@ -2815,7 +2817,8 @@
       "suggestedTitleLabel": "Suggested song title (from filename / ID3 tag)",
       "suggestedTitleAria": "Suggested song title",
       "suggestedTitlePlaceholder": "Leave blank to let server read ID3 tags",
-      "step1OptionsSummary": "Quick options: paste lyrics / attach .lrc / grades & artist",
+      "step1OptionsSummary": "Options before upload",
+      "autoPublishHint": "To publish an eligible song automatically, enter its source and usage rights and confirm both items below before choosing the MP3.",
       "step1AuthorLabel": "Author / artist (optional)",
       "step1AuthorAria": "Author (optional)",
       "step1AuthorPlaceholder": "Auto-read from ID3 if present",

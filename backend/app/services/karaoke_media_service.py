@@ -28,7 +28,7 @@ class AudioMetadata:
     sha256: str
 
 
-_LRC_META_RE = re.compile(r"^\[(ar|al|ti|au|by|re|ve|length):[^\]]*\]$", re.IGNORECASE)
+_LRC_META_RE = re.compile(r"^\[(ar|al|ti|au|by|re|ve|length):([^\]]*)\]$", re.IGNORECASE)
 _LRC_OFFSET_RE = re.compile(r"^\[offset:([+-]?\d+)\]$", re.IGNORECASE)
 _LRC_STAMP_RE = re.compile(r"\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]")
 _INLINE_WORD_STAMP_RE = re.compile(r"<\d{1,3}:[0-5]\d(?:[.:]\d{1,3})?>")
@@ -125,30 +125,31 @@ def _build_monotonic_timed_lines(
     duration_ms: int,
     *,
     include_syllables: bool,
-) -> tuple[dict, int]:
+) -> tuple[dict, int, list[int]]:
     """Normalize (text, start_ms, optional_end_ms) tuples into valid ViRead Lyrics JSON."""
     if duration_ms < 1 or not raw_entries:
-        return {"format_version": 1, "lines": []}, 1
+        return {"format_version": 1, "lines": []}, 1, []
 
     cleaned_entries: list[tuple[str, int, int | None]] = []
     total_chars = 0
+    truncated = False
     for text, start_ms, explicit_end_ms in raw_entries:
         clean = _strip_control_chars(text)[:300]
         if not clean:
             continue
         if len(cleaned_entries) >= 300 or total_chars + len(clean) > 50_000:
+            truncated = True
             break
-        clamped_start = max(0, min(duration_ms - 1, int(start_ms)))
         clamped_end = (
             max(0, min(duration_ms, int(explicit_end_ms)))
             if explicit_end_ms is not None
             else None
         )
-        cleaned_entries.append((clean, clamped_start, clamped_end))
+        cleaned_entries.append((clean, int(start_ms), clamped_end))
         total_chars += len(clean)
 
     if not cleaned_entries:
-        return {"format_version": 1, "lines": []}, 1
+        return {"format_version": 1, "lines": []}, 1, []
 
     cleaned_entries.sort(key=lambda item: item[1])
     line_count = len(cleaned_entries)
@@ -161,10 +162,10 @@ def _build_monotonic_timed_lines(
                 for text, _, _ in cleaned_entries
             ],
         }
-        return Lyrics.model_validate(untimed).model_dump(mode="json"), 1
+        return Lyrics.model_validate(untimed).model_dump(mode="json"), 1, list(range(line_count))
 
     # Compute strictly non-overlapping [start_ms, end_ms] for every line inside [0, duration_ms].
-    starts = [entry[1] for entry in cleaned_entries]
+    starts = [max(0, min(duration_ms - 1, entry[1])) for entry in cleaned_entries]
     for i in range(1, line_count):
         if starts[i] <= starts[i - 1]:
             starts[i] = starts[i - 1] + 1
@@ -176,6 +177,10 @@ def _build_monotonic_timed_lines(
                 starts[i] = max(0, starts[i + 1] - 1)
 
     line_bounds: list[tuple[str, int, int]] = []
+    adjusted = [
+        i for i, (_, original_start, _) in enumerate(cleaned_entries)
+        if starts[i] != original_start or (truncated and i == line_count - 1)
+    ]
     for i, (text, _, explicit_end) in enumerate(cleaned_entries):
         start_ms = starts[i]
         next_start = starts[i + 1] if i + 1 < line_count else duration_ms
@@ -208,7 +213,7 @@ def _build_monotonic_timed_lines(
             )
         if all_fit and v2_lines:
             validated = Lyrics.model_validate({"format_version": 2, "lines": v2_lines})
-            return validated.model_dump(mode="json"), 2
+            return validated.model_dump(mode="json"), 2, adjusted
 
     v1_lines = [
         {
@@ -220,7 +225,7 @@ def _build_monotonic_timed_lines(
         for text, start_ms, end_ms in line_bounds
     ]
     validated = Lyrics.model_validate({"format_version": 1, "lines": v1_lines})
-    return validated.model_dump(mode="json"), 1
+    return validated.model_dump(mode="json"), 1, adjusted
 
 
 def parse_lrc_text(
@@ -271,10 +276,7 @@ def parse_lrc_text(
             frac = stamp.group(3) or "0"
             millis = int(frac.ljust(3, "0")[:3])
             timestamp_ms = minutes * 60_000 + seconds * 1000 + millis + offset_ms
-            if timestamp_ms < 0:
-                timestamp_ms = 0
-            if timestamp_ms <= MAX_DURATION_MS:
-                parsed_entries.append((lyric_body, timestamp_ms, None))
+            parsed_entries.append((lyric_body, timestamp_ms, None))
 
     if not parsed_entries:
         return {
@@ -291,11 +293,11 @@ def parse_lrc_text(
             "flagged_lines": [],
         }
 
-    lyrics_dict, fmt_version = _build_monotonic_timed_lines(
+    lyrics_dict, fmt_version, adjusted = _build_monotonic_timed_lines(
         parsed_entries, duration_ms, include_syllables=include_syllables
     )
     lines = lyrics_dict["lines"]
-    timed_ok = bool(lines) and all(
+    timed_ok = bool(lines) and not adjusted and all(
         line.get("start_ms") is not None and line.get("end_ms") is not None
         for line in lines
     )
@@ -314,11 +316,11 @@ def parse_lrc_text(
             ),
             "needs_manual_timing": not timed_ok,
         },
-        "flagged_lines": [],
+        "flagged_lines": adjusted,
     }
 
 
-def _parse_sylt_frame(frame, duration_ms: int, sample_rate: int) -> dict | None:
+def _parse_sylt_frame(frame, duration_ms: int, sample_rate: int) -> tuple[dict, list[int]] | None:
     """Convert an ID3v2 SYLT frame into standard ViRead v1 lyrics JSON."""
     entries = getattr(frame, "text", None) or []
     if not entries:
@@ -374,12 +376,12 @@ def _parse_sylt_frame(frame, duration_ms: int, sample_rate: int) -> dict | None:
 
     if not line_entries:
         return None
-    lyrics_dict, _ = _build_monotonic_timed_lines(
+    lyrics_dict, _, adjusted = _build_monotonic_timed_lines(
         line_entries, duration_ms, include_syllables=False
     )
     if not lyrics_dict["lines"]:
         return None
-    return lyrics_dict
+    return lyrics_dict, adjusted
 
 
 def _pick_preferred_lang_frame(frames: list) -> object | None:
@@ -417,11 +419,13 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
 
     title = ""
     author = ""
+    bpm = None
     cover_bytes: bytes | None = None
     cover_mime: str | None = None
     unsynced_lyrics: str | None = None
     synced_lyrics: dict | None = None
     synced_lyrics_source: str | None = None
+    adjusted: list[int] = []
 
     try:
         from mutagen.mp3 import MP3
@@ -436,6 +440,12 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
     if tags is not None:
         title = _extract_text_frame(tags, "TIT2")
         author = _extract_text_frame(tags, "TPE1") or _extract_text_frame(tags, "TCOM")
+        try:
+            tagged_bpm = float(_extract_text_frame(tags, "TBPM"))
+            if 30 <= tagged_bpm <= 240:
+                bpm = tagged_bpm
+        except ValueError:
+            pass
 
         # Safely extract and normalize embedded APIC cover art (capped & EXIF-stripped).
         apic_frames = tags.getall("APIC") if hasattr(tags, "getall") else []
@@ -463,16 +473,25 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
             )
             if raw_uslt:
                 unsynced_lyrics = raw_uslt[:50_000]
+                if has_lrc_timestamps(unsynced_lyrics):
+                    for line in unsynced_lyrics.splitlines():
+                        tag = _LRC_META_RE.fullmatch(line.strip())
+                        if tag:
+                            key, value = tag[1].lower(), _strip_control_chars(tag[2])[:200]
+                            if key == "ti" and not title:
+                                title = value
+                            elif key == "ar" and not author:
+                                author = value
 
         # Priority 1: SYLT synced lyrics -> standard ViRead v1 lyrics JSON.
         sylt_frames = tags.getall("SYLT") if hasattr(tags, "getall") else []
         sylt_frame = _pick_preferred_lang_frame(
-            [f for f in sylt_frames if getattr(f, "text", None)]
+            [f for f in sylt_frames if getattr(f, "text", None) and f.type in (0, 1)]
         )
         if sylt_frame is not None:
             parsed_sylt = _parse_sylt_frame(sylt_frame, audio.duration_ms, sample_rate)
             if parsed_sylt is not None:
-                synced_lyrics = parsed_sylt
+                synced_lyrics, adjusted = parsed_sylt
                 synced_lyrics_source = "SYLT"
 
         # Priority 2: LRC timestamps embedded inside USLT -> standard ViRead v1 lyrics JSON.
@@ -482,11 +501,14 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
             )
             if lrc_parsed["line_count"] > 0:
                 synced_lyrics = lrc_parsed["lyrics"]
+                adjusted = lrc_parsed["flagged_lines"]
                 synced_lyrics_source = "USLT_LRC"
 
     return {
         "title": title or fallback_title,
+        "has_embedded_title": bool(title),
         "author": author,
+        "bpm": bpm,
         "duration_ms": audio.duration_ms,
         "size_bytes": audio.size_bytes,
         "sha256": audio.sha256,
@@ -495,6 +517,7 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
         "unsynced_lyrics": unsynced_lyrics,
         "synced_lyrics": synced_lyrics,
         "synced_lyrics_source": synced_lyrics_source,
+        "adjusted_lines": adjusted,
     }
 
 

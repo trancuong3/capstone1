@@ -479,6 +479,7 @@ export interface GlobalTaskItemPayload {
 export interface GlobalTaskListPayload {
   actor_id: string;
   actor_role: "admin" | "parent";
+  portal?: "admin" | "parent";
   active_count: number;
   waiting_review_count: number;
   failed_count: number;
@@ -491,9 +492,11 @@ export interface GlobalTaskListPayload {
 export function makeGlobalTaskList(
   overrides: Partial<GlobalTaskListPayload> = {},
 ): GlobalTaskListPayload {
+  const role = overrides.actor_role ?? "parent";
   return {
-    actor_id: OPAQUE_PARENT_ID,
-    actor_role: "parent",
+    actor_id: role === "admin" ? OPAQUE_ADMIN_ID : OPAQUE_PARENT_ID,
+    actor_role: role,
+    portal: role,
     active_count: 0,
     waiting_review_count: 0,
     failed_count: 0,
