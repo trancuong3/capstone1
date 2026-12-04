@@ -17,7 +17,7 @@ import {
 } from "@/lib/karaoke/live-singing-score";
 import {
   monitorSingingTrack,
-  SingingSignalClassifier,
+  type SingingTrackMonitor,
 } from "@/lib/karaoke/microphone-signal";
 import {
   createBrowserMusicalMonitor,
@@ -177,14 +177,13 @@ class KaraokeMicSession {
   private resolveArm: ((started: boolean) => void) | null = null;
   private emptyRestarts = 0;
   private transientNativeErrors = 0;
-  private stopSignal: (() => void) | null = null;
+  private signalMonitor: SingingTrackMonitor | null = null;
   private signalContext: AudioContext | null = null;
-  private signalClassifier = new SingingSignalClassifier();
   private evidenceTrack: MediaStreamTrack | null = null;
   private musicalMonitor: BrowserMusicalMonitor | null = null;
   private sessionAnalyzer: MusicalDspAnalyzer | null = null;
   private companionStream: MediaStream | null = null;
-  private companionStreamPending = false;
+  private companionRequest: Recognition | null = null;
   private vocalRecorder: LocalVocalRecorder | null = null;
   private lastDspSummary: DspSessionSummary | null = null;
   private options: KaraokeScoringOptions = {};
@@ -336,25 +335,56 @@ class KaraokeMicSession {
     }
   }
 
-  /**
-   * On standard browsers (Chrome/Edge/Safari/WebView) where `SpeechRecognition.start(track)`
-   * is unsupported (`trackInput === false`), acquire a companion `MediaStream` best-effort
-   * once SpeechRecognition starts so real-time Vocal DSP, Pitch Highway, VU meter, and
-   * 3-pillar Pitch+Rhythm scoring always run alongside Lyrics STT.
-   */
-  private ensureCompanionVocalMonitor(recognition: Recognition) {
+  private monitorSilence(stream: MediaStream) {
+    const track = stream.getAudioTracks()[0];
+    if (!track || this.evidenceTrack === track) return;
+    this.stopSignalMonitoring();
+    this.signalMonitor = monitorSingingTrack(
+      stream,
+      this.getTime,
+      (from, to, activity) => {
+        const { status, signal } = this.snapshot;
+        if (
+          this.evidenceTrack !== track ||
+          (status !== "listening" && status !== "armed")
+        )
+          return;
+        this.attempt?.observeAudio(from, to, activity);
+        if (activity !== signal) {
+          this.snapshot = { ...this.snapshot, signal: activity };
+          this.update(status);
+        }
+      },
+      undefined,
+      this.ensureSignalContext(),
+    );
+    this.evidenceTrack = this.signalMonitor ? track : null;
+  }
+
+  private stopSignalMonitoring() {
+    this.signalMonitor?.stop();
+    this.signalMonitor = null;
+    this.evidenceTrack = null;
+  }
+
+  /** Older browsers use their default mic for recognition. Reuse the stream
+   * acquired for the pitch display to measure silence in that same session. */
+  private ensureCompanionVocalMonitor(
+    recognition: Recognition,
+    windows: CaptureWindows,
+  ) {
     if (
       recognition.managesOwnMicrophone ||
       this.musicalMonitor ||
       this.companionStream ||
-      this.companionStreamPending ||
+      this.companionRequest ||
       !hasMediaMic()
     ) {
       return;
     }
     const devices = navigator.mediaDevices;
     if (!devices?.getUserMedia) return;
-    this.companionStreamPending = true;
+    this.companionRequest = recognition;
     const useRawHeadphoneAudio = Boolean(this.options.headphoneMode);
     void devices
       .getUserMedia({
@@ -371,28 +401,31 @@ class KaraokeMicSession {
             },
       })
       .then((stream) => {
-        this.companionStreamPending = false;
         if (
+          this.companionRequest !== recognition ||
           this.recognition !== recognition ||
           this.snapshot.status !== "listening"
         ) {
           for (const track of stream.getTracks()) track.stop();
           return;
         }
+        this.companionRequest = null;
         this.companionStream = stream;
         this.startVocalMonitorOnStream(stream);
+        this.monitorSilence(stream);
+        if (this.signalMonitor) this.scheduleSlice(recognition, windows);
       })
       .catch(() => {
         // Non-fatal: some mobile WebViews lock mic exclusively to SpeechRecognition.
         // Lyrics scoring continues smoothly without failing the session.
-        this.companionStreamPending = false;
+        if (this.companionRequest === recognition) this.companionRequest = null;
       });
   }
 
   private closeStream() {
+    this.stopSignalMonitoring();
     this.stopMusicalMonitor(true);
     this.dspOnlyActive = false;
-    this.companionStreamPending = false;
     if (this.companionStream) {
       for (const track of this.companionStream.getTracks()) {
         track.onended = null;
@@ -404,14 +437,12 @@ class KaraokeMicSession {
       void this.signalContext.close().catch(() => {});
     }
     this.signalContext = null;
-    this.evidenceTrack = null;
     if (!this.stream) return;
     for (const track of this.stream.getTracks()) {
       track.onended = null;
       track.stop();
     }
     this.stream = null;
-    this.signalClassifier = new SingingSignalClassifier();
   }
 
   private release(abort: boolean, keepStream = false) {
@@ -422,24 +453,20 @@ class KaraokeMicSession {
       };
     }
     this.attempt?.closeCapture();
-    this.stopSignal?.();
-    this.stopSignal = null;
-    if (!keepStream) {
-      this.stopMusicalMonitor(true);
-    }
-    this.snapshot = {
-      ...this.snapshot,
-      previewWords: emptyPreview,
-      signal: "unavailable",
-      liveTelemetry: keepStream ? this.snapshot.liveTelemetry : null,
-    };
     clearTimeout(this.timer);
     clearInterval(this.sliceClock);
     this.windows = null;
     this.drainingSlice = false;
+    this.companionRequest = null;
     const recognition = this.recognition;
     this.recognition = null;
     if (!keepStream) this.closeStream();
+    this.snapshot = {
+      ...this.snapshot,
+      previewWords: emptyPreview,
+      signal: keepStream ? this.snapshot.signal : "unavailable",
+      liveTelemetry: keepStream ? this.snapshot.liveTelemetry : null,
+    };
     if (!recognition) return;
     recognition.onresult = null;
     recognition.onend = null;
@@ -630,13 +657,12 @@ class KaraokeMicSession {
     this.sliceClock = setInterval(() => {
       if (this.recognition !== recognition || this.getTime() < boundary) return;
       clearInterval(this.sliceClock);
-      this.stopSignal?.();
-      this.stopSignal = null;
+      this.signalMonitor?.flush();
       windows.freeze();
       this.drainingSlice = true;
       this.timer = setTimeout(() => {
         if (this.recognition !== recognition || !this.drainingSlice) return;
-        this.evidenceTrack = null;
+        this.stopSignalMonitoring();
         this.release(true, true);
         this.update("armed");
         this.open(false);
@@ -741,42 +767,21 @@ class KaraokeMicSession {
         } else {
           capturing = true;
           windows.started();
-          const track = this.trackInput
-            ? this.stream?.getAudioTracks()[0]
-            : null;
+          const stream = this.trackInput ? this.stream : this.companionStream;
+          const track = stream?.getAudioTracks()[0];
           if (track && this.evidenceTrack === track) {
             this.attempt?.beginTranscriptGroup(windows.captureId);
           } else {
             this.attempt?.beginCapture(windows.captureId);
           }
-          this.evidenceTrack = track ?? null;
-          if (this.trackInput && this.stream) {
-            this.stopSignal = monitorSingingTrack(
-              this.stream,
-              this.getTime,
-              (from, to, activity) => {
-                if (
-                  this.recognition !== recognition ||
-                  this.drainingSlice ||
-                  this.snapshot.status !== "listening"
-                )
-                  return;
-                this.attempt?.observeAudio(from, to, activity);
-                if (activity !== this.snapshot.signal) {
-                  this.snapshot = { ...this.snapshot, signal: activity };
-                  this.update(this.snapshot.status);
-                }
-              },
-              this.signalClassifier,
-              this.ensureSignalContext(),
-            );
-            this.startVocalMonitorOnStream(this.stream);
+          if (stream) {
+            this.monitorSilence(stream);
+            this.startVocalMonitorOnStream(stream);
           }
           this.update("listening");
-          if (!this.trackInput) {
-            this.ensureCompanionVocalMonitor(recognition);
-          }
-          if (this.trackInput) this.scheduleSlice(recognition, windows);
+          if (this.trackInput || this.signalMonitor)
+            this.scheduleSlice(recognition, windows);
+          else this.ensureCompanionVocalMonitor(recognition, windows);
         }
       };
       recognition.onresult = (event) => {
@@ -856,15 +861,14 @@ class KaraokeMicSession {
         if (this.recognition !== recognition) return;
         const deliberate = this.drainingSlice;
         const finishing = this.snapshot.status === "finishing";
-        if (!probe && capturing && !deliberate && !finishing) {
-          this.stopSignal?.();
-          this.stopSignal = null;
-        }
+        if (!probe && capturing && !deliberate && !finishing)
+          this.signalMonitor?.flush();
         if (
           !probe &&
           capturing &&
           this.attempt?.settleThrough(windows.freeze())
         ) {
+          this.emptyRestarts = 0;
           this.snapshot = {
             ...this.snapshot,
             liveScore: this.attempt.result(!!this.savedSong),
@@ -916,7 +920,7 @@ class KaraokeMicSession {
     if (
       status !== "listening" &&
       !(
-        (this.recognition || this.dspOnlyActive) &&
+        (this.recognition || this.dspOnlyActive || this.signalMonitor) &&
         (status === "armed" || status === "paused")
       )
     )
@@ -1028,8 +1032,7 @@ class KaraokeMicSession {
       this.complete();
       return;
     }
-    this.stopSignal?.();
-    this.stopSignal = null;
+    this.stopSignalMonitoring();
     this.update("finishing");
     this.windows?.freeze();
     clearInterval(this.sliceClock);

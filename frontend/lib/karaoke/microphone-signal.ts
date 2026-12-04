@@ -1,5 +1,8 @@
 import type { SingingActivity } from "./live-singing-score";
 
+type ClassifiedActivity = SingingActivity | "pending-quiet";
+const quietConfirmationMs = 300;
+
 /** Deliberately conservative acoustic evidence, not speaker identification.
  * Uncalibrated low volume and digital zero remain uncertain. No transcript is
  * accepted or rejected based solely on this energy heuristic. */
@@ -9,7 +12,7 @@ export class SingingSignalClassifier {
   private lastVoice = -Infinity;
   private voiceLevel = 0;
 
-  sample(samples: Float32Array, nowMs: number): SingingActivity {
+  sample(samples: Float32Array, nowMs: number): ClassifiedActivity {
     if (!samples.length || !Number.isFinite(nowMs)) return "uncertain";
     this.started ??= nowMs;
     let energy = 0;
@@ -23,23 +26,26 @@ export class SingingSignalClassifier {
     const rms = Math.sqrt(energy / samples.length);
     // Noise suppression can output exact zero when a working microphone falls
     // silent. Require prior audible input on this same live, unmuted track.
-    if (rms < 0.00001)
-      return this.voiceLevel > 0 && nowMs - this.lastVoice >= 300
+    if (rms < 0.00001) {
+      if (this.voiceLevel === 0) return "uncertain";
+      return nowMs - this.lastVoice >= quietConfirmationMs
         ? "quiet"
-        : "uncertain";
+        : "pending-quiet";
+    }
     if (rms >= Math.max(0.003, this.noise * 3)) {
       this.lastVoice = nowMs;
       this.voiceLevel = Math.max(this.voiceLevel, Math.min(rms, 0.03));
       return "voice";
     }
     if (rms <= 0.0008) this.noise += (rms - this.noise) * 0.05;
-    if (nowMs - this.started < 300 || nowMs - this.lastVoice < 300)
-      return "uncertain";
     const quietLimit = Math.max(
       Math.min(0.0008, this.noise * 1.8),
       Math.min(0.002, this.voiceLevel * 0.08),
     );
-    return rms <= quietLimit && peak < 0.005 ? "quiet" : "uncertain";
+    if (rms > quietLimit || peak >= 0.005) return "uncertain";
+    return nowMs - Math.max(this.started, this.lastVoice) >= quietConfirmationMs
+      ? "quiet"
+      : "pending-quiet";
   }
 }
 
@@ -49,17 +55,22 @@ export type SignalObserver = (
   activity: SingingActivity,
 ) => void;
 
+export interface SingingTrackMonitor {
+  flush(): void;
+  stop(): void;
+}
+
 /** Observes only the already-authorized track used by the recognizer.
- * Does not request another device or record/upload audio. */
+ * The caller can reuse the stream already acquired for vocal analysis. */
 export function monitorSingingTrack(
   stream: MediaStream,
   clock: () => number,
   observe: SignalObserver,
   classifier = new SingingSignalClassifier(),
   sharedContext?: AudioContext,
-): () => void {
+): SingingTrackMonitor | null {
   const ownsContext = !sharedContext || sharedContext.state === "closed";
-  if (ownsContext && typeof AudioContext === "undefined") return () => {};
+  if (ownsContext && typeof AudioContext === "undefined") return null;
   let context: AudioContext | undefined = ownsContext
     ? undefined
     : sharedContext;
@@ -67,21 +78,26 @@ export function monitorSingingTrack(
   let analyser: AnalyserNode | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let closed = false;
-  let readyToSample = false;
-  let sampleNow = (_forceFlush = false) => {
-    void _forceFlush;
+  let sampleNow = () => {};
+  const pendingQuiet: Array<{ from: number; to: number }> = [];
+  const clearPendingQuiet = (activity: "quiet" | "uncertain") => {
+    for (const { from, to } of pendingQuiet) observe(from, to, activity);
+    pendingQuiet.length = 0;
+  };
+  const flush = () => {
+    if (closed) return;
+    try {
+      sampleNow();
+    } catch {
+      clearPendingQuiet("uncertain");
+    }
   };
   const stop = () => {
     if (closed) return;
+    flush();
+    clearPendingQuiet("uncertain");
     closed = true;
     clearInterval(timer);
-    if (readyToSample) {
-      try {
-        sampleNow(true);
-      } catch {
-        /* Best-effort trailing sample flush during teardown. */
-      }
-    }
     source?.disconnect();
     analyser?.disconnect();
     if (ownsContext && context && context.state !== "closed")
@@ -99,8 +115,7 @@ export function monitorSingingTrack(
     let previousWall = performance.now();
     const rate = context.sampleRate;
     let previousAudio = context.currentTime * 1000;
-    sampleNow = (forceFlush = false) => {
-      if (closed && !forceFlush) return;
+    sampleNow = () => {
       const now = performance.now();
       const media = clock();
       const from = previousMedia;
@@ -111,17 +126,25 @@ export function monitorSingingTrack(
       previousMedia = media;
       previousWall = now;
       const mediaDelta = media - from;
-      if (mediaDelta < 0 || wallDelta <= 0 || mediaDelta > 2 * wallDelta + 60)
+      if (wallDelta <= 0) return;
+      if (mediaDelta < 0 || mediaDelta > 2 * wallDelta + 60) {
+        clearPendingQuiet("uncertain");
         return;
+      }
       // A stalled player can advance a few milliseconds while the mic continues
       // to fill its buffer. That audio cannot be assigned to that lyric span.
-      if (mediaDelta > 0 && mediaDelta + 100 < audioDelta * 0.5) return;
+      if (mediaDelta > 0 && mediaDelta + 100 < audioDelta * 0.5) {
+        clearPendingQuiet("uncertain");
+        return;
+      }
       const sampleCount = Math.round((audioDelta * rate) / 1000);
       if (
         !(sampleCount > 0 && sampleCount <= samples.length) ||
         Math.abs(audioDelta - wallDelta) > 100
-      )
+      ) {
+        clearPendingQuiet("uncertain");
         return;
+      }
       const track = stream.getAudioTracks()[0];
       const live =
         context?.state === "running" &&
@@ -133,6 +156,7 @@ export function monitorSingingTrack(
       const first = samples.length - sampleCount;
       for (let i = 0; i < sampleCount; i += block) {
         const after = Math.min(i + block, sampleCount);
+        const start = from + (i / sampleCount) * mediaDelta;
         const end = from + (after / sampleCount) * mediaDelta;
         const activity = live
           ? classifier.sample(
@@ -140,18 +164,23 @@ export function monitorSingingTrack(
               now - audioDelta * (1 - after / sampleCount),
             )
           : "uncertain";
-        if (mediaDelta > 0)
-          observe(from + (i / sampleCount) * mediaDelta, end, activity);
+        // Keep measured low-energy blocks while waiting out the short silence
+        // hold. Once confirmed, credit the beginning of the same quiet run.
+        if (activity === "pending-quiet") {
+          if (mediaDelta > 0) pendingQuiet.push({ from: start, to: end });
+        } else {
+          clearPendingQuiet(activity === "quiet" ? "quiet" : "uncertain");
+          if (mediaDelta > 0) observe(start, end, activity);
+        }
       }
     };
     if (context.state !== "running") {
       void context.resume().catch(() => {});
     }
-    readyToSample = true;
-    timer = setInterval(() => sampleNow(false), 50);
-    return stop;
+    timer = setInterval(flush, 50);
+    return { flush, stop };
   } catch {
     stop();
-    return () => {};
+    return null;
   }
 }

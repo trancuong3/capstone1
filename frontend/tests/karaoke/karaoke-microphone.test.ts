@@ -162,7 +162,7 @@ describe("the child's singing microphone", () => {
       vi.spyOn(signalMonitor, "monitorSingingTrack").mockImplementation(
         (_stream, _clock, callback) => {
           observe = callback;
-          return stop;
+          return { flush: vi.fn(), stop };
         },
       );
       const view = mount();
@@ -207,7 +207,7 @@ describe("the child's singing microphone", () => {
     vi.spyOn(signalMonitor, "monitorSingingTrack").mockImplementation(
       (_stream, _clock, callback) => {
         observe = callback;
-        return () => {};
+        return { flush: vi.fn(), stop: vi.fn() };
       },
     );
     const view = mount();
@@ -236,6 +236,83 @@ describe("the child's singing microphone", () => {
     });
     expect(view.result.current.score?.evaluatedWords).toBe(3);
     expect(view.result.current.score?.matchedWords).toBe(0);
+  });
+
+  it("counts silence in the legacy browser's companion microphone and preserves it across a recognizer restart", async () => {
+    const probe = microphoneStream();
+    const input = microphoneStream();
+    const getUserMedia = vi
+      .fn()
+      .mockResolvedValueOnce(probe.stream)
+      .mockResolvedValueOnce(input.stream);
+    microphoneInput(getUserMedia);
+    vi.stubGlobal("SpeechRecognition", FakeRecognizer);
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        state = "running";
+        close = vi.fn(async () => {});
+      },
+    );
+    vi.spyOn(musicalDsp, "createBrowserMusicalMonitor").mockReturnValue(null);
+    let observe!: signalMonitor.SignalObserver;
+    const monitor = vi
+      .spyOn(signalMonitor, "monitorSingingTrack")
+      .mockImplementation((_stream, _clock, callback) => {
+        observe = callback;
+        return { flush: vi.fn(), stop: vi.fn() };
+      });
+    const song = {
+      ...lyrics,
+      lines: [
+        lyrics.lines[0],
+        { id: "next-line", text: "Cùng vui hát", start_ms: 3000, end_ms: 6000 },
+        { id: "unplayed", text: "Sáng mai rồi", start_ms: 7000, end_ms: 8000 },
+      ],
+    };
+    const view = mount(song);
+    const first = await startSinging(view);
+    expect(monitor).toHaveBeenCalledOnce();
+
+    act(() => {
+      sing(first, 100, 2850, "Bé đi học");
+      mediaMs = 3000;
+      vi.advanceTimersByTime(100);
+      expect(first.stop).toHaveBeenCalledOnce();
+      for (let ms = 3000; ms < 3250; ms += 50) {
+        mediaMs = ms + 50;
+        observe(ms, mediaMs, "quiet");
+      }
+      first.onend?.();
+    });
+    const second = latest();
+    act(() => {
+      second.onstart?.();
+      for (let ms = 3250; ms < 6000; ms += 50) {
+        mediaMs = ms + 50;
+        observe(ms, mediaMs, "quiet");
+      }
+      second.onerror?.({ error: "no-speech" });
+      second.onend?.();
+    });
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(monitor).toHaveBeenCalledOnce();
+    expect(view.result.current.liveScore?.evaluatedWords).toBe(6);
+
+    act(() => {
+      view.result.current.finish();
+      latest().onend?.();
+    });
+    expect(
+      view.result.current.score?.lineScores.map((line) =>
+        line.words.map((word) => word.state),
+      ),
+    ).toEqual([
+      ["matched", "matched", "matched"],
+      ["omitted", "omitted", "omitted"],
+      ["unknown", "unknown", "unknown"],
+    ]);
+    expect(input.track.stop).toHaveBeenCalledOnce();
   });
 
   it("reconciles fragmented finals so a repeated syllable is not lost", async () => {
@@ -897,33 +974,28 @@ describe("the child's singing microphone", () => {
   });
 
   it("flushes trailing quiet signal slice into observeAudio before settleThrough on slice boundary and finish", async () => {
-    const [probe, firstInput, secondInput] = [
-      microphoneStream(),
-      microphoneStream(),
-      microphoneStream(),
-    ];
+    const [probe, input] = [microphoneStream(), microphoneStream()];
     microphoneInput(
       vi
         .fn()
         .mockResolvedValueOnce(probe.stream)
-        .mockResolvedValueOnce(firstInput.stream)
-        .mockResolvedValueOnce(secondInput.stream),
+        .mockResolvedValueOnce(input.stream),
     );
-    const observes: signalMonitor.SignalObserver[] = [];
-    const stops: ReturnType<typeof vi.fn>[] = [];
+    let observe!: signalMonitor.SignalObserver;
+    let flush = vi.fn<() => void>();
+    const stop = vi.fn(() => flush());
     let lastObservedEnd = 0;
     vi.spyOn(signalMonitor, "monitorSingingTrack").mockImplementation(
       (_stream, getClock, callback) => {
-        observes.push(callback);
-        const stop = vi.fn(() => {
+        observe = callback;
+        flush = vi.fn(() => {
           const end = getClock();
           if (end > lastObservedEnd) {
             callback(lastObservedEnd, end, "quiet");
             lastObservedEnd = end;
           }
         });
-        stops.push(stop);
-        return stop;
+        return { flush, stop };
       },
     );
 
@@ -954,23 +1026,20 @@ describe("the child's singing microphone", () => {
     const first = latest();
     act(() => first.onstart?.());
 
-    // Line 1: feed quiet up to 2930ms (< 0.98 * 3000 = 2940ms), then advance media to 3000ms
-    // so only the trailing flush inside stop() at scheduleSlice boundary pushes quietMs >= 2940ms.
+    // A flush at the ASR boundary completes the line without closing its analyser.
     act(() => {
-      for (let ms = 0; ms < 2900; ms += 50) {
+      for (let ms = 0; ms < 2850; ms += 50) {
         mediaMs = ms + 50;
-        observes[0](ms, mediaMs, "quiet");
+        observe(ms, mediaMs, "quiet");
         lastObservedEnd = mediaMs;
         view.result.current.observePlayback(ms, mediaMs);
       }
-      mediaMs = 2930;
-      observes[0](2900, 2930, "quiet");
-      lastObservedEnd = 2930;
       mediaMs = 3000;
       vi.advanceTimersByTime(100);
     });
 
-    expect(stops[0]).toHaveBeenCalledOnce();
+    expect(flush).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
     expect(first.stop).toHaveBeenCalledOnce();
     await act(async () => first.onend?.());
 
@@ -978,26 +1047,22 @@ describe("the child's singing microphone", () => {
       view.result.current.liveScore?.lineScores[0].words.map((w) => w.state),
     ).toEqual(["omitted", "omitted", "omitted"]);
 
-    // Line 2: start slice 2, feed quiet up to 7930ms (< 5000 + 0.98 * 3000 = 7940ms),
-    // then call finish() at 8000ms and drain; stop() must flush [7930, 8000] before settleThrough.
+    // Finishing then closes the same analyser and flushes its remaining samples.
     const second = latest();
     act(() => second.onstart?.());
     act(() => {
       lastObservedEnd = 5000;
-      for (let ms = 5000; ms < 7900; ms += 50) {
+      for (let ms = 5000; ms < 7850; ms += 50) {
         mediaMs = ms + 50;
-        observes[1](ms, mediaMs, "quiet");
+        observe(ms, mediaMs, "quiet");
         lastObservedEnd = mediaMs;
         view.result.current.observePlayback(ms, mediaMs);
       }
-      mediaMs = 7930;
-      observes[1](7900, 7930, "quiet");
-      lastObservedEnd = 7930;
       mediaMs = 8000;
       view.result.current.finish();
     });
 
-    expect(stops[1]).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
     act(() => second.onend?.());
 
     expect(view.result.current.status).toBe("scored");
@@ -1033,10 +1098,9 @@ describe("the child's singing microphone", () => {
     vi.spyOn(musicalDsp, "createBrowserMusicalMonitor").mockReturnValue(null);
     const monitorSpy = vi
       .spyOn(signalMonitor, "monitorSingingTrack")
-      .mockImplementation(() => vi.fn());
+      .mockImplementation(() => ({ flush: vi.fn(), stop: vi.fn() }));
 
-    const [probe1, slice1, slice2, resumedAfterPause, probe2] = [
-      microphoneStream(),
+    const [probe1, slice1, resumedAfterPause, probe2] = [
       microphoneStream(),
       microphoneStream(),
       microphoneStream(),
@@ -1047,7 +1111,6 @@ describe("the child's singing microphone", () => {
         .fn()
         .mockResolvedValueOnce(probe1.stream)
         .mockResolvedValueOnce(slice1.stream)
-        .mockResolvedValueOnce(slice2.stream)
         .mockResolvedValueOnce(resumedAfterPause.stream)
         .mockResolvedValueOnce(probe2.stream),
     );
@@ -1088,7 +1151,7 @@ describe("the child's singing microphone", () => {
     expect(monitorSpy).toHaveBeenCalledTimes(1);
     expect(monitorSpy.mock.calls[0][4]).toBe(firstContext);
 
-    // 3. Slice boundary preserves signalContext (keepStream === true) and passes it to slice 2.
+    // 3. Slice boundary preserves the same stream, signal monitor and context.
     act(() => {
       mediaMs = 3000;
       vi.advanceTimersByTime(100);
@@ -1099,8 +1162,7 @@ describe("the child's singing microphone", () => {
     const capture2 = latest();
     act(() => capture2.onstart?.());
     expect(contexts).toHaveLength(1);
-    expect(monitorSpy).toHaveBeenCalledTimes(2);
-    expect(monitorSpy.mock.calls[1][4]).toBe(firstContext);
+    expect(monitorSpy).toHaveBeenCalledTimes(1);
 
     // 4. pause() closes signalContext; subsequent resume() opens a fresh signalContext; finish() closes it.
     act(() => view.result.current.pause());
@@ -1111,8 +1173,8 @@ describe("the child's singing microphone", () => {
     act(() => capture3.onstart?.());
     expect(contexts).toHaveLength(2);
     const secondContext = contexts[1];
-    expect(monitorSpy).toHaveBeenCalledTimes(3);
-    expect(monitorSpy.mock.calls[2][4]).toBe(secondContext);
+    expect(monitorSpy).toHaveBeenCalledTimes(2);
+    expect(monitorSpy.mock.calls[1][4]).toBe(secondContext);
     expect(secondContext.close).not.toHaveBeenCalled();
 
     act(() => view.result.current.finish());

@@ -801,7 +801,6 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
     );
     const autopilotToggle = screen.getByTestId("karaoke-autopilot-toggle");
     const melodyToggle = screen.getByTestId("karaoke-melody-guide-toggle");
-    fireEvent.click(screen.getByText("Thêm cách luyện", { exact: true }));
     expect(autopilotToggle).toHaveAttribute("aria-pressed", "false");
     expect(melodyToggle).toHaveAttribute("aria-pressed", "false");
 
@@ -1214,7 +1213,6 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
 
       // Switch tab to "Gõ nhịp" right at 1s
       await act(async () => {
-        fireEvent.click(screen.getByText("Thêm cách luyện", { exact: true }));
         fireEvent.click(screen.getByRole("button", { name: /Gõ nhịp/i }));
         await Promise.resolve();
       });
