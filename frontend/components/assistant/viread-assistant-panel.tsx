@@ -962,15 +962,15 @@ export function ViReadAssistantPanel({
 
   const sendPrompt = useCallback(
     async (
-      rawText: string,
+      rawText: string, // nội dung
       options?: {
         readonly forceLlm?: boolean;
         readonly clearInput?: boolean;
         readonly skipUserEcho?: boolean;
       },
     ) => {
-      const trimmed = rawText.trim();
-      if (!trimmed || isSending) return;
+      const trimmed = rawText.trim(); // loại bỏ khoảng trắng
+      if (!trimmed || isSending) return; // gửi yêu cầu
       stopVoiceRecognition();
       stopAssistantSpeech();
 
@@ -981,7 +981,7 @@ export function ViReadAssistantPanel({
         setInputValue("");
       }
 
-      const historyLimit =
+      const historyLimit = // lấy tin nhắn ví dụ mạng yếu thì lấy 2 tin thôi
         effectiveBandwidth === "low"
           ? 2
           : effectiveBandwidth === "medium"
