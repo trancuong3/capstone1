@@ -662,14 +662,13 @@ class AssistantPanelErrorBoundary extends Component<
 }
 
 export function ViReadAssistantWidget() {
-  const { t } = useI18n();
-  const pathname = usePathname() ?? "/";
+  const { t } = useI18n(); // lấy ngôn ngữ hiện tại 
+  const pathname = usePathname() ?? "/"; // lấy dường dẫn hiện tại 
 
-  // useSyncExternalStore keeps SSR HTML === first client render with zero hydration mismatch.
   const storedVisibility = useSyncExternalStore<"hidden" | "minimized">(
-    subscribePrefsStore,
-    readStoredVisibilitySnapshot,
-    () => "minimized",
+    subscribePrefsStore, // theo dõi trạng thái chat bot 
+    readStoredVisibilitySnapshot, // đọc trạng thái hiện tại 
+    () => "minimized", // mặc định chatbot thu nhỏ khi loadtrang khi nào bấm vào mới phóng to 
   );
 
   const [isOpen, setIsOpen] = useState(false);
