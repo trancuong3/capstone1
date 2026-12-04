@@ -695,12 +695,12 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     } as unknown as MediaStream;
 
     const classifier = new SingingSignalClassifier();
-    const stop = monitorSingingTrack(
+    const monitor = monitorSingingTrack(
       stream,
       () => mediaMs,
       observe,
       classifier,
-    );
+    )!;
 
     // 1. Audible voice tick at +50ms establishes voiceLevel and lastVoice.
     mediaMs = 1050;
@@ -722,7 +722,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     vi.advanceTimersByTime(35);
     expect(observe).toHaveBeenCalledTimes(callsBeforeStop);
 
-    stop();
+    monitor.stop();
     expect(observe).toHaveBeenCalledTimes(callsBeforeStop + 1);
     expect(observe).toHaveBeenLastCalledWith(1400, 1435, "quiet");
     expect(events.lastIndexOf("observe")).toBeLessThan(
@@ -732,7 +732,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
 
     // Duplicate stop() must be a no-op.
     mediaMs = 1470;
-    stop();
+    monitor.stop();
     expect(observe).toHaveBeenCalledTimes(callsBeforeStop + 1);
     expect(close).toHaveBeenCalledOnce();
   });
@@ -797,19 +797,19 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
 
     let mediaMs = 0;
     const observe = vi.fn();
-    const stopShared = monitorSingingTrack(
+    const sharedMonitor = monitorSingingTrack(
       stream,
       () => mediaMs,
       observe,
       new SingingSignalClassifier(),
       sharedContext,
-    );
+    )!;
 
     expect(fallbackConstructed).not.toHaveBeenCalled();
     expect(sharedResume).not.toHaveBeenCalled();
     mediaMs = 40;
     vi.advanceTimersByTime(40);
-    stopShared();
+    sharedMonitor.stop();
     expect(observe).toHaveBeenCalledWith(0, 40, "voice");
     expect(sharedDisconnect).toHaveBeenCalledTimes(2);
     expect(sharedClose).not.toHaveBeenCalled();
@@ -818,15 +818,15 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     const closedContext = {
       state: "closed",
     } as unknown as AudioContext;
-    const stopFallback = monitorSingingTrack(
+    const fallbackMonitor = monitorSingingTrack(
       stream,
       () => mediaMs,
       observe,
       new SingingSignalClassifier(),
       closedContext,
-    );
+    )!;
     expect(fallbackConstructed).toHaveBeenCalledOnce();
-    stopFallback();
+    fallbackMonitor.stop();
     expect(fallbackClose).toHaveBeenCalledOnce();
   });
 
@@ -865,13 +865,13 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
 
     let mediaMs = 0;
     const observe = vi.fn();
-    const stop = monitorSingingTrack(
+    const monitor = monitorSingingTrack(
       stream,
       () => mediaMs,
       observe,
       new SingingSignalClassifier(),
       sharedContext,
-    );
+    )!;
 
     // 1. 280ms transient stall (<=350ms media, <=450ms wall) is accepted.
     wallNow = 1280;
@@ -892,7 +892,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     mediaMs = 690;
     vi.advanceTimersByTime(50);
     expect(observe).toHaveBeenCalledTimes(7);
-    stop();
+    monitor.stop();
 
     // 4. LiveSingingAttempt.observeAudio accepts 280ms jitter ticks and rejects >350ms jumps.
     const attempt = new LiveSingingAttempt({

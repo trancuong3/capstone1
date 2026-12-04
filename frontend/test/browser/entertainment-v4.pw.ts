@@ -1424,7 +1424,10 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
   const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
   await expect(stage).toBeVisible({ timeout: 30_000 });
 
-  await stage.getByText("Thêm cách luyện", { exact: true }).click();
+  await expect(stage.getByTestId("pitch-highway-canvas")).toBeVisible();
+  await expect(
+    stage.getByRole("group", { name: "Chỉnh tông mục tiêu" }),
+  ).toBeVisible();
   // Verify all 4 Musical Practice Mode switcher buttons
   const practiceGroup = stage.getByRole("group", { name: "Kiểu luyện hát" });
   const fullSongBtn = practiceGroup.getByRole("button", {
@@ -1453,10 +1456,6 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
   // Switch through SEGMENT and LINE_PRACTICE
   await segmentBtn.click();
   await expect(segmentBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(
-    stage.getByRole("combobox", { name: "Tốc độ hát" }),
-  ).toBeHidden();
-  await stage.getByText("Tốc độ và tông", { exact: true }).click();
   await expect(stage.getByRole("combobox", { name: "Tốc độ hát" })).toHaveValue(
     "0.85",
   );
@@ -3643,7 +3642,6 @@ test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=
   );
 
   await practiceWeakestBtn.click();
-  await stage.getByText("Thêm cách luyện", { exact: true }).click();
   await expect(
     stage.getByRole("button", { name: "Luyện đoạn khó", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
