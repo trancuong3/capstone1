@@ -30,6 +30,7 @@ export class AuthServiceError extends Error {
 
 export type OAuthProvider = "google" | "facebook";
 
+/** Hợp đồng xác thực cho frontend, giúp biểu mẫu làm việc qua một API dùng chung. */
 export interface AuthService {
   initialize(): Promise<void>;
   registerParent(

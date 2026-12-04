@@ -12,6 +12,7 @@ import { Button } from "@/components/common/button";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import type { AdminKaraokeDetail } from "@/types/karaoke";
 
+/** Chọn tệp media và chuyển thao tác upload cho màn hình quản lý bản nháp, có trạng thái khóa khi đang bận. */
 export function SongMediaUpload({
   draft,
   disabled,

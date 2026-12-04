@@ -18,6 +18,7 @@ class ImportAlreadyExists(Exception):
     """Another request committed this intent while this request was storing its own objects."""
 
 
+# Lưu/khôi phục kết quả nhập theo receipt của admin để request lặp không tạo lại bài hoặc phiên âm lại tùy tiện.
 class KaraokeImportRecovery:
     def __init__(self, service):
         self.service = service
@@ -101,6 +102,7 @@ class KaraokeImportRecovery:
             rights_confirmed=data["rights"], child_safe_confirmed=data["child_safe"],
         )
 
+    # Tiếp tục phần nhập còn dở từ receipt đang kiểm soát, cập nhật trạng thái để có thể phục hồi sau gián đoạn.
     async def finish(self, actor, key):
         async with self.repo.write():
             state, receipt = await self._receipt(actor, key, lock=True)

@@ -27,6 +27,7 @@ def get_karaoke_practice_service(
     return KaraokePracticeService(KaraokePracticeRepository(db))
 
 
+# Nhận báo cáo chấm của client và lưu lượt luyện sau khi kiểm tra trẻ thuộc tài khoản.
 @router.post(
     "/practice-sessions",
     response_model=KaraokePracticeSessionRead,
@@ -40,6 +41,7 @@ async def create_practice_session(
     return await service.create_practice_session(parent_id, payload)
 
 
+# Trả lịch sử luyện karaoke của đúng trẻ đang được phép truy cập.
 @router.get(
     "/practice-sessions",
     response_model=KaraokePracticeHistoryResponse,
@@ -61,6 +63,7 @@ async def list_practice_sessions(
     )
 
 
+# Lấy mốc nhịp/giai điệu dùng làm dữ liệu tham chiếu khi luyện bài.
 @router.get(
     "/songs/{song_id}/musical-profile",
     response_model=MusicalProfileRead,

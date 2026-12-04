@@ -4,6 +4,7 @@ from copy import deepcopy
 from app.schemas.karaoke import Lyrics, ValidationIssue, canonical_lyric_text
 
 
+# Kiểm tra mốc câu/tiếng nằm trong audio, đúng thứ tự và không chồng lấn trái hợp đồng.
 def timing_issues(lyrics: Lyrics, duration_ms: int | None):
     issues = []
 
@@ -44,6 +45,7 @@ def timing_issues(lyrics: Lyrics, duration_ms: int | None):
     return issues
 
 
+# Giữ chữ và ID nhưng xóa mốc cũ khi thay audio để tránh chấm theo bản thu trước.
 def clear_timings(value):
     """Keep IDs/text/format; a replacement track invalidates every nested mark."""
     result = deepcopy(value)

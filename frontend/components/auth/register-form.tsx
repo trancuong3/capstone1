@@ -24,6 +24,7 @@ interface RegisterFormProps {
 
 type RegisterErrorKind = "validation" | "safe";
 
+/** Biểu mẫu tạo tài khoản phụ huynh, kiểm tra dữ liệu bằng Zod trước khi gọi AuthService. */
 export function RegisterForm({
   onEmailConfirmationRequired,
   scenario,
@@ -40,6 +41,8 @@ export function RegisterForm({
     return null;
   });
 
+  // Kiểm tra tên, định dạng email và mật khẩu tối thiểu 8 ký tự trước khi gọi dịch vụ xác thực.
+  // Supabase vẫn kiểm tra độc lập ở phía nhà cung cấp; validation trên form giúp phản hồi sớm.
   const registerSchema = useMemo(
     () =>
       z.object({
@@ -92,6 +95,10 @@ export function RegisterForm({
     }
   }, [locale, trigger]);
 
+  /**
+   * Đăng ký và xử lý hai nhánh xác nhận email/đã đăng nhập.
+   * Chỉ mở bước tạo hồ sơ bé sau khi kiểm tra được vai trò parent.
+   */
   const onSubmit = handleSubmit(async (values) => {
     setErrorKind(null);
     let hasAuthenticated = false;
@@ -99,6 +106,7 @@ export function RegisterForm({
     try {
       const result = await authService.registerParent(values);
 
+      // Khi bật xác nhận email, hoàn tất đăng ký chưa đồng nghĩa đã có phiên đăng nhập.
       if (result.status === "email-confirmation-required") {
         onEmailConfirmationRequired();
         return;
@@ -117,7 +125,7 @@ export function RegisterForm({
         try {
           await authService.signOut();
         } catch {
-          // Preserve the original safe registration failure on cleanup errors.
+          // Giữ thông báo đăng ký an toàn ban đầu nếu dọn phiên gặp lỗi.
         }
       }
 

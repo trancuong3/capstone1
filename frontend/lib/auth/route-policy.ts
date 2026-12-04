@@ -47,6 +47,7 @@ function isAuthRoute(pathname: string): boolean {
   );
 }
 
+/** Kiểm tra đường dẫn quay lại sau đăng nhập, chặn URL ngoài hệ thống và vòng lặp trang xác thực. */
 function parseSafeRelativeUrl(raw: string | null | undefined): URL | null {
   if (typeof raw !== "string") return null;
   const candidate = raw.trim();
@@ -83,6 +84,7 @@ function parseSafeRelativeUrl(raw: string | null | undefined): URL | null {
   return parsed;
 }
 
+/** Xác định trang thuộc khu vực phụ huynh, quản trị hoặc khu vực công khai. */
 export function getProtectedRouteArea(
   pathname: string,
 ): ProtectedRouteArea | null {
@@ -101,6 +103,7 @@ export function getRoleHome(role: ParentRole) {
   return role === "admin" ? "/admin/books" : "/dashboard";
 }
 
+/** Chọn chuyển hướng phù hợp khi thiếu phiên hoặc vào sai khu vực của vai trò hiện tại. */
 export function getProtectedRouteRedirect(
   pathname: string,
   role: ParentRole | null,
@@ -124,6 +127,7 @@ export function isSafeRelativeNextCandidate(
   return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }
 
+/** Chỉ cho phép quay lại trang thuộc đúng vai trò, còn lại dùng trang chủ của vai trò đó. */
 export function sanitizeNextPath(
   raw: string | null | undefined,
   role: ParentRole,

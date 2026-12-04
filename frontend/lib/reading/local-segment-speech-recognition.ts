@@ -174,15 +174,7 @@ export function resetLocalSttEmergencyStateForTests(): void {
   lastLocalSttOutageAt = 0;
 }
 
-/**
- * Stateful per-stream resampler to 16 kHz mono Float32 PCM.
- *
- * Preserves 2nd-order Butterworth anti-aliasing low-pass filter state
- * (`x1, x2, y1, y2`) AND fractional sample phase (`pos`, `prevFiltered`)
- * continuously across consecutive AudioWorklet (1024@48kHz) or
- * ScriptProcessor (512@44.1kHz) chunks, eliminating boundary clicks
- * (46.9 Hz / 93.75 Hz) and tail-sample drops that distort Vietnamese tones.
- */
+/** Giữ trạng thái giữa các khung khi đổi tần số lấy mẫu về 16 kHz để không đứt tín hiệu ở ranh giới. */
 export class StatefulResampler16k {
   private readonly ratio: number;
   private readonly needsFilter: boolean;
@@ -750,6 +742,10 @@ interface PendingWsSegment {
   settled: boolean;
 }
 
+/**
+ * Adapter ASR theo đoạn dùng cùng giao diện sự kiện với Web Speech.
+ * Quản lý mic/PCM, gửi đoạn âm thanh tới dịch vụ nhận diện và bỏ callback thuộc lượt đã dừng.
+ */
 export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLike {
   continuous = true;
   interimResults = true;
@@ -3460,11 +3456,7 @@ export function isInjectedTestSpeechRecognition(
   }
 }
 
-/**
- * Returns the injected mock constructor in unit/E2E tests, and otherwise returns
- * a `LocalSegmentSpeechRecognition` constructor in all real browsers & Android
- * APK WebViews so Chrome's cloud `webkitSpeechRecognition` is never invoked!
- */
+/** Chọn bộ nhận diện theo năng lực thiết bị, bridge Android, cấu hình local và đường dự phòng khả dụng. */
 export function resolveLocalFirstSpeechRecognitionConstructor(
   win: {
     SpeechRecognition?: new () => SegmentSpeechRecognitionLike;

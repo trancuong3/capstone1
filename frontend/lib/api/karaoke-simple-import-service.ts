@@ -179,6 +179,7 @@ export interface SimplePublishInput {
 
 const SIMPLE_ROOT = "/karaoke/admin/songs";
 
+/** API nhập nhạc nhanh: gửi MP3, tiếp tục yêu cầu đang dở, lấy kết quả xử lý và xuất bản bản đã duyệt. */
 export function createKaraokeSimpleImportService() {
   return {
     simpleImport(

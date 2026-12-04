@@ -27,6 +27,7 @@ interface ResetPasswordFormProps {
   scenario: AuthMockScenario;
 }
 
+/** Kiểm tra mật khẩu mới tối thiểu 8 ký tự và hai lần nhập khớp nhau trước khi gọi service. */
 export function ResetPasswordForm({
   onRecoveryFailure,
   onSuccess,
@@ -49,6 +50,7 @@ export function ResetPasswordForm({
             .string()
             .min(1, t("validation.confirmNewPasswordRequired")),
         })
+        // So khớp hai lần nhập để báo lỗi sớm; service kiểm tra quyền đặt lại độc lập.
         .refine((values) => values.newPassword === values.confirmPassword, {
           message: t("validation.passwordMismatchShort"),
           path: ["confirmPassword"],
@@ -65,6 +67,7 @@ export function ResetPasswordForm({
     resolver: zodResolver(resetPasswordSchema),
   });
 
+  /** Gửi mật khẩu mới qua AuthService trong ngữ cảnh recovery; lỗi token được trả riêng để hướng dẫn xin liên kết khác. */
   const onSubmit = handleSubmit(async (values) => {
     setHasError(false);
 

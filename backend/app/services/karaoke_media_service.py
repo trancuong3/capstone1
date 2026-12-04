@@ -413,6 +413,8 @@ def _extract_text_frame(tags, frame_id: str) -> str:
     return _strip_control_chars(joined)[:200]
 
 
+# Đọc MP3 để lấy thời lượng, thông tin bài, lời nhúng và ảnh bìa nếu có.
+# Metadata chỉ là dữ liệu đầu vào, lời và timing vẫn cần kiểm tra trước khi xuất bản.
 def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
     """Validate MP3 bytes and safely extract ID3v2 title, author, cover, and lyrics."""
     audio = inspect_audio(data)
@@ -522,6 +524,7 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
     }
 
 
+# Đọc upload theo từng phần và chặn tệp vượt giới hạn trước khi xử lý tiếp.
 async def read_upload(file: UploadFile, maximum: int) -> bytes:
     chunks, size = [], 0
     try:
@@ -537,6 +540,7 @@ async def read_upload(file: UploadFile, maximum: int) -> bytes:
         await file.close()
 
 
+# Xác nhận định dạng và thuộc tính audio, tính SHA-256 để liên kết lời với đúng nội dung tệp.
 def inspect_audio(data: bytes) -> AudioMetadata:
     if not data:
         raise HTTPException(415, "Karaoke media is empty")
@@ -562,6 +566,7 @@ def inspect_audio(data: bytes) -> AudioMetadata:
     return AudioMetadata(duration_ms, len(data), hashlib.sha256(data).hexdigest())
 
 
+# Giải mã, kiểm tra và chuẩn hóa ảnh bìa trước khi đưa vào Storage.
 def normalize_cover(data: bytes) -> bytes:
     if not data:
         raise HTTPException(415, "Karaoke media is empty")

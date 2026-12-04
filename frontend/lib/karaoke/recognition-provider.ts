@@ -124,6 +124,7 @@ function browserNativeRecognitionConstructor(): SingingRecognizerConstructor | n
   return browser.SpeechRecognition ?? browser.webkitSpeechRecognition ?? null;
 }
 
+/** Ưu tiên Web Speech của trình duyệt; nếu thiếu thì dùng adapter nhận diện theo đoạn được dự án cung cấp. */
 function recognitionConstructor(): SingingRecognizerConstructor | null {
   const nativeCtor = browserNativeRecognitionConstructor();
   if (nativeCtor) return nativeCtor;
@@ -144,6 +145,7 @@ export interface SingingRecognitionProvider {
   create(): SingingRecognizer | null;
 }
 
+/** Cấp recognizer tiếng Việt qua Android native hoặc trình duyệt/fallback cùng một giao diện sự kiện. */
 export const browserSingingProvider: SingingRecognitionProvider = {
   id: "browser-vi-VN",
   supported: () =>

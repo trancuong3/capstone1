@@ -85,6 +85,7 @@ export function getAdminParentMutationErrorMessage(
   return t("parents.modal.errors.fallback");
 }
 
+/** Biểu mẫu mời/sửa phụ huynh kiểm tra dữ liệu liên hệ; không có trường cho người dùng tự cấp quyền admin. */
 export function AdminParentFormModal({
   isOpen,
   mode,

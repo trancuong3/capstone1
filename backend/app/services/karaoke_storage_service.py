@@ -16,7 +16,9 @@ _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _PATH = re.compile(rf"songs/({_UUID})/versions/{_UUID}/(?:audio/{_UUID}\.mp3|covers/{_UUID}\.webp)\Z")
 
 
+# Lớp truy cập kho karaoke; dùng đường dẫn object và chỉ cấp URL ký khi cần phát.
 class KaraokeStorage:
+    # Giới hạn đường dẫn theo song_id để không đọc/ghi object thuộc bài khác hoặc đi ra ngoài namespace.
     @staticmethod
     def validate_path(path, song_id):
         match = _PATH.fullmatch(path) if isinstance(path, str) else None
@@ -64,6 +66,7 @@ class KaraokeStorage:
             logger.warning("karaoke_storage_verification_failed")
             raise HTTPException(503, "Karaoke media is unavailable") from None
 
+    # Ký URL có hạn sử dụng cho media đã được kiểm tra đường dẫn; không lưu URL này như dữ liệu lâu dài.
     def sign(self, path, song_id):
         self.validate_path(path, song_id)
         try:

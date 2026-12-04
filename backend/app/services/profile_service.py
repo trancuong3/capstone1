@@ -87,6 +87,7 @@ def _ensure_active_profile(profile: Any) -> None:
         raise ProfileAccessDeniedError()
 
 
+# Áp dụng quyền chủ sở hữu/admin cho hồ sơ và phối hợp PostgreSQL với thông tin Auth của Supabase.
 class ProfileService:
     """Apply profile authorization and coordinate PostgreSQL with Supabase Auth."""
 
@@ -100,6 +101,7 @@ class ProfileService:
             auth_contact_provider or SupabaseAuthContactProvider()
         )
 
+    # Yêu cầu role admin đang hoạt động từ database trước các thao tác quản trị hồ sơ.
     async def require_admin(self, actor_id: UUID) -> None:
         """Allow legacy all-profile operations only for authenticated Admin users."""
         if await self.repository.get_role(actor_id) != "admin":
@@ -118,6 +120,7 @@ class ProfileService:
         await self.require_admin(actor_id)
         return await self.repository.create_profile(role, display_name)
 
+    # Chỉ trả hồ sơ khi ID được yêu cầu là chính tài khoản đã xác thực và hồ sơ còn hoạt động.
     async def get_profile_for_owner(
         self,
         actor_id: UUID,
@@ -131,6 +134,7 @@ class ProfileService:
         _ensure_active_profile(profile)
         return profile
 
+    # Cho chủ hồ sơ sửa tên hiển thị, không cho phép tự đổi role qua thao tác này.
     async def update_profile_for_owner(
         self,
         actor_id: UUID,
@@ -151,6 +155,7 @@ class ProfileService:
             raise ProfileNotFoundError()
         return profile
 
+    # Kiểm tra admin rồi xóa hồ sơ và vô hiệu hóa cache quyền/token của đối tượng bị xóa.
     async def delete_profile_for_admin(
         self,
         actor_id: UUID,
@@ -181,6 +186,7 @@ class ProfileService:
             raise ProfileNotFoundError()
         return await self.get_current_profile(parent_id)
 
+    # Ghép hồ sơ ứng dụng với thông tin liên hệ từ Auth, trả trạng thái an toàn nếu nhà cung cấp tra cứu lỗi.
     async def get_current_profile(self, parent_id: UUID) -> dict[str, Any]:
         profile = await self.repository.get_by_id(parent_id)
         if profile is None:

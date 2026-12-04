@@ -17,6 +17,7 @@ _lock = threading.Lock()
 _role_cache: dict[UUID, tuple[float, str | None]] = {}
 
 
+# Xóa quyền đã cache sau khi cập nhật hồ sơ để lần tra cứu kế tiếp đọc dữ liệu mới.
 def invalidate_cached_role(profile_id: UUID | None = None) -> None:
     """Invalidate one cached role or clear the entire process role cache."""
     with _lock:
@@ -48,6 +49,8 @@ def put_cached_profile_role(profile_id: UUID, role: str | None) -> None:
         _role_cache[profile_id] = (now + _ROLE_TTL_SECONDS, role)
 
 
+# Chỉ cache role của hồ sơ Active == 1; hồ sơ bị khóa được xem như không có quyền.
+# TTL giới hạn độ trễ cập nhật quyền; bỏ qua cache trong môi trường kiểm thử.
 async def get_cached_profile_role(db: AsyncSession, profile_id: UUID) -> str | None:
     """Cache only active profile roles; inactive parents and admins have no access."""
     if APP_ENVIRONMENT == "test" or not isinstance(db, AsyncSession):
@@ -67,6 +70,7 @@ async def get_cached_profile_role(db: AsyncSession, profile_id: UUID) -> str | N
     return role
 
 
+# Ưu tiên cache trước, chỉ mở kết nối database khi cache chưa có hoặc hết hạn.
 async def get_cached_profile_active_role(profile_id: UUID) -> str | None:
     """Check cached Profile.Active == 1 role first, querying DB lazily only on cache miss."""
     if APP_ENVIRONMENT != "test":

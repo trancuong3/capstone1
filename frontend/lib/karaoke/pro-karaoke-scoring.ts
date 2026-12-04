@@ -209,7 +209,7 @@ export function gradeOnsetDeltaMs(absDeltaMs: number): {
   return { credit: 0, tier: "miss" };
 }
 
-/** Normalize target note bars from `melody_profile` or `musicalProfile.pitchContour`. */
+/** Lấy nốt mục tiêu từ giai điệu mẫu có sẵn; không suy nốt nhạc chỉ từ chữ trong lời hát. */
 export function resolveTargetNotes(
   melodyProfile?: KaraokeMelodyProfile | null,
   musicalProfile?: MusicalProfileData | null,
@@ -847,7 +847,12 @@ function buildHeadlineVi(
   return "Cố lên bé ơi! Bấm luyện từng câu chậm lại một chút để hát hay hơn nhé!";
 }
 
-/** Main deterministic 3-pillar Pro Karaoke evaluator. */
+/**
+ * Tổng hợp ba trụ cột cao độ, nhịp và lời với trọng số theo thành phần đủ dữ liệu.
+ * Kiểm tra quality gate trước; không tạo điểm khi chỉ có im lặng hoặc nhiễu đã bị loại.
+ * @param input Lời chuẩn, dữ liệu DSP, kết quả nhận diện và cấu hình lượt hát.
+ * @returns Điểm từng thành phần, điểm tổng và gợi ý; thành phần chưa đủ dữ liệu dùng null.
+ */
 export function evaluateProKaraokePerformance(
   input: EvaluateProKaraokeInput,
 ): ProKaraokeScore {
@@ -866,6 +871,7 @@ export function evaluateProKaraokePerformance(
 
   const dsp = input.dspSummary ?? null;
   const gateReason: AcousticGateReason = dsp?.qualityGate.reason ?? "OK";
+  // Chỉ dùng cao độ/nhịp từ phiên có khung âm thanh và đã qua kiểm tra chất lượng.
   const dspUsable = Boolean(
     dsp && dsp.frameCount > 0 && dsp.qualityGate.passed,
   );
@@ -1066,7 +1072,8 @@ export function evaluateProKaraokePerformance(
     };
   }
 
-  // Dynamic honest weight normalization across ONLY measured pillars!
+  // Khi đủ dữ liệu: cao độ 45%, nhịp 30%, lời 25%.
+  // Nếu thiếu thành phần, chuẩn hóa lại trên các trọng số còn lại thay vì cho phần thiếu điểm 0.
   const rawPitchW = hasPitch ? 0.45 : 0;
   const rawRhythmW = hasRhythm ? 0.3 : 0;
   const rawLyricsW = hasLyrics ? 0.25 : 0;
@@ -1091,7 +1098,7 @@ export function evaluateProKaraokePerformance(
   const rank = rankForScore(totalScore);
   const stars = fiveStarsForScore(totalScore);
 
-  // Per-line 3D mini-scores
+  // Tính điểm cao độ, nhịp và lời riêng từng câu để chọn phần cần luyện lại.
   const lineScores: ProKaraokeLineScore[] = lines.map(
     ({ line, lineIndex, startMs, endMs }) => {
       const lineSyls = syllables.filter((s) => s.lineId === line.id);

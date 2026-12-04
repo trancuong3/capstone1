@@ -8,6 +8,8 @@ This agreement is a review signal, never a calibrated timing accuracy score.
 """
 
 
+# Tính độ đồng thuận từ khoảng cách chỉnh sửa tối thiểu theo thứ tự tiếng bằng bit-vector.
+# Tính cả thêm, thiếu, thay tiếng ở điệp khúc lặp; đây là tín hiệu duyệt, không phải độ chính xác timing đã hiệu chuẩn.
 def transcript_agreement(expected, recognized):
     longest = max(len(expected), len(recognized))
     if not longest:

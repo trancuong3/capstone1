@@ -15,6 +15,10 @@ interface ResetPasswordScreenProps {
   scenario: AuthMockScenario;
 }
 
+/**
+ * Chờ khôi phục phiên rồi phân biệt liên kết hợp lệ, hết hạn, không hợp lệ và đổi mật khẩu thành công.
+ * Không mở biểu mẫu đặt lại chỉ vì URL dẫn tới trang này.
+ */
 export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
   const tAuth = useTranslations("auth");
   const authRuntime = useAuthRuntime();
@@ -38,6 +42,7 @@ export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
     return <AuthLoadingState />;
   }
 
+  // Phiên đăng nhập thông thường không thay thế được ngữ cảnh PASSWORD_RECOVERY.
   const runtimeRecoveryFailure =
     authRuntime.mode === "supabase" &&
     (authRuntime.status === "error" ||

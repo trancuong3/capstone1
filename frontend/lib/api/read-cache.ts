@@ -80,6 +80,10 @@ function cloneCachedValue<T>(value: T): T {
   return value;
 }
 
+/**
+ * Tách phạm vi cache từ token, không dùng phần JWT chưa xác minh này để cấp quyền.
+ * Danh tính hợp lệ vẫn do Supabase/API kiểm tra ở luồng xác thực.
+ */
 function extractTokenScope(accessToken: string | null | undefined): string {
   if (!accessToken) {
     return "no-tok";
@@ -121,6 +125,7 @@ export function isCacheableApiGetPath(path: string): boolean {
   return !NON_CACHEABLE_PATH_PATTERNS.some((pattern) => pattern.test(path));
 }
 
+/** Gắn cache với tài khoản hiện tại, dọn kết quả/request cũ khi actor đổi để không trả nhầm dữ liệu. */
 export function setApiReadCacheActorScope(
   userId: string | null | undefined,
 ): void {
@@ -146,8 +151,8 @@ export function invalidateApiReadCache(): void {
 }
 
 /**
- * Clears cached reads AND aborts all in-flight reads. Call ONLY on logout,
- * actor switch, or test teardown.
+ * Xóa cache và hủy request GET đang chạy khi đăng xuất/đổi tài khoản.
+ * Epoch ngăn response đến trễ ghi lại dữ liệu của tài khoản cũ.
  */
 export function resetApiReadCacheForActorSwitch(): void {
   cacheEpoch += 1;
@@ -258,10 +263,7 @@ function createAbortError(): Error {
   return error;
 }
 
-/**
- * Coalesces concurrent identical GET requests and preserves per-caller AbortSignal
- * cleanup without poisoning sibling callers.
- */
+/** Gộp các GET cùng khóa vào một request; mỗi bên gọi vẫn có thể hủy chờ riêng. */
 export async function runCoalescedApiGet<T>(
   path: string,
   accessToken: string,

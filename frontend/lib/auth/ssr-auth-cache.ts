@@ -66,8 +66,8 @@ function isSupabaseAuthCookieName(name: string): boolean {
 }
 
 /**
- * Bind cached SSR auth claims/role to the exact Supabase auth session cookies
- * so sign-out, token clearing, or account switches invalidate cache at once.
+ * Băm tên và giá trị cookie Supabase theo thứ tự ổn định để ràng buộc cache với đúng phiên.
+ * Đăng xuất, xóa token hoặc đổi tài khoản làm dấu phiên đổi và cache cũ không còn dùng được.
  */
 export function computeSupabaseAuthCookieFingerprint(
   cookies: readonly CookieNameValue[],
@@ -100,6 +100,7 @@ function signPayload(payload: object): string {
   return `${encoded}.${sig}`;
 }
 
+/** Kiểm tra chữ ký HMAC của cache SSR bằng so sánh constant-time trước khi đọc payload. */
 function verifyToken(
   token: string | null | undefined,
 ): Record<string, unknown> | null {
@@ -162,6 +163,7 @@ export function readProfileRole(profile: unknown): ParentRole | null {
   return isValidRole(profile.role) ? profile.role : null;
 }
 
+/** Xóa header danh tính do request bên ngoài đưa vào trước khi proxy tạo header nội bộ đã ký. */
 export function stripUntrustedSsrAuthHeaders(headers: Headers): Headers {
   const cleaned = new Headers(headers);
   for (const key of Array.from(cleaned.keys())) {
@@ -172,6 +174,7 @@ export function stripUntrustedSsrAuthHeaders(headers: Headers): Headers {
   return cleaned;
 }
 
+/** Ký cache vai trò ngắn hạn, ràng buộc ID tài khoản với dấu vân tay cookie xác thực. */
 export function signSsrRoleCacheCookie(params: {
   userId: string;
   role: ParentRole;
@@ -189,6 +192,7 @@ export function signSsrRoleCacheCookie(params: {
   return signPayload(payload);
 }
 
+/** Chấp nhận cache khi chữ ký, thời hạn, ID và dấu vân tay phiên đều hợp lệ. */
 export function verifySsrRoleCacheCookie(
   rawValue: string | null | undefined,
   expectedUserId: string,
@@ -234,6 +238,7 @@ export function signSsrAuthHeader(params: {
   return signPayload(payload);
 }
 
+/** Kiểm tra dữ liệu bàn giao từ proxy trước khi tái sử dụng danh tính trong request SSR. */
 export function verifySsrAuthHeader(
   rawHeader: string | null | undefined,
   expectedCookieHash: string,

@@ -15,6 +15,7 @@ interface RegisterScreenProps {
   scenario: AuthMockScenario;
 }
 
+/** Giữ bố cục khi tải và báo aria-busy để trình đọc màn hình biết nội dung đang chuẩn bị. */
 function RegisterLoadingState() {
   const tAuth = useTranslations("auth");
   const tCommon = useTranslations("common");
@@ -41,6 +42,7 @@ function RegisterLoadingState() {
   );
 }
 
+/** Chuyển giữa biểu mẫu đăng ký và thông báo kiểm tra email theo kết quả AuthService. */
 export function RegisterScreen({ scenario }: RegisterScreenProps) {
   const tAuth = useTranslations("auth");
   const [requiresEmailConfirmation, setRequiresEmailConfirmation] =

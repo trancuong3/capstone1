@@ -80,6 +80,7 @@ revoke execute on function public.rls_auto_enable()
 -- not stop updates to the actor's own role/active fields.
 -- The previous application migration explicitly intended these narrow grants;
 -- production privileges had subsequently drifted to table-level ALL.
+-- RLS kiểm tra hàng chưa đủ chặn sửa cột role/active; thu hồi quyền bảng rồi chỉ cấp lại cột cho phép.
 revoke all privileges on table public.profiles
   from public, anon, authenticated;
 grant select on table public.profiles to authenticated;

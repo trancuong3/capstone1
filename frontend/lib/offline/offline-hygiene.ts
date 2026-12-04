@@ -42,6 +42,10 @@ function notifyServiceWorkerPurge(parentAccountId?: string | null): void {
   }
 }
 
+/**
+ * Thông báo service worker dọn dữ liệu rồi xóa gói offline và outbox theo tài khoản/trẻ.
+ * Được gọi khi đăng xuất, đổi tài khoản hoặc hồ sơ không còn được truy cập.
+ */
 export async function wipeOfflineAccountData(
   options: WipeOfflineAccountOptions = {},
 ): Promise<OfflineHygienePurgeResult> {

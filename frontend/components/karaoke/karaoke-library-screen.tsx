@@ -27,6 +27,7 @@ export interface KaraokeLibraryScreenProps {
   readonly initialMode?: "magic-chant";
 }
 
+/** Điểm vào thư viện karaoke: lấy trẻ đã chọn và đưa ngữ cảnh học tập vào danh sách bài hát. */
 export function KaraokeLibraryScreen({
   autoPlay,
   initialMode,
@@ -63,6 +64,7 @@ export function KaraokeLibraryScreen({
     </KaraokeChildBoundary>
   );
 }
+/** Quản lý tìm kiếm, phân trang và gợi ý bài hát theo trẻ; xử lý tải lại khi trạng thái dữ liệu thay đổi. */
 function Library({
   child,
   autoPlay,

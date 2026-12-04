@@ -31,6 +31,7 @@ export function midiToHz(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
+/** Quy đổi nốt MIDI sang tên Đô–Rê–Mi và quãng giọng để bé dễ hiểu gợi ý cao độ. */
 export function midiToVietnameseSolfege(midi: number): VietnameseSolfegeInfo {
   const rounded = Math.round(midi);
   const pc = ((rounded % 12) + 12) % 12;
@@ -73,12 +74,7 @@ function getAudioContextConstructor(): typeof AudioContext | null {
   return typeof Ctor === "function" ? Ctor : null;
 }
 
-/**
- * Pure Web Audio API Reference Pitch / Interval Guide (`Âm quãng mẫu`).
- * Plays a gentle marimba-flute harmonic guide synced to `targetNotes` + `keyShift`,
- * plus a 3-step vocal warm-up (`Thấp -> Vừa -> Cao`) so primary schoolers can
- * tune their vocal pitch up and down comfortably.
- */
+/** Tạo âm mẫu bằng Web Audio cho luyện tông/giai điệu; quản lý dừng và dispose để không phát âm nền sau khi rời phiên. */
 export function createReferenceMelodySynth(): ReferenceMelodySynth {
   let ctx: AudioContext | null = null;
   let lastTriggeredKey: string | null = null;

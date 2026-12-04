@@ -22,7 +22,10 @@ const REACT_CLOCK_COMMIT_INTERVAL_MS = 65;
 
 export type ClockListener = (ms: number) => void;
 
-/** One audio element and one clock: never advance lyrics using elapsed wall time. */
+/**
+ * Quản lý HTMLAudioElement, tua, tốc độ, tông giọng và lặp đoạn.
+ * Lấy currentTime của audio làm đồng hồ gốc; mã thao tác ngăn promise play cũ tác động nguồn mới.
+ */
 export function useKaraokePlayer(
   url: string,
   durationMs: number,
@@ -37,6 +40,7 @@ export function useKaraokePlayer(
   const clockListeners = useRef(new Set<ClockListener>());
   const lastCommittedMs = useRef(0);
   const lastCommitWall = useRef(0);
+  /** Vô hiệu hóa thao tác bất đồng bộ đang chờ khi dừng hoặc thay đổi nguồn phát. */
   const invalidate = useCallback(() => {
     operation.current++;
   }, []);
@@ -281,6 +285,7 @@ export function useKaraokePlayer(
     setPlaying(false);
     setWaiting(false);
   }, []);
+  /** Tua có giới hạn theo độ dài bài và cập nhật đồng hồ để lời cùng bộ chấm theo đúng vị trí mới. */
   const seek = useCallback(
     (ms: number) => {
       if (!Number.isFinite(ms) || !audioRef.current) return;
@@ -297,6 +302,7 @@ export function useKaraokePlayer(
     },
     [durationMs, emitClock],
   );
+  /** Phát cả bài hoặc một khoảng; kiểm tra mã thao tác sau await để bỏ qua lệnh play đã hết hiệu lực. */
   const play = useCallback(
     async (
       start?: number,
@@ -372,6 +378,7 @@ export function useKaraokePlayer(
     const clamped = Math.max(-3, Math.min(3, Math.round(semitones)));
     setKeyShiftState(clamped);
   }, []);
+  /** Đọc thời gian audio trực tiếp bằng mili giây cho thu mic, thay vì dùng state React cập nhật chậm hơn. */
   const getCurrentMs = useCallback(() => {
     const value = Math.round((audioRef.current?.currentTime ?? 0) * 1000);
     return Number.isFinite(value)

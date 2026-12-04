@@ -63,6 +63,7 @@ function contactMessage(
   }
 }
 
+/** Hiển thị hồ sơ phụ huynh do admin được phép xem và đồng bộ lại dữ liệu sau thao tác cập nhật. */
 export function AdminParentDetailScreen({ parentId }: { parentId: string }) {
   const { parents } = useAdminServices();
   const t = useTranslations("admin");

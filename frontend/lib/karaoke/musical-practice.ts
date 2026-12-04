@@ -124,6 +124,7 @@ export interface SegmentPracticeSelection {
   loop: boolean;
 }
 
+/** Tạo khoảng luyện có thời lượng tối thiểu, tốc độ và chế độ lặp từ câu cần cải thiện. */
 export function buildSegmentSelection(
   segment: Pick<
     MusicalSegmentReport,
@@ -145,6 +146,7 @@ export function buildSegmentSelection(
   };
 }
 
+/** Chỉ tạo đoạn luyện khi câu có mốc hợp lệ để không tua tới vị trí chưa biết. */
 export function buildSegmentSelectionFromLine(
   line: KaraokeLine,
   lineIndex: number,
@@ -169,9 +171,7 @@ export function buildSegmentSelectionFromLine(
   );
 }
 
-/**
- * Extract lyric time spans for DSP active-vs-gap vocal coverage and bleed detection.
- */
+/** Lấy các khoảng có lời trong phạm vi luyện để DSP so mức hoạt động giọng giữa đoạn hát và khoảng nghỉ. */
 export function extractLyricSpans(
   lyrics: KaraokeLyrics,
   range?: LyricTimeSpan | null,
@@ -197,8 +197,8 @@ export function extractLyricSpans(
 }
 
 /**
- * Deterministically derive a beat grid and estimated BPM from published lyrics
- * when no precomputed musical profile exists on the server.
+ * Suy mốc luyện nhịp từ timing lời đáng tin cậy khi chưa có dữ liệu nhạc tính sẵn.
+ * BPM suy ra hỗ trợ luyện tập, không thay cho nhịp đo trực tiếp từ bản thu.
  */
 export function deriveBeatGridFromLyrics(lyrics: KaraokeLyrics): {
   beatGridMs: number[];
@@ -233,7 +233,7 @@ export function deriveBeatGridFromLyrics(lyrics: KaraokeLyrics): {
   };
 }
 
-/** Merge a musical profile with deterministic lyric-derived fallback beat grid. */
+/** Giữ dữ liệu nhạc server đã có, bổ sung mốc nhịp từ lời khi thiếu; không tự tạo đường giai điệu. */
 export function resolveMusicalProfile(
   lyrics: KaraokeLyrics,
   remote?: MusicalProfileData | null,
@@ -272,10 +272,7 @@ export interface RhythmTapFeedback {
   totalTaps: number;
 }
 
-/**
- * Interactive Rhythm Tap tracker for `RHYTHM_TAP` practice mode.
- * Works completely without a microphone via tap button or Spacebar.
- */
+/** Ghi lần gõ theo đồng hồ nhạc, chặn bấm kép quá nhanh và phản hồi độ sớm/trễ so với nhịp gần nhất. */
 export class RhythmTapTracker {
   private readonly taps: number[] = [];
   private readonly beats: number[];
@@ -361,11 +358,7 @@ export class RhythmTapTracker {
   }
 }
 
-/**
- * Guard invariant: ONLY completed `FULL_SONG` sessions with real evidence
- * may update a child's `bestFullSongScore`. `SEGMENT`, `LINE_PRACTICE`, and
- * `RHYTHM_TAP` NEVER overwrite the full-song best score!
- */
+/** Giữ kết quả cả bài phù hợp khi cập nhật điểm luyện; không gộp tùy tiện hai lượt có phạm vi khác nhau. */
 export function mergeBestFullSongScore(
   currentBest: number | null,
   evaluation: Pick<

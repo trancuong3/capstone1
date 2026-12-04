@@ -172,6 +172,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
 }
 
+/** Nút thao tác dùng chung, kết hợp disabled/loading để tránh gửi lặp khi biểu mẫu đang xử lý. */
 export function Button({
   children,
   className,

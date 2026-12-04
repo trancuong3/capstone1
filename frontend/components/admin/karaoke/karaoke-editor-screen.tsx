@@ -46,6 +46,7 @@ function metadataFrom(value: KaraokeMetadata): KaraokeMetadata {
   };
 }
 
+/** Biên tập đầy đủ metadata, media và timing của bản nháp; bảo vệ dữ liệu chưa lưu khi rời trang. */
 export function KaraokeEditorScreen({
   songId,
   simpleHref,
@@ -183,6 +184,10 @@ export function KaraokeEditorScreen({
     };
   }, [dirty, busy, router, t]);
 
+  /**
+   * Chỉ cho một thao tác ghi chạy tại một thời điểm và hủy cập nhật UI khi request hết hiệu lực.
+   * Xung đột 409 làm mất hiệu lực preview/duyệt để admin tải lại revision mới.
+   */
   async function run<T>(
     label: string,
     request: (signal: AbortSignal) => Promise<T>,
@@ -223,6 +228,7 @@ export function KaraokeEditorScreen({
     setReviewed(false);
     setNotice("");
   }, []);
+  /** Chuẩn hóa metadata/lời, kiểm tra schema rồi tạo hoặc lưu bản nháp kèm expected_revision. */
   function save() {
     const normalized = Object.fromEntries(
       Object.entries(metadata).map(([key, value]) => [
@@ -309,6 +315,7 @@ export function KaraokeEditorScreen({
     }
     executeReload();
   }
+  /** Chỉ nghe duyệt nội dung đã lưu và không xung đột; bỏ player cũ để dừng âm thanh của bản trước. */
   function loadPreview() {
     if (!songId || !detail || !draft || dirty || conflict) return;
     // Removing the old player immediately stops audio and invalidates prior review.

@@ -35,12 +35,7 @@ export interface LivePitchSample {
   signalState: LiveDspTelemetry["signalState"];
 }
 
-/**
- * Low-latency (<40 ms) real-time F0 pitch smoother with:
- * - 3-frame spike/outlier rejection
- * - Octave-jump guard (suppresses isolated ±12 semitone errors)
- * - Light exponential moving average (EMA) for silk-smooth 60fps drawing
- */
+/** Làm mượt đường cao độ cho hiển thị và yêu cầu bước nhảy được lặp lại trước khi đổi nốt đột ngột. */
 export class RealtimePitchSmoother {
   private lastMidi: number | null = null;
   private pendingJumpMidi: number | null = null;
@@ -506,8 +501,8 @@ function isHighZcrNoise(
 }
 
 /**
- * Pure TypeScript YIN fundamental frequency detector (de Cheveigné & Kawahara, 2002)
- * with 4th-order 115 Hz hum-rejection high-pass, CMND, and parabolic interpolation.
+ * Ước lượng tần số cơ bản bằng YIN: so độ lặp của khung PCM, chuẩn hóa sai phân và chọn chu kỳ.
+ * Kèm lọc dải giọng và kiểm tra nhiễu/độ rõ để không coi mọi âm thanh có năng lượng là giọng hát.
  */
 export function detectPitchYIN(
   samples: Float32Array,
@@ -665,9 +660,8 @@ export function detectPitchYIN(
     };
   }
 
-  // Pass 3: YIN difference function + CMND on vocal-band filtered signal.
-  // Include a small 6% search margin so exact boundary pitches (130 Hz / 880 Hz)
-  // always have interior neighbors for parabolic interpolation.
+  // Bước 3: tính sai phân YIN và CMND trên tín hiệu đã lọc dải giọng.
+  // Nới dải tìm chu kỳ 6% để nốt ở biên vẫn có mẫu lân cận cho nội suy.
   const minLag = Math.max(2, Math.floor(sampleRate / (maxF0Hz * 1.06)));
   const maxLag = Math.min(
     ws.maxLag,
@@ -701,6 +695,8 @@ export function detectPitchYIN(
   const diff = ws.diff;
   const cmnd = ws.cmnd;
 
+  // d(tau) là tổng bình phương sai khác giữa tín hiệu và bản dịch tau mẫu.
+  // CMND(tau) = tau * d(tau) / tổng d(1..tau), giúp chọn chu kỳ ít phụ thuộc biên độ.
   diff[0] = 0;
   cmnd[0] = 1;
   let runningSum = 0;
@@ -715,7 +711,7 @@ export function detectPitchYIN(
     cmnd[tau] = runningSum > EPS ? (sum * tau) / runningSum : 1;
   }
 
-  // Pass 4: Absolute threshold search with local-minimum descent.
+  // Bước 4: lấy cực tiểu đầu tiên vượt qua ngưỡng CMND để chọn chu kỳ ứng viên.
   let bestTau = -1;
   for (let tau = minLag; tau <= maxLag; tau++) {
     if (cmnd[tau] < threshold) {
@@ -761,7 +757,7 @@ export function detectPitchYIN(
     };
   }
 
-  // Pass 5: Parabolic interpolation around bestTau.
+  // Bước 5: nội suy parabol quanh bestTau để ước lượng chu kỳ giữa hai mẫu rời rạc.
   let refinedTau = bestTau;
   if (bestTau > minLag && bestTau < maxLag) {
     const s0 = cmnd[bestTau - 1];
@@ -776,6 +772,8 @@ export function detectPitchYIN(
     }
   }
 
+  // Đổi chu kỳ theo số mẫu sang tần số Hz bằng sampleRate / chu kỳ đã nội suy.
+  // Chỉ công nhận voiced khi nằm trong dải, đủ độ rõ và không bị clipping.
   const frequencyHz = sampleRate / refinedTau;
   const inRange =
     frequencyHz >= minF0Hz * 0.98 && frequencyHz <= maxF0Hz * 1.02;
@@ -876,9 +874,8 @@ function percentile(values: number[], p: number): number {
 }
 
 /**
- * Stateful session-scoped DSP analyzer.
- * Consumes PCM frames stamped by the song's playback clock (`currentTimeMs`)
- * and emits compact numeric telemetry + end-of-session quality gate summary.
+ * Phân tích từng khung PCM: cao độ, năng lượng, onset và mức phủ giọng trong đoạn lời.
+ * Tổng hợp quality gate để phân biệt giọng dùng được với im lặng, nhiễu, tiếng ù hoặc nghi lọt loa.
  */
 export class MusicalDspAnalyzer {
   private readonly ws: YinWorkspace;
@@ -966,7 +963,10 @@ export class MusicalDspAnalyzer {
     this.ws.prevMag.fill(0);
   }
 
-  /** Analyze one PCM frame at exact audio-clock timestamp `timeMs` (with latency compensation). */
+  /**
+   * Trừ độ trễ mic khỏi timestamp, trích cao độ và độ biến đổi phổ để tìm lúc vào tiếng.
+   * Lưu đặc trưng số và vòng đệm cao độ phục vụ chấm nhịp cùng đồ thị trực tiếp.
+   */
   processFrame(samples: Float32Array, rawTimeMs: number): DspFrame {
     const timeMs = Math.max(0, Math.round(rawTimeMs - this.micLatencyMs));
     const pitch = detectPitchYIN(
@@ -1134,7 +1134,10 @@ export class MusicalDspAnalyzer {
     };
   }
 
-  /** Compute full session DSP summary & acoustic quality gate. */
+  /**
+   * Tổng hợp khung thuộc đoạn luyện, đánh giá tỷ lệ im lặng/nhiễu và độ phủ giọng.
+   * Các ngưỡng là heuristic kiểm tra chất lượng tín hiệu, không bảo đảm nhận diện riêng giọng của bé.
+   */
   summarize(range?: LyricTimeSpan | null): DspSessionSummary {
     const frames = range
       ? this.frames.filter(
@@ -1422,10 +1425,8 @@ registerProcessor("viread-vocal-dsp-processor", ViReadVocalDspProcessor);
 `;
 
 /**
- * Real-time browser Web Audio analyzer wrapper.
- * Prefers `AudioWorkletNode` for jitter-free capture and automatically falls back
- * to `AnalyserNode` (`getFloatTimeDomainData`) in older browsers/WebViews/jsdom.
- * Automatic teardown on stop/pause/visibilitychange/viread:android-background.
+ * Đọc stream mic bằng Web Audio, ưu tiên AudioWorklet và có đường dự phòng.
+ * Đưa khung PCM có timestamp vào analyzer, đồng thời cung cấp hàm dọn tài nguyên khi dừng.
  */
 export function createBrowserMusicalMonitor(
   options: BrowserMusicalMonitorOptions,
@@ -1677,8 +1678,8 @@ export interface LocalVocalRecorder {
 }
 
 /**
- * Local-only in-memory vocal replay recorder for the Score Card.
- * Strictly NEVER uploads raw audio — blob URLs are always revoked on dispose/unmount.
+ * Giữ bản thu nghe lại bằng MediaRecorder trong bộ nhớ cục bộ cho màn hình kết quả.
+ * Hàm này không upload âm thanh; dispose thu hồi blob URL và dọn dữ liệu khi rời phiên.
  */
 export function createLocalVocalRecorder(
   stream: MediaStream,

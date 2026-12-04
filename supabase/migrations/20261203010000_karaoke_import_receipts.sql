@@ -1,4 +1,5 @@
 -- Server-owned recovery state for a one-file upload. Published songs keep their original schema.
+-- Biên nhận theo admin và khóa yêu cầu giúp tiếp tục upload/nhận diện sau gián đoạn mà không tạo trùng bài.
 CREATE TABLE IF NOT EXISTS public.karaoke_import_receipts (
     song_id uuid PRIMARY KEY REFERENCES public.karaoke_songs(id) ON DELETE CASCADE,
     draft_version_id uuid NOT NULL,

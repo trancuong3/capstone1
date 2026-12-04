@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 // Shared admin-only pieces avoid a runtime cycle with the lyrics/preview DTOs.
+/** Các trạng thái job dùng chung UI/API, tách kết quả cần duyệt khỏi kết quả đã áp dụng. */
 export const processingStatusSchema = z.enum([
   "QUEUED",
   "RUNNING",
@@ -27,6 +28,7 @@ export const processingSourceSchema = z.enum([
   "DRAFT_AUDIO",
   "ORIGINAL_RECORDING",
 ]);
+/** Chỉ dẫn retry từ server; kết quả nhà cung cấp chưa rõ có thể cần xác nhận chi phí. */
 export const retryPolicySchema = z.enum([
   "NONE",
   "SAFE_RETRY",
@@ -55,6 +57,7 @@ export const processingErrorSchema = z.enum([
 ]);
 export const fingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const processingDateSchema = z.iso.datetime({ offset: true });
+/** Cảnh báo có ID và phạm vi câu/tiếng để admin nghe đúng chỗ cần đối chiếu. */
 export const qualityFlagSchema = z
   .object({
     id: z.guid(),
@@ -88,6 +91,7 @@ export const processingSummarySchema = z.object({
   retry_policy: retryPolicySchema,
   updated_at: processingDateSchema,
 });
+/** Xác nhận duyệt gắn với dấu nội dung hiện tại; đổi nội dung sẽ mất hiệu lực duyệt. */
 export const processingReviewSchema = z.object({
   required: z.boolean(),
   current_content_fingerprint: fingerprintSchema.nullable(),

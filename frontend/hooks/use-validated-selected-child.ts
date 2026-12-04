@@ -95,6 +95,10 @@ function stabilizeImmediateChild(
   return candidate;
 }
 
+/**
+ * Khôi phục trẻ đã chọn theo tài khoản và xác nhận qua service/cache gắn với người dùng.
+ * Đổi tài khoản hoặc đổi trẻ sẽ vô hiệu hóa request cũ; quyền sở hữu cuối cùng vẫn được API kiểm tra.
+ */
 export function useValidatedSelectedChild() {
   const { replace } = useRouter();
   const replaceRef = useRef(replace);

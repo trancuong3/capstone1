@@ -150,6 +150,10 @@ const startWaitMs = 15_000;
 const finalWaitMs = 2_000;
 const maxEmptyRestarts = 2;
 
+/**
+ * Quản lý vòng đời mic từ xin quyền, sẵn sàng, thu đến chốt điểm; hỗ trợ tạm dừng và thiếu dữ liệu.
+ * Kết hợp văn bản nhận diện với tín hiệu âm thanh, giữ riêng dữ liệu chưa đủ bằng chứng.
+ */
 class KaraokeMicSession {
   constructor(
     private readonly provider: SingingRecognitionProvider = browserSingingProvider,
@@ -335,6 +339,10 @@ class KaraokeMicSession {
     }
   }
 
+  /**
+   * Theo dõi khoảng yên lặng trên luồng mic đang dùng và gắn mẫu với đồng hồ nhạc.
+   * Giữ cùng bộ theo dõi khi đổi lát nhận diện để không mất bằng chứng im lặng ở ranh giới câu.
+   */
   private monitorSilence(stream: MediaStream) {
     const track = stream.getAudioTracks()[0];
     if (!track || this.evidenceTrack === track) return;
@@ -367,8 +375,10 @@ class KaraokeMicSession {
     this.evidenceTrack = null;
   }
 
-  /** Older browsers use their default mic for recognition. Reuse the stream
-   * acquired for the pitch display to measure silence in that same session. */
+  /**
+   * Mở luồng đo âm thanh bổ trợ khi bộ nhận diện không nhận track truyền vào.
+   * Tránh mở mic cạnh tranh với bộ nhận diện Android tự quản lý microphone.
+   */
   private ensureCompanionVocalMonitor(
     recognition: Recognition,
     windows: CaptureWindows,
@@ -445,6 +455,10 @@ class KaraokeMicSession {
     this.stream = null;
   }
 
+  /**
+   * Gỡ callback và dừng bộ nhận diện; có thể giữ stream khi chuyển lát thu.
+   * Khi kết thúc thật sự phải giải phóng track, bộ đo và các timer để không giữ mic nền.
+   */
   private release(abort: boolean, keepStream = false) {
     if (this.attempt?.flushPlayedOmissions(this.getTime())) {
       this.snapshot = {
@@ -489,6 +503,7 @@ class KaraokeMicSession {
     resolve?.(started);
   }
 
+  /** Hủy mọi công việc còn chờ, dọn mic và đưa lượt chấm về trạng thái ban đầu. */
   reset = () => {
     this.release(true);
     this.disposeVocalRecorder();
@@ -505,6 +520,10 @@ class KaraokeMicSession {
     this.update("idle", null, null, null, null);
   };
 
+  /**
+   * Khởi tạo lời cần chấm và xin mic trước khi bắt đầu đếm ngược.
+   * Chế độ luyện câu giữ kết quả cả bài riêng để không trộn hai lượt chấm.
+   */
   arm = (
     lyrics: KaraokeLyrics,
     clock: () => number,
@@ -583,6 +602,7 @@ class KaraokeMicSession {
   // A stopped track must throw InvalidStateError synchronously. Older engines
   // ignore the argument; that native recognition becomes the permission probe.
   // The temporary stream is already closed before either branch runs.
+  /** Chọn cách cấp âm thanh phù hợp thiết bị: truyền track nếu hỗ trợ, nếu không dùng mic của recognizer. */
   private async startInput(recognition: Recognition, probe: boolean) {
     const devices = navigator.mediaDevices;
     if (
@@ -649,6 +669,7 @@ class KaraokeMicSession {
     recognition.start(track);
   }
 
+  /** Chia phiên nhận diện theo mốc câu để nhận kết quả cuối kịp thời và giới hạn khoảng đối chiếu lời. */
   private scheduleSlice(recognition: Recognition, windows: CaptureWindows) {
     const start = this.getTime();
     const boundary =
@@ -675,6 +696,7 @@ class KaraokeMicSession {
     }, 100);
   }
 
+  /** Thu đặc trưng giọng hát khi không có dịch vụ nhận diện lời; không tự tạo điểm lời từ dữ liệu cao độ. */
   private openDspOnly(probe: boolean) {
     const devices = navigator.mediaDevices;
     if (!devices?.getUserMedia) {
@@ -734,6 +756,10 @@ class KaraokeMicSession {
       });
   }
 
+  /**
+   * Tạo recognizer tiếng Việt và xử lý sự kiện bắt đầu, văn bản, lỗi, kết thúc.
+   * Callback chỉ được tác động recognizer hiện tại; lỗi thu hoặc mạng không phải bằng chứng bé bỏ hát.
+   */
   private open(probe: boolean) {
     if (!this.provider.supported()) {
       if (hasMediaMic()) {
@@ -915,6 +941,7 @@ class KaraokeMicSession {
     this.open(false);
   };
 
+  /** Tạm dừng thu theo trạng thái phát nhạc để không chấm khoảng buffer, pause hoặc đếm ngược. */
   pause = () => {
     const { status } = this.snapshot;
     if (
@@ -929,6 +956,7 @@ class KaraokeMicSession {
     this.update("paused");
   };
 
+  /** Ngắt nhóm nhận diện ở điểm tua hoặc lặp câu để kết quả đến trễ không ghi đè đoạn khác. */
   seekBoundary = (repeatPractice = false) => {
     if (
       (!this.recognition && !this.dspOnlyActive) ||
@@ -967,6 +995,10 @@ class KaraokeMicSession {
     }
   };
 
+  /**
+   * Chốt kết quả lời và đặc trưng âm nhạc rồi giải phóng mic.
+   * Chỉ kết luận bỏ qua từ bằng chứng đã được thu và chốt hợp lệ.
+   */
   private complete(error = this.snapshot.error) {
     const sttWasActive = this.provider.supported() && !this.dspOnlyActive;
     this.stopVocalRecorderForReplay();
@@ -1021,6 +1053,7 @@ class KaraokeMicSession {
     }
   }
 
+  /** Yêu cầu dừng nhận diện và chờ kết quả cuối trong thời gian giới hạn trước khi hoàn tất lượt. */
   finish = () => {
     if (
       !["listening", "paused", "armed", "unavailable"].includes(
@@ -1052,6 +1085,10 @@ class KaraokeMicSession {
   };
 }
 
+/**
+ * Đưa trạng thái KaraokeMicSession vào React qua useSyncExternalStore.
+ * Đồng bộ đồng hồ phát và dọn phiên khi thay lời, rời trang hoặc hủy component.
+ */
 export function useKaraokeScoring(
   lyrics: KaraokeLyrics,
   getCurrentMs: () => number,

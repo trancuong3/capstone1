@@ -695,8 +695,8 @@ export interface RequestApiOptions {
 }
 
 /**
- * Existing GET callers keep their signature; mutations pass RequestApiOptions as
- * argument four.
+ * Cổng gọi API chung: lấy Bearer token hiện tại, gửi request và kiểm tra response bằng schema.
+ * Chuẩn hóa lỗi, giới hạn retry khi cold start và phối hợp cache GET theo tài khoản/ngôn ngữ.
  */
 export async function requestApi<T>(
   path: string,
@@ -1045,6 +1045,7 @@ export function isPrivateApiMediaUrl(url: string | null | undefined): boolean {
   );
 }
 
+/** Thu hồi blob URL và vô hiệu hóa cache media riêng khi đăng xuất hoặc chuyển tài khoản. */
 export function clearPrivateMediaMemoryCache(): void {
   if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") {
     activePrivateBlobUrls.clear();
@@ -1092,9 +1093,8 @@ export function resolvePrivateApiMediaUrl(url: string): string {
 }
 
 /**
- * Fetch an authenticated private image through the FastAPI media proxy using
- * the active Bearer session token and `cache: "no-store"`. Never persists to
- * browser storage or shared caches.
+ * Tải media riêng qua request có xác thực rồi tạo blob URL cục bộ để component phát/hiển thị.
+ * Cache và URL phải được thu hồi khi đổi tài khoản hoặc không còn sử dụng.
  */
 export async function fetchAuthenticatedBlobUrl(
   url: string,

@@ -20,6 +20,7 @@ type Loaded = {
   capabilities: ProcessingCapabilities | null;
 };
 
+/** Chọn luồng nhập mới hoặc tiếp tục bài đang sửa trong workspace quản lý karaoke. */
 export function KaraokeWorkspaceScreen({
   songId,
   advanced = false,

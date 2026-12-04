@@ -51,6 +51,7 @@ FORBIDDEN_AUDIO_KEYS = frozenset(
 )
 
 
+# Chặn khóa chứa dữ liệu audio trong báo cáo điểm để hợp đồng luyện tập không nhận bản thu thô qua JSON.
 def _contains_forbidden_audio_key(value: Any, *, depth: int = 0) -> str | None:
     if depth > 6:
         return "nested_depth_exceeded"
@@ -91,6 +92,7 @@ class SegmentReportItem(BaseModel):
         return self
 
 
+# Kiểm tra phạm vi câu, chế độ chấm và điểm của báo cáo trước khi lưu lượt luyện.
 class KaraokePracticeSessionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -202,6 +204,7 @@ class PitchContourPointRead(BaseModel):
     midi: float | None = None
 
 
+# Dữ liệu nhạc tham chiếu cho client: BPM, mốc nhịp, đường cao độ và nguồn tạo dữ liệu.
 class MusicalProfileRead(BaseModel):
     song_id: UUID
     song_version_id: UUID

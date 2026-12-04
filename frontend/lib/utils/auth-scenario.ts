@@ -13,6 +13,7 @@ const scenarios = new Set<AuthMockScenario>([
   "success",
 ]);
 
+/** Chỉ nhận tên trạng thái UI nằm trong danh sách mô phỏng, còn lại dùng trạng thái mặc định. */
 export function parseAuthScenario(
   value: string | string[] | undefined,
 ): AuthMockScenario {
@@ -30,6 +31,10 @@ export interface AuthRuntimeConfig {
   scenario: AuthMockScenario;
 }
 
+/**
+ * Chọn trạng thái trình bày khi phát triển; production luôn dùng cấu hình Supabase mặc định.
+ * Scenario không phải cơ chế cấp quyền truy cập ứng dụng.
+ */
 export function resolveAuthRuntime(
   value: string | string[] | undefined,
   nodeEnvironment = process.env.NODE_ENV,

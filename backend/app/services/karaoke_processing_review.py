@@ -23,6 +23,7 @@ def _canonical(value):
     return value
 
 
+# Chuẩn hóa Unicode và thứ tự khóa JSON trước khi băm SHA-256 để cùng nội dung có cùng dấu nhận dạng.
 def fingerprint(value):
     content = json.dumps(_canonical(value), ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -42,6 +43,8 @@ def lyrics_hashes(value):
     return fingerprint(text), fingerprint(snapshot)
 
 
+# Buộc xác nhận duyệt vào phiên bản, audio, lời/timing và metadata hiện tại.
+# Đổi một thành phần liên quan sẽ làm dấu nội dung khác bản đã duyệt.
 def content_fingerprint(version):
     return fingerprint({
         "policy": POLICY_VERSION,
@@ -55,6 +58,7 @@ def content_fingerprint(version):
     })
 
 
+# Xóa dấu xác nhận cũ sau khi thay nội dung, không giữ trạng thái đã duyệt cho một bản khác.
 def clear_review(version):
     version.reviewed_content_sha256 = None
     version.reviewed_by = None
@@ -62,6 +66,7 @@ def clear_review(version):
     version.review_acknowledged_flag_ids = []
 
 
+# Chỉ công nhận đã duyệt khi fingerprint hiện tại trùng với nội dung tại thời điểm xác nhận.
 def reviewed_current(version):
     return bool(getattr(version, "reviewed_at", None)
                 and getattr(version, "reviewed_content_sha256", None) == content_fingerprint(version))
@@ -79,6 +84,7 @@ def quality_flags(job):
     return result
 
 
+# Kiểm tra version, revision và hash đầu vào của job còn khớp bản nháp trước khi áp dụng.
 def snapshot_matches(state, job):
     draft = state.draft
     return bool(draft and draft.state == "DRAFT" and draft.id == job.draft_version_id
@@ -88,6 +94,8 @@ def snapshot_matches(state, job):
                 and lyrics_hashes(draft.lyrics)[1] == job.lyrics_snapshot_sha256)
 
 
+# Phát hiện bước có khả năng đã gửi nhà cung cấp nhưng chưa chốt kết quả.
+# Chỉ miễn trường hợp adapter local đã có dấu thực thi do server lưu, không do browser khai báo.
 def ambiguous_operations(operations):
     # PREPARED is conservative: a crash may have happened just after submission.
     # The only exception is our fixed offline subprocess adapters, whose marker

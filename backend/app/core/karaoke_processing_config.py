@@ -28,6 +28,7 @@ def _integer(env, name, default, minimum=1, maximum=86400):
         raise KaraokeConfigurationError(name) from None
 
 
+# Cấu hình worker, engine/model local, giới hạn và thời gian xử lý; không đặt bí mật trong response UI.
 @dataclass(frozen=True)
 class KaraokeProcessingConfig:
     enabled: bool = False
@@ -52,6 +53,7 @@ class KaraokeProcessingConfig:
     queue_warning_seconds: int = 120
     provider_timeout_seconds: int = 180
 
+    # Đọc và kiểm tra cấu hình môi trường trước khi cho phép chạy pipeline.
     @classmethod
     def from_env(cls, env=None):
         env = os.environ if env is None else env
@@ -93,6 +95,7 @@ class KaraokeProcessingConfig:
             raise KaraokeConfigurationError("KARAOKE_PROCESSING_PIPELINE_VERSION")
         return config
 
+    # Chỉ báo đã cấu hình khi đường dẫn chương trình và các tệp mô hình bắt buộc thực sự có mặt.
     @property
     def configured(self):
         return bool(

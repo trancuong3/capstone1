@@ -32,7 +32,7 @@ export interface SingingScore {
   matchedWords: number;
 }
 
-/** Match in transcript order while preserving the real lyric position. */
+/** Đối chiếu transcript theo thứ tự tiến tới để một tiếng nhận diện không được dùng lại cho nhiều vị trí. */
 function orderedMatcher(text: string) {
   const spoken = tokenizeVietnameseText(text);
   let next = 0;
@@ -78,6 +78,7 @@ function summarize(lineScores: LineScore[]): SingingScore {
   };
 }
 
+/** Chấm độ khớp chữ của một câu từ transcript đầy đủ; hàm này không có bằng chứng âm thanh/timestamp. */
 export function scoreLine(
   lineIndex: number,
   line: KaraokeLine,
@@ -86,6 +87,7 @@ export function scoreLine(
   return evaluateLine(lineIndex, line, orderedMatcher(spokenText));
 }
 
+/** Tổng hợp bộ chấm chữ theo transcript đã tách câu; luồng live dùng LiveSingingAttempt để quản lý bằng chứng. */
 export function scoreSong(
   lyrics: KaraokeLyrics,
   spokenByLine: Map<number, string>,
@@ -97,7 +99,7 @@ export function scoreSong(
   );
 }
 
-/** Legacy untimed scoring for callers with a single, complete transcript. */
+/** Bộ chấm tương thích cho một transcript hoàn chỉnh không có timing; giữ cùng con trỏ đối chiếu qua các câu. */
 export function scoreFromFullTranscript(
   lyrics: KaraokeLyrics,
   fullTranscript: string,

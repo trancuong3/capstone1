@@ -11,6 +11,7 @@ from app.database.role_cache import get_cached_profile_role, invalidate_cached_r
 from app.models import Book, ChildProfile, Profile, ReadingSession
 
 
+# Tầng ORM của hồ sơ; điều kiện nghiệp vụ quyền nằm ở service, role đọc từ hồ sơ đang hoạt động.
 class ProfileRepository:
     """Read and persist profile rows through PostgreSQL ORM mappings."""
 
@@ -25,6 +26,7 @@ class ProfileRepository:
         )
         return result.scalar_one_or_none()
 
+    # Tra vai trò đã lưu qua cache có TTL, không lấy vai trò do client tự khai.
     async def get_role(self, profile_id: UUID) -> str | None:
         """Return an actor's persisted application role for authorization."""
         return await get_cached_profile_role(self.db, profile_id)
@@ -47,6 +49,7 @@ class ProfileRepository:
         invalidate_cached_role(profile.Id)
         return await self.get_by_id(profile.Id)  # type: ignore[return-value]
 
+    # Cập nhật riêng tên hiển thị của hồ sơ đã xác định, giữ trường quyền ngoài phạm vi cập nhật.
     async def update_display_name(
         self,
         profile_id: UUID,

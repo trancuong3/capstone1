@@ -20,6 +20,7 @@ interface ForgotPasswordFormProps {
   onSubmitted: (email: string) => void;
 }
 
+/** Kiểm tra email trước khi gửi yêu cầu khôi phục, hiển thị lỗi an toàn từ service. */
 export function ForgotPasswordForm({
   hasInitialError,
   onSubmitted,
@@ -71,6 +72,7 @@ export function ForgotPasswordForm({
     }
   }, [locale, trigger]);
 
+  /** Gửi yêu cầu khôi phục và báo email về màn hình cha; thao tác này không tạo phiên đăng nhập. */
   const onSubmit = handleSubmit(async (values) => {
     setHasError(false);
 

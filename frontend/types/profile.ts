@@ -4,6 +4,7 @@ export type UUID = string;
 
 export type ISODateTime = string;
 
+/** Hai vai trò ứng dụng; trẻ là hồ sơ thuộc parent, không phải một role đăng nhập riêng. */
 export type ParentRole = "parent" | "admin";
 
 export type ContactInfoStatus =
@@ -17,6 +18,7 @@ export interface ParentProfileChildDTO {
   readonly avatar_url?: string | null;
 }
 
+/** Thông tin hồ sơ phụ huynh đã được API giới hạn theo chủ sở hữu. */
 export interface ParentProfileDTO {
   readonly id: UUID;
   readonly display_name: string | null;

@@ -62,7 +62,7 @@ const outstanding = (status?: string) =>
   !!status && ["QUEUED", "RUNNING", "READY", "NEEDS_REVIEW"].includes(status);
 const emptyLyrics: KaraokeLyrics = { format_version: 2, lines: [] };
 
-/** Owns /new through create ACK without replacing the route or losing File objects. */
+/** Quản lý bước hiện tại và thao tác của wizard, phối hợp autosave với job xử lý để dùng đúng revision. */
 export class KaraokeWizardController {
   private view: WizardView;
   private listeners = new Set<() => void>();

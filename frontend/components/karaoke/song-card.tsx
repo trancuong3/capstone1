@@ -132,6 +132,7 @@ function SongCoverIllustration({
   );
 }
 
+/** Thẻ chọn bài hiển thị thông tin và ảnh bìa; dùng ảnh minh họa dự phòng nếu bài chưa có bìa hợp lệ. */
 export function SongCard({
   song,
   launchQuery = "",

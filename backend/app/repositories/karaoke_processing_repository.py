@@ -24,6 +24,7 @@ def freeze(record):
                               for column in record.__table__.columns})
 
 
+# Lưu job, thao tác xử lý và lease trong PostgreSQL để nhiều worker phối hợp và phục hồi sau gián đoạn.
 class KaraokeProcessingRepository:
     def __init__(self, db):
         self.db = db
@@ -97,6 +98,7 @@ class KaraokeProcessingRepository:
             return False
         return await self.songs.actor(actor_id) == ("admin", 1)
 
+    # Nhận job bằng khóa hàng và SKIP LOCKED, tránh hai worker cùng lấy một công việc.
     async def claim(self, config):
         # Use PostgreSQL func.now() consistently with fence() and heartbeat()
         # so worker host clock skew can never expire a freshly claimed lease.
@@ -133,6 +135,7 @@ class KaraokeProcessingRepository:
                         Profile.Id == Job.created_by, Profile.Role == "admin", Profile.Active == 1,
                     )))
 
+    # Gia hạn quyền xử lý của worker còn giữ lease; worker cũ không được tự gia hạn lease mới.
     async def heartbeat(self, job_id, token, lease_seconds):
         result = await self.db.execute(update(Job).where(self.fence(job_id, token)).values(
             heartbeat_at=func.now(), lease_expires_at=func.now() + timedelta(seconds=lease_seconds),
@@ -237,6 +240,7 @@ class KaraokeProcessingRepository:
         await self.db.flush()
         return True
 
+    # Thu hồi job có lease hết hạn theo trạng thái thao tác đã lưu để không bỏ kẹt công việc.
     async def recover_expired(self, config, *, limit=20):
         from app.services.karaoke_processing_review import ambiguous_operations
         jobs = (await self.db.scalars(select(Job).where(

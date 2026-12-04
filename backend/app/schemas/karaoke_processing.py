@@ -11,12 +11,14 @@ from app.schemas.karaoke_processing_types import (
     ProcessingReviewRead, ProcessingSummary, RetryPolicy, SafeError, SourceKind,
 )
 
+# Yêu cầu tạo job gắn với bản nháp/revision, chế độ audio và khóa idempotency.
 class ProcessingStart(DraftRequest):
     idempotency_key: UUID
     mode: ProcessingMode = "VOCAL_TRACK"
     source_kind: SourceKind = "DRAFT_AUDIO"
 
 
+# Ý định thử lại có khóa riêng và xác nhận trường hợp thao tác ngoài có thể đã tính phí.
 class ProcessingRetry(DraftRequest):
     idempotency_key: UUID
     acknowledge_possible_charge: StrictBool = False
@@ -26,6 +28,7 @@ class ProcessingCancel(Contract):
     draft_version_id: UUID
 
 
+# Xác nhận đã nghe và các cảnh báo đã kiểm tra cho fingerprint cụ thể của bản hiện tại.
 class ProcessingReview(DraftRequest):
     content_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     confirmed_listened: StrictBool
@@ -54,6 +57,7 @@ class ProcessingCapabilities(Contract):
     queue_warning_after_seconds: int
 
 
+# Dữ liệu job trả UI, giới hạn thông tin trạng thái/lỗi an toàn và kết quả xử lý.
 class JobRead(Contract):
     id: UUID
     song_id: UUID
@@ -83,6 +87,7 @@ class JobList(Contract):
     offset: int
 
 
+# Nguồn nghe thử sản phẩm job trước bước áp dụng vào bản nháp.
 class ProcessingPreview(Contract):
     job_id: UUID
     song_id: UUID

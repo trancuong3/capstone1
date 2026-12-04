@@ -39,11 +39,16 @@ type Props = {
   onApply?: () => void;
 };
 
+/** Hiển thị tiến độ và các thao tác được phép của đúng job, khởi tạo lại phần giao diện theo job mới. */
 export function KaraokeProcessingStatus(props: Props) {
   // Changing job identity resets cost consent; polling the same job does not.
   return <ProcessingStatusBody key={props.job.id} {...props} />;
 }
 
+/**
+ * Ưu tiên phần trăm backend đo được; nếu thiếu thì hiển thị tiến độ theo giai đoạn.
+ * Phân biệt đang chạy, cần duyệt và thất bại để bật đúng hủy/thử lại/áp dụng.
+ */
 function ProcessingStatusBody({
   job,
   nowMs,

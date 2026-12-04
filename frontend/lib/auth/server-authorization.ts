@@ -22,6 +22,10 @@ export interface AppIdentity {
   readonly role: ParentRole;
 }
 
+/**
+ * Xác định danh tính trên server trong phạm vi một request.
+ * Kiểm tra dữ liệu SSR đã ký, phiên Supabase và hồ sơ đang hoạt động trước khi trả ID/role.
+ */
 export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
   const requestHeaders = await headers();
   const fixtureRole = readPlaywrightAuthFixture(requestHeaders);
@@ -70,6 +74,7 @@ export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
     subject,
     cookieHash,
   );
+  // Chỉ tái sử dụng role sau khi xác minh chữ ký, hạn cache và liên kết với cookie hiện tại.
   if (cachedRole) {
     return { id: subject, role: cachedRole };
   }
@@ -87,6 +92,13 @@ export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
   return { id: subject, role };
 });
 
+/**
+ * Kiểm tra quyền truy cập trang trên server bằng danh tính đã xác minh.
+ * Thiếu phiên thì về đăng nhập; sai vai trò thì về khu vực được cấp quyền.
+ * @param requiredRole Vai trò cần có để mở trang: parent hoặc admin.
+ * @param nextPath Đường dẫn nội bộ để quay lại sau khi đăng nhập.
+ * @returns Danh tính hiện tại nếu đủ quyền; các trường hợp khác được chuyển hướng.
+ */
 export async function requireAppRole(
   requiredRole: ParentRole,
   nextPath?: string,

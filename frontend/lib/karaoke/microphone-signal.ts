@@ -3,15 +3,20 @@ import type { SingingActivity } from "./live-singing-score";
 type ClassifiedActivity = SingingActivity | "pending-quiet";
 const quietConfirmationMs = 300;
 
-/** Deliberately conservative acoustic evidence, not speaker identification.
- * Uncalibrated low volume and digital zero remain uncertain. No transcript is
- * accepted or rejected based solely on this energy heuristic. */
+/**
+ * Phân loại năng lượng PCM thành voice, quiet hoặc uncertain; đây không phải nhận diện danh tính.
+ * Mẫu vỡ tiếng, không hữu hạn hoặc chưa đủ hiệu chuẩn không được dùng để kết luận im lặng.
+ */
 export class SingingSignalClassifier {
   private started: number | null = null;
   private noise = 0.0002;
   private lastVoice = -Infinity;
   private voiceLevel = 0;
 
+  /**
+   * Tính RMS và đỉnh biên độ để theo dõi mức nền; cần khoảng yên liên tục 300 ms để xác nhận.
+   * Digital zero chỉ được chấp nhận sau khi cùng track đã có tín hiệu nghe được.
+   */
   sample(samples: Float32Array, nowMs: number): ClassifiedActivity {
     if (!samples.length || !Number.isFinite(nowMs)) return "uncertain";
     this.started ??= nowMs;
@@ -60,8 +65,10 @@ export interface SingingTrackMonitor {
   stop(): void;
 }
 
-/** Observes only the already-authorized track used by the recognizer.
- * The caller can reuse the stream already acquired for vocal analysis. */
+/**
+ * Đọc PCM từ stream đã cấp quyền và ánh xạ khoảng mẫu sang thời gian audio.
+ * Gom các đoạn quiet chờ xác nhận; mất track, seek hoặc khoảng thời gian không tin cậy sẽ thành uncertain.
+ */
 export function monitorSingingTrack(
   stream: MediaStream,
   clock: () => number,

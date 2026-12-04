@@ -230,7 +230,7 @@ function scopedLines(
   return result;
 }
 
-/** Collect expected onset timestamps for one lyric line (syllable-accurate when v2). */
+/** Chọn mốc vào tiếng theo độ tin cậy của timing: bỏ mốc ước lượng, mốc theo câu chỉ lấy đầu câu. */
 export function expectedOnsetsForLine(line: KaraokeLine): number[] {
   if (line.timing_basis === "estimated") return [];
   if (line.timing_basis === "line")
@@ -781,8 +781,8 @@ function buildLineTipVi(params: {
 }
 
 /**
- * Evaluate a child's karaoke performance across Rhythm, Pitch/Melody, Lyrics,
- * and Fluency without conflating unavailable modalities.
+ * Chấm nhịp, giai điệu, lời và độ liền mạch theo những nguồn bằng chứng thực sự có.
+ * Tách chế độ gõ nhịp khỏi hát có mic; thiếu dữ liệu thì trả null hoặc INSUFFICIENT_EVIDENCE.
  */
 export function evaluateMusicalPerformance(
   input: EvaluateMusicalInput,

@@ -46,6 +46,7 @@ type TimingEditorProps = {
 };
 const LINES_PER_PAGE = 25;
 
+/** Sửa và nghe thử mốc bắt đầu/kết thúc từng câu dựa trên thời gian audio. */
 export function LyricTimingEditor(props: TimingEditorProps) {
   const { player } = props;
   const ready = player?.ready;

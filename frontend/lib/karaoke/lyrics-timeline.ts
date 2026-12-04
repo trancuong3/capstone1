@@ -1,6 +1,6 @@
 import type { KaraokeLine } from "@/types/karaoke";
 
-/** Half-open intervals. Gaps and the exact final end never highlight a line. */
+/** Tìm câu đang nằm trong thời gian phát để tô lời theo audio, kể cả sau khi tua. */
 export function activeLyricIndex(lines: KaraokeLine[], timeMs: number) {
   return lines.findIndex(
     (line) =>
@@ -10,6 +10,7 @@ export function activeLyricIndex(lines: KaraokeLine[], timeMs: number) {
       timeMs < line.end_ms,
   );
 }
+/** Kiểm tra mốc câu thiếu, đảo ngược, chồng lấn hoặc vượt độ dài audio trước khi duyệt bài. */
 export function timingIssues(lines: KaraokeLine[], duration: number | null) {
   const issues: string[] = [];
   let previousEnd = 0;

@@ -15,6 +15,7 @@ interface ForgotPasswordScreenProps {
   scenario: AuthMockScenario;
 }
 
+/** Điều phối yêu cầu khôi phục và màn hình kiểm tra email; giữ email vừa nhập cho thao tác gửi lại. */
 export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
   const tAuth = useTranslations("auth");
   const authService = useAuthService();
@@ -29,6 +30,7 @@ export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
     return <AuthLoadingState />;
   }
 
+  /** Gửi lại liên kết cho email đã nhập, chặn bấm lặp khi yêu cầu trước còn chạy. */
   async function handleResend() {
     if (!submittedEmail || resendState === "loading") {
       return;

@@ -34,6 +34,7 @@ type Props = {
   canPublish: boolean;
 };
 
+/** Mở phần nghe duyệt theo bản nháp/kết quả xử lý; đổi đối tượng sẽ khởi tạo lại trạng thái của phần duyệt. */
 export function KaraokeReviewPanel(props: Props) {
   const fingerprint =
     props.preview.kind === "staging"
@@ -48,6 +49,10 @@ export function KaraokeReviewPanel(props: Props) {
   );
 }
 
+/**
+ * Gắn trạng thái đã nghe và cảnh báo đã xác nhận với fingerprint hiện tại.
+ * Thay nội dung khiến xác nhận cũ không còn giá trị, tránh duyệt một bản rồi xuất bản bản khác.
+ */
 function ReviewBody({
   preview,
   detail,

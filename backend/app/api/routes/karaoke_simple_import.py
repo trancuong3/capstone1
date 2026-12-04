@@ -23,6 +23,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+# Tiếp tục phần nhận diện được trì hoãn sau upload bằng receipt đã lưu để có thể phục hồi.
 async def finish_karaoke_import(actor_id: UUID, key: UUID):
     from app.database.session import AsyncSessionLocal
 
@@ -44,6 +45,7 @@ async def get_karaoke_simple_import_service(db=Depends(get_db)):
         raise HTTPException(503, "Karaoke data is temporarily unavailable") from None
 
 
+# Nhập MP3 một bước: nhận file/thông tin, tạo bản nháp và chọn cách lấy lời khả dụng.
 @router.post("/admin/songs/simple-import", response_model=SimpleImportResult, status_code=201)
 async def simple_import_song(
     audio: UploadFile = File(...),
@@ -129,6 +131,7 @@ async def simple_import_song(
     return result
 
 
+# Đọc lại kết quả theo creation_request_id của đúng admin, tránh tạo bài trùng khi tải lại trang.
 @router.post("/admin/songs/simple-import/{key}/resume", response_model=SimpleImportResult)
 async def resume_simple_import(key: UUID, background_tasks: BackgroundTasks,
                                actor_id: UUID = Depends(require_admin_id),
@@ -139,6 +142,7 @@ async def resume_simple_import(key: UUID, background_tasks: BackgroundTasks,
     return result
 
 
+# Đưa bản nháp vào quy trình xử lý nền, tách công việc dài khỏi request upload.
 @router.post(
     "/admin/songs/{song_id}/simple-processing",
     response_model=SimpleProcessingStatusRead,
@@ -157,6 +161,7 @@ async def start_simple_processing(
     return result
 
 
+# Trả tiến độ và trạng thái có thể duyệt/áp dụng cho màn hình nhập nhanh.
 @router.get(
     "/admin/songs/{song_id}/simple-processing",
     response_model=SimpleProcessingStatusRead,
@@ -169,6 +174,7 @@ async def get_simple_processing_status(
     return await service.get_simple_processing_status(actor_id, song_id)
 
 
+# Áp dụng kết quả job vào bản nháp khi các mốc phiên bản vẫn khớp.
 @router.post(
     "/admin/songs/{song_id}/simple-processing/apply",
     response_model=SimpleProcessingStatusRead,
@@ -182,6 +188,7 @@ async def apply_simple_processing(
     return await service.apply_simple_processing(actor_id, song_id, payload)
 
 
+# Lưu các chỉnh sửa cuối, xác nhận duyệt và xuất bản qua kiểm tra phía server.
 @router.post("/admin/songs/{song_id}/simple-publish", response_model=AdminDetail)
 async def simple_publish_song(
     song_id: UUID,

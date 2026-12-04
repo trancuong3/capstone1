@@ -19,6 +19,7 @@ import { sanitizeNextPath } from "@/lib/auth/route-policy";
 import { cn } from "@/lib/utils/cn";
 import type { AdminLoginRequest, AdminMockScenario } from "@/types/admin";
 
+/** Màn hình đăng nhập quản trị, dùng service kiểm tra thêm vai trò admin sau khi xác thực. */
 export function AdminLoginScreen({
   nextPath = null,
   scenario,
@@ -83,6 +84,7 @@ export function AdminLoginScreen({
     }
   }, [locale, trigger]);
 
+  /** Đăng nhập quản trị rồi chuyển tới trang đích hợp lệ trong khu vực admin. */
   const submit = handleSubmit(async (values) => {
     setNoticeErrorKey(null);
     try {

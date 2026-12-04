@@ -375,10 +375,7 @@ export function invalidateUserCacheKey(
   removeFromAllStorages(storageKey);
 }
 
-/**
- * Purge cached entries for one `userId` or ALL users when `userId` is omitted.
- * Must be called on logout and authenticated account switches.
- */
+/** Dọn dữ liệu hồ sơ/dashboard đã cache theo tài khoản để lần đăng nhập sau không thấy dữ liệu cũ. */
 export function clearUserCache(userId?: string | null): void {
   const normalizedUserId = normalizeSegment(userId);
   const targetPrefix = normalizedUserId

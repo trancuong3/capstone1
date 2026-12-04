@@ -48,10 +48,12 @@ def is_missing_column_error(error: BaseException) -> bool:
     )
 
 
+# Truy vấn hồ sơ nhạc và lưu lịch sử luyện; service kiểm tra quyền trước khi gọi các thao tác nghiệp vụ.
 class KaraokePracticeRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    # Điều kiện truy vấn gắn child_id với parent_id để không đọc lịch sử trẻ của tài khoản khác.
     async def get_child_for_parent(
         self, parent_id: UUID, child_id: UUID
     ) -> ChildProfile | None:
@@ -80,6 +82,7 @@ class KaraokePracticeRepository:
             )
         return song, published
 
+    # Ghi một lượt luyện có song_version_id để lịch sử giữ đúng nguồn lời/giai điệu đã dùng lúc hát.
     async def create_practice_session(
         self,
         session_row: KaraokePracticeSession,
@@ -192,6 +195,7 @@ class KaraokePracticeRepository:
                 return None
             raise
 
+    # Kiểm tra khả năng dùng bảng/cột lưu lịch sử trước khi service quyết định lưu hoặc báo chưa khả dụng.
     async def is_storage_ready(self) -> bool:
         """Check whether karaoke_musical_profiles storage is migrated & queryable."""
         try:

@@ -13,6 +13,7 @@ export interface KaraokeConfirmRequest {
   readonly variant?: "primary" | "destructive";
 }
 
+/** Hộp thoại xác nhận dùng chung cho thao tác rời bản chưa lưu hoặc thay nội dung trong luồng admin. */
 export function KaraokeConfirmModal({
   busy = false,
   onClose,

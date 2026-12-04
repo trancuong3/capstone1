@@ -38,7 +38,10 @@ function detailKey(detail: AdminKaraokeDetail) {
   return snapshotKey(detail.draft);
 }
 
-/** One view owns one queue. GET polling never adopts a mutable draft implicitly. */
+/**
+ * Gom chỉnh sửa bản nháp và gửi tuần tự để các lần lưu không dùng cùng revision cũ.
+ * Giữ snapshot chưa lưu khi có xung đột, yêu cầu đối chiếu lại thay vì ghi đè bản trên server.
+ */
 export class KaraokeDraftSaveQueue {
   private view: AutosaveView;
   private listeners = new Set<() => void>();
@@ -188,6 +191,7 @@ export class KaraokeDraftSaveQueue {
       await this.drain();
       return this.view.detail;
     });
+  /** Chờ autosave hoàn tất rồi chạy thay đổi media hoặc xuất bản với revision mới nhất. */
   enqueueMutation = <T>(
     action: (
       detail: AdminKaraokeDetail,

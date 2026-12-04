@@ -5,6 +5,7 @@ import { translateMessage } from "@/lib/i18n/formatter";
 import { getServerAdminI18n } from "@/lib/i18n/server";
 import { resolveAdminAuthRuntime } from "@/lib/utils/admin-scenario";
 
+/** Tạo metadata trang theo ngôn ngữ hiện tại, dùng từ điển dự phòng khi thiếu bản dịch. */
 export async function generateMetadata(): Promise<Metadata> {
   const { locale, messages, fallbackMessages } = await getServerAdminI18n();
   return {
@@ -17,6 +18,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+/** Cấp service quản trị và đường dẫn quay lại; form kiểm tra role trước khi điều hướng. */
 export default async function Page({
   searchParams,
 }: {

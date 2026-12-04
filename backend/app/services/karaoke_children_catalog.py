@@ -36,6 +36,7 @@ from app.services.karaoke_media_service import inspect_audio, normalize_cover
 from app.services.karaoke_melody_extractor import midi_to_hz
 
 
+# Định nghĩa một bài mẫu với lời, nốt, BPM và lớp phù hợp; ID xác định giúp nạp mẫu không sinh bài trùng.
 @dataclass(frozen=True, slots=True)
 class ChildrenSongSpec:
     slug: str

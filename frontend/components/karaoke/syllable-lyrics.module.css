@@ -5,6 +5,7 @@
   overflow-wrap: anywhere;
   color: #526574;
 }
+/* Lớp màu phủ theo --karaoke-fill do đồng hồ phát điều khiển, không dùng thời gian animation để chấm. */
 .fill {
   position: absolute;
   inset: 0;
@@ -34,6 +35,7 @@
 .unit[data-recognition] .fill {
   visibility: hidden;
 }
+/* Các trạng thái đúng, đang xử lý, sai và bỏ qua nhận từ bộ chấm, tách khỏi trạng thái câu đang phát. */
 .heard {
   background-color: var(--ra-color-success-surface, #d3f3db);
   color: var(--ra-color-success-ink, #14532d);
@@ -57,6 +59,7 @@
   border-radius: 0.15em;
   box-shadow: 0 0.09em 0 #c2410c;
 }
+/* Giảm chuyển động theo thiết lập thiết bị; vẫn giữ tín hiệu trạng thái lời để bé theo dõi. */
 @media (prefers-reduced-motion: reduce) {
   .highlight.active {
     transform: none;

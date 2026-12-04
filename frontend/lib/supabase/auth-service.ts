@@ -87,6 +87,7 @@ function invalidRecoveryContextError() {
   );
 }
 
+/** Quy đổi lỗi từ Supabase thành nhóm lỗi mà biểu mẫu đăng ký biết cách hiển thị. */
 function mapRegistrationError(error: AuthError) {
   if (registrationValidationCodes.has(error.code ?? "")) {
     return new AuthServiceError(
@@ -98,6 +99,7 @@ function mapRegistrationError(error: AuthError) {
   return unexpectedAuthError();
 }
 
+/** Gom các trường hợp thông tin đăng nhập bị từ chối thành thông báo chung cho người dùng. */
 function mapSignInError(error: AuthError) {
   if (invalidCredentialCodes.has(error.code ?? "")) {
     return new AuthServiceError(
@@ -127,6 +129,7 @@ function mapRecoveryError(error: AuthError) {
   return unexpectedAuthError();
 }
 
+/** Chuẩn hóa dữ liệu tài khoản của Supabase thành cấu trúc dùng chung ở giao diện. */
 function mapUser(user: User): AuthUserSnapshot {
   const displayName = [
     user.user_metadata.display_name,
@@ -161,6 +164,7 @@ function mapUser(user: User): AuthUserSnapshot {
   };
 }
 
+/** Chỉ đưa thông tin người dùng và hạn phiên vào snapshot dùng cho trạng thái giao diện. */
 function mapSession(session: Session): AuthSessionSnapshot {
   return {
     user: mapUser(session.user),
@@ -172,6 +176,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/** Đọc vai trò parent/admin từ hồ sơ đang hoạt động trước khi chọn khu vực truy cập. */
 function readParentRole(profile: unknown): ParentRole | null {
   if (!isRecord(profile)) return null;
   if (
@@ -202,6 +207,7 @@ function generateOAuthLoopbackNonce(): string {
   return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 14)}00000000`;
 }
 
+/** Chọn địa chỉ nhận kết quả OAuth cho web hoặc luồng quay về ứng dụng Android. */
 export function resolveDefaultOAuthRedirectUrl(
   origin: string,
   userAgent: string,
@@ -246,10 +252,11 @@ function defaultEmailConfirmationRedirectUrl() {
   ).toString();
 }
 
+/** Tạo client riêng để kiểm tra lại mật khẩu cũ khi người dùng muốn đổi mật khẩu. */
 function createIsolatedReauthenticationClient(): SupabaseClient {
   const { url, publishableKey } = getSupabasePublicConfig();
 
-  // Reauthenticate without replacing the currently active browser session.
+  // Kiểm tra lại mật khẩu mà không thay phiên đang đăng nhập của trình duyệt.
   return createClient(url, publishableKey, {
     auth: {
       autoRefreshToken: false,
@@ -269,6 +276,10 @@ async function runProviderOperation<T>(
   }
 }
 
+/**
+ * Cài đặt các nghiệp vụ xác thực bằng Supabase Auth.
+ * Biểu mẫu gọi service này để đăng ký, đăng nhập, khôi phục mật khẩu và theo dõi phiên.
+ */
 export function createSupabaseAuthService(
   supabase: SupabaseClient = createBrowserSupabaseClient(),
   options: SupabaseAuthServiceOptions = {},
@@ -296,7 +307,7 @@ export function createSupabaseAuthService(
     try {
       await supabase.auth.signOut({ scope: "local" });
     } catch {
-      // A failed cleanup must not replace the original authorization failure.
+      // Nếu dọn phiên thất bại, vẫn giữ nguyên lỗi phân quyền ban đầu.
     }
   };
 
@@ -309,6 +320,10 @@ export function createSupabaseAuthService(
       if (error) throw mapRecoveryError(error);
     },
 
+    /**
+     * Đăng ký email/mật khẩu và tên hiển thị qua Supabase.
+     * Kết quả phân biệt tài khoản cần xác nhận email với tài khoản đã có phiên đăng nhập.
+     */
     async registerParent(input): Promise<ParentRegistrationResult> {
       let emailRedirectTo: string;
 
@@ -318,6 +333,8 @@ export function createSupabaseAuthService(
         throw unexpectedAuthError();
       }
 
+      // Chỉ gửi tên hiển thị trong metadata đăng ký.
+      // Vai trò truy cập sẽ được kiểm tra qua profiles sau khi có tài khoản.
       const { data, error } = await runProviderOperation(() =>
         supabase.auth.signUp({
           email: input.email,
@@ -339,6 +356,8 @@ export function createSupabaseAuthService(
         throw mapRegistrationError(error);
       }
 
+      // Supabase có thể che thông tin email đã tồn tại bằng user thiếu identity.
+      // Coi đây là đăng ký chưa hoàn tất để tránh chuyển người dùng vào phiên không hợp lệ.
       if (!data.user || data.user.identities?.length === 0) {
         throw unexpectedAuthError();
       }
@@ -356,6 +375,7 @@ export function createSupabaseAuthService(
       };
     },
 
+    /** Xác thực email và mật khẩu, sau đó trả snapshot của phiên vừa được Supabase cấp. */
     async signIn(request) {
       const { data, error } = await runProviderOperation(() =>
         supabase.auth.signInWithPassword({
@@ -370,6 +390,7 @@ export function createSupabaseAuthService(
       return mapSession(data.session);
     },
 
+    /** Bắt đầu đăng nhập Google/Facebook với quyền truy cập email và địa chỉ callback. */
     async signInWithOAuth(provider) {
       let redirectTo: string;
 
@@ -393,6 +414,7 @@ export function createSupabaseAuthService(
       if (error) throw unexpectedAuthError();
     },
 
+    /** Gửi email khôi phục có liên kết đưa người dùng về trang đặt lại mật khẩu. */
     async requestPasswordReset(request) {
       let redirectTo: string;
 
@@ -409,6 +431,10 @@ export function createSupabaseAuthService(
       if (error) throw unexpectedAuthError();
     },
 
+    /**
+     * Kiểm tra mật khẩu cũ trên client riêng rồi cập nhật mật khẩu của đúng tài khoản đang mở.
+     * Kiểm tra lại ID trước lúc ghi để xử lý trường hợp người dùng đổi tài khoản giữa chừng.
+     */
     async changePassword(request) {
       const { data: activeUserData, error: activeUserError } =
         await runProviderOperation(() => supabase.auth.getUser());
@@ -454,7 +480,7 @@ export function createSupabaseAuthService(
           );
         }
 
-        // Verify that the active browser session is still the original account.
+        // Xác nhận phiên trên trình duyệt vẫn thuộc tài khoản yêu cầu đổi mật khẩu.
         const { data: currentUserData, error: currentUserError } =
           await runProviderOperation(() => supabase.auth.getUser());
 
@@ -472,12 +498,13 @@ export function createSupabaseAuthService(
           try {
             await isolatedClient.auth.signOut({ scope: "local" });
           } catch {
-            // Clean up only the isolated reauthentication session.
+            // Chỉ dọn phiên riêng dùng để kiểm tra lại mật khẩu.
           }
         }
       }
     },
 
+    /** Chỉ đổi mật khẩu khi phiên hiện tại khớp với người dùng của sự kiện PASSWORD_RECOVERY. */
     async resetPassword(request) {
       if (!recoveryUserId) throw invalidRecoveryContextError();
 
@@ -507,6 +534,7 @@ export function createSupabaseAuthService(
       await signOutQuietly();
     },
 
+    /** Đọc snapshot phiên đã được SDK lưu để giao diện phục hồi trạng thái khi tải lại trang. */
     async getSession() {
       const { data, error } = await runProviderOperation(() =>
         supabase.auth.getSession(),
@@ -516,6 +544,7 @@ export function createSupabaseAuthService(
       return data.session ? mapSession(data.session) : null;
     },
 
+    /** Hỏi Supabase để xác nhận tài khoản hiện tại, trả null khi phiên đã hết hoặc bị xóa. */
     async getCurrentUser() {
       const { data, error } = await runProviderOperation(() =>
         supabase.auth.getUser(),
@@ -535,6 +564,10 @@ export function createSupabaseAuthService(
       return data.user ? mapUser(data.user) : null;
     },
 
+    /**
+     * Xác nhận người dùng rồi đọc role/active trong bảng profiles.
+     * Nếu hồ sơ bị khóa hoặc thiếu vai trò hợp lệ, dọn phiên và trả lỗi an toàn.
+     */
     async getCurrentRole() {
       const { data: userData, error: userError } = await runProviderOperation(
         () => supabase.auth.getUser(),
@@ -572,6 +605,7 @@ export function createSupabaseAuthService(
       return role;
     },
 
+    /** Đăng xuất cục bộ và dọn dữ liệu offline gắn với tài khoản trên thiết bị. */
     async signOut() {
       recoveryUserId = null;
       await wipeOfflineAccountData({ reason: "logout" }).catch(() => undefined);
@@ -582,6 +616,7 @@ export function createSupabaseAuthService(
       if (error) throw unexpectedAuthError();
     },
 
+    /** Đồng bộ các sự kiện đăng nhập, đăng xuất, làm mới phiên và khôi phục mật khẩu với React. */
     onAuthStateChange(listener) {
       const { data } = supabase.auth.onAuthStateChange((event, session) => {
         if (event === "PASSWORD_RECOVERY" && session) {

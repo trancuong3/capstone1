@@ -60,10 +60,8 @@ export interface BrowserAccessTokenOptions {
 }
 
 /**
- * Coalesces concurrent `supabase.auth.initialize()` + `getSession()` calls across
- * parallel API requests and short-caches tokens only when Supabase exposes
- * `onAuthStateChange` so test mocks stay isolated while real browsers skip
- * redundant session round-trips on fast clicks and tab switches.
+ * Gom các yêu cầu khởi tạo/đọc phiên đồng thời để nhiều API không hỏi lại SDK cùng lúc.
+ * Chỉ cache token ngắn hạn khi theo dõi được sự kiện đổi phiên; trả lỗi khi không có phiên hợp lệ.
  */
 export async function getBrowserAccessToken({
   onUnauthorized,

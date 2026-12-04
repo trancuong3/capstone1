@@ -46,6 +46,10 @@ const jobResponse = (songId: string, draftId: string, jobId?: string) =>
       (!jobId || job.id === jobId),
   );
 
+/**
+ * API cho admin quản lý bài, bản nháp, tệp media, xử lý tự động và xuất bản.
+ * Các thay đổi gửi revision để server phát hiện chỉnh sửa đồng thời.
+ */
 export function createAdminKaraokeService() {
   return {
     getProcessingCapabilities(signal?: AbortSignal) {
