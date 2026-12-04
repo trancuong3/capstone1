@@ -8,7 +8,7 @@ import { ViReadAssistantWidget } from "@/components/assistant/viread-assistant-w
 
 import { NavigationFeedbackBar } from "@/components/common/navigation-feedback";
 import { PreconnectResources } from "@/components/common/preconnect-resources";
-// cấp full loại ngôn ngữ 
+// cấp full loại ngôn ngữ
 import { I18nProvider } from "@/components/i18n/i18n-provider";
 import { translateMessage } from "@/lib/i18n/formatter";
 import { DEFAULT_LOCALE } from "@/lib/i18n/locales";
