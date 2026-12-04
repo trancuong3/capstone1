@@ -37,6 +37,7 @@ class SupabaseAuthCompensationError(SupabaseAuthProviderError):
     """A newly created Auth identity could not be safely compensated after Create failed."""
 
 
+# Adapter backend cho thông tin Auth và lời mời tài khoản; chỉ trả dữ liệu liên hệ đã chuẩn hóa cho service.
 class SupabaseAuthContactProvider:
     """Return only safe contact fields; never expose a raw Auth User object."""
 
@@ -271,6 +272,7 @@ class SupabaseAuthContactProvider:
     ) -> dict[str, str | None | bool | ContactInfoStatus]:
         return await asyncio.to_thread(self._lookup, user_id)
 
+    # Mời tài khoản phụ huynh qua API quản trị Auth; mật khẩu và role không được tự gán từ UI.
     async def invite_parent(
         self, email: str, display_name: str, phone: str | None = None
     ) -> UUID:
@@ -281,6 +283,7 @@ class SupabaseAuthContactProvider:
     ) -> None:
         await asyncio.to_thread(self._update_contact_info, user_id, email, phone)
 
+    # Dọn tài khoản vừa mời khi bước đồng bộ hồ sơ thất bại để không để lại trạng thái tạo dở.
     async def compensate_failed_invite(self, user_id: UUID) -> None:
         """Delete only the Auth identity created by the current failed Create request."""
         await asyncio.to_thread(self._delete_new_invite, user_id)

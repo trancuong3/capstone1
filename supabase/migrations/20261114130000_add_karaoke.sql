@@ -1,6 +1,7 @@
 -- Independent karaoke catalog. Apply to a disposable database before deployment.
 BEGIN;
 
+-- Bài hát giữ trạng thái và revision, còn lời/audio nằm ở các phiên bản riêng để bảo vệ bản đã xuất bản.
 CREATE TABLE public.karaoke_songs (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     status varchar(16) NOT NULL DEFAULT 'DRAFT',
@@ -17,6 +18,7 @@ CREATE TABLE public.karaoke_songs (
     )
 );
 
+-- Mỗi phiên bản gắn đường dẫn audio và hash với lời/timing; ràng buộc lớp, thời lượng, trạng thái ở database.
 CREATE TABLE public.karaoke_song_versions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     song_id uuid NOT NULL REFERENCES public.karaoke_songs(id) ON DELETE RESTRICT,

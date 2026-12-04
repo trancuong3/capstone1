@@ -5,6 +5,7 @@ import { useTranslations } from "@/hooks/use-i18n";
 import type { KaraokePlayerController } from "@/hooks/use-karaoke-player";
 import { formatKaraokeTime } from "@/lib/karaoke/lyrics-timeline";
 
+/** Ánh xạ thao tác phát, dừng, tua và âm lượng sang cùng bộ điều khiển audio. */
 export function KaraokeControls({
   player,
   durationMs,

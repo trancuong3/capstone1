@@ -7,6 +7,7 @@ import { requireAppRole } from "@/lib/auth/server-authorization";
 // Admin routes require runtime auth — never statically pre-render
 export const dynamic = "force-dynamic";
 
+/** Cổng truy cập nhóm trang admin: chỉ dựng các chức năng quản trị sau khi requireAppRole xác nhận quyền admin. */
 export default async function ProtectedAdminLayout({
   children,
 }: {

@@ -67,6 +67,7 @@ class AdminParentDetailResult:
 
 
 
+# Quản trị tài khoản phụ huynh: kiểm tra admin rồi phối hợp Auth và hồ sơ PostgreSQL.
 class AdminParentService:
     def __init__(
         self,
@@ -76,6 +77,7 @@ class AdminParentService:
         self.repository = repository
         self.auth_contact_provider = auth_contact_provider or SupabaseAuthContactProvider()
 
+    # Kiểm tra quyền quản trị từ hồ sơ đã lưu trước khi đọc danh bạ, tạo hoặc khóa phụ huynh.
     async def _ensure_admin(self, actor_id: UUID) -> None:
         if await self.repository.role(actor_id) != "admin":
             raise AdminParentAccessDeniedError(
@@ -149,6 +151,8 @@ class AdminParentService:
                 "Parent invitation failed to synchronize; manual reconciliation is required."
             ) from error
 
+    # Gửi lời mời qua Auth và kiểm tra profile do trigger tạo với role parent.
+    # Nếu không xác nhận được trạng thái database, thực hiện bù trừ để tránh tài khoản tạo dở.
     async def create_parent(
         self,
         actor_id: UUID,
@@ -214,6 +218,7 @@ class AdminParentService:
 
         return await self.get_parent_detail(actor_id, parent_id)
 
+    # Tách cập nhật tên ứng dụng với email/điện thoại ở Auth, kiểm tra quyền trước khi thực hiện.
     async def update_parent(
         self,
         actor_id: UUID,
@@ -273,6 +278,7 @@ class AdminParentService:
         return await self.get_parent_detail(actor_id, parent_id)
 
 
+    # Khóa mềm hồ sơ và xóa cache quyền/token liên quan; giữ lịch sử dữ liệu thay vì xóa toàn bộ tài khoản.
     async def deactivate_parent(
         self,
         actor_id: UUID,

@@ -95,6 +95,8 @@ def _safe_clean_optional(value: str | None, max_length: int) -> str:
     return cleaned[:max_length]
 
 
+# Chia lời đã có mốc câu thành đơn vị hiển thị, đánh dấu timing_basis theo câu.
+# Mốc chia tiếng bên trong chưa phải kết quả căn từng tiếng bằng âm thanh.
 def _upgrade_synced_lyrics_to_syllables(lyrics_dict: dict, duration_ms: int) -> dict:
     """Attach proportional syllable timings to synced lines when every line fits cleanly."""
     lines = lyrics_dict.get("lines") or []
@@ -124,6 +126,8 @@ def _upgrade_synced_lyrics_to_syllables(lyrics_dict: dict, duration_ms: int) -> 
     return Lyrics.model_validate({"format_version": 2, "lines": v2_lines}).model_dump(mode="json")
 
 
+# Phân bố lời thuần thành mốc dự kiến để tạo bản nháp có thể nghe sửa.
+# Đánh dấu estimated và cảnh báo cần kiểm tra timing, không coi đây là căn chỉnh đã xác minh.
 def distribute_plain_lyrics(
     text: str, duration_ms: int
 ) -> tuple[dict, list[FlaggedLyricLine]]:
@@ -317,6 +321,8 @@ def _align_whisper_words_to_syllables(
     ], any(match != (starts[i], ends[i]) for i, match in enumerate(matched))
 
 
+# Chuyển kết quả phiên âm có timestamp sang schema lời của hệ thống.
+# Bảo toàn giới hạn thời gian và ghi cờ khi dữ liệu chưa đủ rõ để căn từng tiếng.
 def map_whisper_verbose_json(
     payload: dict, duration_ms: int
 ) -> tuple[dict, list[FlaggedLyricLine]]:
@@ -496,6 +502,7 @@ def _groq_transcribe_enabled() -> bool:
     return bool((os.getenv("GROQ_API_KEY") or "").strip())
 
 
+# Đối chiếu lời nhập với kết quả nhận diện khi có nguồn kiểm chứng, trả các câu cần nghe lại.
 def verify_imported_lyrics(
     expected: dict, recognized: dict | None, unreliable_line_ids: frozenset[str] = frozenset(),
 ) -> list[FlaggedLyricLine]:
@@ -540,6 +547,7 @@ def verify_imported_lyrics(
     return flags
 
 
+# Gọi dịch vụ phiên âm khi đã cấu hình; xử lý kết quả/lỗi thành hợp đồng lời an toàn cho luồng nhập.
 async def transcribe_with_groq_whisper(
     audio_bytes: bytes,
     filename: str,
@@ -656,6 +664,7 @@ def _ensure_v2_lyrics_for_processing(
     return revalidated.model_dump(mode="json")
 
 
+# Quy đổi trạng thái job, lời và duyệt thành trạng thái thống nhất cho màn hình nhập MP3.
 def resolve_simple_lifecycle_state(
     *,
     has_audio: bool,
@@ -777,6 +786,8 @@ def _guidance_for_lifecycle_state(
     )
 
 
+# Điều phối nhập MP3 từ nguồn lời có sẵn, bản thu đã biết hoặc dịch vụ phiên âm khả dụng.
+# Kết quả thiếu hoặc chưa được xác minh phải được nêu rõ, không tự bịa lời để hoàn tất bài.
 class KaraokeSimpleImportService:
     """Coordinates one-file MP3 ingestion, background pipeline handoff, and safe publish."""
 
@@ -801,6 +812,7 @@ class KaraokeSimpleImportService:
         self._worker_online_probe = worker_online_probe
         self.processing_replayed = False
 
+    # Kiểm tra cấu hình và heartbeat của worker để báo khả năng xử lý nền thực tế.
     async def is_worker_online(self) -> bool:
         """Report honestly whether the offline/background karaoke worker pipeline is available."""
         if self._worker_online_probe is not None:
@@ -974,6 +986,9 @@ class KaraokeSimpleImportService:
                 pass
             logger.warning("karaoke_musical_profile_save_skipped")
 
+    # Kiểm tra admin, đọc MP3 có giới hạn, trích metadata rồi chọn nguồn lời.
+    # Ưu tiên lời đồng bộ nhúng; dùng lời bổ sung, lời nhúng thuần, bản thu trùng hoặc phiên âm theo điều kiện.
+    # creation_request_id và dấu nội dung giúp tiếp tục cùng yêu cầu khi client gửi lại.
     async def simple_import(
         self,
         actor_id: UUID,
@@ -1065,6 +1080,7 @@ class KaraokeSimpleImportService:
             except (SQLAlchemyError, ValueError):
                 matched_recording = None
 
+        # Lời đồng bộ nhúng có sẵn mốc câu; các nguồn lời thuần ở nhánh sau chỉ tạo timing dự kiến.
         if meta["synced_lyrics"] is not None:
             resolved_lyrics = _upgrade_synced_lyrics_to_syllables(
                 meta["synced_lyrics"], duration_ms
@@ -1429,6 +1445,7 @@ class KaraokeSimpleImportService:
             song=detail,
         )
 
+    # Chốt đầu vào bản nháp và tạo job nền phù hợp loại audio để tách giọng/căn lời.
     async def start_simple_processing(
         self,
         actor_id: UUID,
@@ -1661,6 +1678,7 @@ class KaraokeSimpleImportService:
             song=detail,
         )
 
+    # Lấy kết quả xử lý đã sẵn sàng và áp dụng theo đúng revision/bản nháp còn hiệu lực.
     async def apply_simple_processing(
         self,
         actor_id: UUID,
@@ -1719,6 +1737,7 @@ class KaraokeSimpleImportService:
 
         return await self.get_simple_processing_status(actor_id, song_id)
 
+    # Kiểm tra nội dung cuối, các xác nhận sử dụng và yêu cầu duyệt rồi gọi nghiệp vụ xuất bản.
     async def simple_publish(
         self,
         actor_id: UUID,

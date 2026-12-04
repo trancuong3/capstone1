@@ -7,6 +7,7 @@ import { getServerI18n } from "@/lib/i18n/server";
 import { resolveAuthRuntime } from "@/lib/utils/auth-scenario";
 import { viMessages } from "@/messages/vi";
 
+/** Tạo metadata trang theo ngôn ngữ hiện tại, dùng từ điển dự phòng khi thiếu bản dịch. */
 export async function generateMetadata(): Promise<Metadata> {
   const { locale, messages } = await getServerI18n();
   return {
@@ -23,6 +24,7 @@ interface ForgotPasswordPageProps {
   searchParams: Promise<{ state?: string | string[] }>;
 }
 
+/** Mở luồng yêu cầu email khôi phục mật khẩu với cùng AuthService của các trang xác thực. */
 export default async function ForgotPasswordPage({
   searchParams,
 }: ForgotPasswordPageProps) {

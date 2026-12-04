@@ -36,10 +36,14 @@ class ProcessingResult:
     status: str = "NEEDS_REVIEW"
 
 
+# Chuỗi xử lý audio: xác nhận đầu vào, chuẩn bị/tách giọng, lấy/căn lời và phân tích nhạc.
+# Mỗi bước có hash, sản phẩm và checkpoint để phục hồi mà không lặp bước đã hoàn tất hợp lệ.
 class KaraokeProcessingPipeline:
     def __init__(self, client):
         self.client = client
 
+    # Chạy từng bước qua context để kiểm tra hủy/lease và lưu tiến độ.
+    # Kết quả máy phân tích được trả cùng thông tin chất lượng, còn phải qua quy tắc duyệt của hệ thống.
     async def process(self, job, context):
         await context.guard("VALIDATING_INPUT")
         source = MediaAsset(job.input_audio_path, job.input_audio_sha256,

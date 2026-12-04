@@ -380,7 +380,10 @@ const KaraokeAutoplayEffects = memo(function KaraokeAutoplayEffects({
   return null;
 });
 
-/** Child view shares the exact native audio/controller used by admin preview. */
+/**
+ * Điều phối màn hình hát: chuẩn bị mic, đếm ngược, phát nhạc, tô lời và chấm điểm.
+ * Đồng hồ audio là mốc chung cho lời, cao độ và các đoạn thu khi bé luyện từng câu.
+ */
 export function KaraokeStage({
   source,
   player,
@@ -888,6 +891,7 @@ export function KaraokeStage({
     document.addEventListener("fullscreenchange", changed);
     return () => document.removeEventListener("fullscreenchange", changed);
   }, []);
+  /** Hủy lượt chuẩn bị và tăng mã phiên để callback xin mic hoặc đếm ngược cũ không tự phát nhạc. */
   function cancelPreparation() {
     generation.current++;
     if (timer.current !== null) clearTimeout(timer.current);
@@ -901,6 +905,10 @@ export function KaraokeStage({
       else scoring.reset();
     }
   }
+  /**
+   * Xin quyền mic từ thao tác người dùng trước khi đếm 3–2–1.
+   * Chỉ phát nhạc khi mic sẵn sàng và lượt chuẩn bị vẫn còn hiệu lực.
+   */
   function prepare(
     start: number,
     end?: number,
@@ -929,7 +937,7 @@ export function KaraokeStage({
       }
     }
     if (requestMic) {
-      // Permission must originate from the start/replay gesture, before counting in.
+      // Xin quyền mic từ thao tác bắt đầu/hát lại, trước khi đếm ngược.
       preparingMic.current = true;
       void scoring.arm(practiceLineId).then((granted) => {
         if (ticket !== generation.current) return;
@@ -990,6 +998,7 @@ export function KaraokeStage({
     setStarted(true);
     void player.play(0, undefined, false);
   }
+  /** Xóa kết quả của lượt trước, đặt lại đoạn luyện và bắt đầu một lượt hát mới từ đầu bài. */
   function restartSong() {
     setAutoplayDismissed(true);
     cancelAutopilotCoach();
@@ -1006,6 +1015,7 @@ export function KaraokeStage({
     const useMic = scoredMode && practiceMode !== "RHYTHM_TAP";
     prepare(0, undefined, false, useMic);
   }
+  /** Dừng phát và chốt lượt hát; chế độ gõ nhịp dùng dữ liệu tap, chế độ hát chờ mic trả kết quả cuối. */
   function finishAndScoreSong() {
     cancelAutopilotCoach();
     cancelPreparation();
@@ -1026,7 +1036,7 @@ export function KaraokeStage({
     finishMic();
   }
 
-  // Native playback (including buffering) determines when sung words are eligible.
+  // Trạng thái audio thực tế, gồm lúc buffer, quyết định thời gian mic được thu/chấm.
   useEffect(() => {
     if (!scoredMode || practiceMode === "RHYTHM_TAP") return;
     if (

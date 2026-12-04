@@ -10,6 +10,7 @@ from uuid import UUID
 # 1. SCHEMAS CHO HỒ SƠ BÉ (CHILD PROFILE)
 # ==========================================
 
+# Dữ liệu tạo hồ sơ trẻ; ParentId lấy từ phiên đã xác thực ở server, không nhận quyền sở hữu do client gán.
 class ChildProfileCreate(BaseModel):
     alias: str
     grade: int = Field(..., ge=1, le=5)
@@ -142,6 +143,8 @@ class ProfileCreate(ProfileBase):
 
 
 # Dùng cho PUT (Cập nhật toàn bộ hồ sơ)
+# Hợp đồng cũ còn chứa Role kế thừa; luồng cập nhật hiện tại chỉ sử dụng displayname.
+# Service cập nhật hồ sơ của chủ tài khoản không thay đổi quyền truy cập.
 class ProfileUpdate(ProfileBase):
     displayname: str
 
@@ -283,6 +286,7 @@ class DashboardSummaryResponse(BaseModel):
 # ADMIN: PARENT CRUD REQUEST SCHEMAS
 # =========================================================
 
+# Thông tin mời phụ huynh được chuẩn hóa trước khi service xác nhận quyền admin và gọi Auth.
 class AdminParentCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -315,6 +319,7 @@ class AdminParentCreateRequest(BaseModel):
         return value
 
 
+# Bản cập nhật có giới hạn trường cho luồng quản trị phụ huynh.
 class AdminParentUpdateRequest(BaseModel):
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     email: Optional[EmailStr] = None

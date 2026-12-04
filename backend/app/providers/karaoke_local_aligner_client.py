@@ -75,6 +75,7 @@ async def _terminate(process):
         await process.wait()
 
 
+# Chỉ nhận tệp có thật, nằm trong workspace và trong giới hạn kích thước của job.
 def _artifact(workspace, value):
     path = Path(value).resolve(strict=True)
     root = workspace.resolve(strict=True)
@@ -83,10 +84,13 @@ def _artifact(workspace, value):
     return path
 
 
+# Adapter gọi engine offline bằng JSON qua subprocess, không đưa khóa API/database vào môi trường mô hình.
 class LocalKaraokeClient:
     def __init__(self, config):
         self.config = config
 
+    # Chạy bước mô hình với đầu vào/đầu ra có giới hạn, theo dõi hủy và timeout.
+    # Luôn dừng tiến trình khi xong; kết quả sai cấu trúc được đổi thành mã lỗi an toàn.
     async def _call(self, step, audio, workspace, cancel, **values):
         if cancel.is_set():
             raise KaraokeLeaseLost()
@@ -146,6 +150,7 @@ class LocalKaraokeClient:
                     task.cancel()
             await asyncio.gather(collector, cancelled, return_exceptions=True)
 
+    # Yêu cầu tách giọng/nhạc và kiểm tra model, thời lượng, offset cùng đường dẫn sản phẩm.
     async def separate(self, audio, workspace, cancel):
         result = await self._call("separate", audio, workspace, cancel)
         try:
@@ -163,10 +168,12 @@ class LocalKaraokeClient:
         except (ValueError, TypeError, KeyError, OSError):
             raise KaraokeEngineError("INVALID_PROVIDER_RESULT") from None
 
+    # Gửi các đơn vị lời cho aligner và kiểm tra bằng chứng thời gian trả về.
     async def align(self, audio, texts, workspace, cancel):
         result = await self._call("align", audio, workspace, cancel, texts=texts)
         return self._validated_evidence(result)
 
+    # Yêu cầu nhận diện lời từ audio khi chưa có lời, giữ cùng hợp đồng bằng chứng với aligner.
     async def transcribe(self, audio, workspace, cancel):
         result = await self._call("transcribe", audio, workspace, cancel)
         return self._validated_evidence(result)
@@ -181,6 +188,7 @@ class LocalKaraokeClient:
         except ValueError:
             raise KaraokeEngineError("INVALID_PROVIDER_RESULT") from None
 
+    # Đối chiếu đồng hồ bản tham chiếu với nhạc nền trước khi dùng chung timing.
     async def verify_reference(self, audio, reference, workspace, cancel):
         result = await self._call("verify_reference", audio, workspace, cancel,
                                   reference=str(_artifact(workspace, str(reference))))

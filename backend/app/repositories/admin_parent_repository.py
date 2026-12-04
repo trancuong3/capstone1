@@ -12,10 +12,12 @@ from app.models import ChildProfile, Profile
 from app.database.role_cache import invalidate_cached_role
 
 
+# Truy vấn danh bạ phụ huynh và cập nhật trạng thái hoạt động cho service quản trị.
 class AdminParentRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    # Đọc vai trò đang hoạt động của người thực hiện để service xác nhận quyền admin.
     async def role(self, actor_id: UUID) -> str | None:
         """Return the persisted role of an authenticated actor."""
         from app.database.role_cache import get_cached_profile_role
@@ -175,6 +177,7 @@ class AdminParentRepository:
         await self.db.commit()
         return True
 
+    # Đổi Active của hồ sơ parent thay vì xóa lịch sử của phụ huynh và trẻ.
     async def soft_delete_parent(self, parent_id: UUID) -> bool:
         """Soft-delete an active Parent without deleting its profile or linked history."""
         result = await self.db.execute(

@@ -1,5 +1,4 @@
-/** Created in the start gesture so sound is unlocked before mic permission.
- * Short, quiet tones share the visual countdown clock; no speech service. */
+/** Tạo tiếng báo cho 3–2–1 bằng Web Audio; stop dọn âm đang chạy khi hủy lượt chuẩn bị. */
 export function createCountdownSound() {
   let context: AudioContext | undefined;
   const stop = () => {

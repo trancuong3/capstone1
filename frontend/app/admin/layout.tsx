@@ -4,6 +4,10 @@ import { AdminServicesProvider } from "@/components/providers/admin-services-pro
 import { AiTaskCenterProvider } from "@/components/tasks/ai-task-center-provider";
 import { getServerAdminI18n } from "@/lib/i18n/server";
 
+/**
+ * Cấp ngôn ngữ và service chung cho toàn khu vực admin, gồm trang đăng nhập.
+ * Quyền truy cập các chức năng được kiểm tra tại app/admin/(protected)/layout.tsx, không dựa vào actorRole của UI.
+ */
 export default async function Layout({ children }: { children: ReactNode }) {
   const { locale, adminMessages, viAdminMessages } = await getServerAdminI18n();
 

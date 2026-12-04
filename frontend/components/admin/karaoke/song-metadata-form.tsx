@@ -17,6 +17,10 @@ export const karaokeInputClass = adminCompactInputClass;
 export const karaokeTextareaClass = adminCompactTextareaClass;
 export const karaokeFileInputClass = adminCompactFileInputClass;
 
+/**
+ * Biên tập tên, nguồn, phạm vi lớp và thông tin bài ở dạng đầy đủ hoặc gọn.
+ * Khi có lỗi, mở phần liên quan và chuyển focus tới trường cần sửa.
+ */
 export function SongMetadataForm({
   value,
   onChange,

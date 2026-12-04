@@ -72,6 +72,10 @@ interface AuthServiceProviderProps {
   scenario: string;
 }
 
+/**
+ * Cấp AuthService và trạng thái phiên cho các màn hình con.
+ * Khi đăng xuất hoặc đổi tài khoản, xóa cache dữ liệu riêng và hồ sơ bé đang chọn.
+ */
 export function AuthServiceProvider({
   children,
   initialUserId = null,
@@ -94,6 +98,7 @@ export function AuthServiceProvider({
       if (!isActive) return;
 
       const nextUserId = session?.user?.id ?? null;
+      // Xóa dữ liệu tài khoản cũ trước khi các màn hình đọc trạng thái phiên mới.
       if (event === "SIGNED_OUT" || !nextUserId) {
         const previousUserId = lastUserIdRef.current;
         const hadPreviousUser = previousUserId !== null;

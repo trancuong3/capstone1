@@ -32,6 +32,7 @@ interface StatusMessageProps extends HTMLAttributes<HTMLDivElement> {
   tone?: StatusTone;
 }
 
+/** Hiển thị trạng thái và lỗi theo mức độ với thuộc tính hỗ trợ tiếp cận cho các luồng xác thực và karaoke. */
 export function StatusMessage({
   children,
   className,

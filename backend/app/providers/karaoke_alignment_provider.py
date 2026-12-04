@@ -3,6 +3,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 
+# Bằng chứng căn một hoặc nhiều đơn vị lời: khoảng thời gian, hỗ trợ âm học và kiểu mốc kết thúc.
 class UnitEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     index: StrictInt = Field(ge=0, le=9999)
@@ -15,6 +16,7 @@ class UnitEvidence(BaseModel):
     end_evidence: Literal["silence_boundary", "energy_valley", "ctc_delimiter", "unsupported"] = "unsupported"
 
 
+# Kết quả aligner có giới hạn kích thước, kèm bản nhận diện độc lập để đối chiếu lời cung cấp.
 class AlignmentEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     units: list[UnitEvidence] = Field(max_length=10000)
@@ -25,5 +27,6 @@ class AlignmentEvidence(BaseModel):
     frames: StrictInt = Field(ge=1, le=15001)
 
 
+# Hợp đồng căn lời theo audio, tách khỏi cách triển khai mô hình cụ thể.
 class AlignmentProvider(Protocol):
     async def align(self, audio, texts, workspace, cancel) -> AlignmentEvidence: ...

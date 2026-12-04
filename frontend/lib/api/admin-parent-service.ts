@@ -78,6 +78,7 @@ const parentDetailResponseSchema = z.object({
   ]),
 });
 
+/** Adapter danh bạ, lời mời và khóa tài khoản phụ huynh; API xác nhận quyền admin trước mọi thao tác. */
 export function createAdminParentService(): AdminParentService {
   return {
     list: (query) =>

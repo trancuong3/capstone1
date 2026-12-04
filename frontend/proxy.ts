@@ -12,6 +12,7 @@ import {
   refreshSupabaseAuth,
 } from "@/lib/supabase/proxy";
 
+/** Giữ cookie xác thực vừa được làm mới khi tạo response chuyển hướng. */
 function redirectWithAuthState(
   request: NextRequest,
   destination: string,
@@ -28,6 +29,10 @@ function redirectWithAuthState(
   return preserveSupabaseAuthResponse(authResponse, NextResponse.redirect(url));
 }
 
+/**
+ * Xử lý request trước khi vào trang, làm mới phiên và đưa người chưa đăng nhập về form.
+ * Các trang được bảo vệ còn kiểm tra vai trò ở server qua requireAppRole.
+ */
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
   const currentPathWithQuery = `${pathname}${request.nextUrl.search}`;

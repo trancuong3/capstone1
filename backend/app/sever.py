@@ -1337,4 +1337,5 @@ async def get_health(
     }
 
 
+# Đăng ký API nghiệp vụ; các dependency và service của từng endpoint thực thi xác thực/phân quyền.
 app.include_router(api_router)

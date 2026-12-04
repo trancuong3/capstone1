@@ -44,7 +44,10 @@ const playback = karaokePreviewSchema
         syllableIssues(value.lyrics.lines, value.duration_ms).length === 0),
   );
 
-/** Read-only karaoke adapter; selected child is validated before calling it. */
+/**
+ * Gọi API thư viện/phát nhạc theo childId và kiểm tra cấu trúc dữ liệu trả về.
+ * Đối chiếu song/version và mốc lời trước khi cho trình phát dùng dữ liệu.
+ */
 export function createKaraokeService() {
   return {
     list(

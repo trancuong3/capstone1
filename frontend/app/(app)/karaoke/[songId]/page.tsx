@@ -7,6 +7,7 @@ import { translateMessage } from "@/lib/i18n/formatter";
 import { getServerI18n } from "@/lib/i18n/server";
 import { viMessages } from "@/messages/vi";
 
+/** Tạo metadata trang theo ngôn ngữ hiện tại, dùng từ điển dự phòng khi thiếu bản dịch. */
 export async function generateMetadata(): Promise<Metadata> {
   const { locale, messages } = await getServerI18n();
   return {
@@ -25,6 +26,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+/** Kiểm tra UUID bài/phiên bản trên URL; API tiếp tục kiểm tra quyền trẻ và phiên bản được phát. */
 export default async function Page({
   params,
   searchParams,

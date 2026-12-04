@@ -159,6 +159,10 @@ export function isAppShellNavItemActive(
   );
 }
 
+/**
+ * Khung phụ huynh quản lý điều hướng, trẻ đang chọn và trạng thái phiên của các tính năng, gồm karaoke.
+ * Việc khóa chế độ trẻ bảo vệ thao tác trên UI; quyền tài khoản vẫn do layout server và API kiểm tra.
+ */
 export function AppShell({ children }: AppShellProps) {
   const { t } = useI18n();
   const authRuntime = useAuthRuntime();
@@ -517,6 +521,10 @@ export function AppShell({ children }: AppShellProps) {
     userId,
   ]);
 
+  /**
+   * Nếu đang khóa chế độ trẻ thì yêu cầu mở khóa trước; sau đó dọn cache, voice, tác vụ và phiên.
+   * Đổi tài khoản không được giữ lại dữ liệu riêng của phụ huynh/trẻ trước đó.
+   */
   async function handleSignOut() {
     if (isSigningOut) return;
     if (isChildModeLocked) {

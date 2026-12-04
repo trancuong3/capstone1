@@ -18,6 +18,8 @@ class SongState:
     draft: KaraokeSongVersion | None
     published: KaraokeSongVersion | None
 
+    # Chụp các cột ORM thành dữ liệu độc lập trước khi rollback giao dịch đọc.
+    # Tránh ORM tự tải lại dữ liệu trong lúc service đang gọi Storage hoặc xử lý bất đồng bộ.
     def snapshot(self):
         """Materialize only columns before rollback expires ORM objects."""
         def freeze(record):
@@ -34,10 +36,12 @@ class ConcurrentKaraokeUpdate(Exception):
     pass
 
 
+# Tầng truy cập database của karaoke; gom truy vấn, giao dịch và kiểm soát sửa đồng thời.
 class KaraokeRepository:
     def __init__(self, db):
         self.db = db
 
+    # Phạm vi đọc: luôn kết thúc giao dịch để không giữ kết nối trong lúc service làm việc với media.
     @asynccontextmanager
     async def read(self):
         try:
@@ -45,6 +49,7 @@ class KaraokeRepository:
         finally:
             await self.db.rollback()
 
+    # Phạm vi ghi: commit khi toàn bộ thao tác thành công, rollback nếu có lỗi hoặc bị hủy.
     @asynccontextmanager
     async def write(self):
         try:
@@ -60,11 +65,13 @@ class KaraokeRepository:
         )).first()
         return tuple(row) if row else None
 
+    # Tra lớp bằng cả child_id và parent_id; đây là điều kiện sở hữu trẻ ở mức truy vấn.
     async def child_grade(self, actor_id, child_id):
         return await self.db.scalar(select(ChildProfile.Grade).where(
             ChildProfile.Id == child_id, ChildProfile.ParentId == actor_id,
         ))
 
+    # Nạp trạng thái bài cùng bản nháp/bản xuất bản; khóa hàng khi service chuẩn bị ghi.
     async def state(self, song_id, *, lock=False):
         query = select(KaraokeSong).where(KaraokeSong.id == song_id)
         if lock:
@@ -92,6 +99,8 @@ class KaraokeRepository:
         draft = await self.add_draft(song.id, actor_id, 1, values, version_id=draft_version_id)
         return SongState(song, draft, None)
 
+    # Chỉ tái sử dụng lời khi bản thu khớp hash/thời lượng và có liên kết timing hợp lệ.
+    # Không nhận diện một bài chỉ dựa vào tên file hoặc tiêu đề tương tự.
     async def matching_recording(self, sha256, duration_ms):
         """Only reuse a uniquely identified published recording with bound lyrics."""
         rows = (await self.db.scalars(
@@ -175,6 +184,7 @@ class KaraokeRepository:
             KaraokeSongVersion.song_id == song_id,
         )) or 0)
 
+    # Tăng revision có điều kiện để phát hiện bản đã bị người khác sửa trước khi lưu.
     async def bump(self, song, expected_revision):
         now = utcnow()
         # Flush business changes under the row lock; publication FK is deferred.

@@ -9,6 +9,10 @@ import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import type { ChildProfileDTO } from "@/types/child";
 
+/**
+ * Kiểm tra phiên đăng nhập trước khi mở karaoke cho trẻ.
+ * Khi đổi tài khoản, unmount phiên phát cũ để không dùng nhầm dữ liệu hoặc mic của tài khoản trước.
+ */
 export function KaraokeChildBoundary({
   children,
 }: {
@@ -17,7 +21,7 @@ export function KaraokeChildBoundary({
   const t = useTranslations("entertainment");
   const auth = useAuthRuntime();
   const { replace } = useRouter();
-  // INITIAL_SESSION can arrive after the SDK initialization promise resolves.
+  // Sự kiện INITIAL_SESSION có thể đến sau khi promise khởi tạo SDK đã xong.
   const restoring =
     auth.status === "initializing" ||
     (auth.status === "ready" && auth.lastEvent === null && !auth.session);
@@ -39,11 +43,12 @@ export function KaraokeChildBoundary({
         </ButtonLink>
       </StatusMessage>
     );
-  // Account/child changes unmount the player before any new ownership request resolves.
+  // Dọn player cũ khi đổi tài khoản/trẻ trước khi yêu cầu xác nhận hồ sơ mới hoàn tất.
   return (
     <ValidatedChild key={auth.session!.user.id}>{children}</ValidatedChild>
   );
 }
+/** Chờ xác nhận hồ sơ trẻ thuộc phụ huynh hiện tại rồi mới tải danh sách bài hoặc mở trình hát. */
 function ValidatedChild({
   children,
 }: {

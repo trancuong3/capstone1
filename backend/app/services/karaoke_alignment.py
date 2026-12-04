@@ -27,6 +27,7 @@ def canonical_text(value):
                     for word in value.split()).strip()
 
 
+# Tạo các đơn vị tiếng Việt làm đầu vào căn chỉnh, giữ liên kết ID về câu và tiếng trong bản nháp.
 def lyric_units(lyrics):
     value = Lyrics.model_validate(lyrics)
     if value.format_version != 2 or not value.lines:
@@ -40,6 +41,7 @@ def lyric_units(lyrics):
     return result
 
 
+# Chuyển văn bản nhận diện thành cấu trúc lời nháp để bước aligner tiếp tục căn theo audio.
 def lyrics_from_transcription(evidence, recording_sha256):
     """Group actual CTC occurrences into singable lines on the recording's clock."""
     evidence = AlignmentEvidence.model_validate(evidence)
@@ -68,6 +70,8 @@ def lyrics_from_transcription(evidence, recording_sha256):
     ]}).model_dump(mode="json")
 
 
+# Ghép kết quả căn chỉnh về đúng ID tiếng/câu và kiểm tra thời lượng, thứ tự, độ đồng thuận.
+# Đơn vị chưa có bằng chứng rõ được giữ là chưa căn xong và có cờ yêu cầu kiểm tra.
 def map_alignment_to_lyrics(input_lyrics, evidence, *, duration_ms, job_id, offset_ms=0, free_transcription=False):
     """Never divide a multi-unit word span or infer timing from lyric length.
 

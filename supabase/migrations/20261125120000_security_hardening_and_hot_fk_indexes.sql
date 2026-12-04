@@ -13,6 +13,7 @@ set local statement_timeout = '30s';
 --    - Lock search_path when unset or not safely pinned so object resolution
 --      cannot be hijacked, without breaking triggers or service_role access.
 -- ---------------------------------------------------------------------------
+-- Giới hạn quyền gọi và search_path của hàm SECURITY DEFINER, gồm trigger tạo hồ sơ sau đăng ký.
 do $harden_definer_functions$
 declare
   fn_oid regprocedure;

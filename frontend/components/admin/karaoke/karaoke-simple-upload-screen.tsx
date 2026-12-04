@@ -102,6 +102,7 @@ function buildProportionalSyllables(
   });
 }
 
+/** Chia lời thuần thành mốc tạm để admin nghe sửa; đánh dấu estimated vì chưa được căn theo âm thanh. */
 function distributePlainTextToLyrics(
   rawText: string,
   durationMs: number,
@@ -293,6 +294,10 @@ function mapQualityFlagsToFlaggedLines(
   return mapped;
 }
 
+/**
+ * Luồng nhập nhạc nhanh: chọn MP3 → tạo bản nháp → theo dõi phân tích → nghe duyệt → xuất bản.
+ * Giữ receipt để có thể tiếp tục yêu cầu sau khi tải lại trang thay vì tạo bài trùng.
+ */
 export function KaraokeSimpleUploadScreen({
   simpleService,
   classifier = classifyAudioFile,
@@ -525,6 +530,7 @@ export function KaraokeSimpleUploadScreen({
     imported?.song.processing_review?.required,
   ]);
 
+  /** Nạp kết quả nhập nhạc vào màn hình duyệt, giữ đúng ID bài/bản nháp và thông tin cần kiểm tra. */
   const displayImport = useCallback(
     (result: SimpleImportResult) => {
       setImported(result);
@@ -753,6 +759,7 @@ export function KaraokeSimpleUploadScreen({
     showAppliedDraft,
   ]);
 
+  /** Kiểm tra tệp và tạo nguồn nghe thử cục bộ; đổi tệp sẽ xóa kết quả cùng xác nhận của tệp trước. */
   async function handleFileSelection(file: File | null) {
     if (!file || requestRef.current || imported || recovering) return;
     classificationRequest.current?.abort();
@@ -820,6 +827,7 @@ export function KaraokeSimpleUploadScreen({
     void handleFileSelection(file);
   }
 
+  /** Đọc tệp lời bổ sung để gửi cùng MP3 khi cần đối chiếu hoặc khi bản nhạc không có giọng hát. */
   async function handleOptionalLyricsFile(
     file: File | null,
     target: "step1" | "step2",
@@ -842,6 +850,10 @@ export function KaraokeSimpleUploadScreen({
     }
   }
 
+  /**
+   * Gửi MP3 và các thông tin đã có để server tạo bản nháp, tìm lời và lên lịch xử lý phù hợp.
+   * Theo dõi request/receipt để tránh áp dụng kết quả của lần tải tệp đã bị thay thế.
+   */
   async function handleAutoCreate(
     file: File,
     detected: AudioClassificationResult | null,
@@ -920,6 +932,7 @@ export function KaraokeSimpleUploadScreen({
     }
   }
 
+  /** Bắt đầu job nền từ bản nháp hiện tại; theo dõi kết quả thay vì giữ request upload chờ toàn bộ pipeline. */
   async function handleStartBackgroundProcessing() {
     if (
       !imported ||
@@ -967,6 +980,7 @@ export function KaraokeSimpleUploadScreen({
     }
   }
 
+  /** Đưa kết quả xử lý vào đúng bản nháp rồi cập nhật phần cần admin nghe kiểm tra. */
   async function handleApplyProcessingResult() {
     if (
       !imported ||
@@ -1014,6 +1028,10 @@ export function KaraokeSimpleUploadScreen({
     }
   }
 
+  /**
+   * Phân biệt lời LRC có mốc câu với lời thuần; giữ timing_basis phù hợp nguồn dữ liệu.
+   * Thay lời sẽ hủy xác nhận duyệt vì nội dung đã khác bản được nghe trước đó.
+   */
   function handleApplyInlineLyrics() {
     if (!imported || !inlineLyricsInput.trim()) return;
     setError("");
@@ -1077,6 +1095,10 @@ export function KaraokeSimpleUploadScreen({
     );
   }
 
+  /**
+   * Chuẩn hóa lời sửa và giữ timing của các tiếng không đổi ở đầu/cuối câu.
+   * Tiếng thêm mới chưa rõ thời gian được để null; mọi sửa lời đều yêu cầu duyệt lại.
+   */
   function updateLineText(lineId: string, nextTextRaw: string) {
     const cleaned = nextTextRaw.normalize("NFC").replace(/\p{Cc}/gu, "");
     setProcessingReviewConfirmed(false);
@@ -1141,6 +1163,7 @@ export function KaraokeSimpleUploadScreen({
     );
   }
 
+  /** Nghe đúng khoảng câu cần duyệt, ưu tiên giọng tham chiếu nếu có để dễ đối chiếu lời với âm thanh. */
   function playReviewLine(line: KaraokeLine) {
     const audio = referencePlayer.current ?? audioRef.current;
     const index = lyrics.lines.findIndex((entry) => entry.id === line.id);
@@ -1168,6 +1191,7 @@ export function KaraokeSimpleUploadScreen({
     }
   }
 
+  /** Cho admin nghe từ đầu và bấm theo lúc mỗi câu bắt đầu để sửa mốc theo câu. */
   function startTapSync() {
     stopPreviewAt.current = null;
     referencePlayer.current?.pause();
@@ -1184,6 +1208,7 @@ export function KaraokeSimpleUploadScreen({
     setTimeout(() => tapRegionRef.current?.focus(), 0);
   }
 
+  /** Lấy timestamp trực tiếp từ audio khi bấm, giữ thứ tự mốc và áp dụng khi đã đánh dấu đủ câu. */
   function recordTap() {
     if (!imported || !tapSyncActive || tapIndex >= lyrics.lines.length) return;
     const rawMs = Math.round((audioRef.current?.currentTime ?? 0) * 1000);
@@ -1263,6 +1288,8 @@ export function KaraokeSimpleUploadScreen({
     !(processingStatus?.reviewed ?? activeReviewMeta?.reviewed),
   );
 
+  // Chỉ mở nút xuất bản khi nội dung/timing hợp lệ, xử lý nền đã xong và có đủ xác nhận.
+  // Đây là kiểm tra hỗ trợ UI; server vẫn kiểm tra độc lập khi nhận yêu cầu xuất bản.
   const canPublish = Boolean(
     imported &&
     !publishedDetail &&
@@ -1282,6 +1309,7 @@ export function KaraokeSimpleUploadScreen({
     localTimingProblems.length === 0,
   );
 
+  /** Gửi nội dung đã duyệt và các xác nhận để server kiểm tra lần cuối trước khi đưa bài vào thư viện bé. */
   async function handleSimplePublish() {
     if (!imported || !canPublish) return;
     requestRef.current?.abort();

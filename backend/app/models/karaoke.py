@@ -15,6 +15,7 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
+# Biên nhận nhập nhạc gắn với người tạo và khóa yêu cầu để khôi phục upload, chống tạo bài lặp.
 class KaraokeImportReceipt(Base):
     __tablename__ = "karaoke_import_receipts"
     song_id = Column(UUID(as_uuid=True), ForeignKey("karaoke_songs.id", ondelete="CASCADE"), primary_key=True)
@@ -26,6 +27,7 @@ class KaraokeImportReceipt(Base):
     lease_until = Column(DateTime(timezone=True))
 
 
+# Thực thể bài hát chứa trạng thái hiển thị, revision và liên kết các phiên bản.
 class KaraokeSong(Base):
     __tablename__ = "karaoke_songs"
     __table_args__ = (
@@ -59,6 +61,8 @@ class KaraokeSong(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, server_default=text("now()"))
 
 
+# Nội dung theo phiên bản: metadata, đường dẫn media, lời/timing và bằng chứng đã duyệt.
+# Tách bản nháp khỏi bản đã xuất bản để chỉnh sửa không làm thay bài trẻ đang sử dụng.
 class KaraokeSongVersion(Base):
     __tablename__ = "karaoke_song_versions"
     __table_args__ = (

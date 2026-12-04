@@ -43,12 +43,15 @@ from app.api.routes import regional_phonetics
 from app.api.routes import vocabulary_notebook
 
 api_router = APIRouter()
+# Các nhóm karaoke tách nhập nhanh, luyện tập, quản lý và job nền.
+# Mỗi router/service kiểm tra xác thực và vai trò theo nghiệp vụ trước khi truy cập dữ liệu.
 api_router.include_router(karaoke_simple_import.router, prefix="/karaoke", tags=["Karaoke Simple Import"])
 api_router.include_router(karaoke_practice.router, prefix="/karaoke", tags=["Karaoke Practice"])
 api_router.include_router(karaoke.router, prefix="/karaoke", tags=["Karaoke"])
 api_router.include_router(karaoke_processing.router, prefix="/karaoke", tags=["Karaoke processing"])
 api_router.include_router(adaptive_learning.router, prefix="/learning", tags=["Adaptive Learning"])
 
+# Nhóm hồ sơ gồm dữ liệu chủ tài khoản, trẻ sở hữu và các thao tác riêng cho admin.
 api_router.include_router(profile.router, prefix="/profiles", tags=["Profiles"])
 api_router.include_router(family_pedagogy.router, prefix="/profiles", tags=["Profiles"])
 api_router.include_router(parent_private_book.router, prefix="/books", tags=["Parent Private Books"])

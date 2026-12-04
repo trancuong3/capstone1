@@ -30,6 +30,8 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Suy mốc luyện nhịp và cửa sổ câu từ timing lời hiện có, bỏ timing estimated.
+# BPM suy ra là dữ liệu hỗ trợ luyện, không thay cho giai điệu mẫu đo từ audio.
 def derive_musical_profile_from_lyrics(
     lyrics_json: dict[str, Any] | None,
 ) -> tuple[list[int], float | None, list[dict[str, int]]]:
@@ -228,6 +230,7 @@ class KaraokePracticeService:
         except Exception:
             return []
 
+    # Kiểm tra hồ sơ đang hoạt động, role parent và ParentId của trẻ trước khi truy cập lịch sử luyện.
     async def _require_owned_child(self, parent_id: UUID, child_id: UUID):
         child = await self.repository.get_child_for_parent(parent_id, child_id)
         if child is None:
@@ -237,6 +240,8 @@ class KaraokePracticeService:
             )
         return child
 
+    # Nhận báo cáo chấm từ client sau khi xác nhận trẻ và phiên bản bài hợp lệ rồi lưu lượt luyện.
+    # Điểm gửi lên là kết quả tính ở client, hàm này không thu lại mic hay tự phiên âm bản ghi của trẻ.
     async def create_practice_session(
         self,
         parent_id: UUID,
@@ -472,6 +477,7 @@ class KaraokePracticeService:
                 storage_ready=False,
             )
 
+    # Lấy dữ liệu nhạc tham chiếu hoặc mốc suy từ timing hợp lệ cho bài trẻ được phép luyện.
     async def get_musical_profile(self, song_id: UUID) -> MusicalProfileRead:
         song_bundle = await self.repository.get_song_and_published_version(song_id)
         if song_bundle is None:

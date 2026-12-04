@@ -3,6 +3,7 @@ import type { AdminLoginRequest, AdminSessionUI } from "@/types/admin";
 export type AdminAuthFailureReason =
   "invalid-credentials" | "forbidden" | "safe-error";
 
+/** Lỗi đăng nhập quản trị, phân biệt sai thông tin, thiếu quyền và lỗi an toàn. */
 export class AdminAuthError extends Error {
   constructor(readonly reason: AdminAuthFailureReason) {
     super("Admin authentication failed");
@@ -14,6 +15,7 @@ export function isAdminAuthError(error: unknown): error is AdminAuthError {
   return error instanceof AdminAuthError;
 }
 
+/** Hợp đồng đăng nhập/đăng xuất quản trị, tách UI khỏi cách triển khai Supabase. */
 export interface AdminAuthService {
   signIn(request: AdminLoginRequest): Promise<AdminSessionUI>;
   signOut(): Promise<void>;

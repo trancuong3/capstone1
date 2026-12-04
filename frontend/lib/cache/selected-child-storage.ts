@@ -14,6 +14,7 @@ export interface ChildSyncMessage {
   readonly nonce: string;
 }
 
+/** Tạo khóa lưu trẻ được chọn theo userId để hai phụ huynh trên cùng thiết bị không dùng chung lựa chọn. */
 export function getSelectedChildStorageKey(
   userId: string | null,
 ): string | null {
@@ -55,6 +56,7 @@ export function writeSessionSelectedChildId(
   }
 }
 
+/** Xóa trẻ đã chọn của tài khoản và trạng thái lưu tương ứng khi phiên thay đổi. */
 export function clearPersistedSelectedChild(
   exceptUserId?: string | null,
 ): void {

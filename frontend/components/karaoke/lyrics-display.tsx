@@ -5,6 +5,7 @@ import { activeLyricIndex } from "@/lib/karaoke/lyrics-timeline";
 import type { KaraokeLine } from "@/types/karaoke";
 import { SyllableLyrics } from "@/components/karaoke/syllable-lyrics";
 
+/** Hiển thị câu đang hát theo đồng hồ audio; giữ bố cục đọc lời ổn định khi chuyển câu. */
 export function LyricsDisplay({
   lines,
   currentMs,

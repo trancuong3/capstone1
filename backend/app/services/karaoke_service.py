@@ -36,6 +36,8 @@ ASSETS = ("audio_path", "cover_path", "audio_sha256", "timed_audio_sha256",
           "requires_processing_review", "origin_job_id")
 
 
+# Kiểm tra điều kiện nội dung trước khi xuất bản: audio, thông tin nguồn, lời và mốc thời gian.
+# Lời phải gắn với SHA-256 của đúng audio đã căn để tránh dùng timing của một tệp khác.
 def content_issues(version, *, require_binding=True):
     issues = []
     def issue(code, field, line_id=None):
@@ -54,6 +56,7 @@ def content_issues(version, *, require_binding=True):
     if not lyrics.lines:
         issue("LYRICS_REQUIRED", "lyrics")
     issues.extend(timing_issues(lyrics, version.duration_ms))
+    # Timing chỉ có giá trị với đúng tệp audio đã được căn.
     if require_binding and version.audio_sha256 != version.timed_audio_sha256:
         issue("TIMING_AUDIO_MISMATCH", "lyrics")
     return issues
@@ -117,6 +120,8 @@ def _match_song_difficult_words(lyrics, difficult_words: list[str]) -> list[str]
     return matched
 
 
+# Tầng nghiệp vụ karaoke: phân quyền, quản lý bản nháp/xuất bản và phối hợp database với Storage.
+# Router không tự quyết định quyền hoặc trạng thái bài; các quy tắc tập trung tại service.
 class KaraokeService:
     def __init__(self, repository: KaraokeRepository, storage=None):
         self.repository = repository
@@ -127,11 +132,14 @@ class KaraokeService:
         self.processing = (KaraokeProcessingRepository(repository.db)
                            if hasattr(repository, "db") else None)
 
+    # Chỉ chấp nhận hồ sơ đang hoạt động và có đúng vai trò được yêu cầu.
     async def _actor(self, actor_id, role):
         actor = await self.repository.actor(actor_id)
         if actor != (role, 1):
             raise HTTPException(403, "Karaoke access denied")
 
+    # Xác nhận quyền parent rồi tìm lớp của trẻ thuộc parent đó.
+    # Không tìm thấy hoặc không sở hữu trả 404 để không tiết lộ hồ sơ trẻ khác.
     async def _grade(self, actor_id, child_id):
         await self._actor(actor_id, "parent")
         grade = await self.repository.child_grade(actor_id, child_id)
@@ -139,6 +147,8 @@ class KaraokeService:
             raise HTTPException(404, "Karaoke child profile not found")
         return grade
 
+    # Đọc trạng thái bài và đối chiếu revision/bản nháp của client trước khi sửa.
+    # Trả 409 khi dữ liệu đã đổi để tránh ghi đè thay đổi của một phiên khác.
     async def _state(self, song_id, request=None, *, lock=False):
         state = await self.repository.state(song_id, lock=lock)
         if state is None:
@@ -231,6 +241,7 @@ class KaraokeService:
             created_at=state.song.created_at, updated_at=state.song.updated_at,
         )
 
+    # Tạo bài và phiên bản nháp trong giao dịch ghi, có xử lý khóa yêu cầu tạo để tránh lặp bài.
     async def create(self, actor_id, payload):
         self.creation_replayed = False
         async with self.repository.write():
@@ -276,6 +287,7 @@ class KaraokeService:
             return AdminList(items=items,
                              total=total, limit=limit, offset=offset)
 
+    # Tạo hoặc lấy bản nháp chỉnh sửa, giữ phiên bản đã xuất bản cho người dùng đang hát.
     async def draft(self, actor_id, song_id, payload):
         async with self.repository.write():
             await self._actor(actor_id, "admin")
@@ -293,6 +305,7 @@ class KaraokeService:
             result = await self._detail(state)
         return result
 
+    # Lưu metadata và lời theo revision; thay nội dung làm mất hiệu lực phần xử lý/duyệt liên quan.
     async def save(self, actor_id, song_id, payload):
         async with self.repository.write():
             await self._actor(actor_id, "admin")
@@ -314,6 +327,7 @@ class KaraokeService:
             result = await self._detail(state)
         return result
 
+    # Chụp dữ liệu scalar của ORM và kết thúc giao dịch đọc trước khi gọi dịch vụ media bên ngoài.
     async def _admin_snapshot(self, actor_id, song_id, payload=None):
         async with self.repository.read():
             await self._actor(actor_id, "admin")
@@ -325,6 +339,7 @@ class KaraokeService:
         if version.cover_path:
             await run_in_threadpool(self.storage.verify, version.cover_path, song_id)
 
+    # Tổng hợp lỗi nội dung cùng khả năng truy cập media để admin biết mục cần sửa trước khi xuất bản.
     async def validation(self, actor_id, song_id):
         state = await self._admin_snapshot(actor_id, song_id)
         if state.draft is None:
@@ -344,6 +359,8 @@ class KaraokeService:
         return ValidationRead(valid=not issues, revision=state.song.revision,
                               draft_version_id=state.draft.id, issues=issues)
 
+    # Khóa và kiểm tra bản nháp, timing cùng nội dung đã duyệt rồi chuyển sang phiên bản xuất bản.
+    # Thao tác đổi trạng thái và tăng revision nằm trong giao dịch để tránh xuất bản dở dang.
     async def publish(self, actor_id, song_id, payload):
         initial = await self._admin_snapshot(actor_id, song_id, payload)
         async with self.repository.read():
@@ -397,6 +414,8 @@ class KaraokeService:
             # cannot prove it unreferenced. Never delete somebody's published audio.
             logger.warning("karaoke_orphan_reference_check_failed")
 
+    # Kiểm tra quyền/revision trước, kiểm tra tệp và upload ngoài giao dịch ghi dài.
+    # Khi gắn tệp thất bại sẽ dọn object mới; thay audio xóa timing cũ vì không còn cùng bản thu.
     async def upload(self, actor_id, song_id, payload, file, *, cover=False, reference=False):
         try:
             await self._admin_snapshot(actor_id, song_id, payload)
@@ -473,6 +492,8 @@ class KaraokeService:
         except ValidationError:
             return None
 
+    # Tạo URL ký có thời hạn tại lúc cần phát, database chỉ giữ đường dẫn object.
+    # Trả kèm hạn URL để client biết khi nào cần xin nguồn phát mới.
     async def _media_dto(self, song_id, version, *, melody_profile=None):
         await self._media_available(song_id, version)
         # Expiry is conservative: start the clock before asking Storage to sign.
@@ -521,6 +542,7 @@ class KaraokeService:
         except Exception:
             return []
 
+    # Lọc bài đã xuất bản theo lớp và quyền sở hữu trẻ; có thể ưu tiên bài chứa từ trẻ cần luyện.
     async def catalog(self, actor_id, child_id, *, search="", limit=12, offset=0):
         async with self.repository.read():
             grade = await self._grade(actor_id, child_id)
@@ -570,6 +592,8 @@ class KaraokeService:
             offset=offset,
         )
 
+    # Xác nhận trẻ, trạng thái bài và phiên bản được yêu cầu trước khi cấp lời cùng URL phát.
+    # Phiên bản thay đổi được báo rõ để client tải lại thay vì hát với lời/audio lệch nhau.
     async def playback(self, actor_id, song_id, child_id, expected_version_id=None):
         async with self.repository.read():
             grade = await self._grade(actor_id, child_id)

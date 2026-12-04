@@ -56,11 +56,13 @@ async def get_processing_service(db=Depends(get_db)):
                                   "message_key": "PROCESSING_UNAVAILABLE"}) from None
 
 
+# Báo năng lực và trạng thái cấu hình xử lý thực tế để UI chọn đúng chức năng có thể dùng.
 @router.get("/admin/processing-capabilities", response_model=ProcessingCapabilities)
 async def capabilities(actor: UUID = Depends(get_current_parent_id), service=Depends(get_processing_service)):
     return await service.capabilities(actor)
 
 
+# Tạo yêu cầu xử lý cho snapshot của bản nháp hiện tại, gắn khóa idempotency.
 @router.post("/admin/songs/{song_id}/processing-jobs", response_model=JobRead, status_code=202)
 async def start(song_id: UUID, request: ProcessingStart, response: Response,
                 actor: UUID = Depends(get_current_parent_id), service=Depends(get_processing_service)):
@@ -70,6 +72,7 @@ async def start(song_id: UUID, request: ProcessingStart, response: Response,
     return result
 
 
+# Liệt kê lịch sử xử lý của bài cho admin theo dõi.
 @router.get("/admin/songs/{song_id}/processing-jobs", response_model=JobList)
 async def list_jobs(song_id: UUID, limit: int = Query(10, ge=1, le=50), offset: int = Query(0, ge=0),
                     actor: UUID = Depends(get_current_parent_id), service=Depends(get_processing_service)):
@@ -78,24 +81,28 @@ async def list_jobs(song_id: UUID, limit: int = Query(10, ge=1, le=50), offset: 
     return await service.list(actor, song_id, limit=limit, offset=offset)
 
 
+# Đọc tiến độ và kết quả an toàn của một job; service kiểm tra quyền truy cập bài.
 @router.get("/admin/songs/{song_id}/processing-jobs/{job_id}", response_model=JobRead)
 async def get_job(song_id: UUID, job_id: UUID, actor: UUID = Depends(get_current_parent_id),
                   service=Depends(get_processing_service)):
     return await service.get(actor, song_id, job_id)
 
 
+# Nghe thử sản phẩm xử lý trước khi thay nội dung bản nháp.
 @router.get("/admin/songs/{song_id}/processing-jobs/{job_id}/preview", response_model=ProcessingPreview)
 async def preview(song_id: UUID, job_id: UUID, actor: UUID = Depends(get_current_parent_id),
                   service=Depends(get_processing_service)):
     return await service.preview_result(actor, song_id, job_id)
 
 
+# Yêu cầu hủy job; worker kiểm tra trạng thái hủy tại các bước xử lý.
 @router.post("/admin/songs/{song_id}/processing-jobs/{job_id}/cancel", response_model=JobRead)
 async def cancel(song_id: UUID, job_id: UUID, request: ProcessingCancel,
                  actor: UUID = Depends(get_current_parent_id), service=Depends(get_processing_service)):
     return await service.cancel(actor, song_id, job_id, request)
 
 
+# Thử lại có kiểm tra idempotency và nguy cơ lặp thao tác nhà cung cấp.
 @router.post("/admin/songs/{song_id}/processing-jobs/{job_id}/retry", response_model=JobRead, status_code=202)
 async def retry(song_id: UUID, job_id: UUID, request: ProcessingRetry, response: Response,
                 actor: UUID = Depends(get_current_parent_id), service=Depends(get_processing_service)):
@@ -105,18 +112,21 @@ async def retry(song_id: UUID, job_id: UUID, request: ProcessingRetry, response:
     return result
 
 
+# Đưa kết quả job vào bản nháp sau khi kiểm tra phiên bản đầu vào chưa bị thay đổi.
 @router.post("/admin/songs/{song_id}/processing-jobs/{job_id}/apply", response_model=AdminDetail)
 async def apply(song_id: UUID, job_id: UUID, request: DraftRequest,
                 actor: UUID = Depends(get_current_parent_id), service=Depends(get_processing_service)):
     return await service.apply_result(actor, song_id, job_id, request)
 
 
+# Cấp nguồn nghe giọng tham chiếu để admin đối chiếu kết quả.
 @router.get("/admin/songs/{song_id}/draft/reference-preview", response_model=DraftReferencePreview)
 async def reference(song_id: UUID, actor: UUID = Depends(get_current_parent_id),
                     service=Depends(get_processing_service)):
     return await service.preview_reference(actor, song_id)
 
 
+# Lưu xác nhận duyệt gắn với fingerprint của nội dung hiện tại.
 @router.post("/admin/songs/{song_id}/draft/review", response_model=AdminDetail)
 async def review(song_id: UUID, request: ProcessingReview, actor: UUID = Depends(get_current_parent_id),
                  service=Depends(get_processing_service)):

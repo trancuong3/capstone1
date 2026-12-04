@@ -5,7 +5,10 @@ import type { AdminKaraokeService } from "@/lib/api/admin-karaoke-service";
 import { KaraokeDraftSaveQueue } from "@/lib/karaoke/draft-save-queue";
 import type { AdminKaraokeDetail } from "@/types/karaoke";
 
-/** Mount after create/get ACK, once per workspace (not once per revision). */
+/**
+ * Tạo một hàng đợi autosave cho mỗi workspace sau khi server xác nhận bản nháp.
+ * Revision thay đổi không tạo lại hàng đợi; cleanup tạm ngừng hàng đợi khi component rời màn hình.
+ */
 export function useKaraokeDraftAutosave(
   initial: AdminKaraokeDetail,
   service: Pick<AdminKaraokeService, "save">,

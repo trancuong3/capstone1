@@ -322,6 +322,7 @@ function getProfileEmailRedirectUrl(): string {
   return redirect.toString();
 }
 
+/** Adapter hồ sơ của người dùng hiện tại, kiểm tra response và chỉ gửi các trường được phép sửa. */
 export function createProfileService(): ProfileService {
   return {
     async get(signal?: AbortSignal): Promise<ParentProfileDTO> {

@@ -34,6 +34,7 @@ export type TimingFocus = {
   request: number;
 };
 
+/** Căn mốc từng tiếng trong câu để phục vụ tô lời và đối chiếu theo thời gian; kiểm tra lỗi trước khi lưu. */
 export function SyllableTimingEditor({
   line,
   lineNumber,

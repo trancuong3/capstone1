@@ -39,6 +39,7 @@ export type SyllableIssue = {
   message: string;
 };
 
+/** Kiểm tra mốc từng tiếng nằm trong câu, đúng thứ tự và khớp văn bản để tránh tô/chấm nhầm tiếng. */
 export function syllableIssues(
   lines: KaraokeLine[],
   duration: number | null,

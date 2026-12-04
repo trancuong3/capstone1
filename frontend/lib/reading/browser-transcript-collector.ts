@@ -78,11 +78,7 @@ export function extractSegmentResultMeta(
   };
 }
 
-/**
- * Collects only final Web Speech API results. Result indexes are stable within
- * one recognition cycle. Once emitted, a final slot is immutable so persisted
- * fallback text cannot diverge from the tokens already consumed by alignment.
- */
+/** Thu kết quả ASR theo lượt, chống lặp kết quả final và kiểm tra metadata trước khi đưa transcript đi chấm. */
 export class BrowserTranscriptCollector {
   private readonly currentCycle = new Map<number, string>();
   private readonly completedCycles: string[] = [];
@@ -156,10 +152,7 @@ export class BrowserTranscriptCollector {
   }
 }
 
-/** Keep the final text already consumed by live alignment as this capture's
- * assessment source. Provider speech is used only without browser finals;
- * replacing an aligned capture would split retry and persisted assessment.
- */
+/** Chọn transcript hợp lệ của đoạn thu, kết hợp dữ liệu final/interim theo khả năng đã nhận được. */
 export function resolveTranscriptForSegment(
   providerText: string | null | undefined,
   browserFinalText: string | null | undefined,

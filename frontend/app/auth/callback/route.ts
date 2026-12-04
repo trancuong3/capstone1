@@ -90,6 +90,7 @@ function resolveVercelPreviewOrigins(): string[] {
   return Array.from(origins);
 }
 
+/** Xác định domain callback từ cấu hình và danh sách cho phép khi chạy sau reverse proxy. */
 function resolvePublicOrigin(request: NextRequest): string {
   const configuredSiteOrigin = parseConfiguredOrigin(
     process.env.NEXT_PUBLIC_SITE_URL,
@@ -178,10 +179,14 @@ async function signOutQuietly(
   try {
     await supabase.auth.signOut({ scope: "local" });
   } catch {
-    // The callback must keep its safe failure even if cookie cleanup fails.
+    // Giữ lỗi callback an toàn kể cả khi không dọn được cookie.
   }
 }
 
+/**
+ * Nhận mã OAuth, đổi mã lấy phiên, kiểm tra email và vai trò đang hoạt động.
+ * Với Android, chuyển mã về WebView giữ PKCE verifier trước khi thực hiện đổi mã.
+ */
 export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code");
   const providerError = request.nextUrl.searchParams.get("error");
@@ -189,9 +194,8 @@ export async function GET(request: NextRequest) {
   const userAgent = request.headers.get("user-agent") ?? "";
   const requestedNext = readRequestedNext(request);
 
-  // When OAuth finishes in Android's external browser, hand the untouched PKCE
-  // code back into the ViRead Android WebView (which owns the PKCE code_verifier)
-  // before attempting exchangeCodeForSession.
+  // OAuth trên trình duyệt ngoài của Android phải chuyển nguyên mã về WebView.
+  // WebView giữ PKCE code_verifier nên mới đổi được mã lấy phiên hợp lệ.
   if (appShell === "android" && !/ViReadAndroid\//i.test(userAgent)) {
     const deepLinkParams = new URLSearchParams();
     if (providerError && /^[A-Za-z0-9._~-]{1,128}$/.test(providerError)) {
@@ -210,8 +214,8 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  // Providers can redirect back with an OAuth error instead of an auth code.
-  // Never reflect the provider's raw error text or details into the UI.
+  // Nhà cung cấp có thể trả lỗi thay vì mã OAuth.
+  // Chỉ đưa mã lỗi an toàn ra giao diện, không phản chiếu nguyên nội dung lỗi bên ngoài.
   if (providerError || !code) {
     return redirectToLogin(request, "oauth_failed", requestedNext);
   }
@@ -232,14 +236,14 @@ export async function GET(request: NextRequest) {
     const { data: userData, error: userError } = await supabase.auth.getUser();
     const email = userData.user?.email?.trim();
 
-    // Facebook may omit email if the account has no confirmed email or the app
-    // has not been granted the email permission. Do not keep such a session.
+    // Facebook có thể không trả email nếu chưa xác nhận hoặc chưa cấp quyền email.
+    // Không giữ phiên chưa đủ thông tin tài khoản ứng dụng yêu cầu.
     if (!userData.user || userError || !email) {
       await signOutQuietly(supabase);
       return redirectToLogin(request, "email_required", requestedNext);
     }
 
-    // The role comes only from the active database profile, never provider metadata.
+    // Lấy quyền từ hồ sơ đang hoạt động trong database, không dùng metadata của nhà cung cấp.
     const { data: profile, error: profileError } = await supabase
       .from("profiles")
       .select("role, active")

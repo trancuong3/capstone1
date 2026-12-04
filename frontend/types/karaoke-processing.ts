@@ -13,12 +13,14 @@ import {
 } from "@/types/karaoke-processing-shared";
 export * from "@/types/karaoke-processing-shared";
 
+/** Mọi thao tác xử lý chỉ rõ bản nháp và revision đang được người dùng thao tác. */
 export const processingDraftRequestSchema = z
   .object({
     expected_revision: z.number().int().positive(),
     draft_version_id: z.guid(),
   })
   .strict();
+/** Ý định bắt đầu job gồm khóa idempotency, chế độ audio và nguồn đầu vào. */
 export const processingStartSchema = processingDraftRequestSchema.extend({
   idempotency_key: z.guid(),
   mode: processingModeSchema,
@@ -40,6 +42,7 @@ export const processingReviewRequestSchema =
       .max(301)
       .refine((ids) => new Set(ids).size === ids.length),
   });
+/** Khả năng xử lý thực tế do server báo để UI không giả định worker/nhà cung cấp luôn sẵn sàng. */
 export const processingCapabilitiesSchema = z.object({
   enabled: z.boolean(),
   configured: z.boolean(),
@@ -55,6 +58,7 @@ export const processingCapabilitiesSchema = z.object({
   }),
   queue_warning_after_seconds: z.number().int().positive(),
 });
+/** Trạng thái job cùng fingerprint, chính sách retry và kết quả an toàn cho giao diện. */
 export const processingJobSchema = z
   .object({
     id: z.guid(),
@@ -87,6 +91,7 @@ export const processingJobListSchema = z.object({
   offset: z.number().int().nonnegative(),
 });
 const mediaUrl = karaokePreviewSchema.shape.audio_url;
+/** Sản phẩm xử lý để nghe duyệt trước khi áp dụng vào bản nháp. */
 export const processingPreviewSchema = z
   .object({
     job_id: z.guid(),

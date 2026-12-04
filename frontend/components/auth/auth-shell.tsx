@@ -13,6 +13,10 @@ interface AuthShellProps {
   children: ReactNode;
 }
 
+/**
+ * Khung trình bày dùng chung cho đăng ký, đăng nhập và khôi phục mật khẩu.
+ * Phần bố cục này không thay thế kiểm tra phiên hoặc quyền truy cập.
+ */
 export function AuthShell({ children }: AuthShellProps) {
   return (
     <div className="account-spread flex min-h-dvh w-full flex-col overflow-x-hidden bg-canvas">
@@ -44,6 +48,7 @@ export function AuthShell({ children }: AuthShellProps) {
   );
 }
 
+/** Hiển thị skeleton có thông báo hỗ trợ tiếp cận khi trạng thái xác thực chưa sẵn sàng. */
 export function AuthLoadingState() {
   const tA11y = useTranslations("accessibility");
   const tCommon = useTranslations("common");

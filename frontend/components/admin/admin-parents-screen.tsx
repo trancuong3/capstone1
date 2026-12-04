@@ -51,6 +51,7 @@ type ParentForm = AdminParentFormValues;
 
 const emptyForm: ParentForm = { display_name: "", email: "", phone: "" };
 
+/** Danh bạ quản trị phụ huynh với tìm kiếm, phân trang và thao tác tạo/khóa hồ sơ qua service. */
 export function AdminParentsScreen() {
   const { parents } = useAdminServices();
   const t = useTranslations("admin");
