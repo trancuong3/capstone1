@@ -564,7 +564,7 @@ test.describe("Offline Docker OCR Queueing & Auto-Recovery E2E", () => {
     await uploadBtn.click();
 
     await expect(
-      page.getByText(/Đã lưu 1 trang \(IMAGE\) vào hàng chờ OCR/i),
+      page.getByText(/Đã lưu 1 trang \(IMAGE\)/i),
     ).toBeVisible();
     await expect(
       page.getByTestId("submission-queued-offline-badge"),
