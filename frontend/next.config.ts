@@ -123,6 +123,22 @@ const isPlaywrightDev =
 const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR ?? ".next",
   allowedDevOrigins: ["127.0.0.1"],
+  webpack:
+    isPlaywrightDev && !process.env.TURBOPACK
+      ? (config) => {
+          // Ảnh chụp và báo cáo được ghi giữa các thao tác. Nếu theo dõi chúng,
+          // Webpack sẽ ghi lại manifest và các chunk ngay khi trình duyệt đang tải.
+          const ignored: RegExp = config.watchOptions.ignored;
+          config.watchOptions = {
+            ...config.watchOptions,
+            ignored: new RegExp(
+              `${ignored.source}|(?:^|/)(?:test-results|playwright-report)(?:/|$)`,
+              ignored.flags,
+            ),
+          };
+          return config;
+        }
+      : undefined,
   reactStrictMode: true,
   poweredByHeader: false,
   images: {

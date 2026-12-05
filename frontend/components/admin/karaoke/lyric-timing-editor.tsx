@@ -180,6 +180,10 @@ const TimingEditorForm = memo(function TimingEditorForm({
           ? {
               ...l,
               ...patch,
+              // Khi lời đổi, admin cần đánh dấu lại câu trên bản thu.
+              ...(patch.text !== undefined && patch.text !== l.text
+                ? { start_ms: null, end_ms: null }
+                : {}),
               ...(patch.text !== undefined && lyrics.format_version === 2
                 ? { syllables: splitSyllables(patch.text) }
                 : {}),
@@ -187,6 +191,25 @@ const TimingEditorForm = memo(function TimingEditorForm({
           : l,
       ),
     });
+  }
+  function moveLine(from: number, to: number) {
+    if (disabled || to < 0 || to >= lyrics.lines.length) return;
+    const lines = [...lyrics.lines];
+    // Đổi vị trí không suy ra được thời điểm của hai câu; giữ ID, xóa mốc cần căn lại.
+    const untime = (line: KaraokeLine): KaraokeLine => ({
+      ...line,
+      start_ms: null,
+      end_ms: null,
+      ...(line.syllables && {
+        syllables: line.syllables.map((unit) => ({
+          ...unit,
+          start_ms: null,
+          end_ms: null,
+        })),
+      }),
+    });
+    [lines[from], lines[to]] = [untime(lines[to]), untime(lines[from])];
+    onChange({ ...lyrics, lines });
   }
   const issues = timingIssues(lyrics.lines, duration);
   const pageCount = Math.max(
@@ -466,6 +489,26 @@ const TimingEditorForm = memo(function TimingEditorForm({
                     variant="destructive-outline"
                   >
                     {t("karaoke.lyricEditor.deleteLineBtn", { num })}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="compact"
+                    fullWidth={false}
+                    disabled={disabled || i === 0}
+                    onClick={() => moveLine(i, i - 1)}
+                    aria-label={`Đưa dòng ${num} lên`}
+                  >
+                    Lên
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="compact"
+                    fullWidth={false}
+                    disabled={disabled || i === lyrics.lines.length - 1}
+                    onClick={() => moveLine(i, i + 1)}
+                    aria-label={`Đưa dòng ${num} xuống`}
+                  >
+                    Xuống
                   </Button>
                 </div>
                 {lyrics.format_version === 2 && selectedId === item.id && (

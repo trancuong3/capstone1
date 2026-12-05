@@ -157,6 +157,7 @@ class SimplePublishRequest(Contract):
     draft_version_id: UUID
     rights_confirmed: StrictBool = False
     child_safe_confirmed: StrictBool = False
+    confirmed_listened: StrictBool = False
     title: str | None = Field(default=None, max_length=200)
     author: str | None = Field(default=None, max_length=200)
     min_grade: StrictInt | None = Field(default=None, ge=1, le=5)

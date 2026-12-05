@@ -6,6 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.diagnostic_logging import log_diagnostic
 from app.api.deps import get_db, require_admin_id
 from app.repositories.karaoke_repository import ConcurrentKaraokeUpdate, KaraokeRepository
 from app.schemas.karaoke import AdminDetail
@@ -40,8 +41,13 @@ async def get_karaoke_simple_import_service(db=Depends(get_db)):
     except (IntegrityError, ConcurrentKaraokeUpdate):
         await db.rollback()
         raise HTTPException(409, "Karaoke data changed; reload and try again") from None
-    except (SQLAlchemyError, ValidationError, ValueError):
+    except (SQLAlchemyError, ValidationError, ValueError) as exc:
+        # Chỉ ghi loại lỗi và SQLSTATE; tham số SQL có thể chứa lời bài hát hoặc thông tin người dùng.
+        log_diagnostic(logger, logging.ERROR, event="karaoke_import_failed",
+                       stage="database" if isinstance(exc, SQLAlchemyError) else "contract", exception=exc)
         await db.rollback()
+        if getattr(getattr(exc, "orig", None), "sqlstate", None) in {"42P01", "42703"}:
+            raise HTTPException(424, "Karaoke schema is incomplete") from None
         raise HTTPException(503, "Karaoke data is temporarily unavailable") from None
 
 

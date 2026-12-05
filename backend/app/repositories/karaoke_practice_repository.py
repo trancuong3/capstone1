@@ -15,7 +15,7 @@ from app.models.entertainment_v4 import (
     LearningSkillEvidence,
 )
 from app.models.karaoke import KaraokeSong, KaraokeSongVersion
-from app.models.profile import ChildProfile
+from app.models.profile import ChildProfile, Profile
 
 
 class KaraokePracticeTableUnavailable(Exception):
@@ -55,21 +55,23 @@ class KaraokePracticeRepository:
 
     # Điều kiện truy vấn gắn child_id với parent_id để không đọc lịch sử trẻ của tài khoản khác.
     async def get_child_for_parent(
-        self, parent_id: UUID, child_id: UUID
+        self, parent_id: UUID, child_id: UUID, *, lock: bool = False,
     ) -> ChildProfile | None:
-        return await self.db.scalar(
-            select(ChildProfile).where(
-                ChildProfile.Id == child_id,
-                ChildProfile.ParentId == parent_id,
-            )
+        query = select(ChildProfile).join(Profile, Profile.Id == ChildProfile.ParentId).where(
+            ChildProfile.Id == child_id, Profile.Id == parent_id, Profile.Role == "parent", Profile.Active == 1,
         )
+        # Giữ quyền sở hữu, lớp và trạng thái tài khoản ổn định suốt giao dịch ghi lượt luyện.
+        if lock:
+            query = query.with_for_update(read=True)
+        return await self.db.scalar(query)
 
     async def get_song_and_published_version(
-        self, song_id: UUID
+        self, song_id: UUID, *, lock: bool = False,
     ) -> tuple[KaraokeSong, KaraokeSongVersion | None] | None:
-        song = await self.db.scalar(
-            select(KaraokeSong).where(KaraokeSong.id == song_id)
-        )
+        query = select(KaraokeSong).where(KaraokeSong.id == song_id)
+        if lock:
+            query = query.with_for_update(read=True)
+        song = await self.db.scalar(query)
         if song is None:
             return None
         published = None

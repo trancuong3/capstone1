@@ -574,6 +574,28 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
                 self.assertEqual(repo.versions, {})
                 self.assertEqual(storage.objects, {})
 
+    def test_missing_schema_is_distinguished_from_other_database_failures(self):
+        from app.api.deps import get_db
+        from sqlalchemy.exc import ProgrammingError
+        from unittest.mock import MagicMock
+        app = FastAPI()
+        app.include_router(simple_import_router, prefix="/karaoke")
+        app.dependency_overrides[require_admin_id] = lambda: ADMIN
+        db = MagicMock()
+        db.rollback = AsyncMock()
+        app.dependency_overrides[get_db] = lambda: db
+        # Kiểm tra contract khi thiếu bảng/cột và giữ kín nội dung lỗi SQL gốc.
+        for code, expected in [("42P01", 424), ("42703", 424), ("08006", 503)]:
+            error = RuntimeError("private SQL diagnostic")
+            error.sqlstate = code
+            with patch.object(KaraokeSimpleImportService, "simple_import",
+                              new=AsyncMock(side_effect=ProgrammingError(None,None,error))):
+                res = TestClient(app).post("/karaoke/admin/songs/simple-import",
+                    files={"audio":("track.mp3",mp3_fixture(),"audio/mpeg")})
+            self.assertEqual(res.status_code, expected)
+            self.assertNotIn("private SQL diagnostic", res.text)
+        self.assertEqual(db.rollback.await_count,3)
+
     def test_simple_import_embedded_id3_cover_and_sylt_then_safe_publish(self):
         client, _, storage, _ = self._build_client()
         mp3_bytes = _mp3_with_id3(
@@ -619,6 +641,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
                 "draft_version_id": version_id,
                 "rights_confirmed": False,
                 "child_safe_confirmed": True,
+                "confirmed_listened": True,
                 "source_note": "Nhạc thiếu nhi dân gian",
                 "usage_note": "Giáo dục lớp 1-5",
             },
@@ -632,6 +655,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
                 "draft_version_id": version_id,
                 "rights_confirmed": True,
                 "child_safe_confirmed": False,
+                "confirmed_listened": True,
                 "source_note": "Nhạc thiếu nhi dân gian",
                 "usage_note": "Giáo dục lớp 1-5",
             },
@@ -646,13 +670,23 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
                 "draft_version_id": version_id,
                 "rights_confirmed": True,
                 "child_safe_confirmed": True,
+                "confirmed_listened": True,
                 "source_note": "",
                 "usage_note": "Giáo dục lớp 1-5",
             },
         )
         self.assertEqual(blocked_notes.status_code, 422)
 
-        # Publish MUST succeed when both confirmations + notes are provided!
+        # Thiếu xác nhận nghe phải dừng trước khi ghi metadata hoặc tăng revision.
+        for consent in ({}, {"confirmed_listened": False}):
+            blocked = client.post(f"/api/v1/karaoke/admin/songs/{song_id}/simple-publish", json={
+                "expected_revision": revision, "draft_version_id": version_id, "title": "Chưa duyệt",
+                "rights_confirmed": True, "child_safe_confirmed": True, **consent,
+            })
+            self.assertEqual(blocked.status_code, 422)
+            self.assertIn("listening", blocked.json()["detail"])
+
+        # Đủ các xác nhận, API có thể xuất bản ở đúng revision ban đầu.
         ok_pub = client.post(
             f"/api/v1/karaoke/admin/songs/{song_id}/simple-publish",
             json={
@@ -660,6 +694,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
                 "draft_version_id": version_id,
                 "rights_confirmed": True,
                 "child_safe_confirmed": True,
+                "confirmed_listened": True,
                 "source_note": "Nhạc thiếu nhi dân gian",
                 "usage_note": "Giáo dục lớp 1-5",
             },
@@ -701,13 +736,14 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
                 "draft_version_id": body["version_id"],
                 "rights_confirmed": True,
                 "child_safe_confirmed": True,
+                "confirmed_listened": True,
                 "source_note": "Beat nội bộ",
                 "usage_note": "Giáo dục lớp 1-5",
             },
         )
         self.assertEqual(blocked.status_code, 422)
 
-    def test_automatic_publication_requires_trusted_timing_notes_and_confirmations(self):
+    def test_upload_always_waits_for_listening_review_even_with_trusted_timing(self):
         client, _, _, _ = self._build_client(
             worker_online_probe=lambda: False, transcriber=_recognized_embedded_fixture,
         )
@@ -718,7 +754,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
                    "child_safe_confirmed": "true", "source_note": "Thư viện trường",
                    "usage_note": "Dùng cho lớp 1"}
         for audio, overrides, expected in [
-            (synced, {}, True),
+            (synced, {}, False),
             (synced, {"auto_publish": "false"}, False),
             (synced, {"rights_confirmed": "false"}, False),
             (synced, {"child_safe_confirmed": "false"}, False),
@@ -766,7 +802,12 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
                   "usage_note": "Lớp một", "audio_type": "INSTRUMENTAL_ONLY"},
         )
         self.assertEqual(first.status_code, 201, first.text)
-        self.assertTrue(first.json()["published"])
+        imported = first.json()
+        self.assertFalse(imported["published"])
+        published = client.post(f"/api/v1/karaoke/admin/songs/{imported['song_id']}/simple-publish",
+            json={"expected_revision": imported["revision"], "draft_version_id": imported["version_id"],
+                  "rights_confirmed": True, "child_safe_confirmed": True, "confirmed_listened": True})
+        self.assertEqual(published.status_code, 200, published.text)
         second = client.post(
             "/api/v1/karaoke/admin/songs/simple-import",
             files={"audio": ("unknown.mp3", audio, "audio/mpeg")},
@@ -791,7 +832,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
             frames=240, title="Con cò", sylt_entries=[("Con cò", 300), ("Đi chơi", 2600)]
         )
         for stage, expected_check in [
-            ("queue", "PROCESSING_UNAVAILABLE"), ("publish", "PUBLISH_UNAVAILABLE")
+            ("queue", "PROCESSING_UNAVAILABLE"), ("publish", "LYRICS_REVIEW_REQUIRED")
         ]:
             with self.subTest(stage=stage):
                 client, repo, _, service = self._build_client(
@@ -816,7 +857,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
                 self.assertFalse(body["ready_to_publish"])
                 self.assertEqual(body["song"]["draft"]["id"], body["version_id"])
                 self.assertIn(expected_check, body["missing_checks"])
-                self.assertEqual(publish.await_count, int(stage == "publish"))
+                publish.assert_not_awaited()
 
     def test_simple_import_groq_whisper_flags_low_confidence_for_review(self):
         async def fake_transcriber(audio_bytes, filename, duration_ms):
@@ -867,7 +908,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         )
         self.assertEqual(forbidden.status_code, 403)
 
-        # Admin plain text lyrics get evenly distributed timings + NEEDS_TIMING_CHECK flags.
+        # Lời TXT vào bản nháp chưa có mốc; mỗi câu phải qua bước căn timing.
         admin_client, _, _, _ = self._build_client(actor_id=ADMIN)
         resp = admin_client.post(
             "/api/v1/karaoke/admin/songs/simple-import",
@@ -878,6 +919,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         body = resp.json()
         self.assertEqual(body["lyrics_source"], "ADMIN_TEXT")
         self.assertEqual(body["lyrics_line_count"], 2)
+        self.assertTrue(all(line["start_ms"] is None and line["end_ms"] is None for line in body["song"]["draft"]["lyrics"]["lines"]))
         self.assertEqual(len(body["flagged_lines"]), 2)
         self.assertTrue(
             all(f["flag"] == "NEEDS_TIMING_CHECK" for f in body["flagged_lines"])

@@ -253,18 +253,22 @@ describe("karaoke wizard rendering and explicit workflow", () => {
       expect(service.create).not.toHaveBeenCalled();
     },
   );
-  it("falls back to manual on old-backend 404 without creating a draft", async () => {
-    const { service } = makeWizardFixture();
-    service.getProcessingCapabilities.mockRejectedValue(error(404));
-    render(
-      <KaraokeServicesProvider service={service}>
-        <KaraokeWorkspaceScreen />
-      </KaraokeServicesProvider>,
-    );
-    await screen.findByText(/Tự động tạo karaoke hiện chưa sẵn sàng/);
-    expect(service.startProcessing).not.toHaveBeenCalled();
-    expect(service.create).not.toHaveBeenCalled();
-  });
+  // Dịch vụ AI lỗi vẫn phải mở được editor thủ công.
+  it.each([0, 404, 500, 502, 503, 504])(
+    "opens manual editor on optional capabilities %s",
+    async (status) => {
+      const { service } = makeWizardFixture();
+      service.getProcessingCapabilities.mockRejectedValue(error(status));
+      render(
+        <KaraokeServicesProvider service={service}>
+          <KaraokeWorkspaceScreen />
+        </KaraokeServicesProvider>,
+      );
+      await screen.findByText(/Tự động tạo karaoke hiện chưa sẵn sàng/);
+      expect(service.startProcessing).not.toHaveBeenCalled();
+      expect(service.create).not.toHaveBeenCalled();
+    },
+  );
   it("does not clone a published song on GET/mount", async () => {
     const { service, setData, data } = makeWizardFixture();
     const published = data();

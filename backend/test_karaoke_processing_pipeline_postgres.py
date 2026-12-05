@@ -180,7 +180,7 @@ class ProcessingPipelinePostgresTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as blocked:
             await service.simple_publish(self.admin, self.song_id, SimplePublishRequest(
                 expected_revision=updated.revision, draft_version_id=updated.version_id,
-                rights_confirmed=True, child_safe_confirmed=True))
+                rights_confirmed=True, child_safe_confirmed=True, confirmed_listened=True))
         self.assertEqual(blocked.exception.status_code, 422)
         preview = await self.proc.preview_reference(self.admin, self.song_id)
         self.assertTrue(preview.reference_audio_url)
@@ -190,7 +190,7 @@ class ProcessingPipelinePostgresTests(unittest.IsolatedAsyncioTestCase):
             confirmed_listened=True, acknowledged_flag_ids=[flag.id for flag in finished.quality_flags]))
         published = await service.simple_publish(self.admin, self.song_id, SimplePublishRequest(
             expected_revision=reviewed.revision, draft_version_id=updated.version_id,
-            rights_confirmed=True, child_safe_confirmed=True))
+            rights_confirmed=True, child_safe_confirmed=True, confirmed_listened=True))
         playback = await self.service.playback(self.parent, self.song_id, self.child)
         self.assertEqual(playback.lyrics.model_dump(mode="json"), published.published.lyrics.model_dump(mode="json"))
         self.assertTrue((await service.imports.read(self.admin, key)).published)

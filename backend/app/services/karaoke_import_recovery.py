@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.models.karaoke import utcnow
 from app.schemas.karaoke import Lyrics
 from app.schemas.karaoke_processing import ProcessingStart
-from app.schemas.karaoke_simple_import import FlaggedLyricLine, SimpleImportResult, SimplePublishRequest
+from app.schemas.karaoke_simple_import import FlaggedLyricLine, SimpleImportResult
 from app.services.karaoke_service import content_issues
 
 
@@ -119,15 +119,8 @@ class KaraokeImportRecovery:
         song, draft = snapshot.song, snapshot.draft
         new_lyrics = None
         if action == "PUBLISH":
-            try:
-                await self.service.simple_publish(actor, song.id, SimplePublishRequest(
-                    expected_revision=song.revision, draft_version_id=draft.id,
-                    rights_confirmed=data["rights"], child_safe_confirmed=data["child_safe"],
-                ))
-            except HTTPException as error:
-                if error.status_code not in (409, 422):
-                    raise
-                data["guidance"] = "Đã lưu bản nháp. Hãy kiểm tra thông tin trước khi xuất bản."
+            # Receipt từ phiên bản cũ có thể còn PUBLISH. Để admin duyệt nháp hiện hành.
+            data["guidance"] = "Đã lưu bản nháp. Hãy nghe duyệt và chọn xuất bản."
         elif action == "WORKER":
             proc = self.service._processing_service()
             try:
@@ -180,13 +173,9 @@ class KaraokeImportRecovery:
                 state.draft.updated_at = utcnow()
                 await self.repo.bump(state.song, song.revision)
             continue_on_vocals = action == "TRANSCRIBE" and data["background"]
-            publish_verified = (action == "VERIFY" and data["trusted_timing"] and not data["flags"]
-                                and data["auto_publish"] and data["rights"] and data["child_safe"])
             if continue_on_vocals:
                 receipt.pending = "WORKER"
-            elif publish_verified:
-                receipt.pending = "PUBLISH"
             receipt.base_revision = state.song.revision
             receipt.data = data
-        if continue_on_vocals or publish_verified:
+        if continue_on_vocals:
             await self.finish(actor, key)

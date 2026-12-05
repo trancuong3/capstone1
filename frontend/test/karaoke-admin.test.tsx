@@ -132,14 +132,100 @@ describe("karaoke admin editor", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Tạo bản nháp" }));
     await waitFor(() =>
-      expect(replace).toHaveBeenCalledWith(`/admin/karaoke/${songId}/edit`),
+      expect(replace).toHaveBeenCalledWith(
+        `/admin/karaoke/${songId}/edit?mode=advanced`,
+      ),
     );
     expect(service.create).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Bé hát vui" }),
+      expect.objectContaining({
+        title: "Bé hát vui",
+        creation_request_id: expect.any(String),
+      }),
       expect.any(AbortSignal),
     );
     expect(service.get).not.toHaveBeenCalled();
   });
+  it("recovers the original create intent after a lost response and saves the edited title", async () => {
+    const service = makeService();
+    const created = songDetail();
+    created.draft!.title = "Bản đầu";
+    // Server đã tạo bài nhưng phản hồi đầu bị mất. Đổi nội dung với cùng khóa sẽ bị 409.
+    service.create
+      .mockRejectedValueOnce(new Error("lost response"))
+      .mockImplementation(async (body) => {
+        if (body.title !== "Bản đầu")
+          throw new Error("creation fingerprint changed");
+        return created;
+      });
+    render(
+      <KaraokeServicesProvider service={service}>
+        <KaraokeEditorScreen />
+      </KaraokeServicesProvider>,
+    );
+    const title = screen.getByLabelText("Tên bài hát");
+    const save = screen.getByRole("button", { name: "Tạo bản nháp" });
+    fireEvent.change(title, { target: { value: "Bản đầu" } });
+    fireEvent.click(save);
+    await screen.findByRole("alert");
+    fireEvent.change(title, { target: { value: "Tên đã sửa" } });
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith(
+        `/admin/karaoke/${songId}/edit?mode=advanced`,
+      ),
+    );
+    expect(service.create.mock.calls[1][0]).toEqual(
+      service.create.mock.calls[0][0],
+    );
+    expect(service.save).toHaveBeenCalledWith(
+      songId,
+      expect.objectContaining({
+        title: "Tên đã sửa",
+        expected_revision: created.revision,
+      }),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("retries the chosen file on the same manual draft when the first upload fails", async () => {
+    const service = makeService();
+    const empty = songDetail();
+    empty.draft!.has_audio = false;
+    empty.draft!.title = "";
+    service.create.mockResolvedValue(empty);
+    service.upload.mockRejectedValueOnce(new Error("storage unavailable"));
+    render(
+      <KaraokeServicesProvider service={service}>
+        <KaraokeEditorScreen />
+      </KaraokeServicesProvider>,
+    );
+    fireEvent.change(screen.getByLabelText("Loại nguồn âm thanh"), {
+      target: { value: "INSTRUMENTAL" },
+    });
+    const file = new File(["audio fixture"], "track.mp3", {
+      type: "audio/mpeg",
+    });
+    fireEvent.change(screen.getByLabelText("File nhạc MP3"), {
+      target: { files: [file] },
+    });
+    expect(service.create).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Tải nguồn đã chọn" }));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Tải nguồn đã chọn" }));
+    await waitFor(() => expect(service.upload).toHaveBeenCalledTimes(2));
+    expect(service.create).toHaveBeenCalledTimes(1);
+    expect(service.upload).toHaveBeenLastCalledWith(
+      songId,
+      "audio",
+      file,
+      expect.any(Number),
+      versionId,
+      expect.any(AbortSignal),
+      "INSTRUMENTAL",
+    );
+    expect(service.startProcessing).not.toHaveBeenCalled();
+  });
+
   it("keeps input on failure and blocks media uploads until edits are saved", async () => {
     const service = makeService();
     service.save.mockRejectedValueOnce(new Error("private SQL"));
@@ -239,6 +325,8 @@ describe("karaoke admin editor", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Phát nghe thử kiểm tra" }),
     );
+    expect(publish).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/Tôi đã nghe duyệt nguồn chính/));
     expect(publish).toBeEnabled();
     fireEvent.click(publish);
     fireEvent.click(
@@ -252,6 +340,7 @@ describe("karaoke admin editor", () => {
       1,
       versionId,
       expect.any(AbortSignal),
+      { confirmed_listened: true, confirmed_shared_timing: false },
     );
   });
   it("invalidates validation/review when lyrics change, not only metadata", async () => {
@@ -271,6 +360,7 @@ describe("karaoke admin editor", () => {
     fireEvent.change(screen.getByLabelText("Lời dòng 1"), {
       target: { value: "Lời mới" },
     });
+    expect(screen.getByLabelText("Bắt đầu dòng 1 (ms)")).toHaveValue(null);
     expect(screen.queryByText("Bản nháp hợp lệ")).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Xuất bản bài hát" }),
@@ -291,6 +381,7 @@ describe("karaoke admin editor", () => {
     fireEvent.change(screen.getByLabelText("File nhạc MP3"), {
       target: { files: [file] },
     });
+    fireEvent.click(screen.getByRole("button", { name: "Tải nguồn đã chọn" }));
     fireEvent.click(
       within(screen.getByRole("alertdialog")).getByRole("button", {
         name: "Hủy",
@@ -300,12 +391,13 @@ describe("karaoke admin editor", () => {
     fireEvent.change(screen.getByLabelText("File nhạc MP3"), {
       target: { files: [file] },
     });
+    fireEvent.click(screen.getByRole("button", { name: "Tải nguồn đã chọn" }));
     fireEvent.click(
       within(screen.getByRole("alertdialog")).getByRole("button", {
         name: "Thay nhạc",
       }),
     );
-    await screen.findByText(/Đã tải nhạc; các mốc/);
+    await screen.findByText(/Đã lưu nguồn âm thanh vào bản nháp/);
     expect(service.upload).toHaveBeenCalledWith(
       songId,
       "audio",
@@ -313,6 +405,7 @@ describe("karaoke admin editor", () => {
       1,
       versionId,
       expect.any(AbortSignal),
+      "VOCAL_GUIDE",
     );
     expect(screen.getByLabelText("Bắt đầu dòng 1 (ms)")).toHaveValue(null);
   });
@@ -489,6 +582,8 @@ describe("timing editor", () => {
     expect(result.lines[299]).toEqual({
       ...lyrics.lines[299],
       text: "Dòng cuối đã sửa",
+      start_ms: null,
+      end_ms: null,
     });
     expect(
       screen.getByRole("button", { name: "Thêm dòng lời" }),

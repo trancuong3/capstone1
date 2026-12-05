@@ -137,60 +137,35 @@ def _filter_lyrics_for_practice(
         and segment_end_ms is not None
         and segment_end_ms > segment_start_ms
     )
-    if isinstance(report_payload, dict):
-        raw_segments = report_payload.get("segments")
-        if isinstance(raw_segments, list) and raw_segments:
-            text_segments = [
-                seg
-                for seg in raw_segments
-                if isinstance(seg, dict)
-                and isinstance(seg.get("text"), str)
-                and seg["text"].strip()
-            ]
-            if text_segments:
-                has_per_segment_lyric_scores = any(
-                    _is_number(seg.get("lyrics_score")) for seg in text_segments
-                )
-                has_per_segment_status = any(
-                    isinstance(seg.get("status"), str) and seg["status"].strip()
-                    for seg in text_segments
-                )
-                selected_lines: list[dict[str, Any]] = []
-                for seg in text_segments:
-                    if has_segment_window:
-                        seg_start = seg.get("start_ms")
-                        seg_end = seg.get("end_ms")
-                        if _is_number(seg_start) and _is_number(seg_end):
-                            if seg_end <= segment_start_ms or seg_start >= segment_end_ms:  # type: ignore[operator]
-                                continue
-                    seg_score = seg.get("lyrics_score")
-                    if _is_number(seg_score):
-                        if seg_score < 60:
-                            continue
-                    elif has_per_segment_lyric_scores or has_per_segment_status:
-                        if seg.get("status") not in ("GREAT", "GOOD"):
-                            continue
-                    selected_lines.append({"text": seg["text"]})
-                return {"lines": selected_lines}
-
-    if not isinstance(published_lyrics, dict):
-        return {"lines": []}
-    lines = published_lyrics.get("lines")
+    lines = published_lyrics.get("lines", []) if isinstance(published_lyrics, dict) else []
     if not isinstance(lines, list):
         return {"lines": []}
-    if has_segment_window:
-        scoped: list[Any] = []
-        for line in lines:
-            if not isinstance(line, dict):
-                continue
-            start_ms = line.get("start_ms")
-            end_ms = line.get("end_ms")
-            if _is_number(start_ms) and _is_number(end_ms):
-                if end_ms <= segment_start_ms or start_ms >= segment_end_ms:  # type: ignore[operator]
-                    continue
-            scoped.append(line)
-        return {"lines": scoped}
-    return published_lyrics
+    # ID/thứ tự và mốc của bản phát hành là nguồn xác định câu đã luyện.
+    scoped = {}
+    for index, line in enumerate(lines):
+        if not isinstance(line, dict):
+            continue
+        start, end = line.get("start_ms"), line.get("end_ms")
+        if has_segment_window and not (
+            _is_number(start) and _is_number(end) and end > segment_start_ms and start < segment_end_ms
+        ):
+            continue
+        scoped[index] = line
+    segments = report_payload.get("segments") if isinstance(report_payload, dict) else None
+    if not isinstance(segments, list) or not segments:
+        return {"lines": list(scoped.values())}
+    selected = {}
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        index = segment.get("line_index")
+        line = scoped.get(index) if type(index) is int else None
+        if not line or (segment.get("line_id") is not None and segment["line_id"] != line.get("id")):
+            continue
+        score = segment.get("lyrics_score")
+        if (_is_number(score) and score >= 60) or (score is None and segment.get("status") in ("GOOD", "GREAT")):
+            selected[index] = line
+    return {"lines": list(selected.values())}
 
 
 class KaraokePracticeService:
@@ -231,8 +206,8 @@ class KaraokePracticeService:
             return []
 
     # Kiểm tra hồ sơ đang hoạt động, role parent và ParentId của trẻ trước khi truy cập lịch sử luyện.
-    async def _require_owned_child(self, parent_id: UUID, child_id: UUID):
-        child = await self.repository.get_child_for_parent(parent_id, child_id)
+    async def _require_owned_child(self, parent_id: UUID, child_id: UUID, *, lock: bool = False):
+        child = await self.repository.get_child_for_parent(parent_id, child_id, lock=lock)
         if child is None:
             raise HTTPException(
                 status_code=404,
@@ -247,15 +222,19 @@ class KaraokePracticeService:
         parent_id: UUID,
         payload: KaraokePracticeSessionCreate,
     ) -> KaraokePracticeSessionRead:
-        child = await self._require_owned_child(parent_id, payload.child_id)
-        song_bundle = await self.repository.get_song_and_published_version(payload.song_id)
+        child = await self._require_owned_child(parent_id, payload.child_id, lock=True)
+        song_bundle = await self.repository.get_song_and_published_version(payload.song_id, lock=True)
         if song_bundle is None:
             raise HTTPException(status_code=404, detail="Karaoke song not found")
         song, published = song_bundle
 
-        version_id = payload.song_version_id or (
-            published.id if published is not None else song.published_version_id
-        )
+        # Lượt luyện chỉ thuộc đúng bản đang phát hành cho lớp của bé. Kiểm tra trước khi ghi evidence.
+        if (song.status != "PUBLISHED" or published is None or published.state != "PUBLISHED"
+                or not published.min_grade <= child.Grade <= published.max_grade):
+            raise HTTPException(404, "Karaoke song not found")
+        if payload.song_version_id is not None and payload.song_version_id != published.id:
+            raise HTTPException(409, "Karaoke published version changed")
+        version_id = published.id
         session_id = uuid4()
         now = _utcnow()
 
@@ -282,20 +261,7 @@ class KaraokePracticeService:
         )
 
         evidence_rows: list[LearningSkillEvidence] = []
-        raw_matched_words = (
-            payload.report_payload.get("matched_difficult_words")
-            if isinstance(payload.report_payload, dict)
-            else None
-        )
-        matched_words: list[str] = (
-            [
-                str(w).strip()[:80]
-                for w in raw_matched_words
-                if isinstance(w, str) and str(w).strip()
-            ][:8]
-            if isinstance(raw_matched_words, list)
-            else []
-        )
+        practiced_words: list[str] = []
         difficulty = max(1, min(5, int(getattr(child, "Grade", 1) or 1)))
         if payload.scoring_mode != "INSUFFICIENT_EVIDENCE":
             evidence_type = (
@@ -304,7 +270,6 @@ class KaraokePracticeService:
                 and payload.practice_mode == "FULL_SONG"
                 else "ESTIMATED"
             )
-            practiced_words: list[str] = []
             if (
                 payload.practice_mode != "RHYTHM_TAP"
                 and payload.lyrics_score is not None
@@ -345,15 +310,6 @@ class KaraokePracticeService:
                 ),
                 ("lyric_delivery", payload.lyrics_score, 0.80),
             )
-            effective_words = list(practiced_words)
-            if (
-                not effective_words
-                and matched_words
-                and payload.practice_mode != "RHYTHM_TAP"
-                and payload.lyrics_score is not None
-                and payload.lyrics_score >= 55
-            ):
-                effective_words = list(matched_words)
             for skill_key, score_val, confidence in skill_entries:
                 if score_val is None:
                     continue
@@ -370,7 +326,7 @@ class KaraokePracticeService:
                         Confidence=confidence,
                         DifficultyLevel=difficulty,
                         PracticeWords=(
-                            list(effective_words)
+                            list(practiced_words)
                             if skill_key == "lyric_delivery"
                             else []
                         ),
@@ -379,7 +335,7 @@ class KaraokePracticeService:
                     )
                 )
             if (
-                effective_words
+                practiced_words
                 and payload.practice_mode != "RHYTHM_TAP"
                 and payload.lyrics_score is not None
             ):
@@ -395,7 +351,7 @@ class KaraokePracticeService:
                         ScoreNormalized=round(float(payload.lyrics_score) / 100.0, 4),
                         Confidence=0.80,
                         DifficultyLevel=difficulty,
-                        PracticeWords=list(effective_words),
+                        PracticeWords=list(practiced_words),
                         MetadataJson=dict(metadata_json),
                         CreatedAt=now,
                     )
@@ -405,11 +361,8 @@ class KaraokePracticeService:
             saved = await self.repository.create_practice_session(
                 session_row, evidence_rows
             )
-            vocal_words = matched_words or (
-                practiced_words if payload.scoring_mode != "INSUFFICIENT_EVIDENCE" else []
-            )
             if (
-                vocal_words
+                practiced_words
                 and payload.scoring_mode != "INSUFFICIENT_EVIDENCE"
                 and payload.practice_mode != "RHYTHM_TAP"
                 and payload.lyrics_score is not None
@@ -423,10 +376,10 @@ class KaraokePracticeService:
                     getattr(self.repository, "db", None),
                     child_id=payload.child_id,
                     parent_id=parent_id,
-                    words=vocal_words,
+                    words=practiced_words,
                     source_module="KARAOKE",
                     source_record_id=str(session_id),
-                    transcript_text=", ".join(vocal_words),
+                    transcript_text=", ".join(practiced_words),
                     confidence=0.80,
                     difficulty_level=difficulty,
                     recognition_source="BROWSER_SPEECH",
@@ -477,13 +430,13 @@ class KaraokePracticeService:
                 storage_ready=False,
             )
 
-    # Lấy dữ liệu nhạc tham chiếu hoặc mốc suy từ timing hợp lệ cho bài trẻ được phép luyện.
+    # Trả metadata nhịp/giai điệu của phiên bản đang phát hành cho tài khoản đủ quyền.
     async def get_musical_profile(self, song_id: UUID) -> MusicalProfileRead:
         song_bundle = await self.repository.get_song_and_published_version(song_id)
         if song_bundle is None:
             raise HTTPException(status_code=404, detail="Karaoke song not found")
         song, published = song_bundle
-        if song.status != "PUBLISHED" or published is None:
+        if song.status != "PUBLISHED" or published is None or published.state != "PUBLISHED":
             raise HTTPException(
                 status_code=404, detail="Published karaoke song not found"
             )

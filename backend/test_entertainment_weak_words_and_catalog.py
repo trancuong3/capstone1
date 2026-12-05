@@ -182,10 +182,12 @@ class EntertainmentWeakWordsAndCatalogTests(unittest.TestCase):
 
         repo = AsyncMock()
         repo.db = None
+        repo.list_difficult_words.return_value = ["lung linh"]
         repo.get_child_for_parent.return_value = type("Child", (), {"Id": child_id, "Grade": 2})()
         repo.get_song_and_published_version.return_value = (
             type("Song", (), {"id": song_id, "published_version_id": version_id, "status": "PUBLISHED"})(),
-            type("Ver", (), {"id": version_id})(),
+            type("Ver", (), {"id": version_id, "state": "PUBLISHED", "min_grade": 1, "max_grade": 5,
+                              "lyrics": {"lines": [{"text": "Sao lung linh"}]}})(),
         )
         repo.create_practice_session.side_effect = lambda row, _ev: row
 

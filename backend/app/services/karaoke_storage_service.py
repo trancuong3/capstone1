@@ -1,19 +1,32 @@
 """Private karaoke bucket adapter; never accepts legacy/external object URLs."""
+from functools import lru_cache
 import logging
 import re
-import httpx
 from urllib.parse import unquote, urlsplit
 
+import httpx
 from fastapi import HTTPException
+from storage3 import SyncStorageClient
 
-from app.database.config import SUPABASE_URL
-from app.database.supabase_client import get_supabase_admin_client
+from app.database.config import SUPABASE_ADMIN_KEY, SUPABASE_URL, supabase_admin_headers
+from app.diagnostic_logging import log_diagnostic
 
 logger = logging.getLogger(__name__)
 BUCKET = "viread-karaoke"
 URL_TTL = 3600
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _PATH = re.compile(rf"songs/({_UUID})/versions/{_UUID}/(?:audio/{_UUID}\.mp3|covers/{_UUID}\.webp)\Z")
+
+
+@lru_cache(maxsize=1)
+def _private_bucket(url: str, key: str):
+    # SDK Auth mặc định đưa cả khóa opaque vào Bearer. Storage dùng đúng header theo loại khóa.
+    # Tái dùng connection pool và từ chối chuyển hướng request mang khóa quản trị.
+    client = SyncStorageClient(
+        url.rstrip("/") + "/storage/v1/", supabase_admin_headers(key),
+        http_client=httpx.Client(timeout=30.0, follow_redirects=False),
+    )
+    return client.from_(BUCKET)
 
 
 # Lớp truy cập kho karaoke; dùng đường dẫn object và chỉ cấp URL ký khi cần phát.
@@ -27,10 +40,9 @@ class KaraokeStorage:
 
     @staticmethod
     def _bucket():
-        client = get_supabase_admin_client()
-        if client is None:
+        if not SUPABASE_URL or not SUPABASE_ADMIN_KEY:
             raise RuntimeError("Storage is not configured")
-        return client.storage.from_(BUCKET)
+        return _private_bucket(SUPABASE_URL, SUPABASE_ADMIN_KEY)
 
     def upload(self, path, song_id, data, content_type):
         self.validate_path(path, song_id)
@@ -38,8 +50,9 @@ class KaraokeStorage:
             self._bucket().upload(path, data, file_options={
                 "content-type": content_type, "upsert": "false",
             })
-        except Exception:
-            logger.warning("karaoke_storage_upload_failed")
+        except Exception as exc:
+            log_diagnostic(logger, logging.WARNING, event="karaoke_storage_upload_failed",
+                           stage="storage_upload", exception=exc)
             raise HTTPException(503, "Karaoke media could not be saved") from None
 
     def verify(self, path, song_id, expected_size=None):
@@ -62,8 +75,9 @@ class KaraokeStorage:
             expected_mime = "audio/mpeg" if path.endswith(".mp3") else "image/webp"
             if mime is not None and str(mime).split(";")[0].strip().lower() != expected_mime:
                 raise ValueError("Storage content type mismatch")
-        except Exception:
-            logger.warning("karaoke_storage_verification_failed")
+        except Exception as exc:
+            log_diagnostic(logger, logging.WARNING, event="karaoke_storage_verification_failed",
+                           stage="storage_verify", exception=exc)
             raise HTTPException(503, "Karaoke media is unavailable") from None
 
     # Ký URL có hạn sử dụng cho media đã được kiểm tra đường dẫn; không lưu URL này như dữ liệu lâu dài.
@@ -86,8 +100,9 @@ class KaraokeStorage:
                     or not url.query or url.fragment):
                 raise ValueError("Unexpected signed URL origin")
             return signed
-        except Exception:
-            logger.warning("karaoke_storage_sign_failed")
+        except Exception as exc:
+            log_diagnostic(logger, logging.WARNING, event="karaoke_storage_sign_failed",
+                           stage="storage_sign", exception=exc)
             raise HTTPException(503, "Karaoke media link is unavailable") from None
 
     def remove(self, path, song_id):

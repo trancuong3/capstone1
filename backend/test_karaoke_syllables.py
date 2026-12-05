@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from test_karaoke import ADMIN, PARENT, CHILD, MemoryRepository, MemoryStorage, lyrics, mp3_fixture
-from app.schemas.karaoke import DraftRequest, DraftWrite, Lyrics, RevisionRequest, SongCreate
+from app.schemas.karaoke import DraftRequest, DraftWrite, PublishRequest, Lyrics, RevisionRequest, SongCreate
 from app.services.karaoke_lyrics import timing_issues
 from app.services.karaoke_service import KaraokeService
 from app.api.deps import get_current_parent_id
@@ -120,13 +120,13 @@ class SyllableServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(validation.valid)
         self.assertEqual(str(next(i for i in validation.issues if i.syllable_id).syllable_id), data["lines"][0]["syllables"][1]["id"])
         with self.assertRaises(HTTPException) as caught:
-            await self.service.publish(ADMIN, self.song, self.request(saved))
+            await self.service.publish(ADMIN, self.song, PublishRequest(**self.request(saved).model_dump(), confirmed_listened=True))
         self.assertEqual(caught.exception.status_code, 422)
 
     async def test_publish_roundtrip_snapshot_expected_version_and_stale_writes(self):
         data = lyrics_v2()
         ready = await self.save(data)
-        published = await self.service.publish(ADMIN, self.song, self.request(ready))
+        published = await self.service.publish(ADMIN, self.song, PublishRequest(**self.request(ready).model_dump(), confirmed_listened=True))
         playback = await self.service.playback(PARENT, self.song, CHILD, published.published.id)
         self.assertEqual(playback.model_dump(mode="json")["lyrics"], data)
         self.assertNotIn("source_note", playback.model_dump())
@@ -142,7 +142,7 @@ class SyllableServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_replace_audio_clears_all_marks_preserving_v2_and_published_copy(self):
         data = lyrics_v2()
         saved = await self.save(data)
-        pub = await self.service.publish(ADMIN, self.song, self.request(saved))
+        pub = await self.service.publish(ADMIN, self.song, PublishRequest(**self.request(saved).model_dump(), confirmed_listened=True))
         draft = await self.service.draft(ADMIN, self.song, RevisionRequest(expected_revision=pub.revision))
         replaced = await self.service.upload(ADMIN, self.song, self.request(draft),
             UploadFile(file=BytesIO(mp3_fixture()), filename="replacement.mp3"))
@@ -189,7 +189,7 @@ class SyllableApiTests(unittest.TestCase):
             self.assertEqual(save.json()["draft"]["lyrics"], data)
             self.assertEqual(client.get(base + "/draft/preview").json()["lyrics"], data)
             self.assertTrue(client.get(base + "/draft/validation").json()["valid"])
-            pub = client.post(base + "/publish", json={**req, "expected_revision": 3})
+            pub = client.post(base + "/publish", json={**req, "expected_revision": 3, "confirmed_listened": True})
             self.assertEqual(pub.status_code, 200, pub.text)
             app.dependency_overrides[get_current_parent_id] = lambda: PARENT
             result = client.get(f"/karaoke/songs/{detail['song_id']}/playback?child_id={CHILD}")

@@ -1747,9 +1747,11 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
         const body = req.postDataJSON() as {
           rights_confirmed: boolean;
           child_safe_confirmed: boolean;
+          confirmed_listened: boolean;
         };
         expect(body.rights_confirmed).toBe(true);
         expect(body.child_safe_confirmed).toBe(true);
+        expect(body.confirmed_listened).toBe(true);
         await respondJson(route, {
           ...baseDetail,
           revision: 2,
@@ -1769,7 +1771,7 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
       await route.fallback();
     });
 
-  await page.goto("/admin/karaoke/new");
+  await page.goto("/admin/karaoke/new?mode=simple");
   await expect(
     page.getByRole("heading", { name: "Thêm nhanh 1 file MP3" }),
   ).toBeVisible();
@@ -1777,7 +1779,7 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   // Verify Advanced Mode toggle (switch to Advanced -> switch back to Simple)
   await page.getByRole("button", { name: "Chỉnh sửa nâng cao" }).click();
   await expect(
-    page.getByRole("heading", { name: "1. Thông tin bài hát" }),
+    page.getByRole("heading", { name: "Bước 1 · Thông tin và tải nhạc" }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "Quay lại Thêm nhanh 1 file MP3" })
@@ -1835,6 +1837,9 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   await rightsBox.check();
   await expect(publishBtn).toBeDisabled();
   await childSafeBox.check();
+  await expect(publishBtn).toBeDisabled();
+  // Quyền sử dụng và nội dung phù hợp vẫn cần bước nghe duyệt riêng trước khi xuất bản.
+  await page.getByRole("checkbox", { name: /Tôi đã nghe duyệt/ }).check();
   await expect(publishBtn).toBeEnabled();
 
   await publishBtn.click();

@@ -118,8 +118,29 @@ async def prepare_database():
                 await connection.execute(processing_sql)
                 await connection.execute("CREATE TABLE public.karaoke_processing_test_marker (fingerprint text NOT NULL)")
                 await connection.execute("INSERT INTO public.karaoke_processing_test_marker VALUES ($1)", processing_hash)
+        # Nạp cả hai migration đã từng cấp quyền đọc musical profile. Fixture chỉ dùng DB test có marker.
+        if not await connection.fetchval("SELECT to_regprocedure('auth.uid()')"):
+            await connection.execute("""
+                CREATE SCHEMA IF NOT EXISTS auth;
+                CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+                $$ SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+                GRANT USAGE ON SCHEMA auth TO authenticated;
+            """)
+        if not await connection.fetchval("SELECT to_regclass('public.karaoke_musical_profiles')"):
+            await connection.execute((MIGRATION.parent / "20261126130000_entertainment_v4_ecosystem.sql").read_text(encoding="utf-8"))
+        if not await connection.fetchval("""SELECT EXISTS (SELECT FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='karaoke_song_versions' AND column_name='melody_profile')"""):
+            await connection.execute((MIGRATION.parent / "20261128020000_karaoke_melody_profile.sql").read_text(encoding="utf-8"))
         receipt_schema = MIGRATION.parent / "20261203010000_karaoke_import_receipts.sql"
         await connection.execute(receipt_schema.read_text(encoding="utf-8"))
+        # Chỉ nâng cấp database loopback đã có marker của fixture.
+        if not await connection.fetchval("""SELECT EXISTS (SELECT FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='karaoke_song_versions' AND column_name='audio_layout')"""):
+            await connection.execute((MIGRATION.parent / "20261204020000_karaoke_manual_audio_layout.sql").read_text(encoding="utf-8"))
+        # Tái lập grants của hai migration hardening: hồ sơ tài khoản có SELECT, hồ sơ bé chỉ phía server.
+        await connection.execute("GRANT SELECT ON public.profiles TO authenticated")
+        await connection.execute("REVOKE ALL ON public.childprofiles FROM PUBLIC, authenticated, anon")
+        await connection.execute((MIGRATION.parent / "20261204030000_karaoke_profile_integrity.sql").read_text(encoding="utf-8"))
         _prepared = True
     finally:
         await connection.close()
@@ -187,10 +208,118 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
         ))
 
     async def publish(self, ready):
-        from app.schemas.karaoke import DraftRequest
-        return await self.service.publish(self.admin, self.song_id, DraftRequest(
-            expected_revision=ready.revision, draft_version_id=ready.draft.id,
+        from app.schemas.karaoke import PublishRequest
+        return await self.service.publish(self.admin, self.song_id, PublishRequest(
+            expected_revision=ready.revision, draft_version_id=ready.draft.id, confirmed_listened=True,
         ))
+
+    async def test_manual_source_roles_persist_and_only_reviewed_pair_is_signed(self):
+        from io import BytesIO
+        from fastapi import UploadFile
+        from app.schemas.karaoke import DraftRequest, PublishRequest
+        def req(detail):
+            return DraftRequest(expected_revision=detail.revision, draft_version_id=detail.draft.id)
+        def audio(frames):
+            return UploadFile(file=BytesIO(mp3_fixture(frames=frames)), filename="track.mp3")
+        beat = await self.service.upload(self.admin, self.song_id, req(self.detail), audio(240),
+                                         audio_role="INSTRUMENTAL")
+        saved = await self.service.save(self.admin, self.song_id, DraftWrite(**req(beat).model_dump(),
+            title=self.title, source_note="Fixture", usage_note="Test", lyrics=lyrics()))
+        pair = await self.service.upload(self.admin, self.song_id, req(saved), audio(220),
+                                         audio_role="VOCAL_GUIDE")
+        self.assertEqual(pair.draft.lyrics, saved.draft.lyrics)
+        self.assertEqual(pair.draft.audio_layout, "PAIR")
+        publish = PublishRequest(**req(pair).model_dump(), confirmed_listened=True)
+        first = await self.service.publish(self.admin, self.song_id, publish)
+        backing = await self.service.playback(self.parent, self.song_id, self.child)
+        self.assertEqual(backing.audio_role, "INSTRUMENTAL")
+        self.assertIsNone(backing.guide_url)
+        # Tạo nháp và nghe đối chiếu lại cho đúng revision; bản cũ vẫn phát được.
+        draft = await self.service.draft(self.admin, self.song_id, RevisionRequest(expected_revision=first.revision))
+        checked = PublishRequest(**req(draft).model_dump(), confirmed_listened=True, confirmed_shared_timing=True)
+        await self.service.publish(self.admin, self.song_id, checked)
+        both = await self.service.playback(self.parent, self.song_id, self.child)
+        self.assertIsNotNone(both.guide_url)
+        self.assertNotEqual(both.guide_url, both.audio_url)
+        self.assertNotEqual(both.guide_duration_ms, both.duration_ms)
+        self.assertEqual(both.lyrics.lines[0].id, saved.draft.lyrics.lines[0].id)
+
+    async def test_profile_and_practice_rls_on_complete_historical_schema(self):
+        published = await self.publish(await self.ready())
+        version = published.published.id
+        connection = await connect()
+        try:
+            async with connection.transaction():
+                # Chỉ chèn dữ liệu giả của ca test để kiểm đúng quyền SELECT của từng role.
+                await connection.execute("""INSERT INTO public.karaoke_musical_profiles
+                    (song_version_id, audio_type, source_method) VALUES ($1, 'UNKNOWN', 'LYRICS_TIMING')""", version)
+                await connection.execute("""INSERT INTO public.karaoke_practice_sessions
+                    (child_id, parent_id, song_id, song_version_id, practice_mode, scoring_mode)
+                    VALUES ($1, $2, $3, $4, 'FULL_SONG', 'RHYTHM_AND_LYRICS')""",
+                    self.child, self.parent, self.song_id, version)
+
+            async def visible(actor):
+                async with connection.transaction():
+                    await connection.execute("SET LOCAL ROLE authenticated")
+                    await connection.fetchval("SELECT set_config('request.jwt.claim.sub', $1, true)", str(actor))
+                    profiles = await connection.fetchval(
+                        "SELECT count(*) FROM public.karaoke_musical_profiles WHERE song_version_id=$1", version)
+                    sessions = await connection.fetchval(
+                        "SELECT count(*) FROM public.karaoke_practice_sessions WHERE song_id=$1", self.song_id)
+                    return profiles, sessions
+
+            self.assertFalse(await connection.fetchval(
+                "SELECT has_table_privilege('authenticated', 'public.childprofiles', 'SELECT')"))
+            self.assertEqual(await visible(self.parent), (1, 1))
+            await connection.execute("UPDATE public.childprofiles SET parentid=$1 WHERE id=$2", self.admin, self.child)
+            self.assertEqual(await visible(self.parent), (1, 0))
+            await connection.execute("UPDATE public.childprofiles SET parentid=$1 WHERE id=$2", self.parent, self.child)
+            self.assertEqual(await visible(self.admin), (1, 0))
+            self.assertEqual(await visible(uuid4()), (0, 0))
+            await connection.execute("UPDATE public.profiles SET active=0 WHERE id=$1", self.parent)
+            self.assertEqual(await visible(self.parent), (0, 0))
+            from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
+            async with self.sessions() as session:
+                practice = KaraokePracticeRepository(session)
+                self.assertIsNone(await practice.get_child_for_parent(self.parent, self.child, lock=True))
+            await connection.execute("UPDATE public.karaoke_songs SET status='HIDDEN' WHERE id=$1", self.song_id)
+            self.assertEqual(await visible(self.admin), (0, 0))
+        finally:
+            await connection.close()
+
+    async def test_changing_lyrics_clears_only_draft_analysis(self):
+        published = await self.publish(await self.ready())
+        draft = await self.service.draft(self.admin, self.song_id, RevisionRequest(expected_revision=published.revision))
+        versions = [draft.draft.id, published.published.id]
+        c = await connect()
+        try:
+            for version_id in versions:
+                await c.execute("""UPDATE public.karaoke_song_versions SET melody_profile='{}' WHERE id=$1""", version_id)
+                await c.execute("""INSERT INTO public.karaoke_musical_profiles (song_version_id)
+                                VALUES ($1) ON CONFLICT DO NOTHING""", version_id)
+            # Lưu lại lời ở nháp, giữ nguyên phiên bản đang phục vụ cho bé.
+            saved = await self.service.save(self.admin, self.song_id, DraftWrite(
+                expected_revision=draft.revision, draft_version_id=draft.draft.id, title=self.title,
+                source_note="Fixture", usage_note="Test", lyrics=lyrics()))
+            for version_id, retained in zip(versions, (False, True)):
+                self.assertEqual(await c.fetchval(
+                    "SELECT melody_profile IS NOT NULL FROM public.karaoke_song_versions WHERE id=$1", version_id), retained)
+                self.assertEqual(await c.fetchval(
+                    "SELECT EXISTS(SELECT FROM public.karaoke_musical_profiles WHERE song_version_id=$1)", version_id), retained)
+            from app.services.karaoke_simple_import_service import KaraokeSimpleImportService
+            importer = KaraokeSimpleImportService(self.service.repository, self.service.storage)
+            for revision, stored in ((draft.revision, False), (saved.revision, True)):
+                await importer._save_musical_profile_best_effort(
+                    song_id=self.song_id, expected_revision=revision, version_id=draft.draft.id,
+                    audio_type="UNKNOWN", bpm=None, lyrics_source="ADMIN_TEXT", duration_ms=saved.draft.duration_ms,
+                    has_cover=False, flagged_count=0, requires_lyrics_input=False,
+                    lyrics_dict=saved.draft.lyrics.model_dump(mode="json"),
+                )
+                self.assertEqual(await c.fetchval(
+                    "SELECT EXISTS(SELECT FROM public.karaoke_musical_profiles WHERE song_version_id=$1)",
+                    draft.draft.id), stored)
+        finally:
+            await c.close()
 
     async def test_migration_schema_private_bucket_and_rls_against_legacy_policy(self):
         connection = await connect()
@@ -200,7 +329,11 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
                     "SELECT has_table_privilege($1, 'public.karaoke_import_receipts', 'SELECT,INSERT,UPDATE,DELETE')", role))
             for model in (KaraokeSong, KaraokeSongVersion, KaraokeImportReceipt):
                 columns = await connection.fetch("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1", model.__tablename__)
-                self.assertEqual({r["column_name"] for r in columns}, {c.name for c in model.__table__.columns})
+                expected = {c.name for c in model.__table__.columns}
+                if model is KaraokeSongVersion:
+                    # Cột giai điệu tùy chọn được practice repository đọc/ghi bằng SQL riêng.
+                    expected.add("melody_profile")
+                self.assertEqual({r["column_name"] for r in columns}, expected)
                 enabled = await connection.fetchval("SELECT relrowsecurity FROM pg_class WHERE oid=$1::regclass", "public." + model.__tablename__)
                 self.assertTrue(enabled)
                 self.assertFalse(await connection.fetchval("SELECT has_table_privilege('authenticated', $1, 'SELECT')", "public." + model.__tablename__))

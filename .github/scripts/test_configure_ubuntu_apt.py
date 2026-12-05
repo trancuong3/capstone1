@@ -1,6 +1,7 @@
 """Local regression coverage; never accesses the host's APT or network."""
 
 from pathlib import Path
+from subprocess import CalledProcessError
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -8,7 +9,7 @@ from urllib.error import URLError
 
 from configure_ubuntu_apt import (
     ARCHIVE, ARCHIVE_MIRRORS, NETWORK_OPTIONS, SECURITY,
-    configure, direct_archives, probe_release, select_archive,
+    configure, direct_archives, install_packages, probe_release, select_archive,
 )
 
 
@@ -112,6 +113,47 @@ class ConfigureUbuntuAptTests(unittest.TestCase):
         probe = MagicMock()
         self.assertEqual(select_archive("noble", probe), ARCHIVE_MIRRORS[0])
         self.assertEqual(probe.call_count, 4)
+
+    def test_install_refreshes_indexes_on_next_mirror_after_download_failure(self):
+        primary, fallback, _ = ARCHIVE_MIRRORS
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            sources = root / "sources.list"
+            sources.write_text(f"deb {ARCHIVE} noble main\n", encoding="utf-8")
+            attempts = []
+
+            def run(command, *, env, check):
+                mirror = sources.read_text(encoding="utf-8").split()[1]
+                action = command[4]
+                attempts.append((mirror, action))
+                self.assertTrue(check)
+                self.assertEqual(env["DEBIAN_FRONTEND"], "noninteractive")
+                if action == "install":
+                    self.assertEqual(command[5:], ["-y", "--no-install-recommends", "tesseract-ocr-vie"])
+                    if mirror == primary:
+                        raise CalledProcessError(100, command)
+
+            with (
+                patch("configure_ubuntu_apt.available_archives", return_value=iter(ARCHIVE_MIRRORS)),
+                patch("configure_ubuntu_apt.subprocess.run", side_effect=run),
+            ):
+                install_packages(root, "noble", ["tesseract-ocr-vie"])
+            self.assertEqual(attempts, [
+                (primary, "update"), (primary, "install"),
+                (fallback, "update"), (fallback, "install"),
+            ])
+
+    def test_install_fails_closed_if_each_mirror_update_fails(self):
+        with (
+            patch("configure_ubuntu_apt.available_archives", return_value=iter(ARCHIVE_MIRRORS)),
+            patch("configure_ubuntu_apt.configure") as configure_archive,
+            patch("configure_ubuntu_apt.subprocess.run", side_effect=CalledProcessError(100, "apt-get update")) as run,
+        ):
+            with self.assertRaisesRegex(SystemExit, "Unable to install required Ubuntu packages"):
+                install_packages(Path("/unused"), "noble", ["tesseract-ocr-vie"])
+        self.assertEqual(configure_archive.call_count, len(ARCHIVE_MIRRORS))
+        self.assertEqual(run.call_count, len(ARCHIVE_MIRRORS))
+        self.assertTrue(all(call.args[0][-1] == "update" for call in run.call_args_list))
 
     def test_start_index_rotates_preferred_mirror_order(self):
         probe = MagicMock()
