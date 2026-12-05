@@ -14,13 +14,16 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import asyncpg
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.api.deps import get_current_parent_id, get_db
+from app.api.routes.karaoke import router as karaoke_router
 from app.models.karaoke import KaraokeImportReceipt, KaraokeSong, KaraokeSongVersion
 from app.models.profile import ChildProfile, Profile
 from app.repositories.karaoke_repository import KaraokeRepository
@@ -384,6 +387,56 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(old.audio_path, self.storage.objects)
         await self.service.visibility(self.admin, self.song_id, VisibilityRequest(expected_revision=second.revision, visible=False))
         self.assertEqual((await self.service.catalog(self.parent, self.child, search=self.title)).total, 0)
+
+    async def test_parent_library_and_playback_before_audio_layout_migration(self):
+        published = await self.publish(await self.ready())
+
+        async with self.engine.connect() as connection:
+            # Bảng tạm chỉ thuộc kết nối này, mô phỏng schema production trước migration.
+            await connection.exec_driver_sql(
+                "CREATE TEMP TABLE karaoke_song_versions AS "
+                "SELECT * FROM public.karaoke_song_versions WHERE song_id = $1",
+                (self.song_id,),
+            )
+            await connection.exec_driver_sql(
+                "ALTER TABLE pg_temp.karaoke_song_versions DROP COLUMN audio_layout",
+            )
+            await connection.commit()
+
+            async with self.sessions(bind=connection) as db:
+                storage = TestStorage(db)
+                storage.objects.update(self.storage.objects)
+
+                async def test_db():
+                    yield db
+
+                app = FastAPI()
+                app.include_router(karaoke_router, prefix="/karaoke")
+                app.dependency_overrides[get_current_parent_id] = lambda: self.parent
+                app.dependency_overrides[get_db] = test_db
+
+                with patch("app.services.karaoke_service.KaraokeStorage", return_value=storage):
+                    async with AsyncClient(
+                        transport=ASGITransport(app=app), base_url="http://testserver",
+                    ) as client:
+                        params = {"child_id": str(self.child), "search": self.title}
+                        catalog = await client.get("/karaoke/songs", params=params)
+                        playback = await client.get(
+                            f"/karaoke/songs/{self.song_id}/playback",
+                            params={
+                                "child_id": str(self.child),
+                                "expected_version_id": str(published.published.id),
+                            },
+                        )
+
+        self.assertEqual(catalog.status_code, 200, catalog.text)
+        self.assertEqual(catalog.json()["total"], 1)
+        self.assertEqual(catalog.json()["items"][0]["version_id"], str(published.published.id))
+        self.assertEqual(playback.status_code, 200, playback.text)
+        self.assertEqual(playback.json()["version_id"], str(published.published.id))
+        self.assertIsNone(playback.json()["audio_role"])
+        self.assertIsNone(playback.json()["guide_url"])
+        self.assertIn("viread-karaoke", playback.json()["audio_url"])
 
     async def test_two_connections_only_one_stale_revision_writer_succeeds(self):
         async def write(title):

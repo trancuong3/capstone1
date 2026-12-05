@@ -149,8 +149,8 @@ class KaraokeService:
 
     # Đọc trạng thái bài và đối chiếu revision/bản nháp của client trước khi sửa.
     # Trả 409 khi dữ liệu đã đổi để tránh ghi đè thay đổi của một phiên khác.
-    async def _state(self, song_id, request=None, *, lock=False):
-        state = await self.repository.state(song_id, lock=lock)
+    async def _state(self, song_id, request=None, *, lock=False, published_only=False):
+        state = await self.repository.state(song_id, lock=lock, published_only=published_only)
         if state is None:
             raise HTTPException(404, "Karaoke song not found")
         if request is not None:
@@ -686,7 +686,7 @@ class KaraokeService:
     async def playback(self, actor_id, song_id, child_id, expected_version_id=None):
         async with self.repository.read():
             grade = await self._grade(actor_id, child_id)
-            state = await self._state(song_id)
+            state = await self._state(song_id, published_only=True)
             version = state.published
             if (state.song.status != "PUBLISHED" or version is None
                     or version.state != "PUBLISHED" or not version.min_grade <= grade <= version.max_grade):
