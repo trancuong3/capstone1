@@ -912,6 +912,7 @@ class TestDashboardSummarySignedUrlCacheAndLightStartup(unittest.TestCase):
             Id=parent_id,
             DisplayName="Mẹ An",
             Role="parent",
+            Active=1,
             CreatedAt=now,
             ContactPhone=None,
             AvatarPath=f"profiles/{parent_id}/avatar/p.png",

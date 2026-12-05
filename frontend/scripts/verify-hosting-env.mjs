@@ -138,6 +138,23 @@ export function verifyHostingEnvironment(env = process.env) {
     );
   }
 
+  // Dừng build nếu callback production không thể chọn origin tin cậy để đổi mã PKCE.
+  if (env.VERCEL_ENV === "production") {
+    const callbackOrigins = [
+      env.NEXT_PUBLIC_SITE_URL,
+      ...(env.VIREAD_ALLOWED_CALLBACK_ORIGINS ?? "").split(","),
+    ]
+      .map((origin) => origin?.trim())
+      .filter(Boolean);
+    if (callbackOrigins.length === 0) {
+      throw new Error(
+        "NEXT_PUBLIC_SITE_URL or VIREAD_ALLOWED_CALLBACK_ORIGINS is required for production callbacks",
+      );
+    }
+    for (const origin of callbackOrigins)
+      publicHttpsOrigin("Auth callback origin", origin);
+  }
+
   // Return only nonsecret origins; never serialize a key to CI output.
   return { supabaseUrl, apiUrl };
 }

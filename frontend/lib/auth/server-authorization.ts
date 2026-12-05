@@ -4,14 +4,12 @@ import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { readProfileRole } from "@/lib/auth/profile-role";
 import { readPlaywrightAuthFixture } from "@/lib/auth/playwright-auth-fixture";
 import { buildLoginRedirectPath, getRoleHome } from "@/lib/auth/route-policy";
 import {
   computeSupabaseAuthCookieFingerprint,
-  readProfileRole,
   verifySsrAuthHeader,
-  verifySsrRoleCacheCookie,
-  VIREAD_ROLE_CACHE_COOKIE,
   VIREAD_SSR_AUTH_HEADER,
 } from "@/lib/auth/ssr-auth-cache";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
@@ -69,16 +67,7 @@ export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
     subject = claimsSubject;
   }
 
-  const cachedRole = verifySsrRoleCacheCookie(
-    cookieStore.get(VIREAD_ROLE_CACHE_COOKIE)?.value,
-    subject,
-    cookieHash,
-  );
-  // Chỉ tái sử dụng role sau khi xác minh chữ ký, hạn cache và liên kết với cookie hiện tại.
-  if (cachedRole) {
-    return { id: subject, role: cachedRole };
-  }
-
+  // Thiếu bàn giao quyền của request này thì phải đọc lại hồ sơ từ database.
   const client = supabase ?? (await createServerSupabaseClient());
   const { data: profile, error: profileError } = await client
     .from("profiles")

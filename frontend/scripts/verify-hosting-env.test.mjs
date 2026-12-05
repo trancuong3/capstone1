@@ -172,3 +172,22 @@ test("rejects a preview build with unconfigured environment", () => {
     /NEXT_PUBLIC_SUPABASE_URL/,
   );
 });
+
+test("production requires explicit HTTPS callback origins before publishing", () => {
+  const env = { ...allowed, VERCEL_ENV: "production" };
+  assert.throws(() => verifyHostingEnvironment(env), /NEXT_PUBLIC_SITE_URL/);
+  assert.throws(
+    () =>
+      verifyHostingEnvironment({
+        ...env,
+        NEXT_PUBLIC_SITE_URL: "http://localhost",
+      }),
+    /HTTPS origin/,
+  );
+  assert.doesNotThrow(() =>
+    verifyHostingEnvironment({
+      ...env,
+      VIREAD_ALLOWED_CALLBACK_ORIGINS: "https://viread.vercel.app",
+    }),
+  );
+});

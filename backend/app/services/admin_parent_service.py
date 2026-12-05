@@ -182,11 +182,9 @@ class AdminParentService:
         except SupabaseAuthProviderError as error:
             raise AdminParentProviderOperationError() from error
 
-        # The Auth trigger in the existing migration creates public.profiles with
-        # role='parent'. Never insert a second profile from this service.
+        # Trigger tạo đúng một profile parent cùng ID với tài khoản vừa được mời.
         try:
-            # The trigger creates the profile, and this explicit update ensures the
-            # authoritative active flag is set for the successful Admin Create flow.
+            # Chỉ hoàn tất lời mời sau khi DB xác nhận profile hoạt động. Nếu lỗi, thu hồi lời mời.
             activated = await self.repository.activate_parent(parent_id)
             parent = (
                 await self.repository.get_parent_detail(parent_id)

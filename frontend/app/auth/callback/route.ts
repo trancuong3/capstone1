@@ -5,9 +5,20 @@ import {
   isSafeRelativeNextCandidate,
   sanitizeNextPath,
 } from "@/lib/auth/route-policy";
+import { readProfileRole } from "@/lib/auth/profile-role";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const maxDuration = 30;
+
+// Callback có thể đặt cookie phiên hoặc chứa mã dùng một lần.
+function callbackRedirect(url: URL | string) {
+  return NextResponse.redirect(url, {
+    headers: {
+      "Cache-Control": "private, no-store",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
 
 const SAFE_HOST_HEADER_RE = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
 
@@ -17,6 +28,13 @@ function parseConfiguredOrigin(raw: string | undefined): string | null {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (
+      parsed.username ||
+      parsed.password ||
+      (process.env.NODE_ENV === "production" && parsed.protocol !== "https:")
+    ) {
       return null;
     }
     return parsed.origin;
@@ -91,7 +109,7 @@ function resolveVercelPreviewOrigins(): string[] {
 }
 
 /** Xác định domain callback từ cấu hình và danh sách cho phép khi chạy sau reverse proxy. */
-function resolvePublicOrigin(request: NextRequest): string {
+function resolvePublicOrigin(request: NextRequest): string | null {
   const configuredSiteOrigin = parseConfiguredOrigin(
     process.env.NEXT_PUBLIC_SITE_URL,
   );
@@ -129,18 +147,22 @@ function resolvePublicOrigin(request: NextRequest): string {
     const candidateOrigin = `${proto}://${rawHost}`;
     if (
       allowedOrigins.has(candidateOrigin) ||
-      (allowedOrigins.size === 0 &&
+      (process.env.NODE_ENV !== "production" &&
+        allowedOrigins.size === 0 &&
         (candidateOrigin === requestOrigin ||
-          isLoopbackOrPrivateLanHost(rawHost))) ||
-      (!configuredSiteOrigin &&
-        previewOrigins.length === 0 &&
-        isLoopbackOrPrivateLanHost(rawHost))
+          isLoopbackOrPrivateLanHost(rawHost)))
     ) {
       return candidateOrigin;
     }
   }
 
-  return configuredSiteOrigin ?? previewOrigins[0] ?? requestOrigin;
+  if (allowedOrigins.has(requestOrigin)) return requestOrigin;
+  return (
+    configuredSiteOrigin ??
+    previewOrigins[0] ??
+    extraAllowedOrigins[0] ??
+    (process.env.NODE_ENV === "production" ? null : requestOrigin)
+  );
 }
 
 function readRequestedNext(request: NextRequest): string | null {
@@ -158,17 +180,17 @@ function readRequestedNext(request: NextRequest): string | null {
 }
 
 function redirectToLogin(
-  request: NextRequest,
+  origin: string,
   oauthError: "email_required" | "oauth_failed",
   requestedNext: string | null,
 ) {
-  const url = new URL("/login", resolvePublicOrigin(request));
+  const url = new URL("/login", origin);
   url.searchParams.set("oauth_error", oauthError);
   const safeNext = isSafeRelativeNextCandidate(requestedNext);
   if (safeNext) {
     url.searchParams.set("next", safeNext);
   }
-  const response = NextResponse.redirect(url);
+  const response = callbackRedirect(url);
   response.cookies.delete(AUTH_NEXT_COOKIE);
   return response;
 }
@@ -188,6 +210,13 @@ async function signOutQuietly(
  * Với Android, chuyển mã về WebView giữ PKCE verifier trước khi thực hiện đổi mã.
  */
 export async function GET(request: NextRequest) {
+  const origin = resolvePublicOrigin(request);
+  // Thiếu origin tin cậy thì dừng trước khi đổi mã PKCE hoặc ghi cookie.
+  if (!origin)
+    return new NextResponse(null, {
+      status: 503,
+      headers: { "Cache-Control": "private, no-store" },
+    });
   const code = request.nextUrl.searchParams.get("code");
   const providerError = request.nextUrl.searchParams.get("error");
   const appShell = request.nextUrl.searchParams.get("app_shell");
@@ -209,7 +238,7 @@ export async function GET(request: NextRequest) {
     if (safeNext) {
       deepLinkParams.set("next", safeNext);
     }
-    return NextResponse.redirect(
+    return callbackRedirect(
       `viread://auth/callback?${deepLinkParams.toString()}`,
     );
   }
@@ -217,7 +246,7 @@ export async function GET(request: NextRequest) {
   // Nhà cung cấp có thể trả lỗi thay vì mã OAuth.
   // Chỉ đưa mã lỗi an toàn ra giao diện, không phản chiếu nguyên nội dung lỗi bên ngoài.
   if (providerError || !code) {
-    return redirectToLogin(request, "oauth_failed", requestedNext);
+    return redirectToLogin(origin, "oauth_failed", requestedNext);
   }
 
   let supabase: Awaited<ReturnType<typeof createServerSupabaseClient>> | null =
@@ -230,7 +259,7 @@ export async function GET(request: NextRequest) {
 
     if (exchangeError) {
       await signOutQuietly(supabase);
-      return redirectToLogin(request, "oauth_failed", requestedNext);
+      return redirectToLogin(origin, "oauth_failed", requestedNext);
     }
 
     const { data: userData, error: userError } = await supabase.auth.getUser();
@@ -240,7 +269,7 @@ export async function GET(request: NextRequest) {
     // Không giữ phiên chưa đủ thông tin tài khoản ứng dụng yêu cầu.
     if (!userData.user || userError || !email) {
       await signOutQuietly(supabase);
-      return redirectToLogin(request, "email_required", requestedNext);
+      return redirectToLogin(origin, "email_required", requestedNext);
     }
 
     // Lấy quyền từ hồ sơ đang hoạt động trong database, không dùng metadata của nhà cung cấp.
@@ -250,31 +279,21 @@ export async function GET(request: NextRequest) {
       .eq("id", userData.user.id)
       .maybeSingle();
 
-    const isInactive =
-      profile !== null &&
-      typeof profile === "object" &&
-      "active" in profile &&
-      (profile.active === 0 || profile.active === false);
-    const role =
-      !isInactive && (profile?.role === "parent" || profile?.role === "admin")
-        ? profile.role
-        : null;
+    const role = readProfileRole(profile);
 
     if (profileError || !role) {
       await signOutQuietly(supabase);
-      return redirectToLogin(request, "oauth_failed", requestedNext);
+      return redirectToLogin(origin, "oauth_failed", requestedNext);
     }
 
     const destination = sanitizeNextPath(requestedNext, role);
-    const response = NextResponse.redirect(
-      new URL(destination, resolvePublicOrigin(request)),
-    );
+    const response = callbackRedirect(new URL(destination, origin));
     response.cookies.delete(AUTH_NEXT_COOKIE);
     return response;
   } catch {
     if (supabase) {
       await signOutQuietly(supabase);
     }
-    return redirectToLogin(request, "oauth_failed", requestedNext);
+    return redirectToLogin(origin, "oauth_failed", requestedNext);
   }
 }

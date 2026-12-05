@@ -17,16 +17,13 @@ vi.mock("next/headers", () => ({
 
 import { cookies, headers } from "next/headers";
 
+import { readProfileRole } from "@/lib/auth/profile-role";
 import { getAppIdentity } from "@/lib/auth/server-authorization";
 import {
   computeSupabaseAuthCookieFingerprint,
-  ROLE_CACHE_MAX_AGE_SECONDS,
-  ROLE_CACHE_TTL_MS,
   signSsrAuthHeader,
-  signSsrRoleCacheCookie,
   stripUntrustedSsrAuthHeaders,
   verifySsrAuthHeader,
-  verifySsrRoleCacheCookie,
   VIREAD_ROLE_CACHE_COOKIE,
   VIREAD_SSR_AUTH_HEADER,
 } from "@/lib/auth/ssr-auth-cache";
@@ -38,6 +35,14 @@ describe("SSR auth cache and proxy handoff", () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
   });
+
+  // Chỉ hồ sơ có trạng thái hoạt động rõ ràng mới được dùng để phân quyền.
+  it.each([undefined, null, 0, false, 2, "1"])(
+    "rejects profile status %s",
+    (active) => {
+      expect(readProfileRole({ role: "admin", active })).toBeNull();
+    },
+  );
 
   it("strips unsigned or client-forged x-viread headers before downstream verification", () => {
     const incoming = new Headers({
@@ -56,53 +61,27 @@ describe("SSR auth cache and proxy handoff", () => {
     expect(cleaned.get("accept")).toBe("text/html");
   });
 
-  it("invalidates signed role cookies on tampering, expiry, user change, or cookie change", () => {
-    const cookieHash = computeSupabaseAuthCookieFingerprint([
-      { name: "sb-proj-auth-token", value: "token-a" },
+  it("binds SSR handoff to the cookie and its short expiry", () => {
+    const fingerprint = computeSupabaseAuthCookieFingerprint([
+      { name: "sb-proj-auth-token", value: "session-a" },
     ]);
-    const signed = signSsrRoleCacheCookie({
+    const header = signSsrAuthHeader({
       userId: "user-1",
       role: "parent",
-      cookieHash,
-      now: 1_000,
+      cookieHash: fingerprint,
+      now: 1000,
     });
-
-    expect(
-      verifySsrRoleCacheCookie(
-        signed,
-        "user-1",
-        cookieHash,
-        1_000 + ROLE_CACHE_TTL_MS - 1,
-      ),
-    ).toBe("parent");
-    // Tampered payload/signature rejected
-    expect(
-      verifySsrRoleCacheCookie(`${signed}x`, "user-1", cookieHash, 5_000),
-    ).toBeNull();
-    // Expired TTL rejected
-    expect(
-      verifySsrRoleCacheCookie(
-        signed,
-        "user-1",
-        cookieHash,
-        1_000 + ROLE_CACHE_TTL_MS,
-      ),
-    ).toBeNull();
-    // Different user rejected
-    expect(
-      verifySsrRoleCacheCookie(signed, "user-2", cookieHash, 5_000),
-    ).toBeNull();
-    // Cookie fingerprint change (logout / account switch) rejected
-    const switchedHash = computeSupabaseAuthCookieFingerprint([
-      { name: "sb-proj-auth-token", value: "token-b" },
-    ]);
-    expect(
-      verifySsrRoleCacheCookie(signed, "user-1", switchedHash, 5_000),
-    ).toBeNull();
-    expect(verifySsrRoleCacheCookie(signed, "user-1", "", 5_000)).toBeNull();
+    expect(verifySsrAuthHeader(header, fingerprint, 1001)).toEqual({
+      userId: "user-1",
+      role: "parent",
+    });
+    expect(verifySsrAuthHeader(header + "x", fingerprint, 1001)).toBeNull();
+    expect(verifySsrAuthHeader(header, "other-session", 1001)).toBeNull();
+    expect(verifySsrAuthHeader(header, "", 1001)).toBeNull();
+    expect(verifySsrAuthHeader(header, fingerprint, 11000)).toBeNull();
   });
 
-  it("caches verified role cookie in proxy on protected routes and skips redundant getClaims/profiles in getAppIdentity", async () => {
+  it("reads current role once per protected request, then reuses only the signed request header", async () => {
     const profileQuery = {
       select: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
@@ -133,10 +112,9 @@ describe("SSR auth cache and proxy handoff", () => {
     expect(result.userId).toBe("admin-1");
     expect(profileQuery.maybeSingle).toHaveBeenCalledOnce();
 
-    const cachedCookie = result.response.cookies.get(VIREAD_ROLE_CACHE_COOKIE);
-    expect(cachedCookie?.value).toBeTruthy();
-    expect(cachedCookie?.httpOnly).toBe(true);
-    expect(cachedCookie?.maxAge).toBe(ROLE_CACHE_MAX_AGE_SECONDS);
+    expect(
+      result.response.cookies.get(VIREAD_ROLE_CACHE_COOKIE),
+    ).toBeUndefined();
 
     const forwardedSignedHeader = result.response.headers.get(
       `x-middleware-request-${VIREAD_SSR_AUTH_HEADER}`,
@@ -144,43 +122,27 @@ describe("SSR auth cache and proxy handoff", () => {
     expect(forwardedSignedHeader).toBeTruthy();
     expect(forwardedSignedHeader).not.toBe("spoofed-by-client");
 
-    // Second navigation with the signed role cookie skips profiles DB query in proxy
-    profileQuery.maybeSingle.mockClear();
-    const nextRequest = new NextRequest(
-      "https://app.example.com/admin/books/1",
-      {
-        headers: {
-          cookie: `sb-proj-auth-token=session-123; ${VIREAD_ROLE_CACHE_COOKIE}=${cachedCookie!.value}`,
-        },
-      },
-    );
-    const nextResult = await refreshSupabaseAuth(nextRequest);
-    expect(nextResult.userId).toBe("admin-1");
-    expect(profileQuery.maybeSingle).not.toHaveBeenCalled();
-
-    // Server Component getAppIdentity accepts the verified header without any Supabase call
     vi.mocked(headers).mockResolvedValue(
-      new Headers({
-        [VIREAD_SSR_AUTH_HEADER]: nextResult.response.headers.get(
-          `x-middleware-request-${VIREAD_SSR_AUTH_HEADER}`,
-        )!,
-      }),
+      new Headers({ [VIREAD_SSR_AUTH_HEADER]: forwardedSignedHeader! }),
     );
     vi.mocked(cookies).mockResolvedValue({
-      getAll: () => [
-        { name: "sb-proj-auth-token", value: "session-123" },
-        { name: VIREAD_ROLE_CACHE_COOKIE, value: cachedCookie!.value },
-      ],
-      get: (name: string) =>
-        name === VIREAD_ROLE_CACHE_COOKIE
-          ? { name, value: cachedCookie!.value }
-          : undefined,
+      getAll: () => request.cookies.getAll(),
     } as never);
 
     createServerClientMock.mockClear();
     const identity = await getAppIdentity();
     expect(identity).toEqual({ id: "admin-1", role: "admin" });
     expect(createServerClientMock).not.toHaveBeenCalled();
+
+    // Cùng phiên nhưng hồ sơ vừa bị khóa: lần điều hướng tiếp theo phải mất quyền.
+    createServerClientMock.mockReturnValue(supabaseClient);
+    profileQuery.maybeSingle.mockResolvedValue({
+      data: { role: "admin", active: false },
+      error: null,
+    });
+    const next = await refreshSupabaseAuth(request);
+    expect(next.role).toBeNull();
+    expect(profileQuery.maybeSingle).toHaveBeenCalledTimes(2);
   });
 
   it("clears cached role cookie immediately when session is logged out / unauthenticated", async () => {
@@ -193,11 +155,7 @@ describe("SSR auth cache and proxy handoff", () => {
       },
     });
 
-    const staleCookie = signSsrRoleCacheCookie({
-      userId: "user-1",
-      role: "parent",
-      cookieHash: "old-hash",
-    });
+    const staleCookie = "legacy-role-cookie";
     const request = new NextRequest("https://app.example.com/dashboard", {
       headers: {
         cookie: `${VIREAD_ROLE_CACHE_COOKIE}=${staleCookie}`,
@@ -210,7 +168,7 @@ describe("SSR auth cache and proxy handoff", () => {
     expect(cleared?.value).toBe("");
     expect(cleared?.maxAge).toBe(0);
 
-    // Unsigned / forged header in RSC fails closed back to Supabase verification
+    // Header thuộc phiên cũ không thể làm căn cứ xác thực cho request mới.
     const validHeaderForDifferentCookie = signSsrAuthHeader({
       userId: "admin-1",
       role: "admin",

@@ -61,32 +61,8 @@ create policy profiles_update_own on public.profiles
 -- Replicate the drifted production grants to prove this migration closes it.
 grant all privileges on public.profiles to anon, authenticated, service_role;
 
--- Exact contract and relevant logic of production signup trigger.
-create or replace function public.handle_new_readalong_user()
-returns trigger
-language plpgsql
-security definer
-set search_path = ''
-as $signup$
-declare
-  resolved_display_name text;
-begin
-  if nullif(pg_catalog.btrim(coalesce(new.email, '')), '') is null then
-    raise exception using errcode = '23514', message = 'readalong_email_required';
-  end if;
-
-  resolved_display_name := coalesce(
-    nullif(pg_catalog.btrim(new.raw_user_meta_data ->> 'display_name'), ''),
-    nullif(pg_catalog.btrim(new.raw_user_meta_data ->> 'full_name'), ''),
-    nullif(pg_catalog.btrim(new.raw_user_meta_data ->> 'name'), ''),
-    'Ba mẹ'
-  );
-
-  insert into public.profiles (id, role, displayname, createdat)
-  values (new.id, 'parent', resolved_display_name, now());
-  return new;
-end;
-$signup$;
+-- Chạy đúng hàm tạo profile của sản phẩm để kiểm tra ID, role mặc định và lỗi thiếu email.
+\ir ../migrations/20261018100000_require_email_for_auth_users.sql
 
 create trigger on_auth_user_created_readalong
 after insert on auth.users for each row
@@ -220,7 +196,7 @@ set role supabase_auth_admin;
 insert into auth.users(id,email,raw_user_meta_data)
 values('11111111-1111-4111-8111-111111111111',
        'signup@example.invalid',
-       '{"display_name":"Ba mẹ thử nghiệm"}'::jsonb);
+       '{"display_name":"Ba mẹ thử nghiệm","role":"admin","active":0}'::jsonb);
 reset role;
 
 do $signup_check$
@@ -238,6 +214,24 @@ begin
   end if;
 end;
 $signup_check$;
+
+-- Auth và profile phải cùng rollback khi trigger không nhận được email hợp lệ.
+do $missing_email$
+declare
+  rejected_id uuid := '33333333-3333-4333-8333-333333333333';
+begin
+  begin
+    insert into auth.users(id, email) values (rejected_id, '  ');
+    raise exception 'Signup unexpectedly accepted a blank email';
+  exception when check_violation then
+    if sqlerrm <> 'readalong_email_required' then raise; end if;
+  end;
+  if exists (select from auth.users where id=rejected_id)
+     or exists (select from public.profiles where id=rejected_id) then
+    raise exception 'Rejected signup left an orphaned account or profile';
+  end if;
+end;
+$missing_email$;
 
 -- The event trigger must remain enabled and enforce RLS on newly created
 -- tables. We create one extra table only inside this disposable transaction.
@@ -357,6 +351,31 @@ begin
   end if;
 end;
 $final$;
+
+-- Kiểm chính sách hiện hành bằng vai trò authenticated trong database dùng một lần.
+-- Migration kiểm cột imagepath nếu bảng bookpages có mặt.
+create table public.bookpages (imagepath text);
+-- Bảng hồ sơ trẻ chỉ được truy cập qua API đã kiểm tra chủ sở hữu.
+create table public.childprofiles (id uuid primary key, parentid uuid not null);
+grant all privileges on public.childprofiles to anon, authenticated;
+\ir ../migrations/20261126140000_audit_grants_active_rls_and_storage_limits.sql
+do $child_grants$
+begin
+  if has_table_privilege('anon','public.childprofiles','SELECT,INSERT,UPDATE,DELETE')
+     or has_table_privilege('authenticated','public.childprofiles','SELECT,INSERT,UPDATE,DELETE') then
+    raise exception 'Child profiles should only be accessible through server-side ownership checks';
+  end if;
+end;
+$child_grants$;
+update public.profiles set active=0 where id='11111111-1111-4111-8111-111111111111';
+set role authenticated;
+do $inactive_owner$
+begin
+  update public.profiles set displayname='Inactive owner' where id=auth.uid();
+  if found then raise exception 'Inactive profile updated'; end if;
+end;
+$inactive_owner$;
+reset role;
 
 -- Verify role-sync trigger on profile role update and minimal-DB rollback safety.
 set role supabase_auth_admin;

@@ -1103,32 +1103,35 @@ async def get_profiles(
 # CREATE PROFILE
 # =========================================================
 
-# Thao tác tạo hồ sơ quản trị còn tương thích với hợp đồng cũ, yêu cầu quyền admin ở service.
+# Giữ đường dẫn cũ cho client đã phát hành. Trigger Supabase tạo hồ sơ theo ID của tài khoản Auth.
 @router.post(
     "/",
-    response_model=ProfileResponse,
+    deprecated=True,
+    status_code=status.HTTP_410_GONE,
+    response_description="Đã ngừng tạo hồ sơ trực tiếp",
 )
 async def create_profile(
     profile_in: ProfileCreate,
     current_actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Tạo Parent Profile thông qua endpoint legacy, chỉ dành cho Admin đã xác thực.
-    """
-
+    """Hướng dẫn admin chuyển sang luồng mời phụ huynh gắn với tài khoản Auth."""
     service = ProfileService(ProfileRepository(db))
     try:
-        return await service.create_profile_for_admin(
-            current_actor_id,
-            profile_in.Role,
-            profile_in.DisplayName,
-        )
+        await service.require_admin(current_actor_id)
     except ProfileAccessDeniedError as error:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "FORBIDDEN", "message": "Admin access required"},
         ) from error
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail={
+            "code": "PROFILE_CREATION_RETIRED",
+            "message": "Direct profile creation is retired. To invite a parent, use POST /profiles/admin/parents.",
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # =========================================================

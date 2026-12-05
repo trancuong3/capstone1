@@ -1,15 +1,12 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
+import { readProfileRole } from "@/lib/auth/profile-role";
 import { getProtectedRouteArea } from "@/lib/auth/route-policy";
 import {
   computeSupabaseAuthCookieFingerprint,
-  readProfileRole,
-  ROLE_CACHE_MAX_AGE_SECONDS,
   signSsrAuthHeader,
-  signSsrRoleCacheCookie,
   stripUntrustedSsrAuthHeaders,
-  verifySsrRoleCacheCookie,
   VIREAD_ROLE_CACHE_COOKIE,
   VIREAD_SSR_AUTH_HEADER,
 } from "@/lib/auth/ssr-auth-cache";
@@ -145,50 +142,28 @@ export async function refreshSupabaseAuth(
   const cookieHash = computeSupabaseAuthCookieFingerprint(
     request.cookies.getAll(),
   );
-  const cachedRole = verifySsrRoleCacheCookie(
-    request.cookies.get(VIREAD_ROLE_CACHE_COOKIE)?.value,
-    userId,
-    cookieHash,
-  );
-
-  let resolvedRole: ParentRole | undefined = cachedRole ?? undefined;
+  let resolvedRole: ParentRole | undefined;
   const pathname = request.nextUrl.pathname;
   const shouldResolveRole =
-    getProtectedRouteArea(pathname) !== null || pathname === "/";
+    getProtectedRouteArea(pathname) !== null ||
+    pathname === "/" ||
+    pathname === "/admin/login";
 
-  if (
-    !resolvedRole &&
-    shouldResolveRole &&
-    typeof supabase.from === "function"
-  ) {
+  // Đọc hồ sơ mỗi lần quyết định quyền để khóa tài khoản có hiệu lực ở request kế tiếp.
+  if (shouldResolveRole && typeof supabase.from === "function") {
     try {
       const { data: profile, error: profileError } = await supabase
         .from("profiles")
         .select("role, active")
         .eq("id", userId)
         .maybeSingle();
-      const role = !profileError ? readProfileRole(profile) : null;
-      if (role) {
-        resolvedRole = role;
-        response.cookies.set(
-          VIREAD_ROLE_CACHE_COOKIE,
-          signSsrRoleCacheCookie({ userId, role, cookieHash }),
-          {
-            httpOnly: true,
-            sameSite: "lax",
-            secure: isHttpsRequest(request),
-            path: "/",
-            maxAge: ROLE_CACHE_MAX_AGE_SECONDS,
-          },
-        );
-      } else if (hasIncomingRoleCache) {
-        clearRoleCacheCookie(response, request);
-      }
+      resolvedRole = (!profileError && readProfileRole(profile)) || undefined;
     } catch {
       // Không cấp role từ kết quả lỗi; để bước kiểm tra server truy vấn hồ sơ trực tiếp.
     }
   }
 
+  if (hasIncomingRoleCache) clearRoleCacheCookie(response, request);
   forwardedHeaders.set(
     VIREAD_SSR_AUTH_HEADER,
     signSsrAuthHeader({
@@ -220,5 +195,6 @@ export function preserveSupabaseAuthResponse(
     if (value !== null) target.headers.set(name, value);
   });
 
+  target.headers.set("Cache-Control", "private, no-store");
   return target;
 }

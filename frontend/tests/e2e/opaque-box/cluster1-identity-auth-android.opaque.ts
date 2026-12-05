@@ -359,6 +359,10 @@ test.describe("F-01: Email/Password Auth & SSR Guard", () => {
         guest.page.getByLabel("Mật khẩu", { exact: true }),
         "Password123!",
       );
+      await fillHydrated(
+        guest.page.getByLabel("Nhập lại mật khẩu mới"),
+        "Password123!",
+      );
       await guest.page.getByRole("button", { name: "Tạo tài khoản" }).click();
 
       await expect(
@@ -627,7 +631,7 @@ test.describe("F-01: Email/Password Auth & SSR Guard", () => {
             status: 422,
             contentType: "application/json",
             body: JSON.stringify({
-              code: "user_already_exists",
+              error_code: "user_already_exists",
               msg: "User already registered",
             }),
           });
@@ -656,13 +660,16 @@ test.describe("F-01: Email/Password Auth & SSR Guard", () => {
         guest.page.getByLabel("Mật khẩu", { exact: true }),
         "Password123!",
       );
+      await fillHydrated(
+        guest.page.getByLabel("Nhập lại mật khẩu mới"),
+        "Password123!",
+      );
       await guest.page.getByRole("button", { name: "Tạo tài khoản" }).click();
 
-      const alertText = appAlerts(guest.page);
-      await expect(alertText).toContainText(
-        "Không thể hoàn tất đăng ký. Ba mẹ vui lòng kiểm tra thông tin hoặc đăng nhập nếu đã có tài khoản.",
-      );
-      await expect(alertText).not.toContainText(/already|tồn tại/i);
+      await expect(
+        guest.page.getByRole("heading", { name: "Kiểm tra email nhé" }),
+      ).toBeVisible();
+      await expect(guest.page).toHaveURL(/\/register$/);
     } finally {
       await guest.dispose();
     }
@@ -697,6 +704,8 @@ test.describe("F-01: Email/Password Auth & SSR Guard", () => {
         guest.page.getByRole("link", { name: "Yêu cầu hướng dẫn mới" }),
       ).toBeVisible();
 
+      // Mở liên kết từ email trong document mới để SDK thực sự khởi tạo lại.
+      await guest.page.goto("about:blank");
       await guest.page.goto(
         "/reset-password#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired",
         { waitUntil: "load" },
@@ -708,11 +717,28 @@ test.describe("F-01: Email/Password Auth & SSR Guard", () => {
         }),
       ).toBeVisible();
 
-      const recoveryJwt = makeSupabaseJwt(OPAQUE_PARENT_ID, "parent");
-      await guest.page.goto(
-        `/reset-password#access_token=${recoveryJwt}&refresh_token=opaque-refresh&type=recovery&expires_in=3600`,
-        { waitUntil: "load" },
+      // Khởi tạo verifier bằng chính luồng quên mật khẩu rồi mô phỏng link email PKCE.
+      await guest.page.goto("/forgot-password");
+      await fillHydrated(
+        guest.page.getByLabel("Email của ba mẹ"),
+        "parent@viread.local",
       );
+      const recoveryRequest = guest.page.waitForRequest(
+        (req) => new URL(req.url()).pathname === "/auth/v1/recover",
+      );
+      await guest.page.getByRole("button", { name: "Gửi hướng dẫn" }).click();
+      const redirectTo = new URL(
+        (await recoveryRequest).url(),
+      ).searchParams.get("redirect_to");
+      expect(redirectTo).toBeTruthy();
+      const emailLink = new URL(redirectTo!);
+      expect(emailLink.origin).toBe(new URL(guest.baseURL).origin);
+      expect(emailLink.pathname).toBe("/reset-password");
+      await expect(
+        guest.page.getByRole("heading", { name: "Kiểm tra email nhé" }),
+      ).toBeVisible();
+      emailLink.searchParams.set("code", "fixture-recovery-code");
+      await guest.page.goto(emailLink.toString(), { waitUntil: "load" });
       await expect(
         guest.page.getByRole("heading", {
           level: 1,

@@ -97,15 +97,20 @@ function buildContentSecurityPolicy(): string {
     formActionSources.add(supabaseOrigin);
   }
 
+  // Chỉ cho tải script và iframe Turnstile khi bản build có site key công khai.
+  const challengeOrigin = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim()
+    ? " https://challenges.cloudflare.com"
+    : "";
   const directives = [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:${isDev ? " 'unsafe-eval'" : ""}`,
+    `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:${challengeOrigin}${isDev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' https: blob: data:${localMediaOrigin}`,
     `media-src 'self' https: blob: data:${localMediaOrigin}`,
     "font-src 'self' data:",
     "worker-src 'self' blob:",
     `connect-src ${Array.from(connectSources).join(" ")}`,
+    ...(challengeOrigin ? [`frame-src 'self'${challengeOrigin}`] : []),
     "object-src 'none'",
     "base-uri 'self'",
     `form-action ${Array.from(formActionSources).join(" ")}`,

@@ -22,8 +22,7 @@ export async function createServerSupabaseClient() {
             cookieStore.set(name, value, options);
           });
         } catch {
-          // Server Components cannot write cookies. Session refresh will be
-          // handled by the route proxy when protected routes are introduced.
+          // Server Component chỉ đọc cookie. Proxy ghi cookie mới lên response khi làm mới phiên.
         }
       },
     },

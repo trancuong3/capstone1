@@ -476,7 +476,7 @@ async def require_admin_id(
 
 
 # Chặn hồ sơ bị khóa cho các API dùng chung của tài khoản đã xác thực.
-# Cache role có hạn sử dụng; mở phiên database khi cần tra cứu lại.
+# Chỉ cache kết quả từ chối. Quyền truy cập cần hồ sơ hiện tại trong database.
 async def require_active_profile_id(
     request: Request,
     actor_id: UUID = Depends(get_current_parent_id),
@@ -484,7 +484,7 @@ async def require_active_profile_id(
     """Verify the authenticated profile has Active == 1 using the cached role lookup.
 
     Checks `request.app.dependency_overrides[get_db]` when overridden (such as test fakes)
-    and otherwise resolves via the 60s TTL cache + lazy `AsyncSessionLocal()` on miss.
+    and otherwise uses a lazy database session to verify current access.
     """
     try:
         actor_uuid = actor_id if isinstance(actor_id, UUID) else UUID(str(actor_id))

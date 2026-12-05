@@ -8,6 +8,7 @@ import {
   refreshBrowserAccessToken,
 } from "@/lib/api/browser-auth";
 import {
+  getApiActorGeneration,
   invalidateApiReadCache,
   invalidateApiReadCacheByPrefix,
   runCoalescedApiGet,
@@ -747,6 +748,7 @@ export async function requestApi<T>(
         : Math.max(singleAttemptTimeoutMs, DEFAULT_COLD_START_DEADLINE_MS)
       : singleAttemptTimeoutMs;
 
+  const requestGeneration = getApiActorGeneration();
   let token: string;
   const authHandle = createLinkedAttemptController(totalDeadlineMs, signal);
   try {
@@ -768,6 +770,9 @@ export async function requestApi<T>(
     authHandle.cleanup();
   }
 
+  if (requestGeneration !== getApiActorGeneration()) {
+    throw failure(401);
+  }
   const executeFetch = async (fetchSignal?: AbortSignal): Promise<T> => {
     const explicitLocale = resolveExplicitLocale();
     const body =
@@ -782,6 +787,8 @@ export async function requestApi<T>(
     let lastError: ServiceError | null = null;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      // Retry sau 401/cold start vẫn phải thuộc phiên đã bắt đầu thao tác.
+      if (requestGeneration !== getApiActorGeneration()) throw failure(401);
       if (fetchSignal?.aborted) {
         throw getAbortReason(fetchSignal);
       }
@@ -838,6 +845,12 @@ export async function requestApi<T>(
         attemptError = failure(0, "", true);
       }
 
+      if (requestGeneration !== getApiActorGeneration()) {
+        if (response)
+          await cancelResponseBodyQuietly(response, attemptHandle.signal);
+        attemptHandle.cleanup();
+        throw failure(401);
+      }
       if (response !== null) {
         const requestId = response.headers.get("x-request-id") ?? "";
         if (!response.ok) {
@@ -954,6 +967,8 @@ export async function requestApi<T>(
             throw failure(response.status, requestId);
           }
           attemptHandle.cleanup();
+          if (requestGeneration !== getApiActorGeneration())
+            throw failure(401, requestId);
           const parsed = schema.safeParse(payload);
 
           if (!parsed.success) {

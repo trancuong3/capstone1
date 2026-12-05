@@ -47,10 +47,10 @@ function firstValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-export default async function PictureDescriptionPage({
-  searchParams,
-}: PictureDescriptionPageProps = {}) {
-  const query = searchParams ? await searchParams : {};
+export default async function PictureDescriptionPage(
+  props: PictureDescriptionPageProps,
+) {
+  const query = (await props?.searchParams) ?? {};
   const rawMode = firstValue(query.mode);
   const initialTeachingMode =
     rawMode && (VALID_TEACHING_MODES as readonly string[]).includes(rawMode)
