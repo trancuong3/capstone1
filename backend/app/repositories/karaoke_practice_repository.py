@@ -5,7 +5,7 @@ import json
 from typing import Any, Sequence
 from uuid import UUID
 
-from sqlalchemy import desc, func, select, text
+from sqlalchemy import delete, desc, func, select, text
 from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -257,6 +257,31 @@ class KaraokePracticeRepository:
             if is_missing_column_error(exc) or is_missing_table_error(exc):
                 return False
             return False
+
+    async def clear_stale_analysis(self, song_version_id: UUID) -> None:
+        # Dọn cả hai nơi lưu phân tích trong giao dịch sửa nháp, kể cả khi schema chưa có trigger.
+        # Dùng savepoint riêng để vẫn dọn được nơi còn lại nếu cột hoặc bảng tùy chọn chưa tồn tại.
+        try:
+            async with self.db.begin_nested():
+                await self.db.execute(
+                    text("UPDATE karaoke_song_versions SET melody_profile = NULL "
+                         "WHERE id = :vid AND melody_profile IS NOT NULL"),
+                    {"vid": song_version_id},
+                )
+        except SQLAlchemyError as exc:
+            if not is_missing_column_error(exc):
+                raise
+
+        try:
+            async with self.db.begin_nested():
+                await self.db.execute(
+                    delete(KaraokeMusicalProfile).where(
+                        KaraokeMusicalProfile.SongVersionId == song_version_id,
+                    )
+                )
+        except SQLAlchemyError as exc:
+            if not is_missing_table_error(exc):
+                raise
 
     async def upsert_musical_profile(
         self,

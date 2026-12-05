@@ -107,7 +107,10 @@ class MemoryRepository:
     async def child_grade(self, actor_id, child_id):
         return self.children.get((actor_id, child_id))
 
-    async def state(self, song_id, *, lock=False, published_only=False):
+    async def missing_import_migrations(self, *, needs_receipt: bool):
+        return []
+
+    async def state(self, song_id, *, lock=False, published_only=False, allow_legacy_layout=False):
         song = self.songs.get(song_id)
         if not song:
             return None

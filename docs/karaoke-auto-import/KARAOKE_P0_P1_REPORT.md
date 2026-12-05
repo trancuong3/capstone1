@@ -75,7 +75,8 @@ Trên PostgreSQL 17 dành riêng cho lượt thử, tạm đổi tên đúng b�
 1. Trong Network của trình duyệt, ghi lại giờ, hostname API, đường dẫn, status và header phản hồi `x-request-id` của lần nhập lỗi nếu có. Giữ header xác thực, nội dung file và signed URL ở máy của người kiểm tra.
 2. Đối chiếu request ID với backend diagnostic. `stage=database` và `42P01`/ `42703` chỉ ra thiếu bảng/cột. Người vận hành có thể kiểm tra schema bằng hai truy vấn chỉ đọc bên dưới và so sánh lịch sử migration của đúng ứng dụng.
 3. Khi hai truy vấn cho kết quả mong đợi, kiểm tiếp lỗi kết nối DB hoặc lỗi provider Storage theo stage của request đó. Nếu request ảnh hưởng riêng capabilities, mở editor thủ công. Nếu bị từ chối quyền, kiểm phiên và role của tài khoản.
-4. Migration gốc tạo receipt là `20261203010000_karaoke_import_receipts.sql`. Migration P0/P1 mới bổ sung phân loại nguồn. Sau khi người vận hành xử lý nguyên nhân, thử lại một lần trên bản nháp với cùng thao tác tạo.
+4. API nhập nhanh trả `KARAOKE_IMPORT_SCHEMA_REQUIRED` cùng `required_migrations` khi thiếu schema. Kiểm tra bằng `python scripts/check_karaoke_processing_readiness.py --check-schema` với kết nối của môi trường cần nghiệm thu. Lệnh chỉ đọc metadata.
+5. Trên đúng project Supabase, dùng `supabase db push --dry-run --linked` để đối chiếu danh sách gồm `20261203010000_karaoke_import_receipts.sql` và `20261204020000_karaoke_manual_audio_layout.sql`. Khi danh sách đúng phạm vi thay đổi, `supabase db push --linked` chạy các migration và ghi lịch sử. Kiểm lại thư viện admin, nghe thử bản nháp và gửi lại cùng yêu cầu nhập để xác nhận chỉ tạo một bài.
 
 ```sql
 SELECT to_regclass('public.karaoke_import_receipts');

@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, null, or_, select, text, update
+from sqlalchemy import func, inspect, null, or_, select, text, update
 from sqlalchemy.orm import aliased, with_expression
 
 from app.models.karaoke import KaraokeImportReceipt, KaraokeSong, KaraokeSongVersion, utcnow
 from app.models.profile import ChildProfile, Profile
+from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
 
 
 @dataclass
@@ -72,33 +73,48 @@ class KaraokeRepository:
         ))
 
     # Nạp trạng thái bài cùng bản nháp/bản xuất bản; khóa hàng khi service chuẩn bị ghi.
-    async def state(self, song_id, *, lock=False, published_only=False):
+    async def state(self, song_id, *, lock=False, published_only=False, allow_legacy_layout=False):
         query = select(KaraokeSong).where(KaraokeSong.id == song_id)
         if lock:
             query = query.with_for_update().execution_options(populate_existing=True)
         song = await self.db.scalar(query)
         if song is None:
             return None
+        version_query = select(KaraokeSongVersion)
+        if published_only or allow_legacy_layout:
+            # Khi chỉ xem/nghe, đọc loại nguồn từ bản ghi. Schema cũ trả NULL nếu chưa có cột.
+            version_row = KaraokeSongVersion.__table__.table_valued()
+            audio_layout = func.to_jsonb(version_row).op("->>")("audio_layout")
+            version_query = version_query.options(
+                with_expression(KaraokeSongVersion.audio_layout, audio_layout),
+            )
+        versions = version_query.where(KaraokeSongVersion.song_id == song_id)
         draft = None
         if not published_only:
-            draft = await self.db.scalar(select(KaraokeSongVersion).where(
-                KaraokeSongVersion.song_id == song_id, KaraokeSongVersion.state == "DRAFT",
-            ))
+            draft = await self.db.scalar(versions.where(KaraokeSongVersion.state == "DRAFT"))
         published = None
         if song.published_version_id:
-            published_query = select(KaraokeSongVersion).where(
+            published = await self.db.scalar(versions.where(
                 KaraokeSongVersion.id == song.published_version_id,
-                KaraokeSongVersion.song_id == song_id,
-            )
-            if published_only:
-                # Đọc loại nguồn từ bản ghi xuất bản. PostgreSQL trả NULL nếu schema cũ chưa có cột.
-                version_row = KaraokeSongVersion.__table__.table_valued()
-                audio_layout = func.to_jsonb(version_row).op("->>")("audio_layout")
-                published_query = published_query.options(
-                    with_expression(KaraokeSongVersion.audio_layout, audio_layout),
-                )
-            published = await self.db.scalar(published_query)
+            ))
         return SongState(song, draft, published)
+
+    async def missing_import_migrations(self, *, needs_receipt: bool) -> list[str]:
+        # Dùng cùng search_path với ORM và kiểm schema trước khi gửi media sang Storage.
+        receipt_ready, layout_ready = (await self.db.execute(text("""
+            SELECT to_regclass('karaoke_import_receipts') IS NOT NULL,
+                   EXISTS (
+                       SELECT 1 FROM pg_attribute
+                       WHERE attrelid = to_regclass('karaoke_song_versions')
+                         AND attname = 'audio_layout' AND attnum > 0 AND NOT attisdropped
+                   )
+        """))).one()
+        missing = []
+        if needs_receipt and not receipt_ready:
+            missing.append("20261203010000")
+        if not layout_ready:
+            missing.append("20261204020000")
+        return missing
 
     async def create(self, actor_id, values, *, song_id=None, draft_version_id=None):
         now = utcnow()
@@ -197,8 +213,19 @@ class KaraokeRepository:
     # Tăng revision có điều kiện để phát hiện bản đã bị người khác sửa trước khi lưu.
     async def bump(self, song, expected_revision):
         now = utcnow()
+        # Ghi nhớ thay đổi nguồn và lời trước khi flush làm mất lịch sử thay đổi của ORM.
+        changed_analysis_ids = [
+            version.id
+            for version in self.db.dirty
+            if isinstance(version, KaraokeSongVersion) and version.song_id == song.id
+            and version.state == "DRAFT"
+            and any(inspect(version).attrs[field].history.has_changes()
+                    for field in ("audio_sha256", "reference_audio_sha256", "lyrics"))
+        ]
         # Flush business changes under the row lock; publication FK is deferred.
         await self.db.flush()
+        for version_id in changed_analysis_ids:
+            await KaraokePracticeRepository(self.db).clear_stale_analysis(version_id)
         result = await self.db.execute(update(KaraokeSong).where(
             KaraokeSong.id == song.id, KaraokeSong.revision == expected_revision,
         ).values(revision=expected_revision + 1, updated_at=now).returning(KaraokeSong.id))
@@ -224,15 +251,14 @@ class KaraokeRepository:
         )).outerjoin(published, (
             (published.id == KaraokeSong.published_version_id) &
             (published.song_id == KaraokeSong.id)
-        ))
+        )).options(
+            # Danh sách bài không sử dụng loại nguồn audio.
+            with_expression(draft.audio_layout, null()),
+            with_expression(published.audio_layout, null()),
+        )
         if grade is not None:
             query = query.where(KaraokeSong.status == "PUBLISHED", published.state == "PUBLISHED",
                                 published.min_grade <= grade, published.max_grade >= grade)
-            # Thư viện theo lớp chỉ cần metadata và đường dẫn ảnh bìa.
-            query = query.options(
-                with_expression(draft.audio_layout, null()),
-                with_expression(published.audio_layout, null()),
-            )
             title = published.title
         else:
             title = func.coalesce(func.nullif(draft.title, ""), published.title, "")
