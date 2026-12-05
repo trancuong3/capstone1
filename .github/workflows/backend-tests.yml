@@ -61,12 +61,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Configure reliable Ubuntu APT sources
+      - name: Verify CI helpers
         timeout-minutes: 5
         working-directory: ${{ github.workspace }}
-        run: |
-          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py' -v
-          sudo python3 -B .github/scripts/configure_ubuntu_apt.py
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -76,9 +74,10 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - name: Install OCR system dependencies
-        run: |
-          timeout 8m sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
-          timeout 8m sudo apt-get install -y --no-install-recommends libgl1 libgomp1 tesseract-ocr tesseract-ocr-vie postgresql-client
+        working-directory: ${{ github.workspace }}
+        run: >-
+          sudo python3 -B .github/scripts/configure_ubuntu_apt.py --install
+          libgl1 libgomp1 tesseract-ocr tesseract-ocr-vie postgresql-client
 
       - name: Install backend dependencies
         run: |
@@ -168,9 +167,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
-      - name: Configure Ubuntu APT sources
-        working-directory: ${{ github.workspace }}
-        run: sudo python3 -B .github/scripts/configure_ubuntu_apt.py
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -178,9 +174,12 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - name: Install Vietnamese OCR runtime
+        working-directory: ${{ github.workspace }}
+        run: >-
+          sudo python3 -B .github/scripts/configure_ubuntu_apt.py --install
+          libgl1 libgomp1 tesseract-ocr tesseract-ocr-vie
+      - name: Install OCR Python dependencies
         run: |
-          timeout 8m sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=30
-          timeout 8m sudo apt-get install -y --no-install-recommends libgl1 libgomp1 tesseract-ocr tesseract-ocr-vie
           python -m pip install --upgrade pip
           python -m pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --no-cache-dir -r requirements.txt
