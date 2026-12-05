@@ -107,11 +107,13 @@ class MemoryRepository:
     async def child_grade(self, actor_id, child_id):
         return self.children.get((actor_id, child_id))
 
-    async def state(self, song_id, *, lock=False):
+    async def state(self, song_id, *, lock=False, published_only=False):
         song = self.songs.get(song_id)
         if not song:
             return None
-        draft = next((v for v in self.versions.values() if v.song_id == song_id and v.state == "DRAFT"), None)
+        draft = None
+        if not published_only:
+            draft = next((v for v in self.versions.values() if v.song_id == song_id and v.state == "DRAFT"), None)
         return SongState(song, draft, self.versions.get(song.published_version_id))
 
     async def create(self, actor_id, values, *, song_id=None, draft_version_id=None):

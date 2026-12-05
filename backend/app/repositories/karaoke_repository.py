@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, text, update
-from sqlalchemy.orm import aliased
+from sqlalchemy import func, null, or_, select, text, update
+from sqlalchemy.orm import aliased, with_expression
 
 from app.models.karaoke import KaraokeImportReceipt, KaraokeSong, KaraokeSongVersion, utcnow
 from app.models.profile import ChildProfile, Profile
@@ -72,22 +72,32 @@ class KaraokeRepository:
         ))
 
     # Nạp trạng thái bài cùng bản nháp/bản xuất bản; khóa hàng khi service chuẩn bị ghi.
-    async def state(self, song_id, *, lock=False):
+    async def state(self, song_id, *, lock=False, published_only=False):
         query = select(KaraokeSong).where(KaraokeSong.id == song_id)
         if lock:
             query = query.with_for_update().execution_options(populate_existing=True)
         song = await self.db.scalar(query)
         if song is None:
             return None
-        draft = await self.db.scalar(select(KaraokeSongVersion).where(
-            KaraokeSongVersion.song_id == song_id, KaraokeSongVersion.state == "DRAFT",
-        ))
+        draft = None
+        if not published_only:
+            draft = await self.db.scalar(select(KaraokeSongVersion).where(
+                KaraokeSongVersion.song_id == song_id, KaraokeSongVersion.state == "DRAFT",
+            ))
         published = None
         if song.published_version_id:
-            published = await self.db.scalar(select(KaraokeSongVersion).where(
+            published_query = select(KaraokeSongVersion).where(
                 KaraokeSongVersion.id == song.published_version_id,
                 KaraokeSongVersion.song_id == song_id,
-            ))
+            )
+            if published_only:
+                # Đọc loại nguồn từ bản ghi xuất bản. PostgreSQL trả NULL nếu schema cũ chưa có cột.
+                version_row = KaraokeSongVersion.__table__.table_valued()
+                audio_layout = func.to_jsonb(version_row).op("->>")("audio_layout")
+                published_query = published_query.options(
+                    with_expression(KaraokeSongVersion.audio_layout, audio_layout),
+                )
+            published = await self.db.scalar(published_query)
         return SongState(song, draft, published)
 
     async def create(self, actor_id, values, *, song_id=None, draft_version_id=None):
@@ -218,6 +228,11 @@ class KaraokeRepository:
         if grade is not None:
             query = query.where(KaraokeSong.status == "PUBLISHED", published.state == "PUBLISHED",
                                 published.min_grade <= grade, published.max_grade >= grade)
+            # Thư viện theo lớp chỉ cần metadata và đường dẫn ảnh bìa.
+            query = query.options(
+                with_expression(draft.audio_layout, null()),
+                with_expression(published.audio_layout, null()),
+            )
             title = published.title
         else:
             title = func.coalesce(func.nullif(draft.title, ""), published.title, "")
@@ -226,7 +241,8 @@ class KaraokeRepository:
         if search:
             literal = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             query = query.where(title.ilike(f"%{literal}%", escape="\\"))
-        total = await self.db.scalar(select(func.count()).select_from(query.subquery()))
+        matching_ids = query.with_only_columns(KaraokeSong.id).subquery()
+        total = await self.db.scalar(select(func.count()).select_from(matching_ids))
         rows = (await self.db.execute(query.order_by(
             KaraokeSong.created_at.desc(), KaraokeSong.id.desc(),
         ).offset(offset).limit(limit))).all()
