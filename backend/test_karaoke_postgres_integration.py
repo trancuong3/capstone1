@@ -345,6 +345,56 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await c.close()
 
+    async def test_admin_edit_discards_stale_analysis_before_profile_integrity_migration(self):
+        published = await self.publish(await self.ready())
+        draft = await self.service.draft(self.admin, self.song_id, RevisionRequest(expected_revision=published.revision))
+        melody = json.dumps({"duration_ms": draft.draft.duration_ms, "min_midi": 60, "max_midi": 60, "median_midi": 60})
+        payload = DraftWrite(
+            expected_revision=draft.revision, draft_version_id=draft.draft.id,
+            title=self.title + " Updated", source_note=draft.draft.source_note, usage_note=draft.draft.usage_note,
+            min_grade=draft.draft.min_grade, max_grade=draft.draft.max_grade, lyrics=draft.draft.lyrics,
+        ).model_dump(mode="json")
+        url = f"/karaoke/admin/songs/{self.song_id}/draft"
+        async with self.engine.connect() as connection:
+            transaction = await connection.begin()
+            try:
+                # Mô phỏng schema production trước khi cài trigger, chỉ trong giao dịch thử.
+                await connection.exec_driver_sql(
+                    "ALTER TABLE public.karaoke_song_versions DISABLE TRIGGER karaoke_clear_stale_profile"
+                )
+                for version_id in (draft.draft.id, published.published.id):
+                    await connection.exec_driver_sql(
+                        "UPDATE public.karaoke_song_versions SET melody_profile=$1::jsonb WHERE id=$2",
+                        (melody, version_id),
+                    )
+                    await connection.exec_driver_sql(
+                        "INSERT INTO public.karaoke_musical_profiles (song_version_id, profile_json) "
+                        "VALUES ($1, jsonb_build_object('melody_profile', $2::jsonb))", (version_id, melody),
+                    )
+                async with self.sessions(bind=connection, join_transaction_mode="create_savepoint") as db:
+                    storage = TestStorage(db)
+                    storage.objects.update(self.storage.objects)
+                    async with self.api_client(db, self.admin, storage) as client:
+                        metadata_only = await client.put(url, json=payload)
+                        self.assertEqual(metadata_only.status_code, 200, metadata_only.text)
+                        before = await client.get(f"{url}/preview")
+                        self.assertEqual(before.status_code, 200, before.text)
+                        self.assertEqual(before.json()["melody_profile"]["median_midi"], 60)
+
+                        payload.update(expected_revision=metadata_only.json()["revision"], lyrics=lyrics(end=1500))
+                        edited = await client.put(url, json=payload)
+                        self.assertEqual(edited.status_code, 200, edited.text)
+                        after = await client.get(f"{url}/preview")
+                        self.assertEqual(after.status_code, 200, after.text)
+                        self.assertIsNone(after.json()["melody_profile"])
+
+                    async with self.api_client(db, self.parent, storage) as client:
+                        playback = await client.get(f"/karaoke/songs/{self.song_id}/playback", params={"child_id": self.child})
+                        self.assertEqual(playback.status_code, 200, playback.text)
+                        self.assertEqual(playback.json()["melody_profile"]["median_midi"], 60)
+            finally:
+                await transaction.rollback()
+
     async def test_migration_schema_private_bucket_and_rls_against_legacy_policy(self):
         connection = await connect()
         try:

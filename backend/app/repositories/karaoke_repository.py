@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, null, or_, select, text, update
+from sqlalchemy import func, inspect, null, or_, select, text, update
 from sqlalchemy.orm import aliased, with_expression
 
 from app.models.karaoke import KaraokeImportReceipt, KaraokeSong, KaraokeSongVersion, utcnow
 from app.models.profile import ChildProfile, Profile
+from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
 
 
 @dataclass
@@ -212,8 +213,19 @@ class KaraokeRepository:
     # Tăng revision có điều kiện để phát hiện bản đã bị người khác sửa trước khi lưu.
     async def bump(self, song, expected_revision):
         now = utcnow()
+        # Ghi nhớ thay đổi nguồn và lời trước khi flush làm mất lịch sử thay đổi của ORM.
+        changed_analysis_ids = [
+            version.id
+            for version in self.db.dirty
+            if isinstance(version, KaraokeSongVersion) and version.song_id == song.id
+            and version.state == "DRAFT"
+            and any(inspect(version).attrs[field].history.has_changes()
+                    for field in ("audio_sha256", "reference_audio_sha256", "lyrics"))
+        ]
         # Flush business changes under the row lock; publication FK is deferred.
         await self.db.flush()
+        for version_id in changed_analysis_ids:
+            await KaraokePracticeRepository(self.db).clear_stale_analysis(version_id)
         result = await self.db.execute(update(KaraokeSong).where(
             KaraokeSong.id == song.id, KaraokeSong.revision == expected_revision,
         ).values(revision=expected_revision + 1, updated_at=now).returning(KaraokeSong.id))
