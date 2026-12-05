@@ -1,4 +1,10 @@
 import { pathToFileURL } from "node:url";
+import {
+  publicHttpsOrigin,
+  vercelProductionOrigin,
+} from "../lib/auth/hosting-origins.mjs";
+
+export { publicHttpsOrigin };
 
 /**
  * Fail closed before building a public Next.js deployment.
@@ -9,49 +15,6 @@ function required(name, env) {
   const value = env[name]?.trim();
   if (!value) throw new Error(name + ": required for the hosting build");
   return value;
-}
-
-export function publicHttpsOrigin(name, value) {
-  let parsed;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error(name + ": expected an HTTPS origin");
-  }
-
-  const hostname = parsed.hostname.toLowerCase();
-  const reserved =
-    hostname === "localhost" ||
-    hostname === "example.com" ||
-    hostname.endsWith(".localhost") ||
-    hostname.endsWith(".local") ||
-    hostname.endsWith(".internal") ||
-    hostname.endsWith(".invalid") ||
-    hostname.endsWith(".test") ||
-    hostname.endsWith(".example") ||
-    hostname.endsWith(".example.com") ||
-    hostname.startsWith("example.") ||
-    /^\d+(?:\.\d+){3}$/.test(hostname) ||
-    hostname.includes(":");
-
-  if (
-    parsed.protocol !== "https:" ||
-    !hostname.includes(".") ||
-    reserved ||
-    parsed.username ||
-    parsed.password ||
-    (parsed.port && parsed.port !== "443") ||
-    (parsed.pathname !== "/" && parsed.pathname !== "") ||
-    parsed.search ||
-    parsed.hash
-  ) {
-    throw new Error(
-      name +
-        ": must be a public HTTPS origin without a path, query, credentials, or nonstandard port",
-    );
-  }
-
-  return parsed.origin;
 }
 
 export function checkPublishableKey(key) {
@@ -146,9 +109,9 @@ export function verifyHostingEnvironment(env = process.env) {
     ]
       .map((origin) => origin?.trim())
       .filter(Boolean);
-    if (callbackOrigins.length === 0) {
+    if (callbackOrigins.length === 0 && !vercelProductionOrigin(env)) {
       throw new Error(
-        "NEXT_PUBLIC_SITE_URL or VIREAD_ALLOWED_CALLBACK_ORIGINS is required for production callbacks",
+        "NEXT_PUBLIC_SITE_URL, VIREAD_ALLOWED_CALLBACK_ORIGINS, or a valid VERCEL_PROJECT_PRODUCTION_URL is required for production callbacks",
       );
     }
     for (const origin of callbackOrigins)

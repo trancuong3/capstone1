@@ -6,7 +6,7 @@ Tình trạng ngày 05/12/2026. Dấu trống nghĩa là cần bằng chứng t�
 
 - [x] Repo có `frontend/vercel.json` và `frontend/scripts/verify-hosting-env.mjs`. Root `vercel.json` phục vụ cấu hình khác, cần chọn đúng thư mục dự án `frontend`.
 - [ ] Phân biệt Preview / Production. Xác minh `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_API_URL` đúng dự án và HTTPS. Signing key `VIREAD_SSR_AUTH_SIGNING_KEY` là server-only, ngẫu nhiên, cùng giá trị cho mọi instance của cùng môi trường và khác môi trường khác.
-- [ ] Đặt `NEXT_PUBLIC_SITE_URL` là origin HTTPS chính thức hoặc khai báo `VIREAD_ALLOWED_CALLBACK_ORIGINS` là danh sách origin tin cậy. Preview dùng hostname hệ thống thuộc deployment khi `VERCEL_ENV=preview`. Đối chiếu Supabase allowlist trước khi kiểm tra OAuth/PKCE.
+- [ ] Đặt `NEXT_PUBLIC_SITE_URL` là origin HTTPS chính thức hoặc khai báo `VIREAD_ALLOWED_CALLBACK_ORIGINS` là danh sách origin tin cậy. Nếu để trống cả hai biến, Vercel Production dùng `VERCEL_PROJECT_PRODUCTION_URL` do Vercel cấp. Preview dùng hostname hệ thống thuộc deployment khi `VERCEL_ENV=preview`. Đối chiếu Supabase allowlist trước khi kiểm tra OAuth/PKCE.
 - [ ] Chạy build:hosting với biến của môi trường đích. Kiểm package scripts, CI frontend/backend và Supabase disposable SQL trên chính revision dự kiến merge. Tắt `PLAYWRIGHT_AUTH_FIXTURES` và biến hỗ trợ test. Không đưa Supabase secret hay signing key vào NEXT_PUBLIC_*.
 - [ ] Kiểm trên HTTPS rằng /, protected redirect và callback có cache phù hợp. Refresh và đăng xuất rồi điều hướng Back ở hai tab. Ghi nhận redirect đúng parent/admin, headers, Set-Cookie và hành vi khi phiên hết hạn.
 
