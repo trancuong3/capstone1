@@ -5,6 +5,7 @@ Supabase Storage network calls are test doubles; RLS policies run in PostgreSQL.
 No application DATABASE_URL is used to select this integration database.
 """
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import json
 import os
@@ -24,6 +25,7 @@ from sqlalchemy.pool import NullPool
 
 from app.api.deps import get_current_parent_id, get_db
 from app.api.routes.karaoke import router as karaoke_router
+from app.api.routes.karaoke_simple_import import router as simple_import_router
 from app.models.karaoke import KaraokeImportReceipt, KaraokeSong, KaraokeSongVersion
 from app.models.profile import ChildProfile, Profile
 from app.repositories.karaoke_repository import KaraokeRepository
@@ -196,6 +198,25 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
         self.detail = await self.service.create(self.admin, SongCreate(title=self.title))
         self.song_id = self.detail.song_id
 
+    @asynccontextmanager
+    async def api_client(self, db, actor_id, storage):
+        async def test_db():
+            yield db
+
+        app = FastAPI()
+        app.include_router(karaoke_router, prefix="/karaoke")
+        app.include_router(simple_import_router, prefix="/karaoke")
+        app.dependency_overrides[get_current_parent_id] = lambda: actor_id
+        app.dependency_overrides[get_db] = test_db
+        with (
+            patch("app.services.karaoke_service.KaraokeStorage", return_value=storage),
+            patch("app.services.karaoke_simple_import_service.KaraokeStorage", return_value=storage),
+        ):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver",
+            ) as client:
+                yield client
+
     async def ready(self, detail=None):
         from fastapi import UploadFile
         from io import BytesIO
@@ -324,6 +345,56 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await c.close()
 
+    async def test_admin_edit_discards_stale_analysis_before_profile_integrity_migration(self):
+        published = await self.publish(await self.ready())
+        draft = await self.service.draft(self.admin, self.song_id, RevisionRequest(expected_revision=published.revision))
+        melody = json.dumps({"duration_ms": draft.draft.duration_ms, "min_midi": 60, "max_midi": 60, "median_midi": 60})
+        payload = DraftWrite(
+            expected_revision=draft.revision, draft_version_id=draft.draft.id,
+            title=self.title + " Updated", source_note=draft.draft.source_note, usage_note=draft.draft.usage_note,
+            min_grade=draft.draft.min_grade, max_grade=draft.draft.max_grade, lyrics=draft.draft.lyrics,
+        ).model_dump(mode="json")
+        url = f"/karaoke/admin/songs/{self.song_id}/draft"
+        async with self.engine.connect() as connection:
+            transaction = await connection.begin()
+            try:
+                # Mô phỏng schema production trước khi cài trigger, chỉ trong giao dịch thử.
+                await connection.exec_driver_sql(
+                    "ALTER TABLE public.karaoke_song_versions DISABLE TRIGGER karaoke_clear_stale_profile"
+                )
+                for version_id in (draft.draft.id, published.published.id):
+                    await connection.exec_driver_sql(
+                        "UPDATE public.karaoke_song_versions SET melody_profile=$1::jsonb WHERE id=$2",
+                        (melody, version_id),
+                    )
+                    await connection.exec_driver_sql(
+                        "INSERT INTO public.karaoke_musical_profiles (song_version_id, profile_json) "
+                        "VALUES ($1, jsonb_build_object('melody_profile', $2::jsonb))", (version_id, melody),
+                    )
+                async with self.sessions(bind=connection, join_transaction_mode="create_savepoint") as db:
+                    storage = TestStorage(db)
+                    storage.objects.update(self.storage.objects)
+                    async with self.api_client(db, self.admin, storage) as client:
+                        metadata_only = await client.put(url, json=payload)
+                        self.assertEqual(metadata_only.status_code, 200, metadata_only.text)
+                        before = await client.get(f"{url}/preview")
+                        self.assertEqual(before.status_code, 200, before.text)
+                        self.assertEqual(before.json()["melody_profile"]["median_midi"], 60)
+
+                        payload.update(expected_revision=metadata_only.json()["revision"], lyrics=lyrics(end=1500))
+                        edited = await client.put(url, json=payload)
+                        self.assertEqual(edited.status_code, 200, edited.text)
+                        after = await client.get(f"{url}/preview")
+                        self.assertEqual(after.status_code, 200, after.text)
+                        self.assertIsNone(after.json()["melody_profile"])
+
+                    async with self.api_client(db, self.parent, storage) as client:
+                        playback = await client.get(f"/karaoke/songs/{self.song_id}/playback", params={"child_id": self.child})
+                        self.assertEqual(playback.status_code, 200, playback.text)
+                        self.assertEqual(playback.json()["melody_profile"]["median_midi"], 60)
+            finally:
+                await transaction.rollback()
+
     async def test_migration_schema_private_bucket_and_rls_against_legacy_policy(self):
         connection = await connect()
         try:
@@ -407,27 +478,16 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
                 storage = TestStorage(db)
                 storage.objects.update(self.storage.objects)
 
-                async def test_db():
-                    yield db
-
-                app = FastAPI()
-                app.include_router(karaoke_router, prefix="/karaoke")
-                app.dependency_overrides[get_current_parent_id] = lambda: self.parent
-                app.dependency_overrides[get_db] = test_db
-
-                with patch("app.services.karaoke_service.KaraokeStorage", return_value=storage):
-                    async with AsyncClient(
-                        transport=ASGITransport(app=app), base_url="http://testserver",
-                    ) as client:
-                        params = {"child_id": str(self.child), "search": self.title}
-                        catalog = await client.get("/karaoke/songs", params=params)
-                        playback = await client.get(
-                            f"/karaoke/songs/{self.song_id}/playback",
-                            params={
-                                "child_id": str(self.child),
-                                "expected_version_id": str(published.published.id),
-                            },
-                        )
+                async with self.api_client(db, self.parent, storage) as client:
+                    params = {"child_id": str(self.child), "search": self.title}
+                    catalog = await client.get("/karaoke/songs", params=params)
+                    playback = await client.get(
+                        f"/karaoke/songs/{self.song_id}/playback",
+                        params={
+                            "child_id": str(self.child),
+                            "expected_version_id": str(published.published.id),
+                        },
+                    )
 
         self.assertEqual(catalog.status_code, 200, catalog.text)
         self.assertEqual(catalog.json()["total"], 1)
@@ -437,6 +497,85 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(playback.json()["audio_role"])
         self.assertIsNone(playback.json()["guide_url"])
         self.assertIn("viread-karaoke", playback.json()["audio_url"])
+
+    async def test_admin_can_list_open_and_preview_draft_on_legacy_audio_schema(self):
+        draft = await self.ready()
+        async with self.engine.connect() as connection:
+            await connection.exec_driver_sql(
+                "CREATE TEMP TABLE karaoke_song_versions AS "
+                "SELECT * FROM public.karaoke_song_versions WHERE song_id = $1",
+                (self.song_id,),
+            )
+            await connection.exec_driver_sql(
+                "ALTER TABLE pg_temp.karaoke_song_versions DROP COLUMN audio_layout",
+            )
+            await connection.commit()
+            async with self.sessions(bind=connection) as db:
+                storage = TestStorage(db)
+                storage.objects.update(self.storage.objects)
+                async with self.api_client(db, self.admin, storage) as client:
+                    admin_list = await client.get("/karaoke/admin/songs", params={"search": self.title})
+                    item = await client.get(f"/karaoke/admin/songs/{self.song_id}")
+                    preview = await client.get(f"/karaoke/admin/songs/{self.song_id}/draft/preview")
+
+        self.assertEqual(admin_list.status_code, 200, admin_list.text)
+        self.assertEqual(admin_list.json()["items"][0]["song_id"], str(self.song_id))
+        self.assertEqual(item.status_code, 200, item.text)
+        self.assertEqual(item.json()["draft"]["id"], str(draft.draft.id))
+        self.assertIsNone(item.json()["draft"]["audio_layout"])
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertIn("viread-karaoke", preview.json()["audio_url"])
+
+    async def test_simple_import_checks_dependencies_before_touching_media(self):
+        url = "/karaoke/admin/songs/simple-import"
+        fields = {
+            "creation_request_id": str(uuid4()),
+            "title": self.title + " Quick import",
+            "auto_transcribe": "false",
+            "enable_background_processing": "false",
+            "audio_type": "INSTRUMENTAL_ONLY",
+            "lyrics_text": "Fixture lyrics",
+        }
+        files = {"audio": ("fixture.mp3", mp3_fixture(), "audio/mpeg")}
+
+        async with self.engine.connect() as connection:
+            # Giữ thay đổi schema thử trong transaction riêng và luôn rollback.
+            transaction = await connection.begin()
+            try:
+                await connection.exec_driver_sql(
+                    "ALTER TABLE public.karaoke_import_receipts RENAME TO karaoke_import_receipts_fixture",
+                )
+                async with self.sessions(bind=connection, join_transaction_mode="create_savepoint") as db:
+                    storage = TestStorage(db)
+                    async with self.api_client(db, self.admin, storage) as client:
+                        with patch.object(storage, "upload", wraps=storage.upload) as upload:
+                            no_receipts = await client.post(url, data=fields, files=files)
+                            await connection.exec_driver_sql(
+                                "ALTER TABLE public.karaoke_song_versions RENAME COLUMN "
+                                "audio_layout TO audio_layout_fixture",
+                            )
+                            no_schema = await client.post(url, data=fields, files=files)
+                        self.assertEqual(upload.call_count, 0)
+            finally:
+                await transaction.rollback()
+
+        for response, versions in (
+            (no_receipts, ["20261203010000"]),
+            (no_schema, ["20261203010000", "20261204020000"]),
+        ):
+            self.assertEqual(response.status_code, 424, response.text)
+            detail = response.json()["detail"]
+            self.assertEqual(detail["code"], "KARAOKE_IMPORT_SCHEMA_REQUIRED")
+            self.assertEqual(detail["required_migrations"], versions)
+
+        # Schema đủ từ migration thật thì cùng intent được tạo và phát lại đúng một bài.
+        async with self.api_client(self.db, self.admin, self.storage) as client:
+            imported = await client.post(url, data=fields, files=files)
+            retry = await client.post(url, data=fields, files=files)
+        self.assertEqual(imported.status_code, 201, imported.text)
+        self.assertEqual(retry.status_code, 201, retry.text)
+        self.assertEqual(imported.json()["song_id"], retry.json()["song_id"])
+        self.assertEqual(len(self.storage.objects), 1)
 
     async def test_two_connections_only_one_stale_revision_writer_succeeds(self):
         async def write(title):
