@@ -173,7 +173,7 @@ test("rejects a preview build with unconfigured environment", () => {
   );
 });
 
-test("production requires explicit HTTPS callback origins before publishing", () => {
+test("production requires a trusted HTTPS callback origin before publishing", () => {
   const env = { ...allowed, VERCEL_ENV: "production" };
   assert.throws(() => verifyHostingEnvironment(env), /NEXT_PUBLIC_SITE_URL/);
   assert.throws(
@@ -189,5 +189,31 @@ test("production requires explicit HTTPS callback origins before publishing", ()
       ...env,
       VIREAD_ALLOWED_CALLBACK_ORIGINS: "https://viread.vercel.app",
     }),
+  );
+});
+
+test("production accepts the Vercel project domain without duplicate config", () => {
+  const env = {
+    ...allowed,
+    VERCEL_ENV: "production",
+    VERCEL_PROJECT_PRODUCTION_URL: "viread-frontend.vercel.app",
+  };
+
+  assert.doesNotThrow(() => verifyHostingEnvironment(env));
+  assert.throws(
+    () =>
+      verifyHostingEnvironment({
+        ...env,
+        NEXT_PUBLIC_SITE_URL: "http://localhost",
+      }),
+    /HTTPS origin/,
+  );
+  assert.throws(
+    () =>
+      verifyHostingEnvironment({
+        ...env,
+        VERCEL_PROJECT_PRODUCTION_URL: "viread-frontend.vercel.app/path",
+      }),
+    /VERCEL_PROJECT_PRODUCTION_URL/,
   );
 });

@@ -5,6 +5,7 @@ import {
   isSafeRelativeNextCandidate,
   sanitizeNextPath,
 } from "@/lib/auth/route-policy";
+import { vercelProductionOrigin } from "@/lib/auth/hosting-origins.mjs";
 import { readProfileRole } from "@/lib/auth/profile-role";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
@@ -110,14 +111,18 @@ function resolveVercelPreviewOrigins(): string[] {
 
 /** Xác định domain callback từ cấu hình và danh sách cho phép khi chạy sau reverse proxy. */
 function resolvePublicOrigin(request: NextRequest): string | null {
-  const configuredSiteOrigin = parseConfiguredOrigin(
-    process.env.NEXT_PUBLIC_SITE_URL,
-  );
-  const previewOrigins = resolveVercelPreviewOrigins();
-  const extraAllowedOrigins = (
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+  const allowedOriginEntries = (
     process.env.VIREAD_ALLOWED_CALLBACK_ORIGINS ?? ""
-  )
-    .split(",")
+  ).split(",");
+  // Chỉ dùng domain của project Vercel khi không có cấu hình callback riêng.
+  const configuredSiteOrigin =
+    parseConfiguredOrigin(siteUrl) ??
+    (siteUrl?.trim() || allowedOriginEntries.some((entry) => entry.trim())
+      ? null
+      : vercelProductionOrigin(process.env));
+  const previewOrigins = resolveVercelPreviewOrigins();
+  const extraAllowedOrigins = allowedOriginEntries
     .map((entry) => parseConfiguredOrigin(entry))
     .filter((entry): entry is string => entry !== null);
 
