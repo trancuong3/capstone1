@@ -946,9 +946,16 @@ class KaraokeSimpleImportService:
         if bpm is not None and (not math.isfinite(bpm) or bpm < 30.0 or bpm > 240.0):
             raise HTTPException(422, "BPM must be between 30 and 240")
 
-        # Enforce active admin role before doing heavy I/O or external transcription.
+        # Chỉ kiểm schema cho admin có quyền, trước khi xử lý MP3 hoặc ghi Storage.
         async with self.repository.read():
             await self.karaoke._actor(actor_id, "admin")
+            missing = await self.repository.missing_import_migrations(needs_receipt=bool(creation_request_id))
+            if missing:
+                raise HTTPException(424, detail={
+                    "code": "KARAOKE_IMPORT_SCHEMA_REQUIRED",
+                    "message": "Apply the required Karaoke migrations before importing.",
+                    "required_migrations": missing,
+                })
 
         filename = getattr(audio, "filename", None) or "song.mp3"
         audio_bytes = await read_upload(audio, MAX_AUDIO_BYTES)

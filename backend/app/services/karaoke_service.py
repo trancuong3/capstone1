@@ -149,8 +149,10 @@ class KaraokeService:
 
     # Đọc trạng thái bài và đối chiếu revision/bản nháp của client trước khi sửa.
     # Trả 409 khi dữ liệu đã đổi để tránh ghi đè thay đổi của một phiên khác.
-    async def _state(self, song_id, request=None, *, lock=False, published_only=False):
-        state = await self.repository.state(song_id, lock=lock, published_only=published_only)
+    async def _state(self, song_id, request=None, *, lock=False, published_only=False, allow_legacy_layout=False):
+        state = await self.repository.state(
+            song_id, lock=lock, published_only=published_only, allow_legacy_layout=allow_legacy_layout,
+        )
         if state is None:
             raise HTTPException(404, "Karaoke song not found")
         if request is not None:
@@ -270,7 +272,7 @@ class KaraokeService:
     async def detail(self, actor_id, song_id):
         async with self.repository.read():
             await self._actor(actor_id, "admin")
-            return await self._detail(await self._state(song_id))
+            return await self._detail(await self._state(song_id, allow_legacy_layout=True))
 
     async def admin_list(self, actor_id, *, search="", status=None, limit=12, offset=0):
         async with self.repository.read():
@@ -599,7 +601,7 @@ class KaraokeService:
     async def preview(self, actor_id, song_id):
         async with self.repository.read():
             await self._actor(actor_id, "admin")
-            state = await self._state(song_id)
+            state = await self._state(song_id, allow_legacy_layout=True)
             if state.draft is None:
                 raise HTTPException(409, "Karaoke draft is missing")
             if not state.draft.audio_path:
