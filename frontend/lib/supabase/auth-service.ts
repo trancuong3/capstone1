@@ -1,6 +1,9 @@
 "use client";
 
-import { createClient } from "@supabase/supabase-js";
+import {
+  createClient,
+  isAuthImplicitGrantRedirectError,
+} from "@supabase/supabase-js";
 import type {
   AuthError,
   Session,
@@ -17,7 +20,11 @@ import type {
   AuthUserSnapshot,
   ParentRegistrationResult,
 } from "@/types/auth";
-import type { ParentRole } from "@/types/profile";
+import {
+  getAuthCaptchaToken,
+  passwordCaptchaOptions,
+} from "@/lib/supabase/auth-challenge";
+import { readProfileRole } from "@/lib/auth/profile-role";
 
 interface SupabaseAuthServiceOptions {
   getOAuthRedirectUrl?: () => string;
@@ -112,7 +119,11 @@ function mapSignInError(error: AuthError) {
 }
 
 function mapRecoveryError(error: AuthError) {
-  if (expiredRecoveryCodes.has(error.code ?? "")) {
+  // SDK đặt mã lỗi của liên kết email trong details, kể cả khi client dùng PKCE.
+  const code = isAuthImplicitGrantRedirectError(error)
+    ? error.details?.code
+    : error.code;
+  if (expiredRecoveryCodes.has(code ?? "")) {
     return new AuthServiceError(
       "expired-recovery-context",
       "The password recovery context has expired.",
@@ -120,7 +131,7 @@ function mapRecoveryError(error: AuthError) {
   }
 
   if (
-    invalidRecoveryCodes.has(error.code ?? "") ||
+    invalidRecoveryCodes.has(code ?? "") ||
     invalidRecoveryErrorNames.has(error.name)
   ) {
     return invalidRecoveryContextError();
@@ -170,25 +181,6 @@ function mapSession(session: Session): AuthSessionSnapshot {
     user: mapUser(session.user),
     expires_at: session.expires_at ?? null,
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-/** Đọc vai trò parent/admin từ hồ sơ đang hoạt động trước khi chọn khu vực truy cập. */
-function readParentRole(profile: unknown): ParentRole | null {
-  if (!isRecord(profile)) return null;
-  if (
-    "active" in profile &&
-    (profile.active === 0 || profile.active === false)
-  ) {
-    return null;
-  }
-
-  return profile.role === "parent" || profile.role === "admin"
-    ? profile.role
-    : null;
 }
 
 export const VIREAD_ANDROID_UA_MARKER = "ViReadAndroid/";
@@ -335,7 +327,7 @@ export function createSupabaseAuthService(
 
       // Chỉ gửi tên hiển thị trong metadata đăng ký.
       // Vai trò truy cập sẽ được kiểm tra qua profiles sau khi có tài khoản.
-      const { data, error } = await runProviderOperation(() =>
+      const { data, error } = await runProviderOperation(async () =>
         supabase.auth.signUp({
           email: input.email,
           password: input.password,
@@ -344,21 +336,28 @@ export function createSupabaseAuthService(
               display_name: input.displayName,
             },
             emailRedirectTo,
+            captchaToken: await getAuthCaptchaToken(),
           },
         }),
       );
 
       if (error) {
         if (duplicateRegistrationCodes.has(error.code ?? "")) {
-          throw unexpectedAuthError();
+          // Giữ cùng phản hồi công khai cho email mới và email đã xác nhận.
+          return { status: "email-confirmation-required", session: null };
         }
 
         throw mapRegistrationError(error);
       }
 
-      // Supabase có thể che thông tin email đã tồn tại bằng user thiếu identity.
-      // Coi đây là đăng ký chưa hoàn tất để tránh chuyển người dùng vào phiên không hợp lệ.
-      if (!data.user || data.user.identities?.length === 0) {
+      // Provider có thể trả user ẩn danh với identities rỗng cho email trùng.
+      // Chỉ dùng phiên thật khi provider trả về user nhất quán.
+      if (
+        !data.user ||
+        (data.session &&
+          (data.user.identities?.length === 0 ||
+            data.session.user.id !== data.user.id))
+      ) {
         throw unexpectedAuthError();
       }
 
@@ -377,10 +376,11 @@ export function createSupabaseAuthService(
 
     /** Xác thực email và mật khẩu, sau đó trả snapshot của phiên vừa được Supabase cấp. */
     async signIn(request) {
-      const { data, error } = await runProviderOperation(() =>
+      const { data, error } = await runProviderOperation(async () =>
         supabase.auth.signInWithPassword({
           email: request.email,
           password: request.password,
+          ...(await passwordCaptchaOptions()),
         }),
       );
 
@@ -424,8 +424,11 @@ export function createSupabaseAuthService(
         throw unexpectedAuthError();
       }
 
-      const { error } = await runProviderOperation(() =>
-        supabase.auth.resetPasswordForEmail(request.email, { redirectTo }),
+      const { error } = await runProviderOperation(async () =>
+        supabase.auth.resetPasswordForEmail(request.email, {
+          redirectTo,
+          captchaToken: await getAuthCaptchaToken(),
+        }),
       );
 
       if (error) throw unexpectedAuthError();
@@ -462,10 +465,11 @@ export function createSupabaseAuthService(
         }
 
         const { data: reauthenticatedData, error: reauthenticationError } =
-          await runProviderOperation(() =>
+          await runProviderOperation(async () =>
             isolatedClient!.auth.signInWithPassword({
               email: activeEmail,
               password: request.currentPassword,
+              ...(await passwordCaptchaOptions()),
             }),
           );
 
@@ -596,7 +600,7 @@ export function createSupabaseAuthService(
 
       if (error) throw unexpectedAuthError();
 
-      const role = readParentRole(data);
+      const role = readProfileRole(data);
       if (!role) {
         await signOutQuietly(userData.user.id, "inactive_profile");
         throw unexpectedAuthError();

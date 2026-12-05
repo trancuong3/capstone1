@@ -130,7 +130,7 @@ Các endpoint hồ sơ quan trọng gồm:
 
 - `GET /profiles/me` — hồ sơ của người đăng nhập; `PATCH /profiles/me/contact-phone`; `POST/DELETE /profiles/me/avatar`.
 - `GET/POST /profiles/children`; `GET/PUT/DELETE /profiles/children/{child_id}`; upload/remove ảnh bé.
-- `GET/POST /profiles`, `GET/PUT/DELETE /profiles/{profile_id}` — legacy CRUD, cần kiểm tra role/ownership khi gọi.
+- `GET /profiles/`, `GET/PUT/DELETE /profiles/{profile_id}` — các thao tác cũ có kiểm tra quyền. `POST /profiles/` trả 410 cho admin. Để tạo phụ huynh, dùng `POST /profiles/admin/parents` với email.
 - `/profiles/admin/parents` — quản lý phụ huynh chỉ dành cho Admin.
 
 Frontend `frontend/lib/api/profile-service.ts` **đang sử dụng Supabase access token** để gọi `/profiles/me` và cập nhật thông tin qua API. `frontend/lib/api/report-service.ts` cũng gọi backend `/system/progress/{child_id}`, không phải fixture đơn thuần. Không sử dụng mock Auth `?state=...` làm token/role thực.

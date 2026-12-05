@@ -63,20 +63,20 @@ hpack==4.2.0
 hyperframe==6.1.0
 requests==2.32.5
 requests-toolbelt==1.0.0
-urllib3==2.6.0
-certifi==2025.11.12
+urllib3==2.8.0
+certifi==2026.10.18
 charset-normalizer==3.4.4
 chardet==5.2.0
-idna==3.11
+idna==3.15
 dnspython==2.8.0
-python-multipart==0.0.20
+python-multipart==0.0.31
 mutagen==1.48.1
 multidict==6.9.0
 yarl==1.25.1
 propcache==0.5.4
 
 # Imaging & Light Frame Geometry (excludes torch, torchvision, paddlepaddle, paddleocr, vietocr, pytesseract, jiwer)
-pillow==12.0.0
+pillow==13.0.0
 numpy==1.26.4
 opencv-python-headless==4.10.0.84
 

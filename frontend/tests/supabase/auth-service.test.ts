@@ -1,5 +1,6 @@
 import {
   AuthApiError,
+  AuthImplicitGrantRedirectError,
   type AuthChangeEvent,
   type Session,
   type SupabaseClient,
@@ -14,6 +15,7 @@ import {
   VIREAD_ANDROID_UA_MARKER,
 } from "@/lib/supabase/auth-service";
 
+import * as challenge from "@/lib/supabase/auth-challenge";
 const providerUser: User = {
   id: "10000000-0000-4000-8000-000000000001",
   email: "parent@example.com",
@@ -52,7 +54,7 @@ function createHarness() {
 
   const unsubscribe = vi.fn();
   const maybeSingle = vi.fn().mockResolvedValue({
-    data: { role: "parent" },
+    data: { role: "parent", active: 1 },
     error: null,
   });
   const eq = vi.fn(() => ({ maybeSingle }));
@@ -147,6 +149,72 @@ function createService(harness: ReturnType<typeof createHarness>) {
 }
 
 describe("SupabaseAuthService", () => {
+  it("gửi bằng chứng CAPTCHA khi đăng nhập và dừng trước SDK nếu thử thách bị hủy", async () => {
+    const harness = createHarness();
+    const service = createService(harness);
+    const input = {
+      email: "parent@example.com",
+      password: "test-password-123",
+    };
+    const proof = vi
+      .spyOn(challenge, "passwordCaptchaOptions")
+      .mockResolvedValueOnce({ options: { captchaToken: "login-proof" } })
+      .mockRejectedValueOnce(new Error("cancelled"));
+    try {
+      await service.signIn(input);
+      expect(harness.signInWithPassword).toHaveBeenCalledWith({
+        ...input,
+        options: { captchaToken: "login-proof" },
+      });
+      await expect(service.signIn(input)).rejects.toThrow();
+      expect(harness.signInWithPassword).toHaveBeenCalledTimes(1);
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it("forwards the one-use captcha token for registration and recovery", async () => {
+    const token = vi
+      .spyOn(challenge, "getAuthCaptchaToken")
+      .mockResolvedValueOnce("signup-proof")
+      .mockResolvedValueOnce("reset-proof");
+    try {
+      const harness = createHarness();
+      const service = createService(harness);
+      await service.registerParent({
+        displayName: "Parent",
+        email: "parent@example.com",
+        password: "password123",
+      });
+      await service.requestPasswordReset({ email: "parent@example.com" });
+      expect(harness.signUp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          options: expect.objectContaining({ captchaToken: "signup-proof" }),
+        }),
+      );
+      expect(harness.resetPasswordForEmail).toHaveBeenCalledWith(
+        "parent@example.com",
+        expect.objectContaining({ captchaToken: "reset-proof" }),
+      );
+    } finally {
+      token.mockRestore();
+    }
+  });
+
+  it("nhận ra email recovery hết hạn từ trường details của SDK", async () => {
+    const harness = createHarness();
+    harness.initialize.mockResolvedValue({
+      data: { session: null },
+      error: new AuthImplicitGrantRedirectError("fixture", {
+        error: "access_denied",
+        code: "otp_expired",
+      }),
+    });
+    await expect(createService(harness).initialize()).rejects.toMatchObject({
+      reason: "expired-recovery-context",
+    });
+  });
+
   it("initializes the provider only after listeners can be registered", async () => {
     const harness = createHarness();
 
@@ -207,7 +275,7 @@ describe("SupabaseAuthService", () => {
   });
 
   it.each(["email_exists", "user_already_exists"])(
-    "rejects duplicate signup code %s with a safe existing error",
+    "gives duplicate signup %s the same public outcome as pending confirmation",
     async (code) => {
       const harness = createHarness();
       harness.signUp.mockResolvedValue({
@@ -221,9 +289,9 @@ describe("SupabaseAuthService", () => {
           email: "parent@example.com",
           password: "password123",
         }),
-      ).rejects.toMatchObject({
-        reason: "unexpected",
-        message: "The authentication provider could not complete the request.",
+      ).resolves.toEqual({
+        status: "email-confirmation-required",
+        session: null,
       });
       expect(harness.signUp).toHaveBeenCalledOnce();
       expect(harness.updateUser).not.toHaveBeenCalled();
@@ -232,7 +300,7 @@ describe("SupabaseAuthService", () => {
     },
   );
 
-  it("rejects an obfuscated confirmed-account response without mutating the user", async () => {
+  it("handles an obfuscated confirmed-account response without mutating the user", async () => {
     const harness = createHarness();
     const obfuscatedUser: User = { ...providerUser, identities: [] };
     const before = structuredClone(obfuscatedUser);
@@ -247,7 +315,10 @@ describe("SupabaseAuthService", () => {
         email: "parent@example.com",
         password: "password123",
       }),
-    ).rejects.toMatchObject({ reason: "unexpected" });
+    ).resolves.toEqual({
+      status: "email-confirmation-required",
+      session: null,
+    });
     expect(obfuscatedUser).toEqual(before);
     expect(harness.updateUser).not.toHaveBeenCalled();
     expect(harness.from).not.toHaveBeenCalled();

@@ -3,7 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
@@ -21,6 +21,8 @@ interface RegisterFormProps {
   onEmailConfirmationRequired: () => void;
   scenario: AuthMockScenario;
 }
+
+type RegisterValues = ParentRegistrationInput & { confirmPassword: string };
 
 type RegisterErrorKind = "validation" | "safe";
 
@@ -45,20 +47,28 @@ export function RegisterForm({
   // Supabase vẫn kiểm tra độc lập ở phía nhà cung cấp; validation trên form giúp phản hồi sớm.
   const registerSchema = useMemo(
     () =>
-      z.object({
-        displayName: z
-          .string()
-          .trim()
-          .min(1, t("validation.parentDisplayNameRequired")),
-        email: z
-          .string()
-          .trim()
-          .min(1, t("validation.parentEmailRequired"))
-          .email(t("validation.emailInvalidShort")),
-        password: z
-          .string()
-          .min(8, t("validation.passwordMinLengthShort", { min: 8 })),
-      }),
+      z
+        .object({
+          displayName: z
+            .string()
+            .trim()
+            .min(1, t("validation.parentDisplayNameRequired")),
+          email: z
+            .string()
+            .trim()
+            .min(1, t("validation.parentEmailRequired"))
+            .email(t("validation.emailInvalidShort")),
+          password: z
+            .string()
+            .min(8, t("validation.passwordMinLengthShort", { min: 8 })),
+          confirmPassword: z
+            .string()
+            .min(1, t("validation.confirmNewPasswordRequired")),
+        })
+        .refine((values) => values.password === values.confirmPassword, {
+          path: ["confirmPassword"],
+          message: t("validation.passwordMismatchShort"),
+        }),
     [t],
   );
 
@@ -67,14 +77,16 @@ export function RegisterForm({
     handleSubmit,
     register,
     trigger,
-  } = useForm<ParentRegistrationInput>({
+  } = useForm<RegisterValues>({
     defaultValues: {
       displayName: "",
       email: "",
       password: "",
+      confirmPassword: "",
     },
     resolver: zodResolver(registerSchema),
   });
+  const registrationPending = useRef(false);
   const prevLocaleRef = useRef(locale);
   const errorsRef = useRef(errors);
 
@@ -88,7 +100,7 @@ export function RegisterForm({
     }
     prevLocaleRef.current = locale;
     const activeFields = Object.keys(errorsRef.current) as Array<
-      keyof ParentRegistrationInput
+      keyof RegisterValues
     >;
     if (activeFields.length > 0) {
       void trigger(activeFields);
@@ -99,12 +111,16 @@ export function RegisterForm({
    * Đăng ký và xử lý hai nhánh xác nhận email/đã đăng nhập.
    * Chỉ mở bước tạo hồ sơ bé sau khi kiểm tra được vai trò parent.
    */
-  const onSubmit = handleSubmit(async (values) => {
+  const submitRegistration = handleSubmit(async (values) => {
     setErrorKind(null);
     let hasAuthenticated = false;
 
     try {
-      const result = await authService.registerParent(values);
+      const result = await authService.registerParent({
+        displayName: values.displayName,
+        email: values.email,
+        password: values.password,
+      });
 
       // Khi bật xác nhận email, hoàn tất đăng ký chưa đồng nghĩa đã có phiên đăng nhập.
       if (result.status === "email-confirmation-required") {
@@ -140,6 +156,18 @@ export function RegisterForm({
       setErrorKind("safe");
     }
   });
+
+  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    // Khóa ngay trước validation để hai lần submit cùng nhịp không khởi chạy hai luồng.
+    if (registrationPending.current) return;
+    registrationPending.current = true;
+    try {
+      await submitRegistration(event);
+    } finally {
+      registrationPending.current = false;
+    }
+  };
 
   const errorMessage =
     errorKind === "validation"
@@ -198,6 +226,13 @@ export function RegisterForm({
         placeholder={t("auth.placeholders.passwordMinLength", { min: 8 })}
         type={showPassword ? "text" : "password"}
         {...register("password")}
+      />
+      <TextField
+        autoComplete="new-password"
+        error={errors.confirmPassword?.message}
+        label={t("auth.fields.reenterNewPassword")}
+        type={showPassword ? "text" : "password"}
+        {...register("confirmPassword")}
       />
       <Button
         disabled={

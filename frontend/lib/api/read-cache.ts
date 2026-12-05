@@ -25,6 +25,12 @@ const resetListeners = new Set<RegisteredResetListener>();
 let activeActorScope = "anon";
 let crossRequestCacheEnabled = false;
 let cacheEpoch = 0;
+let actorGeneration = 0;
+
+/** Đổi khi đăng xuất/đổi tài khoản, kể cả khi quay lại chính tài khoản trước đó. */
+export function getApiActorGeneration() {
+  return actorGeneration;
+}
 
 const NON_CACHEABLE_PATH_PATTERNS = [
   // Draft revisions and signed playback can change externally.
@@ -130,10 +136,11 @@ export function setApiReadCacheActorScope(
   userId: string | null | undefined,
 ): void {
   const nextScope = userId ? `usr:${userId}` : "anon";
-  if (nextScope !== activeActorScope) {
-    activeActorScope = nextScope;
-    resetApiReadCacheForActorSwitch();
-  }
+  if (nextScope === activeActorScope) return;
+  // INITIAL_SESSION có thể đến trong lần đọc token đầu tiên. Chỉ phiên đã biết mới có thể bị thay thế.
+  if (activeActorScope !== "anon") actorGeneration += 1;
+  activeActorScope = nextScope;
+  clearActorScopedReads();
 }
 
 /**
@@ -155,6 +162,11 @@ export function invalidateApiReadCache(): void {
  * Epoch ngăn response đến trễ ghi lại dữ liệu của tài khoản cũ.
  */
 export function resetApiReadCacheForActorSwitch(): void {
+  actorGeneration += 1;
+  clearActorScopedReads();
+}
+
+function clearActorScopedReads(): void {
   cacheEpoch += 1;
   readCache.clear();
   for (const entry of inflightReads.values()) {

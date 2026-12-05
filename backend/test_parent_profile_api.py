@@ -47,6 +47,7 @@ class ParentProfileApiTests(unittest.TestCase):
             Id=PARENT_ID,
             DisplayName="Ba mẹ An",
             Role="parent",
+            Active=1,
             CreatedAt=CREATED_AT,
             ContactPhone="+84900000000",
             children=[child],
@@ -89,6 +90,7 @@ class ParentProfileApiTests(unittest.TestCase):
             Id=PARENT_ID,
             DisplayName="Ba mẹ An",
             Role="parent",
+            Active=1,
             CreatedAt=CREATED_AT,
             ContactPhone=None,
             children=[],
@@ -126,6 +128,7 @@ class ParentProfileApiTests(unittest.TestCase):
             Id=PARENT_ID,
             DisplayName="Ba mẹ An",
             Role="parent",
+            Active=1,
             CreatedAt=CREATED_AT,
             ContactPhone="+84912345678",
             children=[],
@@ -203,6 +206,26 @@ class ParentProfileApiTests(unittest.TestCase):
                 )
 
         self.assertEqual(response.status_code, 403)
+
+    def test_retired_creation_guides_admin_to_invite_without_writing(self):
+        repository = MagicMock()
+        repository.get_role = AsyncMock(return_value="admin")
+        with patch.object(profile_routes, "ProfileRepository", return_value=repository):
+            with make_client() as client:
+                response = client.post("/profiles/", json={"Role": "parent", "DisplayName": "Test"})
+
+        self.assertEqual(response.status_code, 410)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["code"], "PROFILE_CREATION_RETIRED")
+        self.assertIn("POST /profiles/admin/parents", detail["message"])
+        self.assertEqual([call[0] for call in repository.mock_calls], ["get_role"])
+
+    def test_retired_creation_requires_authentication(self):
+        with make_client() as client:
+            del client.app.dependency_overrides[get_current_parent_id]
+            response = client.post("/profiles/", json={"Role": "parent"})
+
+        self.assertEqual(response.status_code, 401)
 
     def test_generic_profile_deletion_is_admin_only(self):
         repository = MagicMock()

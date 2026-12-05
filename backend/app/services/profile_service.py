@@ -82,8 +82,8 @@ async def batch_sign_avatar_paths(paths: list[str]) -> dict[str, str]:
 
 
 def _ensure_active_profile(profile: Any) -> None:
-    active_val = getattr(profile, "Active", 1)
-    if active_val == 0 or active_val is False:
+    # Hồ sơ thiếu trạng thái cũng phải bị từ chối trước khi đọc dữ liệu gia đình.
+    if getattr(profile, "Active", None) != 1:
         raise ProfileAccessDeniedError()
 
 
@@ -110,15 +110,6 @@ class ProfileService:
     async def list_profiles_for_admin(self, actor_id: UUID):
         await self.require_admin(actor_id)
         return await self.repository.list_all_profiles()
-
-    async def create_profile_for_admin(
-        self,
-        actor_id: UUID,
-        role: str,
-        display_name: str | None,
-    ):
-        await self.require_admin(actor_id)
-        return await self.repository.create_profile(role, display_name)
 
     # Chỉ trả hồ sơ khi ID được yêu cầu là chính tài khoản đã xác thực và hồ sơ còn hoạt động.
     async def get_profile_for_owner(

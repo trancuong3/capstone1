@@ -1,6 +1,7 @@
 import { getAbortReason } from "@/lib/api/cold-start-retry";
 import {
   clearApiReadCache,
+  getApiActorGeneration,
   registerCacheResetListener,
   setApiReadCacheActorScope,
   setApiReadCacheEnabled,
@@ -91,6 +92,7 @@ export async function getBrowserAccessToken({
       },
     };
 
+    const generation = getApiActorGeneration();
     const rawLookupPromise = (async (): Promise<string> => {
       const supabase = createBrowserSupabaseClient();
       const auth = supabase.auth as unknown as {
@@ -164,6 +166,8 @@ export async function getBrowserAccessToken({
       }
 
       const { data, error } = await auth.getSession();
+      if (entry.abandoned || generation !== getApiActorGeneration())
+        throw new UnauthorizedLookupError();
       const token = data.session?.access_token;
       if (error || typeof token !== "string" || !token) {
         cachedTokenState = null;
@@ -297,6 +301,7 @@ export async function refreshBrowserAccessToken(
       return null;
     }
 
+    const generation = getApiActorGeneration();
     let result: Awaited<ReturnType<NonNullable<typeof auth.refreshSession>>>;
     try {
       result = await auth.refreshSession();
@@ -305,6 +310,8 @@ export async function refreshBrowserAccessToken(
       return null;
     }
 
+    // Bỏ kết quả refresh đến muộn sau khi phụ huynh đã đổi tài khoản.
+    if (generation !== getApiActorGeneration()) return null;
     const refreshedToken = result.data?.session?.access_token;
     if (
       result.error ||

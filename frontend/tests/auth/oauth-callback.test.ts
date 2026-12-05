@@ -38,7 +38,7 @@ function makeSupabase({
     email,
   };
   const maybeSingle = vi.fn().mockResolvedValue({
-    data: role ? { role } : null,
+    data: role ? { role, active: 1 } : null,
     error: profileError,
   });
   const eq = vi.fn(() => ({ maybeSingle }));
@@ -74,6 +74,21 @@ describe("OAuth callback", () => {
     createServerSupabaseClientMock.mockReset();
   });
 
+  it("stops before exchanging a code if production has no trusted callback origin", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "");
+    vi.stubEnv("VIREAD_ALLOWED_CALLBACK_ORIGINS", "");
+    vi.stubEnv("VERCEL_ENV", "production");
+    try {
+      const response = await GET(requestFor(CALLBACK_PATH));
+      expect(response.status).toBe(503);
+      expect(response.headers.get("location")).toBeNull();
+      expect(createServerSupabaseClientMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("routes a parent to the dashboard", async () => {
     const harness = makeSupabase();
     createServerSupabaseClientMock.mockResolvedValue(harness.client);
@@ -81,6 +96,8 @@ describe("OAuth callback", () => {
     const response = await GET(requestFor(CALLBACK_PATH));
 
     expect(response.headers.get("location")).toBe(`${APP_ORIGIN}/dashboard`);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     expect(harness.exchangeCodeForSession).toHaveBeenCalledWith("oauth-code");
     expect(harness.select).toHaveBeenCalledWith("role, active");
     expect(harness.eq).toHaveBeenCalledWith(

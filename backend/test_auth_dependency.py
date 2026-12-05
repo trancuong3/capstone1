@@ -41,6 +41,19 @@ class AuthenticationDependencyTests(unittest.IsolatedAsyncioTestCase):
         clear_auth_token_cache()
         await aclose_auth_http_clients()
 
+    async def test_role_lookup_observes_deactivation_on_next_request(self):
+        # Mô phỏng hai request đọc cùng hồ sơ trước và sau khi quản trị khóa tài khoản.
+        from sqlalchemy.ext.asyncio import AsyncSession
+        from app.database import role_cache
+
+        db = Mock(spec=AsyncSession)
+        db.scalar = AsyncMock(side_effect=["admin", None])
+        role_cache.invalidate_cached_role(ACTOR_ID)
+        self.addCleanup(role_cache.invalidate_cached_role, ACTOR_ID)
+        with patch.object(role_cache, "APP_ENVIRONMENT", "production"):
+            self.assertEqual(await role_cache.get_cached_profile_role(db, ACTOR_ID), "admin")
+            self.assertIsNone(await role_cache.get_cached_profile_role(db, ACTOR_ID))
+
     async def test_missing_credentials_remain_unauthorized(self):
         with self.assertRaises(HTTPException) as caught:
             await get_current_parent_id(None)

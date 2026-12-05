@@ -26,7 +26,7 @@ class ProfileRepository:
         )
         return result.scalar_one_or_none()
 
-    # Tra vai trò đã lưu qua cache có TTL, không lấy vai trò do client tự khai.
+    # Quyết định cấp quyền dựa trên hồ sơ đang hoạt động trong database.
     async def get_role(self, profile_id: UUID) -> str | None:
         """Return an actor's persisted application role for authorization."""
         return await get_cached_profile_role(self.db, profile_id)
@@ -37,17 +37,6 @@ class ProfileRepository:
             select(Profile).options(selectinload(Profile.children))
         )
         return result.scalars().unique().all()
-
-    async def create_profile(
-        self,
-        role: str,
-        display_name: str | None,
-    ) -> Profile:
-        profile = Profile(Role=role, DisplayName=display_name)
-        self.db.add(profile)
-        await self.db.commit()
-        invalidate_cached_role(profile.Id)
-        return await self.get_by_id(profile.Id)  # type: ignore[return-value]
 
     # Cập nhật riêng tên hiển thị của hồ sơ đã xác định, giữ trường quyền ngoài phạm vi cập nhật.
     async def update_display_name(

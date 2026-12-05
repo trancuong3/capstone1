@@ -38,8 +38,8 @@ function firstValue(value: string | string[] | undefined): string | undefined {
 }
 
 /** Chuyển lựa chọn URL sang thư viện karaoke; quyền parent đã được layout cha kiểm tra. */
-export default async function Page({ searchParams }: KaraokePageProps = {}) {
-  const query = searchParams ? await searchParams : undefined;
+export default async function Page(props: KaraokePageProps) {
+  const query = await props?.searchParams;
   const initialMode =
     firstValue(query?.mode) === "magic-chant" ? "magic-chant" : undefined;
   const autoPlay = firstValue(query?.autoplay) === "1";
