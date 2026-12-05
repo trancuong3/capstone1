@@ -1750,9 +1750,7 @@ function ReadingSessionScreen({
   const prefetchPhonics = speechPlayer.prefetchPhonics;
   const speechPlayerIsPlaying = speechPlayer.isPlaying;
   const speechPlayerState = speechPlayer.state;
-  useEffect(() => {
-    if (
-      typeof prefet  // Avoid speculative full-page short-TTS synthesis on mount. The explicit page
+  // Avoid speculative full-page short-TTS synthesis on mount. The explicit page
   // sample uses timed TTS first and requests short TTS only when that path fails;
   // prefetching the same passage here can race with that fallback and duplicate
   // the request (and its provider cost).
