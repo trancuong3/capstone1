@@ -10,6 +10,7 @@ import math
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4
+from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -27,8 +28,8 @@ def _approx(expected: float, rel: float = 1e-6, abs_tol: float = 1e-9):
 
     return _Approx()
 
-from app.api.deps import get_current_parent_id, require_parent_id
-from app.api.routes.karaoke_practice import get_karaoke_practice_service, router
+from app.api.deps import get_current_parent_id, get_db, require_parent_id
+from app.api.routes.karaoke_practice import get_karaoke_practice_service, require_karaoke_profile, router
 from app.models.entertainment_v4 import (
     KaraokeMusicalProfile,
     KaraokePracticeSession,
@@ -92,7 +93,7 @@ class FakePracticeRepository:
         published_version = SimpleNamespace(
             id=VERSION_ID,
             song_id=SONG_ID,
-            state="PUBLISHED",
+            state="PUBLISHED", min_grade=1, max_grade=5,
             lyrics=_sample_v2_lyrics(),
             updated_at=now,
         )
@@ -110,10 +111,10 @@ class FakePracticeRepository:
         self.evidence: list[LearningSkillEvidence] = []
         self.profiles: dict[UUID, KaraokeMusicalProfile] = {}
 
-    async def get_child_for_parent(self, parent_id: UUID, child_id: UUID):
+    async def get_child_for_parent(self, parent_id: UUID, child_id: UUID, *, lock: bool = False):
         return self.children.get((parent_id, child_id))
 
-    async def get_song_and_published_version(self, song_id: UUID):
+    async def get_song_and_published_version(self, song_id: UUID, *, lock: bool = False):
         return self.songs.get(song_id)
 
     async def create_practice_session(self, session_row, evidence_rows):
@@ -156,9 +157,43 @@ def _make_client(repo: FakePracticeRepository, actor_id: UUID = PARENT_A) -> Tes
     app.include_router(router, prefix="/karaoke")
     service = KaraokePracticeService(repo)
     app.dependency_overrides[require_parent_id] = lambda: actor_id
-    app.dependency_overrides[get_current_parent_id] = lambda: actor_id
+    app.dependency_overrides[require_karaoke_profile] = lambda: actor_id
     app.dependency_overrides[get_karaoke_practice_service] = lambda: service
     return TestClient(app)
+
+
+def test_musical_profile_requires_an_active_authenticated_account():
+    # Chạy guard thật của route, chỉ thay kết quả tra role để mô phỏng hồ sơ đã khóa.
+    client = _make_client(FakePracticeRepository())
+    overrides = client.app.dependency_overrides
+    del overrides[require_karaoke_profile]
+    url = f"/karaoke/songs/{SONG_ID}/musical-profile"
+    assert client.get(url).status_code == 401
+    overrides[get_current_parent_id] = lambda: PARENT_A
+    overrides[get_db] = lambda: object()
+    with patch("app.api.routes.karaoke_practice.KaraokeRepository.actor", AsyncMock(return_value=("parent", 0))) as lookup:
+        assert client.get(url).status_code == 403
+        lookup.assert_awaited_once()
+
+
+def test_practice_requires_the_current_grade_appropriate_publication():
+    # Dữ liệu test chỉ đại diện một phiên đã tải hợp lệ; đổi bài/lớp phải chặn trước khi ghi.
+    repo = FakePracticeRepository()
+    client = _make_client(repo, PARENT_A)
+    payload = {"child_id":str(CHILD_A), "song_id":str(SONG_ID), "practice_mode":"FULL_SONG",
+               "scoring_mode":"RHYTHM_AND_LYRICS", "overall_score":80, "stars":2}
+    for change in ("version", "grade", "hidden"):
+        body = dict(payload)
+        if change == "version":
+            body["song_version_id"] = str(uuid4())
+        elif change == "grade":
+            repo.songs[SONG_ID][1].max_grade = 1
+        else:
+            repo.songs[SONG_ID][1].max_grade = 5
+            repo.songs[SONG_ID][0].status = "HIDDEN"
+        result = client.post("/karaoke/practice-sessions", json=body)
+        assert result.status_code == (409 if change == "version" else 404), result.text
+        assert not repo.sessions and not repo.evidence
 
 
 def test_create_full_musical_session_records_evidence_and_history():
@@ -552,6 +587,18 @@ def test_karaoke_practice_closes_difficult_word_mastery_loop():
     assert by_skill["lyric_delivery"].PracticeWords == ["hát"]
     assert by_skill["rhythm_timing"].PracticeWords == []
 
+    # Từ khó và lời do client tự gửi không được thêm vào bằng chứng của trẻ.
+    repo.evidence.clear()
+    response = client.post("/karaoke/practice-sessions", json={
+        "child_id": str(CHILD_A), "song_id": str(SONG_ID), "practice_mode": "FULL_SONG",
+        "scoring_mode": "FULL_MUSICAL", "lyrics_score": 85, "overall_score": 85, "stars": 3,
+        "report_payload": {"matched_difficult_words": ["không có"], "segments": [
+            {"line_index": 0, "line_id": str(uuid4()), "text": "không có", "lyrics_score": 90}
+        ]},
+    })
+    assert response.status_code == 201
+    assert all(not row.PracticeWords for row in repo.evidence)
+
     # 2. RHYTHM_TAP must NOT emit difficult_word_mastery
     repo.evidence.clear()
     res_tap = client.post(
@@ -635,7 +682,7 @@ def test_karaoke_practice_closes_difficult_word_mastery_loop():
     status_by_skill = {e.SkillKey: e for e in repo.evidence}
     assert status_by_skill["difficult_word_mastery"].PracticeWords == ["hát"]
 
-    # 5. Text-less malformed segments fall back cleanly to published_lyrics scoped by segment window
+    # Tra câu theo chỉ số trong đúng đoạn đã luyện, ngay cả khi báo cáo thiếu text.
     repo.evidence.clear()
     res_textless = client.post(
         "/karaoke/practice-sessions",

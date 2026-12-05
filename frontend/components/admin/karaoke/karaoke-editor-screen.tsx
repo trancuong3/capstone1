@@ -18,13 +18,14 @@ import { KaraokePlayer } from "@/components/karaoke/karaoke-player";
 import { useAdminKaraoke } from "@/components/karaoke/karaoke-services-provider";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { karaokeErrorMessage } from "@/lib/api/admin-karaoke-service";
-import { isServiceError } from "@/lib/api/service-error";
+import { isServiceError, ServiceError } from "@/lib/api/service-error";
 import type { TimingFocus } from "./syllable-timing-editor";
 import {
   emptyKaraokeMetadata,
   karaokeMetadataSchema,
   lyricsSchema,
   type AdminKaraokeDetail,
+  type AudioRole,
   type KaraokeMetadata,
   type KaraokeLyrics,
   type KaraokePreview,
@@ -72,6 +73,17 @@ export function KaraokeEditorScreen({
   const [conflict, setConflict] = useState(false);
   const [preview, setPreview] = useState<KaraokePreview | null>(null);
   const [validation, setValidation] = useState<KaraokeValidation | null>(null);
+  const [heard, setHeard] = useState(false);
+  const [shared, setShared] = useState(false);
+  const [heardGuide, setHeardGuide] = useState(false);
+  const [guidePreview, setGuidePreview] = useState(false);
+  const createIntent = useRef<{
+    metadata: KaraokeMetadata;
+    requestId: string;
+  } | null>(null);
+  const [createdDraft, setCreatedDraft] = useState<AdminKaraokeDetail | null>(
+    null,
+  );
   const [reviewed, setReviewed] = useState(false);
   const [focusTarget, setFocusTarget] = useState<TimingFocus>();
   const [confirmRequest, setConfirmRequest] =
@@ -81,20 +93,30 @@ export function KaraokeEditorScreen({
   const dirty = fingerprint(metadata, lyrics) !== saved;
   const draft = detail?.draft;
 
-  function adopt(data: AdminKaraokeDetail) {
-    const version = data.draft ?? data.published;
-    const next = version ? metadataFrom(version) : emptyKaraokeMetadata;
-    const words = version?.lyrics ?? emptyLyrics;
-    setDetail(data);
-    setMetadata(next);
-    setLyrics(words);
-    setSaved(fingerprint(next, words));
-    setPreview(null);
-    setValidation(null);
+  const clearListening = useCallback(() => {
+    setHeard(false);
+    setHeardGuide(false);
+    setShared(false);
+    setGuidePreview(false);
     setReviewed(false);
-    setConflict(false);
-    setFocusTarget(undefined);
-  }
+  }, []);
+  const adopt = useCallback(
+    (data: AdminKaraokeDetail) => {
+      const version = data.draft ?? data.published;
+      const next = version ? metadataFrom(version) : emptyKaraokeMetadata;
+      const words = version?.lyrics ?? emptyLyrics;
+      setDetail(data);
+      setMetadata(next);
+      setLyrics(words);
+      setSaved(fingerprint(next, words));
+      setPreview(null);
+      setValidation(null);
+      clearListening();
+      setConflict(false);
+      setFocusTarget(undefined);
+    },
+    [clearListening],
+  );
   useEffect(() => {
     if (!songId) return;
     const controller = new AbortController();
@@ -113,7 +135,7 @@ export function KaraokeEditorScreen({
         }
       });
     return () => controller.abort();
-  }, [songId, service]);
+  }, [songId, service, adopt]);
   useEffect(() => () => action.current?.abort(), []);
   useEffect(() => {
     if (!dirty && !busy) return;
@@ -208,7 +230,7 @@ export function KaraokeEditorScreen({
         if (isServiceError(e) && e.status === 409) {
           setConflict(true);
           setValidation(null);
-          setReviewed(false);
+          clearListening();
           setPreview(null);
         }
       }
@@ -219,15 +241,101 @@ export function KaraokeEditorScreen({
   }
   function changed() {
     setValidation(null);
-    setReviewed(false);
+    clearListening();
     setNotice("");
   }
-  const changeLyrics = useCallback((value: KaraokeLyrics) => {
-    setLyrics(value);
-    setValidation(null);
-    setReviewed(false);
-    setNotice("");
-  }, []);
+  const changeLyrics = useCallback(
+    (value: KaraokeLyrics) => {
+      setLyrics(value);
+      setValidation(null);
+      clearListening();
+      setNotice("");
+    },
+    [clearListening],
+  );
+  async function createOnce(values: KaraokeMetadata, signal: AbortSignal) {
+    // Sau khi mất response, gửi lại đúng khóa và nội dung tạo đầu tiên để lấy nháp đã lưu.
+    // Các sửa đổi sau đó đi qua API lưu có kiểm revision riêng.
+    let original = createdDraft;
+    if (!original) {
+      createIntent.current ??= {
+        metadata: values,
+        requestId: crypto.randomUUID(),
+      };
+      const { metadata: firstMetadata, requestId } = createIntent.current;
+      original = await service.create(
+        { ...firstMetadata, creation_request_id: requestId },
+        signal,
+      );
+      if (!signal.aborted) setCreatedDraft(original);
+      if (!original.draft || original.revision !== 1) {
+        throw new ServiceError({
+          code: "VALIDATION_ERROR",
+          status: 409,
+          request_id: "",
+          retryable: false,
+          message: "Bản nháp đã thay đổi. Hãy mở lại bản nháp đã tạo.",
+        });
+      }
+      if (JSON.stringify(firstMetadata) === JSON.stringify(values))
+        return original;
+    }
+    if (
+      !original.draft ||
+      JSON.stringify(metadataFrom(original.draft)) === JSON.stringify(values)
+    )
+      return original;
+    const saved = await service.save(
+      original.song_id,
+      {
+        ...values,
+        lyrics: original.draft.lyrics,
+        expected_revision: original.revision,
+        draft_version_id: original.draft.id,
+      },
+      signal,
+    );
+    if (!signal.aborted) setCreatedDraft(saved);
+    return saved;
+  }
+
+  function upload(kind: "audio" | "cover", file: File, role?: AudioRole) {
+    const parsed = karaokeMetadataSchema.safeParse(metadata);
+    if (!parsed.success) {
+      setError(t("karaoke.editor.invalidMetadataNotice"));
+      return;
+    }
+    setPreview(null);
+    void run(
+      kind === "audio"
+        ? t("karaoke.editor.uploadingAudio")
+        : t("karaoke.editor.uploadingCover"),
+      async (signal) => {
+        const target = detail ?? (await createOnce(parsed.data, signal));
+        if (!target.draft) throw new Error("Draft required");
+        return service.upload(
+          target.song_id,
+          kind,
+          file,
+          target.revision,
+          target.draft.id,
+          signal,
+          role,
+        );
+      },
+      (data) => {
+        adopt(data);
+        if (!songId)
+          router.replace(`/admin/karaoke/${data.song_id}/edit?mode=advanced`);
+        setNotice(
+          kind === "cover"
+            ? t("karaoke.editor.uploadedCoverNotice")
+            : "Đã lưu nguồn âm thanh vào bản nháp. Hãy kiểm tra lời và mốc thời gian.",
+        );
+      },
+    );
+  }
+
   /** Chuẩn hóa metadata/lời, kiểm tra schema rồi tạo hoặc lưu bản nháp kèm expected_revision. */
   function save() {
     const normalized = Object.fromEntries(
@@ -258,10 +366,10 @@ export function KaraokeEditorScreen({
     if (!songId) {
       void run(
         t("karaoke.editor.creatingDraft"),
-        (signal) => service.create(parsed.data, signal),
+        (signal) => createOnce(parsed.data, signal),
         (data) => {
           adopt(data);
-          router.replace(`/admin/karaoke/${data.song_id}/edit`);
+          router.replace(`/admin/karaoke/${data.song_id}/edit?mode=advanced`);
         },
       );
     } else if (detail && draft && !conflict) {
@@ -320,7 +428,7 @@ export function KaraokeEditorScreen({
     if (!songId || !detail || !draft || dirty || conflict) return;
     // Removing the old player immediately stops audio and invalidates prior review.
     setPreview(null);
-    setReviewed(false);
+    clearListening();
     void run(
       t("karaoke.editor.loadingPreview"),
       (signal) => service.preview(songId, detail.revision, draft.id, signal),
@@ -359,6 +467,14 @@ export function KaraokeEditorScreen({
         }
       />
       {error && <StatusMessage tone="error">{error}</StatusMessage>}
+      {error && !songId && createdDraft && (
+        <ButtonLink
+          href={`/admin/karaoke/${createdDraft.song_id}/edit?mode=advanced`}
+          variant="outline"
+        >
+          Mở lại bản nháp đã tạo
+        </ButtonLink>
+      )}
       {simpleHref && (
         <div>
           <ButtonLink
@@ -476,42 +592,23 @@ export function KaraokeEditorScreen({
               </Button>
             </div>
           </Card>
+          <Card className="bg-white p-5">
+            <h2 className="text-lg font-extrabold text-ink">
+              {t("karaoke.editor.section2Heading")}
+            </h2>
+            <SongMediaUpload
+              key={detail?.revision ?? "new"}
+              draft={draft ?? undefined}
+              disabled={disabled || (!!detail && dirty)}
+              onUpload={upload}
+            />
+            {(busy === t("karaoke.editor.uploadingAudio") ||
+              busy === t("karaoke.editor.uploadingCover")) && (
+              <progress aria-label={busy} className="w-full" />
+            )}
+          </Card>
           {draft && detail && (
             <>
-              <Card className="bg-white p-5">
-                <h2 className="text-lg font-extrabold text-ink">
-                  {t("karaoke.editor.section2Heading")}
-                </h2>
-                <SongMediaUpload
-                  draft={draft}
-                  disabled={disabled || dirty}
-                  onUpload={(kind, file) => {
-                    setPreview(null);
-                    void run(
-                      kind === "audio"
-                        ? t("karaoke.editor.uploadingAudio")
-                        : t("karaoke.editor.uploadingCover"),
-                      (signal) =>
-                        service.upload(
-                          detail.song_id,
-                          kind,
-                          file,
-                          detail.revision,
-                          draft.id,
-                          signal,
-                        ),
-                      (data) => {
-                        adopt(data);
-                        setNotice(
-                          kind === "audio"
-                            ? t("karaoke.editor.uploadedAudioNotice")
-                            : t("karaoke.editor.uploadedCoverNotice"),
-                        );
-                      },
-                    );
-                  }}
-                />
-              </Card>
               <Card className="bg-white p-5">
                 <h2 className="text-lg font-extrabold text-ink">
                   {t("karaoke.editor.section3Heading")}
@@ -532,19 +629,49 @@ export function KaraokeEditorScreen({
                       : t("karaoke.editor.loadPreviewBtn")}
                   </Button>
                 </div>
+                {preview &&
+                  draft.audio_layout === "PAIR" &&
+                  !preview.guide_url && (
+                    <StatusMessage tone="warning">
+                      Chưa tải được giọng mẫu. Hãy tải lại bản nghe thử để đối
+                      chiếu hai nguồn.
+                    </StatusMessage>
+                  )}
+                {preview?.guide_url && (
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={guidePreview}
+                      onChange={(e) => setGuidePreview(e.target.checked)}
+                    />
+                    Đối chiếu lời trên bản hát mẫu
+                  </label>
+                )}
                 {preview ? (
                   <KaraokePlayer
-                    source={preview}
+                    source={
+                      guidePreview && preview.guide_url
+                        ? {
+                            ...preview,
+                            audio_url: preview.guide_url,
+                            duration_ms:
+                              preview.guide_duration_ms ?? preview.duration_ms,
+                          }
+                        : preview
+                    }
                     lyrics={lyrics}
                     onPlayed={() => {
-                      if (!dirty) setReviewed(true);
+                      if (!dirty) {
+                        if (guidePreview) setHeardGuide(true);
+                        else setHeard(true);
+                      }
                     }}
                   >
                     {(player) => (
                       <LyricTimingEditor
                         lyrics={lyrics}
                         duration={draft.duration_ms}
-                        disabled={disabled}
+                        disabled={disabled || guidePreview}
                         player={player}
                         onChange={changeLyrics}
                         onSave={save}
@@ -580,6 +707,27 @@ export function KaraokeEditorScreen({
                 <p className="text-sm text-muted">
                   {t("karaoke.editor.section4Desc")}
                 </p>
+                <label className="flex min-h-11 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={reviewed}
+                    disabled={!heard || dirty || disabled}
+                    onChange={(e) => setReviewed(e.target.checked)}
+                  />
+                  Tôi đã nghe duyệt nguồn chính và kiểm tra lời theo bản thu.
+                </label>
+                {draft.audio_layout === "PAIR" && (
+                  <label className="flex min-h-11 items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={shared}
+                      disabled={!heardGuide || !heard || dirty || disabled}
+                      onChange={(e) => setShared(e.target.checked)}
+                    />
+                    Hai bản khớp lời từ đầu đến cuối. Mở thêm chế độ nghe hát
+                    mẫu cho bé.
+                  </label>
+                )}
                 <div className="flex flex-wrap items-center gap-2.5">
                   <Button
                     disabled={disabled || dirty}
@@ -628,6 +776,10 @@ export function KaraokeEditorScreen({
                                 detail.revision,
                                 draft.id,
                                 signal,
+                                {
+                                  confirmed_listened: reviewed,
+                                  confirmed_shared_timing: shared,
+                                },
                               ),
                             (data) => {
                               adopt(data);

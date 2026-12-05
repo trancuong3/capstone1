@@ -432,18 +432,27 @@ test("dashboard → selected child → library → native player → leave stops
     path: info.outputPath("karaoke-player.png"),
     fullPage: true,
   });
+  // Rời trang khi nhạc đang phát để kiểm tra chính thao tác rời trang dừng audio.
+  await page.getByRole("button", { name: "Hát tiếp", exact: true }).click();
+  await page.waitForFunction(() =>
+    (
+      window as unknown as { __karaokeAudios: HTMLAudioElement[] }
+    ).__karaokeAudios.some((audio) => !audio.paused),
+  );
   await page.getByRole("link", { name: "Về thư viện bài hát" }).click();
   await expect(
     page.getByRole("heading", { name: `Hát vui cùng ${child.alias}` }),
   ).toBeVisible();
   expect(
-    await page.evaluate(() =>
-      (
+    await page.evaluate(() => {
+      const audios = (
         window as unknown as { __karaokeAudios: HTMLAudioElement[] }
-      ).__karaokeAudios.every(
-        (audio) => audio.paused && !audio.getAttribute("src"),
-      ),
-    ),
+      ).__karaokeAudios;
+      return (
+        audios.length > 0 &&
+        audios.every((audio) => audio.paused && !audio.getAttribute("src"))
+      );
+    }),
   ).toBe(true);
   expect(errors).toEqual([]);
   expect(state.unexpected).toEqual([]);
@@ -453,25 +462,28 @@ test("refresh preserves same-tab child, ignores a foreign child_id in URL, and n
   page,
 }) => {
   const { state } = await fixture(page);
+  // Thư viện cũng hiện tên bài. Chỉ tính là đã mở bài khi tiêu đề nằm trong trình phát.
+  const playerTitle = page
+    .getByRole("region", { name: "Hát cùng bé", exact: true })
+    .getByRole("heading", { name: state.title, exact: true });
+  const songUrl = `/karaoke/${songId}?child_id=${lineId}`;
   await enter(page);
   await page
     .getByRole("link", { name: "Hát bài Bài hát do admin xuất bản" })
     .click();
-  await expect(
-    page.getByRole("heading", { name: "Bài hát do admin xuất bản" }),
-  ).toBeVisible();
-  await page.goto(`/karaoke/${songId}?child_id=${lineId}`);
-  await expect(
-    page.getByRole("heading", { name: "Bài hát do admin xuất bản" }),
-  ).toBeVisible();
+  await expect(playerTitle).toBeVisible();
+  await page.goto(songUrl);
+  await expect(playerTitle).toBeVisible();
   expect(state.requests.some((req) => req.includes(lineId))).toBe(false);
   const beforeFreshTab = state.requests.length;
-  await page.evaluate(() => window.sessionStorage.clear());
-  await page.goto(`/karaoke/${songId}?child_id=${lineId}`);
-  await expect(page).toHaveURL(
+  // Tab mới dùng chung cookie đăng nhập nhưng có sessionStorage riêng cho hồ sơ bé.
+  const freshTab = await page.context().newPage();
+  await freshTab.goto(songUrl);
+  await expect(freshTab).toHaveURL(
     /\/dashboard\?focus=child-selection&reason=missing/,
   );
   expect(state.requests).toHaveLength(beforeFreshTab);
+  await expect(playerTitle).toBeVisible();
 });
 test("admin cannot enter the parent karaoke area", async ({ page }) => {
   const { state } = await fixture(page);

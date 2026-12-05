@@ -73,10 +73,16 @@ export const lyricsSchema = z
 const date = z.iso.datetime({ offset: true });
 const status = z.enum(["DRAFT", "PUBLISHED", "HIDDEN"]);
 /** Một phiên bản nội dung gắn với audio, lời và trạng thái bản nháp/xuất bản. */
+export const audioRoleSchema = z.enum(["VOCAL_GUIDE", "INSTRUMENTAL"]);
+export type AudioRole = z.infer<typeof audioRoleSchema>;
 export const karaokeVersionSchema = karaokeMetadataSchema.extend({
   id: z.guid(),
   version_no: z.number().int().positive(),
   state: z.enum(["DRAFT", "PUBLISHED", "SUPERSEDED"]),
+  audio_layout: z
+    .enum(["VOCAL_GUIDE", "INSTRUMENTAL", "PAIR", "PAIR_REVIEWED"])
+    .nullable()
+    .optional(),
   has_audio: z.boolean(),
   has_cover: z.boolean(),
   duration_ms: milliseconds.nullable(),
@@ -176,6 +182,9 @@ export const karaokePreviewSchema = z.object({
   title: z.string(),
   author: z.string(),
   duration_ms: milliseconds,
+  audio_role: audioRoleSchema.nullable().optional(),
+  guide_url: mediaUrl.nullable().optional(),
+  guide_duration_ms: milliseconds.nullable().optional(),
   audio_url: mediaUrl,
   audio_url_expires_at: date,
   cover_url: mediaUrl.nullable(),

@@ -5,6 +5,7 @@ import {
   adminKaraokeDetailSchema,
   adminKaraokeListSchema,
   karaokePreviewSchema,
+  type AudioRole,
   karaokeValidationSchema,
   type KaraokeSongCreate,
   type KaraokeDraftWrite,
@@ -285,12 +286,22 @@ export function createAdminKaraokeService() {
       revision: number,
       draftId: string,
       signal?: AbortSignal,
+      role?: AudioRole,
     ) {
       const body = new FormData();
+      if (role) body.set("audio_role", role);
       body.set("file", file);
       body.set("expected_revision", String(revision));
       body.set("draft_version_id", draftId);
-      return requestApi(`${path(id)}/draft/${kind}`, detail(id), signal, {
+      // Backend cũ có thể bỏ qua trường mới. Chỉ báo lưu đúng loại khi response xác nhận.
+      const schema = role
+        ? detail(id).refine(
+            (value) =>
+              value.draft?.audio_layout === role ||
+              value.draft?.audio_layout === "PAIR",
+          )
+        : detail(id);
+      return requestApi(`${path(id)}/draft/${kind}`, schema, signal, {
         method: "POST",
         body,
       });
@@ -331,10 +342,18 @@ export function createAdminKaraokeService() {
       revision: number,
       draftId: string,
       signal?: AbortSignal,
+      review?: {
+        confirmed_listened: boolean;
+        confirmed_shared_timing: boolean;
+      },
     ) {
       return requestApi(`${path(id)}/publish`, detail(id), signal, {
         method: "POST",
-        body: { expected_revision: revision, draft_version_id: draftId },
+        body: {
+          expected_revision: revision,
+          draft_version_id: draftId,
+          ...review,
+        },
       });
     },
     visibility(
@@ -369,6 +388,8 @@ export function karaokeErrorMessage(error: unknown) {
         return translateRuntime("admin.karaoke.errors.status415");
       case 422:
         return translateRuntime("admin.karaoke.errors.status422");
+      case 424:
+        return "Cơ sở dữ liệu Karaoke thiếu bảng hoặc cột cần thiết. Quản trị hệ thống cần kiểm tra các migration Karaoke trước khi thử lại.";
       case 429:
         return translateRuntime("admin.karaoke.errors.status429");
       case 503:

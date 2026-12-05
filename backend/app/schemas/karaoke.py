@@ -125,6 +125,10 @@ class Metadata(Contract):
         return self
 
 
+AudioRole = Literal["VOCAL_GUIDE", "INSTRUMENTAL"]
+AudioLayout = Literal["VOCAL_GUIDE", "INSTRUMENTAL", "PAIR", "PAIR_REVIEWED"]
+
+
 class SongCreate(Metadata):
     creation_request_id: UUID | None = None
 
@@ -137,6 +141,12 @@ class RevisionRequest(Contract):
 # Ngoài revision, chỉ rõ draft_version_id để thao tác không áp dụng nhầm một bản nháp mới.
 class DraftRequest(RevisionRequest):
     draft_version_id: UUID
+
+
+# Hai xác nhận độc lập: nghe nguồn chính và đối chiếu timing của nguồn thứ hai.
+class PublishRequest(DraftRequest):
+    confirmed_listened: StrictBool = False
+    confirmed_shared_timing: StrictBool = False
 
 
 class DraftWrite(Metadata, DraftRequest):
@@ -154,6 +164,7 @@ class VersionRead(Metadata):
     has_audio: bool
     has_cover: bool
     audio_sha256: str | None = None
+    audio_layout: AudioLayout | None = None
     has_reference_audio: bool = False
     reference_audio_sha256: str | None = None
     duration_ms: int | None
@@ -291,6 +302,9 @@ class DraftPreview(Contract):
     author: str
     duration_ms: int
     audio_url: str
+    audio_role: AudioRole | None = None
+    guide_url: str | None = None
+    guide_duration_ms: int | None = None
     audio_url_expires_at: datetime
     cover_url: str | None
     lyrics: Lyrics
@@ -313,6 +327,9 @@ class Playback(Contract):
     author: str
     duration_ms: int
     audio_url: str
+    audio_role: AudioRole | None = None
+    guide_url: str | None = None
+    guide_duration_ms: int | None = None
     audio_url_expires_at: datetime
     cover_url: str | None
     lyrics: TimedLyrics

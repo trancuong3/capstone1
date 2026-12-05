@@ -289,6 +289,7 @@ async function setup(page: Page, resume = false) {
       }
       if (path.endsWith("/publish")) {
         expect(data.processing_review?.reviewed).toBe(true);
+        expect(req.postDataJSON().confirmed_listened).toBe(true);
         expect(req.postDataJSON().expected_revision).toBe(data.revision);
         data.published = { ...data.draft!, state: "PUBLISHED" };
         data.draft = null;
@@ -315,7 +316,7 @@ test("repeat proposal requires consent, supports undo, and makes no writes", asy
   page,
 }) => {
   const state = await setup(page);
-  await page.goto("/admin/karaoke/new");
+  await page.goto("/admin/karaoke/new?mode=simple");
   await page
     .getByRole("button", { name: "Tách giọng nâng cao", exact: true })
     .click();
@@ -428,7 +429,7 @@ test("wizard upload → staging → apply → explicit review → publish, with 
   const state = await setup(page);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto("/admin/karaoke/new");
+  await page.goto("/admin/karaoke/new?mode=simple");
   await page
     .getByRole("button", { name: "Tách giọng nâng cao", exact: true })
     .click();
@@ -470,7 +471,7 @@ test("wizard upload → staging → apply → explicit review → publish, with 
       exact: true,
     }),
   ).toBeEnabled();
-  await expect(page).toHaveURL(/\/admin\/karaoke\/new$/);
+  await expect(page).toHaveURL(/\/admin\/karaoke\/new\?mode=simple$/);
   expect(
     state.requests.filter((r) => r === "POST /karaoke/admin/songs"),
   ).toHaveLength(1);
@@ -588,7 +589,7 @@ test("replacement after rejection keeps pasted lyrics and uses the already-creat
 }) => {
   const state = await setup(page);
   state.rejection.remaining = 1;
-  await page.goto("/admin/karaoke/new");
+  await page.goto("/admin/karaoke/new?mode=simple");
   await page
     .getByRole("button", { name: "Tách giọng nâng cao", exact: true })
     .click();

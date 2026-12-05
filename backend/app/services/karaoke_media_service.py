@@ -528,6 +528,14 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
 async def read_upload(file: UploadFile, maximum: int) -> bytes:
     chunks, size = [], 0
     try:
+        if maximum == MAX_AUDIO_BYTES and file.content_type and file.content_type.split(";")[0].lower() not in {
+            "audio/mpeg", "audio/mp3", "audio/x-mp3", "audio/x-mpeg", "application/octet-stream",
+        }:
+            raise HTTPException(415, "Karaoke audio MIME type is invalid")
+        if maximum == MAX_COVER_BYTES and file.content_type and file.content_type.split(";")[0].lower() not in {
+            "image/jpeg", "image/png", "image/webp", "application/octet-stream",
+        }:
+            raise HTTPException(415, "Karaoke cover MIME type is invalid")
         while block := await file.read(min(64 * 1024, maximum + 1 - size)):
             size += len(block)
             if size > maximum:
@@ -575,9 +583,8 @@ def normalize_cover(data: bytes) -> bytes:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(BytesIO(data)) as source:
-                if source.format not in {"JPEG", "PNG", "WEBP"}:
-                    raise ValueError("Unsupported image")
+            # Chỉ khởi tạo bộ giải mã bìa được hỗ trợ, kể cả với ảnh nhúng trong MP3.
+            with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as source:
                 if max(source.size) > 4096 or min(source.size) < 1:
                     raise ValueError("Image dimensions are out of range")
                 if getattr(source, "is_animated", False):

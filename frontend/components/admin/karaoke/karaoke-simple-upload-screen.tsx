@@ -28,13 +28,13 @@ import {
   type SimpleProcessingStatus,
 } from "@/lib/api/karaoke-simple-import-service";
 import { isServiceError } from "@/lib/api/service-error";
-import { translateRuntime } from "@/lib/i18n/runtime";
 import {
   classifyAudioFile,
   type AudioClassificationResult,
 } from "@/lib/karaoke/audio-type-classifier";
 import { importLyrics } from "@/lib/karaoke/lyrics-import";
 import {
+  applyTapStartsToLyrics,
   formatKaraokeTime,
   formatLyricTimestamp,
   timingIssues,
@@ -48,7 +48,6 @@ import type {
   KaraokeLine,
   KaraokeLyrics,
   KaraokePreview,
-  KaraokeSyllable,
 } from "@/types/karaoke";
 
 const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
@@ -64,208 +63,6 @@ const ACTIVE_PIPELINE_STATES = new Set<SimplePipelineLifecycleState>([
   "ANALYZING_RHYTHM",
   "ANALYZING_MELODY",
 ]);
-
-function buildProportionalSyllables(
-  text: string,
-  startMs: number,
-  endMs: number,
-): KaraokeSyllable[] | null {
-  const normalized = canonicalLyricText(text);
-  if (!normalized) return null;
-  const tokens = normalized.split(" ");
-  const count = tokens.length;
-  const span = endMs - startMs;
-  if (count === 0 || count > 150 || span < count) return null;
-
-  const weights = tokens.map((tok) => Math.max(1, Array.from(tok).length));
-  const totalWeight = weights.reduce((acc, value) => acc + value, 0);
-  const extra = span - count;
-  const durations = weights.map(
-    (weight) => 1 + Math.floor((extra * weight) / totalWeight),
-  );
-  let remainder = span - durations.reduce((acc, value) => acc + value, 0);
-  for (let i = 0; remainder > 0; i = (i + 1) % count, remainder--) {
-    durations[i] += 1;
-  }
-
-  let cursor = startMs;
-  return tokens.map((token, idx) => {
-    const start = cursor;
-    const end = cursor + durations[idx];
-    cursor = end;
-    return {
-      id: crypto.randomUUID(),
-      text: token,
-      start_ms: start,
-      end_ms: end,
-    };
-  });
-}
-
-/** Chia lời thuần thành mốc tạm để admin nghe sửa; đánh dấu estimated vì chưa được căn theo âm thanh. */
-function distributePlainTextToLyrics(
-  rawText: string,
-  durationMs: number,
-): { lyrics: KaraokeLyrics; flagged: FlaggedLyricLine[] } {
-  const cleanedLines = rawText
-    .replace(/^\uFEFF/, "")
-    .replace(/\r\n?/g, "\n")
-    .normalize("NFC")
-    .split("\n")
-    .map((line) =>
-      line
-        .replace(/\p{Cc}/gu, "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 300),
-    )
-    .filter(Boolean)
-    .slice(0, 300);
-
-  if (!cleanedLines.length || durationMs < cleanedLines.length) {
-    return {
-      lyrics: { format_version: 1, lines: [] },
-      flagged: [],
-    };
-  }
-
-  const tokenCounts = cleanedLines.map((line) =>
-    Math.max(1, canonicalLyricText(line).split(" ").length),
-  );
-  const totalTokens = tokenCounts.reduce((acc, value) => acc + value, 0);
-  let useV2 =
-    durationMs >= totalTokens &&
-    totalTokens <= 10000 &&
-    tokenCounts.every((count) => count <= 150);
-
-  const baseSpans = useV2 ? tokenCounts : cleanedLines.map(() => 1);
-  const extra = durationMs - baseSpans.reduce((acc, value) => acc + value, 0);
-  const weights = cleanedLines.map((line) => Math.max(1, line.length));
-  const totalWeight = weights.reduce((acc, value) => acc + value, 0);
-  const spans = baseSpans.map(
-    (base, idx) => base + Math.floor((extra * weights[idx]) / totalWeight),
-  );
-  let remainder = durationMs - spans.reduce((acc, value) => acc + value, 0);
-  for (let i = 0; remainder > 0; i = (i + 1) % spans.length, remainder--) {
-    spans[i] += 1;
-  }
-
-  let cursor = 0;
-  const lines: KaraokeLine[] = [];
-  const flagged: FlaggedLyricLine[] = [];
-  const estimatedReason = translateRuntime(
-    "admin.karaoke.simpleUpload.estimatedTimingReason",
-  );
-  for (let idx = 0; idx < cleanedLines.length; idx++) {
-    const text = cleanedLines[idx];
-    const startMs = cursor;
-    const endMs = cursor + spans[idx];
-    cursor = endMs;
-    const id = crypto.randomUUID();
-    const syllables = useV2
-      ? buildProportionalSyllables(text, startMs, endMs)
-      : null;
-    if (useV2 && !syllables) {
-      useV2 = false;
-    }
-    lines.push({
-      id,
-      text,
-      timing_basis: "estimated",
-      start_ms: startMs,
-      end_ms: endMs,
-      ...(useV2 && syllables ? { syllables } : {}),
-    });
-    flagged.push({
-      line_id: id,
-      line_index: idx,
-      text,
-      flag: "NEEDS_TIMING_CHECK",
-      reason: estimatedReason,
-    });
-  }
-
-  if (!useV2) {
-    return {
-      lyrics: {
-        format_version: 1,
-        lines: lines.map(({ id, text, start_ms, end_ms }) => ({
-          id,
-          text,
-          timing_basis: "estimated",
-          start_ms,
-          end_ms,
-        })),
-      },
-      flagged,
-    };
-  }
-  return {
-    lyrics: { format_version: 2, lines },
-    flagged,
-  };
-}
-
-function applyTapStartsToLyrics(
-  current: KaraokeLyrics,
-  tappedStarts: number[],
-  durationMs: number,
-): KaraokeLyrics {
-  const count = current.lines.length;
-  if (!count || tappedStarts.length !== count || durationMs < count) {
-    return current;
-  }
-  const starts = tappedStarts.map((value) =>
-    Math.max(0, Math.min(durationMs - 1, Math.round(value))),
-  );
-  for (let i = 1; i < count; i++) {
-    if (starts[i] <= starts[i - 1]) {
-      starts[i] = starts[i - 1] + 1;
-    }
-  }
-  if (starts[count - 1] >= durationMs) {
-    starts[count - 1] = durationMs - 1;
-    for (let i = count - 2; i >= 0; i--) {
-      if (starts[i] >= starts[i + 1]) {
-        starts[i] = Math.max(0, starts[i + 1] - 1);
-      }
-    }
-  }
-
-  let canV2 = current.format_version === 2;
-  const nextLines: KaraokeLine[] = current.lines.map((line, idx) => {
-    const startMs = starts[idx];
-    const endMs =
-      idx + 1 < count
-        ? Math.max(startMs + 1, starts[idx + 1])
-        : Math.max(startMs + 1, durationMs);
-    const syllables = canV2
-      ? buildProportionalSyllables(line.text, startMs, endMs)
-      : null;
-    if (canV2 && !syllables) canV2 = false;
-    return {
-      id: line.id,
-      text: line.text,
-      start_ms: startMs,
-      timing_basis: "line",
-      end_ms: Math.min(durationMs, endMs),
-      ...(canV2 && syllables ? { syllables } : {}),
-    };
-  });
-
-  if (!canV2) {
-    return {
-      format_version: 1,
-      lines: nextLines.map(({ id, text, start_ms, end_ms }) => ({
-        id,
-        text,
-        start_ms,
-        end_ms,
-      })),
-    };
-  }
-  return { format_version: 2, lines: nextLines };
-}
 
 function mapQualityFlagsToFlaggedLines(
   status: SimpleProcessingStatus,
@@ -640,7 +437,8 @@ export function KaraokeSimpleUploadScreen({
       const updatedLyrics = updatedDraft.lyrics;
       const nextVersionId = updatedDraft.id;
       setProcessingStatus(applied);
-      setProcessingReviewConfirmed(Boolean(applied.reviewed));
+      // Kết quả mới cần được nghe lại trước khi gửi lệnh xuất bản.
+      setProcessingReviewConfirmed(false);
       setImported((prev) =>
         prev
           ? {
@@ -906,10 +704,8 @@ export function KaraokeSimpleUploadScreen({
           usage_note: usageNote.trim() || undefined,
           rights_confirmed: rightsConfirmed,
           child_safe_confirmed: childSafeConfirmed,
-          auto_publish:
-            rightsConfirmed &&
-            childSafeConfirmed &&
-            Boolean(sourceNote.trim() && usageNote.trim()),
+          // Lưu nháp trước; việc nghe duyệt diễn ra trên đúng phiên bản sau upload.
+          auto_publish: false,
         },
         controller.signal,
       );
@@ -1037,62 +833,40 @@ export function KaraokeSimpleUploadScreen({
     setError("");
     const raw = inlineLyricsInput.trim();
     const looksLikeLrc = /\[\d{1,3}:[0-5]\d/.test(raw);
-    if (looksLikeLrc) {
-      try {
-        const parsed = importLyrics(raw, "lrc", imported.duration_ms);
-        const v2Lines: KaraokeLine[] = [];
-        let canV2 = true;
-        for (const line of parsed.lyrics.lines) {
-          if (line.start_ms === null || line.end_ms === null) {
-            canV2 = false;
-            break;
-          }
-          const syllables = buildProportionalSyllables(
-            line.text,
-            line.start_ms,
-            line.end_ms,
-          );
-          if (!syllables) {
-            canV2 = false;
-            break;
-          }
-          v2Lines.push({ ...line, syllables, timing_basis: "line" });
-        }
-        const nextLyrics: KaraokeLyrics = canV2
-          ? { format_version: 2, lines: v2Lines }
-          : parsed.lyrics;
-        setLyrics(nextLyrics);
-        setFlaggedLines([]);
-        setProcessingReviewConfirmed(false);
-        setNotice(
-          t("karaoke.simpleUpload.lrcAppliedNotice", {
-            count: nextLyrics.lines.length,
-          }),
-        );
-        return;
-      } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : t("karaoke.simpleUpload.errors.lrcFormat"),
-        );
-        return;
-      }
+    try {
+      const { lyrics: next } = importLyrics(
+        raw,
+        looksLikeLrc ? "lrc" : "txt",
+        imported.duration_ms,
+      );
+      setLyrics(next);
+      setFlaggedLines(
+        looksLikeLrc
+          ? []
+          : next.lines.map((line, i) => ({
+              line_id: line.id,
+              line_index: i,
+              text: line.text,
+              flag: "NEEDS_TIMING_CHECK",
+              reason: t("karaoke.simpleUpload.estimatedTimingReason"),
+            })),
+      );
+      setProcessingReviewConfirmed(false);
+      setNotice(
+        t(
+          looksLikeLrc
+            ? "karaoke.simpleUpload.lrcAppliedNotice"
+            : "karaoke.simpleUpload.plainLyricsAppliedNotice",
+          { count: next.lines.length },
+        ),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("karaoke.simpleUpload.errors.lrcFormat"),
+      );
     }
-
-    const distributed = distributePlainTextToLyrics(raw, imported.duration_ms);
-    if (!distributed.lyrics.lines.length) {
-      setError(t("karaoke.simpleUpload.errors.minOneLyricLine"));
-      return;
-    }
-    setLyrics(distributed.lyrics);
-    setFlaggedLines(distributed.flagged);
-    setProcessingReviewConfirmed(false);
-    setNotice(
-      t("karaoke.simpleUpload.plainLyricsAppliedNotice", {
-        count: distributed.lyrics.lines.length,
-      }),
-    );
   }
 
   /**
@@ -1109,25 +883,6 @@ export function KaraokeSimpleUploadScreen({
         if (!line.syllables) return { ...line, text: cleaned };
         const tokens = canonicalLyricText(cleaned).split(/\s+/).filter(Boolean);
         const old = line.syllables;
-        if (tokens.length === old.length) {
-          return {
-            ...line,
-            text: cleaned,
-            syllables: old.map((s, i) => ({ ...s, text: tokens[i] })),
-          };
-        }
-        if (
-          line.timing_basis &&
-          line.start_ms !== null &&
-          line.end_ms !== null
-        ) {
-          const syllables = buildProportionalSyllables(
-            cleaned,
-            line.start_ms,
-            line.end_ms,
-          );
-          if (syllables) return { ...line, text: cleaned, syllables };
-        }
         // Preserve both sides of an insertion/deletion, including repeated words.
         let prefix = 0;
         while (prefix < tokens.length && old[prefix]?.text === tokens[prefix])
@@ -1211,13 +966,16 @@ export function KaraokeSimpleUploadScreen({
   /** Lấy timestamp trực tiếp từ audio khi bấm, giữ thứ tự mốc và áp dụng khi đã đánh dấu đủ câu. */
   function recordTap() {
     if (!imported || !tapSyncActive || tapIndex >= lyrics.lines.length) return;
-    const rawMs = Math.round((audioRef.current?.currentTime ?? 0) * 1000);
-    const prevMs = tapStarts.length > 0 ? tapStarts[tapStarts.length - 1] : -1;
-    const stampedMs = Math.min(
-      imported.duration_ms - (lyrics.lines.length - tapIndex),
-      Math.max(prevMs + 50, rawMs),
-    );
-    const nextStarts = [...tapStarts, Math.max(0, stampedMs)];
+    const audio = audioRef.current;
+    if (!audio) return;
+    const ms = Math.round(audio.currentTime * 1000);
+    const previous = tapStarts.at(-1) ?? -1;
+    if (!Number.isFinite(ms) || ms <= previous || ms >= imported.duration_ms) {
+      setError("Hãy phát nhạc đến đầu câu tiếp theo rồi đánh dấu lại.");
+      return;
+    }
+    setError("");
+    const nextStarts = [...tapStarts, ms];
     const nextIdx = tapIndex + 1;
 
     if (nextIdx >= lyrics.lines.length) {
@@ -1299,7 +1057,7 @@ export function KaraokeSimpleUploadScreen({
     !processingStatus?.can_apply &&
     rightsConfirmed &&
     childSafeConfirmed &&
-    (!requiresProcessingReview || processingReviewConfirmed) &&
+    processingReviewConfirmed &&
     title.trim() &&
     sourceNote.trim() &&
     usageNote.trim() &&
@@ -1382,7 +1140,7 @@ export function KaraokeSimpleUploadScreen({
           publishRevision = confirmed.revision;
         }
 
-        // Draft changes & review confirmation already committed cleanly above; publish directly.
+        // Bản sửa và xác nhận duyệt đã được lưu ở revision này.
         const published = await importService.simplePublish(
           imported.song_id,
           {
@@ -1390,6 +1148,7 @@ export function KaraokeSimpleUploadScreen({
             draft_version_id: draftVersionId,
             rights_confirmed: rightsConfirmed,
             child_safe_confirmed: childSafeConfirmed,
+            confirmed_listened: processingReviewConfirmed,
           },
           controller.signal,
         );
@@ -1406,6 +1165,7 @@ export function KaraokeSimpleUploadScreen({
           draft_version_id: draftVersionId,
           rights_confirmed: rightsConfirmed,
           child_safe_confirmed: childSafeConfirmed,
+          confirmed_listened: processingReviewConfirmed,
           title: trimmedTitle,
           author: trimmedAuthor,
           min_grade: minGrade,
@@ -2377,7 +2137,7 @@ export function KaraokeSimpleUploadScreen({
                   />
                   {t("karaoke.simpleUpload.childSafeConfirmLabel")}
                 </label>
-                {requiresProcessingReview ? (
+                {
                   <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-semibold">
                     <input
                       type="checkbox"
@@ -2386,9 +2146,11 @@ export function KaraokeSimpleUploadScreen({
                         setProcessingReviewConfirmed(e.target.checked)
                       }
                     />
-                    {t("karaoke.simpleUpload.processingReviewConfirmLabel")}
+                    {requiresProcessingReview
+                      ? t("karaoke.simpleUpload.processingReviewConfirmLabel")
+                      : "Tôi đã nghe duyệt lời và mốc thời gian của bản thu."}
                   </label>
-                ) : null}
+                }
               </div>
 
               <div className="flex flex-wrap gap-3">

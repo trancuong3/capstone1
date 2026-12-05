@@ -391,6 +391,31 @@ describe("parent karaoke library with real guards and HTTP adapters", () => {
 });
 
 describe("parent karaoke playback", () => {
+  it("switches a reviewed guide without leaving the previous audio running", async () => {
+    const guide = "https://media.example.test/guide.mp3";
+    fetchMock.mockImplementation(async (input) =>
+      new URL(String(input)).pathname.endsWith("/playback")
+        ? Response.json({
+            ...playback(),
+            audio_role: "INSTRUMENTAL",
+            guide_url: guide,
+            guide_duration_ms: 20000,
+          })
+        : response(input),
+    );
+    render(
+      <Harness>
+        <KaraokePlayerScreen songId={songId} />
+      </Harness>,
+    );
+    const choice = await screen.findByRole("button", { name: "Nghe hát mẫu" });
+    const first = audios.at(-1)!;
+    fireEvent.click(choice);
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(guide));
+    expect(first.pause).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Bé tự hát" }));
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(playback().audio_url));
+  });
   it("waits for explicit play, follows native time, shows end/replay", async () => {
     render(
       <Harness>

@@ -837,6 +837,12 @@ export class KaraokeWizardController {
             current.revision,
             current.draft.id,
             signal,
+            {
+              confirmed_listened:
+                current.processing_review?.reviewed === true ||
+                this.view.manualReviewed,
+              confirmed_shared_timing: false,
+            },
           );
           return { value: detail, detail };
         });

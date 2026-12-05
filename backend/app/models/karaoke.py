@@ -102,6 +102,8 @@ class KaraokeSongVersion(Base):
     max_grade = Column(SmallInteger, nullable=False, default=5, server_default="5")
     source_note = Column(Text, nullable=False, default="", server_default="")
     usage_note = Column(Text, nullable=False, default="", server_default="")
+    # Bài cũ để NULL; PAIR_REVIEWED chỉ dành cho bản đã đối chiếu hai nguồn.
+    audio_layout = Column(String(16))
     audio_path = Column(Text)
     cover_path = Column(Text)
     audio_sha256 = Column(String(64))

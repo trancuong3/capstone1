@@ -12,7 +12,7 @@ from app.diagnostic_logging import log_diagnostic
 from app.repositories.karaoke_repository import ConcurrentKaraokeUpdate, KaraokeRepository
 from app.schemas.karaoke import (
     AdminDetail, AdminList, DraftPreview, DraftRequest, DraftWrite, MelodyExtractResponse,
-    Playback, RevisionRequest, SongCreate, SongList, ValidationRead, VisibilityRequest,
+    AudioRole, Playback, PublishRequest, RevisionRequest, SongCreate, SongList, ValidationRead, VisibilityRequest,
 )
 from app.services.karaoke_service import KaraokeService
 
@@ -46,6 +46,8 @@ async def get_karaoke_service(db=Depends(get_db)):
             exception=exc,
         )
         await db.rollback()
+        if getattr(getattr(exc, "orig", None), "sqlstate", None) in {"42P01", "42703"}:
+            raise HTTPException(424, "Karaoke schema is incomplete") from None
         raise HTTPException(503, "Karaoke data is temporarily unavailable") from None
 
 
@@ -107,11 +109,11 @@ async def save_draft(song_id: UUID, payload: DraftWrite,
 async def upload_audio(
     song_id: UUID, file: UploadFile = File(...), expected_revision: int = Form(..., ge=1),
     draft_version_id: UUID = Form(...), actor_id: UUID = Depends(get_current_parent_id),
-    service=Depends(get_karaoke_service),
+    service=Depends(get_karaoke_service), audio_role: AudioRole | None = Form(default=None),
 ):
     return await service.upload(actor_id, song_id, DraftRequest(
         expected_revision=expected_revision, draft_version_id=draft_version_id,
-    ), file)
+    ), file, audio_role=audio_role if isinstance(audio_role, str) else None)
 
 
 # Nhận ảnh bìa, chuẩn hóa và gắn vào bản nháp được phép sửa.
@@ -162,7 +164,7 @@ async def preview_draft(song_id: UUID, actor_id: UUID = Depends(get_current_pare
 
 # Yêu cầu xuất bản; service kiểm tra nội dung và dấu xác nhận duyệt hiện tại.
 @router.post("/admin/songs/{song_id}/publish", response_model=AdminDetail)
-async def publish_song(song_id: UUID, payload: DraftRequest,
+async def publish_song(song_id: UUID, payload: PublishRequest,
                        actor_id: UUID = Depends(get_current_parent_id), service=Depends(get_karaoke_service)):
     return await service.publish(actor_id, song_id, payload)
 

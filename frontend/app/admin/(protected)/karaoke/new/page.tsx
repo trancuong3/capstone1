@@ -18,12 +18,17 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-/** Mở workspace tạo bài, chọn chế độ nâng cao khi URL yêu cầu rõ ràng. */
+/** Mở workspace tạo bài, ưu tiên editor thủ công, giữ link khôi phục lần nhập nhanh. */
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<{ mode?: string | string[] }>;
+  searchParams: Promise<{
+    mode?: string | string[];
+    upload?: string | string[];
+  }>;
 }) {
-  const { mode } = await searchParams;
-  return <KaraokeWorkspaceScreen key="new" advanced={mode === "advanced"} />;
+  const { mode, upload } = await searchParams;
+  return (
+    <KaraokeWorkspaceScreen key="new" advanced={mode !== "simple" && !upload} />
+  );
 }

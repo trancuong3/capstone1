@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   PLAYWRIGHT_ORIGIN,
   installApiFixture,
@@ -188,6 +189,8 @@ async function fixture(page: Page) {
         expect(request.postDataJSON()).toEqual({
           expected_revision: data.revision,
           draft_version_id: versionId,
+          confirmed_listened: true,
+          confirmed_shared_timing: false,
         });
         data.published = { ...data.draft!, state: "PUBLISHED" };
         data.draft = null;
@@ -237,7 +240,7 @@ test("one MP3 upload resumes analysis after reload and opens the recognized lyri
   await page
     .context()
     .unroute("http://127.0.0.1:8000/karaoke/admin/processing-capabilities");
-  await page.goto("/admin/karaoke/new");
+  await page.goto("/admin/karaoke/new?mode=simple");
   await page.getByLabel("Chọn file nhạc MP3").setInputFiles({
     name: "sample.mp3",
     mimeType: "audio/mpeg",
@@ -398,6 +401,7 @@ test("upgrades a draft to syllables, marks/undoes, saves/reloads and previews be
     page.locator('[data-testid="karaoke-active-line"] [data-state="active"]'),
   ).toHaveCount(1);
   await page.getByRole("button", { name: "Tạm dừng", exact: true }).click();
+  await page.getByLabel(/Tôi đã nghe duyệt nguồn chính/).check();
   await page
     .getByRole("button", { name: "Xuất bản bài hát", exact: true })
     .click();
@@ -599,6 +603,7 @@ test("save, validate and listen using native audio before explicit publication",
     "Em vui đến trường",
   );
   await page.getByRole("button", { name: "Tạm dừng", exact: true }).click();
+  await page.getByLabel(/Tôi đã nghe duyệt nguồn chính/).check();
   await page.getByRole("button", { name: "Xuất bản bài hát" }).click();
   await page
     .getByRole("alertdialog")
@@ -697,6 +702,7 @@ test("an interrupted upload preserves the saved draft and shows a retryable erro
     mimeType: "audio/mpeg",
     buffer: Buffer.from("isolated upload request, never sent to Storage"),
   });
+  await page.getByRole("button", { name: "Tải nguồn đã chọn" }).click();
   await page
     .getByRole("alertdialog")
     .getByRole("button", { name: "Thay nhạc", exact: true })
@@ -709,4 +715,45 @@ test("an interrupted upload preserves the saved draft and shows a retryable erro
     "Bài hát của bé",
   );
   expect(JSON.stringify(state.data)).toBe(before);
+});
+
+// Tài nguyên riêng chỉ được chọn từ đĩa. Browser test dùng API fixture trong context này.
+test("manual editor previews both provided MP3s locally before upload", async ({
+  page,
+}) => {
+  const directory = process.env.KARAOKE_TEST_ASSET_DIR;
+  test.skip(!directory, "Cần thư mục MP3 local do người kiểm thử cung cấp.");
+  await fixture(page);
+  await page.goto(`/admin/karaoke/${songId}/edit?mode=advanced`);
+  for (const [file, role] of [
+    ["vocal.mp3", "VOCAL_GUIDE"],
+    ["beat.mp3", "INSTRUMENTAL"],
+  ]) {
+    await page.getByLabel("Loại nguồn âm thanh").selectOption(role);
+    await page
+      .getByLabel("File nhạc MP3")
+      .setInputFiles(join(directory!, file));
+    const media = page.getByLabel("Nghe file đã chọn trước khi tải");
+    await expect
+      .poll(() => media.evaluate((el: HTMLAudioElement) => el.readyState))
+      .toBeGreaterThanOrEqual(1);
+    const position = await media.evaluate(async (el: HTMLAudioElement) => {
+      await el.play();
+      el.currentTime = 12;
+      el.playbackRate = 0.75;
+      await new Promise<void>((resolve) =>
+        el.addEventListener("seeked", () => resolve(), { once: true }),
+      );
+      el.pause();
+      return {
+        position: el.currentTime,
+        rate: el.playbackRate,
+        duration: el.duration,
+      };
+    });
+    expect(position.position).toBeGreaterThanOrEqual(12);
+    expect(position.rate).toBe(0.75);
+    expect(position.duration).toBeGreaterThan(200);
+  }
+  await assertNoHorizontalOverflow(page);
 });

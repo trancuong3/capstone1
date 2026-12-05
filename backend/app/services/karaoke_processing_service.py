@@ -395,6 +395,8 @@ class KaraokeProcessingService:
     async def _apply_locked(self, state, job):
         """Copy a verified result onto its locked, fingerprint-matched draft."""
         draft = state.draft
+        # Worker thay nguồn chính; loại âm thanh và xác nhận cặp cũ không còn hiệu lực.
+        draft.audio_layout = None
         draft.audio_path, draft.audio_sha256 = job.result_audio_path, job.result_audio_sha256
         draft.audio_size_bytes, draft.duration_ms = job.result_audio_size_bytes, job.result_duration_ms
         draft.lyrics = deepcopy(job.result_lyrics)

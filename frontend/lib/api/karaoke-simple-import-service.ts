@@ -168,6 +168,7 @@ export interface SimplePublishInput {
   draft_version_id: string;
   rights_confirmed: boolean;
   child_safe_confirmed: boolean;
+  confirmed_listened: boolean;
   title?: string;
   author?: string;
   min_grade?: number;
