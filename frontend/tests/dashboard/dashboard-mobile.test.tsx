@@ -272,9 +272,10 @@ describe("MobileDashboard (< 768px)", () => {
 
     renderDashboard();
     expect(screen.getByRole("status")).toHaveTextContent("Đang tải");
-    expect(
-      screen.getByRole("region", { name: "Chọn hồ sơ trẻ" }),
-    ).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("region", { name: "Chọn bé" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
 
     await act(async () => release());
     await screen.findByRole("button", {
@@ -282,7 +283,7 @@ describe("MobileDashboard (< 768px)", () => {
     });
 
     await user.click(screen.getByRole("button", { name: "Chọn sách" }));
-    expect(screen.getByRole("region", { name: "Chọn hồ sơ trẻ" })).toHaveClass(
+    expect(screen.getByRole("region", { name: "Chọn bé" })).toHaveClass(
       "family-profiles-prompt",
     );
     expect(routerPushMock).not.toHaveBeenCalled();

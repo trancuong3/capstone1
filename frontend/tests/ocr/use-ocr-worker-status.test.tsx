@@ -340,10 +340,8 @@ describe("OcrServiceStatusBanner", () => {
     );
 
     const parentBanner = screen.getByTestId("ocr-worker-offline-banner");
-    expect(parentBanner).toHaveTextContent(
-      /Chức năng nhận diện chữ \(OCR\) hiện chưa sẵn sàng/i,
-    );
-    expect(parentBanner).toHaveTextContent(/tạm nghỉ/i);
+    expect(parentBanner).toHaveTextContent(/Đang tạm dừng nhận diện chữ/i);
+    expect(parentBanner).toHaveTextContent(/vẫn có thể tải trang lên/i);
     expect(
       screen.getByTestId("ocr-worker-offline-banner-queue-badge"),
     ).toHaveTextContent("Hàng chờ: 3");
@@ -365,7 +363,7 @@ describe("OcrServiceStatusBanner", () => {
       />,
     );
     const recoveredBanner = screen.getByTestId("ocr-worker-recovered-banner");
-    expect(recoveredBanner).toHaveTextContent(/đã hoạt động trở lại/i);
+    expect(recoveredBanner).toHaveTextContent(/đã hoạt động lại/i);
     await user.click(
       screen.getByRole("button", { name: "Đóng thông báo khôi phục OCR" }),
     );

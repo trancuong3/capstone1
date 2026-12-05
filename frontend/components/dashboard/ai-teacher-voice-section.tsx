@@ -13,7 +13,6 @@ import {
 
 import { Button } from "@/components/common/button";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import {
@@ -772,7 +771,6 @@ export function AiTeacherVoiceSection({
               <Sparkles aria-hidden="true" className="size-3.5" />
               {tParent("teacherVoice.eyebrow")}
             </span>
-            <VoiceEngineBadge compact />
             {selectedChild ? (
               <span
                 className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-900"

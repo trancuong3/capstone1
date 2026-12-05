@@ -629,7 +629,7 @@ describe("Global AI Task Center", () => {
     const offlineBanner = await screen.findByTestId(
       "global-task-center-worker-offline-banner",
     );
-    expect(offlineBanner).toHaveTextContent(/Dịch vụ OCR hiện chưa sẵn sàng/i);
+    expect(offlineBanner).toHaveTextContent(/nhận diện chữ hoạt động lại/i);
   });
 
   it("paginates tasks inside the drawer (6 per page) when many background tasks exist", async () => {

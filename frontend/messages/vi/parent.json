@@ -2,7 +2,7 @@
   "dashboard": {
     "pageTitle": "Tổng quan",
     "title": "Không gian đọc của gia đình",
-    "subtitle": "Theo dõi tiến bộ, chọn sách phù hợp và đồng hành cùng bé mỗi ngày.",
+    "subtitle": "Chọn bé, chọn sách và bắt đầu đọc cùng nhau.",
     "readingDeskLabel": "Bàn đọc hôm nay",
     "startReading": "Bắt đầu đọc ngay",
     "recentSessions": "Xem phiên đọc gần đây",
@@ -12,7 +12,7 @@
     "familyTitle": "Góc đọc gia đình",
     "manageProfiles": "Quản lý hồ sơ",
     "loadErrorTitle": "Chưa tải được tổng quan",
-    "selectChildHeading": "Chọn hồ sơ trẻ",
+    "selectChildHeading": "Chọn bé",
     "invalidSelectionNotice": "Hồ sơ đã thay đổi hoặc không còn khả dụng. Vui lòng chọn lại hồ sơ trẻ.",
     "missingSelectionNotice": "Vui lòng chọn hồ sơ trẻ trước khi bắt đầu đọc hoặc chơi.",
     "loadingChildrenAria": "Đang tải hồ sơ trẻ",
@@ -54,8 +54,8 @@
     "saveSuccess": "Đã cập nhật hồ sơ phụ huynh.",
     "noInfo": "Chưa có thông tin",
     "notUpdated": "Chưa cập nhật",
-    "contactNotConfigured": "Chưa thể tải email tài khoản",
-    "contactUserNotFound": "Không tìm thấy tài khoản xác thực",
+    "contactNotConfigured": "Chưa tải được email",
+    "contactUserNotFound": "Chưa tải được thông tin tài khoản",
     "contactLookupFailed": "Chưa tải được email",
     "verifyUnavailable": "Chưa thể kiểm tra trạng thái xác minh",
     "verifyNoEmail": "Chưa có email",
@@ -127,7 +127,7 @@
     "createPageTitle": "Tạo hồ sơ bé",
     "detailPageTitle": "Chi tiết hồ sơ bé",
     "listTitle": "Hồ sơ của các bé",
-    "listDescription": "Ba mẹ có thể tạo và chỉnh sửa những hồ sơ thuộc tài khoản này.",
+    "listDescription": "Thêm hoặc sửa hồ sơ để theo dõi việc đọc của từng bé.",
     "createButton": "Tạo hồ sơ bé",
     "loadingAria": "Đang tải hồ sơ bé",
     "loadErrorTitle": "Chưa tải được hồ sơ bé",
@@ -203,11 +203,11 @@
       "account": {
         "title": "Tài khoản",
         "q1": "Làm thế nào để đổi mật khẩu?",
-        "a1": "Mở menu tài khoản, chọn Cài đặt. Với tài khoản email/mật khẩu, nhập mật khẩu hiện tại và mật khẩu mới. Với tài khoản chỉ đăng nhập bằng Google hoặc Facebook, hãy yêu cầu liên kết đặt mật khẩu qua email.",
+        "a1": "Mở menu tài khoản → Cài đặt để đổi mật khẩu. Nếu dùng Google hoặc Facebook, ba mẹ có thể yêu cầu email đặt mật khẩu.",
         "q2": "Làm thế nào để cập nhật thông tin phụ huynh?",
         "a2": "Mở menu tài khoản, chọn Hồ sơ ba mẹ. Tại đây ba mẹ có thể chỉnh sửa tên hiển thị, email hoặc số điện thoại liên hệ.",
         "q3": "Tôi không nhận được email xác nhận thì phải làm gì?",
-        "a3": "Ba mẹ kiểm tra thư rác và xác nhận địa chỉ email đã nhập. Với yêu cầu đổi email đang chờ, hãy mở Hồ sơ ba mẹ để sử dụng chức năng gửi lại email xác minh."
+        "a3": "Kiểm tra thư rác và địa chỉ email. Nếu đang đổi email, mở Hồ sơ ba mẹ để gửi lại thư xác minh."
       },
       "children": {
         "title": "Hồ sơ trẻ",
@@ -221,40 +221,40 @@
         "q1": "Làm thế nào để lựa chọn sách?",
         "a1": "Mở danh mục sách, chọn một cuốn sách đang được cung cấp trong danh mục rồi làm theo hướng dẫn trên màn hình để bắt đầu.",
         "q2": "Tôi cần làm gì khi nội dung nhận diện từ trang sách chưa chính xác?",
-        "a2": "Ba mẹ có thể gửi phản hồi tại trang này, ghi rõ tên sách, số trang gặp vấn đề và mô tả nội dung chưa chính xác để đội ngũ ViRead kiểm tra và cập nhật."
+        "a2": "Gửi phản hồi bên dưới, kèm tên sách, số trang và nội dung cần sửa."
       },
       "reading": {
         "title": "Hoạt động đọc",
         "q1": "Làm thế nào để bắt đầu một buổi đọc?",
         "a1": "Chọn sách trong danh mục và làm theo các bước chuẩn bị trước khi vào màn hình đọc. Hãy chọn đúng hồ sơ bé khi ứng dụng yêu cầu.",
         "q2": "Tại sao trình duyệt cần quyền microphone?",
-        "a2": "ViRead cần microphone để nhận diện lời đọc của bé trong buổi đọc. Ba mẹ cấp quyền microphone khi trình duyệt hỏi và kiểm tra thiết bị đang sử dụng.",
+        "a2": "Bấm Cho phép khi được hỏi quyền micro, rồi để bé đọc rõ tiếng.",
         "q3": "Làm thế nào để xem kết quả đọc của bé?",
         "a3": "Mở mục Tiến bộ để xem báo cáo hoặc mục Lịch sử để xem các buổi đọc đã được lưu."
       }
     }
   },
   "teacherVoice": {
-    "eyebrow": "Đồng bộ giọng đọc toàn hệ thống",
-    "title": "Chọn Cô giáo / Thầy giáo AI",
-    "subtitle": "Giọng đã chọn sẽ đồng hành xuyên suốt Đọc sách · Đánh vần · Đọc lại từ sai · Đọc hiểu · Trò chơi.",
+    "eyebrow": "Cài đặt giọng đọc",
+    "title": "Giọng đọc cho bé",
+    "subtitle": "Chọn giọng và bấm nghe thử. Giọng này dùng khi bé đọc sách, luyện từ và chơi.",
     "savedForChild": "Đang lưu cho bé {alias}",
     "previewButton": "Nghe thử giọng",
     "stopPreviewButton": "Dừng nghe thử",
     "personaGroupAria": "Chọn nhân vật Cô giáo AI hoặc Thầy giáo AI",
-    "femaleTitle": "Cô giáo AI",
+    "femaleTitle": "Cô giáo",
     "femaleDesc": "Giọng nữ dịu dàng, ấm áp",
-    "maleTitle": "Thầy giáo AI",
+    "maleTitle": "Thầy giáo",
     "maleDesc": "Giọng nam trầm ấm, truyền cảm",
     "selectedBadge": "Đang chọn",
     "regionLabel": "Vùng miền",
-    "voiceListLabel": "Chọn giọng cụ thể",
+    "voiceListLabel": "Giọng đọc",
     "voiceListAria": "Danh sách giọng đọc theo nhân vật và vùng miền",
-    "policyLabel": "Chế độ nguồn giọng đọc",
+    "policyLabel": "Cách phát giọng đọc",
     "policyAria": "Chọn chế độ nguồn giọng đọc",
-    "policyLocalOnly": "Chỉ máy này",
-    "policyOnlineBackup": "Máy này + Dự phòng trực tuyến",
-    "workerOfflineHint": "Máy trạm giọng đọc trên máy đang tạm nghỉ. Hãy bật “Máy này + Dự phòng trực tuyến” để bé vẫn nghe được các câu sách mới và trò chơi chưa dựng sẵn."
+    "policyLocalOnly": "Dùng giọng trên thiết bị",
+    "policyOnlineBackup": "Thêm giọng trực tuyến khi cần",
+    "workerOfflineHint": "Chưa kết nối được giọng đọc. Ba mẹ có thể chọn thêm giọng trực tuyến để bé tiếp tục nghe."
   },
   "childModePin": {
     "lockedPill": "Đang khóa góc bé",

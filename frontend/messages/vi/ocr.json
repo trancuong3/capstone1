@@ -61,9 +61,9 @@
     "errorEmptyFile": "Tệp ảnh bị rỗng. Ba mẹ hãy chọn ảnh khác nhé.",
     "errorFileTooLarge": "Ảnh vượt quá giới hạn dung lượng 32 MB. Hãy chọn ảnh nhỏ hơn nhé.",
     "workerOfflineBannerTitle": "Hệ thống nhận diện trang đang tạm nghỉ",
-    "workerOfflineBannerBody": "Hệ thống nhận diện trang đang tạm nghỉ — Ba mẹ vẫn có thể chụp hoặc tải ảnh để lưu sẵn trong hàng chờ; ViRead sẽ tự động nhận diện ngay khi sẵn sàng.",
+    "workerOfflineBannerBody": "Ba mẹ vẫn có thể tải ảnh lên. ViRead sẽ tự nhận diện chữ khi hoạt động lại.",
     "workerUnreachableBannerTitle": "Hệ thống nhận diện trang đang khởi động hoặc tạm chưa phản hồi",
-    "workerUnreachableBannerBody": "Chưa kiểm tra được trạng thái hệ thống nhận diện do đang khởi động hoặc mạng chậm. Ba mẹ vẫn có thể tải ảnh để lưu vào hàng chờ hoặc bấm kiểm tra lại sau vài giây.",
+    "workerUnreachableBannerBody": "Chưa kết nối được nhận diện chữ. Ba mẹ có thể tải ảnh lên và kiểm tra lại sau.",
     "recheckOcrConnection": "Kiểm tra lại kết nối",
     "queuePositionLabel": "Vị trí hàng chờ: #{position}",
     "savedAtLabel": "Đã lưu lúc {time}",
@@ -72,7 +72,7 @@
     "cancelQueuedTask": "Hủy quét tác vụ",
     "queuedListHeading": "Các trang khác đang lưu trong hàng chờ ({count} trang)",
     "jobSubtitleQueuedOffline": "Đang xếp hàng chờ hệ thống sẵn sàng — ảnh đã được lưu an toàn, không bị mất khi rời hoặc tải lại trang.",
-    "selectImageOfflineQueue": "Chụp / Tải ảnh vào hàng chờ OCR",
+    "selectImageOfflineQueue": "Chụp hoặc tải ảnh để xử lý sau",
     "queuedListStandaloneHeading": "Các trang đang lưu trong hàng chờ ({count} trang)"
   },
   "camera": {
@@ -126,18 +126,18 @@
     "blocked": "Bị chặn bởi chính sách an toàn"
   },
   "serviceStatus": {
-    "parentUnavailableTitle": "Chức năng nhận diện chữ (OCR) hiện chưa sẵn sàng",
-    "parentUnavailableBody": "Hệ thống nhận diện trang đang tạm nghỉ — Ba mẹ vẫn có thể chụp hoặc tải ảnh để lưu sẵn trong hàng chờ; ViRead sẽ tự động nhận diện ngay khi sẵn sàng.",
+    "parentUnavailableTitle": "Đang tạm dừng nhận diện chữ",
+    "parentUnavailableBody": "Ba mẹ vẫn có thể tải trang lên. ViRead sẽ tự xử lý khi hoạt động lại.",
     "parentUnreachableTitle": "Hệ thống nhận diện trang đang khởi động hoặc tạm chưa phản hồi",
-    "parentUnreachableBody": "Chưa kiểm tra được trạng thái hệ thống nhận diện do đang khởi động hoặc mạng chậm. Ba mẹ vẫn có thể tải ảnh để lưu vào hàng chờ hoặc bấm kiểm tra lại sau vài giây.",
+    "parentUnreachableBody": "Ba mẹ có thể tải trang lên và kiểm tra lại sau.",
     "adminUnavailableTitle": "Dịch vụ xử lý OCR hiện đang ngoại tuyến",
     "adminUnavailableBody": "Bạn vẫn có thể tải ảnh hoặc PDF/DOCX ngay bây giờ: hệ thống sẽ xếp hàng an toàn và tự động chạy OCR khi dịch vụ xử lý OCR hoạt động.",
     "adminUnreachableTitle": "Chưa kiểm tra được trạng thái dịch vụ OCR",
     "adminUnreachableBody": "Hệ thống đang khởi động hoặc mạng chậm. Bạn vẫn có thể bấm Kiểm tra lại hoặc tải lên để xếp hàng xử lý.",
     "queuedCountBadge": "Hàng chờ: {count}",
     "recheckNow": "Kiểm tra lại ngay",
-    "recoveredMessage": "Hệ thống nhận diện chữ (OCR) đã hoạt động trở lại — các trang trong hàng chờ sẽ tự động được xử lý.",
+    "recoveredMessage": "Nhận diện chữ đã hoạt động lại. Các trang đang chờ sẽ tự được xử lý.",
     "dismissRecoveredAria": "Đóng thông báo khôi phục OCR",
-    "taskCenterOfflineIdleBanner": "Dịch vụ OCR hiện chưa sẵn sàng — Các trang mới tải lên sẽ được lưu an toàn vào hàng chờ và tự động xử lý ngay khi OCR hoạt động trở lại."
+    "taskCenterOfflineIdleBanner": "Các trang mới tải lên đã được lưu và sẽ tự xử lý khi nhận diện chữ hoạt động lại."
   }
 }
