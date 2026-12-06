@@ -603,7 +603,12 @@ describe("Zero-delay local voice previews, speed-invariant caches & dead-worker 
     };
     const studio: VoiceStudioService = {
       listVoices: vi.fn(),
-      synthesizeTimed: vi.fn(),
+      synthesizeTimed: vi.fn().mockRejectedValue(
+        Object.assign(new Error("503 LOCAL_TTS_UNAVAILABLE"), {
+          status: 503,
+          providerCode: "LOCAL_TTS_UNAVAILABLE",
+        }),
+      ),
     };
     const playbackOptions = { allowBrowserVoice: false };
     const reader = new TtsPlayback(speech, studio, playbackOptions);
@@ -623,7 +628,7 @@ describe("Zero-delay local voice previews, speed-invariant caches & dead-worker 
     expect(MockWasmTtsWorker.synthesizedPayloads).toEqual([
       expect.objectContaining({ gender: "male", speed: 0.85 }),
     ]);
-    expect(studio.synthesizeTimed).not.toHaveBeenCalled();
+    expect(studio.synthesizeTimed).toHaveBeenCalledTimes(1);
 
     // Playback stays with the actual device voice across players and cache targets.
     setCachedVoiceEngineHealth(HEALTHY_LOCAL_HEALTH);

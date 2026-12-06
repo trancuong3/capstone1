@@ -781,11 +781,16 @@ function shouldSkipBackendTtsForVoice(
     readonly targetKind?: SessionLocalUnconfiguredTargetKind;
   },
 ): boolean {
-  // When a reading session needs the on-device engine, every utterance uses it,
-  // even if only one of the passage and spelling lesson has server-cached audio.
+  // Use the device immediately when its model covers the requested teacher.
+  // An exact cached regional voice can still play before the session is pinned.
   if (
     !voice.allowBrowserVoice &&
     voice.provider === "local" &&
+    (!hasBackendCacheTarget ||
+      !getBrowserOnlineStatus() ||
+      doesWasmMatchRequestedVoiceTimbre(
+        voice.requestedVoiceId ?? voice.cacheVoiceId,
+      )) &&
     isNoLiveServerTtsKnown(voice) &&
     (hasWasmVietnameseTts() || isAndroidNativeSpeechAvailable())
   ) {
