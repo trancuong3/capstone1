@@ -47,6 +47,7 @@ export function useKaraokePlayer(
   const blocked = useRef(false);
   const playPending = useRef(false);
   const volumeRef = useRef(getSpeechVolume());
+  const mutedRef = useRef(false);
   const rateRef = useRef(1);
   const [currentMs, setCurrentMs] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -93,6 +94,7 @@ export function useKaraokePlayer(
     const audio = new Audio();
     audio.preload = "metadata";
     audio.volume = volumeRef.current;
+    audio.muted = mutedRef.current;
     audio.playbackRate = rateRef.current;
     audio.preservesPitch = true;
     audioRef.current = audio;
@@ -362,6 +364,7 @@ export function useKaraokePlayer(
     setVolumeState(next);
   }, []);
   const setMuted = useCallback((value: boolean) => {
+    mutedRef.current = value;
     if (audioRef.current) audioRef.current.muted = value;
   }, []);
   const setRate = useCallback((value: number) => {

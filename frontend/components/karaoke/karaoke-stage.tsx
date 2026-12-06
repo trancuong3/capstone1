@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -397,6 +398,7 @@ export function KaraokeStage({
   onSavePracticeSession,
   autoPlay = false,
   autoScored = false,
+  onUseScoredBacking,
 }: {
   source: Omit<KaraokePreview, "revision">;
   player: KaraokePlayerController;
@@ -419,6 +421,7 @@ export function KaraokeStage({
   ) => Promise<void>;
   autoPlay?: boolean;
   autoScored?: boolean;
+  onUseScoredBacking?: () => void;
 }) {
   // Stabilize lyric & song references even if parent wrapper clones `source` per frame.
   const lyrics = source.lyrics;
@@ -446,6 +449,8 @@ export function KaraokeStage({
   const [scoredMode, setScoredMode] = useState(false);
   const [headphones, setHeadphones] = useState(false);
   const [speakerBacking, setSpeakerBacking] = useState(false);
+  const hasBackingTrack = source.audio_role === "INSTRUMENTAL";
+  const microphoneScoring = scoredMode && practiceMode !== "RHYTHM_TAP";
   const [melodyGuideEnabled, setMelodyGuideEnabled] = useState(false);
   const [warmupStepLabel, setWarmupStepLabel] = useState<string | null>(null);
   const [autopilotActive, setAutopilotActive] = useState(initialAutopilot);
@@ -632,8 +637,7 @@ export function KaraokeStage({
         if (cancelled) return;
         if (scoring.supported) {
           setScoredMode(true);
-          setSpeakerBacking(true);
-          player.setMuted(false);
+          setSpeakerBacking(hasBackingTrack);
         }
       });
     }
@@ -650,7 +654,7 @@ export function KaraokeStage({
   }, [
     autopilotActive,
     ensureMusicalMetadataLoaded,
-    player,
+    hasBackingTrack,
     scoring.supported,
     targetNotes.length,
   ]);
@@ -989,7 +993,6 @@ export function KaraokeStage({
         // If microphone permission remains denied after user tap, fall back smoothly to free singing.
         setAutoplayDismissed(true);
         setScoredMode(false);
-        player.setMuted(false);
         setStarted(true);
         void player.play(0, undefined, false);
       });
@@ -1097,18 +1100,32 @@ export function KaraokeStage({
     previousPass.current = player.loopPass;
   }, [practiceId, player.loopPass, seekBoundary]);
   const { setMuted } = player;
+  // Khi chấm bằng mic, chỉ phát nguồn đã xác định là nhạc nền. Đồng hồ vẫn chạy để tô lời.
+  const muteTrack =
+    microphoneScoring && (!hasBackingTrack || !(headphones || speakerBacking));
+  useLayoutEffect(() => {
+    setMuted(muteTrack);
+  }, [muteTrack, setMuted]);
+
   useEffect(() => {
-    if (!scoredMode || !headphones) return;
+    if (!microphoneScoring || !headphones) return;
     const devices = navigator.mediaDevices;
     function recheckOutput() {
       setMuted(true);
       setHeadphones(false);
+      setSpeakerBacking(false);
     }
     devices?.addEventListener?.("devicechange", recheckOutput);
     return () => devices?.removeEventListener?.("devicechange", recheckOutput);
-  }, [scoredMode, headphones, setMuted]);
+  }, [microphoneScoring, headphones, setMuted]);
 
   function selectMode(scored: boolean) {
+    if (scored && onUseScoredBacking) {
+      cancelPreparation();
+      player.pause();
+      onUseScoredBacking();
+      return;
+    }
     if (scored === scoredMode) return;
     setAutoplayDismissed(true);
     cancelAutopilotCoach();
@@ -1126,7 +1143,6 @@ export function KaraokeStage({
       ensureMusicalMetadataLoaded();
       if (practiceMode === "RHYTHM_TAP") setPracticeMode("FULL_SONG");
     }
-    player.setMuted(scored);
     setScoredMode(scored);
   }
 
@@ -1147,7 +1163,6 @@ export function KaraokeStage({
       setPracticeId(null);
       setRepeat(false);
       setPracticeMode("RHYTHM_TAP");
-      player.setMuted(false);
       return;
     }
 
@@ -1527,13 +1542,11 @@ export function KaraokeStage({
           playerError={player.error}
           onStartAutoScored={() => {
             ensureMusicalMetadataLoaded();
-            player.setMuted(true);
             setScoredMode(true);
           }}
           onStartAutoplay={(useScored) => {
             if (useScored) {
               ensureMusicalMetadataLoaded();
-              player.setMuted(true);
               setScoredMode(true);
             }
             prepare(0, undefined, false, useScored, undefined, () => {
@@ -1654,8 +1667,7 @@ export function KaraokeStage({
               ensureMusicalMetadataLoaded();
               if (scoring.supported && !scoredMode) {
                 setScoredMode(true);
-                setSpeakerBacking(true);
-                player.setMuted(false);
+                setSpeakerBacking(hasBackingTrack);
               }
               if (
                 targetNotes.length > 0 &&
@@ -1765,7 +1777,12 @@ export function KaraokeStage({
         })}
       </div>
 
-      {scoredMode && practiceMode !== "RHYTHM_TAP" && (
+      {microphoneScoring && !hasBackingTrack && (
+        <p role="status" className="text-sm text-muted">
+          {t("karaoke.stage.scoringWithoutBacking")}
+        </p>
+      )}
+      {microphoneScoring && hasBackingTrack && (
         <div className="grid gap-2 rounded-control bg-sky p-3">
           <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-primary">
             <Headphones aria-hidden className="size-4 shrink-0" />
@@ -1779,12 +1796,7 @@ export function KaraokeStage({
                 onChange={(event) => {
                   const checked = event.currentTarget.checked;
                   setHeadphones(checked);
-                  if (checked) {
-                    setSpeakerBacking(false);
-                    player.setMuted(false);
-                  } else {
-                    player.setMuted(!speakerBacking);
-                  }
+                  if (checked) setSpeakerBacking(false);
                 }}
               />
               <span>
@@ -1805,12 +1817,7 @@ export function KaraokeStage({
               onClick={() => {
                 const nextSpeaker = !speakerBacking;
                 setSpeakerBacking(nextSpeaker);
-                if (nextSpeaker) {
-                  setHeadphones(false);
-                  player.setMuted(false);
-                } else {
-                  player.setMuted(!headphones);
-                }
+                if (nextSpeaker) setHeadphones(false);
               }}
             >
               <Volume2 aria-hidden className="size-4" />

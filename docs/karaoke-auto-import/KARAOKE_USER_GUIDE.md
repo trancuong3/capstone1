@@ -26,7 +26,9 @@ Khi đánh dấu lại đầu câu trong **Thêm nhanh**, những tiếng nằm 
 
 ## Bé sử dụng
 
-Phụ huynh đăng nhập, chọn đúng hồ sơ bé rồi mở **Hát vui**. Bé thấy bài đã xuất bản phù hợp lớp. **Nghe hát mẫu** phát bản có giọng; **Bé tự hát** phát nền. Nếu bài có hai nguồn đã duyệt, bé có thể đổi chế độ. Với bài cũ chưa phân loại, dùng trình phát hiện có. Tự hát cơ bản có thể thực hiện khi tắt microphone.
+Phụ huynh đăng nhập, chọn hồ sơ bé rồi mở **Hát vui**. Bé thấy các bài đã xuất bản phù hợp với lớp. **Hát tự do** phát bản thu đã chọn. Với bài có hai nguồn đã duyệt, **Nghe hát mẫu** chọn bản có giọng và **Bé tự hát** chọn bản nền.
+
+Khi bé chọn **Hát có chấm điểm**, hệ thống chuyển sang bản nền nếu có. Có thể bật nhạc đệm qua tai nghe hoặc loa. Nếu bài chỉ có bản có giọng hát hoặc nguồn chưa phân loại, hệ thống tắt tiếng bản thu trong lúc chấm điểm. Lời vẫn chạy theo mốc thời gian để bé hát vào micro.
 
 Bấm bắt đầu, tạm dừng, hát lại, chọn câu hoặc tua đến vị trí mong muốn. Để luyện câu khó, chọn câu, nghe chậm và bật lặp. Chữ tô theo đồng hồ thực của audio. Nếu âm thanh bị trình duyệt chặn, chạm nút phát. Khi liên kết media hết hạn, dùng nút tải lại nguồn. Nếu phiên bản đổi, tải lại bản mới.
 

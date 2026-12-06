@@ -570,7 +570,7 @@ class KaraokeService:
 
     # Tạo URL ký có thời hạn tại lúc cần phát, database chỉ giữ đường dẫn object.
     # Trả kèm hạn URL để client biết khi nào cần xin nguồn phát mới.
-    async def _media_dto(self, song_id, version, *, melody_profile=None):
+    async def _media_dto(self, song_id, version, *, melody_profile=None, processed_backing=False):
         await self._media_available(song_id, version)
         # Expiry is conservative: start the clock before asking Storage to sign.
         expires = utcnow() + timedelta(seconds=URL_TTL)
@@ -578,7 +578,7 @@ class KaraokeService:
         cover_url = (await run_in_threadpool(self.storage.sign, version.cover_path, song_id)
                      if version.cover_path else None)
         layout = getattr(version, "audio_layout", None)
-        role = "INSTRUMENTAL" if layout in ("PAIR", "PAIR_REVIEWED") else layout
+        role = "INSTRUMENTAL" if processed_backing or layout in ("PAIR", "PAIR_REVIEWED") else layout
         guide_url = None
         # Chỉ cấp URL giọng mẫu phụ cho admin đang duyệt hoặc cho trẻ khi cả hai bản đã khớp lời.
         if layout == "PAIR_REVIEWED" or (layout == "PAIR" and version.state == "DRAFT"):
@@ -696,10 +696,24 @@ class KaraokeService:
             if expected_version_id is not None and version.id != expected_version_id:
                 raise HTTPException(409, "Karaoke published version changed")
             melody = await self._resolve_melody_profile(version)
+            processed_backing = False
+            # Bài đã tách giọng trước đây có thể chưa lưu loại nguồn. Chỉ dùng kết quả
+            # đã áp dụng và khớp đúng tệp của phiên bản hiện tại, kể cả sau khi sửa bài.
+            if self.processing and not version.audio_layout and version.origin_job_id:
+                origin = await self.processing.get(version.origin_job_id, song_id)
+                processed_backing = (
+                    origin is not None and origin.status == "APPLIED" and origin.mode == "VOCAL_TRACK"
+                    and (origin.result_audio_path, origin.result_audio_sha256,
+                         origin.result_audio_size_bytes, origin.result_duration_ms)
+                    == (version.audio_path, version.audio_sha256,
+                        version.audio_size_bytes, version.duration_ms)
+                )
             snapshot = state.snapshot()
         if content_issues(snapshot.published):
             raise HTTPException(503, "Karaoke content is unavailable")
-        return Playback(**await self._media_dto(song_id, snapshot.published, melody_profile=melody))
+        return Playback(**await self._media_dto(
+            song_id, snapshot.published, melody_profile=melody, processed_backing=processed_backing,
+        ))
 
     async def extract_melody(self, actor_id, song_id):
         """Admin backfill/re-extract reference `melody_profile` from reference or song audio."""

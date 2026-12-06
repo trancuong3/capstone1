@@ -211,6 +211,7 @@
       "practiceModeGroupAria": "Practice mode",
       "headphoneRecommendation": "Headphones are recommended for the most accurate pitch and rhythm scoring!",
       "speakerFilterHint": "When using speakers, smart speaker-bleed filtering is active.",
+      "scoringWithoutBacking": "The recording is muted for this scoring session. Follow the lyrics on screen as you sing.",
       "speakerBackingOn": "Speaker accompaniment on",
       "speakerBackingOff": "Play accompaniment on speaker (noise-filtered)",
       "unsupportedScoringWithRhythmHint": "This browser supports free singing and Rhythm Tap. To use microphone scoring, please open in a browser with voice recognition support.",
