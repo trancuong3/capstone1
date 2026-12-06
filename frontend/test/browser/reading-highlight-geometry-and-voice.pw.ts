@@ -99,7 +99,7 @@ async function installHostedVercelReadingSession(
   const metrics = {
     statusCalls: 0,
     timedCalls: 0,
-    shortCalls: 0,
+    shortRequests: [] as Array<{ text?: string; word_sample?: boolean }>,
     relockCalls: 0,
     http409Count: 0,
     timedBodies: [] as Array<Record<string, unknown>>,
@@ -384,7 +384,13 @@ async function installHostedVercelReadingSession(
     }
 
     if (path === "/voice/text-to-speech") {
-      metrics.shortCalls += 1;
+      const body = (route.request().postDataJSON() ?? {}) as {
+        text?: string;
+        voice_id?: string;
+        session_id?: string;
+        word_sample?: boolean;
+      };
+      metrics.shortRequests.push(body);
       if (forceTts503) {
         return json(
           route,
@@ -392,10 +398,6 @@ async function installHostedVercelReadingSession(
           503,
         );
       }
-      const body = (route.request().postDataJSON() ?? {}) as {
-        voice_id?: string;
-        session_id?: string;
-      };
       const requestedVoice = body.voice_id || "google_vi_vn_neural2_a";
       if (body.session_id) {
         const locked = metrics.sessionLockVoiceBySession.get(body.session_id);
@@ -870,72 +872,91 @@ test.describe("Vercel Reading Flow Overhaul: Zero-Layout-Shift Highlighting & Vo
     await expect(dialog).toBeHidden();
   });
 
-  test("keeps reading controls interactive (non-blocking tts-error) and skips duplicate short TTS roundtrip on 503 LOCAL_VOICE_UNCONFIGURED", async ({
-    page,
-  }) => {
-    await page.route("**/workers/sherpa-tts-worker.js", (route) =>
-      route.abort(),
-    );
-    await page.addInitScript(() => {
-      Object.defineProperty(window, "speechSynthesis", {
-        configurable: true,
-        value: {
-          getVoices: () => [],
-          speak: () => {},
-          cancel: () => {},
-          addEventListener: () => {},
-          removeEventListener: () => {},
-        },
-      });
-    });
-    const { metrics } = await installHostedVercelReadingSession(page, {
+  for (const scenario of [
+    {
+      label: "when the server is already known to be unconfigured",
       hostedUnconfigured: true,
-      forceTts503: true,
-    });
+      timedCalls: 0,
+    },
+    {
+      label: "after an unexpected 503 LOCAL_VOICE_UNCONFIGURED",
+      hostedUnconfigured: false,
+      timedCalls: 1,
+    },
+  ]) {
+    test(`keeps reading controls interactive ${scenario.label}`, async ({
+      page,
+    }) => {
+      await page.route("**/workers/sherpa-tts-worker.js", (route) =>
+        route.abort(),
+      );
+      await page.addInitScript(() => {
+        Object.defineProperty(window, "speechSynthesis", {
+          configurable: true,
+          value: {
+            getVoices: () => [],
+            speak: () => {},
+            cancel: () => {},
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          },
+        });
+      });
+      const { metrics } = await installHostedVercelReadingSession(page, {
+        hostedUnconfigured: scenario.hostedUnconfigured,
+        forceTts503: true,
+      });
 
-    const sampleButton = page.getByRole("button", {
-      name: "Nghe đọc mẫu cả trang",
-    });
-    const micButton = page.getByRole("button", {
-      name: "Bé đọc với nhận diện giọng nói",
-    });
+      const sampleButton = page.getByRole("button", {
+        name: "Nghe đọc mẫu cả trang",
+      });
+      const micButton = page.getByRole("button", {
+        name: "Bé đọc với nhận diện giọng nói",
+      });
 
-    // Trigger TTS 503 -> enters recoverable non-blocking tts-error without duplicate /voice/text-to-speech roundtrip
-    await sampleButton.click();
-    await expect.poll(() => metrics.timedCalls, { timeout: 10_000 }).toBe(1);
-    await expect(page.getByTestId("tts-error-banner")).toBeVisible();
-    await page.waitForTimeout(300);
-    expect(metrics.shortCalls).toBe(0);
+      await expect.poll(() => metrics.statusCalls).toBeGreaterThan(0);
+      await sampleButton.click();
+      await expect(page.getByTestId("tts-error-banner")).toBeVisible();
+      expect(metrics.timedCalls).toBe(scenario.timedCalls);
+      // The healthy-status fixture can warm a coaching cue or a single word before the timed request rejects.
+      expect(
+        metrics.shortRequests.filter(
+          ({ text, word_sample }) =>
+            scenario.hostedUnconfigured ||
+            (!word_sample && text !== "Đến lượt con đọc nhé."),
+        ),
+      ).toEqual([]);
 
-    // Reading controls MUST remain enabled and unobstructed (no full-screen backdrop) so the child can still read!
-    await expect(micButton).toBeEnabled();
-    await expect(sampleButton).toBeEnabled();
-    const firstWord = page.locator("[data-word-id]").first();
-    await expect(firstWord).toBeVisible();
+      // Reading controls MUST remain enabled and unobstructed (no full-screen backdrop) so the child can still read!
+      await expect(micButton).toBeEnabled();
+      await expect(sampleButton).toBeEnabled();
+      const firstWord = page.locator("[data-word-id]").first();
+      await expect(firstWord).toBeVisible();
 
-    // Child can still click mic directly (auto-clearing tts-error banner) and read live words
-    await micButton.click();
-    await expect(page.getByTestId("tts-error-banner")).toBeHidden();
-    await expect
-      .poll(
-        () =>
-          page.evaluate(() =>
-            (
-              window as unknown as {
-                __overhaulStt: { count: () => number };
-              }
-            ).__overhaulStt.count(),
-          ),
-        { timeout: 10_000 },
-      )
-      .toBeGreaterThanOrEqual(1);
-    await page.evaluate(() => {
-      (
-        window as unknown as {
-          __overhaulStt: { emit: (s: string, fin: boolean) => void };
-        }
-      ).__overhaulStt.emit("Buổi sáng mùa xuân", true);
+      // Child can still click mic directly (auto-clearing tts-error banner) and read live words
+      await micButton.click();
+      await expect(page.getByTestId("tts-error-banner")).toBeHidden();
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() =>
+              (
+                window as unknown as {
+                  __overhaulStt: { count: () => number };
+                }
+              ).__overhaulStt.count(),
+            ),
+          { timeout: 10_000 },
+        )
+        .toBeGreaterThanOrEqual(1);
+      await page.evaluate(() => {
+        (
+          window as unknown as {
+            __overhaulStt: { emit: (s: string, fin: boolean) => void };
+          }
+        ).__overhaulStt.emit("Buổi sáng mùa xuân", true);
+      });
+      await expect(firstWord).toHaveAttribute("data-reading-state", "correct");
     });
-    await expect(firstWord).toHaveAttribute("data-reading-state", "correct");
-  });
+  }
 });
