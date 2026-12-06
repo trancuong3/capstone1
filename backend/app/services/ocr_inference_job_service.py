@@ -401,7 +401,7 @@ def _session_in_transaction(db: Any) -> bool:
 
 
 async def _release_clean_self_opened_transaction(db: Any, *, was_in_tx: bool) -> None:
-    """Release a read-only transaction opened solely by the current helper without expiring caller ORM objects."""
+    """Release a helper's read-only transaction; rollback expires attached ORM rows."""
     if was_in_tx:
         return
     if (
@@ -3444,6 +3444,44 @@ class OcrInferenceJobService:
         except Exception:
             return {}
 
+    async def populate_queue_status(self, payloads: list[dict[str, Any]]) -> bool:
+        """Enrich serialized jobs after writes have committed or on a read-only path."""
+        from app.services.ai_task_progress import compute_ocr_job_progress
+
+        queued_ids = [
+            UUID(payload["id"])
+            for payload in payloads
+            if str(payload["status"]).upper() in ("QUEUED", "FAILED_RETRYABLE")
+        ]
+        positions = {
+            str(job_id): position
+            for job_id, position in (await self._safe_queue_positions(queued_ids)).items()
+        }
+        await _release_clean_self_opened_transaction(self.db, was_in_tx=False)
+
+        try:
+            worker_online = await self.has_online_worker()
+        except Exception as exc:
+            await _release_clean_self_opened_transaction(self.db, was_in_tx=False)
+            log_diagnostic(
+                logger,
+                logging.WARNING,
+                event="ocr_job_worker_status_unavailable",
+                stage="worker_health",
+                exception=exc,
+            )
+            worker_online = False
+
+        for payload in payloads:
+            payload["worker_online"] = worker_online
+            payload["queue_position"] = positions.get(payload["id"])
+            payload["progress_pct"] = compute_ocr_job_progress(
+                status=payload["status"],
+                worker_phase=payload["worker_phase"],
+                worker_online=worker_online,
+            )[0]
+        return worker_online
+
     async def get_job_status_payload(
         self,
         job_id: UUID,
@@ -3464,16 +3502,9 @@ class OcrInferenceJobService:
                 created_at=job.CreatedAt,
                 reason="admin_poll_nudge",
             )
-        worker_online = await self.has_online_worker()
-        queue_position: int | None = None
-        if status_upper in ("QUEUED", "FAILED_RETRYABLE"):
-            positions = await self._safe_queue_positions([job.Id])
-            queue_position = positions.get(job.Id)
-        return self.serialize_job(
-            job,
-            worker_online=worker_online,
-            queue_position=queue_position,
-        )
+        payload = self.serialize_job(job)
+        await self.populate_queue_status([payload])
+        return payload
 
     async def list_book_jobs_payload(
         self,
@@ -3499,21 +3530,9 @@ class OcrInferenceJobService:
                 created_at=queued_row.CreatedAt,
                 reason="admin_book_poll_nudge",
             )
-        worker_online = await self.has_online_worker()
-        queued_ids = [
-            row.Id
-            for row in rows
-            if str(row.Status or "").upper() in ("QUEUED", "FAILED_RETRYABLE")
-        ]
-        positions = await self._safe_queue_positions(queued_ids)
-        return [
-            self.serialize_job(
-                row,
-                worker_online=worker_online,
-                queue_position=positions.get(row.Id),
-            )
-            for row in rows
-        ]
+        payloads = [self.serialize_job(row) for row in rows]
+        await self.populate_queue_status(payloads)
+        return payloads
 
     async def retry_job(
         self,

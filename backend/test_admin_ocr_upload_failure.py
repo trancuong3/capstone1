@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
@@ -17,8 +18,12 @@ os.environ.setdefault("DATABASE_POOLER_MODE", "local")
 os.environ.setdefault("DATABASE_SSL_REQUIRED", "false")
 
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import make_transient_to_detached
 
+from app.models import OcrInferenceJob
 from app.services.admin_ocr_service import AdminOcrService
+from app.services.ocr_inference_job_service import OcrInferenceJobService
 from app.services.storage_service import StorageUploadFailure
 
 ACTOR_ID = UUID("11111111-1111-4111-8111-111111111111")
@@ -108,6 +113,58 @@ class AdminOcrUploadFailureTests(unittest.IsolatedAsyncioTestCase):
         )
         service.revision_detail = AsyncMock(return_value=object())
         return service
+
+    async def test_async_upload_survives_worker_probe_rollback(self):
+        now = datetime.now(timezone.utc)
+        for probe_fails in (False, True):
+            with self.subTest(probe_fails=probe_fails):
+                async with AsyncSession(expire_on_commit=False) as db:
+                    service = self.make_service()
+                    service.db = db
+                    jobs = OcrInferenceJobService(db)
+
+                    async def enqueue(**kwargs):
+                        job = OcrInferenceJob(
+                            Id=REVISION_ID,
+                            JobKind=kwargs["job_kind"],
+                            BookId=BOOK_ID,
+                            PageId=kwargs["page_id"],
+                            Status="QUEUED",
+                            ProcessingMeta={},
+                            CreatedAt=now,
+                            UpdatedAt=now,
+                        )
+                        for column in OcrInferenceJob.__mapper__.column_attrs:
+                            # Simulate a fully loaded row without requiring a database server.
+                            setattr(job, column.key, getattr(job, column.key))
+                        make_transient_to_detached(job)
+                        return await db.merge(job, load=False)
+
+                    async def read_heartbeats(**_kwargs):
+                        # The probe opens a new transaction. Its rollback expires every
+                        # attached ORM row, even with expire_on_commit=False.
+                        self.assertFalse(db.in_transaction())
+                        await db.begin()
+                        if probe_fails:
+                            raise TimeoutError("heartbeat query timed out")
+                        return [SimpleNamespace(LastHeartbeatAt=now, Status="IDLE", Engines=None)]
+
+                    with (
+                        patch("app.services.admin_ocr_service.OcrInferenceJobService", return_value=jobs),
+                        patch.object(jobs, "enqueue_job", side_effect=enqueue),
+                        patch.object(jobs.repo, "list_worker_heartbeats", side_effect=read_heartbeats),
+                        patch.object(jobs.repo, "get_queue_positions", return_value={REVISION_ID: 1}),
+                        patch.object(service, "_abort_page_upload") as abort,
+                        patch("app.services.admin_ocr_service.upload_object"),
+                    ):
+                        result = await service.enqueue_upload_page_job(ACTOR_ID, BOOK_ID, MagicMock())
+
+                    self.assertEqual(result["id"], str(REVISION_ID))
+                    self.assertEqual(result["status"], "QUEUED")
+                    self.assertEqual(result["queue_position"], 1)
+                    self.assertEqual(result["worker_online"], not probe_fails)
+                    self.assertFalse(db.in_transaction())
+                    abort.assert_not_awaited()
 
     async def test_storage_configuration_failure_removes_reservation_without_cleanup(self):
         service = self.make_service()

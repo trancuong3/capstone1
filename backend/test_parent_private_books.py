@@ -27,9 +27,11 @@ from app.api.routes.parent_private_book import (
     get_my_private_book,
     retry_all_my_failed_submissions,
 )
+from app.models import OcrInferenceJob
 from app.services import document_rasterizer_service as raster_mod
 from app.services import storage_service
 from app.services.admin_ocr_service import AdminOcrService
+from app.services.ocr_inference_job_service import OcrInferenceJobService
 from app.services.parent_private_book_service import ParentPrivateBookService
 
 
@@ -321,7 +323,7 @@ class AdminReservationDiscardAndIdempotencyTests(unittest.IsolatedAsyncioTestCas
         )
         expected_digest = hashlib.sha256(bundle.pages[0].image_bytes).hexdigest()
 
-        existing_job = SimpleNamespace(
+        existing_job = OcrInferenceJob(
             Id=uuid4(),
             JobKind="ADMIN_PAGE_UPLOAD",
             Status="QUEUED",
@@ -350,24 +352,26 @@ class AdminReservationDiscardAndIdempotencyTests(unittest.IsolatedAsyncioTestCas
         upload = UploadFile(file=BytesIO(png_bytes), filename="page.png", headers={"content-type": "image/png"})
         fake_book = SimpleNamespace(Id=book_id, LifecycleStatus="ACTIVE")
 
-        fake_job_svc = MagicMock()
-        fake_job_svc.repo = MagicMock()
-        fake_job_svc.repo.get_by_idempotency = AsyncMock(return_value=existing_job)
-        fake_job_svc.has_online_worker = AsyncMock(return_value=True)
-        fake_job_svc._safe_queue_positions = AsyncMock(return_value={existing_job.Id: 1})
+        jobs = OcrInferenceJobService(db)
+
+        async def dispatch_batch(*_args, **_kwargs):
+            self.assertGreaterEqual(db.rollback.await_count, 3)
 
         with (
             patch.object(AdminOcrService, "require_admin", new=AsyncMock()),
-            patch.object(AdminOcrService, "dispatch_batch_book_import_job", new=AsyncMock(return_value=None)),
+            patch.object(AdminOcrService, "dispatch_batch_book_import_job", side_effect=dispatch_batch),
             patch("app.repositories.admin_ocr_repository.AdminOcrRepository.book", new=AsyncMock(return_value=fake_book)),
-            patch("app.services.admin_ocr_service.OcrInferenceJobService", return_value=fake_job_svc),
+            patch("app.services.admin_ocr_service.OcrInferenceJobService", return_value=jobs),
+            patch.object(jobs.repo, "get_by_idempotency", return_value=existing_job),
+            patch.object(jobs.repo, "get_queue_positions", return_value={existing_job.Id: 1}),
+            patch.object(jobs, "has_online_worker", return_value=True),
         ):
             payload = await AdminOcrService(db).enqueue_upload_document_jobs(
                 actor_id, book_id, upload, upload_id=upload_id
             )
 
         self.assertEqual(payload["queued_count"], 1)
-        self.assertGreaterEqual(db.rollback.await_count, 1)
+        self.assertEqual(payload["jobs"][0]["queue_position"], 1)
 
 
 class ParentPrivateBookPollingAndBatchRetryTests(unittest.IsolatedAsyncioTestCase):
