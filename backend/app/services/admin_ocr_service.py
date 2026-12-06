@@ -4389,15 +4389,11 @@ class AdminOcrService:
                 JOB_KIND_ADMIN_UPLOAD, actor_id, f"admin_upload:{upload_id}"
             )
             if existing_job is not None:
-                if existing_job.ImageSha256 != image_digest:
+                if existing_job.BookId != book_id or existing_job.ImageSha256 != image_digest:
                     raise HTTPException(status_code=409, detail="Upload identity already belongs to a different image")
-                worker_online = await job_service.has_online_worker()
-                positions = await job_service._safe_queue_positions([existing_job.Id])
-                return OcrInferenceJobService.serialize_job(
-                    existing_job,
-                    worker_online=worker_online,
-                    queue_position=positions.get(existing_job.Id),
-                )
+                payload = job_service.serialize_job(existing_job)
+                await job_service.populate_queue_status([payload])
+                return payload
 
         page_id = uuid4()
         object_path = f"books/{book_id}/pages/{page_id}/{uuid4().hex}.{extension}"
@@ -4448,27 +4444,24 @@ class AdminOcrService:
                 },
             )
             await self.db.commit()
-            if job.PageId is not None and job.PageId != page_id:
-                await self._abort_page_upload(
-                    page_id,
-                    object_path,
-                    object_may_exist=True,
-                    book_id=book_id,
-                    started_at=time.perf_counter(),
-                )
-            worker_online = await job_service.has_online_worker()
-            positions = await job_service._safe_queue_positions([job.Id])
-            return OcrInferenceJobService.serialize_job(
-                job,
-                worker_online=worker_online,
-                queue_position=positions.get(job.Id),
-            )
         except Exception:
             await self.db.rollback()
             await self._abort_page_upload(
                 page_id, object_path, object_may_exist=True, book_id=book_id, started_at=time.perf_counter()
             )
             raise
+
+        payload = job_service.serialize_job(job)
+        if job.PageId is not None and job.PageId != page_id:
+            await self._abort_page_upload(
+                page_id,
+                object_path,
+                object_may_exist=True,
+                book_id=book_id,
+                started_at=time.perf_counter(),
+            )
+        await job_service.populate_queue_status([payload])
+        return payload
 
     async def enqueue_upload_document_jobs(
         self,
@@ -4534,7 +4527,7 @@ class AdminOcrService:
                                     JOB_KIND_ADMIN_UPLOAD, actor_id, idem_key
                                 )
                                 if existing_job is not None:
-                                    if existing_job.ImageSha256 != image_digest:
+                                    if existing_job.BookId != book_id or existing_job.ImageSha256 != image_digest:
                                         await self._rollback_if_possible()
                                         raise HTTPException(
                                             status_code=409,
@@ -4543,7 +4536,7 @@ class AdminOcrService:
                                     job_ids.append(str(existing_job.Id))
                                     if existing_job.PageId is not None:
                                         created_page_ids.append(str(existing_job.PageId))
-                                    serialized_jobs.append(OcrInferenceJobService.serialize_job(existing_job))
+                                    serialized_jobs.append(job_service.serialize_job(existing_job))
                                     await self.db.rollback()
                                     continue
 
@@ -4602,18 +4595,6 @@ class AdminOcrService:
                                     },
                                 )
                                 await self.db.commit()
-                                if job.PageId is not None and job.PageId != page_id:
-                                    await self._abort_page_upload(
-                                        page_id,
-                                        object_path,
-                                        object_may_exist=True,
-                                        book_id=book_id,
-                                        started_at=time.perf_counter(),
-                                    )
-                                job_ids.append(str(job.Id))
-                                if job.PageId is not None:
-                                    created_page_ids.append(str(job.PageId))
-                                serialized_jobs.append(OcrInferenceJobService.serialize_job(job))
                             except Exception:
                                 await self.db.rollback()
                                 await self._abort_page_upload(
@@ -4624,6 +4605,19 @@ class AdminOcrService:
                                     started_at=time.perf_counter(),
                                 )
                                 raise
+
+                            job_ids.append(str(job.Id))
+                            if job.PageId is not None:
+                                created_page_ids.append(str(job.PageId))
+                            serialized_jobs.append(job_service.serialize_job(job))
+                            if job.PageId is not None and job.PageId != page_id:
+                                await self._abort_page_upload(
+                                    page_id,
+                                    object_path,
+                                    object_may_exist=True,
+                                    book_id=book_id,
+                                    started_at=time.perf_counter(),
+                                )
                         finally:
                             del page_item
         finally:
@@ -4645,19 +4639,7 @@ class AdminOcrService:
             else None
         )
 
-        worker_online = await job_service.has_online_worker()
-        queued_uuids = [
-            UUID(str(item["id"]))
-            for item in serialized_jobs
-            if str(item.get("status") or "").upper() in ("QUEUED", "FAILED_RETRYABLE")
-        ]
-        positions = await job_service._safe_queue_positions(queued_uuids)
-        for item in serialized_jobs:
-            item["worker_online"] = worker_online
-            if str(item.get("status") or "").upper() in ("QUEUED", "FAILED_RETRYABLE"):
-                pos = positions.get(UUID(str(item["id"])))
-                if pos is not None:
-                    item["queue_position"] = pos
+        worker_online = await job_service.populate_queue_status(serialized_jobs)
         return {
             "book_id": str(book_id),
             "source_format": source_format,
@@ -4731,13 +4713,9 @@ class AdminOcrService:
             processing_meta={"expected_page_image_path": page_image_path},
         )
         await self.db.commit()
-        worker_online = await job_service.has_online_worker()
-        positions = await job_service._safe_queue_positions([job.Id])
-        return OcrInferenceJobService.serialize_job(
-            job,
-            worker_online=worker_online,
-            queue_position=positions.get(job.Id),
-        )
+        payload = job_service.serialize_job(job)
+        await job_service.populate_queue_status([payload])
+        return payload
 
     async def enqueue_reupload_ocr_job(
         self,
@@ -4787,13 +4765,9 @@ class AdminOcrService:
             if existing_job is not None:
                 if existing_job.ImageSha256 != image_digest:
                     raise HTTPException(status_code=409, detail="Upload identity already belongs to a different image")
-                worker_online = await job_service.has_online_worker()
-                positions = await job_service._safe_queue_positions([existing_job.Id])
-                return OcrInferenceJobService.serialize_job(
-                    existing_job,
-                    worker_online=worker_online,
-                    queue_position=positions.get(existing_job.Id),
-                )
+                payload = job_service.serialize_job(existing_job)
+                await job_service.populate_queue_status([payload])
+                return payload
             await self._rollback_if_possible()
 
         await run_in_threadpool(upload_object, object_path, data, content_type)
@@ -4820,21 +4794,6 @@ class AdminOcrService:
                 },
             )
             await self.db.commit()
-            if job.ImagePath != object_path:
-                await self._cleanup_uploaded_object(
-                    object_path,
-                    object_may_exist=True,
-                    book_id=book.Id,
-                    page_id=page_id,
-                    started_at=time.perf_counter(),
-                )
-            worker_online = await job_service.has_online_worker()
-            positions = await job_service._safe_queue_positions([job.Id])
-            return OcrInferenceJobService.serialize_job(
-                job,
-                worker_online=worker_online,
-                queue_position=positions.get(job.Id),
-            )
         except Exception:
             await self._rollback_if_possible()
             await self._cleanup_uploaded_object(
@@ -4845,6 +4804,18 @@ class AdminOcrService:
                 started_at=time.perf_counter(),
             )
             raise
+
+        payload = job_service.serialize_job(job)
+        if job.ImagePath != object_path:
+            await self._cleanup_uploaded_object(
+                object_path,
+                object_may_exist=True,
+                book_id=book_id,
+                page_id=page_id,
+                started_at=time.perf_counter(),
+            )
+        await job_service.populate_queue_status([payload])
+        return payload
 
     async def apply_remote_ocr_job_completion(
         self,
