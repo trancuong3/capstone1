@@ -259,7 +259,12 @@ async function installAuthenticatedMockApi(
     if (p === "/books/catalog" || p === "/books/") {
       catalogAttempts += 1;
       if (behavior.catalogMode === "fail-once-503" && catalogAttempts === 1) {
-        await finish(json({ detail: "cold start" }, 503));
+        await finish({
+          status: 503,
+          headers: corsHeaders,
+          contentType: "text/plain",
+          body: "Service Unavailable",
+        });
         return;
       }
       if (behavior.catalogMode === "fail-once-401" && catalogAttempts === 1) {
