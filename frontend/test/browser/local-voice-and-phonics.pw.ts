@@ -541,7 +541,7 @@ async function readPlayback(page: Page) {
 }
 
 for (const flow of ["reading", "difficult-words"] as const) {
-  test(`${flow}: uses on-device audio even when a browser voice is available`, async ({
+  test(`${flow}: completes every spelling step with the device voice during a server outage`, async ({
     page,
   }) => {
     await installPhonicsOutage(page);
