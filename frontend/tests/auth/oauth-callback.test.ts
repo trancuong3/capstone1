@@ -74,6 +74,97 @@ describe("OAuth callback", () => {
     createServerSupabaseClientMock.mockReset();
   });
 
+  it("stops before exchanging a code if production has no trusted callback origin", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "");
+    vi.stubEnv("VIREAD_ALLOWED_CALLBACK_ORIGINS", "");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "");
+    try {
+      const response = await GET(requestFor(CALLBACK_PATH));
+      expect(response.status).toBe(503);
+      expect(response.headers.get("location")).toBeNull();
+      expect(createServerSupabaseClientMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses the Vercel production domain as the fallback for the callback", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "viread-frontend.vercel.app");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "");
+    vi.stubEnv("VIREAD_ALLOWED_CALLBACK_ORIGINS", "");
+    try {
+      const harness = makeSupabase();
+      createServerSupabaseClientMock.mockResolvedValue(harness.client);
+      const request = new NextRequest(
+        new URL(CALLBACK_PATH, "https://untrusted.example.org"),
+        {
+          headers: {
+            "x-forwarded-host": "untrusted.example.org",
+            "x-forwarded-proto": "https",
+          },
+        },
+      );
+      const response = await GET(request);
+      const productionUrl = "https://viread-frontend.vercel.app";
+      expect(response.headers.get("location")).toBe(
+        `${productionUrl}/dashboard`,
+      );
+      expect(harness.exchangeCodeForSession).toHaveBeenCalledWith("oauth-code");
+
+      vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://viread.example.org");
+      const configuredResponse = await GET(
+        new NextRequest(new URL(CALLBACK_PATH, productionUrl)),
+      );
+      expect(configuredResponse.headers.get("location")).toBe(
+        "https://viread.example.org/dashboard",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    "VERCEL_PROJECT_PRODUCTION_URL",
+    "NEXT_PUBLIC_SITE_URL",
+    "VIREAD_ALLOWED_CALLBACK_ORIGINS",
+  ])(
+    "uses the canonical origin when %s names the retired alias",
+    async (key) => {
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "");
+      vi.stubEnv("NEXT_PUBLIC_SITE_URL", "");
+      vi.stubEnv("VIREAD_ALLOWED_CALLBACK_ORIGINS", "");
+      vi.stubEnv(
+        key,
+        key === "VERCEL_PROJECT_PRODUCTION_URL"
+          ? "viread.vercel.app"
+          : "https://viread.vercel.app",
+      );
+      try {
+        const harness = makeSupabase();
+        createServerSupabaseClientMock.mockResolvedValue(harness.client);
+        const response = await GET(
+          new NextRequest(
+            new URL(CALLBACK_PATH, "https://viread-frontend.vercel.app"),
+          ),
+        );
+        expect(response.headers.get("location")).toBe(
+          "https://viread-frontend.vercel.app/dashboard",
+        );
+        expect(harness.exchangeCodeForSession).toHaveBeenCalledWith(
+          "oauth-code",
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("routes a parent to the dashboard", async () => {
     const harness = makeSupabase();
     createServerSupabaseClientMock.mockResolvedValue(harness.client);

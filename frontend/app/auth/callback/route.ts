@@ -5,6 +5,10 @@ import {
   isSafeRelativeNextCandidate,
   sanitizeNextPath,
 } from "@/lib/auth/route-policy";
+import {
+  canonicalizeVireadOrigin,
+  vercelProductionOrigin,
+} from "@/lib/auth/hosting-origins.mjs";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export const maxDuration = 30;
@@ -16,10 +20,15 @@ function parseConfiguredOrigin(raw: string | undefined): string | null {
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password ||
+      (process.env.VERCEL_ENV === "production" && parsed.protocol !== "https:")
+    ) {
       return null;
     }
-    return parsed.origin;
+    return canonicalizeVireadOrigin(parsed.origin);
   } catch {
     return null;
   }
@@ -90,15 +99,19 @@ function resolveVercelPreviewOrigins(): string[] {
   return Array.from(origins);
 }
 
-function resolvePublicOrigin(request: NextRequest): string {
-  const configuredSiteOrigin = parseConfiguredOrigin(
-    process.env.NEXT_PUBLIC_SITE_URL,
-  );
-  const previewOrigins = resolveVercelPreviewOrigins();
-  const extraAllowedOrigins = (
+function resolvePublicOrigin(request: NextRequest): string | null {
+  const isVercelProduction = process.env.VERCEL_ENV === "production";
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+  const allowedOriginEntries = (
     process.env.VIREAD_ALLOWED_CALLBACK_ORIGINS ?? ""
-  )
-    .split(",")
+  ).split(",");
+  const configuredSiteOrigin =
+    parseConfiguredOrigin(siteUrl) ??
+    (siteUrl?.trim() || allowedOriginEntries.some((entry) => entry.trim())
+      ? null
+      : vercelProductionOrigin(process.env));
+  const previewOrigins = resolveVercelPreviewOrigins();
+  const extraAllowedOrigins = allowedOriginEntries
     .map((entry) => parseConfiguredOrigin(entry))
     .filter((entry): entry is string => entry !== null);
 
@@ -128,18 +141,25 @@ function resolvePublicOrigin(request: NextRequest): string {
     const candidateOrigin = `${proto}://${rawHost}`;
     if (
       allowedOrigins.has(candidateOrigin) ||
-      (allowedOrigins.size === 0 &&
-        (candidateOrigin === requestOrigin ||
-          isLoopbackOrPrivateLanHost(rawHost))) ||
-      (!configuredSiteOrigin &&
-        previewOrigins.length === 0 &&
-        isLoopbackOrPrivateLanHost(rawHost))
+      (!isVercelProduction &&
+        ((allowedOrigins.size === 0 &&
+          (candidateOrigin === requestOrigin ||
+            isLoopbackOrPrivateLanHost(rawHost))) ||
+          (!configuredSiteOrigin &&
+            previewOrigins.length === 0 &&
+            isLoopbackOrPrivateLanHost(rawHost))))
     ) {
       return candidateOrigin;
     }
   }
 
-  return configuredSiteOrigin ?? previewOrigins[0] ?? requestOrigin;
+  if (allowedOrigins.has(requestOrigin)) return requestOrigin;
+  return (
+    configuredSiteOrigin ??
+    previewOrigins[0] ??
+    extraAllowedOrigins[0] ??
+    (isVercelProduction ? null : requestOrigin)
+  );
 }
 
 function readRequestedNext(request: NextRequest): string | null {
@@ -157,11 +177,11 @@ function readRequestedNext(request: NextRequest): string | null {
 }
 
 function redirectToLogin(
-  request: NextRequest,
+  origin: string,
   oauthError: "email_required" | "oauth_failed",
   requestedNext: string | null,
 ) {
-  const url = new URL("/login", resolvePublicOrigin(request));
+  const url = new URL("/login", origin);
   url.searchParams.set("oauth_error", oauthError);
   const safeNext = isSafeRelativeNextCandidate(requestedNext);
   if (safeNext) {
@@ -183,6 +203,13 @@ async function signOutQuietly(
 }
 
 export async function GET(request: NextRequest) {
+  const origin = resolvePublicOrigin(request);
+  if (!origin) {
+    return new NextResponse(null, {
+      status: 503,
+      headers: { "Cache-Control": "private, no-store" },
+    });
+  }
   const code = request.nextUrl.searchParams.get("code");
   const providerError = request.nextUrl.searchParams.get("error");
   const appShell = request.nextUrl.searchParams.get("app_shell");
@@ -213,7 +240,7 @@ export async function GET(request: NextRequest) {
   // Providers can redirect back with an OAuth error instead of an auth code.
   // Never reflect the provider's raw error text or details into the UI.
   if (providerError || !code) {
-    return redirectToLogin(request, "oauth_failed", requestedNext);
+    return redirectToLogin(origin, "oauth_failed", requestedNext);
   }
 
   let supabase: Awaited<ReturnType<typeof createServerSupabaseClient>> | null =
@@ -226,7 +253,7 @@ export async function GET(request: NextRequest) {
 
     if (exchangeError) {
       await signOutQuietly(supabase);
-      return redirectToLogin(request, "oauth_failed", requestedNext);
+      return redirectToLogin(origin, "oauth_failed", requestedNext);
     }
 
     const { data: userData, error: userError } = await supabase.auth.getUser();
@@ -236,7 +263,7 @@ export async function GET(request: NextRequest) {
     // has not been granted the email permission. Do not keep such a session.
     if (!userData.user || userError || !email) {
       await signOutQuietly(supabase);
-      return redirectToLogin(request, "email_required", requestedNext);
+      return redirectToLogin(origin, "email_required", requestedNext);
     }
 
     // The role comes only from the active database profile, never provider metadata.
@@ -258,19 +285,17 @@ export async function GET(request: NextRequest) {
 
     if (profileError || !role) {
       await signOutQuietly(supabase);
-      return redirectToLogin(request, "oauth_failed", requestedNext);
+      return redirectToLogin(origin, "oauth_failed", requestedNext);
     }
 
     const destination = sanitizeNextPath(requestedNext, role);
-    const response = NextResponse.redirect(
-      new URL(destination, resolvePublicOrigin(request)),
-    );
+    const response = NextResponse.redirect(new URL(destination, origin));
     response.cookies.delete(AUTH_NEXT_COOKIE);
     return response;
   } catch {
     if (supabase) {
       await signOutQuietly(supabase);
     }
-    return redirectToLogin(request, "oauth_failed", requestedNext);
+    return redirectToLogin(origin, "oauth_failed", requestedNext);
   }
 }

@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import type { NextConfig } from "next";
 
+import {
+  VIREAD_CANONICAL_VERCEL_ORIGIN,
+  VIREAD_LEGACY_VERCEL_HOST,
+} from "./lib/auth/hosting-origins.mjs";
+
 function resolveTurbopackRoot(): string | undefined {
   if (process.env.TURBOPACK_ROOT) {
     return process.env.TURBOPACK_ROOT;
@@ -150,6 +155,22 @@ const nextConfig: NextConfig = {
       }
     : {}),
   ...(turbopackRoot ? { turbopack: { root: turbopackRoot } } : {}),
+  async redirects() {
+    // Trình duyệt phải vào đúng origin đã được Render cho phép trước khi tạo phiên.
+    return [
+      {
+        source: "/:path*",
+        has: [
+          {
+            type: "host",
+            value: VIREAD_LEGACY_VERCEL_HOST.replaceAll(".", "\\."),
+          },
+        ],
+        destination: `${VIREAD_CANONICAL_VERCEL_ORIGIN}/:path*`,
+        permanent: false,
+      },
+    ];
+  },
   async headers() {
     return [
       {
