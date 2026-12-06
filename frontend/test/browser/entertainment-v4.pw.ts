@@ -1310,6 +1310,8 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
           author: "Nhạc thiếu nhi",
           duration_ms: durationMs,
           version_id: versionId,
+          // Bản MP3 piano trong bộ demo là nhạc nền không có giọng hát.
+          audio_role: "INSTRUMENTAL",
           lyrics: demoLyrics,
         });
         return;
@@ -1319,7 +1321,7 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
           song_id: songId,
           song_version_id: versionId,
           bpm: 108,
-          audio_type: "VOCAL_FULL",
+          audio_type: "INSTRUMENTAL_ONLY",
           has_pitch_contour: true,
           has_beat_grid: true,
           source_method: "AUDIO_DSP",
