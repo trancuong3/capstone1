@@ -267,7 +267,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     expect(result.current.fallbackNotice).toMatch(/không tự đổi giọng/i);
   });
 
-  it("auto-falls back to Online browser TTS when Google fallback is opted-in with zero 503 spam on local outage", async () => {
+  it("reports the known local outage without a browser fallback or failed synthesis probes", async () => {
     setVoicePolicyPreferences({
       providerMode: "local_with_google_fallback",
       allowGoogleTtsFallback: true,
@@ -306,16 +306,17 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     });
 
     const { result } = renderHook(() => useSpeechPlayer());
-    await result.current.play("Chào con, hôm nay mình đọc bài nhé.");
+    await expect(
+      result.current.play("Chào con, hôm nay mình đọc bài nhé."),
+    ).rejects.toThrow(/Giọng đọc trên máy/);
 
     // Zero doomed backend 503 calls!
     expect(speech.synthesize).not.toHaveBeenCalled();
-    expect(synthesis.speak).toHaveBeenCalledTimes(1);
-    expect(getVoiceEngineStatus().tts.tier).toBe("browser_default");
-    expect(getVoiceEngineStatus().tts.shortLabel).toBe("Trình duyệt");
+    expect(synthesis.speak).not.toHaveBeenCalled();
+    expect(getVoiceEngineStatus().tts.tier).not.toBe("browser_default");
   });
 
-  it("auto-falls back to browser TTS immediately on 503 when Google fallback is opted-in without wasting a second Google backend call", async () => {
+  it("returns the local 503 without browser speech or an unconfigured Google request", async () => {
     setVoicePolicyPreferences({
       providerMode: "local_with_google_fallback",
       allowGoogleTtsFallback: true,
@@ -356,15 +357,17 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     speech.synthesize.mockRejectedValueOnce(new Error("503 local down"));
 
     const { result } = renderHook(() => useSpeechPlayer());
-    await result.current.play("Con đọc lại từ mốt nhé.");
+    await expect(
+      result.current.play("Con đọc lại từ mốt nhé."),
+    ).rejects.toThrow(/Giọng đọc trên máy/);
 
     // Only 1 backend call (the initial local attempt); did NOT waste a 2nd 503 calling google_vi_vn_*
     expect(speech.synthesize).toHaveBeenCalledTimes(1);
-    expect(synthesis.speak).toHaveBeenCalledTimes(1);
-    expect(getVoiceEngineStatus().tts.tier).toBe("browser_default");
+    expect(synthesis.speak).not.toHaveBeenCalled();
+    expect(getVoiceEngineStatus().tts.tier).not.toBe("browser_default");
   });
 
-  it("never permanently locks into Online TTS — resumes Local Offline VieNeu-TTS automatically once local recovers", async () => {
+  it("plays the selected local voice again once the local worker recovers", async () => {
     setVoicePolicyPreferences({
       providerMode: "local_with_google_fallback",
       allowGoogleTtsFallback: true,
@@ -390,7 +393,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       });
     });
 
-    // 1. Confirmed local outage -> uses browser Online TTS
+    // The known outage leaves the utterance available to retry.
     setCachedVoiceEngineHealth({
       default_mode: "local_only",
       default_voice_id: "local_north_truc_ly",
@@ -403,10 +406,11 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       },
     });
     const { result } = renderHook(() => useSpeechPlayer());
-    await result.current.play("Câu một lúc mất local.");
+    await expect(result.current.play("Câu một lúc mất local.")).rejects.toThrow(
+      /Giọng đọc trên máy/,
+    );
     expect(speech.synthesize).toHaveBeenCalledTimes(0);
-    expect(synthesis.speak).toHaveBeenCalledTimes(1);
-    expect(getVoiceEngineStatus().tts.tier).toBe("browser_default");
+    expect(synthesis.speak).not.toHaveBeenCalled();
 
     // 2. Local worker comes back healthy -> next utterance automatically uses Local Offline VieNeu-TTS!
     setCachedVoiceEngineHealth({
@@ -426,7 +430,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     await p2;
 
     expect(speech.synthesize).toHaveBeenCalledTimes(1);
-    expect(synthesis.speak).toHaveBeenCalledTimes(1);
+    expect(synthesis.speak).not.toHaveBeenCalled();
   });
 
   it("plays step-by-step phonics for 'mốt' with sample-accurate step callbacks and supports pause/resume", async () => {
@@ -649,7 +653,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     const { result } = renderHook(() => useSpeechPlayer());
     await expect(result.current.play("Bé đọc sách.")).rejects.toThrow();
     expect(speech.synthesize).not.toHaveBeenCalled();
-    expect(synthesis.getVoices).toHaveBeenCalled();
+    expect(synthesis.getVoices).not.toHaveBeenCalled();
     expect(synthesis.speak).not.toHaveBeenCalled();
     expect(result.current.fallbackNotice).toMatch(/không tự đổi giọng/i);
   });
@@ -1309,7 +1313,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     }
   });
 
-  it("queries backend precomputed cache before browser TTS on hosted LOCAL_VOICE_UNCONFIGURED and respects configured ElevenLabs", async () => {
+  it("uses the requested regional cache and keeps unapproved cloud speech out of local mode", async () => {
     setVoicePolicyPreferences({
       providerMode: "local_only",
       allowGoogleTtsFallback: false,
@@ -1341,7 +1345,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
 
     const { result } = renderHook(() => useSpeechPlayer());
 
-    // Coaching audio hits backend cache FIRST instead of skipping directly to Browser TTS
+    // Coaching audio resolves from the regional cache.
     const coachPlay = result.current.play("Thầy đọc mẫu cho con nghe nhé.", {
       coaching: true,
     });
@@ -1362,7 +1366,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     expect(studio.synthesizeTimed).toHaveBeenCalledTimes(1);
     expect(synthesis.speak).not.toHaveBeenCalled();
 
-    // When ElevenLabs cloud TTS is configured (no cooldown), uncached text still calls backend
+    // Configured cloud synthesis still needs the user's TTS opt-in.
     setCachedVoiceEngineHealth({
       default_mode: "local_only",
       default_voice_id: "local_north_truc_ly",
@@ -1387,11 +1391,16 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
         tts_cooldown: false,
       },
     });
-    const cloudPlay = result.current.play("Câu không nằm trong cache.");
-    const cloudAudio = await audioAt(2);
-    act(() => cloudAudio.finish());
-    await cloudPlay;
+    speech.synthesize.mockRejectedValueOnce(
+      Object.assign(new Error("LOCAL_VOICE_UNCONFIGURED"), { status: 503 }),
+    );
+    await expect(
+      result.current.play("Câu không nằm trong cache."),
+    ).rejects.toThrow(/Giọng đọc trên máy/);
     expect(speech.synthesize).toHaveBeenCalledTimes(2);
+    expect(speech.synthesize.mock.lastCall?.[1]).toMatchObject({
+      voiceId: "local_central_quang_son",
+    });
     expect(synthesis.speak).not.toHaveBeenCalled();
   });
 

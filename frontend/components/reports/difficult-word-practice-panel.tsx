@@ -350,7 +350,7 @@ export function DifficultWordPracticePanel({
   const { difficultWordService } = useReportServices();
   const teacherPersona = useTeacherPersona();
   const speechService = useMemo(() => createSpeechService(), []);
-  const speechPlayer = useSpeechPlayer({ allowBrowserVoice: false });
+  const speechPlayer = useSpeechPlayer();
   const echoGuard = useMemo(() => new EchoGuard(), []);
   const practiceSessionLockId = `practice_${child.id}`;
 

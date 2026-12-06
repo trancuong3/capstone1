@@ -182,6 +182,15 @@ test("A repeated correct word remains correct in the saved first pass", async ({
       status: "CORRECT",
     })),
   });
+  await page.getByRole("link", { name: "Xem báo cáo", exact: true }).click();
+  const primary = page.getByTestId("standalone-primary-report");
+  const repeated = primary.locator('[data-report-fluency="repeated"]');
+  await expect(repeated).toHaveText("mèo");
+  await expect(repeated).toHaveAttribute("data-reading-state", "correct");
+  await expect(repeated).toHaveCSS("background-color", "rgb(226, 244, 216)");
+  await expect(primary.locator('[data-reading-state="correct"]')).toHaveCount(
+    3,
+  );
   expect(fixture.events).toEqual([]);
   expect(fixture.unexpected).toEqual([]);
 });

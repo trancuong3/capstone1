@@ -351,7 +351,6 @@ export function PhonicsLessonCard({
           lazyPlayerRef.current = new TtsPlayback(
             createSpeechService(),
             createVoiceStudioService(),
-            { allowBrowserVoice: false },
           );
         }
         await lazyPlayerRef.current.play(spokenExplanation, {

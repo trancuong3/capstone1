@@ -89,6 +89,7 @@ export function getWordHighlightTier(
 
 export interface PageWordEvidence {
   page: ReadingPageDTO;
+  readOnly?: boolean;
   currentWordId?: string | null;
   previewSnapshot?: RealtimeAlignmentSnapshot | null;
   correctWordIds?: ReadonlySet<string>;
@@ -120,6 +121,16 @@ interface ComparisonWordLookups {
 
 const comparisonLookupCache = new WeakMap<object, ComparisonWordLookups>();
 
+function getPageComparisonLookups({
+  page,
+  comparisonResult,
+}: PageWordEvidence): ComparisonWordLookups | null {
+  return comparisonResult?.page_id === page.page_id &&
+    comparisonResult.page_revision_id === page.page_revision_id
+    ? getComparisonLookups(comparisonResult)
+    : null;
+}
+
 function getComparisonLookups(
   comparison: NonNullable<PageWordEvidence["comparisonResult"]>,
 ): ComparisonWordLookups {
@@ -145,13 +156,8 @@ function getComparisonLookups(
 }
 
 export function wordStateForPage(props: PageWordEvidence) {
-  const { page, comparisonResult, previewSnapshot } = props;
-  const comparison =
-    comparisonResult?.page_id === page.page_id &&
-    comparisonResult.page_revision_id === page.page_revision_id
-      ? comparisonResult
-      : null;
-  const lookups = comparison ? getComparisonLookups(comparison) : null;
+  const { previewSnapshot } = props;
+  const lookups = getPageComparisonLookups(props);
   const activeId = previewSnapshot
     ? previewSnapshot.currentWordId
     : props.currentWordId;
@@ -177,8 +183,13 @@ export function wordStateForPage(props: PageWordEvidence) {
       props.skippedWordIds?.has(id)
     )
       return "omission";
-    if (status === "UNCERTAIN" && props.uncertainWordIds?.has(id))
+    if (
+      status === "UNCERTAIN" &&
+      (props.readOnly || props.uncertainWordIds?.has(id))
+    )
       return "uncertain";
+    if (props.readOnly && (status === "CORRECT" || status === "MATCH"))
+      return "correct";
     if (props.repeatedWordIds?.has(id) || lookups?.repeats.has(index))
       return "repeated";
     if (props.hesitationWordIds?.has(id) || lookups?.pauses.has(index))
@@ -193,5 +204,13 @@ export function wordStateForPage(props: PageWordEvidence) {
     if (previewSnapshot?.previewMatchedWordIds.has(id))
       return "preview-correct";
     return id === activeId ? "current" : "unread";
+  };
+}
+
+export function reportWordFluencyForPage(props: PageWordEvidence) {
+  const lookups = props.readOnly ? getPageComparisonLookups(props) : null;
+  return (index: number): "repeated" | "hesitation" | undefined => {
+    if (lookups?.repeats.has(index)) return "repeated";
+    if (lookups?.pauses.has(index)) return "hesitation";
   };
 }

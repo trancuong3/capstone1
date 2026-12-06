@@ -846,16 +846,14 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     resetVoicePreloaderForTests();
   });
 
-  it("fast-skips dead backend TTS for dynamic uncached practice prompts when device fallback is permitted and sends include_next_recommended=false on evaluatePracticeWord", async () => {
+  it("reports an unavailable device voice for uncached prompts and sends include_next_recommended=false on evaluatePracticeWord", async () => {
     const { resetVoiceLockAndPolicyForTests, setVoicePolicyPreferences } =
       await import("@/lib/reading/session-voice-lock");
-    const { clearPinnedBrowserVoices, TtsPlayback } =
-      await import("@/lib/reading/tts-playback");
+    const { TtsPlayback } = await import("@/lib/reading/tts-playback");
     const { createDifficultWordService } =
       await import("@/lib/api/difficult-word-service");
 
     resetVoiceLockAndPolicyForTests();
-    clearPinnedBrowserVoices();
     setVoicePolicyPreferences({
       providerMode: "local_with_google_fallback",
       allowGoogleTtsFallback: true,
@@ -915,11 +913,13 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     player.setCacheContext({ bookId: "book-1", pageId: "page-1" });
 
     // Dynamic practice prompt skips dead backend TTS immediately (0 backend calls)
-    await player.play("Mình chưa nghe rõ. Con đọc lại từ mèo một lần nhé!", {
-      coaching: true,
-    });
+    await expect(
+      player.play("Mình chưa nghe rõ. Con đọc lại từ mèo một lần nhé!", {
+        coaching: true,
+      }),
+    ).rejects.toThrow(/Giọng đọc trên máy/);
     expect(synthesizeMock).not.toHaveBeenCalled();
-    expect(speakMock).toHaveBeenCalledTimes(1);
+    expect(speakMock).not.toHaveBeenCalled();
     player.dispose();
     resetVoiceLockAndPolicyForTests();
 

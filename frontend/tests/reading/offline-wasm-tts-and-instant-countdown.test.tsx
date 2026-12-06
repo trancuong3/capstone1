@@ -84,7 +84,12 @@ class MockWasmTtsWorker {
     gender?: string;
     text?: string;
     speed?: number;
-    steps?: Array<{ kind: string; spokenText: string }>;
+    steps?: Array<{
+      index: number;
+      kind: string;
+      spokenText: string;
+      pauseAfterMs: number;
+    }>;
   }) {
     queueMicrotask(() => {
       if (msg.type === "init") {
@@ -120,6 +125,31 @@ class MockWasmTtsWorker {
             readyGenders: Array.from(this.readyGenders),
             synthMs: 18,
           },
+        } as MessageEvent);
+      } else if (msg.type === "synthesize_phonics_stream") {
+        const gender = msg.gender ?? this.activeGender;
+        const steps = msg.steps ?? [];
+        steps.forEach((step, index) => {
+          MockWasmTtsWorker.synthesizedPayloads.push({
+            text: step.spokenText,
+            gender,
+            speed: msg.speed ?? 1,
+          });
+          this.onmessage?.({
+            data: {
+              type: "phonics_step",
+              id: msg.id,
+              gender,
+              stepIndex: step.index,
+              sequenceIndex: index,
+              wavBuffer: buildFakeWavBuffer(22050, 0.2),
+              durationSeconds: 0.2,
+              pauseAfterMs: step.pauseAfterMs,
+            },
+          } as MessageEvent);
+        });
+        this.onmessage?.({
+          data: { type: "phonics_stream_done", id: msg.id, gender },
         } as MessageEvent);
       } else if (msg.type === "synthesize_phonics") {
         const gender = msg.gender ?? this.activeGender;
@@ -648,18 +678,18 @@ describe("Offline WASM Vietnamese TTS, sticky unconfigured latch & countdown sta
     const player = new TtsPlayback(speechMock, studioMock);
     player.setCacheContext({ bookId: "book-warm", pageId: "page-warm" });
 
-    // Uninitialized WASM still hits backend first
+    // The known outage routes matching voices to the device while it initializes.
     const coldPlay = player.play("Xin chào", { wordSample: true });
     await vi.runAllTimersAsync();
     await coldPlay;
-    expect(speechMock.synthesize).toHaveBeenCalledTimes(1);
+    expect(speechMock.synthesize).not.toHaveBeenCalled();
 
     // Warm up WASM female voice -> subsequent play must skip backend HTTP completely
     await getBrowserWasmTtsClient().init({ gender: "female" });
     (speechMock.synthesize as ReturnType<typeof vi.fn>).mockClear();
     MockWasmTtsWorker.synthesizedPayloads = [];
 
-    const warmPlay = player.play("Xin chào", { wordSample: true });
+    const warmPlay = player.play("Bông hoa", { wordSample: true });
     await vi.runAllTimersAsync();
     await warmPlay;
 

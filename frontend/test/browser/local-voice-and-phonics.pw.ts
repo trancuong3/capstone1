@@ -329,6 +329,7 @@ async function probeFirstDecodedPhonicsAudio(page: Page) {
       arm() {
         context ??= new AudioContext();
         clickedAt = performance.now();
+        probe.elapsedMs = null;
         void context.resume();
       },
       elapsedMs: null,
@@ -594,6 +595,51 @@ test("reading: shows retry when both speech engines are unavailable", async ({
   await expect(
     page.getByText(/Giọng đánh vần đã khóa đang tạm bận/),
   ).toBeVisible();
+  expect((await readPlayback(page)).browserCalls).toBe(0);
+});
+
+test("reads a page and phonics with the same device model under two seconds", async ({
+  page,
+}) => {
+  await installPhonicsOutage(page);
+  await probeFirstDecodedPhonicsAudio(page);
+  await page.goto(`/reading/${ids.session}?state=reading`);
+  const read = page.getByRole("button", { name: "Nghe đọc mẫu cả trang" });
+  const measure = async (button: typeof read) => {
+    await expect(button).toBeEnabled();
+    await button.evaluate((element) => {
+      const probe = (
+        window as unknown as { __phonicsSignalProbe: PhonicsSignalProbe }
+      ).__phonicsSignalProbe;
+      element.addEventListener("click", () => probe.arm(), {
+        capture: true,
+        once: true,
+      });
+    });
+    await button.click();
+    const signal = await page.waitForFunction(
+      () => {
+        const probe = (
+          window as unknown as { __phonicsSignalProbe: PhonicsSignalProbe }
+        ).__phonicsSignalProbe;
+        return probe.elapsedMs;
+      },
+      undefined,
+      { timeout: 5_000 },
+    );
+    const milliseconds = await signal.jsonValue();
+    expect(milliseconds).toBeLessThan(2_000);
+    return Math.round(milliseconds!);
+  };
+  const readingMs = await measure(read);
+  await expect(read).toBeEnabled();
+  await page.getByRole("button", { name: "mốt", exact: true }).click();
+  const phonicsMs = await measure(
+    page.getByRole("button", { name: "Nghe đánh vần", exact: true }),
+  );
+  console.log(
+    `On-device fixture: page ${readingMs} ms, phonics ${phonicsMs} ms`,
+  );
   expect((await readPlayback(page)).browserCalls).toBe(0);
 });
 

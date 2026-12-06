@@ -19,6 +19,7 @@ import {
 import { useReadingAutoScroll } from "@/lib/reading/use-reading-auto-scroll";
 import {
   getWordHighlightTier,
+  reportWordFluencyForPage,
   wordPresentationClasses,
   type PageWordEvidence,
   type WordPresentationState,
@@ -35,7 +36,6 @@ import type { ReadingPageWordDTO } from "@/types/reading";
 interface BookPageContentProps extends PageWordEvidence {
   spokenWords?: Set<string>;
   onWordClick?: (word: ReadingPageWordDTO) => void;
-  readOnly?: boolean;
   /** Optional instrumentation hook for render-count benchmarks. */
   onWordTokenRender?: (wordId: string) => void;
   /** Optional parent scroll container ref when hosted inside BookPageViewer. */
@@ -57,6 +57,7 @@ interface WordTokenProps {
   readonly titleText?: string;
   readonly isCurrent: boolean;
   readonly readOnly: boolean;
+  readonly reportFluency?: "repeated" | "hesitation";
   readonly lucBatRole?: LucBatWordRole;
   readonly lucBatCaesura?: boolean;
   readonly onSelectWord: (word: ReadingPageWordDTO) => void;
@@ -75,6 +76,7 @@ const MemoWordToken = memo(function WordToken({
   titleText,
   isCurrent,
   readOnly,
+  reportFluency,
   lucBatRole,
   lucBatCaesura,
   onSelectWord,
@@ -123,6 +125,8 @@ const MemoWordToken = memo(function WordToken({
             "min-h-11 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
           !readOnly && "cursor-pointer select-none",
           wordPresentationClasses[presentationState],
+          reportFluency &&
+            "underline decoration-dotted decoration-purple-700 underline-offset-4",
           isCurrent &&
             presentationState !== "current" &&
             (presentationState === "incorrect"
@@ -140,6 +144,7 @@ const MemoWordToken = memo(function WordToken({
         data-page-revision-id={pageRevisionId}
         data-word-id={word.word_id}
         data-reading-state={presentationState}
+        data-report-fluency={reportFluency}
         data-reading-tier={getWordHighlightTier(presentationState, isCurrent)}
         aria-current={isCurrent ? "true" : undefined}
         aria-label={readOnly ? undefined : word.text}
@@ -219,6 +224,7 @@ export function BookPageContent(props: BookPageContentProps) {
     lucBatAnnotations = null,
   } = props;
   const stateFor = wordStateForPage(props);
+  const reportFluencyFor = reportWordFluencyForPage(props);
   const hasWords = page.words.length > 0;
   const panelRef = useRef<HTMLDivElement>(null);
   const wordNodesRef = useRef(new Map<string, HTMLSpanElement>());
@@ -282,6 +288,7 @@ export function BookPageContent(props: BookPageContentProps) {
     <div
       ref={panelRef}
       data-reading-panel="text"
+      data-reading-report={readOnly ? "true" : undefined}
       data-reflow-mode={reflow.mode}
       data-reading-scroll-container={
         !isManagedByParent && !scrollContainerRef ? "true" : undefined
@@ -323,6 +330,11 @@ export function BookPageContent(props: BookPageContentProps) {
                 titleText={titleText}
                 isCurrent={isCurr}
                 readOnly={readOnly}
+                reportFluency={
+                  pState === "correct"
+                    ? reportFluencyFor(entry.index)
+                    : undefined
+                }
                 lucBatRole={lb?.role}
                 lucBatCaesura={lb?.caesuraAfter}
                 onSelectWord={handleSelectWord}

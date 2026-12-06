@@ -313,17 +313,6 @@ export function AiTeacherVoiceSection({
 
   useEffect(() => {
     mountedRef.current = true;
-    if (
-      typeof window !== "undefined" &&
-      "speechSynthesis" in window &&
-      typeof window.speechSynthesis?.getVoices === "function"
-    ) {
-      try {
-        window.speechSynthesis.getVoices();
-      } catch {
-        // Best-effort browser voice list warmup
-      }
-    }
     return () => {
       mountedRef.current = false;
       speechPlayerRef.current.stop();

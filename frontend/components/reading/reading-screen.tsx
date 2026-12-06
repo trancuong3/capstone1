@@ -858,7 +858,8 @@ interface FrozenPageAssessment extends PageTranscriptBucket {
 type RetryWordItem = RetryWordRecord;
 
 const RETRY_CAPTURE_POLL_MS = SHORT_WORD_CAPTURE_CONFIG.pollIntervalMs;
-const PHONICS_CAPTURE_RELEASE_MS = 120;
+const PLAYBACK_CAPTURE_RELEASE_MS = 120;
+const READING_SAMPLE_START_BUDGET_MS = 1_950;
 
 interface ListeningStopOptions {
   readonly finishAlignment?: boolean;
@@ -985,7 +986,7 @@ function ReadingSessionScreen({
   const [isOfflinePackMode, setIsOfflinePackMode] = useState(false);
   const services = useReadingServices();
   const speechService = useMemo(() => createSpeechService(), []);
-  const speechPlayer = useSpeechPlayer({ allowBrowserVoice: false });
+  const speechPlayer = useSpeechPlayer();
   const recorderFailureHandlerRef = useRef<() => void>(() => {});
   const speechRecorder = useSpeechRecorder(() =>
     recorderFailureHandlerRef.current(),
@@ -1687,6 +1688,8 @@ function ReadingSessionScreen({
       await playAssistantAudio(
         () => speakGuarded(word.text, { wordSample: true }),
         true,
+        true,
+        "fast-playback",
       );
       lastFailedTtsActionRef.current = null;
     } catch (err) {
@@ -1763,12 +1766,44 @@ function ReadingSessionScreen({
   ]);
 
   const prefetchPhonics = speechPlayer.prefetchPhonics;
+  const prefetchSpeech = speechPlayer.prefetch;
   const speechPlayerIsPlaying = speechPlayer.isPlaying;
   const speechPlayerState = speechPlayer.state;
-  // Avoid speculative full-page short-TTS synthesis on mount. The explicit page
-  // sample uses timed TTS first and requests short TTS only when that path fails;
-  // prefetching the same passage here can race with that fallback and duplicate
-  // the request (and its provider cost).
+  useEffect(() => {
+    if (
+      typeof prefetchSpeech !== "function" ||
+      !page?.words?.length ||
+      speechPlayerIsPlaying ||
+      speechPlayerState === "loading"
+    ) {
+      return;
+    }
+    const pageSampleText =
+      page.text?.trim() || page.words.map((w) => w.text).join(" ");
+    if (!pageSampleText) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      void prefetchSpeech(pageSampleText, {
+        deviceWasmOnly: true,
+        words: page.words.map((word) => word.text),
+        signal: controller.signal,
+      });
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    page?.page_id,
+    page?.text,
+    page?.words,
+    prefetchSpeech,
+    voicePreloadState.ttsStatus,
+    speechPlayerIsPlaying,
+    speechPlayerState,
+  ]);
+
   useEffect(() => {
     if (
       typeof prefetchPhonics !== "function" ||
@@ -3620,6 +3655,7 @@ function ReadingSessionScreen({
           text: sampleText,
           deviceOnly: true,
           ephemeral: true,
+          startBy: options.startBy,
           onPlay: () => {
             audioPlayed = true;
             options.onPlay?.();
@@ -3671,6 +3707,7 @@ function ReadingSessionScreen({
           pageRevisionId: options.pageRevisionId,
           isPrivateBook,
           cacheScope: resolvedFallbackScope,
+          startBy: options.startBy,
           onPlay: () => {
             audioPlayed = true;
             fallbackLastWordIndex = 0;
@@ -4080,7 +4117,7 @@ function ReadingSessionScreen({
         true,
         false,
         allowInterrupt
-          ? "fast-phonics"
+          ? "fast-playback"
           : wasListening
             ? "align-passage"
             : "standard",
@@ -5747,10 +5784,10 @@ function ReadingSessionScreen({
     play: () => Promise<void>,
     resumeForPractice = false,
     resumeAfterPlayback = true,
-    captureMode: "standard" | "align-passage" | "fast-phonics" = "standard",
+    captureMode: "standard" | "align-passage" | "fast-playback" = "standard",
   ): Promise<void> {
     const alignBeforePassageHelp = captureMode === "align-passage";
-    const fastPhonicsStart = captureMode === "fast-phonics";
+    const fastPlaybackStart = captureMode === "fast-playback";
     retryPlayback.stop();
     const wasListening =
       isMicRecording ||
@@ -5782,7 +5819,7 @@ function ReadingSessionScreen({
         retryRecorderActiveRef.current = false;
         isUsingRecorderRef.current = false;
         speechRecorder.cancel({ retainStream: false });
-        await stopBrowserRecognition({ releaseImmediately: fastPhonicsStart });
+        await stopBrowserRecognition({ releaseImmediately: fastPlaybackStart });
         if (mountedRef.current) setIsMicRecording(false);
       } else if (
         isMicRecording ||
@@ -5801,9 +5838,9 @@ function ReadingSessionScreen({
               forPassageHelp: alignBeforePassageHelp,
               nonBlockingDrain: !alignBeforePassageHelp,
               skipBlockingUpload: true,
-              releaseRecognitionImmediately: fastPhonicsStart,
+              releaseRecognitionImmediately: fastPlaybackStart,
               confirmedTranscriptOnly:
-                fastPhonicsStart &&
+                fastPlaybackStart &&
                 Boolean(
                   browserTranscriptCollectorRef.current.getTranscript().trim(),
                 ),
@@ -5814,7 +5851,7 @@ function ReadingSessionScreen({
                   stopTimedOut = true;
                   resolve();
                 },
-                fastPhonicsStart ? PHONICS_CAPTURE_RELEASE_MS : 1_500,
+                fastPlaybackStart ? PLAYBACK_CAPTURE_RELEASE_MS : 1_500,
               );
             }),
           ]);
@@ -5827,7 +5864,7 @@ function ReadingSessionScreen({
           if (stopTimedOut) {
             isListeningActiveRef.current = false;
             isUsingRecorderRef.current = false;
-            if (fastPhonicsStart) {
+            if (fastPlaybackStart) {
               void stopBrowserRecognition({ releaseImmediately: true });
             }
             speechRecorder.cancel({ retainStream: false });
@@ -5842,7 +5879,7 @@ function ReadingSessionScreen({
         isUsingRecorderRef.current = false;
         await stopBrowserRecognition({
           nonBlockingDrain: !alignBeforePassageHelp,
-          releaseImmediately: fastPhonicsStart,
+          releaseImmediately: fastPlaybackStart,
         });
       }
 
@@ -6113,6 +6150,7 @@ function ReadingSessionScreen({
       currentWordId ??
       words[0].word_id;
     const sampleGeneration = assistantAudioGenerationRef.current + 1;
+    const startBy = performance.now() + READING_SAMPLE_START_BUDGET_MS;
     const isCurrentSample = () =>
       mountedRef.current &&
       sampleGeneration === assistantAudioGenerationRef.current;
@@ -6126,6 +6164,7 @@ function ReadingSessionScreen({
             words.map((word) => word.text),
             {
               text: fullText,
+              startBy,
               onPlay: () => {
                 if (!isCurrentSample()) return;
                 lastFailedTtsActionRef.current = null;
@@ -6150,6 +6189,8 @@ function ReadingSessionScreen({
             },
           ),
         true,
+        true,
+        "fast-playback",
       );
       lastFailedTtsActionRef.current = null;
     } catch (error) {

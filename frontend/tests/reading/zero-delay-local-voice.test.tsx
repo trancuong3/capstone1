@@ -101,6 +101,7 @@ class MockWasmTtsWorker {
     gender?: string;
     text?: string;
     speed?: number;
+    steps?: Array<{ index: number; pauseAfterMs: number }>;
   }) {
     queueMicrotask(() => {
       if (msg.type === "init") {
@@ -132,6 +133,28 @@ class MockWasmTtsWorker {
             gender,
             synthMs: 12,
           },
+        } as MessageEvent);
+      } else if (msg.type === "synthesize_phonics_stream") {
+        const gender = msg.gender ?? this.activeGender;
+        const steps = msg.steps ?? [];
+        steps.forEach((step, index) => {
+          this.onmessage?.({
+            data: {
+              type: "phonics_step",
+              id: msg.id,
+              gender,
+              sequenceIndex: index,
+              stepIndex: step.index,
+              totalSteps: steps.length,
+              pauseAfterMs: step.pauseAfterMs,
+              wavBuffer: buildFakeWavBuffer(22050, 0.4),
+              sampleRate: 22050,
+              durationSeconds: 0.4,
+            },
+          } as MessageEvent);
+        });
+        this.onmessage?.({
+          data: { type: "phonics_stream_done", id: msg.id, gender },
         } as MessageEvent);
       }
     });
@@ -610,8 +633,7 @@ describe("Zero-delay local voice previews, speed-invariant caches & dead-worker 
         }),
       ),
     };
-    const playbackOptions = { allowBrowserVoice: false };
-    const reader = new TtsPlayback(speech, studio, playbackOptions);
+    const reader = new TtsPlayback(speech, studio);
     const words = ["Bé", "đọc", "hai", "mươi", "mốt"];
     const timed = reader.playWithWordTimings(words, {
       text: words.join(" "),
@@ -632,7 +654,7 @@ describe("Zero-delay local voice previews, speed-invariant caches & dead-worker 
 
     // Playback stays with the actual device voice across players and cache targets.
     setCachedVoiceEngineHealth(HEALTHY_LOCAL_HEALTH);
-    const practice = new TtsPlayback(speech, studio, playbackOptions);
+    const practice = new TtsPlayback(speech, studio);
     const stream = vi
       .spyOn(getBrowserWasmTtsClient(), "synthesizePhonicsStream")
       .mockImplementation(async (steps, options) => {

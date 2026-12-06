@@ -34,6 +34,7 @@ export interface SpeechPlayer {
     options?: {
       readonly coaching?: boolean;
       readonly wordSample?: boolean;
+      readonly words?: readonly string[];
       readonly speedScale?: number;
       readonly bypassSessionLock?: boolean;
       readonly cacheScope?: SpeechPlayOptions["cacheScope"];
@@ -60,16 +61,11 @@ export interface SpeechPlayer {
   stop(): void;
 }
 
-export function useSpeechPlayer({
-  allowBrowserVoice = true,
-}: { readonly allowBrowserVoice?: boolean } = {}): SpeechPlayer {
+export function useSpeechPlayer(): SpeechPlayer {
   const mounted = useRef(false);
   const player = useMemo(
-    () =>
-      new TtsPlayback(createSpeechService(), createVoiceStudioService(), {
-        allowBrowserVoice,
-      }),
-    [allowBrowserVoice],
+    () => new TtsPlayback(createSpeechService(), createVoiceStudioService()),
+    [],
   );
   const state = useSyncExternalStore(
     player.subscribe,
@@ -94,6 +90,7 @@ export function useSpeechPlayer({
         options?: {
           readonly coaching?: boolean;
           readonly wordSample?: boolean;
+          readonly words?: readonly string[];
           readonly speedScale?: number;
           readonly bypassSessionLock?: boolean;
           readonly cacheScope?: SpeechPlayOptions["cacheScope"];
@@ -135,12 +132,21 @@ export function useSpeechPlayer({
   );
   useEffect(() => {
     mounted.current = true;
-    const unsubSpeech = subscribeSpeechPreferences(
-      player.handlePreferencesChange,
-    );
-    const unsubPolicy = subscribeVoicePolicyPreferences(
-      player.handlePreferencesChange,
-    );
+    const warmDeviceVoice = () => {
+      if (typeof Worker !== "function") return;
+      void import("@/lib/reading/voice-preloader")
+        .then(({ warmWasmTtsIfNeeded }) => {
+          if (mounted.current) return warmWasmTtsIfNeeded();
+        })
+        .catch(() => undefined);
+    };
+    const onPreferencesChange = () => {
+      player.handlePreferencesChange();
+      warmDeviceVoice();
+    };
+    warmDeviceVoice();
+    const unsubSpeech = subscribeSpeechPreferences(onPreferencesChange);
+    const unsubPolicy = subscribeVoicePolicyPreferences(onPreferencesChange);
     const onAndroidBackground = () => {
       player.stop();
     };

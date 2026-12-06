@@ -41,6 +41,7 @@ import {
 } from "@/lib/reading/tts-playback";
 import {
   getVoiceEngineStatus,
+  resetVoiceEngineStatus,
   setCachedVoiceEngineHealth,
   type VoiceEngineHealthSnapshot,
 } from "@/lib/reading/voice-engine-status";
@@ -100,13 +101,16 @@ class MockAudio {
   }
 
   play = vi.fn(() => {
-    queueMicrotask(() => {
-      this.onloadedmetadata?.();
-      this.oncanplay?.();
-      this.currentTime = this.duration;
-      this.ontimeupdate?.();
-      this.onended?.();
-    });
+    // Playback starts before the media element reports the last frame.
+    queueMicrotask(() =>
+      queueMicrotask(() => {
+        this.onloadedmetadata?.();
+        this.oncanplay?.();
+        this.currentTime = this.duration;
+        this.ontimeupdate?.();
+        this.onended?.();
+      }),
+    );
     return Promise.resolve();
   });
 
@@ -162,7 +166,7 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     clearSessionLocalVoiceUnconfiguredMisses();
     resetSharedPhonicsCachesForTests();
     voiceStudioModule.resetVoiceListCache();
-    setCachedVoiceEngineHealth(null);
+    resetVoiceEngineStatus();
     Object.defineProperty(window.navigator, "onLine", {
       value: true,
       configurable: true,
@@ -222,7 +226,147 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     );
   });
 
-  it("preserves Tier-1 precomputed & CATALOG/COACHING cache hits for online regional voices even when Northern WASM is warm, while caching repeated uncached LOCAL_VOICE_UNCONFIGURED misses for 0ms fallback", async () => {
+  it("uses the same on-device model for paragraph, phonics and coaching even when the browser offers a voice during warmup", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("Worker", StubWasmWorker);
+    setCachedVoiceEngineHealth(HOSTED_UNCONFIGURED_HEALTH);
+    setSpeechPreferences({ voiceId: "local_north_thien_minh", speed: 0.85 });
+    lockSessionVoice("device-voice-session", {
+      voiceId: "local_north_thien_minh",
+      speed: 0.85,
+    });
+    const browserSpeak = vi.fn();
+    vi.stubGlobal("SpeechSynthesisUtterance", class {});
+    vi.stubGlobal("speechSynthesis", {
+      speak: browserSpeak,
+      cancel: vi.fn(),
+      getVoices: () => [
+        {
+          name: "Microsoft NamMinh",
+          voiceURI: "vi",
+          lang: "vi-VN",
+          localService: true,
+        },
+      ],
+    });
+    const wasm = getBrowserWasmTtsClient();
+    vi.spyOn(wasm, "isReady").mockReturnValue(false);
+    const spoken = vi.spyOn(wasm, "synthesize").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      return {
+        wavBuffer: buildFakeWavBuffer(),
+        durationSeconds: 0.25,
+        sampleRate: 22_050,
+        gender: "male",
+        synthMs: 10,
+      };
+    });
+    const phonics = vi
+      .spyOn(wasm, "synthesizePhonicsStream")
+      .mockImplementation(async (steps, opts) => {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        steps.forEach((step, index) =>
+          opts.onStepReady?.({
+            sequenceIndex: index,
+            stepIndex: step.index,
+            totalSteps: steps.length,
+            wavBuffer: buildFakeWavBuffer(),
+            sampleRate: 22_050,
+            durationSeconds: 0.25,
+            pauseAfterMs: step.pauseAfterMs,
+            synthMs: 10,
+            gender: "male",
+          }),
+        );
+      });
+    const speech: SpeechService = {
+      synthesize: vi.fn().mockRejectedValue(makeLocalUnconfiguredError()),
+      synthesizePhonics: vi
+        .fn()
+        .mockRejectedValue(makeLocalUnconfiguredError()),
+      transcribe: vi.fn(),
+    };
+    const studio: VoiceStudioService = {
+      listVoices: vi.fn(),
+      synthesizeTimed: vi.fn().mockRejectedValue(makeLocalUnconfiguredError()),
+    };
+    const reader = new TtsPlayback(speech, studio);
+    const practice = new TtsPlayback(speech, studio);
+    const plan = buildPhonicsLesson("mốt");
+    if (!plan.supported) throw new Error("Expected a phonics lesson");
+    const checkStart = async (play: (onPlay: () => void) => Promise<void>) => {
+      const onPlay = vi.fn();
+      const done = play(onPlay).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_950);
+      expect(browserSpeak).not.toHaveBeenCalled();
+      expect(onPlay).toHaveBeenCalledTimes(1);
+      await vi.runAllTimersAsync();
+      expect(await done).toBeUndefined();
+    };
+    await checkStart((onPlay) =>
+      reader.playWithWordTimings(["Bé", "đọc", "một", "đoạn", "sách."], {
+        onPlay,
+        onWordChange: vi.fn(),
+      }),
+    );
+    await checkStart((onPlay) => practice.playPhonicsLesson(plan, { onPlay }));
+    await checkStart((onPlay) =>
+      reader.play("Đến lượt con nhé.", { onPlay, coaching: true }),
+    );
+    await checkStart((onPlay) =>
+      practice.play("mốt", { onPlay, wordSample: true }),
+    );
+    expect(spoken.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(phonics).toHaveBeenCalledTimes(1);
+    for (const [, options] of [...spoken.mock.calls, ...phonics.mock.calls]) {
+      expect(options).toMatchObject({ gender: "male", speed: 0.85 });
+    }
+    expect(studio.synthesizeTimed).not.toHaveBeenCalled();
+    expect(speech.synthesizePhonics).not.toHaveBeenCalled();
+    reader.dispose();
+    practice.dispose();
+  });
+
+  it("returns a first-audio timeout within two seconds and discards late audio", async () => {
+    vi.useFakeTimers();
+    setCachedVoiceEngineHealth({
+      ...HOSTED_UNCONFIGURED_HEALTH,
+      local: {
+        configured: true,
+        available: true,
+        stt_ready: true,
+        tts_ready: true,
+      },
+    });
+    let finishSynthesis: ((value: Blob) => void) | undefined;
+    const speech: SpeechService = {
+      synthesize: vi.fn(
+        () =>
+          new Promise<Blob>((resolve) => {
+            finishSynthesis = resolve;
+          }),
+      ),
+      transcribe: vi.fn(),
+    };
+    const player = new TtsPlayback(speech, {
+      listVoices: vi.fn(),
+      synthesizeTimed: vi.fn(),
+    });
+    const onPlay = vi.fn();
+    const done = player
+      .play("Mời con đọc.", { onPlay })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(player.getState()).toBe("error");
+    expect(await done).toMatchObject({ name: "TimeoutError" });
+    finishSynthesis?.(new Blob([buildFakeWavBuffer()], { type: "audio/wav" }));
+    await vi.runAllTimersAsync();
+    expect(onPlay).not.toHaveBeenCalled();
+    expect(MockAudio.instances).toHaveLength(0);
+    player.dispose();
+  });
+
+  it("keeps each session on the regional cache or the device model selected on its first playback", async () => {
     vi.stubGlobal("Worker", StubWasmWorker);
     const wasmClient = getBrowserWasmTtsClient();
     vi.spyOn(wasmClient, "isReady").mockReturnValue(true);
@@ -302,22 +446,6 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     };
     const player = new TtsPlayback(speech, studio);
 
-    // 1. First uncached dynamic prompt hits backend (health=null), gets LOCAL_VOICE_UNCONFIGURED -> WASM fallback
-    await player.play("Một câu mới chưa dựng trước.");
-    expect(getVoiceEngineStatus().tts).toMatchObject({
-      voiceId: "local_north_thien_minh",
-      fallbackUsed: true,
-    });
-    expect(player.getFallbackNotice()).toContain("giọng dự phòng");
-    expect(synthesizeMock).toHaveBeenCalledTimes(1);
-    expect(wasmSynthSpy).toHaveBeenCalledTimes(1);
-
-    // 2. Second uncached dynamic prompt in the same session skips backend in 0ms via cached (voiceId, targetKind) miss!
-    await player.play("Một câu khác cũng chưa dựng trước.");
-    expect(synthesizeMock).toHaveBeenCalledTimes(1);
-    expect(wasmSynthSpy).toHaveBeenCalledTimes(2);
-
-    // 3. Even under HOSTED_UNCONFIGURED_HEALTH & warm WASM, online Tier-1 precomputed URL, CATALOG, and COACHING entries STILL hit for Quang Son!
     setCachedVoiceEngineHealth(HOSTED_UNCONFIGURED_HEALTH);
 
     await player.play("Hoa thơm ngát.", {
@@ -334,22 +462,44 @@ describe("regional voice sync & instant WASM TTS routing", () => {
       wordSample: true,
       cacheScope: "CATALOG",
     });
-    expect(synthesizeMock).toHaveBeenCalledTimes(2);
+    expect(synthesizeMock).toHaveBeenCalledTimes(1);
 
     await player.play("Thầy đọc mẫu cho con nghe nhé.", {
       coaching: true,
       cacheScope: "COACHING",
     });
-    expect(synthesizeMock).toHaveBeenCalledTimes(3);
-    // WASM count unchanged (remained 2) because all three cached targets played in Quang Son!
-    expect(wasmSynthSpy.mock.calls.map((c) => c[0])).toEqual([
+    expect(synthesizeMock).toHaveBeenCalledTimes(2);
+    expect(wasmSynthSpy).not.toHaveBeenCalled();
+
+    await expect(player.play("Một câu chưa dựng trước.")).rejects.toThrow(
+      /Giọng đọc trên máy/,
+    );
+    expect(wasmSynthSpy).not.toHaveBeenCalled();
+    synthesizeMock.mockClear();
+    lockSessionVoice("regional-device-session", {
+      voiceId: "local_central_quang_son",
+      speed: 0.9,
+      region: "central",
+    });
+
+    await player.play("Một câu mới chưa dựng trước.");
+    expect(getVoiceEngineStatus().tts).toMatchObject({
+      voiceId: "local_north_thien_minh",
+      fallbackUsed: true,
+    });
+    expect(player.getFallbackNotice()).toContain("giọng dự phòng");
+    const practice = new TtsPlayback(speech, studio);
+    await practice.play("mèo", { wordSample: true, cacheScope: "CATALOG" });
+    expect(synthesizeMock).not.toHaveBeenCalled();
+    expect(wasmSynthSpy.mock.calls.map(([text]) => text)).toEqual([
       "Một câu mới chưa dựng trước.",
-      "Một câu khác cũng chưa dựng trước.",
+      "mèo",
     ]);
+    practice.dispose();
     player.dispose();
   });
 
-  it("eliminates double HTTP 503 waterfall in playPhonicsLesson and streams straight to WASM in 0ms when /phonics returns LOCAL_VOICE_UNCONFIGURED or no live local worker is ready", async () => {
+  it("keeps the regional voice after speech and allows one on-device phonics fallback before speech", async () => {
     vi.stubGlobal("Worker", StubWasmWorker);
     const wasmClient = getBrowserWasmTtsClient() as BrowserWasmTtsClient & {
       synthesizePhonicsStream?: (
@@ -432,7 +582,6 @@ describe("regional voice sync & instant WASM TTS routing", () => {
       isPrivateBook: false,
     });
 
-    // Simulate prior server audio in the same session so hasPriorServerAudioInSession is true!
     await player.play("Cô Thục Đoan cùng con đọc nhé.", {
       coaching: true,
       cacheScope: "COACHING",
@@ -444,9 +593,22 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     expect(plan.supported).toBe(true);
     if (!plan.supported) return;
 
+    await expect(
+      player.playPhonicsLesson(plan, { cacheScope: "COACHING" }),
+    ).rejects.toThrow(/Giọng đọc trên máy/);
+    expect(synthesizePhonicsMock).toHaveBeenCalledTimes(1);
+    expect(synthesizeMock).not.toHaveBeenCalled();
+    expect(streamSpy).not.toHaveBeenCalled();
+
+    lockSessionVoice("phonics-first-device-session", {
+      voiceId: "local_south_thuc_doan",
+      speed: 0.9,
+      region: "south",
+    });
+    synthesizePhonicsMock.mockClear();
     await player.playPhonicsLesson(plan, { cacheScope: "COACHING" });
 
-    // /phonics attempted once, FAILED 503 LOCAL_VOICE_UNCONFIGURED -> NEVER calls /synthesize second 503!
+    // /phonics is the only backend attempt before on-device playback starts.
     expect(synthesizePhonicsMock).toHaveBeenCalledTimes(1);
     expect(synthesizeMock).not.toHaveBeenCalled();
     expect(streamSpy).toHaveBeenCalledTimes(1);
