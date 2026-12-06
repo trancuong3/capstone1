@@ -139,7 +139,7 @@ export function VoiceEngineBadge({
       <span
         data-testid={`${testIdPrefix}-stt-chip`}
         title={buildTooltip("listen", status.stt, t)}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-tight ${sttStyles.chip}`}
+        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium leading-tight ${sttStyles.chip}`}
       >
         <span
           className={`h-1.5 w-1.5 shrink-0 rounded-full ${sttStyles.dot}`}
@@ -154,7 +154,7 @@ export function VoiceEngineBadge({
       <span
         data-testid={`${testIdPrefix}-tts-chip`}
         title={buildTooltip("speak", status.tts, t)}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium leading-tight ${ttsStyles.chip}`}
+        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium leading-tight ${ttsStyles.chip}`}
       >
         <span
           className={`h-1.5 w-1.5 shrink-0 rounded-full ${ttsStyles.dot}`}

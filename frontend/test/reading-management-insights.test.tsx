@@ -274,7 +274,7 @@ describe("TodaySummary", () => {
       />,
     );
     expect(
-      screen.getByText(/Chưa có kế hoạch hoặc mục tiêu hằng ngày/),
+      screen.getByText("Chưa có lịch hoặc mục tiêu hôm nay."),
     ).toBeInTheDocument();
   });
 
@@ -468,7 +468,7 @@ describe("ReadingManagementScreen with derived data", () => {
       name: "Tổng quan thói quen đọc",
     });
     const running = within(overview)
-      .getByText("Mục tiêu đang chạy")
+      .getByText("Mục tiêu đang thực hiện")
       .closest("article");
     expect(running).toHaveTextContent("1");
     expect(screen.getByText(/ngày liên tiếp đạt mục tiêu/)).toHaveTextContent(

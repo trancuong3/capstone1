@@ -1,7 +1,7 @@
 {
   "sentenceShooter": {
     "title": "Bắn câu ghép chữ",
-    "subtitle": "Chọn đúng các từ theo thứ tự để tạo thành câu hoàn chỉnh.",
+    "subtitle": "Chọn từ đúng thứ tự để ghép câu.",
     "startRound": "Bắt đầu lượt chơi",
     "nextRound": "Câu tiếp theo",
     "scoreLabel": "Điểm số: {score}",
@@ -20,7 +20,7 @@
     "mobilePlayZoneLabel": "Khu vui học",
     "eyebrow": "Xạ thủ ghép câu",
     "lobbyTitle": "Chọn sách và bắt đầu chơi",
-    "lobbySubtitle": "Chọn một cuốn sách rồi ghép các từ thành câu trong sách.",
+    "lobbySubtitle": "Chọn sách để ghép câu.",
     "bookNotReadyTitle": "Cuốn sách chưa sẵn sàng",
     "bookNotReadyBody": "Cuốn sách bé vừa đọc chưa có đủ câu phù hợp với độ khó và số câu hiện tại. Bé có thể đổi lựa chọn hoặc chọn sách khác bên dưới.",
     "chooseDifficulty": "Chọn độ khó",
@@ -170,7 +170,7 @@
   },
   "memoryGame": {
     "title": "Bé nhớ được gì?",
-    "subtitle": "Quan sát tranh minh họa, ghi nhớ chi tiết và kể tiếp câu chuyện sáng tạo.",
+    "subtitle": "Nhìn tranh, nhớ chi tiết rồi kể lại.",
     "defaultError": "Chưa kết nối được trò chơi trí nhớ. Ba mẹ và bé hãy thử lại nhé.",
     "childLoadError": "Chưa tải được hồ sơ bé. Ba mẹ hãy thử lại nhé.",
     "retry": "Thử lại",

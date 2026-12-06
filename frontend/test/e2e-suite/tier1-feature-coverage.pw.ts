@@ -235,7 +235,7 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     await expect(
       page.getByRole("heading", { name: defaultBooks[0].title }),
     ).toBeVisible();
-    await expect(page.getByText(/Phạm vi đọc: Trang 1–2/)).toBeVisible();
+    await expect(page.getByText(/Đọc trang 1–2/)).toBeVisible();
 
     // Enter Reading Preparation
     await page
@@ -380,7 +380,7 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     await expect(page.getByTestId("standalone-session-report")).toBeVisible();
     await expect(page.getByTestId("standalone-primary-report")).toBeVisible();
     await expect(
-      page.getByRole("heading", { name: "Đánh giá lượt đầu đã lưu" }),
+      page.getByRole("heading", { name: "Kết quả lượt đầu" }),
     ).toBeVisible();
     await expect(
       page.getByText("Kết quả lượt đầu được giữ nguyên"),

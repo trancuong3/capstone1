@@ -207,7 +207,7 @@ describe("F12 Mobile Reports, Difficult Words & Book Reports (< 768px)", () => {
     expect(openDifficultWords.className).toContain("min-h-11");
 
     const entertainmentSummary = screen
-      .getByText("Học tập qua Giải trí & Kỹ năng ngôn ngữ (V4.0)")
+      .getByText("Kết quả học qua trò chơi")
       .closest("summary");
     expect(entertainmentSummary?.className).toContain("min-h-11");
 
@@ -334,7 +334,7 @@ describe("F12 Mobile Reports, Difficult Words & Book Reports (< 768px)", () => {
     expect(getAssessment).toHaveBeenCalledTimes(2);
 
     const entertainmentDetails = screen
-      .getByText("Học tập qua Giải trí & Kỹ năng ngôn ngữ (V4.0)")
+      .getByText("Kết quả học qua trò chơi")
       .closest("details") as HTMLDetailsElement;
     entertainmentDetails.open = true;
 

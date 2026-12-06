@@ -60,21 +60,21 @@ export function ReadingAssessmentSummary({
       <div
         className={cn(
           "flex flex-wrap items-center justify-between gap-2 border-b border-border px-3",
-          compact ? "py-1.5" : "py-2",
+          compact ? "py-2" : "px-4 py-3",
         )}
       >
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <h3 className="text-sm font-extrabold text-ink">
+        <div className="min-w-0 space-y-0.5">
+          <h3 className="text-lg font-extrabold text-ink">
             {t("overview.firstPassSummary.heading")}
           </h3>
           {!compact ? (
-            <p className="text-xs text-muted">
+            <p className="text-sm text-muted">
               {t("overview.firstPassSummary.subtitle")}
             </p>
           ) : null}
         </div>
         {scopeLabel ? (
-          <span className="shrink-0 rounded-control bg-canvas px-2 py-0.5 text-[11px] font-bold tabular-nums text-muted">
+          <span className="rounded-control bg-canvas px-2 py-0.5 text-xs font-bold tabular-nums text-muted">
             {scopeLabel}
           </span>
         ) : null}
@@ -94,23 +94,23 @@ export function ReadingAssessmentSummary({
           )}
         >
           <div>
-            <h4 className="text-[11px] font-extrabold tracking-wide text-primary">
+            <h4 className="text-base font-extrabold text-primary">
               {t("overview.firstPassSummary.firstPassTitle")}
             </h4>
             <dl className="mt-1.5 grid grid-cols-2 gap-1.5">
               <div className="flex flex-col justify-between rounded-control bg-canvas/70 px-2.5 py-1.5">
-                <dt className="text-[11px] font-semibold leading-snug text-muted">
+                <dt className="text-sm font-semibold leading-snug text-muted">
                   {t("overview.firstPassSummary.firstPassCorrect")}
                 </dt>
-                <dd className="mt-0.5 text-base font-extrabold tabular-nums text-success-ink sm:text-lg">
+                <dd className="mt-0.5 text-lg font-extrabold tabular-nums text-success-ink">
                   {formatNumber(assessment.first_pass_correct)}
                 </dd>
               </div>
               <div className="flex flex-col justify-between rounded-control bg-canvas/70 px-2.5 py-1.5">
-                <dt className="text-[11px] font-semibold leading-snug text-muted">
+                <dt className="text-sm font-semibold leading-snug text-muted">
                   {t("overview.firstPassSummary.firstPassNeedsPractice")}
                 </dt>
-                <dd className="mt-0.5 text-base font-extrabold tabular-nums text-ink sm:text-lg">
+                <dd className="mt-0.5 text-lg font-extrabold tabular-nums text-ink">
                   {formatNumber(assessment.first_pass_incorrect)}
                 </dd>
               </div>
@@ -118,9 +118,9 @@ export function ReadingAssessmentSummary({
           </div>
           {firstPassCorrectPct !== null ? (
             <div className="space-y-1">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-muted">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm font-semibold text-muted">
                 <span>{t("overview.firstPassSummary.firstPassAccuracy")}</span>
-                <span className="tabular-nums text-ink">
+                <span className="font-extrabold tabular-nums text-ink">
                   {firstPassCorrectPct}%{" "}
                   {t("overview.firstPassSummary.firstPassWordsCount", {
                     correct: formatNumber(assessment.first_pass_correct),
@@ -148,7 +148,7 @@ export function ReadingAssessmentSummary({
           )}
         >
           <div>
-            <h4 className="text-[11px] font-extrabold tracking-wide text-primary">
+            <h4 className="text-base font-extrabold text-primary">
               {t("overview.firstPassSummary.retrySectionTitle")}
             </h4>
             <dl className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
@@ -157,11 +157,11 @@ export function ReadingAssessmentSummary({
                   className="flex flex-col justify-between rounded-control bg-canvas/70 px-2.5 py-1.5"
                   key={label}
                 >
-                  <dt className="text-[11px] font-semibold leading-snug text-muted">
+                  <dt className="text-sm font-semibold leading-snug text-muted">
                     {label}
                   </dt>
                   <dd
-                    className={`mt-0.5 text-base font-extrabold tabular-nums ${valueClass}`}
+                    className={`mt-0.5 text-lg font-extrabold tabular-nums ${valueClass}`}
                   >
                     {formatNumber(value)}
                   </dd>
@@ -170,18 +170,18 @@ export function ReadingAssessmentSummary({
             </dl>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-control bg-canvas/70 px-2.5 py-1 text-xs">
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-semibold text-muted">
-                {t("overview.firstPassSummary.uncertainLabel")}
-              </span>
-              <span className="font-extrabold tabular-nums text-ink">
-                {formatNumber(assessment.recognition_uncertain)}
-              </span>
-            </div>
-            <span className="text-[11px] text-muted">
-              {t("overview.firstPassSummary.uncertainNote")}
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-control bg-canvas/70 px-2.5 py-1.5 text-sm">
+            <span className="font-semibold text-muted">
+              {t("overview.firstPassSummary.uncertainLabel")}
             </span>
+            <span className="font-extrabold tabular-nums text-ink">
+              {formatNumber(assessment.recognition_uncertain)}
+            </span>
+            {assessment.recognition_uncertain > 0 ? (
+              <span className="text-xs text-muted">
+                {t("overview.firstPassSummary.uncertainNote")}
+              </span>
+            ) : null}
           </div>
         </div>
       </div>

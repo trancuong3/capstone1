@@ -250,7 +250,7 @@ describe("F12 Mobile Sessions & Session Reports (< 768px)", () => {
     );
 
     const otherInfoSummary = screen
-      .getByText("Thông tin khác của buổi đọc")
+      .getByText("Thông tin thêm")
       .closest("summary");
     expect(otherInfoSummary?.className).toContain("min-h-11");
 
@@ -280,7 +280,7 @@ describe("F12 Mobile Sessions & Session Reports (< 768px)", () => {
     expect(comparisonApi.getReadingPage).toHaveBeenCalledTimes(1);
 
     const otherInfoDetails = screen
-      .getByText("Thông tin khác của buổi đọc")
+      .getByText("Thông tin thêm")
       .closest("details") as HTMLDetailsElement;
     otherInfoDetails.open = true;
 
@@ -347,7 +347,7 @@ describe("F12 Mobile Sessions & Session Reports (< 768px)", () => {
     expect(page2Btn.className).toContain("min-w-11");
 
     const otherSummary = screen
-      .getByText("Các lượt đối chiếu khác của trang này (1)")
+      .getByText("Lượt đọc khác (1)")
       .closest("summary");
     expect(otherSummary?.className).toContain("min-h-11");
     fireEvent.click(otherSummary!);

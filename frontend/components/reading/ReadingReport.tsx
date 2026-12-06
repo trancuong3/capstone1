@@ -138,7 +138,7 @@ export function ReadingReport({ result, sessionId }: Props) {
                 data-page-id={page.page_id}
                 data-page-revision-id={page.page_revision_id}
               >
-                <header className="mb-2 flex items-center justify-between gap-2">
+                <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 rounded-control bg-success-surface px-2 py-0.5 text-xs font-bold text-success-ink">
                     <span className="size-1.5 rounded-full bg-success-ink" />
                     {t("report.verifiedContentTitle")}
@@ -162,7 +162,7 @@ export function ReadingReport({ result, sessionId }: Props) {
 
           <ul
             aria-label={t("report.legendAria")}
-            className="flex flex-wrap gap-1.5 text-xs font-semibold"
+            className="flex flex-wrap gap-1.5 text-sm font-semibold"
           >
             {REPORT_WORD_LEGEND.map((legend) => (
               <li
@@ -183,7 +183,7 @@ export function ReadingReport({ result, sessionId }: Props) {
                 key={metric.key}
               >
                 <dt
-                  className={`text-xs font-bold leading-snug ${metric.accentClassName}`}
+                  className={`text-sm font-bold leading-snug ${metric.accentClassName}`}
                 >
                   {metric.key === "correct"
                     ? t("report.correctLabel")
@@ -200,10 +200,10 @@ export function ReadingReport({ result, sessionId }: Props) {
 
           {typeof result.transcript === "string" ? (
             <div className="rounded-control border border-border bg-canvas/70 p-3">
-              <p className="text-xs font-bold text-muted">
+              <p className="text-sm font-bold text-muted">
                 {t("report.recordedTranscriptLabel")}
               </p>
-              <p className="mt-1 text-sm leading-relaxed text-ink">
+              <p className="mt-1 text-base break-words text-ink">
                 {result.transcript.trim() ? (
                   <span className="viread-learning-content" dir="ltr" lang="vi">
                     {result.transcript.trim()}

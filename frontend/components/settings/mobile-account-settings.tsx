@@ -54,10 +54,7 @@ export function MobileAccountSettingsError({
   return (
     <section className="flex w-full flex-col gap-4 pb-2">
       <header className="flex flex-col gap-2">
-        <span className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-extrabold tracking-wide text-primary">
-          {t("settings.account.eyebrow")}
-        </span>
-        <h1 className="book-title text-[26px] leading-tight text-ink">
+        <h1 className="book-title text-heading leading-tight text-ink">
           {t("settings.account.title")}
         </h1>
         <p className="text-sm leading-relaxed text-muted">
@@ -187,7 +184,7 @@ function MobilePasswordEditor({
 
       <header className="flex flex-col gap-1.5">
         <h1
-          className="book-title text-[26px] leading-tight text-ink outline-none"
+          className="book-title text-heading leading-tight text-ink outline-none"
           ref={headingRef}
           tabIndex={-1}
         >
@@ -320,10 +317,7 @@ export function MobileAccountSettings(props: MobileAccountSettingsProps) {
   return (
     <section className="flex w-full flex-col gap-5 pb-2">
       <header className="flex flex-col gap-2">
-        <span className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-extrabold tracking-wide text-primary">
-          {t("settings.account.eyebrow")}
-        </span>
-        <h1 className="book-title text-[26px] leading-tight text-ink">
+        <h1 className="book-title text-heading leading-tight text-ink">
           {t("settings.account.title")}
         </h1>
         <p className="text-sm leading-relaxed text-muted">

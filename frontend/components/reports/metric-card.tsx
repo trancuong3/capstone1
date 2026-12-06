@@ -39,7 +39,7 @@ export function MetricCard({ metric, delta }: MetricCardProps) {
         {delta ? (
           <span
             className={cn(
-              "inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none tabular-nums",
+              "inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none tabular-nums",
               DELTA_TONE_CLASSES[delta.tone],
             )}
           >
@@ -47,12 +47,9 @@ export function MetricCard({ metric, delta }: MetricCardProps) {
           </span>
         ) : null}
       </div>
-      <p
-        className="mt-auto truncate text-[11px] leading-4 text-muted"
-        title={metric.hint}
-      >
-        {metric.hint}
-      </p>
+      {metric.hint ? (
+        <p className="mt-auto text-xs leading-snug text-muted">{metric.hint}</p>
+      ) : null}
     </article>
   );
 }

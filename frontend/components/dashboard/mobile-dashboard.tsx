@@ -57,7 +57,7 @@ export function MobileDashboard({
   return (
     <section className="flex w-full flex-col gap-5 pb-2">
       <header className="flex items-center justify-between gap-3">
-        <h1 className="book-title text-[26px] leading-tight text-ink">
+        <h1 className="book-title text-heading leading-tight text-ink">
           {t("parent.dashboard.familyTitle")}
         </h1>
         <Link

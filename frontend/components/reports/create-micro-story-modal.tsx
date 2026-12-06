@@ -533,7 +533,7 @@ export function CreateMicroStoryModal({
                   className="flex flex-col gap-1 rounded-control border border-border bg-canvas/55 p-3"
                   key={p.page_id}
                 >
-                  <span className="text-[11px] font-extrabold uppercase tracking-wide text-primary">
+                  <span className="text-xs font-extrabold uppercase tracking-wide text-primary">
                     {t("pagePreviewLabel", { page: p.page_number })}
                   </span>
                   <p
@@ -639,7 +639,7 @@ export function CreateMicroStoryModal({
                         {item.display_text}
                       </span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
                           isSelected
                             ? "bg-white/20 text-white"
                             : "bg-surface-subtle text-muted"

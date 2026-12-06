@@ -186,11 +186,11 @@ export function MobileMoreSheet({
                     <Icon className="size-5" strokeWidth={1.9} />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-bold">
+                    <span className="mobile-more-label block truncate text-sm font-bold">
                       {resolvedLabel}
                     </span>
                     {resolvedDescription ? (
-                      <span className="block truncate text-xs text-muted">
+                      <span className="mobile-more-label block truncate text-xs text-muted">
                         {resolvedDescription}
                       </span>
                     ) : null}

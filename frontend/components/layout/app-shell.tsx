@@ -565,7 +565,11 @@ export function AppShell({ children }: AppShellProps) {
         actorRole={taskActorRole}
         enabled={false}
       >
-        <main id="main-content" tabIndex={-1} className="min-h-dvh bg-canvas">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="parent-typography min-h-dvh bg-canvas"
+        >
           {children}
         </main>
       </AiTaskCenterProvider>
@@ -575,19 +579,21 @@ export function AppShell({ children }: AppShellProps) {
   if (isBookRoute) {
     return (
       <AiTaskCenterProvider actorId={taskActorId} actorRole={taskActorRole}>
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className={cn(
-            "min-h-dvh bg-canvas",
-            isBookCatalogRoute && !isMobileImmersive && "pb-28 xl:pb-10",
-          )}
-        >
-          {children}
-        </main>
-        {isBookCatalogRoute && !isMobileImmersive ? (
-          <MobileBottomNav pathname={pathname} />
-        ) : null}
+        <div className="parent-typography">
+          <main
+            id="main-content"
+            tabIndex={-1}
+            className={cn(
+              "min-h-dvh bg-canvas",
+              isBookCatalogRoute && !isMobileImmersive && "pb-28 xl:pb-10",
+            )}
+          >
+            {children}
+          </main>
+          {isBookCatalogRoute && !isMobileImmersive ? (
+            <MobileBottomNav pathname={pathname} />
+          ) : null}
+        </div>
       </AiTaskCenterProvider>
     );
   }
@@ -608,7 +614,7 @@ export function AppShell({ children }: AppShellProps) {
       actorRole={taskActorRole}
       autoSyncOnMount={autoSyncStudioTasks}
     >
-      <div className="parent-shell flex min-h-dvh flex-col bg-canvas">
+      <div className="parent-shell parent-typography flex min-h-dvh flex-col bg-canvas">
         <a
           className="sr-only focus:fixed focus:start-4 focus:top-4 focus:z-[100] focus:not-sr-only focus:rounded-control focus:bg-white focus:px-4 focus:py-3 focus:font-semibold focus:text-primary focus:shadow-lg"
           href="#main-content"
@@ -770,7 +776,7 @@ export function AppShell({ children }: AppShellProps) {
                           <Link
                             aria-current={isActive ? "page" : undefined}
                             className={cn(
-                              "flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-control px-2.5 text-center text-xs font-semibold text-ink transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary sm:min-h-11 sm:text-sm xl:h-11 xl:gap-2 xl:px-3 xl:text-[15px]",
+                              "flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-control px-2.5 text-center text-sm font-semibold text-ink transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary xl:gap-2 xl:px-3",
                               isActive
                                 ? "bg-sky text-primary-hover xl:underline xl:decoration-2 xl:underline-offset-8"
                                 : "bg-white hover:bg-canvas",

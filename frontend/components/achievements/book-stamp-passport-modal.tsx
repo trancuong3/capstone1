@@ -120,7 +120,7 @@ function BookStampItem({
           })}
         </p>
         {stamp.completed_sessions_count > 1 ? (
-          <span className="inline-flex items-center rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+          <span className="inline-flex items-center rounded-full bg-white/90 px-2 py-0.5 text-xs font-bold text-amber-900">
             {t("bookStampSessionsBadge", {
               count: stamp.completed_sessions_count,
             })}
@@ -184,7 +184,7 @@ function MilestoneStampItem({
       </div>
 
       <div className="space-y-1">
-        <div className="flex items-center justify-between text-[11px] font-bold">
+        <div className="flex items-center justify-between text-xs font-bold">
           <span className={stamp.unlocked ? "text-emerald-900" : "text-muted"}>
             {stamp.unlocked
               ? t("milestoneUnlockedBadge")

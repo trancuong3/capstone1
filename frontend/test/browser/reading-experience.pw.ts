@@ -29,13 +29,19 @@ test("Image overlay fits the source and large controls at every required viewpor
     expect(box?.width).toBeGreaterThanOrEqual(44);
     expect(box?.height).toBeGreaterThanOrEqual(44);
     const label = button.locator("span").last();
-    expect(
-      await label.evaluate(
-        (element) =>
-          element.scrollHeight <= element.clientHeight &&
-          element.scrollWidth <= element.clientWidth,
-      ),
-    ).toBe(true);
+    const dimensions = await label.evaluate((element) => ({
+      text: element.textContent,
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }));
+    expect(dimensions.scrollHeight, `${dimensions.text} height`).toBeLessThanOrEqual(
+      dimensions.clientHeight,
+    );
+    expect(dimensions.scrollWidth, `${dimensions.text} width`).toBeLessThanOrEqual(
+      dimensions.clientWidth,
+    );
   }
   for (const word of await viewer.locator("[data-word-id]").all()) {
     expect(

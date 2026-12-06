@@ -733,7 +733,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
     >
       <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border pb-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-          <h1 className="book-title text-xl tracking-[-0.02em] text-ink sm:text-2xl">
+          <h1 className="book-title text-heading text-ink">
             {t("readingManagement.heading")}
           </h1>
           <ReadingHubSubNav
@@ -841,7 +841,7 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
                       >
                         {item.icon}
                       </span>
-                      <span className="text-xs font-bold leading-snug text-muted sm:text-[13px]">
+                      <span className="text-xs font-bold leading-snug text-muted sm:text-sm">
                         {item.label}
                       </span>
                     </span>

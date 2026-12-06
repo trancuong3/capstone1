@@ -77,7 +77,7 @@ export function MobileSessionDetail({
             </span>
           ) : null}
         </div>
-        <h1 className="book-title text-[26px] leading-tight text-ink">
+        <h1 className="book-title text-heading leading-tight text-ink">
           {pageTitle}
         </h1>
         <p className="text-sm font-bold text-ink">

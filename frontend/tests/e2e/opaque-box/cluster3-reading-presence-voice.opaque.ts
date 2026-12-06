@@ -554,7 +554,7 @@ test.describe("F-07 Child Reading (Opaque-Box)", () => {
 
       const notRecordedLabels = parent.page.getByText("Chưa ghi nhận");
       await expect(notRecordedLabels).toHaveCount(3);
-      await expect(parent.page.getByText("Độ chính xác lượt đầu")).toHaveCount(
+      await expect(parent.page.getByText("Đọc đúng lượt đầu")).toHaveCount(
         0,
       );
       await expect(parent.page.getByText(/^0%$/)).toHaveCount(0);

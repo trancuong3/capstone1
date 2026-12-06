@@ -157,7 +157,7 @@ export function BookCard({
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:w-full sm:gap-3">
         {book.visibility_scope === "PARENT_PRIVATE" ? (
-          <span className="inline-flex w-fit items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800 sm:px-2.5 sm:text-xs">
+          <span className="inline-flex w-fit items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-800 sm:px-2.5 sm:text-xs">
             {t("card.privateFamilyBadge")}
           </span>
         ) : null}

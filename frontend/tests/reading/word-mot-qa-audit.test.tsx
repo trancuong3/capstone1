@@ -489,7 +489,7 @@ describe("QA Audit Scenarios A & C — Short-word 'một' retry, green sync, imm
     );
 
     expect(
-      await screen.findByText(/Đã đọc lại đúng: 1 từ/),
+      await screen.findByText(/Tự sửa đúng 1 từ/),
     ).toBeInTheDocument();
 
     // Word 'một' is visually GREEN on page overlay (`bg-green-200`)
@@ -500,8 +500,8 @@ describe("QA Audit Scenarios A & C — Short-word 'một' retry, green sync, imm
     const summarySection = screen.getByLabelText(
       "Kết quả lượt đầu và luyện lại",
     );
-    expect(summarySection).toHaveTextContent("Đúng lượt đầu4");
-    expect(summarySection).toHaveTextContent("Cần luyện ở lượt đầu1");
+    expect(summarySection).toHaveTextContent("Đọc đúng4");
+    expect(summarySection).toHaveTextContent("Cần luyện1");
     expect(summarySection).toHaveTextContent("Bé đã tự sửa đúng1");
 
     unmount();

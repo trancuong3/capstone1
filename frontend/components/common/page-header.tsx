@@ -32,11 +32,11 @@ export function PageHeader({
             {eyebrow}
           </p>
         ) : null}
-        <h1 className="book-title mt-0.5 text-2xl text-ink sm:mt-1 sm:text-[34px]">
+        <h1 className="book-title mt-0.5 text-heading text-ink sm:mt-1">
           {title}
         </h1>
         {description ? (
-          <p className="mt-1 max-w-2xl text-sm leading-5 text-muted sm:mt-2 sm:text-base sm:leading-6">
+          <p className="mt-1 max-w-2xl text-sm text-muted sm:mt-2 sm:text-base">
             {description}
           </p>
         ) : null}

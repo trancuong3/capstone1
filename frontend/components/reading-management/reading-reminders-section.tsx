@@ -140,7 +140,7 @@ export function ReadingRemindersSection({
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {item.email_status !== "NOT_REQUESTED" ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-primary">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-primary">
                       <Mail aria-hidden="true" className="size-3 shrink-0" />{" "}
                       {item.email_error_code === "PARENT_EMAIL_UNVERIFIED"
                         ? t("readingManagement.emailUnverifiedLabel")
@@ -204,7 +204,7 @@ export function ReadingRemindersSection({
                       />
                       {clock(reminder.remind_at)}
                     </h3>
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky/70 px-2 py-0.5 text-[11px] font-semibold text-primary-hover">
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky/70 px-2 py-0.5 text-xs font-semibold text-primary-hover">
                       {reminder.email_enabled ? (
                         <Mail aria-hidden="true" className="size-3 shrink-0" />
                       ) : null}

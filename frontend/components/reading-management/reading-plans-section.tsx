@@ -130,12 +130,12 @@ export function ReadingPlansSection({
                       ) : null}
                     </p>
                   </div>
-                  <span className="shrink-0 rounded-full bg-sky/70 px-2 py-0.5 text-[11px] font-bold text-primary">
+                  <span className="shrink-0 rounded-full bg-sky/70 px-2 py-0.5 text-xs font-bold text-primary">
                     {t(`readingManagement.planStatus.${plan.status}`)}
                   </span>
                 </div>
 
-                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-semibold">
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-xs font-semibold">
                   <span className="text-muted">
                     {t("readingManagement.planCompletedDaysLabel")}
                   </span>

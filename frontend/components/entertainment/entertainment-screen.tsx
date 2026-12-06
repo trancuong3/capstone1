@@ -664,10 +664,7 @@ export function EntertainmentScreen({
 
       <header className="flex flex-col gap-3 border-b border-border pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-sm font-bold tracking-wide text-primary uppercase">
-            {t("hub.eyebrow")}
-          </p>
-          <h1 className="book-title mt-0.5 text-2xl text-ink sm:mt-1 sm:text-4xl">
+          <h1 className="book-title text-heading text-ink">
             {t("hub.heading")}
           </h1>
         </div>

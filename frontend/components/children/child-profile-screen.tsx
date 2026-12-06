@@ -359,7 +359,7 @@ export function ChildProfileScreen({
           </Link>
         ) : null}
         <div>
-          <h1 className="book-title text-[26px] leading-tight text-ink sm:text-heading sm:font-extrabold">
+          <h1 className="book-title text-heading leading-tight text-ink">
             {title}
           </h1>
 

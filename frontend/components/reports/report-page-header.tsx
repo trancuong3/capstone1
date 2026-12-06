@@ -2,7 +2,7 @@ import { PageHeader } from "@/components/common/page-header";
 import type { ReactNode } from "react";
 
 interface ReportPageHeaderProps {
-  readonly eyebrow: string;
+  readonly eyebrow?: string;
   readonly title: string;
   readonly description: string;
   readonly action?: ReactNode;

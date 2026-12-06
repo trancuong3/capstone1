@@ -25,7 +25,6 @@ import { Button, ButtonLink } from "@/components/common/button";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { ReadingPassportPanel } from "@/components/dashboard/reading-passport-panel";
 import { ProsodyAssessmentCard } from "@/components/reading/prosody-assessment-card";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { SessionReadingReports } from "@/components/reports/session-reading-reports";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
 import { StatusMessage } from "@/components/common/status-message";
@@ -82,6 +81,7 @@ export function SessionComplete({
   const { formatNumber } = useI18n();
   const t = useTranslations("reading");
   const tb = useTranslations("books");
+  const tw = useTranslations("difficultWords");
   const tp = useProsodyCoachTranslations();
   const speechPlayer = useSpeechPlayer();
   const speechPlayerRef = useRef(speechPlayer);
@@ -219,13 +219,10 @@ export function SessionComplete({
   }).toString()}`;
 
   return (
-    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-3.5 px-4 py-3.5 sm:gap-4 sm:px-6 sm:py-4">
+    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-4 py-3.5 sm:px-6 sm:py-4">
       <BookChildHeader child={child} mobileLabel={t("session.mobileLabel")} />
-      <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-3.5">
-        <div className="flex justify-end">
-          <VoiceEngineBadge compact />
-        </div>
-        <div className="flex flex-col justify-between gap-3.5 rounded-card border border-border bg-cream p-3.5 sm:flex-row sm:items-center sm:p-4">
+      <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-4">
+        <div className="flex flex-col justify-between gap-4 rounded-card border border-border bg-cream p-4 sm:flex-row sm:items-center sm:p-5">
           <div className="flex min-w-0 items-center gap-3.5">
             <Image
               alt=""
@@ -236,18 +233,18 @@ export function SessionComplete({
               width={64}
             />
             <div className="min-w-0">
-              <h1 className="text-xl font-extrabold leading-tight text-ink sm:text-2xl">
+              <h1 className="book-title text-heading text-ink">
                 {rangeWasPartial
                   ? t("complete.savedTitle")
                   : t("complete.completedTitle")}
               </h1>
-              <p className="mt-0.5 text-sm text-muted">
-                {rangeWasPartial
-                  ? t("complete.partialSubtitle")
-                  : t("complete.completedSubtitle")}
-              </p>
-              {score !== null ? (
-                <p className="mt-1 text-xs font-semibold text-ink/80">
+              {rangeWasPartial ? (
+                <p className="mt-1 text-sm text-muted">
+                  {t("complete.partialSubtitle")}
+                </p>
+              ) : null}
+              {scoredWordCount > 0 ? (
+                <p className="mt-1 text-lg font-bold text-pretty text-ink">
                   {t("complete.accuracyDetail", {
                     correct: formatNumber(correctWords.length),
                     total: formatNumber(scoredWordCount),
@@ -262,24 +259,21 @@ export function SessionComplete({
                         count: formatNumber(skippedWords.length),
                       })
                     : ""}
-                  {mispronouncedWords.length === 0 && skippedWords.length === 0
-                    ? t("complete.perfectSuffix")
-                    : ""}
                 </p>
               ) : null}
             </div>
           </div>
 
           {score !== null ? (
-            <div className="flex shrink-0 items-center gap-3 rounded-control border border-primary/25 bg-white px-3.5 py-2.5 shadow-2xs">
-              <div className="flex size-12 shrink-0 items-center justify-center rounded-full bg-primary text-lg font-extrabold tabular-nums text-white shadow-sm">
+            <div className="flex min-w-0 items-center gap-3 rounded-control border border-primary/25 bg-white px-3.5 py-2.5 shadow-2xs">
+              <div className="flex size-[4.75rem] shrink-0 items-center justify-center rounded-full bg-primary text-2xl font-extrabold tabular-nums text-white shadow-sm">
                 {score}%
               </div>
               <div className="min-w-0">
-                <p className="text-xs font-bold text-primary">
+                <p className="text-sm font-bold text-primary">
                   {t("complete.firstPassAccuracy")}
                 </p>
-                <p className="text-sm font-extrabold text-ink">
+                <p className="text-base font-extrabold text-ink">
                   {score >= 90
                     ? t("complete.ratingHigh")
                     : score >= 70
@@ -317,7 +311,7 @@ export function SessionComplete({
 
         <div
           className={cn(
-            "grid grid-cols-2 items-stretch gap-2.5",
+            "grid grid-cols-2 items-stretch gap-3",
             summary.selected_range_pages !== undefined &&
               summary.selected_range_pages !== null
               ? "sm:grid-cols-4"
@@ -326,14 +320,14 @@ export function SessionComplete({
         >
           <div className="flex flex-col items-center justify-start rounded-card border border-border bg-white px-3 py-2.5 text-center">
             <Clock3 aria-hidden="true" className="size-4.5 text-purple-ink" />
-            <p className="mt-1 text-lg font-extrabold tabular-nums text-ink sm:text-xl">
+            <p className="mt-1 text-xl font-extrabold tabular-nums text-ink">
               {summary.duration_minutes === null
                 ? t("complete.notRecorded")
                 : t("complete.durationMinutes", {
                     minutes: formatNumber(summary.duration_minutes),
                   })}
             </p>
-            <p className="mt-0.5 text-xs font-semibold text-muted">
+            <p className="mt-0.5 text-sm font-semibold text-muted">
               {t("complete.durationLabel")}
             </p>
           </div>
@@ -344,12 +338,12 @@ export function SessionComplete({
                 aria-hidden="true"
                 className="size-4.5 text-purple-ink"
               />
-              <p className="mt-1 text-lg font-extrabold tabular-nums text-ink sm:text-xl">
+              <p className="mt-1 text-xl font-extrabold tabular-nums text-ink">
                 {tb("catalog.pagesCount", {
                   count: summary.selected_range_pages,
                 })}
               </p>
-              <p className="mt-0.5 text-xs font-semibold text-muted">
+              <p className="mt-0.5 text-sm font-semibold text-muted">
                 {t("complete.pagesInRangeLabel")}
               </p>
             </div>
@@ -359,12 +353,12 @@ export function SessionComplete({
               aria-hidden="true"
               className="size-4.5 text-purple-ink"
             />
-            <p className="mt-1 text-lg font-extrabold tabular-nums text-ink sm:text-xl">
+            <p className="mt-1 text-xl font-extrabold tabular-nums text-ink">
               {summary.pages_explored === null
                 ? t("complete.notRecorded")
                 : tb("catalog.pagesCount", { count: summary.pages_explored })}
             </p>
-            <p className="mt-0.5 text-xs font-semibold text-muted">
+            <p className="mt-0.5 text-sm font-semibold text-muted">
               {t("complete.pagesCompletedLabel")}
             </p>
           </div>
@@ -378,26 +372,23 @@ export function SessionComplete({
               aria-hidden="true"
               className="size-4.5 text-purple-ink transition-transform group-hover:scale-110"
             />
-            <p className="mt-1 text-lg font-extrabold tabular-nums text-ink sm:text-xl">
+            <span className="mt-1 text-xl font-extrabold tabular-nums text-ink">
               {summary.practiced_words === null
                 ? t("complete.notRecorded")
                 : t("complete.practicedWords", {
                     count: formatNumber(summary.practiced_words),
                   })}
-            </p>
-            <p className="mt-0.5 text-xs font-semibold text-muted">
-              {t("complete.practicedWordsLabel")}
-            </p>
-            <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-bold text-purple-ink group-hover:underline">
+            </span>
+            <span className="mt-0.5 inline-flex items-center gap-1 text-sm font-bold text-purple-ink group-hover:underline">
               {showWordList ? (
                 <>
                   {t("complete.collapseDetails")}{" "}
-                  <ChevronUp aria-hidden="true" className="size-3.5" />
+                  <ChevronUp aria-hidden="true" className="size-4 shrink-0" />
                 </>
               ) : (
                 <>
                   {t("complete.viewSpokenWords")}{" "}
-                  <ChevronDown aria-hidden="true" className="size-3.5" />
+                  <ChevronDown aria-hidden="true" className="size-4 shrink-0" />
                 </>
               )}
             </span>
@@ -409,18 +400,18 @@ export function SessionComplete({
             className="flex flex-col items-center justify-between gap-2.5 rounded-card border border-primary/35 bg-sky/40 px-4 py-2.5 text-center sm:flex-row sm:text-start"
             data-testid="practice-difficult-words-banner"
           >
-            <p className="text-sm font-bold text-ink">
-              Bé còn từ chưa vững — mình luyện thêm vài giây để nhớ chắc nhé!
+            <p className="text-base font-bold text-ink">
+              {tw("title")}
             </p>
             <ButtonLink
-              className="h-10 min-h-10! shrink-0 py-0! shadow-sm sm:w-auto"
+              className="min-h-11 px-4 py-2 shadow-sm sm:w-auto"
               data-testid="practice-difficult-words-cta"
               href={difficultWordsHref}
-              size="admin"
+              size="compact"
               variant="primary"
             >
               <Sparkles aria-hidden="true" className="size-4 shrink-0" />
-              Luyện ngay các từ khó
+              {tw("item.practiceAction")}
               <ArrowRight
                 aria-hidden="true"
                 className="viread-rtl-flip size-4 shrink-0"
@@ -456,6 +447,7 @@ export function SessionComplete({
         <ReadingAssessmentSummary assessment={summary.assessment} />
 
         <SessionReadingReports
+          collapseTranscript
           sessionId={sessionId}
           showAssessment={!summary.assessment}
         />
@@ -778,19 +770,19 @@ export function SessionComplete({
             className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-200 bg-violet-50/60 px-4 py-3.5"
           >
             <div className="min-w-0 flex-1">
-              <p className="flex items-center gap-1.5 text-sm font-bold text-ink">
+              <p className="flex items-center gap-1.5 text-base font-bold text-ink">
                 <Mic
                   className="size-4 shrink-0 text-violet-700"
                   aria-hidden="true"
                 />
                 <span>{tp("sessionCardHeading")}</span>
               </p>
-              <p className="mt-0.5 text-xs text-muted">
+              <p className="mt-1 text-sm text-muted">
                 {prosodyError ?? tp("sessionCardPrompt")}
               </p>
             </div>
             <Button
-              className="min-h-10! w-auto! shrink-0 px-3.5! py-1.5! text-xs! sm:text-sm!"
+              className="min-h-11 w-auto px-3.5 py-2"
               disabled={isAnalyzingProsody}
               onClick={() => void runProsodyAnalysis()}
               size="compact"
@@ -819,11 +811,8 @@ export function SessionComplete({
             className="mx-auto w-full max-w-[440px] rounded-card border border-primary/25 bg-sky/40 p-4 text-center"
             data-testid="multimodal-bridge-panel"
           >
-            <p className="text-xs font-extrabold uppercase tracking-wide text-primary-hover">
+            <p className="text-lg font-extrabold text-primary-hover">
               {t("multimodalBridge.title")}
-            </p>
-            <p className="mt-1 text-xs text-muted">
-              {t("multimodalBridge.subtitle")}
             </p>
             <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
               <ButtonLink
@@ -858,7 +847,7 @@ export function SessionComplete({
 
         <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2 lg:grid-cols-3">
           <ButtonLink
-            className="min-h-11! py-2!"
+            className="min-h-11 px-3 py-2"
             href={rereadHref}
             size="compact"
             variant={hasDifficultWords ? "secondary" : "primary"}
@@ -867,7 +856,7 @@ export function SessionComplete({
             {t("complete.rereadAction")}
           </ButtonLink>
           <ButtonLink
-            className="min-h-11! py-2!"
+            className="min-h-11 px-3 py-2"
             href={booksHref}
             size="compact"
             variant="secondary"
@@ -880,7 +869,7 @@ export function SessionComplete({
           </ButtonLink>
           {!rangeWasPartial ? (
             <ButtonLink
-              className="min-h-11! py-2!"
+              className="min-h-11 px-3 py-2"
               href={gameHref}
               size="compact"
               variant="secondary"
@@ -890,7 +879,7 @@ export function SessionComplete({
             </ButtonLink>
           ) : null}
           <ButtonLink
-            className="min-h-11! py-2!"
+            className="min-h-11 px-3 py-2"
             href={`/sessions/${sessionId}`}
             size="compact"
             variant="outline"
@@ -899,7 +888,7 @@ export function SessionComplete({
             {t("complete.viewWithParentAction")}
           </ButtonLink>
           <ButtonLink
-            className="min-h-11! py-2!"
+            className="min-h-11 px-3 py-2"
             href={`/sessions/${sessionId}/report`}
             size="compact"
             variant="outline"
@@ -908,7 +897,7 @@ export function SessionComplete({
             {t("complete.viewReportAction")}
           </ButtonLink>
           <ButtonLink
-            className="min-h-11! py-2!"
+            className="min-h-11 px-3 py-2"
             href="/dashboard"
             size="compact"
             variant="quiet"

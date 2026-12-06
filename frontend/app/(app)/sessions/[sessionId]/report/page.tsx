@@ -215,13 +215,13 @@ export default function ReadingReportPage() {
             {t("sessions.title")}
           </Link>
         </div>
-        <h1 className="book-title text-[26px] leading-tight text-ink sm:text-[34px]">
+        <h1 className="book-title text-heading text-ink">
           {t("sessions.readingReports.pageHeading")}
         </h1>
       </div>
       {!loading && !error && reports.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p className="text-xs font-semibold text-muted tabular-nums sm:text-sm">
+          <p className="text-sm font-semibold text-muted tabular-nums">
             {t("sessions.readingReports.reportsCountSummary", {
               count: reports.length,
             })}
@@ -394,7 +394,7 @@ export default function ReadingReportPage() {
           aria-label={t("sessions.readingReports.pageNavAria")}
           className="flex flex-wrap items-center justify-between gap-2.5 rounded-card border border-border bg-white px-3.5 py-2.5 sm:px-4"
         >
-          <p className="text-xs font-bold text-ink tabular-nums sm:text-sm">
+          <p className="text-sm font-bold text-ink tabular-nums">
             {t("sessions.readingReports.pageNavGroupSummary", {
               current: safeGroupIndex + 1,
               total: pageGroups.length,
@@ -403,7 +403,7 @@ export default function ReadingReportPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               aria-label={t("sessions.previousPage")}
-              className="inline-flex h-9 min-h-9 items-center gap-1 rounded-control border border-border bg-white px-2.5 text-xs font-bold text-primary hover:bg-sky disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-11 items-center gap-1 rounded-control border border-border bg-white px-2.5 text-sm font-bold text-primary hover:bg-sky disabled:cursor-not-allowed disabled:opacity-40"
               disabled={safeGroupIndex <= 0}
               onClick={() => {
                 setSelectedGroupIndex((current) => Math.max(0, current - 1));
@@ -438,7 +438,7 @@ export default function ReadingReportPage() {
                       page: slot + 1,
                     })}
                     className={cn(
-                      "min-h-11 min-w-11 rounded-control px-2.5 text-xs font-bold tabular-nums sm:h-9 sm:min-h-9 sm:min-w-9",
+                      "min-h-11 min-w-11 rounded-control px-2.5 text-sm font-bold tabular-nums",
                       slot === safeGroupIndex
                         ? "bg-primary text-white"
                         : "border border-border bg-white text-ink hover:bg-canvas",
@@ -450,9 +450,6 @@ export default function ReadingReportPage() {
                     }}
                     type="button"
                   >
-                    <span className="hidden sm:inline">
-                      {t("sessions.readingReports.standalonePagePrefix")}{" "}
-                    </span>
                     {slot + 1}
                   </button>
                 );
@@ -460,7 +457,7 @@ export default function ReadingReportPage() {
             )}
             <button
               aria-label={t("sessions.nextPage")}
-              className="inline-flex h-9 min-h-9 items-center gap-1 rounded-control border border-border bg-white px-2.5 text-xs font-bold text-primary hover:bg-sky disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-11 items-center gap-1 rounded-control border border-border bg-white px-2.5 text-sm font-bold text-primary hover:bg-sky disabled:cursor-not-allowed disabled:opacity-40"
               disabled={safeGroupIndex >= pageGroups.length - 1}
               onClick={() => {
                 setSelectedGroupIndex((current) =>
@@ -483,7 +480,7 @@ export default function ReadingReportPage() {
       <section className="space-y-2" data-testid="standalone-primary-report">
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-extrabold text-ink sm:text-base">
+            <h2 className="text-lg font-extrabold text-ink">
               {primaryImmutable
                 ? t("sessions.readingReports.firstPassSavedTitle")
                 : t("sessions.readingReports.primarySavedTitle")}
@@ -496,7 +493,7 @@ export default function ReadingReportPage() {
           <div className="flex flex-wrap items-center gap-2">
             {!primaryImmutable ? (
               <Button
-                className="h-9 min-h-9! px-3! py-0! text-xs!"
+                className="min-h-11 px-3 py-1 text-sm sm:min-h-9"
                 disabled={deletingId !== null}
                 fullWidth={false}
                 isLoading={deletingId === primaryReport.report_id}
@@ -524,7 +521,7 @@ export default function ReadingReportPage() {
 
       {additionalReports.length > 0 ? (
         <details className="group rounded-card border border-border bg-white p-3.5 sm:p-4">
-          <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-3 text-sm font-extrabold text-ink [&::-webkit-details-marker]:hidden">
+          <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-3 text-base font-extrabold text-ink [&::-webkit-details-marker]:hidden">
             <span>
               {t("sessions.readingReports.otherComparisonsTitle", {
                 count: additionalReports.length,
@@ -535,9 +532,6 @@ export default function ReadingReportPage() {
               className="size-4 shrink-0 text-muted transition-transform group-open:rotate-180"
             />
           </summary>
-          <p className="mt-1 text-xs text-muted">
-            {t("sessions.readingReports.standaloneOtherComparisonsDesc")}
-          </p>
           <div className="mt-3 flex flex-col gap-4">
             {visibleAdditional.map((report, index) => {
               const immutable = isImmutableFirstPassReport(report);
@@ -548,7 +542,7 @@ export default function ReadingReportPage() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-extrabold text-ink">
+                      <h3 className="text-base font-extrabold text-ink">
                         {immutable
                           ? t("sessions.readingReports.firstPassSavedTitle")
                           : t(
@@ -564,7 +558,7 @@ export default function ReadingReportPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       {!immutable ? (
                         <Button
-                          className="h-9 min-h-9! px-3! py-0! text-xs!"
+                          className="min-h-11 px-3 py-1 text-sm sm:min-h-9"
                           disabled={deletingId !== null}
                           fullWidth={false}
                           isLoading={deletingId === report.report_id}

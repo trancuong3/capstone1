@@ -847,7 +847,7 @@ export const PitchHighwayCanvas = memo(function PitchHighwayCanvas({
             <>
               <div className="hidden items-center gap-1 sm:flex">
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                  className={`rounded-full px-2 py-0.5 text-xs font-bold ${
                     hasReference
                       ? "bg-emerald-500/20 text-emerald-200"
                       : "bg-white/10 text-slate-300"
@@ -855,11 +855,11 @@ export const PitchHighwayCanvas = memo(function PitchHighwayCanvas({
                 >
                   {hasReference ? "✓ Tông" : "— Tông"}
                 </span>
-                <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-[11px] font-bold text-sky-200">
+                <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-xs font-bold text-sky-200">
                   ✓ Nhịp
                 </span>
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                  className={`rounded-full px-2 py-0.5 text-xs font-bold ${
                     sttAvailable
                       ? "bg-violet-500/20 text-violet-200"
                       : "bg-white/10 text-slate-300"

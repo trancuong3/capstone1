@@ -144,7 +144,7 @@ describe("SessionReadingReports", () => {
     expect(screen.getByText("Bé đọc khóe đọc")).toBeInTheDocument();
     expect(
       screen.getByText(
-        /Chưa tải được nội dung trang sách đã đọc theo đúng phiên bản lúc bé đọc/,
+        /Chưa tải được trang sách đã đọc/,
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText("Bé khỏe đang đọc.")).not.toBeInTheDocument();
@@ -164,7 +164,7 @@ describe("SessionReadingReports", () => {
     render(<SessionReadingReports sessionId={SESSION_ID} />);
     expect(
       await screen.findByText(
-        "Buổi đọc này chưa có báo cáo đối chiếu được lưu.",
+        "Chưa có báo cáo cho buổi đọc này.",
       ),
     ).toBeInTheDocument();
   });
@@ -180,7 +180,7 @@ describe("SessionReadingReports", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Bé đọc khóe đọc")).toBeInTheDocument();
     expect(
-      screen.getByText(/không thay bằng trang mới hơn/i),
+      screen.getByText(/chỉ dùng phiên bản bé đã đọc/i),
     ).toBeInTheDocument();
   });
 
@@ -291,7 +291,7 @@ describe("SessionReadingReports", () => {
       expect(coAfter.className).toContain("bg-green-200");
     });
     expect(coAfter.className).not.toContain("bg-red-200");
-    expect(screen.getByText(/Đã đọc lại đúng: 1 từ/)).toBeInTheDocument();
+    expect(screen.getByText(/Tự sửa đúng 1 từ/)).toBeInTheDocument();
   });
 
   it("lazy-loads only the active page on mount and caches visited pages without re-fetching", async () => {
@@ -412,7 +412,7 @@ describe("SessionReadingReports", () => {
 
     // Extra comparison is preserved inside collapsible disclosure, not silently dropped or duplicated.
     const disclosureSummary = screen.getByText(
-      "Các lượt đối chiếu khác của trang này (1)",
+      "Lượt đọc khác (1)",
     );
     fireEvent.click(disclosureSummary);
     expect(screen.getByText("Được giữ nguyên")).toBeInTheDocument();
@@ -435,7 +435,7 @@ describe("SessionReadingReports", () => {
       ),
     );
     expect(
-      screen.queryByText("Các lượt đối chiếu khác của trang này (1)"),
+      screen.queryByText("Lượt đọc khác (1)"),
     ).not.toBeInTheDocument();
     expect(screen.getByText("Lời đọc lượt đầu")).toBeInTheDocument();
   });
@@ -490,7 +490,7 @@ describe("SessionReadingReports", () => {
     // Additional comparisons inside <details> are paginated at 5 per page
     // Order: immutable v1 first (lượt 1), then additional newest-first (lượt 7, 6, 5, 4 on page 1; lượt 3, 2 on page 2)
     fireEvent.click(
-      screen.getByText("Các lượt đối chiếu khác của trang này (6)"),
+      screen.getByText("Lượt đọc khác (6)"),
     );
     expect(screen.getByText("Lời đọc lượt 7")).toBeInTheDocument();
     expect(screen.getByText("Lời đọc lượt 4")).toBeInTheDocument();

@@ -102,7 +102,7 @@ export function SessionHistoryItem({
                 {item.book.title}
               </h3>
               <span
-                className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-bold leading-tight ${stateStyle.badgeClassName}`}
+                className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-bold leading-tight ${stateStyle.badgeClassName}`}
                 data-session-state={item.session.state}
                 data-state-tone={stateStyle.tone}
               >

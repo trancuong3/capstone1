@@ -485,7 +485,7 @@ export function ParentAccountDropdown({
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-2">
-                      <p className="truncate text-[15px] font-extrabold leading-snug text-ink">
+                      <p className="truncate text-base font-extrabold leading-snug text-ink">
                         {displayName ??
                           t("navigation.accountMenu.defaultAccountLabel")}
                       </p>
@@ -600,7 +600,7 @@ export function ParentAccountDropdown({
                             <span className="block truncate leading-tight">
                               {t("navigation.parent.aiTasksNotifications")}
                             </span>
-                            <span className="mt-0.5 block truncate text-[11px] font-medium text-muted">
+                            <span className="mt-0.5 block truncate text-xs font-medium text-muted">
                               {taskSummaryText}
                             </span>
                           </span>
@@ -900,6 +900,7 @@ export function ParentAccountDropdown({
       {guideOpen && typeof document !== "undefined"
         ? createPortal(
             <Modal
+              className="parent-typography"
               closeOnBackdropClick
               footer={
                 <div className="flex flex-wrap items-center justify-between gap-2">

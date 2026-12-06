@@ -775,7 +775,7 @@ export function FiveMinuteReadingTrain({
             );
           })}
         </ol>
-        <p className="mt-2 text-center text-[11px] font-semibold text-muted">
+        <p className="mt-2 text-center text-xs font-semibold text-muted">
           {t("fiveMinTrain.progress.paceLabel")}
         </p>
       </nav>
@@ -837,7 +837,7 @@ export function FiveMinuteReadingTrain({
                 >
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-muted">
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-muted">
                         {item.phonics_label_vi}
                       </span>
                       {done ? (

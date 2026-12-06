@@ -106,7 +106,7 @@ function TrendBadge({ delta }: { readonly delta: number | null }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums",
+        "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-bold tabular-nums",
         up
           ? "bg-success-surface text-success-ink"
           : down
@@ -172,7 +172,7 @@ function ComponentBar({
         />
       </div>
       <p
-        className="truncate text-[11px] leading-4 text-muted"
+        className="truncate text-xs leading-4 text-muted"
         title={component.detail}
       >
         {component.detail}
@@ -201,7 +201,7 @@ function WeeklyChart({
         >
           {t("overview.assessmentCard.weeklyChartTitle")}
         </h3>
-        <span className="text-[11px] font-semibold text-muted">
+        <span className="text-xs font-semibold text-muted">
           {t("overview.assessmentCard.weeklyChartHint")}
         </span>
       </div>
@@ -220,7 +220,7 @@ function WeeklyChart({
                 className="flex h-full min-w-8 flex-1 flex-col justify-end text-center"
                 key={week.week_start}
               >
-                <span className="whitespace-nowrap text-[10px] font-bold leading-none tabular-nums text-primary">
+                <span className="whitespace-nowrap text-xs font-bold leading-none tabular-nums text-primary">
                   {week.accuracy_pct === null
                     ? "–"
                     : `${Math.round(week.accuracy_pct)}%`}
@@ -236,12 +236,12 @@ function WeeklyChart({
                     sessions: week.sessions,
                   })}
                 />
-                <span className="mt-0.5 whitespace-nowrap text-[10px] font-bold leading-none tabular-nums text-ink">
+                <span className="mt-0.5 whitespace-nowrap text-xs font-bold leading-none tabular-nums text-ink">
                   {t("overview.assessmentCard.weekBarShort", {
                     minutes: week.minutes,
                   })}
                 </span>
-                <span className="whitespace-nowrap pb-0.5 text-[10px] font-semibold leading-tight tabular-nums text-muted">
+                <span className="whitespace-nowrap pb-0.5 text-xs font-semibold leading-tight tabular-nums text-muted">
                   {shortDate(week.week_start)}
                 </span>
               </div>
@@ -600,7 +600,7 @@ function AssessmentBody({
 
   return (
     <div className="mt-2 space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] font-semibold text-muted tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs font-semibold text-muted tabular-nums">
         <p>
           {t("overview.assessmentCard.rangeSummary", {
             start: shortDate(data.period_start),
@@ -634,7 +634,7 @@ function AssessmentBody({
         )}
       >
         <div className="flex flex-col justify-between gap-1.5 rounded-control bg-canvas/75 p-2.5">
-          <p className="text-[11px] font-bold text-muted">
+          <p className="text-xs font-bold text-muted">
             {t("overview.assessmentCard.overallScore")}
           </p>
           <div className="flex flex-wrap items-baseline gap-1.5">
@@ -645,7 +645,7 @@ function AssessmentBody({
             {score.grade_label ? (
               <span
                 className={cn(
-                  "ms-0.5 rounded-full px-2 py-0.5 text-[11px] font-bold",
+                  "ms-0.5 rounded-full px-2 py-0.5 text-xs font-bold",
                   GRADE_STYLES[score.grade ?? ""] ??
                     "bg-sky text-primary-hover",
                 )}
@@ -653,7 +653,7 @@ function AssessmentBody({
                 {score.grade_label}
               </span>
             ) : (
-              <span className="ms-0.5 rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-muted">
+              <span className="ms-0.5 rounded-full bg-white px-2 py-0.5 text-xs font-bold text-muted">
                 {t("overview.notEnoughData")}
               </span>
             )}
@@ -701,7 +701,7 @@ function AssessmentBody({
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span
               className={cn(
-                "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-bold",
+                "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-bold",
                 assessment.source === "AI"
                   ? "bg-sky text-primary-hover"
                   : "bg-canvas text-muted",
@@ -801,7 +801,7 @@ function AssessmentBody({
                     >
                       {pattern.title_vi}
                     </strong>
-                    <span className="rounded-full bg-sky px-2 py-0.5 text-[11px] font-bold text-primary-hover">
+                    <span className="rounded-full bg-sky px-2 py-0.5 text-xs font-bold text-primary-hover">
                       {t("overview.assessmentCard.phonologySessionsBadge", {
                         sessions: pattern.distinct_sessions,
                       })}

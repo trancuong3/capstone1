@@ -80,8 +80,6 @@ export const PARENT_MOBILE_MORE_ITEMS: readonly MobileMoreSheetItem[] = [
     href: "/my-books",
     label: "Sách của tôi",
     labelKey: "navigation.parent.myBooks",
-    description: "Tải lên và quản lý sách riêng của gia đình",
-    descriptionKey: "navigation.parent.moreDescriptions.myBooks",
     icon: BookMarked,
   },
   {
@@ -96,8 +94,6 @@ export const PARENT_MOBILE_MORE_ITEMS: readonly MobileMoreSheetItem[] = [
     href: "/sessions",
     label: "Lịch sử",
     labelKey: "navigation.parent.sessions",
-    description: "Xem lại các buổi đọc đã hoàn thành",
-    descriptionKey: "navigation.parent.moreDescriptions.sessions",
     icon: History,
   },
   {
@@ -115,8 +111,6 @@ export const PARENT_MOBILE_MORE_ITEMS: readonly MobileMoreSheetItem[] = [
     href: "/reports/difficult-words",
     label: "Từ cần luyện",
     labelKey: "navigation.parent.difficultWords",
-    description: "Ôn luyện các từ bé hay đọc nhầm",
-    descriptionKey: "navigation.parent.moreDescriptions.difficultWords",
     icon: Volume2,
   },
 ] as const;
@@ -259,7 +253,7 @@ export function MobileBottomNav({
                     >
                       <Icon className="size-5" strokeWidth={2.1} />
                     </span>
-                    <span className="max-w-full truncate leading-tight">
+                    <span className="mobile-nav-label max-w-full truncate leading-tight">
                       {resolvedLabel}
                     </span>
                   </Link>
@@ -286,7 +280,7 @@ export function MobileBottomNav({
                   >
                     <Icon className="size-5" strokeWidth={active ? 2.2 : 1.9} />
                   </span>
-                  <span className="max-w-full truncate leading-tight">
+                  <span className="mobile-nav-label max-w-full truncate leading-tight">
                     {resolvedLabel}
                   </span>
                 </Link>
@@ -325,7 +319,7 @@ export function MobileBottomNav({
                 strokeWidth={isMoreOpen || isMoreRouteActive ? 2.2 : 1.9}
               />
             </span>
-            <span className="max-w-full truncate leading-tight">
+            <span className="mobile-nav-label max-w-full truncate leading-tight">
               {t("navigation.parent.moreButton")}
             </span>
           </button>

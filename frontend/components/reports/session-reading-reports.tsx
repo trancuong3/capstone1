@@ -111,6 +111,7 @@ function ReportCard({
   onSelectPageIndex,
   activeIndex,
   isMobile,
+  collapseTranscript,
 }: {
   readonly group: SessionPageReportGroup;
   readonly activeReport: SavedReadingReport;
@@ -129,6 +130,7 @@ function ReportCard({
   readonly onSelectPageIndex: (index: number) => void;
   readonly activeIndex: number;
   readonly isMobile: boolean;
+  readonly collapseTranscript: boolean;
 }) {
   const { formatDateTime } = useI18n();
   const t = useTranslations("reports");
@@ -186,6 +188,20 @@ function ReportCard({
       timeZone: REPORT_TIMEZONE,
     });
   const activeTranscript = activeReport.transcript.trim();
+  const transcriptLabel = t("sessions.readingReports.recordedSpeechLabel");
+  const transcript = activeTranscript ? (
+    <p
+      className="viread-learning-content mt-1 text-base break-words text-ink"
+      dir="ltr"
+      lang="vi"
+    >
+      {activeTranscript}
+    </p>
+  ) : (
+    <p className="mt-1 text-sm text-muted">
+      {t("sessions.readingReports.notRecorded")}
+    </p>
+  );
 
   return (
     <article
@@ -196,7 +212,7 @@ function ReportCard({
       <div className="flex flex-col justify-between gap-2 border-b border-border/80 pb-2 sm:flex-row sm:items-center">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-extrabold text-ink sm:text-base">
+            <h3 className="text-lg font-extrabold text-ink">
               {resolvedPage
                 ? t("sessions.readingReports.pageLabel", {
                     page: resolvedPage.page_number,
@@ -326,7 +342,7 @@ function ReportCard({
                 data-page-id={resolvedPage.page_id}
                 data-page-revision-id={resolvedPage.page_revision_id}
               >
-                <header className="mb-2 flex items-center justify-between gap-2">
+                <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 rounded-control bg-success-surface px-2 py-0.5 text-xs font-bold text-success-ink">
                     <span className="size-1.5 rounded-full bg-success-ink" />
                     {t("sessions.readingReports.verifiedPageTitle")}
@@ -363,7 +379,7 @@ function ReportCard({
 
           <ul
             aria-label={t("sessions.readingReports.legendAria")}
-            className="flex flex-wrap gap-1.5 text-xs font-semibold"
+            className="flex flex-wrap gap-1.5 text-sm font-semibold"
           >
             {REPORT_WORD_LEGEND.map((legend) => (
               <li
@@ -378,7 +394,7 @@ function ReportCard({
 
         <div className="flex flex-col gap-3">
           <div className="space-y-1.5">
-            <p className="text-xs font-bold text-muted">
+            <p className="text-sm font-bold text-muted">
               {t("sessions.readingReports.wordBreakdownTitle")}
             </p>
             <div className="grid grid-cols-2 gap-2">
@@ -401,7 +417,7 @@ function ReportCard({
                     type="button"
                   >
                     <span
-                      className={`block text-xs font-bold leading-snug ${metric.accentClassName}`}
+                      className={`block text-sm font-bold leading-snug ${metric.accentClassName}`}
                     >
                       {metricLabel}
                     </span>
@@ -420,7 +436,7 @@ function ReportCard({
               className="rounded-control border border-primary/30 bg-cream p-3.5"
             >
               <h4
-                className={`text-sm font-extrabold ${activeMetric.accentClassName}`}
+                className={`text-base font-extrabold ${activeMetric.accentClassName}`}
               >
                 {t(`sessions.readingReports.wordMetrics.${activeMetric.key}`)} ·{" "}
                 {activeMetric.count}
@@ -430,7 +446,7 @@ function ReportCard({
                   <ul className="mt-2.5 flex flex-wrap gap-1.5">
                     {visibleMetricWords.map((word, index) => (
                       <li
-                        className="viread-learning-content rounded-control border border-border bg-white px-2.5 py-1 text-sm font-bold text-ink"
+                        className="viread-learning-content max-w-full rounded-control border border-border bg-white px-2.5 py-1 text-base font-bold break-words text-ink"
                         dir="ltr"
                         key={`${word}-${metricWordsStart + index}`}
                         lang="vi"
@@ -464,24 +480,20 @@ function ReportCard({
             </section>
           ) : null}
 
-          <div className="rounded-control bg-canvas/70 p-3">
-            <p className="text-xs font-bold text-muted">
-              {t("sessions.readingReports.recordedSpeechLabel")}
-            </p>
-            {activeTranscript ? (
-              <p
-                className="viread-learning-content mt-1 text-sm leading-relaxed text-ink"
-                dir="ltr"
-                lang="vi"
-              >
-                {activeTranscript}
-              </p>
-            ) : (
-              <p className="mt-1 text-sm leading-relaxed text-ink">
-                {t("sessions.readingReports.notRecorded")}
-              </p>
-            )}
-          </div>
+          {collapseTranscript ? (
+            <details className="group rounded-control bg-canvas/70 px-3 py-1">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm font-bold text-ink [&::-webkit-details-marker]:hidden">
+                {transcriptLabel}
+                <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted transition-transform group-open:rotate-180" />
+              </summary>
+              <div className="pb-2">{transcript}</div>
+            </details>
+          ) : (
+            <div className="rounded-control bg-canvas/70 p-3">
+              <p className="text-sm font-bold text-muted">{transcriptLabel}</p>
+              {transcript}
+            </div>
+          )}
         </div>
       </div>
 
@@ -498,10 +510,7 @@ function ReportCard({
               className="size-4 shrink-0 text-muted transition-transform group-open:rotate-180"
             />
           </summary>
-          <p className="mt-1 text-xs text-muted">
-            {t("sessions.readingReports.otherComparisonsSubtitle")}
-          </p>
-          <ul className="mt-3 divide-y divide-border rounded-control border border-border bg-white">
+          <ul className="mt-2 divide-y divide-border rounded-control border border-border bg-white">
             {visibleComparisons.map((entry, localIdx) => {
               const idx = comparisonsStart + localIdx;
               const selected = entry.report_id === activeReport.report_id;
@@ -608,10 +617,12 @@ export function SessionReadingReports({
   sessionId,
   showAssessment = true,
   allowDelete = true,
+  collapseTranscript = false,
 }: {
   readonly sessionId: string;
   readonly showAssessment?: boolean;
   readonly allowDelete?: boolean;
+  readonly collapseTranscript?: boolean;
 }) {
   const t = useTranslations("reports");
   const isMobile = useIsMobileViewport();
@@ -799,7 +810,7 @@ export function SessionReadingReports({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2
-          className="book-title text-base text-ink sm:text-lg"
+          className="book-title text-xl text-ink"
           id="session-reading-reports-title"
         >
           {t("sessions.readingReports.pageHeading")}
@@ -877,6 +888,7 @@ export function SessionReadingReports({
           <ReportCard
             activeIndex={activeIndex}
             activeReport={activeReport}
+            collapseTranscript={collapseTranscript}
             deletingId={deletingId}
             group={activeGroup}
             groups={groups}

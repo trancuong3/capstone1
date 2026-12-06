@@ -288,7 +288,7 @@ const MusicalSummaryPanel = memo(function MusicalSummaryPanel({
                       })}
                     </span>
                     <span
-                      className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${statusBadge(seg.status)}`}
+                      className={`rounded-full border px-2 py-0.5 text-xs font-bold ${statusBadge(seg.status)}`}
                     >
                       {statusLabel(seg.status)}
                     </span>

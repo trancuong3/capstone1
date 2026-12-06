@@ -103,7 +103,7 @@ describe("Report components with typed data and real API adapters", () => {
     ).toBeInTheDocument();
     expect(
       await screen.findByText(
-        "Buổi đọc này chưa có báo cáo đối chiếu được lưu.",
+        "Chưa có báo cáo cho buổi đọc này.",
       ),
     ).toBeInTheDocument();
     expect(requestedApiUrl().pathname).toBe(

@@ -79,7 +79,7 @@ describe("per-session reading report page", () => {
     render(<ReadingReportPage />);
 
     expect(
-      await screen.findByText("Có 2 báo cáo trong phiên đọc này."),
+      await screen.findByText("2 báo cáo"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("saved-report-report-1")).toHaveTextContent(
       "Con mèo đang ngủ.",
@@ -100,7 +100,7 @@ describe("per-session reading report page", () => {
 
     render(<ReadingReportPage />);
 
-    expect(await screen.findByText(/Buổi đọc đã được lưu/)).toBeInTheDocument();
+    expect(await screen.findByText(/Đã lưu buổi đọc/)).toBeInTheDocument();
     expect(
       screen.queryByText("Không thể tải báo cáo đọc."),
     ).not.toBeInTheDocument();
@@ -128,7 +128,7 @@ describe("per-session reading report page", () => {
     expect(
       await screen.findByText("Không thể tải báo cáo đọc."),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/Buổi đọc đã được lưu/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Đã lưu buổi đọc/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Thử tải lại" }));
 
@@ -207,7 +207,7 @@ describe("per-session reading report page", () => {
       screen.getByText("Kết quả lượt đầu được giữ nguyên"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Các lượt đối chiếu khác của trang này (1)"),
+      screen.getByText("Lượt đọc khác (1)"),
     ).toBeInTheDocument();
     // Page 2 is not stacked vertically below Page 1; user switches cleanly.
     expect(

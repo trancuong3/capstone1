@@ -474,7 +474,6 @@ export function AccountSettingsScreen() {
       <PageHeader
         className="mb-0"
         description={t("settings.account.description")}
-        eyebrow={t("settings.account.eyebrow")}
         title={t("settings.account.title")}
       />
 

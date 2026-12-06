@@ -2364,7 +2364,7 @@ function ParentPrivateBookManagerContent({
                 <details className="border-t border-border pt-2">
                   <summary className="flex min-h-11 cursor-pointer items-center justify-between text-xs font-bold text-ink">
                     <span>{t("privateManager.overviewAria")}</span>
-                    <span className="rounded-full bg-canvas px-2 py-0.5 text-[11px] font-semibold text-muted">
+                    <span className="rounded-full bg-canvas px-2 py-0.5 text-xs font-semibold text-muted">
                       {activeSubmissions.length}
                     </span>
                   </summary>
@@ -2387,7 +2387,7 @@ function ParentPrivateBookManagerContent({
                       return (
                         <button
                           key={`map-${sub.id}`}
-                          className={`inline-flex min-h-11 items-center gap-1 rounded-control border px-3 py-1.5 text-[11px] font-bold ${chipStyle}`}
+                          className={`inline-flex min-h-11 items-center gap-1 rounded-control border px-3 py-1.5 text-xs font-bold ${chipStyle}`}
                           onClick={() => {
                             setStatusFilter("ALL");
                             setSubmissionsPage(
@@ -2438,7 +2438,7 @@ function ParentPrivateBookManagerContent({
                       return (
                         <button
                           key={`map-${sub.id}`}
-                          className={`inline-flex min-h-11 items-center gap-1 rounded-control border px-2.5 py-1.5 text-[11px] font-bold sm:px-2 sm:py-1 ${chipStyle}`}
+                          className={`inline-flex min-h-11 items-center gap-1 rounded-control border px-2.5 py-1.5 text-xs font-bold sm:px-2 sm:py-1 ${chipStyle}`}
                           onClick={() => {
                             setStatusFilter("ALL");
                             setSubmissionsPage(
@@ -2698,7 +2698,7 @@ function ParentPrivateBookManagerContent({
                                 : ""}
                             </p>
                             {ocrHint ? (
-                              <p className="mt-1 text-[11px] font-medium text-rose-800">
+                              <p className="mt-1 text-xs font-medium text-rose-800">
                                 {ocrHint}
                               </p>
                             ) : null}
@@ -2726,7 +2726,7 @@ function ParentPrivateBookManagerContent({
                                 : ""}
                             </p>
                             {proofreadHint ? (
-                              <p className="mt-1 text-[11px] font-medium text-rose-800">
+                              <p className="mt-1 text-xs font-medium text-rose-800">
                                 {proofreadHint}
                               </p>
                             ) : null}
@@ -2751,7 +2751,7 @@ function ParentPrivateBookManagerContent({
                                 : ""}
                             </p>
                             {toolCheckHint ? (
-                              <p className="mt-1 text-[11px] font-medium text-rose-800">
+                              <p className="mt-1 text-xs font-medium text-rose-800">
                                 {toolCheckHint}
                               </p>
                             ) : null}
@@ -2885,7 +2885,7 @@ function ParentPrivateBookManagerContent({
                                       {s.suggested}
                                     </span>
                                     {s.uncertain ? (
-                                      <span className="ms-1 rounded bg-amber-100 px-1 text-[10px] font-semibold text-amber-900">
+                                      <span className="ms-1 rounded bg-amber-100 px-1 text-xs font-semibold text-amber-900">
                                         {t("privateManager.needsCheckWordNote")}
                                       </span>
                                     ) : null}
@@ -3284,7 +3284,7 @@ function ParentPrivateBookManagerContent({
                           page: page.page_number,
                         })}
                       </p>
-                      <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-800">
+                      <span className="rounded-full bg-teal-50 px-2 py-0.5 text-xs font-bold text-teal-800">
                         {t("privateManager.readingActiveBadge")}
                       </span>
                     </div>

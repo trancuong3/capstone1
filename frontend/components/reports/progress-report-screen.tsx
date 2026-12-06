@@ -561,7 +561,7 @@ function ProgressReportContent({
                 : t("overview.metricCards.sessionsValue", {
                     count: report.completed_sessions,
                   }),
-            hint: t("overview.metricCards.sessionsHint"),
+            hint: "",
           };
         }
         if (metric.id === "duration") {
@@ -585,7 +585,7 @@ function ProgressReportContent({
             ...metric,
             label: t("overview.metrics.reading_minutes"),
             value: durationValue,
-            hint: t("overview.metricCards.durationHint"),
+            hint: "",
           };
         }
         if (metric.id === "comprehension") {
@@ -684,7 +684,7 @@ function ProgressReportContent({
     report.assessment ? (
       <div className="grid gap-2.5 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:items-stretch">
         <div className="flex min-w-0 flex-col gap-2.5">
-          <ProgressChart className="flex-1" report={report} showSubtitle />
+          <ProgressChart className="flex-1" report={report} />
           {legacySection}
         </div>
         <ReadingAssessmentSummary
@@ -766,7 +766,7 @@ function ProgressReportContent({
         <>
           <header className="flex flex-col gap-2 border-b border-border pb-2.5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-              <h1 className="text-xl font-extrabold tracking-[-0.02em] text-ink sm:text-2xl">
+              <h1 className="book-title text-heading text-ink">
                 {t("overview.childTitle", { alias: child.alias })}
               </h1>
               <ReadingHubSubNav active="reports" childId={child.id} />
@@ -913,7 +913,7 @@ function ProgressReportContent({
                 options={focusOptions}
                 value={focus}
               />
-              <p className="text-[11px] leading-snug text-muted tabular-nums lg:text-end">
+              <p className="text-xs leading-snug text-muted tabular-nums lg:text-end">
                 <span className="font-bold text-ink">
                   {t("overview.periodBannerRange", {
                     start: report.period_start,
@@ -993,44 +993,9 @@ function ProgressReportContent({
                 {report.availability.comparison === "available" &&
                 report.previous_period &&
                 report.trend_deltas ? (
-                  <dl className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                    {[
-                      {
-                        label: t("overview.deltaCompletedSessionsLabel"),
-                        value: report.trend_deltas.completed_sessions,
-                        key: "overview.deltaSessions",
-                      },
-                      {
-                        label: t("overview.deltaReadingTimeLabel"),
-                        value:
-                          report.trend_deltas.reading_duration_ms === null
-                            ? null
-                            : report.trend_deltas.reading_duration_ms / 60000,
-                        key: "overview.deltaMinutes",
-                      },
-                      {
-                        label: t("overview.deltaComprehensionLabel"),
-                        value: report.trend_deltas.comprehension_accuracy,
-                        key: "overview.deltaPoints",
-                      },
-                    ].map((row) => (
-                      <div
-                        className="flex items-baseline gap-1.5"
-                        key={row.label}
-                      >
-                        <dt className="font-semibold text-muted">
-                          {row.label}:
-                        </dt>
-                        <dd className="font-extrabold tabular-nums text-ink">
-                          {typeof row.value !== "number"
-                            ? t("overview.notEnoughData")
-                            : t(row.key, {
-                                value: `${row.value > 0 ? "+" : ""}${Number(row.value.toFixed(2))}`,
-                              })}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
+                  <p className="text-muted">
+                    {t("overview.comparisonSubtitle")}
+                  </p>
                 ) : (
                   <p className="text-xs text-muted">
                     <span className="font-bold text-ink">
@@ -1141,20 +1106,20 @@ function ProgressReportContent({
                           {word.display_text}
                         </span>
                         {noteParts.length > 0 ? (
-                          <span className="ms-1.5 text-[11px] text-muted">
+                          <span className="ms-1.5 text-xs text-muted">
                             {noteParts.join(" · ")}
                           </span>
                         ) : null}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
-                        <span className="text-[11px] font-bold tabular-nums text-muted">
+                        <span className="text-xs font-bold tabular-nums text-muted">
                           {t("overview.difficultWordScore", {
                             score: word.difficulty_score,
                           })}
                         </span>
                         {statusStyle ? (
                           <span
-                            className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${statusStyle.className}`}
+                            className={`rounded-full px-1.5 py-0.5 text-xs font-bold ${statusStyle.className}`}
                           >
                             {t(statusStyle.key)}
                           </span>
@@ -1180,7 +1145,7 @@ function ProgressReportContent({
             </p>
           ) : null}
 
-          <p className="mt-1.5 text-[11px] leading-snug text-muted">
+          <p className="mt-1.5 text-xs leading-snug text-muted">
             {t("overview.difficultWordsWindowNote")}
           </p>
         </section>

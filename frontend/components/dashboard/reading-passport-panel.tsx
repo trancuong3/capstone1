@@ -328,7 +328,7 @@ export function ReadingPassportPanel({
                   </span>
                 </div>
                 <p
-                  className="viread-learning-content mt-0.5 text-[11px] leading-snug"
+                  className="viread-learning-content mt-0.5 text-xs leading-snug"
                   dir="ltr"
                   lang="vi"
                 >
@@ -410,7 +410,7 @@ export function ReadingPassportPanel({
           </div>
         </div>
 
-        <p className="text-[11px] text-muted">
+        <p className="text-xs text-muted">
           {t("passport.encouragementPrivacyHint")}
         </p>
 

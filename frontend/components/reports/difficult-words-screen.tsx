@@ -650,7 +650,6 @@ export function DifficultWordsScreen({
             </div>
           }
           description={t("screen.headerDescription", { days: periodDays })}
-          eyebrow={t("screen.eyebrow")}
           title={t("screen.headerTitle", { alias: state.child.alias })}
         />
       </div>
@@ -742,7 +741,7 @@ export function DifficultWordsScreen({
                   >
                     <span>{t(pill.key)}</span>
                     <span
-                      className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
+                      className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-xs tabular-nums ${
                         active
                           ? "bg-white/20 text-white"
                           : "bg-white text-muted"

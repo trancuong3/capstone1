@@ -63,7 +63,7 @@ export function SessionEventList({ events }: SessionEventListProps) {
                           : t("sessions.events.retryUncertain")}
                     </p>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-bold leading-tight ${eventStatusBadgeClass(event.status)}`}
+                      className={`rounded-full px-2 py-0.5 text-xs font-bold leading-tight ${eventStatusBadgeClass(event.status)}`}
                     >
                       {typeof attempt === "number" && Number.isInteger(attempt)
                         ? t("sessions.events.retryAttempt", { attempt })
@@ -138,7 +138,7 @@ export function SessionEventList({ events }: SessionEventListProps) {
                       {t(`sessions.events.types.${event.type}`)}
                     </p>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-bold leading-tight ${eventStatusBadgeClass(event.status)}`}
+                      className={`rounded-full px-2 py-0.5 text-xs font-bold leading-tight ${eventStatusBadgeClass(event.status)}`}
                     >
                       {t(`sessions.events.statuses.${event.status}`)}
                     </span>

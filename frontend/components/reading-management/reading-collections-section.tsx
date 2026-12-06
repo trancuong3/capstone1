@@ -161,7 +161,7 @@ export function ReadingCollectionsSection({
                     >
                       {entry.book.title}
                     </strong>
-                    <span className="shrink-0 rounded-full bg-canvas px-2 py-0.5 text-[11px] font-semibold text-muted">
+                    <span className="shrink-0 rounded-full bg-canvas px-2 py-0.5 text-xs font-semibold text-muted">
                       {entry.collection_type === "FAVORITE"
                         ? t("readingManagement.favorite")
                         : t("readingManagement.wantToRead")}

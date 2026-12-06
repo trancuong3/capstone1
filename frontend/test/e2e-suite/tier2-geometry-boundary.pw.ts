@@ -493,7 +493,7 @@ test.describe("Tier 2: Geometry, Touch Targets, Zoom & Error Boundaries", () => 
     );
     await expect(
       page.getByText(
-        "Vui lòng chọn hồ sơ trẻ trước khi bắt đầu đọc hoặc chơi.",
+        "Chọn hồ sơ bé trước khi đọc hoặc chơi.",
       ),
     ).toBeVisible();
 

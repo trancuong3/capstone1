@@ -262,7 +262,7 @@ export function ReadingLayout({
                   </p>
                 ) : null}
                 {progressLabel ? (
-                  <p className="truncate text-[11px] tabular-nums text-muted">
+                  <p className="truncate text-xs tabular-nums text-muted">
                     {progressLabel}
                   </p>
                 ) : null}
@@ -326,7 +326,7 @@ export function ReadingLayout({
                 </p>
               )}
               {!topBar && progressLabel && (
-                <p className="truncate text-[11px] tabular-nums text-muted sm:text-sm">
+                <p className="truncate text-xs tabular-nums text-muted sm:text-sm">
                   {progressLabel}
                 </p>
               )}
@@ -715,7 +715,7 @@ export function ReadingLayout({
 
         <div
           data-reading-progress-wrap="true"
-          className="mt-0.5 [&>div]:flex [&>div]:flex-wrap [&>div]:items-center [&>div]:justify-between [&>div]:gap-x-2 [&>div]:gap-y-0.5 [&>div]:pt-0.5 [&>div]:text-[11px] sm:mt-1 sm:[&>div]:pt-1 sm:[&>div]:text-sm"
+          className="mt-0.5 [&>div]:flex [&>div]:flex-wrap [&>div]:items-center [&>div]:justify-between [&>div]:gap-x-2 [&>div]:gap-y-0.5 [&>div]:pt-0.5 [&>div]:text-xs sm:mt-1 sm:[&>div]:pt-1 sm:[&>div]:text-sm"
         >
           <ReadingProgress
             isListening={isListening}
