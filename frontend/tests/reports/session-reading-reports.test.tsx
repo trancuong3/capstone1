@@ -180,7 +180,7 @@ describe("SessionReadingReports", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Bé đọc khóe đọc")).toBeInTheDocument();
     expect(
-      screen.getByText(/không thay bằng trang mới hơn/i),
+      screen.getByText(/Chưa tải đủ nội dung trang sách/i),
     ).toBeInTheDocument();
   });
 

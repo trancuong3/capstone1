@@ -1135,7 +1135,7 @@ test.describe("F-03: Profiles & Family", () => {
         }),
       ).toBeVisible();
       await expect(parent.page.locator("#child-selection-title")).toHaveText(
-        "Chọn hồ sơ trẻ",
+        "Chọn bé",
       );
 
       const childButton = parent.page.getByRole("button", {

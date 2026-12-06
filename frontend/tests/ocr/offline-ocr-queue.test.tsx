@@ -265,8 +265,8 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
 
     // 1. Offline top banner reassures parents they can still capture/upload into queue
     const banner = await screen.findByTestId("ocr-worker-offline-banner");
-    expect(banner).toHaveTextContent(/Hệ thống nhận diện trang đang tạm nghỉ/i);
-    expect(banner).toHaveTextContent(/lưu sẵn trong hàng chờ/i);
+    expect(banner).toHaveTextContent(/Đang tạm dừng nhận diện chữ/i);
+    expect(banner).toHaveTextContent(/vẫn có thể tải trang lên/i);
 
     // 2. Upload page while worker is offline -> calm queued card with queue position & actions
     const input = screen.getByTestId(
@@ -440,13 +440,13 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     // Offline banner & distinct amber queued badge appear
     expect(
       await screen.findByTestId("private-book-worker-offline-notice"),
-    ).toHaveTextContent(/Hệ thống nhận diện trang đang tạm nghỉ/i);
+    ).toHaveTextContent(/Đang tạm dừng nhận diện chữ/i);
     expect(
       await screen.findByTestId("submission-queued-offline-badge"),
     ).toHaveTextContent(/Đã lưu trong hàng chờ — Đang chờ hệ thống sẵn sàng/i);
     expect(
       screen.getByTestId("private-book-ocr-queue-banner"),
-    ).toHaveTextContent(/Đã lưu trong hàng chờ/i);
+    ).toHaveTextContent(/Đã lưu 1 trang/i);
 
     const fetchesBeforeWait = detailFetches;
     // Advance 6s while offline -> MUST NOT spam a 3s poll tick!
@@ -1015,7 +1015,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       // Offline CTA button copy shown
       expect(
         await screen.findByRole("button", {
-          name: "Chụp / Tải ảnh vào hàng chờ OCR",
+          name: "Chụp hoặc tải ảnh để xử lý sau",
         }),
       ).toBeInTheDocument();
 
@@ -1111,7 +1111,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
     ).toBeInTheDocument();
     expect(
       await screen.findByTestId(`book-waiting-ocr-${BOOK_ID}`),
-    ).toHaveTextContent("Chờ OCR mở lại");
+    ).toHaveTextContent("Đang chờ nhận diện chữ");
   });
 
   it("Flow 2c: ParentPrivateBookManager shows offline CTA, explicit offline-queue confirmation notices, and dispatches viread:tasks-changed on upload/retry/replace", async () => {
@@ -1301,7 +1301,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       render(<ParentPrivateBookManager bookId={BOOK_ID} />);
 
       const submitBtn = await screen.findByRole("button", {
-        name: "Tải trang & đưa vào hàng chờ OCR",
+        name: "Tải trang lên để xử lý sau",
       });
       expect(submitBtn).toBeInTheDocument();
 
@@ -1312,16 +1312,14 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       await user.upload(uploadInput, makePageFile("trang-moi.png"));
       await user.click(submitBtn);
       expect(
-        await screen.findByText(/Đã lưu 1 trang \(IMAGE\) vào hàng chờ OCR/i),
+        await screen.findByText(/Đã lưu 1 trang \(IMAGE\)/i),
       ).toBeInTheDocument();
 
       // Retry while offline
       await user.click(
         screen.getByRole("button", { name: "Thử lại kiểm tra" }),
       );
-      expect(
-        await screen.findByText(/Đã lưu yêu cầu thử lại vào hàng chờ OCR/i),
-      ).toBeInTheDocument();
+      expect(await screen.findByText(/Đã nhận yêu cầu/i)).toBeInTheDocument();
 
       // Replace submission file while offline
       const replaceSubInput = screen.getByLabelText(
@@ -1329,7 +1327,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       ) as HTMLInputElement;
       await user.upload(replaceSubInput, makePageFile("thay-sub.png"));
       expect(
-        await screen.findByText(/Đã thay ảnh mới và đưa vào hàng chờ OCR/i),
+        await screen.findByText(/Đã thay ảnh và lưu để kiểm tra sau/i),
       ).toBeInTheDocument();
 
       // Replace committed page file while offline
@@ -1338,7 +1336,7 @@ describe("Offline OCR worker durable queueing across Parent, Admin, and Global T
       ) as HTMLInputElement;
       await user.upload(replacePageInput, makePageFile("thay-page.png"));
       expect(
-        await screen.findByText(/Đã thay ảnh trang 1 và đưa vào hàng chờ OCR/i),
+        await screen.findByText(/Đã thay ảnh trang 1 và lưu để kiểm tra sau/i),
       ).toBeInTheDocument();
 
       expect(taskEvents.length).toBeGreaterThanOrEqual(4);

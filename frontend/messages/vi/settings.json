@@ -42,6 +42,6 @@
   "language": {
     "heading": "Ngôn ngữ hiển thị",
     "description": "Chọn ngôn ngữ cho giao diện điều hướng và cài đặt. Nội dung sách tiếng Việt vẫn được giữ nguyên.",
-    "learningContentNote": "Đổi ngôn ngữ chỉ thay đổi thanh điều hướng, nút bấm và cài đặt. Sách tiếng Việt, nhận diện trang sách, nhận diện giọng nói và giọng đọc mẫu vẫn giữ nguyên tiếng Việt."
+    "learningContentNote": "Ngôn ngữ này dùng cho giao diện. Sách và giọng đọc vẫn bằng tiếng Việt."
   }
 }

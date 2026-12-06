@@ -309,6 +309,74 @@ async function setupReadingManagementFixture(page: Page) {
   return { mutated, child1Reminders };
 }
 
+test.describe("Parent page loading and concise guidance", () => {
+  test("loads books without OCR probes or the story editor and keeps privacy details available", async ({
+    page,
+  }, testInfo) => {
+    await setupMyBooksFixture(page, 4);
+    const requests: string[] = [];
+    page.on("request", (request) => requests.push(request.url()));
+    await page.goto("/my-books");
+    await expect(page.locator("article[data-private-book-id]")).toHaveCount(4);
+    await expect(
+      page.getByRole("heading", { name: "Sách của tôi" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Tạo truyện cho bé" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Không gian riêng của gia đình", { exact: true }),
+    ).toHaveCount(0);
+    await expect(page.getByTestId("vietnamese-readability-badge")).toHaveCount(
+      0,
+    );
+    expect(
+      requests.filter((url) => new URL(url).pathname === "/health"),
+    ).toHaveLength(0);
+    expect(
+      requests.filter((url) => url.includes("family-storyweaver-modal")),
+    ).toHaveLength(0);
+    const privacy = page.getByText(
+      /Chỉ bạn và các hồ sơ trẻ trong tài khoản này/,
+    );
+    await expect(privacy).not.toBeVisible();
+    await page.getByText("Sách chỉ dành cho gia đình", { exact: true }).click();
+    await expect(privacy).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+    await page.screenshot({
+      path: testInfo.outputPath("parent-books.png"),
+      fullPage: true,
+    });
+    await page.getByRole("button", { name: "Tạo truyện cho bé" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+  });
+
+  test("opens voice settings on demand after the dashboard is usable", async ({
+    page,
+  }) => {
+    await installBaseRoutes(page);
+    const requests: string[] = [];
+    page.on("request", (request) => requests.push(request.url()));
+    await page.goto("/dashboard");
+    const settings = page
+      .locator("summary")
+      .filter({ hasText: "Giọng đọc cho bé" });
+    await expect(settings).toBeVisible();
+    await expect(page.getByRole("button", { name: "Chọn sách" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Nghe thử giọng" }),
+    ).toHaveCount(0);
+    expect(
+      requests.filter((url) => url.includes("ai-teacher-voice-section")),
+    ).toHaveLength(0);
+    await settings.click();
+    await expect(
+      page.getByRole("button", { name: "Nghe thử giọng" }),
+    ).toBeVisible();
+    await assertNoHorizontalOverflow(page);
+  });
+});
+
 test.describe("My Books pagination & layout verification", () => {
   test("handles 0, 1, 9, 10, and 100 books, opens 100th book and returns to page 12, and rolls back when deleting last item on last page", async ({
     page,

@@ -233,7 +233,9 @@ describe("Mobile My Books Multi-Format Upload (Image/PDF/DOCX) & Responsive Cont
     );
 
     expect(await screen.findByText("Sách Đồng Dao Cho Bé")).toBeInTheDocument();
-    expect(screen.getByText(/tối đa 30 trang\/tệp/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Thêm sách từ ảnh, PDF hoặc Word/i),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Tạo sách riêng/i }));
     await user.type(

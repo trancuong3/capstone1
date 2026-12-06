@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -218,6 +218,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   resetVoiceEngineStatus();
   resetBrowserWasmTtsForTests();
   resetVoicePreloaderForTests();
@@ -265,6 +266,8 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     const { container } = renderDashboard();
 
     await screen.findByText("Bé An");
+    expect(screen.queryByTestId("ai-teacher-voice-section")).toBeNull();
+    await user.click(screen.getByText("Giọng đọc cho bé"));
     const voiceSection = await screen.findByTestId("ai-teacher-voice-section");
     expect(voiceSection).toBeInTheDocument();
 
@@ -2598,13 +2601,24 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
       });
       await healthRefresh;
 
-      // Health reads are allowed; require exactly the two intended speech writes
-      // so an accidental synthetic /session-lock request still fails this test.
-      const speechCalls = fetchSpy.mock.calls.filter(
-        ([input, init]) =>
-          new URL(String(input)).pathname !== "/voice/status" ||
-          (init?.method ?? "GET") !== "GET",
-      );
+      // Other mounted features may finish background reads or greeting warmups.
+      // Keep this contract scoped to the two requested utterances, while
+      // rejecting every session-lock request for these synthetic session IDs.
+      expect(
+        fetchSpy.mock.calls.filter(([input]) =>
+          new URL(String(input)).pathname.includes("/session-lock"),
+        ),
+      ).toHaveLength(0);
+      const speechCalls = fetchSpy.mock.calls.filter(([input, init]) => {
+        if ((init?.method ?? "GET") !== "POST") return false;
+        const path = new URL(String(input)).pathname;
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        return (
+          (path === "/voice/text-to-speech" && body.text === "Xin chào.") ||
+          (path === "/voice/text-to-speech/timed" &&
+            JSON.stringify(body.words) === JSON.stringify(["Xin"]))
+        );
+      });
       expect(
         speechCalls.map(([input, init]) => ({
           path: new URL(String(input)).pathname,

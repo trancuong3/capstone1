@@ -184,6 +184,7 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     await expect(
       page.getByRole("heading", { name: "Sách của tôi" }),
     ).toBeVisible();
+    await page.getByText("Sách chỉ dành cho gia đình", { exact: true }).click();
     await expect(page.getByText(/Chỉ bạn và các hồ sơ trẻ/)).toBeVisible();
 
     // 2. Create private book
@@ -410,11 +411,11 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     expect(blockedAdd.status).toBe(409);
 
     // 2. Parent A sends v1 to Admin
-    await page.getByRole("button", { name: /Gửi Admin xem xét/ }).click();
+    await page.getByRole("button", { name: /Nhờ ViRead xem xét/ }).click();
     await page
       .getByLabel("Lời nhắn cho Admin")
       .fill("Mong Admin xem xét duyệt trang truyện gia đình này.");
-    await page.getByRole("button", { name: /Xác nhận gửi Admin/ }).click();
+    await page.getByRole("button", { name: /Gửi yêu cầu/ }).click();
     await expect(page.getByText("Đang chờ Admin").first()).toBeVisible();
     await expect(addBtn).toBeDisabled();
 
@@ -480,11 +481,11 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       await expect(page.getByText("Cần Admin duyệt").first()).toBeVisible({
         timeout: 45_000,
       });
-      await page.getByRole("button", { name: /Gửi Admin xem xét/ }).click();
+      await page.getByRole("button", { name: /Nhờ ViRead xem xét/ }).click();
       await page
         .getByLabel("Lời nhắn cho Admin")
         .fill("Đã chỉnh sửa v2 cho nhẹ nhàng, nhờ Admin duyệt.");
-      await page.getByRole("button", { name: /Xác nhận gửi Admin/ }).click();
+      await page.getByRole("button", { name: /Gửi yêu cầu/ }).click();
       await expect(page.getByText("Đang chờ Admin").first()).toBeVisible();
 
       // 5. Admin approves exact v2

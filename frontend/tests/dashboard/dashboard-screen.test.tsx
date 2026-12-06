@@ -201,7 +201,7 @@ describe("DashboardScreen with real API adapters", () => {
     expect(
       screen.getByText("Chọn hồ sơ của bé để mở tủ sách riêng."),
     ).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Chọn hồ sơ trẻ" })).toHaveClass(
+    expect(screen.getByRole("region", { name: "Chọn bé" })).toHaveClass(
       "family-profiles-prompt",
     );
     expect(routerPushMock).not.toHaveBeenCalled();
