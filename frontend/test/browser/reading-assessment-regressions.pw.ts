@@ -47,11 +47,16 @@ async function installSecondPage(page: Page) {
   }));
   await page.route("http://127.0.0.1:8000/reading/**", async (route) => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
+    const url = new URL(request.url());
+    const path = url.pathname;
     const base = `/reading/sessions/${ids.session}`;
-    if (
-      ![`${base}/page`, `${base}/progress`, `${base}/navigate`].includes(path)
-    )
+    const isNextPagePrefetch =
+      request.method() === "GET" &&
+      path === `/reading/pages/${secondPage}` &&
+      url.searchParams.get("session_id") === ids.session &&
+      url.searchParams.get("revision_id") === secondRevision;
+    const servesPage = path === base + "/page" || isNextPagePrefetch;
+    if (!servesPage && ![`${base}/progress`, `${base}/navigate`].includes(path))
       return route.fallback();
     if (request.method() === "OPTIONS")
       return route.fulfill({ status: 204, headers });
@@ -61,9 +66,10 @@ async function installSecondPage(page: Page) {
       index = body.target_page_id === ids.page ? 0 : 1;
     }
     const current = pages[index];
-    const body = path.endsWith("/page")
+    const requestedPage = isNextPagePrefetch ? pages[1] : current;
+    const body = servesPage
       ? {
-          ...current,
+          ...requestedPage,
           confidence: null,
           width: 600,
           height: 800,
@@ -71,9 +77,10 @@ async function installSecondPage(page: Page) {
           text: "Bé mèo đọc",
           words: readingWords.map((word, position) => ({
             ...word,
-            word_id: index
-              ? `90000000-0000-4000-8000-${String(position + 11).padStart(12, "0")}`
-              : word.word_id,
+            word_id:
+              requestedPage.page_id === secondPage
+                ? `90000000-0000-4000-8000-${String(position + 11).padStart(12, "0")}`
+                : word.word_id,
           })),
         }
       : {

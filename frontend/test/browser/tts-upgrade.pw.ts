@@ -105,9 +105,11 @@ async function installReading(
     })),
   });
   await page.route("http://127.0.0.1:8000/reading/**", async (route) => {
-    if (route.request().method() === "OPTIONS")
+    const request = route.request();
+    if (request.method() === "OPTIONS")
       return route.fulfill({ status: 204, headers });
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(request.url());
+    const path = url.pathname;
     const base = `/reading/sessions/${ids.session}`;
     if (path === base + "/practice-state")
       return respond(route, {
@@ -126,19 +128,25 @@ async function installReading(
         ended_at: null,
         duration_ms: null,
       });
-    if (path === base + "/page") {
-      const pageText = current ? "Trang mới bé đọc." : text;
+    const isNextPagePrefetch =
+      request.method() === "GET" &&
+      path === `/reading/pages/${secondPage}` &&
+      url.searchParams.get("session_id") === ids.session &&
+      url.searchParams.get("revision_id") === secondRevision;
+    if (path === base + "/page" || isNextPagePrefetch) {
+      const pageIndex = isNextPagePrefetch ? 1 : current;
+      const pageText = pageIndex ? "Trang mới bé đọc." : text;
       return respond(route, {
-        page_id: current ? secondPage : ids.page,
-        page_revision_id: current ? secondRevision : ids.revision,
-        page_number: current + 1,
+        page_id: pageIndex ? secondPage : ids.page,
+        page_revision_id: pageIndex ? secondRevision : ids.revision,
+        page_number: pageIndex + 1,
         confidence: null,
         width: 800,
         height: 1000,
         image_url: null,
         text: pageText,
         words: pageText.split(/\s+/u).map((word, index) => ({
-          word_id: `90000000-0000-4000-8000-${String(index + 1 + current * 10000).padStart(12, "0")}`,
+          word_id: `90000000-0000-4000-8000-${String(index + 1 + pageIndex * 10000).padStart(12, "0")}`,
           word_index: index,
           text: word,
           bbox: [
