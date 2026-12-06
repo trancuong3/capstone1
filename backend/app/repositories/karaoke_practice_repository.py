@@ -5,7 +5,7 @@ import json
 from typing import Any, Sequence
 from uuid import UUID
 
-from sqlalchemy import desc, func, select, text
+from sqlalchemy import delete, desc, func, select, text
 from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +15,7 @@ from app.models.entertainment_v4 import (
     LearningSkillEvidence,
 )
 from app.models.karaoke import KaraokeSong, KaraokeSongVersion
-from app.models.profile import ChildProfile
+from app.models.profile import ChildProfile, Profile
 
 
 class KaraokePracticeTableUnavailable(Exception):
@@ -48,26 +48,30 @@ def is_missing_column_error(error: BaseException) -> bool:
     )
 
 
+# Truy vấn hồ sơ nhạc và lưu lịch sử luyện; service kiểm tra quyền trước khi gọi các thao tác nghiệp vụ.
 class KaraokePracticeRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    # Điều kiện truy vấn gắn child_id với parent_id để không đọc lịch sử trẻ của tài khoản khác.
     async def get_child_for_parent(
-        self, parent_id: UUID, child_id: UUID
+        self, parent_id: UUID, child_id: UUID, *, lock: bool = False,
     ) -> ChildProfile | None:
-        return await self.db.scalar(
-            select(ChildProfile).where(
-                ChildProfile.Id == child_id,
-                ChildProfile.ParentId == parent_id,
-            )
+        query = select(ChildProfile).join(Profile, Profile.Id == ChildProfile.ParentId).where(
+            ChildProfile.Id == child_id, Profile.Id == parent_id, Profile.Role == "parent", Profile.Active == 1,
         )
+        # Giữ quyền sở hữu, lớp và trạng thái tài khoản ổn định suốt giao dịch ghi lượt luyện.
+        if lock:
+            query = query.with_for_update(read=True)
+        return await self.db.scalar(query)
 
     async def get_song_and_published_version(
-        self, song_id: UUID
+        self, song_id: UUID, *, lock: bool = False,
     ) -> tuple[KaraokeSong, KaraokeSongVersion | None] | None:
-        song = await self.db.scalar(
-            select(KaraokeSong).where(KaraokeSong.id == song_id)
-        )
+        query = select(KaraokeSong).where(KaraokeSong.id == song_id)
+        if lock:
+            query = query.with_for_update(read=True)
+        song = await self.db.scalar(query)
         if song is None:
             return None
         published = None
@@ -80,6 +84,7 @@ class KaraokePracticeRepository:
             )
         return song, published
 
+    # Ghi một lượt luyện có song_version_id để lịch sử giữ đúng nguồn lời/giai điệu đã dùng lúc hát.
     async def create_practice_session(
         self,
         session_row: KaraokePracticeSession,
@@ -192,6 +197,7 @@ class KaraokePracticeRepository:
                 return None
             raise
 
+    # Kiểm tra khả năng dùng bảng/cột lưu lịch sử trước khi service quyết định lưu hoặc báo chưa khả dụng.
     async def is_storage_ready(self) -> bool:
         """Check whether karaoke_musical_profiles storage is migrated & queryable."""
         try:
@@ -251,6 +257,31 @@ class KaraokePracticeRepository:
             if is_missing_column_error(exc) or is_missing_table_error(exc):
                 return False
             return False
+
+    async def clear_stale_analysis(self, song_version_id: UUID) -> None:
+        # Dọn cả hai nơi lưu phân tích trong giao dịch sửa nháp, kể cả khi schema chưa có trigger.
+        # Dùng savepoint riêng để vẫn dọn được nơi còn lại nếu cột hoặc bảng tùy chọn chưa tồn tại.
+        try:
+            async with self.db.begin_nested():
+                await self.db.execute(
+                    text("UPDATE karaoke_song_versions SET melody_profile = NULL "
+                         "WHERE id = :vid AND melody_profile IS NOT NULL"),
+                    {"vid": song_version_id},
+                )
+        except SQLAlchemyError as exc:
+            if not is_missing_column_error(exc):
+                raise
+
+        try:
+            async with self.db.begin_nested():
+                await self.db.execute(
+                    delete(KaraokeMusicalProfile).where(
+                        KaraokeMusicalProfile.SongVersionId == song_version_id,
+                    )
+                )
+        except SQLAlchemyError as exc:
+            if not is_missing_table_error(exc):
+                raise
 
     async def upsert_musical_profile(
         self,

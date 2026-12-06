@@ -42,7 +42,7 @@ import type {
   DashboardLatestSessionDTO,
   DashboardSummaryDTO,
 } from "@/types/profile";
-import { AiTeacherVoiceSection } from "./ai-teacher-voice-section";
+import { ParentVoiceSettings } from "./parent-voice-settings";
 import { FamilyReadingDesk } from "./family-reading-desk";
 
 const DASHBOARD_CHILDREN_PAGE_SIZE = 4;
@@ -526,7 +526,7 @@ export function DashboardScreen() {
         </div>
       ) : null}
 
-      <AiTeacherVoiceSection
+      <ParentVoiceSettings
         selectedChild={selectedChild ?? null}
         onChildSettingsUpdated={handleChildSettingsUpdated}
       />

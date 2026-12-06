@@ -209,7 +209,9 @@ describe("AI progress assessment card", () => {
       get: vi.fn().mockResolvedValue(assessment()),
       generate: vi.fn().mockRejectedValue(new Error("offline")),
     });
-    expect(await screen.findByText(/Chưa kết nối được AI/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Đang hiển thị nhận xét từ kết quả đã lưu/),
+    ).toBeInTheDocument();
     expect(screen.getByText("Nhận xét tự động")).toBeInTheDocument();
     expect(screen.getByText("63")).toBeInTheDocument();
   });
@@ -294,7 +296,7 @@ describe("AI progress assessment card", () => {
       ),
     });
     expect(
-      await screen.findByText(/AI đang tạm bận hoặc hết hạn mức lượt gọi/),
+      await screen.findByText(/Chưa tạo được nhận xét mới/),
     ).toBeInTheDocument();
     quotaView.unmount();
 
@@ -307,7 +309,7 @@ describe("AI progress assessment card", () => {
       ),
     });
     expect(
-      await screen.findByText(/AI phản hồi lâu hơn dự kiến/),
+      await screen.findByText(/Nhận xét mới đang chậm/),
     ).toBeInTheDocument();
     timeoutView.unmount();
 
@@ -320,7 +322,7 @@ describe("AI progress assessment card", () => {
       ),
     });
     expect(
-      await screen.findByText(/Dịch vụ AI trên máy chủ hiện chưa sẵn sàng/),
+      await screen.findByText(/Chưa tạo được nhận xét mới/),
     ).toBeInTheDocument();
     configView.unmount();
   });
@@ -339,7 +341,7 @@ describe("AI progress assessment card", () => {
       ),
     });
     expect(
-      await screen.findByText(/AI đang tạm bận hoặc hết hạn mức lượt gọi/),
+      await screen.findByText(/Chưa tạo được nhận xét mới/),
     ).toBeInTheDocument();
     quotaView.unmount();
 
@@ -356,7 +358,7 @@ describe("AI progress assessment card", () => {
       ),
     });
     expect(
-      await screen.findByText(/AI phản hồi lâu hơn dự kiến/),
+      await screen.findByText(/Nhận xét mới đang chậm/),
     ).toBeInTheDocument();
     timeoutView.unmount();
   });

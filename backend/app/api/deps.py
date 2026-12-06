@@ -144,6 +144,8 @@ def _auth_token_cache_ttl_seconds() -> float:
     return 0.0 if APP_ENVIRONMENT == "test" else 180.0
 
 
+# Chỉ đọc exp để giới hạn thời gian cache; thao tác này không xác minh chữ ký JWT.
+# Danh tính vẫn phải được Supabase xác nhận trước khi đưa vào cache.
 def _jwt_exp_epoch(token: str) -> float | None:
     """Extract unverified `exp` claim strictly to cap cache TTL (never trusted for auth)."""
     parts = token.split(".")
@@ -171,6 +173,8 @@ def _get_cached_actor_id(token_digest: str) -> UUID | None:
         return actor_id
 
 
+# Cache kết quả đã xác thực bằng mã băm token, không lưu token thô làm khóa.
+# Hạn cache không vượt quá exp của token và chừa 5 giây trước lúc hết hạn.
 def _put_cached_actor_id(token_digest: str, actor_id: UUID, ttl_seconds: float, jwt_exp: float | None) -> None:
     effective_ttl = ttl_seconds
     if jwt_exp is not None:
@@ -232,6 +236,8 @@ def _is_transient_network_error(error: BaseException) -> bool:
     )
 
 
+# Xác minh token qua SDK Supabase; thử lại khi lỗi kết nối tạm thời.
+# Token bị từ chối trả 401; nhà cung cấp không sẵn sàng trả 503.
 async def _verify_token_via_supabase_client(token: str) -> UUID:
     response = None
     last_error: Exception | None = None
@@ -294,6 +300,8 @@ async def _verify_token_via_supabase_client(token: str) -> UUID:
         ) from None
 
 
+# Gửi access token tới Supabase Auth để xác nhận người dùng.
+# Tái sử dụng kết nối HTTP và thử lại có giới hạn; không ghi token vào log.
 async def _verify_token_via_http(token: str) -> UUID:
     supabase_url = (SUPABASE_URL or "").rstrip("/")
     supabase_key = SUPABASE_KEY or ""
@@ -395,6 +403,8 @@ async def _verify_token_via_http(token: str) -> UUID:
         ) from None
 
 
+# Dependency xác thực: lấy UUID của tài khoản đã đăng nhập từ Bearer token.
+# Tên hàm có parent nhưng bước này chưa cấp quyền parent/admin; phải kiểm tra role tiếp.
 async def get_current_parent_id(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> UUID:
@@ -413,6 +423,7 @@ async def get_current_parent_id(
 
     token = credentials.credentials
     cache_ttl = _auth_token_cache_ttl_seconds()
+    # Chỉ dùng mã băm SHA-256 làm khóa cache để không lưu nguyên access token tại đây.
     token_digest = (
         hashlib.sha256(token.encode("utf-8")).hexdigest() if cache_ttl > 0 else ""
     )
@@ -430,11 +441,14 @@ async def get_current_parent_id(
         _put_cached_actor_id(token_digest, actor_id, cache_ttl, _jwt_exp_epoch(token))
     return actor_id
 
+# Phân quyền bằng role của profiles đang hoạt động trong database.
+# Không lấy quyền admin từ metadata do người dùng tự gửi hoặc tự sửa ở client.
 async def _require_database_role(actor_id: UUID, db: AsyncSession, expected_role: str) -> UUID:
     """Authorize against the active database profile, never untrusted JWT role claims."""
     from app.database.role_cache import get_cached_profile_role
 
     role = await get_cached_profile_role(db, actor_id)
+    # Đã đăng nhập nhưng sai quyền trả 403; trường hợp token không hợp lệ đã được trả 401 ở bước trước.
     if role != expected_role:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -443,6 +457,7 @@ async def _require_database_role(actor_id: UUID, db: AsyncSession, expected_role
     return actor_id
 
 
+# Ghép hai bước: xác thực tài khoản rồi yêu cầu hồ sơ có role parent đang hoạt động.
 async def require_parent_id(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
@@ -451,6 +466,7 @@ async def require_parent_id(
     return await _require_database_role(actor_id, db, "parent")
 
 
+# Ghép hai bước: xác thực tài khoản rồi yêu cầu hồ sơ có role admin đang hoạt động.
 async def require_admin_id(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
@@ -459,6 +475,8 @@ async def require_admin_id(
     return await _require_database_role(actor_id, db, "admin")
 
 
+# Chặn hồ sơ bị khóa cho các API dùng chung của tài khoản đã xác thực.
+# Chỉ cache kết quả từ chối. Quyền truy cập cần hồ sơ hiện tại trong database.
 async def require_active_profile_id(
     request: Request,
     actor_id: UUID = Depends(get_current_parent_id),
@@ -466,7 +484,7 @@ async def require_active_profile_id(
     """Verify the authenticated profile has Active == 1 using the cached role lookup.
 
     Checks `request.app.dependency_overrides[get_db]` when overridden (such as test fakes)
-    and otherwise resolves via the 60s TTL cache + lazy `AsyncSessionLocal()` on miss.
+    and otherwise uses a lazy database session to verify current access.
     """
     try:
         actor_uuid = actor_id if isinstance(actor_id, UUID) else UUID(str(actor_id))

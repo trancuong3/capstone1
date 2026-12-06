@@ -149,9 +149,8 @@ function roundRectPath(
 }
 
 /**
- * 60fps HiDPI Pro Pitch Highway Canvas (SingStar / Smule / DAM inspired).
- * Completely decoupled from React state: reads playback clock & vocal DSP ring
- * buffer through refs inside requestAnimationFrame so React never janks.
+ * Vẽ nốt mục tiêu và đường cao độ mic theo đồng hồ nhạc trên canvas.
+ * Dùng vòng đệm và requestAnimationFrame để hiển thị mượt, tách khỏi tần suất cập nhật state React.
  */
 export const PitchHighwayCanvas = memo(function PitchHighwayCanvas({
   targetNotes,

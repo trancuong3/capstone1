@@ -97,6 +97,7 @@ const navGroups = [
   },
 ] as const;
 
+/** Khung điều hướng admin và thao tác đăng xuất; quyền mở nhóm trang được kiểm tra tại layout server. */
 export function AdminLayout({ children }: { children: ReactNode }) {
   const { auth } = useAdminServices();
   const taskCenter = useOptionalAiTaskCenter();
@@ -136,6 +137,10 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     activeLink.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [pathname]);
 
+  /**
+   * Dọn trạng thái tác vụ và cache riêng trước khi đăng xuất rồi chuyển về trang đăng nhập admin.
+   * Giữ thông báo lỗi để người dùng thử lại nếu chưa hoàn tất đăng xuất.
+   */
   async function handleSignOut() {
     if (isSigningOut) return;
 

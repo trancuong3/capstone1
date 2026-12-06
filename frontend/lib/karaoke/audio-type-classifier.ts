@@ -57,7 +57,7 @@ function roundMetric(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
-/** Clean an uploaded MP3 filename into a readable suggested song title. */
+/** Làm sạch tên tệp thành tiêu đề gợi ý; tên tệp không chứng minh danh tính bài hay độ đúng của lời. */
 export function cleanFilenameToTitle(filename: string): string {
   const base = filename.split(/[\\/]/).pop() ?? "";
   const stem = base.replace(/\.[^.]+$/, "");
@@ -333,8 +333,8 @@ function estimateBpmFromEnvelope(
 }
 
 /**
- * Deterministically classify an AudioBuffer (or synthetic test buffer) into
- * `VOCAL_FULL`, `INSTRUMENTAL_ONLY`, or `UNKNOWN`.
+ * Ước đoán loại bản thu từ dải năng lượng giọng, tính tuần hoàn, biến thiên âm tiết và kênh stereo.
+ * Đây là heuristic hỗ trợ chọn luồng xử lý, không phải xác nhận chắc chắn có/không có ca sĩ.
  */
 export function classifyAudioBuffer(
   buffer: AudioBufferLike,
@@ -592,7 +592,7 @@ function getAudioContextCtor(): BrowserAudioContextCtor | null {
   return win.AudioContext ?? win.webkitAudioContext ?? null;
 }
 
-/** Decode an uploaded File in the browser (0 MB server RAM) and classify its audio type. */
+/** Giải mã tệp ở trình duyệt rồi phân tích đặc trưng cục bộ, trả hướng dẫn chọn bản có lời/không lời. */
 export async function classifyAudioFile(
   file: File,
   signal?: AbortSignal,

@@ -5,10 +5,11 @@ Mounted by coordinator under `/karaoke` in `app/api/router.py`.
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_parent_id, get_db, require_parent_id
+from app.repositories.karaoke_repository import KaraokeRepository
 from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
 from app.schemas.karaoke_practice import (
     KaraokePracticeHistoryResponse,
@@ -27,6 +28,7 @@ def get_karaoke_practice_service(
     return KaraokePracticeService(KaraokePracticeRepository(db))
 
 
+# Nhận báo cáo chấm của client và lưu lượt luyện sau khi kiểm tra trẻ thuộc tài khoản.
 @router.post(
     "/practice-sessions",
     response_model=KaraokePracticeSessionRead,
@@ -40,6 +42,7 @@ async def create_practice_session(
     return await service.create_practice_session(parent_id, payload)
 
 
+# Trả lịch sử luyện karaoke của đúng trẻ đang được phép truy cập.
 @router.get(
     "/practice-sessions",
     response_model=KaraokePracticeHistoryResponse,
@@ -61,13 +64,23 @@ async def list_practice_sessions(
     )
 
 
+async def require_karaoke_profile(
+    actor_id: UUID = Depends(get_current_parent_id), db: AsyncSession = Depends(get_db),
+) -> UUID:
+    # Kiểm DB tại request này để khóa tài khoản có hiệu lực cả khi cache role còn hạn.
+    if await KaraokeRepository(db).actor(actor_id) not in (("admin", 1), ("parent", 1)):
+        raise HTTPException(403, "Access denied")
+    return actor_id
+
+
+# Chỉ hồ sơ đang hoạt động được đọc mốc nhịp/giai điệu của bài đã xuất bản.
 @router.get(
     "/songs/{song_id}/musical-profile",
     response_model=MusicalProfileRead,
 )
 async def get_song_musical_profile(
     song_id: UUID,
-    _actor_id: UUID = Depends(get_current_parent_id),
+    _actor_id: UUID = Depends(require_karaoke_profile),
     service: KaraokePracticeService = Depends(get_karaoke_practice_service),
 ) -> MusicalProfileRead:
     return await service.get_musical_profile(song_id)

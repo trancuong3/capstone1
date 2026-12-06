@@ -2,11 +2,13 @@ import type { BookLifecycleStatus, BookListItemDTO } from "@/types/book";
 import type { ISODateTime, UUID } from "@/types/profile";
 import type { PageRevisionVerificationStatus } from "@/types/reading";
 
+/** Thông tin đăng nhập quản trị; sau xác thực còn phải kiểm tra hồ sơ admin đang hoạt động. */
 export interface AdminLoginRequest {
   readonly email: string;
   readonly password: string;
 }
 
+/** Danh tính đã xác nhận cho UI admin; trường role ở UI không thay kiểm tra quyền trên server. */
 export interface AdminSessionUI {
   readonly actor_id: UUID;
   readonly role: "admin";

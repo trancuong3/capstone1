@@ -3,6 +3,7 @@ import { KaraokeWorkspaceScreen } from "@/components/admin/karaoke/karaoke-works
 import { translateMessage } from "@/lib/i18n/formatter";
 import { getServerAdminI18n } from "@/lib/i18n/server";
 
+/** Tạo metadata trang theo ngôn ngữ hiện tại, dùng từ điển dự phòng khi thiếu bản dịch. */
 export async function generateMetadata(): Promise<Metadata> {
   const { locale, messages, fallbackMessages } = await getServerAdminI18n();
   return {
@@ -17,11 +18,17 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+/** Mở workspace tạo bài, ưu tiên editor thủ công, giữ link khôi phục lần nhập nhanh. */
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<{ mode?: string | string[] }>;
+  searchParams: Promise<{
+    mode?: string | string[];
+    upload?: string | string[];
+  }>;
 }) {
-  const { mode } = await searchParams;
-  return <KaraokeWorkspaceScreen key="new" advanced={mode === "advanced"} />;
+  const { mode, upload } = await searchParams;
+  return (
+    <KaraokeWorkspaceScreen key="new" advanced={mode !== "simple" && !upload} />
+  );
 }

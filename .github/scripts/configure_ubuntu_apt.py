@@ -1,8 +1,11 @@
 """Use direct, signed Ubuntu archives on disposable GitHub-hosted runners."""
 
 import argparse
+from collections.abc import Iterator
+import os
 from pathlib import Path
 import re
+import subprocess
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -42,7 +45,9 @@ def probe_release(url: str) -> None:
             raise ValueError("Archive probe did not return Ubuntu InRelease metadata")
 
 
-def select_archive(codename: str, probe=probe_release, start_index: int = 0) -> str:
+def available_archives(
+    codename: str, probe=probe_release, start_index: int = 0
+) -> Iterator[str]:
     if not re.fullmatch(r"[a-z][a-z0-9]*", codename):
         raise ValueError("Invalid Ubuntu codename")
     offset = start_index % len(ARCHIVE_MIRRORS)
@@ -54,9 +59,15 @@ def select_archive(codename: str, probe=probe_release, start_index: int = 0) -> 
         except (OSError, URLError, ValueError) as error:
             print(f"Ubuntu archive unavailable: {archive} ({type(error).__name__})", flush=True)
             continue
-        print(f"Selected Ubuntu archive: {archive}", flush=True)
-        return archive
-    raise RuntimeError("No Ubuntu archive passed HTTPS checks for all required suites")
+        yield archive
+
+
+def select_archive(codename: str, probe=probe_release, start_index: int = 0) -> str:
+    archive = next(available_archives(codename, probe, start_index), None)
+    if archive is None:
+        raise RuntimeError("No Ubuntu archive passed HTTPS checks for all required suites")
+    print(f"Selected Ubuntu archive: {archive}", flush=True)
+    return archive
 
 
 def direct_archives(source: str, archive: str = ARCHIVE, security: str = SECURITY) -> str:
@@ -103,9 +114,38 @@ def configure(apt_directory: Path, archive: str = ARCHIVE) -> list[Path]:
     return [path for path, _ in updates]
 
 
+def install_packages(
+    apt_directory: Path, codename: str, packages: list[str], start_index: int = 0
+) -> None:
+    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    apt = ["timeout", "--kill-after=15s", "4m", "apt-get"]
+    for archive in available_archives(codename, start_index=start_index):
+        print(f"Installing Ubuntu packages from {archive}", flush=True)
+        configure(apt_directory, archive)
+        try:
+            # InRelease có thể tải được trong khi các tệp .deb bị timeout.
+            # Luôn cập nhật chỉ mục của mirror mới trước khi thử cài lại.
+            subprocess.run([*apt, "update"], env=env, check=True)
+            subprocess.run(
+                [*apt, "install", "-y", "--no-install-recommends", *packages],
+                env=env,
+                check=True,
+            )
+        except subprocess.CalledProcessError as error:
+            print(
+                f"::warning::APT failed on {archive} (exit {error.returncode}); "
+                "trying the next Ubuntu mirror",
+                flush=True,
+            )
+            continue
+        return
+    raise SystemExit("Unable to install required Ubuntu packages from the configured mirrors")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Configure direct HTTPS Ubuntu APT archives.")
     parser.add_argument("--start-index", type=int, default=0, help="Rotate preferred mirror list by offset.")
+    parser.add_argument("--install", nargs="+", metavar="PACKAGE", help="Update APT and install packages with mirror fallback.")
     args = parser.parse_args()
     release = dict(
         line.split("=", 1)
@@ -114,7 +154,12 @@ if __name__ == "__main__":
     )
     if release.get("ID", "").strip('"') != "ubuntu":
         raise RuntimeError("This CI helper requires an Ubuntu runner")
-    archive = select_archive(release["VERSION_CODENAME"].strip('"'), start_index=args.start_index)
-    changed = configure(Path("/etc/apt"), archive)
-    print(f"Configured direct HTTPS Ubuntu archives; {len(changed)} source files updated")
-    print("APT retries/timeouts are bounded; incomplete index updates remain fatal")
+    codename = release["VERSION_CODENAME"].strip('"')
+    apt_directory = Path("/etc/apt")
+    if args.install:
+        install_packages(apt_directory, codename, args.install, args.start_index)
+    else:
+        archive = select_archive(codename, start_index=args.start_index)
+        changed = configure(apt_directory, archive)
+        print(f"Configured direct HTTPS Ubuntu archives; {len(changed)} source files updated")
+        print("APT retries/timeouts are bounded; incomplete index updates remain fatal")

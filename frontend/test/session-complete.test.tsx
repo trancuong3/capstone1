@@ -236,9 +236,7 @@ describe("SessionComplete component", () => {
       );
 
       expect(
-        await screen.findByText(
-          "Chưa có báo cáo cho buổi đọc này.",
-        ),
+        await screen.findByText("Chưa có báo cáo cho buổi đọc này."),
       ).toBeInTheDocument();
       expect(
         screen.getAllByRole("region", {

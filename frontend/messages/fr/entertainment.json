@@ -183,6 +183,7 @@
       "repeatLine": "Répéter la ligne",
       "audioErrorTitle": "Problème de lecture audio",
       "audioErrorDesc": "Parents, veuillez recharger la musique et réessayer.",
+      "soundControls": "Vitesse et tonalité",
       "tempoLabel": "Vitesse de chant",
       "tempoSlow": "Lent · 0.75×",
       "tempoNormal": "Normal · 1×",

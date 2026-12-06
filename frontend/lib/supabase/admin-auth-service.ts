@@ -6,6 +6,8 @@ import {
   AdminAuthError,
   type AdminAuthService,
 } from "@/lib/api/admin-auth-service";
+import { passwordCaptchaOptions } from "@/lib/supabase/auth-challenge";
+import { readProfileRole } from "@/lib/auth/profile-role";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 
 const invalidCredentialCodes = new Set([
@@ -23,19 +25,11 @@ function mapSignInError(error: AuthError) {
   );
 }
 
+/** Chỉ chấp nhận hồ sơ có role admin và trạng thái đang hoạt động. */
 function readAdminProfile(profile: unknown) {
   if (typeof profile !== "object" || profile === null) return null;
-  if (
-    "active" in profile &&
-    (profile.active === 0 || profile.active === false)
-  ) {
-    return null;
-  }
-
-  const role = "role" in profile ? profile.role : null;
+  if (readProfileRole(profile) !== "admin") return null;
   const displayName = "displayname" in profile ? profile.displayname : null;
-
-  if (role !== "admin") return null;
 
   return {
     displayName:
@@ -45,6 +39,10 @@ function readAdminProfile(profile: unknown) {
   };
 }
 
+/**
+ * Đăng nhập mật khẩu và kiểm tra hồ sơ quản trị trong profiles.
+ * Phiên bị dọn nếu tài khoản không đáp ứng điều kiện vào trang admin.
+ */
 export function createSupabaseAdminAuthService(
   supabase: SupabaseClient = createBrowserSupabaseClient(),
 ): AdminAuthService {
@@ -76,11 +74,12 @@ export function createSupabaseAdminAuthService(
     try {
       await supabase.auth.signOut({ scope: "local" });
     } catch {
-      // Cleanup must not replace the original authorization failure.
+      // Giữ nguyên lỗi phân quyền kể cả khi dọn phiên gặp lỗi.
     }
   };
 
   return {
+    /** Thực hiện xác thực trước, kiểm tra quyền quản trị sau, rồi trả danh tính dùng cho UI admin. */
     async signIn(request) {
       await ensureInitialized();
 
@@ -89,6 +88,7 @@ export function createSupabaseAdminAuthService(
         result = await supabase.auth.signInWithPassword({
           email: request.email,
           password: request.password,
+          ...(await passwordCaptchaOptions()),
         });
       } catch {
         throw new AdminAuthError("safe-error");
@@ -118,6 +118,7 @@ export function createSupabaseAdminAuthService(
         throw new AdminAuthError("safe-error");
       }
 
+      // Có session mới chỉ chứng minh đã đăng nhập; phải có profile admin đang hoạt động mới vào khu vực quản trị.
       const profile = readAdminProfile(profileData);
       if (!profile) {
         await signOutQuietly();

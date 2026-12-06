@@ -62,6 +62,50 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     clearApiReadCache();
   });
 
+  it("cho phép SDK công bố cùng phiên lần đầu trong lúc đọc token", async () => {
+    setApiReadCacheActorScope(null);
+    getSession.mockImplementationOnce(async () => {
+      setApiReadCacheActorScope("parent-first");
+      return {
+        data: { session: { access_token: "token-first" } },
+        error: null,
+      };
+    });
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true }));
+    try {
+      await expect(requestApi("/profiles/me", okSchema)).resolves.toMatchObject(
+        { ok: true },
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      setApiReadCacheActorScope(null);
+    }
+  });
+
+  it("dừng yêu cầu của tài khoản cũ nếu đổi người dùng trong lúc SDK khởi tạo", async () => {
+    setApiReadCacheActorScope("parent-before");
+    let finishInitialization!: () => void;
+    initialize.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishInitialization = () => resolve({ error: null });
+        }),
+    );
+    try {
+      const result = requestApi("/profiles/me", okSchema, undefined, {
+        method: "PATCH",
+        body: {},
+      });
+      await vi.waitFor(() => expect(initialize).toHaveBeenCalled());
+      setApiReadCacheActorScope("parent-after");
+      finishInitialization();
+      await expect(result).rejects.toMatchObject({ status: 401 });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      setApiReadCacheActorScope(null);
+    }
+  });
+
   it("retries bounded idempotent GET on 502/504/network without re-calling Supabase auth", async () => {
     vi.useFakeTimers();
     vi.stubEnv("NODE_ENV", "production");
@@ -123,7 +167,7 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("never retries POST/PUT/DELETE, 4xx, 500, 501, 503, schema errors, or caller aborts", async () => {
+  it("does not retry mutations, structured HTTP errors, schema failures, or caller aborts", async () => {
     vi.stubEnv("NODE_ENV", "production");
 
     // Mutation POST must not retry on 503
@@ -137,10 +181,12 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     ).rejects.toMatchObject({ status: 503 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // 404 / 422 / 500 / 501 / 503 must not retry
+    // API errors, including a structured 503, do not indicate a gateway cold start.
     for (const status of [404, 422, 500, 501, 503]) {
       fetchMock.mockClear();
-      fetchMock.mockResolvedValueOnce(new Response("err", { status }));
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ detail: "Request failed" }, { status }),
+      );
       await expect(
         requestApi("/books/catalog", okSchema, undefined, { retryDelayMs: 1 }),
       ).rejects.toMatchObject({ status });
@@ -324,6 +370,21 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
       30,
     );
     expect(analytics.reading_misread_words_reinforced).toBe(6);
+  });
+
+  it("không gửi lại thao tác ghi khi đã đổi tài khoản trong lúc chờ 401", async () => {
+    fetchMock.mockImplementationOnce(() => {
+      setApiReadCacheActorScope("parent-2");
+      return Promise.resolve(new Response(null, { status: 401 }));
+    });
+    await expect(
+      requestApi("/profiles/me", okSchema, undefined, {
+        method: "PATCH",
+        body: {},
+      }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(refreshSession).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("refreshes the Supabase session once on 401 and retries with the refreshed Bearer token", async () => {

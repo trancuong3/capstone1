@@ -110,8 +110,8 @@ export interface SavePracticeSessionPayload {
 }
 
 /**
- * Compact Musical Karaoke practice API adapter.
- * Never transmits raw child audio — only numeric scores & compact segment summaries.
+ * Đọc hồ sơ luyện và gửi điểm cùng báo cáo đoạn, không upload bản thu âm thô của trẻ tại adapter này.
+ * Backend xác nhận quyền sở hữu childId trước khi trả hoặc lưu dữ liệu.
  */
 export function createKaraokePracticeService() {
   return {

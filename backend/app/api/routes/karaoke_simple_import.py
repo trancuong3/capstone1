@@ -1,10 +1,12 @@
 """Admin Karaoke One-File Simple Mode & Background Pipeline Bridge HTTP endpoints (mounted under /karaoke)."""
+import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.diagnostic_logging import log_diagnostic
 from app.api.deps import get_db, require_admin_id
 from app.repositories.karaoke_repository import ConcurrentKaraokeUpdate, KaraokeRepository
 from app.schemas.karaoke import AdminDetail
@@ -19,6 +21,18 @@ from app.schemas.karaoke_simple_import import (
 from app.services.karaoke_simple_import_service import KaraokeSimpleImportService
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+# Tiếp tục phần nhận diện được trì hoãn sau upload bằng receipt đã lưu để có thể phục hồi.
+async def finish_karaoke_import(actor_id: UUID, key: UUID):
+    from app.database.session import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        try:
+            await KaraokeSimpleImportService(KaraokeRepository(db)).imports.finish(actor_id, key)
+        except (HTTPException, SQLAlchemyError, ValueError) as exc:
+            logger.warning("karaoke_import_completion_deferred error=%s", type(exc).__name__)
 
 
 async def get_karaoke_simple_import_service(db=Depends(get_db)):
@@ -27,11 +41,17 @@ async def get_karaoke_simple_import_service(db=Depends(get_db)):
     except (IntegrityError, ConcurrentKaraokeUpdate):
         await db.rollback()
         raise HTTPException(409, "Karaoke data changed; reload and try again") from None
-    except (SQLAlchemyError, ValidationError, ValueError):
+    except (SQLAlchemyError, ValidationError, ValueError) as exc:
+        # Chỉ ghi loại lỗi và SQLSTATE; tham số SQL có thể chứa lời bài hát hoặc thông tin người dùng.
+        log_diagnostic(logger, logging.ERROR, event="karaoke_import_failed",
+                       stage="database" if isinstance(exc, SQLAlchemyError) else "contract", exception=exc)
         await db.rollback()
+        if getattr(getattr(exc, "orig", None), "sqlstate", None) in {"42P01", "42703"}:
+            raise HTTPException(424, "Karaoke schema is incomplete") from None
         raise HTTPException(503, "Karaoke data is temporarily unavailable") from None
 
 
+# Nhập MP3 một bước: nhận file/thông tin, tạo bản nháp và chọn cách lấy lời khả dụng.
 @router.post("/admin/songs/simple-import", response_model=SimpleImportResult, status_code=201)
 async def simple_import_song(
     audio: UploadFile = File(...),
@@ -50,6 +70,8 @@ async def simple_import_song(
     rights_confirmed: bool = Form(default=False),
     child_safe_confirmed: bool = Form(default=False),
     auto_publish: bool = Form(default=False),
+    creation_request_id: UUID | None = Form(default=None),
+    background_tasks: BackgroundTasks = None,
     actor_id: UUID = Depends(require_admin_id),
     service: KaraokeSimpleImportService = Depends(get_karaoke_simple_import_service),
 ):
@@ -89,7 +111,8 @@ async def simple_import_song(
         child_safe_confirmed if isinstance(child_safe_confirmed, bool) else False
     )
     resolved_auto_publish = auto_publish if isinstance(auto_publish, bool) else False
-    return await service.simple_import(
+    key = creation_request_id if isinstance(creation_request_id, UUID) else None
+    result = await service.simple_import(
         actor_id,
         audio=audio,
         title=resolved_title,
@@ -107,9 +130,25 @@ async def simple_import_song(
         rights_confirmed=resolved_rights_confirmed,
         child_safe_confirmed=resolved_child_safe_confirmed,
         auto_publish=resolved_auto_publish,
+        **({"creation_request_id": key} if key else {}),
     )
+    if key and result.pending_analysis and background_tasks is not None:
+        background_tasks.add_task(finish_karaoke_import, actor_id, key)
+    return result
 
 
+# Đọc lại kết quả theo creation_request_id của đúng admin, tránh tạo bài trùng khi tải lại trang.
+@router.post("/admin/songs/simple-import/{key}/resume", response_model=SimpleImportResult)
+async def resume_simple_import(key: UUID, background_tasks: BackgroundTasks,
+                               actor_id: UUID = Depends(require_admin_id),
+                               service: KaraokeSimpleImportService = Depends(get_karaoke_simple_import_service)):
+    result = await service.imports.read(actor_id, key)
+    if result.pending_analysis:
+        background_tasks.add_task(finish_karaoke_import, actor_id, key)
+    return result
+
+
+# Đưa bản nháp vào quy trình xử lý nền, tách công việc dài khỏi request upload.
 @router.post(
     "/admin/songs/{song_id}/simple-processing",
     response_model=SimpleProcessingStatusRead,
@@ -128,6 +167,7 @@ async def start_simple_processing(
     return result
 
 
+# Trả tiến độ và trạng thái có thể duyệt/áp dụng cho màn hình nhập nhanh.
 @router.get(
     "/admin/songs/{song_id}/simple-processing",
     response_model=SimpleProcessingStatusRead,
@@ -140,6 +180,7 @@ async def get_simple_processing_status(
     return await service.get_simple_processing_status(actor_id, song_id)
 
 
+# Áp dụng kết quả job vào bản nháp khi các mốc phiên bản vẫn khớp.
 @router.post(
     "/admin/songs/{song_id}/simple-processing/apply",
     response_model=SimpleProcessingStatusRead,
@@ -153,6 +194,7 @@ async def apply_simple_processing(
     return await service.apply_simple_processing(actor_id, song_id, payload)
 
 
+# Lưu các chỉnh sửa cuối, xác nhận duyệt và xuất bản qua kiểm tra phía server.
 @router.post("/admin/songs/{song_id}/simple-publish", response_model=AdminDetail)
 async def simple_publish_song(
     song_id: UUID,

@@ -59,11 +59,13 @@ def _workspace(root, job_id):
     return root, Path(tempfile.mkdtemp(prefix=f"job-{job_id}-", dir=root))
 
 
+# Ngữ cảnh chạy job: kiểm tra lease/hủy, tải tệp, lưu sản phẩm và checkpoint của từng bước.
 class ProcessingContext:
     def __init__(self, job, sessions, config, storage, workspace, cancel):
         self.job, self.sessions, self.config = job, sessions, config
         self.storage, self.workspace, self.cancel = storage, workspace, cancel
 
+    # Kiểm tra job còn thuộc worker, đầu vào còn hợp lệ và chưa có yêu cầu dừng trước bước tiếp theo.
     async def guard(self, stage):
         if self.cancel.is_set():
             raise KaraokeLeaseLost()
@@ -146,6 +148,8 @@ class ProcessingContext:
                                 return source.id, result, checkpoint
         return None
 
+    # Tái sử dụng bước hoàn tất có fingerprint khớp hoặc thực thi và lưu kết quả mới.
+    # Lưu trạng thái thao tác để phân biệt chưa chạy với đã gửi nhưng chưa rõ kết quả.
     async def step(self, stage, key, input_hash, provider, model, perform, hydrate):
         await self.guard(stage)
         product, reused = None, False
@@ -216,6 +220,7 @@ class ProcessingContext:
             raise
 
 
+# Worker nền nhận job, duy trì heartbeat và chạy pipeline ngoài request HTTP của admin.
 class KaraokeProcessingWorker:
     def __init__(self, sessions, config, *, storage_factory=KaraokeStorage, client_factory=LocalKaraokeClient):
         self.sessions, self.config = sessions, config
@@ -314,6 +319,7 @@ class KaraokeProcessingWorker:
                         if resolved.parent == root and workspace.name.startswith(f"job-{job.id}-"):
                             await asyncio.to_thread(shutil.rmtree, workspace, ignore_errors=True)
 
+    # Nhận một job hợp lệ rồi xử lý; trả quyền điều khiển khi không có công việc.
     async def run_once(self, shutdown=None):
         if not self.config.worker_enabled:
             return False
@@ -328,14 +334,25 @@ class KaraokeProcessingWorker:
             async with repo.write():
                 job = await repo.claim(self.config)
         if job is None:
+            # Resume a committed upload if the API process exited before its background callback.
+            # finish() claims its own short lease and releases the transaction before doing I/O.
+            from app.services.karaoke_simple_import_service import KaraokeSimpleImportService
+            async with self.sessions() as db:
+                repo = KaraokeProcessingRepository(db)
+                async with repo.read():
+                    intent = await repo.songs.next_pending_import()
+                if intent:
+                    service = KaraokeSimpleImportService(repo.songs, self.storage_factory(), processing_config=self.config)
+                    await service.imports.finish(*intent)
             record_worker_success("karaoke_processing")
             await self._publish_health()
-            return False
+            return bool(intent)
         await self.process(job, shutdown)
         record_worker_success("karaoke_processing")
         await self._publish_health()
         return True
 
+    # Vòng lặp worker có heartbeat và dừng theo tín hiệu, giữ trạng thái job để lần chạy sau phục hồi.
     async def run(self, shutdown):
         async def slot():
             while not shutdown.is_set():

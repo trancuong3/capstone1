@@ -3,6 +3,7 @@ import { KaraokeLibraryScreen } from "@/components/admin/karaoke/karaoke-library
 import { translateMessage } from "@/lib/i18n/formatter";
 import { getServerAdminI18n } from "@/lib/i18n/server";
 
+/** Tạo metadata trang theo ngôn ngữ hiện tại, dùng từ điển dự phòng khi thiếu bản dịch. */
 export async function generateMetadata(): Promise<Metadata> {
   const { locale, messages, fallbackMessages } = await getServerAdminI18n();
   return {
@@ -17,6 +18,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+/** Điểm vào thư viện bài hát quản trị, nằm trong nhóm route yêu cầu role admin. */
 export default function Page() {
   return <KaraokeLibraryScreen />;
 }

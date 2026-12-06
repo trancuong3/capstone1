@@ -25,6 +25,10 @@ function tokensMatch(provided: string, expected: string) {
   );
 }
 
+/**
+ * Đường xác thực phục vụ E2E: chỉ chấp nhận khi bật riêng, token đủ dài và khớp bằng so sánh constant-time.
+ * Production luôn trả null để header kiểm thử không trở thành cách vượt đăng nhập.
+ */
 export function readPlaywrightAuthFixture(
   headers: HeaderReader,
   environment: PlaywrightAuthFixtureEnvironment = {
@@ -51,6 +55,7 @@ export function readPlaywrightAuthFixture(
   return role === "parent" || role === "admin" ? role : null;
 }
 
+/** Tạo header kiểm thử theo vai trò; chỉ có hiệu lực khi server bật fixture và xác nhận token tương ứng. */
 export function createPlaywrightAuthFixtureHeaders(
   role: ParentRole,
   token: string,

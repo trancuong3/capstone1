@@ -118,6 +118,7 @@ def rate_limit(
 ):
     """Build a FastAPI dependency enforcing a sliding-window per-actor limit."""
 
+    # Bộ đếm theo tài khoản đã xác thực và nhóm API, có hiệu lực trong một tiến trình.
     async def _enforce_rate_limit(actor_id: UUID = Depends(actor_dependency)) -> None:
         max_requests, window_seconds = rate_limiter.resolve_limits(
             bucket, default_max, default_window

@@ -11,7 +11,7 @@ from app.services.karaoke_lyrics import clear_timings, timing_issues
 from app.services.karaoke_transcript_agreement import transcript_agreement
 
 FLAG_NAMESPACE = UUID("3799e1bf-3414-4c67-a85d-108bfbf24a50")
-MAPPING_VERSION = "ordered-word-edits-v3"
+MAPPING_VERSION = "ordered-word-edits-v4"
 
 
 class AlignmentRejected(ValueError):
@@ -27,6 +27,7 @@ def canonical_text(value):
                     for word in value.split()).strip()
 
 
+# Tạo các đơn vị tiếng Việt làm đầu vào căn chỉnh, giữ liên kết ID về câu và tiếng trong bản nháp.
 def lyric_units(lyrics):
     value = Lyrics.model_validate(lyrics)
     if value.format_version != 2 or not value.lines:
@@ -40,7 +41,38 @@ def lyric_units(lyrics):
     return result
 
 
-def map_alignment_to_lyrics(input_lyrics, evidence, *, duration_ms, job_id, offset_ms=0):
+# Chuyển văn bản nhận diện thành cấu trúc lời nháp để bước aligner tiếp tục căn theo audio.
+def lyrics_from_transcription(evidence, recording_sha256):
+    """Group actual CTC occurrences into singable lines on the recording's clock."""
+    evidence = AlignmentEvidence.model_validate(evidence)
+    words = evidence.recognized_text.split()
+    if not words or len(words) != len(evidence.units):
+        raise AlignmentRejected("NO_USABLE_VOCALS")
+    lines, phrase = [], []
+    previous_end = None
+    for index, (text, unit) in enumerate(zip(words, evidence.units)):
+        if (unit.index != index or unit.unit_count != 1 or unit.text != text
+                or not canonical_text(text) or len(text) > 300):
+            raise AlignmentRejected("INVALID_PROVIDER_RESULT")
+        breath = (previous_end is not None and unit.start_ms is not None
+                  and unit.start_ms - previous_end >= 450)
+        if phrase and (breath or len(phrase) >= 10 or sum(len(w["text"]) + 1 for w in phrase) + len(text) > 300):
+            lines.append(phrase)
+            phrase = []
+        phrase.append({"id": str(uuid5(FLAG_NAMESPACE, f"{recording_sha256}:word:{index}")), "text": text})
+        previous_end = unit.end_ms if unit.end_ms is not None else unit.start_ms
+    lines.append(phrase)
+    if len(lines) > 300:
+        raise AlignmentRejected("LYRICS_NOT_MATCHED")
+    return Lyrics.model_validate({"format_version": 2, "lines": [
+        {"id": str(uuid5(FLAG_NAMESPACE, f"{recording_sha256}:line:{line[0]['id']}")),
+         "text": " ".join(unit["text"] for unit in line), "syllables": line} for line in lines
+    ]}).model_dump(mode="json")
+
+
+# Ghép kết quả căn chỉnh về đúng ID tiếng/câu và kiểm tra thời lượng, thứ tự, độ đồng thuận.
+# Đơn vị chưa có bằng chứng rõ được giữ là chưa căn xong và có cờ yêu cầu kiểm tra.
+def map_alignment_to_lyrics(input_lyrics, evidence, *, duration_ms, job_id, offset_ms=0, free_transcription=False):
     """Never divide a multi-unit word span or infer timing from lyric length.
 
     Thresholds below are conservative experimental review triggers, not a
@@ -75,7 +107,9 @@ def map_alignment_to_lyrics(input_lyrics, evidence, *, duration_ms, job_id, offs
     flags, cursor, previous_end = [], 0, 0
     counts = Counter(canonical_text(line["text"]) for line in raw["lines"])
     for line in raw["lines"]:
+        line.pop("timing_basis", None)
         codes, affected = set(), []
+        confirmed_words = 0
         for unit in line["syllables"]:
             acoustic = by_index.get(cursor)
             cursor += 1
@@ -87,6 +121,11 @@ def map_alignment_to_lyrics(input_lyrics, evidence, *, duration_ms, job_id, offs
                 codes.update(("LYRIC_MISMATCH", "UNALIGNED_SYLLABLES"))
                 affected.append(unit["id"])
                 continue
+            if acoustic.matches_free_decode is False:
+                codes.add("LYRIC_MISMATCH")
+                affected.append(unit["id"])
+            elif acoustic.matches_free_decode is True:
+                confirmed_words += 1
             start = None if acoustic.start_ms is None else acoustic.start_ms + offset_ms
             end = None if acoustic.end_ms is None else acoustic.end_ms + offset_ms
             supported = acoustic.end_evidence != "unsupported"
@@ -111,7 +150,7 @@ def map_alignment_to_lyrics(input_lyrics, evidence, *, duration_ms, job_id, offs
                 continue
             unit["start_ms"], unit["end_ms"] = start, end
             previous_end = end
-        if agreement < 0.8:
+        if agreement < 0.8 and confirmed_words < len(line["syllables"]):
             codes.add("LYRIC_MISMATCH")
             if counts[canonical_text(line["text"])] > 1:
                 codes.add("AMBIGUOUS_REPEAT")
@@ -141,5 +180,5 @@ def map_alignment_to_lyrics(input_lyrics, evidence, *, duration_ms, job_id, offs
         diagnostics={"reference_units": len(texts), "aligned_units": sum(
             unit["start_ms"] is not None and unit["end_ms"] is not None
             for line in raw["lines"] for unit in line["syllables"]),
-            "transcript_agreement": round(agreement, 4), "calibrated": False},
+            "transcript_agreement": None if free_transcription else round(agreement, 4), "calibrated": False},
     )

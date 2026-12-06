@@ -160,9 +160,7 @@ describe("Shared reading preparation", () => {
     expect(
       screen.getByText(new RegExp(childFixture.alias)),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Đã nhận diện trang 1 · 91%/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Đã nhận diện trang 1 · 91%/)).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: "Kiểm tra micro" }),
     ).toBeInTheDocument();

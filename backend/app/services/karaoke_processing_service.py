@@ -31,6 +31,8 @@ def fail(status, code):
     raise HTTPException(status, {"code": code, "message_key": code})
 
 
+# Quản lý vòng đời job: tạo, hủy, thử lại, nghe thử, áp dụng và xác nhận duyệt.
+# Mọi kết quả gắn với snapshot đầu vào để job cũ không ghi đè bản nháp mới.
 class KaraokeProcessingService:
     def __init__(self, repository, storage=None, config=None):
         self.repository = repository
@@ -39,6 +41,7 @@ class KaraokeProcessingService:
         self.config = config if config is not None else KaraokeProcessingConfig.from_env()
         self.replayed = False
 
+    # Xác nhận hồ sơ admin và lấy trạng thái bài; có thể khóa hàng trước thao tác ghi.
     async def _state(self, actor, song_id, *, lock=False):
         await self.songs._actor(actor, "admin")
         return await self.songs._state(song_id, lock=lock)
@@ -49,6 +52,7 @@ class KaraokeProcessingService:
             fail(404, "SONG_OR_JOB_NOT_FOUND")
         return job
 
+    # Đối chiếu bản nháp và revision yêu cầu trước khi cho job sử dụng dữ liệu.
     @staticmethod
     def _draft(state, request, *, revision=True):
         if (state.draft is None or state.draft.state != "DRAFT"
@@ -102,13 +106,13 @@ class KaraokeProcessingService:
             fail(503, "MEDIA_UNAVAILABLE")
         return info
 
-    async def _source(self, state, mode, source_kind):
+    async def _source(self, state, mode, source_kind, *, transcribe_missing=False):
         draft = state.draft
         lyrics = Lyrics.model_validate(draft.lyrics)
         if (lyrics.format_version != 2 or not lyrics.lines
                 or any(not line.syllables or
                        canonical_lyric_text(" ".join(unit.text for unit in line.syllables)) != canonical_lyric_text(line.text)
-                       for line in lyrics.lines)):
+                       for line in lyrics.lines)) and not (transcribe_missing and not lyrics.lines):
             fail(422, "INVALID_LYRICS")
         source = dict(path=draft.audio_path, sha256=draft.audio_sha256,
                       size_bytes=draft.audio_size_bytes, duration_ms=draft.duration_ms)
@@ -134,6 +138,8 @@ class KaraokeProcessingService:
     async def start(self, actor, song_id, request, *, auto_apply=False):
         return await self._enqueue(actor, song_id, request, auto_apply=auto_apply)
 
+    # Kiểm tra trạng thái job trước khi tạo lượt thử lại.
+    # Thao tác nhà cung cấp chưa rõ đã thực hiện hay chưa cần được xử lý để tránh gọi lặp có thể tính phí.
     async def retry(self, actor, song_id, job_id, request):
         return await self._enqueue(actor, song_id, request, retry_id=job_id)
 
@@ -163,6 +169,7 @@ class KaraokeProcessingService:
             fail(422, "INPUT_CHANGE_REQUIRED")
         return previous
 
+    # Lưu job cùng snapshot/hash đầu vào và cấu hình xử lý; idempotency giữ một ý định gửi lại thành cùng job.
     async def _enqueue(self, actor, song_id, request, retry_id=None, *, auto_apply=False):
         self.replayed = False
         request_hash = fingerprint({
@@ -179,7 +186,9 @@ class KaraokeProcessingService:
             self._enabled()
             origin = await self._retry_source(state, retry_id, request) if retry_id else request
             mode, source_kind = origin.mode, origin.source_kind
-            lyrics, source, reference = await self._source(state, mode, source_kind)
+            if retry_id:
+                auto_apply = (origin.provenance or {}).get("simple_auto_apply") is True
+            lyrics, source, reference = await self._source(state, mode, source_kind, transcribe_missing=auto_apply)
             initial = state.snapshot()
         await self._verified(song_id, source["path"], source["sha256"],
                              source["size_bytes"], source["duration_ms"])
@@ -310,6 +319,16 @@ class KaraokeProcessingService:
             lyrics=job.result_lyrics, quality_flags=quality_flags(job),
         )
 
+    @staticmethod
+    def _validate_result_lyrics(job, result_lyrics, provenance):
+        lyrics = Lyrics.model_validate(result_lyrics)
+        expected = job.lyrics_text_sha256
+        if not job.input_lyrics.get("lines") and (job.provenance or {}).get("simple_auto_apply"):
+            expected = provenance.get("transcribed_text_sha256")
+        if not lyrics.lines or lyrics.format_version != 2 or lyrics_hashes(result_lyrics)[0] != expected:
+            fail(422, "INVALID_PROVIDER_RESULT")
+
+    # Áp dụng kết quả đã xử lý khi đầu vào vẫn khớp; có thể trả lại kết quả của cùng thao tác đã hoàn tất.
     async def apply_result(self, actor, song_id, job_id, request):
         async with self.repository.write():
             state = await self._state(actor, song_id, lock=True)
@@ -324,9 +343,7 @@ class KaraokeProcessingService:
             fail(409, "PROCESSING_NOT_READY")
         await self._verified(song_id, candidate.result_audio_path, candidate.result_audio_sha256,
                              candidate.result_audio_size_bytes, candidate.result_duration_ms)
-        lyrics = Lyrics.model_validate(candidate.result_lyrics)
-        if lyrics.format_version != 2 or lyrics_hashes(lyrics.model_dump(mode="json"))[0] != candidate.lyrics_text_sha256:
-            fail(422, "INVALID_PROVIDER_RESULT")
+        self._validate_result_lyrics(candidate, candidate.result_lyrics, candidate.provenance or {})
         stale = False
         async with self.repository.write():
             state = await self._state(actor, song_id, lock=True)
@@ -345,6 +362,7 @@ class KaraokeProcessingService:
             fail(409, "STALE_INPUT")
         return result
 
+    # Chốt sản phẩm worker theo token thuê công việc và trạng thái job, loại kết quả từ worker đã mất quyền xử lý.
     async def finish_worker_result(self, claimed, result):
         """Finish a lease and optionally apply the verified output in the same transaction."""
         opted_in = (getattr(claimed, "provenance", None) or {}).get("simple_auto_apply") is True
@@ -365,9 +383,7 @@ class KaraokeProcessingService:
         values = {**result.values, "provenance": {
             **result.values["provenance"], "simple_auto_apply": True,
         }}
-        lyrics = Lyrics.model_validate(values["result_lyrics"])
-        if lyrics.format_version != 2 or lyrics_hashes(lyrics.model_dump(mode="json"))[0] != job.lyrics_text_sha256:
-            fail(422, "INVALID_PROVIDER_RESULT")
+        self._validate_result_lyrics(job, values["result_lyrics"], values["provenance"])
         if not await self.repository.finish(
             claimed.id, claimed.lease_token, status=result.status, result=values
         ):
@@ -375,9 +391,12 @@ class KaraokeProcessingService:
         await self._apply_locked(state, job)
         return True
 
+    # Ghi audio/lời từ kết quả vào bản nháp đang khóa và làm mất hiệu lực xác nhận duyệt cũ.
     async def _apply_locked(self, state, job):
         """Copy a verified result onto its locked, fingerprint-matched draft."""
         draft = state.draft
+        # Worker thay nguồn chính; loại âm thanh và xác nhận cặp cũ không còn hiệu lực.
+        draft.audio_layout = None
         draft.audio_path, draft.audio_sha256 = job.result_audio_path, job.result_audio_sha256
         draft.audio_size_bytes, draft.duration_ms = job.result_audio_size_bytes, job.result_duration_ms
         draft.lyrics = deepcopy(job.result_lyrics)
@@ -477,6 +496,7 @@ class KaraokeProcessingService:
         if not request.confirmed_listened or provided != expected or content_issues(draft):
             fail(422, "REVIEW_REQUIRED")
 
+    # Lưu người duyệt, thời điểm và fingerprint nội dung; sửa nội dung sau đó phải duyệt lại.
     async def confirm_review(self, actor, song_id, request):
         async with self.repository.read():
             state = await self._state(actor, song_id)

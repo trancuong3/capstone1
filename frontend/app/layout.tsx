@@ -3,10 +3,12 @@ import "@/lib/zod-config";
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import type { ReactNode } from "react";
-
+// chatbot
 import { ViReadAssistantWidget } from "@/components/assistant/viread-assistant-widget";
+
 import { NavigationFeedbackBar } from "@/components/common/navigation-feedback";
 import { PreconnectResources } from "@/components/common/preconnect-resources";
+// cấp full loại ngôn ngữ
 import { I18nProvider } from "@/components/i18n/i18n-provider";
 import { translateMessage } from "@/lib/i18n/formatter";
 import { DEFAULT_LOCALE } from "@/lib/i18n/locales";

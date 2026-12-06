@@ -484,7 +484,10 @@ function ReportCard({
             <details className="group rounded-control bg-canvas/70 px-3 py-1">
               <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm font-bold text-ink [&::-webkit-details-marker]:hidden">
                 {transcriptLabel}
-                <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted transition-transform group-open:rotate-180" />
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-muted transition-transform group-open:rotate-180"
+                />
               </summary>
               <div className="pb-2">{transcript}</div>
             </details>

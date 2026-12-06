@@ -400,9 +400,7 @@ export function SessionComplete({
             className="flex flex-col items-center justify-between gap-2.5 rounded-card border border-primary/35 bg-sky/40 px-4 py-2.5 text-center sm:flex-row sm:text-start"
             data-testid="practice-difficult-words-banner"
           >
-            <p className="text-base font-bold text-ink">
-              {tw("title")}
-            </p>
+            <p className="text-base font-bold text-ink">{tw("title")}</p>
             <ButtonLink
               className="min-h-11 px-4 py-2 shadow-sm sm:w-auto"
               data-testid="practice-difficult-words-cta"

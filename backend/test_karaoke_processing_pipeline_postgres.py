@@ -1,10 +1,12 @@
 """Worker/pipeline/ledger on real PostgreSQL; model and Storage are test doubles."""
 import asyncio
 from datetime import timedelta
+from io import BytesIO
 from pathlib import Path
 import tempfile
 import unittest
 from uuid import uuid4
+from fastapi import HTTPException, UploadFile
 
 import test_karaoke_postgres_integration as pg
 import test_karaoke_processing_service_postgres as api
@@ -18,7 +20,9 @@ from app.providers.karaoke_local_aligner_client import (
 )
 from app.providers.karaoke_stem_provider import StemArtifacts
 from app.repositories.karaoke_processing_repository import freeze
-from app.schemas.karaoke_processing import ProcessingCancel, ProcessingRetry
+from app.schemas.karaoke_processing import ProcessingCancel, ProcessingRetry, ProcessingReview
+from app.schemas.karaoke_simple_import import SimplePublishRequest
+from app.services.karaoke_simple_import_service import KaraokeSimpleImportService
 
 
 class FixtureEngine:
@@ -56,6 +60,9 @@ class FixtureEngine:
                    duration_ms=self.duration, frames=150)
         raw["units"][0]["acoustic_support"] = 0.4  # explicit review warning
         return AlignmentEvidence.model_validate(raw)
+
+    async def transcribe(self, audio, workspace, cancel):
+        return await self.align(audio, [], workspace, cancel)
 
 
 @unittest.skipUnless(pg.TEST_URL, "Requires the dedicated disposable PostgreSQL container")
@@ -133,6 +140,82 @@ class ProcessingPipelinePostgresTests(unittest.IsolatedAsyncioTestCase):
         replay = await self.proc.apply_result(self.admin, self.song_id, queued.id, self.draft_request())
         self.assertEqual(replay.revision, detail.revision)
         self.assertEqual(replay.draft.audio_sha256, detail.draft.audio_sha256)
+
+    async def test_blank_upload_resume_through_worker_review_and_child_playback(self):
+        service = KaraokeSimpleImportService(
+            self.repository, self.storage, processing_service=self.proc,
+            processing_config=self.config, worker_online_probe=lambda: True,
+        )
+        service.has_transcriber = False
+        key = uuid4()
+        options = dict(creation_request_id=key, title="Fresh vocal recording", audio_type="VOCAL_FULL",
+                       source_note="Test recording", usage_note="Classroom test",
+                       rights_confirmed=True, child_safe_confirmed=True, auto_publish=True)
+        from mutagen.id3 import ID3, TXXX
+        mp3 = BytesIO(mp3_fixture(vbr=True))
+        tag = ID3()
+        tag.add(TXXX(encoding=3, desc="fixture-id", text=str(key)))
+        tag.save(mp3)
+        def upload():
+            return UploadFile(file=BytesIO(mp3.getvalue()), filename="voice.mp3")
+
+        draft = await service.simple_import(self.admin, audio=upload(), **options)
+        self.assertTrue(draft.pending_analysis)
+        self.assertEqual(draft.lyrics_line_count, 0)
+        await service.imports.finish(self.admin, key)
+        replay = await service.simple_import(self.admin, audio=upload(), **options)
+        self.assertEqual(replay.song_id, draft.song_id)
+        self.assertEqual(replay.version_id, draft.version_id)
+        self.assertTrue(replay.processing_queued)
+        self.song_id = draft.song_id
+        job = await self.proc.get(self.admin, self.song_id, replay.processing_job_id)
+        finished = await self.process(job)
+        self.assertEqual(finished.status, "APPLIED", finished.safe_error_code)
+        updated = await service.imports.read(self.admin, key)
+        self.assertEqual(updated.lyrics_source, "LOCAL_TRANSCRIPTION")
+        self.assertGreater(updated.lyrics_line_count, 0)
+        self.assertTrue(updated.flagged_lines)
+        async with self.processing.read():
+            self.assertIn("TRANSCRIBE_LYRICS", [op.step_key for op in await self.processing.operations(job.id)])
+        with self.assertRaises(HTTPException) as blocked:
+            await service.simple_publish(self.admin, self.song_id, SimplePublishRequest(
+                expected_revision=updated.revision, draft_version_id=updated.version_id,
+                rights_confirmed=True, child_safe_confirmed=True, confirmed_listened=True))
+        self.assertEqual(blocked.exception.status_code, 422)
+        preview = await self.proc.preview_reference(self.admin, self.song_id)
+        self.assertTrue(preview.reference_audio_url)
+        reviewed = await self.proc.confirm_review(self.admin, self.song_id, ProcessingReview(
+            expected_revision=updated.revision, draft_version_id=updated.version_id,
+            content_fingerprint=updated.song.processing_review.current_content_fingerprint,
+            confirmed_listened=True, acknowledged_flag_ids=[flag.id for flag in finished.quality_flags]))
+        published = await service.simple_publish(self.admin, self.song_id, SimplePublishRequest(
+            expected_revision=reviewed.revision, draft_version_id=updated.version_id,
+            rights_confirmed=True, child_safe_confirmed=True, confirmed_listened=True))
+        playback = await self.service.playback(self.parent, self.song_id, self.child)
+        self.assertEqual(playback.lyrics.model_dump(mode="json"), published.published.lyrics.model_dump(mode="json"))
+        self.assertTrue((await service.imports.read(self.admin, key)).published)
+        again = await service.simple_import(self.admin, audio=upload(), **{**options, "creation_request_id": uuid4()})
+        self.assertEqual(again.lyrics_source, "MATCHED_RECORDING")
+        self.assertEqual(again.lyrics_line_count, updated.lyrics_line_count)
+        self.assertTrue(again.pending_analysis)
+        self.assertFalse(again.published)
+
+    async def test_concurrent_simple_uploads_share_one_draft_and_one_media_object(self):
+        from app.repositories.karaoke_repository import KaraokeRepository
+        key, objects = uuid4(), {}
+        async def send():
+            async with self.sessions() as db:
+                storage = pg.TestStorage(db)
+                storage.objects = objects
+                service = KaraokeSimpleImportService(KaraokeRepository(db), storage, worker_online_probe=lambda: False)
+                return await service.simple_import(self.admin, creation_request_id=key,
+                    audio=UploadFile(file=BytesIO(mp3_fixture()), filename="same.mp3"),
+                    lyrics_text="bé hát", auto_transcribe=False, enable_background_processing=False)
+
+        first, second = await asyncio.gather(send(), send())
+        self.assertEqual((first.song_id, first.version_id), (second.song_id, second.version_id))
+        self.assertEqual(len(objects), 1)
+        self.assertIn(str(first.version_id), next(iter(objects)))
 
     async def test_cancel_retry_reuses_completed_artifacts_and_remaps_warning_ids(self):
         first = await self.process()

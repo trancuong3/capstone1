@@ -23,6 +23,7 @@ def clean_text(value: str) -> str:
     return value
 
 
+# Hợp đồng một câu lời, gồm ID ổn định, văn bản và mốc thời gian có thể còn thiếu ở bản nháp.
 class LyricLine(Contract):
     id: UUID
     text: str = Field(min_length=1, max_length=300)
@@ -38,18 +39,22 @@ class LyricLine(Contract):
         return value
 
 
+# Đơn vị một tiếng dùng để tô lời và chấm; mốc chưa xác định được phép null ở bước biên tập.
 class Syllable(LyricLine):
     """A sung unit, including punctuation; never a server-guessed beat."""
 
 
+# Câu có các tiếng kèm timing_basis để phân biệt timing theo câu với mốc ước lượng.
 class SyllableLine(LyricLine):
     syllables: list[Syllable] | None = Field(default=None, max_length=150)
+    timing_basis: Literal["line", "estimated"] | None = None
 
 
 def canonical_lyric_text(value: str) -> str:
     return " ".join(unicodedata.normalize("NFC", value).split())
 
 
+# Hợp đồng lời v1/v2, kiểm tra ID duy nhất và giới hạn dữ liệu trước khi vào nghiệp vụ.
 class Lyrics(Contract):
     format_version: Literal[1, 2] = 1
     lines: list[SyllableLine] = Field(default_factory=list, max_length=300)
@@ -91,12 +96,15 @@ class Lyrics(Contract):
     def serialize_version(self, handler):
         # Do not add a v2 field to existing v1 JSON when saving a draft.
         result = handler(self)
-        if self.format_version == 1:
-            for line in result.get("lines", []):
+        for line in result.get("lines", []):
+            if line.get("timing_basis") is None:
+                line.pop("timing_basis", None)
+            if self.format_version == 1:
                 line.pop("syllables", None)
         return result
 
 
+# Thông tin bài được chuẩn hóa và kiểm tra khoảng lớp phù hợp học sinh tiểu học.
 class Metadata(Contract):
     title: str = Field(default="", max_length=200)
     author: str = Field(default="", max_length=200)
@@ -117,16 +125,28 @@ class Metadata(Contract):
         return self
 
 
+AudioRole = Literal["VOCAL_GUIDE", "INSTRUMENTAL"]
+AudioLayout = Literal["VOCAL_GUIDE", "INSTRUMENTAL", "PAIR", "PAIR_REVIEWED"]
+
+
 class SongCreate(Metadata):
     creation_request_id: UUID | None = None
 
 
+# Client phải gửi revision đã đọc để server nhận biết thao tác đang dựa trên bản cũ.
 class RevisionRequest(Contract):
     expected_revision: StrictInt = Field(ge=1)
 
 
+# Ngoài revision, chỉ rõ draft_version_id để thao tác không áp dụng nhầm một bản nháp mới.
 class DraftRequest(RevisionRequest):
     draft_version_id: UUID
+
+
+# Hai xác nhận độc lập: nghe nguồn chính và đối chiếu timing của nguồn thứ hai.
+class PublishRequest(DraftRequest):
+    confirmed_listened: StrictBool = False
+    confirmed_shared_timing: StrictBool = False
 
 
 class DraftWrite(Metadata, DraftRequest):
@@ -144,6 +164,7 @@ class VersionRead(Metadata):
     has_audio: bool
     has_cover: bool
     audio_sha256: str | None = None
+    audio_layout: AudioLayout | None = None
     has_reference_audio: bool = False
     reference_audio_sha256: str | None = None
     duration_ms: int | None
@@ -281,6 +302,9 @@ class DraftPreview(Contract):
     author: str
     duration_ms: int
     audio_url: str
+    audio_role: AudioRole | None = None
+    guide_url: str | None = None
+    guide_duration_ms: int | None = None
     audio_url_expires_at: datetime
     cover_url: str | None
     lyrics: Lyrics
@@ -303,6 +327,9 @@ class Playback(Contract):
     author: str
     duration_ms: int
     audio_url: str
+    audio_role: AudioRole | None = None
+    guide_url: str | None = None
+    guide_duration_ms: int | None = None
     audio_url_expires_at: datetime
     cover_url: str | None
     lyrics: TimedLyrics

@@ -26,6 +26,7 @@ interface LiveWordSrLabels {
   processing: string;
 }
 
+/** Tô từng tiếng bằng ID dùng chung với bộ chấm để tiếng lặp trong lời không bị gán nhầm trạng thái. */
 function renderMarkedTokens(
   text: string,
   unitId: string,

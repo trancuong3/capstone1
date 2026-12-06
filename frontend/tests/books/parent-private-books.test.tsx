@@ -197,6 +197,42 @@ afterEach(() => {
 });
 
 describe("Parent Private Books UI (Sách của tôi)", () => {
+  it("uses the server identity during auth hydration and avoids idle OCR health requests", async () => {
+    const book = makeBookSummary({
+      title: "Sách sẵn sàng",
+      readable_for_children: true,
+      pending_submission_count: 0,
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/books/my-books/paged") {
+        return Response.json({ items: [book], total: 1, limit: 9, offset: 0 });
+      }
+      throw new Error(`Unexpected fetch ${url.pathname}`);
+    });
+    const initializing: AuthRuntimeState = {
+      ...makeAuthRuntime("parent-a"),
+      initialUserId: "parent-a",
+      session: null,
+      status: "initializing",
+    };
+    const content = (runtime: AuthRuntimeState) => (
+      <AuthRuntimeContext.Provider value={runtime}>
+        <AppServicesProvider>
+          <ParentMyBooksScreen />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>
+    );
+    const view = render(content(initializing));
+    await screen.findByText(book.title);
+    view.rerender(content(makeAuthRuntime("parent-a")));
+    await waitFor(() => expect(apiFetchFixture).toHaveBeenCalledTimes(1));
+    expect(new URL(String(apiFetchFixture.mock.calls[0][0])).pathname).toBe(
+      "/books/my-books/paged",
+    );
+    expect(screen.queryByTestId("vietnamese-readability-badge")).toBeNull();
+  });
+
   it("creates a private book and clears cached private books immediately on account switch", async () => {
     const parentABooks = [makeBookSummary({ title: "Sách Bí Mật Nhà An" })];
     const parentBBooks = [
@@ -437,14 +473,14 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     expect(screen.getByText("Cần Admin duyệt")).toBeInTheDocument();
 
     // 2. Send exact snapshot to Admin
-    await user.click(screen.getByRole("button", { name: /Gửi Admin xem xét/ }));
+    await user.click(
+      screen.getByRole("button", { name: /Nhờ ViRead xem xét/ }),
+    );
     await user.type(
       screen.getByLabelText("Lời nhắn cho Admin"),
       "Truyện cổ tích lớp 2 an toàn.",
     );
-    await user.click(
-      screen.getByRole("button", { name: /Xác nhận gửi Admin/ }),
-    );
+    await user.click(screen.getByRole("button", { name: /Gửi yêu cầu/ }));
 
     await waitFor(() => {
       expect(postedCalls[0]).toEqual({
@@ -584,9 +620,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     // 1. Edit book -> shows full re-check warning -> saves -> resets readable status
     await user.click(screen.getByRole("button", { name: "Sửa sách test tạo" }));
     expect(
-      screen.getByText(
-        /toàn bộ các trang của sách sẽ phải kiểm tra lại từ đầu/,
-      ),
+      screen.getByText(/kiểm tra lại tất cả các trang/),
     ).toBeInTheDocument();
     const titleInput = screen.getByLabelText("Tên sách chỉnh sửa");
     await user.clear(titleInput);
@@ -606,9 +640,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
       await screen.findByText("Truyện Mèo Con Sửa Lại"),
     ).toBeInTheDocument();
     expect(screen.getByText("Chưa sẵn sàng đọc")).toBeInTheDocument();
-    expect(
-      screen.getByText(/đã được đưa về kiểm tra lại từ đầu/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Đang kiểm tra lại/)).toBeInTheDocument();
 
     // 2. Delete book -> inline confirm says no re-check -> deletes immediately
     await user.click(
@@ -998,7 +1030,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
       await screen.findByText("Quá trình kiểm tra gặp sự cố kỹ thuật."),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("Trang cần Admin xem xét trước khi thêm vào sách."),
+      screen.queryByText("Trang này cần được xem xét trước khi thêm vào sách."),
     ).not.toBeInTheDocument();
 
     const noticeTitle = screen.getByText(
@@ -1012,8 +1044,8 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     );
 
     expect(screen.getByText("Chờ bước trước hoàn tất")).toBeInTheDocument();
-    expect(screen.queryByText("Đang xếp hàng chờ OCR")).not.toBeInTheDocument();
-    expect(screen.getByText(/ALL_PROVIDERS_FAILED/)).toBeInTheDocument();
+    expect(screen.queryByText("Đang xếp hàng chờ")).not.toBeInTheDocument();
+    expect(screen.queryByText(/ALL_PROVIDERS_FAILED/)).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /Thử lại kiểm tra/ }),
     ).toBeEnabled();
@@ -1512,10 +1544,10 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     expect(screen.getByTestId("avatar-notification-dot")).toBeInTheDocument();
 
     // 3) Escalate sub2 to Admin -> PENDING_ADMIN bumps updated_at; BOTH alerts are now handled -> red dot clears WITHOUT opening drawer!
-    await user.click(screen.getByRole("button", { name: "Gửi Admin xem xét" }));
     await user.click(
-      screen.getByRole("button", { name: "Xác nhận gửi Admin" }),
+      screen.getByRole("button", { name: "Nhờ ViRead xem xét" }),
     );
+    await user.click(screen.getByRole("button", { name: "Gửi yêu cầu" }));
     await waitFor(() =>
       expect(
         screen.queryByTestId("avatar-notification-dot"),
@@ -2330,7 +2362,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
 
     expect(batchRetryCalls).toBe(1);
     expect(
-      await screen.findByText(/Đã xếp hàng thử lại 1 trang lỗi.*45 giây/),
+      await screen.findByText(/Đã gửi kiểm tra lại 1 trang.*45 giây/),
     ).toBeInTheDocument();
 
     // 429 OCR_QUEUE_FULL during upload renders friendly localized message
@@ -2345,7 +2377,7 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
       screen.getByRole("button", { name: /Tải lên & kiểm tra/ }),
     );
     expect(
-      await screen.findByText(/Hàng chờ OCR đang đầy.*30 giây/),
+      await screen.findByText(/Có nhiều trang đang chờ.*30 giây/),
     ).toBeInTheDocument();
   });
 

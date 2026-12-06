@@ -28,6 +28,7 @@ ALTER TABLE public.karaoke_song_versions ADD COLUMN reference_audio_size_bytes I
 
 ALTER TABLE public.karaoke_song_versions ADD COLUMN reference_duration_ms INTEGER;
 
+-- Job nền lưu snapshot, lease và kết quả; worker chỉ áp dụng khi phiên bản đầu vào vẫn khớp.
 CREATE TABLE karaoke_processing_jobs (
 	id UUID NOT NULL,
 	song_id UUID NOT NULL,
@@ -100,6 +101,7 @@ CREATE TABLE karaoke_processing_jobs (
 	FOREIGN KEY(retry_of_job_id) REFERENCES karaoke_processing_jobs (id) ON DELETE RESTRICT
 );
 
+-- Lưu từng thao tác mô hình/nhà cung cấp để phục hồi và tránh gọi lại bước đã hoàn tất hoặc chưa rõ kết quả.
 CREATE TABLE karaoke_processing_operations (
 	id UUID NOT NULL,
 	job_id UUID NOT NULL,
@@ -152,6 +154,7 @@ CREATE INDEX karaoke_job_quota_idx ON karaoke_processing_jobs (quota_day, create
 
 CREATE UNIQUE INDEX karaoke_one_outstanding_job_idx ON karaoke_processing_jobs (draft_version_id) WHERE status IN ('QUEUED','RUNNING','READY','NEEDS_REVIEW');
 
+-- Job và nhật ký chỉ cho service_role truy cập trực tiếp; quyền admin của người dùng được backend kiểm tra riêng.
 ALTER TABLE public.karaoke_processing_jobs ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON public.karaoke_processing_jobs FROM PUBLIC, anon, authenticated;

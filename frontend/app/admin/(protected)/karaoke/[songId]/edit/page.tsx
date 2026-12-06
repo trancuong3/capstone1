@@ -5,6 +5,7 @@ import { KaraokeWorkspaceScreen } from "@/components/admin/karaoke/karaoke-works
 import { translateMessage } from "@/lib/i18n/formatter";
 import { getServerAdminI18n } from "@/lib/i18n/server";
 
+/** Tạo metadata trang theo ngôn ngữ hiện tại, dùng từ điển dự phòng khi thiếu bản dịch. */
 export async function generateMetadata(): Promise<Metadata> {
   const { locale, messages, fallbackMessages } = await getServerAdminI18n();
   return {
@@ -19,6 +20,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+/** Kiểm tra ID bài và mở workspace riêng theo songId để không giữ trạng thái của bài trước. */
 export default async function Page({
   params,
   searchParams,

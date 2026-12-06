@@ -16,7 +16,7 @@ from app.schemas.karaoke import (
     MelodyProfileRead, Playback, SongCard, SongList,
     ValidationIssue, ValidationRead, VersionRead, MAX_AUDIO_BYTES, MAX_COVER_BYTES,
 )
-from app.services.karaoke_media_service import inspect_audio, normalize_cover, read_upload
+from app.services.karaoke_media_service import AudioMetadata, extract_mp3_metadata, inspect_audio, normalize_cover, read_upload
 from app.services.karaoke_storage_service import KaraokeStorage, URL_TTL
 from app.services.karaoke_lyrics import clear_timings, timing_issues
 from app.services.difficult_words_service import (
@@ -36,6 +36,8 @@ ASSETS = ("audio_path", "cover_path", "audio_sha256", "timed_audio_sha256",
           "requires_processing_review", "origin_job_id")
 
 
+# Kiểm tra điều kiện nội dung trước khi xuất bản: audio, thông tin nguồn, lời và mốc thời gian.
+# Lời phải gắn với SHA-256 của đúng audio đã căn để tránh dùng timing của một tệp khác.
 def content_issues(version, *, require_binding=True):
     issues = []
     def issue(code, field, line_id=None):
@@ -54,6 +56,7 @@ def content_issues(version, *, require_binding=True):
     if not lyrics.lines:
         issue("LYRICS_REQUIRED", "lyrics")
     issues.extend(timing_issues(lyrics, version.duration_ms))
+    # Timing chỉ có giá trị với đúng tệp audio đã được căn.
     if require_binding and version.audio_sha256 != version.timed_audio_sha256:
         issue("TIMING_AUDIO_MISMATCH", "lyrics")
     return issues
@@ -117,6 +120,8 @@ def _match_song_difficult_words(lyrics, difficult_words: list[str]) -> list[str]
     return matched
 
 
+# Tầng nghiệp vụ karaoke: phân quyền, quản lý bản nháp/xuất bản và phối hợp database với Storage.
+# Router không tự quyết định quyền hoặc trạng thái bài; các quy tắc tập trung tại service.
 class KaraokeService:
     def __init__(self, repository: KaraokeRepository, storage=None):
         self.repository = repository
@@ -127,11 +132,14 @@ class KaraokeService:
         self.processing = (KaraokeProcessingRepository(repository.db)
                            if hasattr(repository, "db") else None)
 
+    # Chỉ chấp nhận hồ sơ đang hoạt động và có đúng vai trò được yêu cầu.
     async def _actor(self, actor_id, role):
         actor = await self.repository.actor(actor_id)
         if actor != (role, 1):
             raise HTTPException(403, "Karaoke access denied")
 
+    # Xác nhận quyền parent rồi tìm lớp của trẻ thuộc parent đó.
+    # Không tìm thấy hoặc không sở hữu trả 404 để không tiết lộ hồ sơ trẻ khác.
     async def _grade(self, actor_id, child_id):
         await self._actor(actor_id, "parent")
         grade = await self.repository.child_grade(actor_id, child_id)
@@ -139,8 +147,12 @@ class KaraokeService:
             raise HTTPException(404, "Karaoke child profile not found")
         return grade
 
-    async def _state(self, song_id, request=None, *, lock=False):
-        state = await self.repository.state(song_id, lock=lock)
+    # Đọc trạng thái bài và đối chiếu revision/bản nháp của client trước khi sửa.
+    # Trả 409 khi dữ liệu đã đổi để tránh ghi đè thay đổi của một phiên khác.
+    async def _state(self, song_id, request=None, *, lock=False, published_only=False, allow_legacy_layout=False):
+        state = await self.repository.state(
+            song_id, lock=lock, published_only=published_only, allow_legacy_layout=allow_legacy_layout,
+        )
         if state is None:
             raise HTTPException(404, "Karaoke song not found")
         if request is not None:
@@ -161,6 +173,7 @@ class KaraokeService:
             id=version.id, version_no=version.version_no, state=version.state,
             has_audio=bool(version.audio_path), has_cover=bool(version.cover_path),
             audio_sha256=version.audio_sha256,
+            audio_layout=getattr(version, "audio_layout", None),
             has_reference_audio=bool(getattr(version, "reference_audio_path", None)),
             reference_audio_sha256=getattr(version, "reference_audio_sha256", None),
             duration_ms=version.duration_ms, audio_size_bytes=version.audio_size_bytes,
@@ -231,6 +244,7 @@ class KaraokeService:
             created_at=state.song.created_at, updated_at=state.song.updated_at,
         )
 
+    # Tạo bài và phiên bản nháp trong giao dịch ghi, có xử lý khóa yêu cầu tạo để tránh lặp bài.
     async def create(self, actor_id, payload):
         self.creation_replayed = False
         async with self.repository.write():
@@ -258,7 +272,7 @@ class KaraokeService:
     async def detail(self, actor_id, song_id):
         async with self.repository.read():
             await self._actor(actor_id, "admin")
-            return await self._detail(await self._state(song_id))
+            return await self._detail(await self._state(song_id, allow_legacy_layout=True))
 
     async def admin_list(self, actor_id, *, search="", status=None, limit=12, offset=0):
         async with self.repository.read():
@@ -276,6 +290,7 @@ class KaraokeService:
             return AdminList(items=items,
                              total=total, limit=limit, offset=offset)
 
+    # Tạo hoặc lấy bản nháp chỉnh sửa, giữ phiên bản đã xuất bản cho người dùng đang hát.
     async def draft(self, actor_id, song_id, payload):
         async with self.repository.write():
             await self._actor(actor_id, "admin")
@@ -284,6 +299,8 @@ class KaraokeService:
                 if state.published is None:
                     raise HTTPException(409, "Karaoke published version is missing")
                 values = {key: deepcopy(getattr(state.published, key)) for key in (*META, *ASSETS)}
+                layout = getattr(state.published, "audio_layout", None)
+                values["audio_layout"] = "PAIR" if layout == "PAIR_REVIEWED" else layout
                 values["requires_processing_review"] = bool(values["requires_processing_review"])
                 state.draft = await self.repository.add_draft(
                     song_id, actor_id, await self.repository.next_version(song_id), values,
@@ -293,6 +310,7 @@ class KaraokeService:
             result = await self._detail(state)
         return result
 
+    # Lưu metadata và lời theo revision; thay nội dung làm mất hiệu lực phần xử lý/duyệt liên quan.
     async def save(self, actor_id, song_id, payload):
         async with self.repository.write():
             await self._actor(actor_id, "admin")
@@ -314,6 +332,7 @@ class KaraokeService:
             result = await self._detail(state)
         return result
 
+    # Chụp dữ liệu scalar của ORM và kết thúc giao dịch đọc trước khi gọi dịch vụ media bên ngoài.
     async def _admin_snapshot(self, actor_id, song_id, payload=None):
         async with self.repository.read():
             await self._actor(actor_id, "admin")
@@ -325,6 +344,7 @@ class KaraokeService:
         if version.cover_path:
             await run_in_threadpool(self.storage.verify, version.cover_path, song_id)
 
+    # Tổng hợp lỗi nội dung cùng khả năng truy cập media để admin biết mục cần sửa trước khi xuất bản.
     async def validation(self, actor_id, song_id):
         state = await self._admin_snapshot(actor_id, song_id)
         if state.draft is None:
@@ -344,6 +364,8 @@ class KaraokeService:
         return ValidationRead(valid=not issues, revision=state.song.revision,
                               draft_version_id=state.draft.id, issues=issues)
 
+    # Khóa và kiểm tra bản nháp, timing cùng nội dung đã duyệt rồi chuyển sang phiên bản xuất bản.
+    # Thao tác đổi trạng thái và tăng revision nằm trong giao dịch để tránh xuất bản dở dang.
     async def publish(self, actor_id, song_id, payload):
         initial = await self._admin_snapshot(actor_id, song_id, payload)
         async with self.repository.read():
@@ -351,6 +373,16 @@ class KaraokeService:
             current = await self._state(song_id, payload)
             if await self._publication_issues(current):
                 raise HTTPException(422, "Karaoke processing review is required")
+            # Wizard cũ đã ghi xác nhận gắn với fingerprint. Các bản nháp khác phải xác nhận ở lần xuất bản.
+            if not getattr(payload, "confirmed_listened", False) and not reviewed_current(current.draft):
+                raise HTTPException(422, "Karaoke listening review is required")
+        layout = getattr(initial.draft, "audio_layout", None)
+        shared = getattr(payload, "confirmed_shared_timing", False)
+        if shared:
+            if layout != "PAIR" or timing_issues(Lyrics.model_validate(initial.draft.lyrics), initial.draft.reference_duration_ms):
+                raise HTTPException(422, "Karaoke guide timing is invalid")
+            await run_in_threadpool(self.storage.verify, initial.draft.reference_audio_path, song_id,
+                                    initial.draft.reference_audio_size_bytes)
         if content_issues(initial.draft):
             raise HTTPException(422, "Karaoke draft is not ready to publish")
         await self._media_available(song_id, initial.draft)
@@ -361,6 +393,8 @@ class KaraokeService:
                 raise HTTPException(422, "Karaoke draft is not ready to publish")
             if state.published:
                 state.published.state = "SUPERSEDED"
+            if shared:
+                state.draft.audio_layout = "PAIR_REVIEWED"
             state.draft.state = "PUBLISHED"
             state.draft.published_at = state.draft.updated_at = utcnow()
             state.song.status = "PUBLISHED"
@@ -397,46 +431,105 @@ class KaraokeService:
             # cannot prove it unreferenced. Never delete somebody's published audio.
             logger.warning("karaoke_orphan_reference_check_failed")
 
-    async def upload(self, actor_id, song_id, payload, file, *, cover=False, reference=False):
+    @staticmethod
+    def _fill_audio_tags(draft, tags, audio):
+        # ID3 chỉ gợi ý vào trường trống. Lời USLT chưa có mốc cần được admin tự căn.
+        draft.title = draft.title or tags["title"]
+        draft.author = draft.author or tags["author"]
+        if draft.lyrics.get("lines"):
+            return
+        if tags["synced_lyrics"]:
+            draft.lyrics = tags["synced_lyrics"]
+            if not timing_issues(Lyrics.model_validate(draft.lyrics), draft.duration_ms):
+                draft.timed_audio_sha256 = audio.sha256
+        elif tags["unsynced_lyrics"]:
+            lines = [{"id": uuid4(), "text": line.strip()} for line in tags["unsynced_lyrics"].splitlines() if line.strip()]
+            try:
+                draft.lyrics = Lyrics.model_validate({"lines": lines}).model_dump(mode="json")
+            except ValidationError:
+                # Bỏ gợi ý ID3 quá giới hạn; audio hợp lệ vẫn có thể lưu để admin nhập lời.
+                logger.info("karaoke_embedded_lyrics_out_of_bounds")
+
+    # Kiểm tra quyền/revision trước, kiểm tra tệp và upload ngoài giao dịch ghi dài.
+    # Khi gắn tệp thất bại sẽ dọn object mới; thay audio xóa timing cũ vì không còn cùng bản thu.
+    async def upload(self, actor_id, song_id, payload, file, *, cover=False, reference=False, audio_role=None):
         try:
-            await self._admin_snapshot(actor_id, song_id, payload)
+            initial = await self._admin_snapshot(actor_id, song_id, payload)
+            if not (cover or reference or audio_role) and getattr(initial.draft, "audio_layout", None):
+                raise HTTPException(422, "Karaoke audio role is required for this draft")
             data = await read_upload(file, MAX_COVER_BYTES if cover else MAX_AUDIO_BYTES)
         finally:
             await file.close()
+        tags = None
         if cover:
             data = await run_in_threadpool(normalize_cover, data)
             suffix, kind, content_type = "webp", "covers", "image/webp"
             audio = None
         else:
-            audio = await run_in_threadpool(inspect_audio, data)
+            if audio_role:
+                if audio_role not in ("VOCAL_GUIDE", "INSTRUMENTAL"):
+                    raise HTTPException(422, "Invalid karaoke audio role")
+                tags = await run_in_threadpool(extract_mp3_metadata, data, file.filename or "")
+                audio = AudioMetadata(tags["duration_ms"], tags["size_bytes"], tags["sha256"])
+            else:
+                audio = await run_in_threadpool(inspect_audio, data)
             suffix, kind, content_type = "mp3", "audio", "audio/mpeg"
         path = f"songs/{song_id}/versions/{payload.draft_version_id}/{kind}/{uuid4()}.{suffix}"
+        # Ảnh ID3 đã qua normalize_cover; giữ nguyên ảnh admin đã chọn. Dọn cả hai object nếu lỗi.
+        embedded_cover = tags["cover_bytes"] if tags and not initial.draft.cover_path else None
+        cover_path = (f"songs/{song_id}/versions/{payload.draft_version_id}/covers/{uuid4()}.webp"
+                      if embedded_cover else None)
         try:
             await run_in_threadpool(self.storage.upload, path, song_id, data, content_type)
+            if cover_path:
+                await run_in_threadpool(self.storage.upload, cover_path, song_id, embedded_cover, "image/webp")
             async with self.repository.write():
                 await self._actor(actor_id, "admin")
                 state = await self._state(song_id, payload, lock=True)
                 await self._invalidate(state)
+                if cover_path:
+                    state.draft.cover_path = cover_path
                 if cover:
                     state.draft.cover_path = path
-                elif reference:
+                elif reference or (audio_role == "VOCAL_GUIDE" and
+                                   getattr(state.draft, "audio_layout", None) in ("INSTRUMENTAL", "PAIR")):
+                    # Nhạc nền là trục timing chính. Thay giọng mẫu không xóa timing của nền.
+                    if audio_role:
+                        state.draft.audio_layout = "PAIR"
+                    elif getattr(state.draft, "audio_layout", None) == "PAIR":
+                        state.draft.audio_layout = "INSTRUMENTAL"
                     state.draft.reference_audio_path = path
                     state.draft.reference_audio_sha256 = audio.sha256
                     state.draft.reference_audio_size_bytes = audio.size_bytes
                     state.draft.reference_duration_ms = audio.duration_ms
                 else:
+                    draft = state.draft
+                    layout = getattr(draft, "audio_layout", None)
+                    if audio_role == "INSTRUMENTAL" and layout == "VOCAL_GUIDE":
+                        # Thêm nền sau giọng mẫu: giữ bản mẫu và bắt đầu căn lại trên nền.
+                        draft.reference_audio_path = draft.audio_path
+                        draft.reference_audio_sha256 = draft.audio_sha256
+                        draft.reference_audio_size_bytes = draft.audio_size_bytes
+                        draft.reference_duration_ms = draft.duration_ms
+                    draft.audio_layout = ("PAIR" if audio_role == "INSTRUMENTAL" and
+                                          layout in ("VOCAL_GUIDE", "PAIR") else audio_role)
+                    first_audio = not draft.audio_path
                     state.draft.audio_path = path
                     state.draft.audio_sha256 = audio.sha256
                     state.draft.audio_size_bytes = audio.size_bytes
                     state.draft.duration_ms = audio.duration_ms
                     state.draft.timed_audio_sha256 = None
                     state.draft.lyrics = clear_timings(state.draft.lyrics)
+                    if tags and first_audio:
+                        self._fill_audio_tags(draft, tags, audio)
                 state.draft.updated_at = utcnow()
                 await self.repository.bump(state.song, payload.expected_revision)
                 result = await self._detail(state)
             return result
         except BaseException:
             await self._cleanup(path, song_id)
+            if cover_path:
+                await self._cleanup(cover_path, song_id)
             raise
 
     async def delete_reference(self, actor_id, song_id, payload):
@@ -445,6 +538,8 @@ class KaraokeService:
             state = await self._state(song_id, payload, lock=True)
             if state.draft.reference_audio_path:
                 await self._invalidate(state)
+                if getattr(state.draft, "audio_layout", None) == "PAIR":
+                    state.draft.audio_layout = "INSTRUMENTAL"
                 for field in ("reference_audio_path", "reference_audio_sha256",
                               "reference_audio_size_bytes", "reference_duration_ms"):
                     setattr(state.draft, field, None)
@@ -473,6 +568,8 @@ class KaraokeService:
         except ValidationError:
             return None
 
+    # Tạo URL ký có thời hạn tại lúc cần phát, database chỉ giữ đường dẫn object.
+    # Trả kèm hạn URL để client biết khi nào cần xin nguồn phát mới.
     async def _media_dto(self, song_id, version, *, melody_profile=None):
         await self._media_available(song_id, version)
         # Expiry is conservative: start the clock before asking Storage to sign.
@@ -480,7 +577,22 @@ class KaraokeService:
         audio_url = await run_in_threadpool(self.storage.sign, version.audio_path, song_id)
         cover_url = (await run_in_threadpool(self.storage.sign, version.cover_path, song_id)
                      if version.cover_path else None)
-        return dict(song_id=song_id, version_id=version.id, title=version.title,
+        layout = getattr(version, "audio_layout", None)
+        role = "INSTRUMENTAL" if layout in ("PAIR", "PAIR_REVIEWED") else layout
+        guide_url = None
+        # Chỉ cấp URL giọng mẫu phụ cho admin đang duyệt hoặc cho trẻ khi cả hai bản đã khớp lời.
+        if layout == "PAIR_REVIEWED" or (layout == "PAIR" and version.state == "DRAFT"):
+            try:
+                await run_in_threadpool(self.storage.verify, version.reference_audio_path, song_id,
+                                        version.reference_audio_size_bytes)
+                guide_url = await run_in_threadpool(self.storage.sign, version.reference_audio_path, song_id)
+            except HTTPException as exc:
+                # Một object phụ lỗi vẫn cho phép nghe và căn trên nguồn chính đã xác thực.
+                if exc.status_code != 503:
+                    raise
+                logger.warning("karaoke_guide_preview_unavailable")
+        return dict(audio_role=role, guide_url=guide_url, guide_duration_ms=version.reference_duration_ms if guide_url else None,
+                    song_id=song_id, version_id=version.id, title=version.title,
                     author=version.author, duration_ms=version.duration_ms,
                     audio_url=audio_url, audio_url_expires_at=expires,
                     cover_url=cover_url, lyrics=version.lyrics,
@@ -489,7 +601,7 @@ class KaraokeService:
     async def preview(self, actor_id, song_id):
         async with self.repository.read():
             await self._actor(actor_id, "admin")
-            state = await self._state(song_id)
+            state = await self._state(song_id, allow_legacy_layout=True)
             if state.draft is None:
                 raise HTTPException(409, "Karaoke draft is missing")
             if not state.draft.audio_path:
@@ -521,6 +633,7 @@ class KaraokeService:
         except Exception:
             return []
 
+    # Lọc bài đã xuất bản theo lớp và quyền sở hữu trẻ; có thể ưu tiên bài chứa từ trẻ cần luyện.
     async def catalog(self, actor_id, child_id, *, search="", limit=12, offset=0):
         async with self.repository.read():
             grade = await self._grade(actor_id, child_id)
@@ -570,10 +683,12 @@ class KaraokeService:
             offset=offset,
         )
 
+    # Xác nhận trẻ, trạng thái bài và phiên bản được yêu cầu trước khi cấp lời cùng URL phát.
+    # Phiên bản thay đổi được báo rõ để client tải lại thay vì hát với lời/audio lệch nhau.
     async def playback(self, actor_id, song_id, child_id, expected_version_id=None):
         async with self.repository.read():
             grade = await self._grade(actor_id, child_id)
-            state = await self._state(song_id)
+            state = await self._state(song_id, published_only=True)
             version = state.published
             if (state.song.status != "PUBLISHED" or version is None
                     or version.state != "PUBLISHED" or not version.min_grade <= grade <= version.max_grade):
@@ -595,6 +710,9 @@ class KaraokeService:
             if target_version is None:
                 raise HTTPException(404, "Karaoke song version not found")
             version_id = target_version.id
+            revision = state.song.revision
+            # Chỉ chấm theo guide đã được đối chiếu với timeline; giữ hợp đồng cho dữ liệu cũ.
+            reference_allowed = getattr(target_version, "audio_layout", None) in (None, "PAIR_REVIEWED")
             ref_path = getattr(target_version, "reference_audio_path", None)
             ref_size = getattr(target_version, "reference_audio_size_bytes", None)
             audio_path = getattr(target_version, "audio_path", None)
@@ -602,7 +720,9 @@ class KaraokeService:
             duration_ms = getattr(target_version, "duration_ms", None)
             lyrics_json = deepcopy(target_version.lyrics)
             origin_job_id = getattr(target_version, "origin_job_id", None)
-            if not ref_path and origin_job_id and hasattr(self.repository, "db"):
+            if not reference_allowed:
+                ref_path = None
+            if reference_allowed and not ref_path and origin_job_id and hasattr(self.repository, "db"):
                 from sqlalchemy import select
                 from app.models.karaoke_processing import KaraokeProcessingJob
 
@@ -660,11 +780,15 @@ class KaraokeService:
         persisted = False
         storage_ready = True
         if raw_profile is not None:
-            if hasattr(self.repository, "db"):
-                from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
+            async with self.repository.write():
+                await self._actor(actor_id, "admin")
+                state = await self._state(song_id, lock=True)
+                target = state.published or state.draft
+                if state.song.revision != revision or target is None or target.id != version_id:
+                    raise HTTPException(409, "Karaoke version changed during melody extraction")
+                if hasattr(self.repository, "db"):
+                    from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
 
-                async with self.repository.write():
-                    await self._actor(actor_id, "admin")
                     practice_repo = KaraokePracticeRepository(self.repository.db)
                     storage_ready = await practice_repo.is_storage_ready()
                     payload_json = build_musical_profile_payload(
@@ -682,15 +806,9 @@ class KaraokeService:
                         )
                     col_saved = await practice_repo.save_version_melody_profile(version_id, raw_profile)
                     persisted = persisted or col_saved
-            else:
-                # In-memory test double path
-                async with self.repository.write():
-                    await self._actor(actor_id, "admin")
-                    state = await self._state(song_id, lock=True)
-                    target = state.published or state.draft
-                    if target is not None:
-                        setattr(target, "melody_profile", raw_profile)
-                        persisted = True
+                else:
+                    target.melody_profile = raw_profile
+                    persisted = True
 
         return MelodyExtractResponse(
             song_id=song_id,

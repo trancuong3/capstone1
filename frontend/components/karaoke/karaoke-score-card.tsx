@@ -218,6 +218,10 @@ function PillarRow({
   );
 }
 
+/**
+ * Hiển thị kết quả lời hát và các thành phần âm nhạc đủ dữ liệu để chấm.
+ * Tách số tiếng chưa đánh giá khỏi đúng/sai/bỏ qua để không biến thiếu dữ liệu thành lỗi của bé.
+ */
 export function KaraokeScoreCard({
   score,
   proScore = null,

@@ -209,6 +209,7 @@ def _build_monotonic_timed_lines(
                     "start_ms": start_ms,
                     "end_ms": end_ms,
                     "syllables": syllables,
+                    "timing_basis": "line",
                 }
             )
         if all_fit and v2_lines:
@@ -412,6 +413,8 @@ def _extract_text_frame(tags, frame_id: str) -> str:
     return _strip_control_chars(joined)[:200]
 
 
+# Đọc MP3 để lấy thời lượng, thông tin bài, lời nhúng và ảnh bìa nếu có.
+# Metadata chỉ là dữ liệu đầu vào, lời và timing vẫn cần kiểm tra trước khi xuất bản.
 def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
     """Validate MP3 bytes and safely extract ID3v2 title, author, cover, and lyrics."""
     audio = inspect_audio(data)
@@ -521,9 +524,18 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
     }
 
 
+# Đọc upload theo từng phần và chặn tệp vượt giới hạn trước khi xử lý tiếp.
 async def read_upload(file: UploadFile, maximum: int) -> bytes:
     chunks, size = [], 0
     try:
+        if maximum == MAX_AUDIO_BYTES and file.content_type and file.content_type.split(";")[0].lower() not in {
+            "audio/mpeg", "audio/mp3", "audio/x-mp3", "audio/x-mpeg", "application/octet-stream",
+        }:
+            raise HTTPException(415, "Karaoke audio MIME type is invalid")
+        if maximum == MAX_COVER_BYTES and file.content_type and file.content_type.split(";")[0].lower() not in {
+            "image/jpeg", "image/png", "image/webp", "application/octet-stream",
+        }:
+            raise HTTPException(415, "Karaoke cover MIME type is invalid")
         while block := await file.read(min(64 * 1024, maximum + 1 - size)):
             size += len(block)
             if size > maximum:
@@ -536,6 +548,7 @@ async def read_upload(file: UploadFile, maximum: int) -> bytes:
         await file.close()
 
 
+# Xác nhận định dạng và thuộc tính audio, tính SHA-256 để liên kết lời với đúng nội dung tệp.
 def inspect_audio(data: bytes) -> AudioMetadata:
     if not data:
         raise HTTPException(415, "Karaoke media is empty")
@@ -561,6 +574,7 @@ def inspect_audio(data: bytes) -> AudioMetadata:
     return AudioMetadata(duration_ms, len(data), hashlib.sha256(data).hexdigest())
 
 
+# Giải mã, kiểm tra và chuẩn hóa ảnh bìa trước khi đưa vào Storage.
 def normalize_cover(data: bytes) -> bytes:
     if not data:
         raise HTTPException(415, "Karaoke media is empty")
@@ -569,9 +583,8 @@ def normalize_cover(data: bytes) -> bytes:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(BytesIO(data)) as source:
-                if source.format not in {"JPEG", "PNG", "WEBP"}:
-                    raise ValueError("Unsupported image")
+            # Chỉ khởi tạo bộ giải mã bìa được hỗ trợ, kể cả với ảnh nhúng trong MP3.
+            with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as source:
                 if max(source.size) > 4096 or min(source.size) < 1:
                     raise ValueError("Image dimensions are out of range")
                 if getattr(source, "is_animated", False):

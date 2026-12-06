@@ -1,10 +1,12 @@
 import type { ParentRole, UUID } from "@/types/profile";
 
+/** Dữ liệu đăng nhập gửi cho AuthService; mật khẩu không nằm trong snapshot phiên dùng cho UI. */
 export interface LoginRequest {
   email: string;
   password: string;
 }
 
+/** Dữ liệu tạo tài khoản phụ huynh; client không được tự gửi role admin qua hợp đồng này. */
 export interface ParentRegistrationInput {
   displayName: string;
   email: string;
@@ -31,11 +33,13 @@ export interface AuthUserSnapshot {
   readonly providers?: readonly string[];
 }
 
+/** Trạng thái phiên tối thiểu cho giao diện, không chứa access token để dùng như dữ liệu hiển thị. */
 export interface AuthSessionSnapshot {
   readonly user: AuthUserSnapshot;
   readonly expires_at: number | null;
 }
 
+/** Tách tài khoản cần xác nhận email khỏi trường hợp đã nhận được phiên hợp lệ sau đăng ký. */
 export type ParentRegistrationResult =
   | {
       readonly status: "authenticated";
@@ -46,6 +50,7 @@ export type ParentRegistrationResult =
       readonly session: null;
     };
 
+/** Sự kiện phiên dùng chung để đồng bộ giao diện và dọn dữ liệu khi người dùng đổi tài khoản. */
 export type AuthStateEvent =
   | "INITIAL_SESSION"
   | "PASSWORD_RECOVERY"

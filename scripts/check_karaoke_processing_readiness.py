@@ -40,8 +40,15 @@ async def _schema():
         "karaoke_processing_operations": {"id", "job_id", "step_key", "operation_key", "artifact_paths"},
         "karaoke_songs": {"creation_request_id", "creation_request_fingerprint"},
         "karaoke_song_versions": {"origin_job_id", "requires_processing_review",
-                                 "reviewed_content_sha256", "reference_audio_path"},
+                                 "reviewed_content_sha256", "reference_audio_path", "audio_layout"},
+        "karaoke_import_receipts": {"song_id", "draft_version_id", "base_revision", "data",
+                                    "pending", "lease_token", "lease_until"},
     }
+    server_tables = [
+        "karaoke_processing_jobs",
+        "karaoke_processing_operations",
+        "karaoke_import_receipts",
+    ]
     try:
         async with AsyncSessionLocal() as db:
             await db.execute(text("SET TRANSACTION READ ONLY"))
@@ -57,10 +64,10 @@ async def _schema():
             rls = (await db.execute(text(
                 "SELECT relname,relrowsecurity FROM pg_class JOIN pg_namespace n ON n.oid=relnamespace "
                 "WHERE n.nspname='public' AND relname=ANY(:tables)"
-            ), {"tables": ["karaoke_processing_jobs", "karaoke_processing_operations"]})).all()
+            ), {"tables": server_tables})).all()
             await db.rollback()
             return dict(checked=True, available=True, missing=missing,
-                        server_tables_rls=len(rls) == 2 and all(enabled for _, enabled in rls))
+                        server_tables_rls=len(rls) == len(server_tables) and all(enabled for _, enabled in rls))
     except Exception:
         return dict(checked=True, available=False, error="SCHEMA_CHECK_UNAVAILABLE")
     finally:

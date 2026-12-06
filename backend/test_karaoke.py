@@ -28,7 +28,7 @@ from app.api.routes.karaoke import get_karaoke_service, router
 from app.models.karaoke import KaraokeSong, KaraokeSongVersion, utcnow
 from app.repositories.karaoke_repository import KaraokeRepository, SongState
 from app.schemas.karaoke import (
-    DraftRequest, DraftWrite, Lyrics, RevisionRequest, SongCreate, VisibilityRequest,
+    DraftRequest, DraftWrite, Lyrics, PublishRequest, RevisionRequest, SongCreate, VisibilityRequest,
     MAX_AUDIO_BYTES,
 )
 from app.services.karaoke_media_service import inspect_audio, normalize_cover, read_upload
@@ -57,7 +57,7 @@ def lyrics(start=0, end=1000):
 class MemoryRepository:
     """Transactional service double; SQL behavior is covered separately."""
     def __init__(self):
-        self.songs, self.versions = {}, {}
+        self.songs, self.versions, self.import_receipts = {}, {}, {}
         self.actors = {ADMIN: ("admin", 1), PARENT: ("parent", 1), INACTIVE: ("admin", 0)}
         self.children = {(PARENT, CHILD): 2}
         self.in_transaction = False
@@ -73,14 +73,14 @@ class MemoryRepository:
 
     @asynccontextmanager
     async def write(self):
-        old_songs, old_versions = deepcopy(self.songs), deepcopy(self.versions)
+        old_songs, old_versions, old_receipts = deepcopy((self.songs, self.versions, self.import_receipts))
         self.in_transaction = True
         try:
             yield
             if self.fail_commit:
                 raise SQLAlchemyError("isolated commit failure")
         except BaseException:
-            self.songs, self.versions = old_songs, old_versions
+            self.songs, self.versions, self.import_receipts = old_songs, old_versions, old_receipts
             raise
         finally:
             self.in_transaction = False
@@ -88,14 +88,35 @@ class MemoryRepository:
     async def actor(self, actor_id):
         return self.actors.get(actor_id)
 
+    async def creation_lock(self):
+        assert self.in_transaction
+
+    async def creation_state(self, actor_id, key):
+        for song in self.songs.values():
+            if song.created_by == actor_id and song.creation_request_id == key:
+                return await self.state(song.id)
+        return None
+
+    async def add_import_receipt(self, **values):
+        from app.models.karaoke import KaraokeImportReceipt
+        self.import_receipts[values["song_id"]] = KaraokeImportReceipt(**values)
+
+    async def import_receipt(self, song_id, *, lock=False):
+        return self.import_receipts.get(song_id)
+
     async def child_grade(self, actor_id, child_id):
         return self.children.get((actor_id, child_id))
 
-    async def state(self, song_id, *, lock=False):
+    async def missing_import_migrations(self, *, needs_receipt: bool):
+        return []
+
+    async def state(self, song_id, *, lock=False, published_only=False, allow_legacy_layout=False):
         song = self.songs.get(song_id)
         if not song:
             return None
-        draft = next((v for v in self.versions.values() if v.song_id == song_id and v.state == "DRAFT"), None)
+        draft = None
+        if not published_only:
+            draft = next((v for v in self.versions.values() if v.song_id == song_id and v.state == "DRAFT"), None)
         return SongState(song, draft, self.versions.get(song.published_version_id))
 
     async def create(self, actor_id, values, *, song_id=None, draft_version_id=None):
@@ -156,6 +177,10 @@ class MemoryStorage:
         self.objects[path] = data
         if self.on_upload:
             self.on_upload()
+
+    def download(self, path, song_id, expected_size):
+        self.verify(path, song_id, expected_size)
+        return self.objects[path]
 
     def verify(self, path, song_id, expected_size=None):
         self.assert_no_db_lock()
@@ -218,7 +243,9 @@ class KaraokeMediaTests(unittest.TestCase):
     def test_cover_is_decoded_reencoded_and_bounded(self):
         source = BytesIO()
         Image.new("RGB", (16, 16), "red").save(source, "PNG")
-        result = normalize_cover(source.getvalue())
+        with patch.object(Image, "open", wraps=Image.open) as decoder:
+            result = normalize_cover(source.getvalue())
+        self.assertEqual(decoder.call_args.kwargs["formats"], ("JPEG", "PNG", "WEBP"))
         with Image.open(BytesIO(result)) as image:
             self.assertEqual(image.format, "WEBP")
             self.assertNotIn("exif", image.info)
@@ -255,7 +282,7 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def published(self):
         ready = await self.ready()
-        return await self.service.publish(ADMIN, self.song_id, self.request(ready))
+        return await self.service.publish(ADMIN, self.song_id, PublishRequest(**self.request(ready).model_dump(), confirmed_listened=True))
 
     async def test_role_active_and_child_ownership_checks(self):
         for actor in (PARENT, INACTIVE, uuid4()):
@@ -336,6 +363,28 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
             expected_revision=hidden.revision, visible=True))
         self.assertEqual((await self.service.playback(PARENT, self.song_id, CHILD)).title, "Bài thử")
 
+    async def test_manual_pair_needs_explicit_review_for_second_source(self):
+        # Hai bản có thể cùng độ dài nhưng lệch nhịp; chỉ xác nhận của admin mở cả hai.
+        from io import BytesIO
+        from fastapi import UploadFile
+        def file():
+            return UploadFile(file=BytesIO(mp3_fixture()), filename="track.mp3")
+        guide = await self.service.upload(ADMIN, self.song_id, self.request(self.detail),
+                                          file(), audio_role="VOCAL_GUIDE")
+        beat = await self.service.upload(ADMIN, self.song_id, self.request(guide),
+                                         file(), audio_role="INSTRUMENTAL")
+        self.assertEqual(beat.draft.audio_layout, "PAIR")
+        with self.assertRaises(HTTPException) as untyped:
+            await self.service.upload(ADMIN, self.song_id, self.request(beat), file())
+        self.assertEqual(untyped.exception.status_code, 422)
+        self.assertEqual(len(self.storage.objects), 2)
+        preview = await self.service.preview(ADMIN, self.song_id)
+        self.assertTrue(preview.guide_url)
+        self.assertIsNone(beat.draft.lyrics.lines[0].start_ms if beat.draft.lyrics.lines else None)
+        with self.assertRaises(HTTPException) as failure:
+            await self.service.publish(ADMIN, self.song_id, PublishRequest(**self.request(beat).model_dump()))
+        self.assertEqual(failure.exception.status_code, 422)
+
     async def test_upload_race_cleans_only_unreferenced_new_asset(self):
         self.storage.on_upload = lambda: setattr(self.repository.songs[self.song_id], "revision", 2)
         with self.assertRaises(HTTPException) as caught:
@@ -363,7 +412,7 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
         result = await self.service.validation(ADMIN, self.song_id)
         self.assertIn("MEDIA_UNAVAILABLE", {i.code for i in result.issues})
         with self.assertRaises(HTTPException) as caught:
-            await self.service.publish(ADMIN, self.song_id, self.request(ready))
+            await self.service.publish(ADMIN, self.song_id, PublishRequest(**self.request(ready).model_dump(), confirmed_listened=True))
         self.assertEqual(caught.exception.status_code, 503)
 
     async def test_timing_validation_detects_overlap_order_range_and_binding(self):
@@ -381,6 +430,41 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class KaraokeStorageTests(unittest.TestCase):
+    def test_storage_requests_use_headers_for_the_configured_key_family(self):
+        import httpx
+        from app.services import karaoke_storage_service as adapter
+        song_id = uuid4()
+        path = f"songs/{song_id}/versions/{uuid4()}/audio/{uuid4()}.mp3"
+
+        for key, bearer in [("sb_secret_test_only", False), ("header.payload.signature", True)]:
+            with self.subTest(bearer=bearer):
+                captured = []
+                object_path = f"viread-karaoke/{path}"
+                signed_path = f"/object/sign/{object_path}?token=fixture"
+                def reply(client, request, **kwargs):
+                    captured.append(request)
+                    if request.method == "GET":
+                        result = {"size": 24, "content_type": "audio/mpeg"}
+                    elif request.url.path.startswith("/storage/v1/object/sign/"):
+                        result = {"signedURL": signed_path}
+                    else:
+                        result = {"Key": object_path}
+                    return httpx.Response(200, json=result, request=request)
+                with (patch.object(adapter, "SUPABASE_ADMIN_KEY", key, create=True),
+                      patch.object(adapter, "SUPABASE_URL", "http://127.0.0.1:1"),
+                      patch.object(httpx.Client, "send", reply)):
+                    storage = KaraokeStorage()
+                    storage.upload(path, song_id, b"x" * 24, "audio/mpeg")
+                    storage.verify(path, song_id, 24)
+                    self.assertEqual(storage.sign(path, song_id), "http://127.0.0.1:1/storage/v1" + signed_path)
+                self.assertEqual([r.url.path for r in captured], [
+                    f"/storage/v1/object/{object_path}", f"/storage/v1/object/info/{object_path}",
+                    f"/storage/v1/object/sign/{object_path}",
+                ])
+                for request in captured:
+                    self.assertEqual(request.headers.get("apikey"), key)
+                    self.assertEqual(request.headers.get("Authorization"), ("Bearer " + key) if bearer else None)
+
     def test_current_and_legacy_info_sizes_are_verified(self):
         storage, bucket, song_id = KaraokeStorage(), MagicMock(), uuid4()
         path = f"songs/{song_id}/versions/{uuid4()}/audio/{uuid4()}.mp3"
@@ -514,7 +598,10 @@ class KaraokeApiTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(self.client.get(base + "/draft/validation").json()["valid"])
-        response = self.client.post(base + "/publish", json={**request, "expected_revision": 3})
+        pending = self.client.post(base + "/publish", json={**request, "expected_revision": 3})
+        self.assertEqual(pending.status_code, 422)
+        self.assertIn("listening", pending.json()["detail"])
+        response = self.client.post(base + "/publish", json={**request, "expected_revision": 3, "confirmed_listened": True})
         self.assertEqual(response.status_code, 200, response.text)
         self.app.dependency_overrides[get_current_parent_id] = lambda: PARENT
         playback = f"/karaoke/songs/{detail['song_id']}/playback?child_id={CHILD}"
@@ -611,7 +698,7 @@ class KaraokeDifficultWordCatalogTests(unittest.IsolatedAsyncioTestCase):
         await service.publish(
             ADMIN,
             s1.song_id,
-            DraftRequest(expected_revision=s1.revision, draft_version_id=s1.draft.id),
+            PublishRequest(expected_revision=s1.revision, draft_version_id=s1.draft.id, confirmed_listened=True),
         )
 
         # Song 2: authentic lyrics match child's difficult words
@@ -648,7 +735,7 @@ class KaraokeDifficultWordCatalogTests(unittest.IsolatedAsyncioTestCase):
         await service.publish(
             ADMIN,
             s2.song_id,
-            DraftRequest(expected_revision=s2.revision, draft_version_id=s2.draft.id),
+            PublishRequest(expected_revision=s2.revision, draft_version_id=s2.draft.id, confirmed_listened=True),
         )
 
         snapshot_1 = deepcopy(repository.versions[repository.songs[s1.song_id].published_version_id].lyrics)

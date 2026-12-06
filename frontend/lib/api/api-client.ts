@@ -8,6 +8,7 @@ import {
   refreshBrowserAccessToken,
 } from "@/lib/api/browser-auth";
 import {
+  getApiActorGeneration,
   invalidateApiReadCache,
   invalidateApiReadCacheByPrefix,
   runCoalescedApiGet,
@@ -699,8 +700,8 @@ export interface RequestApiOptions {
 }
 
 /**
- * Existing GET callers keep their signature; mutations pass RequestApiOptions as
- * argument four.
+ * Cổng gọi API chung: lấy Bearer token hiện tại, gửi request và kiểm tra response bằng schema.
+ * Chuẩn hóa lỗi, giới hạn retry khi cold start và phối hợp cache GET theo tài khoản/ngôn ngữ.
  */
 export async function requestApi<T>(
   path: string,
@@ -755,6 +756,7 @@ export async function requestApi<T>(
         : Math.max(singleAttemptTimeoutMs, DEFAULT_COLD_START_DEADLINE_MS)
       : singleAttemptTimeoutMs;
 
+  const requestGeneration = getApiActorGeneration();
   let token: string;
   const authHandle = createLinkedAttemptController(totalDeadlineMs, signal);
   try {
@@ -776,6 +778,9 @@ export async function requestApi<T>(
     authHandle.cleanup();
   }
 
+  if (requestGeneration !== getApiActorGeneration()) {
+    throw failure(401);
+  }
   const executeFetch = async (fetchSignal?: AbortSignal): Promise<T> => {
     const explicitLocale = resolveExplicitLocale();
     const body =
@@ -790,6 +795,8 @@ export async function requestApi<T>(
     let lastError: ServiceError | null = null;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      // Retry sau 401/cold start vẫn phải thuộc phiên đã bắt đầu thao tác.
+      if (requestGeneration !== getApiActorGeneration()) throw failure(401);
       if (fetchSignal?.aborted) {
         throw getAbortReason(fetchSignal);
       }
@@ -846,6 +853,12 @@ export async function requestApi<T>(
         attemptError = failure(0, "", true);
       }
 
+      if (requestGeneration !== getApiActorGeneration()) {
+        if (response)
+          await cancelResponseBodyQuietly(response, attemptHandle.signal);
+        attemptHandle.cleanup();
+        throw failure(401);
+      }
       if (response !== null) {
         const requestId = response.headers.get("x-request-id") ?? "";
         if (!response.ok) {
@@ -962,6 +975,8 @@ export async function requestApi<T>(
             throw failure(response.status, requestId);
           }
           attemptHandle.cleanup();
+          if (requestGeneration !== getApiActorGeneration())
+            throw failure(401, requestId);
           const parsed = schema.safeParse(payload);
 
           if (!parsed.success) {
@@ -1053,6 +1068,7 @@ export function isPrivateApiMediaUrl(url: string | null | undefined): boolean {
   );
 }
 
+/** Thu hồi blob URL và vô hiệu hóa cache media riêng khi đăng xuất hoặc chuyển tài khoản. */
 export function clearPrivateMediaMemoryCache(): void {
   if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") {
     activePrivateBlobUrls.clear();
@@ -1100,9 +1116,8 @@ export function resolvePrivateApiMediaUrl(url: string): string {
 }
 
 /**
- * Fetch an authenticated private image through the FastAPI media proxy using
- * the active Bearer session token and `cache: "no-store"`. Never persists to
- * browser storage or shared caches.
+ * Tải media riêng qua request có xác thực rồi tạo blob URL cục bộ để component phát/hiển thị.
+ * Cache và URL phải được thu hồi khi đổi tài khoản hoặc không còn sử dụng.
  */
 export async function fetchAuthenticatedBlobUrl(
   url: string,

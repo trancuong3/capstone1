@@ -665,6 +665,10 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
 
     class MockAudioContext {
       state = "running";
+      sampleRate = 48000;
+      get currentTime() {
+        return performance.now() / 1000;
+      }
       createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect }));
       createAnalyser = vi.fn(() => ({
         fftSize: 2048,
@@ -691,17 +695,18 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     } as unknown as MediaStream;
 
     const classifier = new SingingSignalClassifier();
-    const stop = monitorSingingTrack(
+    const monitor = monitorSingingTrack(
       stream,
       () => mediaMs,
       observe,
       classifier,
-    );
+    )!;
 
     // 1. Audible voice tick at +50ms establishes voiceLevel and lastVoice.
     mediaMs = 1050;
     vi.advanceTimersByTime(50);
-    expect(observe).toHaveBeenLastCalledWith(1000, 1050, "voice");
+    expect(observe).toHaveBeenCalledWith(1000, 1040, "voice");
+    expect(observe).toHaveBeenLastCalledWith(1040, 1050, "voice");
 
     // 2. Silence for 350ms (>=300ms hold) yields "quiet" on the regular 50ms interval.
     currentAmplitude = 0;
@@ -709,16 +714,16 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
       mediaMs += 50;
       vi.advanceTimersByTime(50);
     }
-    expect(observe).toHaveBeenCalledTimes(8);
-    expect(observe).toHaveBeenLastCalledWith(1350, 1400, "quiet");
+    const callsBeforeStop = observe.mock.calls.length;
+    expect(observe).toHaveBeenLastCalledWith(1390, 1400, "quiet");
 
     // 3. Advance only 35ms (<50ms interval) and call stop(): must flush [1400, 1435] before teardown.
     mediaMs = 1435;
     vi.advanceTimersByTime(35);
-    expect(observe).toHaveBeenCalledTimes(8);
+    expect(observe).toHaveBeenCalledTimes(callsBeforeStop);
 
-    stop();
-    expect(observe).toHaveBeenCalledTimes(9);
+    monitor.stop();
+    expect(observe).toHaveBeenCalledTimes(callsBeforeStop + 1);
     expect(observe).toHaveBeenLastCalledWith(1400, 1435, "quiet");
     expect(events.lastIndexOf("observe")).toBeLessThan(
       events.indexOf("disconnect"),
@@ -727,8 +732,8 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
 
     // Duplicate stop() must be a no-op.
     mediaMs = 1470;
-    stop();
-    expect(observe).toHaveBeenCalledTimes(9);
+    monitor.stop();
+    expect(observe).toHaveBeenCalledTimes(callsBeforeStop + 1);
     expect(close).toHaveBeenCalledOnce();
   });
 
@@ -738,6 +743,10 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     const fallbackClose = vi.fn(async () => {});
     class FallbackAudioContext {
       state: AudioContextState = "running";
+      sampleRate = 48000;
+      get currentTime() {
+        return performance.now() / 1000;
+      }
       constructor() {
         fallbackConstructed();
       }
@@ -760,6 +769,10 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     const sharedResume = vi.fn(async () => {});
     const sharedContext = {
       state: "running",
+      sampleRate: 48000,
+      get currentTime() {
+        return performance.now() / 1000;
+      },
       createMediaStreamSource: vi.fn(() => ({
         connect: vi.fn(),
         disconnect: sharedDisconnect,
@@ -784,18 +797,19 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
 
     let mediaMs = 0;
     const observe = vi.fn();
-    const stopShared = monitorSingingTrack(
+    const sharedMonitor = monitorSingingTrack(
       stream,
       () => mediaMs,
       observe,
       new SingingSignalClassifier(),
       sharedContext,
-    );
+    )!;
 
     expect(fallbackConstructed).not.toHaveBeenCalled();
     expect(sharedResume).not.toHaveBeenCalled();
     mediaMs = 40;
-    stopShared();
+    vi.advanceTimersByTime(40);
+    sharedMonitor.stop();
     expect(observe).toHaveBeenCalledWith(0, 40, "voice");
     expect(sharedDisconnect).toHaveBeenCalledTimes(2);
     expect(sharedClose).not.toHaveBeenCalled();
@@ -804,25 +818,29 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     const closedContext = {
       state: "closed",
     } as unknown as AudioContext;
-    const stopFallback = monitorSingingTrack(
+    const fallbackMonitor = monitorSingingTrack(
       stream,
       () => mediaMs,
       observe,
       new SingingSignalClassifier(),
       closedContext,
-    );
+    )!;
     expect(fallbackConstructed).toHaveBeenCalledOnce();
-    stopFallback();
+    fallbackMonitor.stop();
     expect(fallbackClose).toHaveBeenCalledOnce();
   });
 
-  it("accepts a 280ms paint/GC jitter tick while rejecting >450ms wall freeze and >350ms media jump", () => {
+  it("recovers the audio during timer jitter and rejects stalled playback or a media seek", () => {
     vi.useFakeTimers();
     let wallNow = 1000;
     vi.spyOn(performance, "now").mockImplementation(() => wallNow);
 
     const sharedContext = {
       state: "running",
+      sampleRate: 48000,
+      get currentTime() {
+        return wallNow / 1000;
+      },
       createMediaStreamSource: vi.fn(() => ({
         connect: vi.fn(),
         disconnect: vi.fn(),
@@ -847,33 +865,34 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
 
     let mediaMs = 0;
     const observe = vi.fn();
-    const stop = monitorSingingTrack(
+    const monitor = monitorSingingTrack(
       stream,
       () => mediaMs,
       observe,
       new SingingSignalClassifier(),
       sharedContext,
-    );
+    )!;
 
     // 1. 280ms transient stall (<=350ms media, <=450ms wall) is accepted.
     wallNow = 1280;
     mediaMs = 280;
     vi.advanceTimersByTime(50);
-    expect(observe).toHaveBeenCalledTimes(1);
-    expect(observe).toHaveBeenLastCalledWith(0, 280, "voice");
+    expect(observe.mock.calls).toEqual(
+      Array.from({ length: 7 }, (_, i) => [40 * i, 40 * (i + 1), "voice"]),
+    );
 
     // 2. >450ms wall freeze (460ms) is still rejected even when media delta is 50ms.
     wallNow = 1740;
     mediaMs = 330;
     vi.advanceTimersByTime(50);
-    expect(observe).toHaveBeenCalledTimes(1);
+    expect(observe).toHaveBeenCalledTimes(7);
 
     // 3. >350ms media jump (360ms) is still rejected even when wall delta is 50ms.
     wallNow = 1790;
     mediaMs = 690;
     vi.advanceTimersByTime(50);
-    expect(observe).toHaveBeenCalledTimes(1);
-    stop();
+    expect(observe).toHaveBeenCalledTimes(7);
+    monitor.stop();
 
     // 4. LiveSingingAttempt.observeAudio accepts 280ms jitter ticks and rejects >350ms jumps.
     const attempt = new LiveSingingAttempt({

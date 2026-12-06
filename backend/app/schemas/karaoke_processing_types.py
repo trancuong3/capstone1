@@ -19,10 +19,12 @@ SafeError = Literal[
 ]
 
 
+# Schema nền cho hợp đồng xử lý, chặn trường ngoài dự kiến trước khi vào service.
 class ProcessingContract(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
 
 
+# Cảnh báo chất lượng có ID và phạm vi câu/tiếng để duyệt lại đúng phần còn chưa chắc chắn.
 class QualityFlag(ProcessingContract):
     id: UUID
     codes: list[QualityCode] = Field(min_length=1, max_length=6)
@@ -50,6 +52,7 @@ class ProcessingSummary(ProcessingContract):
     updated_at: datetime
 
 
+# Trạng thái duyệt do server tính theo nội dung hiện tại, không tin cờ reviewed tự gửi từ client.
 class ProcessingReviewRead(ProcessingContract):
     required: bool = False
     current_content_fingerprint: str | None = None

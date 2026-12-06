@@ -1,6 +1,7 @@
 import { getAbortReason } from "@/lib/api/cold-start-retry";
 import {
   clearApiReadCache,
+  getApiActorGeneration,
   registerCacheResetListener,
   setApiReadCacheActorScope,
   setApiReadCacheEnabled,
@@ -60,10 +61,8 @@ export interface BrowserAccessTokenOptions {
 }
 
 /**
- * Coalesces concurrent `supabase.auth.initialize()` + `getSession()` calls across
- * parallel API requests and short-caches tokens only when Supabase exposes
- * `onAuthStateChange` so test mocks stay isolated while real browsers skip
- * redundant session round-trips on fast clicks and tab switches.
+ * Gom các yêu cầu khởi tạo/đọc phiên đồng thời để nhiều API không hỏi lại SDK cùng lúc.
+ * Chỉ cache token ngắn hạn khi theo dõi được sự kiện đổi phiên; trả lỗi khi không có phiên hợp lệ.
  */
 export async function getBrowserAccessToken({
   onUnauthorized,
@@ -93,6 +92,7 @@ export async function getBrowserAccessToken({
       },
     };
 
+    const generation = getApiActorGeneration();
     const rawLookupPromise = (async (): Promise<string> => {
       const supabase = createBrowserSupabaseClient();
       const auth = supabase.auth as unknown as {
@@ -166,6 +166,8 @@ export async function getBrowserAccessToken({
       }
 
       const { data, error } = await auth.getSession();
+      if (entry.abandoned || generation !== getApiActorGeneration())
+        throw new UnauthorizedLookupError();
       const token = data.session?.access_token;
       if (error || typeof token !== "string" || !token) {
         cachedTokenState = null;
@@ -299,6 +301,7 @@ export async function refreshBrowserAccessToken(
       return null;
     }
 
+    const generation = getApiActorGeneration();
     let result: Awaited<ReturnType<NonNullable<typeof auth.refreshSession>>>;
     try {
       result = await auth.refreshSession();
@@ -307,6 +310,8 @@ export async function refreshBrowserAccessToken(
       return null;
     }
 
+    // Bỏ kết quả refresh đến muộn sau khi phụ huynh đã đổi tài khoản.
+    if (generation !== getApiActorGeneration()) return null;
     const refreshedToken = result.data?.session?.access_token;
     if (
       result.error ||

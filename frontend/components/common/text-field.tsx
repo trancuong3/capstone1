@@ -14,6 +14,10 @@ interface TextFieldProps extends InputHTMLAttributes<HTMLInputElement> {
   label: string;
 }
 
+/**
+ * Ô nhập dùng chung cho các biểu mẫu xác thực: nối label/input/error bằng ID và aria-describedby.
+ * forwardRef cho React Hook Form đăng ký trường và chuyển focus khi cần báo lỗi.
+ */
 export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(
   function TextField(
     { className, endAdornment, error, errorRole, id, label, ...props },

@@ -2,6 +2,7 @@
 -- Isolated strictly within karaoke catalog tables (never touches reading_sessions
 -- or readingcomparisonreports). Safe, idempotent, backward compatible with legacy songs.
 
+-- Gắn giai điệu mẫu với đúng phiên bản bài để UI và bộ chấm dùng cùng nguồn tham chiếu.
 ALTER TABLE public.karaoke_song_versions
   ADD COLUMN IF NOT EXISTS melody_profile jsonb NULL;
 

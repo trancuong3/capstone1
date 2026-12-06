@@ -241,6 +241,21 @@ class KaraokeMelodyExtractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(upgraded_playback.melody_profile.notes), 3)
         self.assertAlmostEqual(upgraded_playback.melody_profile.notes[0].midi, 60.0, delta=0.25)
 
+        # Cặp chưa duyệt chỉ dùng audio chính. DSP hoàn tất sau khi sửa bài phải bỏ kết quả.
+        v.audio_layout = "PAIR"
+        direct = await service.extract_melody(ADMIN, song_id)
+        self.assertEqual(direct.source_audio, "audio")
+        self.assertEqual(storage.download.call_args.args[0], v.audio_path)
+
+        def change_revision(*_):
+            repo.songs[song_id].revision += 1
+            return wav_bytes
+
+        storage.download.side_effect = change_revision
+        with self.assertRaises(HTTPException) as changed:
+            await service.extract_melody(ADMIN, song_id)
+        self.assertEqual(changed.exception.status_code, 409)
+
     def test_extract_melody_clamps_300s_boundary_for_schema_validation(self) -> None:
         # Notes near the 300_000ms MAX_DURATION_MS ceiling must clamp seg_end <= 300_000
         wav_bytes = _synthesize_wav_bytes([(0.05, 0.95, 392.0)], duration_s=1.0)

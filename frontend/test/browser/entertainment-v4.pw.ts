@@ -1424,7 +1424,10 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
   const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
   await expect(stage).toBeVisible({ timeout: 30_000 });
 
-  await stage.getByText("Thêm cách luyện", { exact: true }).click();
+  await expect(stage.getByTestId("pitch-highway-canvas")).toBeVisible();
+  await expect(
+    stage.getByRole("group", { name: "Chỉnh tông mục tiêu" }),
+  ).toBeVisible();
   // Verify all 4 Musical Practice Mode switcher buttons
   const practiceGroup = stage.getByRole("group", { name: "Kiểu luyện hát" });
   const fullSongBtn = practiceGroup.getByRole("button", {
@@ -1744,9 +1747,11 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
         const body = req.postDataJSON() as {
           rights_confirmed: boolean;
           child_safe_confirmed: boolean;
+          confirmed_listened: boolean;
         };
         expect(body.rights_confirmed).toBe(true);
         expect(body.child_safe_confirmed).toBe(true);
+        expect(body.confirmed_listened).toBe(true);
         await respondJson(route, {
           ...baseDetail,
           revision: 2,
@@ -1766,7 +1771,7 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
       await route.fallback();
     });
 
-  await page.goto("/admin/karaoke/new");
+  await page.goto("/admin/karaoke/new?mode=simple");
   await expect(
     page.getByRole("heading", { name: "Thêm nhanh 1 file MP3" }),
   ).toBeVisible();
@@ -1774,7 +1779,7 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   // Verify Advanced Mode toggle (switch to Advanced -> switch back to Simple)
   await page.getByRole("button", { name: "Chỉnh sửa nâng cao" }).click();
   await expect(
-    page.getByRole("heading", { name: "1. Thông tin bài hát" }),
+    page.getByRole("heading", { name: "Bước 1 · Thông tin và tải nhạc" }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "Quay lại Thêm nhanh 1 file MP3" })
@@ -1798,11 +1803,15 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   ).toBeVisible();
   await expect(page.getByTestId("simple-pipeline-card")).toBeVisible();
   await expect(page.getByText("Đã tự tách ảnh bìa MP3")).toBeVisible();
-  await expect(
-    page.getByText(/Có 2 dòng cần kiểm tra nhanh \(Review by Exception\)/),
-  ).toBeVisible();
+  const reviewSummary = page.getByText("Kiểm tra 2 câu", { exact: true });
+  await expect(reviewSummary).toBeVisible();
+  await expect(page.getByLabel("Sửa nhanh dòng 1")).toBeHidden();
+  await reviewSummary.click();
   await expect(page.getByLabel("Sửa nhanh dòng 1")).toHaveValue(
     "Em vui đến trường",
+  );
+  await expect(page.getByLabel("Sửa nhanh dòng 2")).toHaveValue(
+    "Ngôi sao sáng trên trời",
   );
 
   // Step 3: Compliance checkboxes start UNCHECKED and block publish until both checked
@@ -1828,6 +1837,9 @@ test("Flow 5: Admin Karaoke Simple Mode V4 (1-MP3 upload, auto extract, Review b
   await rightsBox.check();
   await expect(publishBtn).toBeDisabled();
   await childSafeBox.check();
+  await expect(publishBtn).toBeDisabled();
+  // Quyền sử dụng và nội dung phù hợp vẫn cần bước nghe duyệt riêng trước khi xuất bản.
+  await page.getByRole("checkbox", { name: /Tôi đã nghe duyệt/ }).check();
   await expect(publishBtn).toBeEnabled();
 
   await publishBtn.click();
@@ -2412,9 +2424,7 @@ test("Flow 7: Parent Progress Report with non-diagnostic EntertainmentLearningSu
   ).toBeVisible();
   await expect(page.getByText("Kỳ: 2026-09-09 → 2026-10-08")).toBeVisible();
 
-  const summaryToggle = page.getByText(
-    "Kết quả học qua trò chơi",
-  );
+  const summaryToggle = page.getByText("Kết quả học qua trò chơi");
   await expect(summaryToggle).toBeVisible();
   await summaryToggle.click();
 
@@ -3635,7 +3645,6 @@ test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=
   );
 
   await practiceWeakestBtn.click();
-  await stage.getByText("Thêm cách luyện", { exact: true }).click();
   await expect(
     stage.getByRole("button", { name: "Luyện đoạn khó", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");

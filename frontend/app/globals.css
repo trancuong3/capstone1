@@ -1185,6 +1185,7 @@ button:disabled {
     font-size: clamp(32px, 3vw, 46px);
   }
 }
+/* Các liên kết và nhóm điều khiển xác thực dùng chung kiểu trình bày, hỗ trợ cả hướng chữ LTR/RTL. */
 .account-forgot,
 .account-signup {
   font-size: 14px;

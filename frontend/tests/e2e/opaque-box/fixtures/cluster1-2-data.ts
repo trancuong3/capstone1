@@ -1,3 +1,4 @@
+import { makeVoiceListPayload } from "./cluster3-4-data";
 import type {
   ApiMockHandlers,
   ApiMockRequestContext,
@@ -297,6 +298,11 @@ export function createCluster1ApiHandler(
     if (ctx.method === "DELETE" && ctx.pathname === "/profiles/me/avatar") {
       state.profile = { ...state.profile, avatar_url: null };
       return { status: 200, body: state.profile };
+    }
+
+    // Dashboard tải danh sách giọng ngay khi phụ huynh vào khu vực đã đăng nhập.
+    if (ctx.method === "GET" && ctx.pathname === "/voice/voices") {
+      return { status: 200, body: makeVoiceListPayload() };
     }
 
     if (

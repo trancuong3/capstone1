@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "內嵌同步歌詞（ID3/LRC）",
         "EMBEDDED_UNSYNCED": "內嵌文本歌詞（USLT）",
         "ADMIN_TEXT": "管理員提供的歌詞",
+        "LOCAL_TRANSCRIPTION": "從人聲辨識的歌詞",
         "GROQ_WHISPER": "自動語音轉寫（Groq Whisper）",
         "NONE": "暫無歌詞",
         "MATCHED_RECORDING": "相符的已發佈錄音"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "第一行歌詞\n第二行歌詞",
       "applyInlineLyricsBtn": "套用歌詞並快速分割時間",
       "flaggedLinesAria": "需要快速檢查的歌詞行",
-      "flaggedLinesTitle": "有 {count} 行需要快速覆核（異常優先）：",
+      "flaggedLinesTitle": "檢查 {count} 句",
       "flaggedLinePrefix": "第 {number} 行",
       "flagNeedsReview": "檢查拼寫",
       "flagNeedsTimingCheck": "檢查時間軸",

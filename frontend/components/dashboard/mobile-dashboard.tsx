@@ -16,7 +16,7 @@ import type { RefObject } from "react";
 import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
 import { ChildProfileCard } from "@/components/children/child-profile-card";
 import { Skeleton } from "@/components/common/skeleton";
-import { AiTeacherVoiceSection } from "@/components/dashboard/ai-teacher-voice-section";
+import { ParentVoiceSettings } from "@/components/dashboard/parent-voice-settings";
 import { FamilyReadingDesk } from "@/components/dashboard/family-reading-desk";
 import { useTranslations } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
@@ -155,7 +155,7 @@ export function MobileDashboard({
       ) : null}
 
       {!isLoading ? (
-        <AiTeacherVoiceSection
+        <ParentVoiceSettings
           selectedChild={selectedChild ?? null}
           onChildSettingsUpdated={onChildSettingsUpdated}
         />

@@ -30,6 +30,7 @@ interface LoginFormProps {
   oauthError?: "email_required" | "oauth_failed" | null;
 }
 
+/** Ghi đường dẫn nội bộ hợp lệ để tiếp tục trang đang mở sau vòng chuyển hướng OAuth. */
 function setOAuthNextCookie(nextPath: string | null | undefined) {
   if (typeof document === "undefined") return;
   const safeNext = isSafeRelativeNextCandidate(nextPath);
@@ -94,6 +95,7 @@ function FacebookMark() {
   );
 }
 
+/** Điều phối đăng nhập bằng mật khẩu, đăng nhập mạng xã hội và phản hồi lỗi trên cùng biểu mẫu. */
 export function LoginForm({
   isAuthCallback = false,
   nextPath = null,
@@ -179,6 +181,7 @@ export function LoginForm({
     }
   }, [authService]);
 
+  /** Đọc vai trò thực tế rồi chọn trang đích được phép cho tài khoản đã đăng nhập. */
   const routeAuthenticatedUser = useCallback(async () => {
     const role = await authService.getCurrentRole();
     if (!role) {
@@ -186,6 +189,7 @@ export function LoginForm({
     }
 
     clearOAuthNextCookie();
+    // Đường dẫn next phải ở trong ứng dụng và thuộc khu vực được phép của vai trò vừa xác nhận.
     replace(sanitizeNextPath(nextPath, role));
     refresh();
   }, [authService, nextPath, refresh, replace]);
@@ -223,6 +227,7 @@ export function LoginForm({
     routeAuthenticatedUser,
   ]);
 
+  /** Lưu trang cần quay lại rồi giao quá trình đăng nhập Google/Facebook cho Supabase. */
   const handleSocialSignIn = async (provider: OAuthProvider) => {
     setNoticeKind(null);
     setSocialLoading(provider);
@@ -238,6 +243,10 @@ export function LoginForm({
     }
   };
 
+  /**
+   * Xác thực thông tin đăng nhập trước khi điều hướng theo quyền.
+   * Nếu bước kiểm tra sau đăng nhập thất bại, dọn phiên vừa mở để tránh trạng thái nửa chừng.
+   */
   const onSubmit = handleSubmit(async (values) => {
     setNoticeKind(null);
     let hasAuthenticated = false;

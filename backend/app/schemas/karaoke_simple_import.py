@@ -23,6 +23,7 @@ LyricsSource = Literal[
     "ADMIN_TEXT",
     "GROQ_WHISPER",
     "MATCHED_RECORDING",
+    "LOCAL_TRANSCRIPTION",
     "NONE",
 ]
 FlagKind = Literal["NEEDS_REVIEW", "NEEDS_TIMING_CHECK"]
@@ -50,6 +51,7 @@ class FlaggedLyricLine(Contract):
     no_speech_prob: float | None = None
 
 
+# Kết quả nhập MP3 gồm bài nháp, nguồn lời và các câu cần kiểm tra hoặc bổ sung.
 class SimpleImportResult(Contract):
     song_id: UUID
     version_id: UUID
@@ -72,10 +74,14 @@ class SimpleImportResult(Contract):
     worker_online: bool = False
     processing_queued: bool = False
     processing_job_id: UUID | None = None
+    pending_analysis: bool = False
+    rights_confirmed: bool = False
+    child_safe_confirmed: bool = False
     processing_notice: str | None = None
     song: AdminDetail
 
 
+# Thông tin bắt đầu xử lý nền từ luồng nhập nhanh, có kiểm tra BPM nếu được cung cấp.
 class SimpleProcessingStartRequest(Contract):
     expected_revision: StrictInt = Field(ge=1)
     draft_version_id: UUID
@@ -119,6 +125,7 @@ class SimpleProcessingApplyRequest(Contract):
         return parsed
 
 
+# Tiến độ tổng hợp và các khả năng tiếp tục/áp dụng để UI phản ánh đúng tình trạng xử lý.
 class SimpleProcessingStatusRead(Contract):
     song_id: UUID
     draft_version_id: UUID | None = None
@@ -144,11 +151,13 @@ class SimpleProcessingStatusRead(Contract):
     song: AdminDetail
 
 
+# Nội dung cuối cùng và xác nhận khi xuất bản nhanh; vẫn phải kiểm tra schema, revision và duyệt.
 class SimplePublishRequest(Contract):
     expected_revision: StrictInt = Field(ge=1)
     draft_version_id: UUID
     rights_confirmed: StrictBool = False
     child_safe_confirmed: StrictBool = False
+    confirmed_listened: StrictBool = False
     title: str | None = Field(default=None, max_length=200)
     author: str | None = Field(default=None, max_length=200)
     min_grade: StrictInt | None = Field(default=None, ge=1, le=5)

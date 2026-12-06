@@ -18,7 +18,10 @@ const line = (text: string, start_ms: number | null = null): KaraokeLine => ({
   end_ms: null,
 });
 
-/** No HTML parsing, guessed TXT timings, or per-word LRC interpolation. */
+/**
+ * Đọc lời dạng JSON, TXT hoặc LRC rồi kiểm tra bằng schema chung.
+ * Mốc kết thúc suy từ câu kế tiếp/thời lượng chỉ là gợi ý; nhập lời không thay thế bước nghe duyệt.
+ */
 export function importLyrics(
   input: string,
   format: "txt" | "lrc" | "json",

@@ -39,6 +39,7 @@ function resolveCoverUrl(
   return typeof candidate === "string" && candidate.trim() ? candidate : null;
 }
 
+/** Danh sách bài cho admin: tìm kiếm, xem trạng thái và mở workspace để sửa hoặc xuất bản. */
 export function KaraokeLibraryScreen() {
   const service = useAdminKaraoke();
   const t = useTranslations("admin");

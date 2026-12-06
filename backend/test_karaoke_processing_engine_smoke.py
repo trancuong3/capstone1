@@ -66,6 +66,31 @@ class RealLocalEngineSmoke(unittest.IsolatedAsyncioTestCase):
         ))
         self.request = ProcessingStart(**self.draft_request().model_dump(), idempotency_key=uuid4())
 
+    @unittest.skipUnless(os.getenv("KARAOKE_SMOKE_BLANK_VOCAL") == "1", "Needs a local Vietnamese vocal MP3")
+    async def test_real_mp3_without_supplied_lyrics_reaches_private_review(self):
+        from app.services.karaoke_simple_import_service import KaraokeSimpleImportService
+        service = KaraokeSimpleImportService(self.repository, self.storage, processing_service=self.proc,
+            processing_config=self.config, worker_online_probe=lambda: True)
+        service.has_transcriber = False
+        key = uuid4()
+        source = Path(os.environ["KARAOKE_SMOKE_AUDIO"])
+        result = await service.simple_import(self.admin, creation_request_id=key,
+            audio=UploadFile(file=BytesIO(source.read_bytes()), filename="local-vocal.mp3"),
+            audio_type="VOCAL_FULL", title="Local benchmark")
+        self.assertEqual(result.lyrics_line_count, 0)
+        await service.imports.finish(self.admin, key)
+        result = await service.imports.read(self.admin, key)
+        self.song_id = result.song_id
+        claimed = await self.start_running(await self.proc.get(self.admin, self.song_id, result.processing_job_id))
+        worker = KaraokeProcessingWorker(self.sessions, self.config, storage_factory=lambda: self.storage)
+        await worker.process(claimed)
+        actual = await service.imports.read(self.admin, key)
+        self.assertEqual(actual.lyrics_source, "LOCAL_TRANSCRIPTION", actual.guidance_vi)
+        self.assertGreater(actual.lyrics_line_count, 0)
+        self.assertIsNone(actual.song.published)
+        self.assertTrue(actual.song.processing_review.required)
+        self.assertTrue((await self.proc.preview_reference(self.admin, self.song_id)).reference_audio_url)
+
     async def test_real_engine_stages_measured_v2_with_explicit_review_gate(self):
         job = await self.start_running()
         worker = KaraokeProcessingWorker(self.sessions, self.config, storage_factory=lambda: self.storage)

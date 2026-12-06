@@ -18,7 +18,10 @@ export type ProcessingView = {
 };
 const running = (job: ProcessingJob) =>
   job.status === "QUEUED" || job.status === "RUNNING";
-/** GET polling is separate from the user-started continuation that may apply READY. */
+/**
+ * Quản lý polling job xử lý MP3 và đồng bộ kết quả với hàng đợi lưu bản nháp.
+ * Epoch và draftId ngăn response đến trễ của job cũ cập nhật nhầm workspace hiện tại.
+ */
 export class KaraokeProcessingSession {
   private view: ProcessingView = {
     job: null,

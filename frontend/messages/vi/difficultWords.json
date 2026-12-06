@@ -23,7 +23,7 @@
     "backToReports": "Báo cáo",
     "eyebrow": "Cùng luyện mỗi ngày",
     "headerTitle": "Từ cần luyện của {alias}",
-    "headerDescription": "Từ cần ôn theo sách trong {days} ngày qua. Đọc rõ và đúng để hoàn thành.",
+    "headerDescription": "Chọn sách hoặc từ để bé luyện đọc. Danh sách gồm các từ cần ôn trong {days} ngày qua.",
     "quickFilterAria": "Lọc nhanh theo trạng thái luyện",
     "quickAll": "Tất cả",
     "quickNotPracticed": "Chưa luyện",

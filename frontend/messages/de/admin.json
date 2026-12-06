@@ -2798,6 +2798,7 @@
         "EMBEDDED_SYNCED": "Eingebettete Sync-Texte (ID3/LRC)",
         "EMBEDDED_UNSYNCED": "Eingebettete Texte (USLT)",
         "ADMIN_TEXT": "Vom Admin bereitgestellter Text",
+        "LOCAL_TRANSCRIPTION": "Liedtext aus der Gesangsspur",
         "GROQ_WHISPER": "Automatisch transkribiert (Groq Whisper)",
         "NONE": "Noch kein Liedtext",
         "MATCHED_RECORDING": "Übereinstimmende veröffentlichte Aufnahme"
@@ -2855,7 +2856,7 @@
       "pasteLyricsPlaceholder": "Text Zeile 1\nText Zeile 2",
       "applyInlineLyricsBtn": "Text & Schnell-Timing anwenden",
       "flaggedLinesAria": "Zeilen zur Kurzprüfung",
-      "flaggedLinesTitle": "{count} Zeilen erfordern Kurzprüfung:",
+      "flaggedLinesTitle": "{count} Zeilen prüfen",
       "flaggedLinePrefix": "Zeile {number}",
       "flagNeedsReview": "Rechtschreibung prüfen",
       "flagNeedsTimingCheck": "Timing prüfen",

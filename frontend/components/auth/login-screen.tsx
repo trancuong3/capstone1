@@ -24,6 +24,10 @@ interface LoginScreenProps {
   oauthError?: "email_required" | "oauth_failed" | null;
 }
 
+/**
+ * Màn hình đăng nhập nhận trạng thái callback OAuth và chuyển nghiệp vụ xác thực cho LoginForm.
+ * Health warmup có giới hạn giúp giảm thời gian chờ API vừa khởi động, không chặn thao tác đăng nhập.
+ */
 export function LoginScreen({
   isAuthCallback = false,
   nextPath = null,

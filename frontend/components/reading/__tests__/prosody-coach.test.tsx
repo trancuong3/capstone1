@@ -183,9 +183,7 @@ describe("Feature #5 Prosody Coach & Breathing Cues", () => {
       const triggerBox = screen.getByTestId("session-prosody-coach-trigger");
       expect(triggerBox).toBeInTheDocument();
 
-      await user.click(
-        screen.getByRole("button", { name: /Xem đánh giá nhịp đọc/i }),
-      );
+      await user.click(screen.getByRole("button", { name: "Xem nhịp đọc" }));
 
       await waitFor(() => {
         expect(

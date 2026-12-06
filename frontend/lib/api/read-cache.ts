@@ -25,6 +25,12 @@ const resetListeners = new Set<RegisteredResetListener>();
 let activeActorScope = "anon";
 let crossRequestCacheEnabled = false;
 let cacheEpoch = 0;
+let actorGeneration = 0;
+
+/** Đổi khi đăng xuất/đổi tài khoản, kể cả khi quay lại chính tài khoản trước đó. */
+export function getApiActorGeneration() {
+  return actorGeneration;
+}
 
 const NON_CACHEABLE_PATH_PATTERNS = [
   // Draft revisions and signed playback can change externally.
@@ -80,6 +86,10 @@ function cloneCachedValue<T>(value: T): T {
   return value;
 }
 
+/**
+ * Tách phạm vi cache từ token, không dùng phần JWT chưa xác minh này để cấp quyền.
+ * Danh tính hợp lệ vẫn do Supabase/API kiểm tra ở luồng xác thực.
+ */
 function extractTokenScope(accessToken: string | null | undefined): string {
   if (!accessToken) {
     return "no-tok";
@@ -121,14 +131,16 @@ export function isCacheableApiGetPath(path: string): boolean {
   return !NON_CACHEABLE_PATH_PATTERNS.some((pattern) => pattern.test(path));
 }
 
+/** Gắn cache với tài khoản hiện tại, dọn kết quả/request cũ khi actor đổi để không trả nhầm dữ liệu. */
 export function setApiReadCacheActorScope(
   userId: string | null | undefined,
 ): void {
   const nextScope = userId ? `usr:${userId}` : "anon";
-  if (nextScope !== activeActorScope) {
-    activeActorScope = nextScope;
-    resetApiReadCacheForActorSwitch();
-  }
+  if (nextScope === activeActorScope) return;
+  // INITIAL_SESSION có thể đến trong lần đọc token đầu tiên. Chỉ phiên đã biết mới có thể bị thay thế.
+  if (activeActorScope !== "anon") actorGeneration += 1;
+  activeActorScope = nextScope;
+  clearActorScopedReads();
 }
 
 /**
@@ -146,10 +158,15 @@ export function invalidateApiReadCache(): void {
 }
 
 /**
- * Clears cached reads AND aborts all in-flight reads. Call ONLY on logout,
- * actor switch, or test teardown.
+ * Xóa cache và hủy request GET đang chạy khi đăng xuất/đổi tài khoản.
+ * Epoch ngăn response đến trễ ghi lại dữ liệu của tài khoản cũ.
  */
 export function resetApiReadCacheForActorSwitch(): void {
+  actorGeneration += 1;
+  clearActorScopedReads();
+}
+
+function clearActorScopedReads(): void {
   cacheEpoch += 1;
   readCache.clear();
   for (const entry of inflightReads.values()) {
@@ -258,10 +275,7 @@ function createAbortError(): Error {
   return error;
 }
 
-/**
- * Coalesces concurrent identical GET requests and preserves per-caller AbortSignal
- * cleanup without poisoning sibling callers.
- */
+/** Gộp các GET cùng khóa vào một request; mỗi bên gọi vẫn có thể hủy chờ riêng. */
 export async function runCoalescedApiGet<T>(
   path: string,
   accessToken: string,

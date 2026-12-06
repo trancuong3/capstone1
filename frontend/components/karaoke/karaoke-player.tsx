@@ -16,6 +16,10 @@ import { KaraokeStage } from "@/components/karaoke/karaoke-stage";
 
 type AudioSource = Omit<KaraokePreview, "revision"> & { revision?: number };
 
+/**
+ * Tạo phiên phát mới theo phiên bản bài và URL âm thanh.
+ * Đổi nguồn sẽ dọn đồng hồ, lỗi và lệnh play còn chờ của phiên cũ.
+ */
 export function KaraokePlayer(props: {
   source: AudioSource;
   label?: string;
@@ -28,7 +32,7 @@ export function KaraokePlayer(props: {
   autoPlay?: boolean;
   autoScored?: boolean;
 }) {
-  // Remount resets pending play promises, clocks and errors even when a signed URL is renewed.
+  // Đổi key sẽ dọn promise play, đồng hồ và lỗi cũ, kể cả khi chỉ gia hạn URL đã ký.
   return (
     <PlayerSession
       key={`${props.source.version_id}:${props.source.revision}:${props.source.audio_url}`}
@@ -36,6 +40,7 @@ export function KaraokePlayer(props: {
     />
   );
 }
+/** Dùng chung bộ điều khiển audio cho màn hình hát của bé và màn hình nghe thử của admin. */
 function PlayerSession({
   source,
   lyrics = source.lyrics,

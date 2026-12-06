@@ -20,6 +20,7 @@ type Loaded = {
   capabilities: ProcessingCapabilities | null;
 };
 
+/** Chọn luồng nhập mới hoặc tiếp tục bài đang sửa trong workspace quản lý karaoke. */
 export function KaraokeWorkspaceScreen({
   songId,
   advanced = false,
@@ -74,7 +75,7 @@ function KaraokeWorkspaceContent({
           simpleHref={
             activeSongId
               ? `/admin/karaoke/${activeSongId}/edit`
-              : "/admin/karaoke/new"
+              : "/admin/karaoke/new?mode=simple"
           }
         />
       </div>
@@ -120,7 +121,12 @@ function SimpleWorkspace({
       service
         .getProcessingCapabilities(controller.signal)
         .catch((err: unknown) => {
-          if (isServiceError(err) && err.status === 404) return null;
+          // Capabilities chỉ mô tả AI. Lỗi xác thực vẫn phải được xử lý riêng.
+          if (
+            isServiceError(err) &&
+            (err.status === 0 || err.status === 404 || err.status >= 500)
+          )
+            return null;
           throw err;
         }),
     ])
@@ -205,8 +211,7 @@ function SimpleWorkspace({
       </Card>
     );
 
-  // Creating a new song defaults to 1-file Simple Mode whenever the current backend is reachable.
-  // An old backend returning 404 on processing-capabilities (capabilities === null) preserves the manual fallback.
+  // Màn nhập nhanh chỉ mở khi admin đã chọn chế độ này hoặc đang khôi phục receipt.
   if (!songId && loaded.capabilities !== null && !useLegacyWizard) {
     const wizardAvailable = Boolean(
       loaded.capabilities.enabled && loaded.capabilities.configured,
@@ -221,6 +226,12 @@ function SimpleWorkspace({
       />
     );
   }
+
+  if (
+    loaded.detail?.draft?.audio_layout &&
+    !loaded.detail.processing_review?.required
+  )
+    return <KaraokeEditorScreen songId={songId} />;
 
   if (
     (!loaded.capabilities?.enabled || !loaded.capabilities.configured) &&

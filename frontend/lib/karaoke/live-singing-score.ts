@@ -39,6 +39,7 @@ interface TimedWord extends LiveWord {
   playedMs: number;
   quietMs: number;
   uncertainAudio: boolean;
+  timingBasis: KaraokeLine["timing_basis"];
   position: number;
 }
 interface Anchor {
@@ -50,6 +51,10 @@ interface Anchor {
 // only; a final cannot be evidence of a lyric that has not started playing.
 const finalLagMs = 750;
 
+/**
+ * Tạo đơn vị chấm và mốc hiển thị; tách đồng hồ tô lời khỏi khoảng dùng để kết luận im lặng.
+ * Mốc chia đều hoặc timing theo câu không được xem như mốc từng tiếng đã xác minh.
+ */
 function wordsInLine(
   line: KaraokeLine,
   lineIndex: number,
@@ -77,8 +82,9 @@ function wordsInLine(
         syllableId: segment === line ? null : segment.id,
         text,
         state: "unknown",
-        start: segment.start_ms,
-        end: segment.end_ms,
+        start: line.timing_basis ? line.start_ms : segment.start_ms,
+        end: line.timing_basis ? line.end_ms : segment.end_ms,
+        timingBasis: line.timing_basis,
         clockStart,
         clockEnd,
         playedMs: 0,
@@ -96,13 +102,17 @@ function wordsInLine(
 // An anchor is certain only when *every* longest ordered match assigns that
 // rank to the same lyric position. One "la" against two simultaneous "la"s stays
 // unknown instead of awarding it to whichever chorus was scanned first.
+/**
+ * Dùng quy hoạch động tìm các mốc khớp chắc chắn trong những dãy con chung dài nhất (LCS).
+ * Lời lặp như “la la” phải có vị trí rõ ràng; không gán điểm theo lần khớp đầu tiên.
+ */
 function uniqueAnchors(words: TimedWord[], heard: string[]): (Anchor | null)[] {
   const rows = words.length;
   const cols = heard.length;
   if (rows === cols && words.every((word, i) => word.text === heard[i]))
     return words.map((_, i) => ({ expected: i, heard: i }));
-  // A very long, unsegmented result must not stall audio playback or allocate
-  // a quadratic table for an entire song. No position can then be asserted.
+  // Bảng LCS có độ phức tạp O(số tiếng chuẩn × số tiếng nghe được).
+  // Chặn bảng quá một triệu ô để transcript quá dài không làm giật trình phát.
   if ((rows + 1) * (cols + 1) > 1_000_000) return [null];
   const stride = cols + 1;
   const prefix = new Uint16Array((rows + 1) * stride);
@@ -151,6 +161,10 @@ function overlaps(word: TimedWord, start: number, end: number) {
   );
 }
 
+/**
+ * Lưu bằng chứng của một lượt hát theo từng tiếng và từng câu.
+ * matched = đúng, different = khác lời, omitted = bỏ qua có bằng chứng, unknown = chưa đủ dữ liệu.
+ */
 export class LiveSingingAttempt {
   private readonly words: TimedWord[] = [];
   private readonly byLine: TimedWord[][];
@@ -174,8 +188,7 @@ export class LiveSingingAttempt {
     }
   }
 
-  /** A transcript discontinuity does not restart the physical microphone.
-   * Preserve its quiet/voice evidence until this capture drains or aborts. */
+  /** Mở nhóm văn bản mới khi ASR ngắt quãng, giữ bằng chứng âm thanh của mic đang chạy. */
   beginTranscriptGroup(id: string): void {
     this.capture = {
       id,
@@ -190,9 +203,10 @@ export class LiveSingingAttempt {
     this.capture = null;
   }
 
-  /** Re-evaluate only the current capture as its final fragments accumulate.
-   * Earlier captures are the immutable baseline. Revisions are ordered and
-   * scoped to an identity so a seek/retry cannot rewrite a different attempt. */
+  /**
+   * Đối chiếu lại phần văn bản của capture hiện tại khi nhận thêm kết quả final.
+   * ID và revision loại kết quả cũ; baseline của các capture trước được giữ nguyên.
+   */
   acceptCapture(
     id: string,
     revision: number,
@@ -246,6 +260,10 @@ export class LiveSingingAttempt {
     });
   }
 
+  /**
+   * Giới hạn lời ứng viên theo khoảng đã thu rồi tìm mốc khớp theo thứ tự.
+   * Chỉ đánh dấu sai hoặc thiếu khi mốc hai bên hay độ phủ thời gian đủ xác định vị trí.
+   */
   private align(
     text: string,
     fromMs: number,
@@ -281,6 +299,7 @@ export class LiveSingingAttempt {
     const covers = (word: TimedWord) =>
       word.start !== null &&
       word.end !== null &&
+      word.timingBasis !== "estimated" &&
       word.start >= fromMs &&
       word.end <= toMs;
     const exactCore =
@@ -291,10 +310,17 @@ export class LiveSingingAttempt {
     // known even if every word is wrong. Do not let the backwards lag window
     // add the previous syllable only because the current text differs.
     const nearTimedCoverage = (word: TimedWord) => {
-      if (word.start === null || word.end === null) return false;
+      if (
+        word.timingBasis === "estimated" ||
+        word.start === null ||
+        word.end === null
+      )
+        return false;
       const tolerance = Math.min(150, (word.end - word.start) * 0.2);
       return fromMs <= word.start + tolerance && toMs >= word.end - tolerance;
     };
+    // Khi khoảng thu phủ đúng các tiếng và số lượng khớp, vẫn xác định được vị trí dù hát sai hết.
+    // Trường hợp thiếu mốc hoặc lời bị lặp mơ hồ tiếp tục dùng các anchor chắc chắn.
     const timedCore =
       core.length === heard.length && core.every(nearTimedCoverage);
     const words = exactCore || timedCore ? core : eligible;
@@ -333,10 +359,13 @@ export class LiveSingingAttempt {
         right !== after && words[right.expected].lineIndex === gap[0].lineIndex;
       const anchored = interior && sameLineLeft && sameLineRight;
       const nearCovers = (word: TimedWord) =>
+        word.timingBasis !== "estimated" &&
         word.start !== null &&
         word.end !== null &&
         fromMs <= word.start + 400 &&
         toMs >= word.end - 400;
+      // Không nghe tiếng nào giữa hai mốc khớp trong cùng câu → bỏ qua.
+      // Có cùng số tiếng nhưng nội dung khác, với vị trí đủ rõ → chưa đúng.
       const heardCount = right.heard - left.heard - 1;
       if (anchored && heardCount === 0)
         gap.forEach((word) => mark(word, "omitted"));
@@ -349,7 +378,9 @@ export class LiveSingingAttempt {
             gap.every(
               (word) =>
                 nearCovers(word) ||
-                (word.syllableId !== null && overlaps(word, fromMs, toMs)),
+                (!word.timingBasis &&
+                  word.syllableId !== null &&
+                  overlaps(word, fromMs, toMs)),
             )))
       )
         gap.forEach((word) => mark(word, "different"));
@@ -375,7 +406,7 @@ export class LiveSingingAttempt {
     return decisions.size > 0;
   }
 
-  /** Interim and final use identical positional evidence; preview never commits. */
+  /** Dùng cùng quy tắc đối chiếu cho văn bản interim, chỉ tạo màu xem trước và chưa ghi điểm. */
   preview(
     text: string,
     fromMs: number,
@@ -385,7 +416,7 @@ export class LiveSingingAttempt {
     return this.align(text, fromMs, toMs, earliestCapturedMs);
   }
 
-  /** Playback measures exposure, not whether a child sang a word. */
+  /** Ghi nhận tiếng nào đã đi qua khi nhạc chạy; thời gian phát không chứng minh bé có hát. */
   observePlayback(fromMs: number, toMs: number): boolean {
     if (
       !Number.isFinite(fromMs) ||
@@ -420,9 +451,10 @@ export class LiveSingingAttempt {
     return changed;
   }
 
-  /** Quiet is useful only on a live, unmuted, calibrated input. A small
-   * ambiguous/voiced interval prevents a silence verdict for the entire unit.
-   * v1 uses the whole line, never the invented evenly spaced word clock. */
+  /**
+   * Cộng thời lượng yên lặng đúng khoảng đã lấy mẫu, bỏ mẫu trùng hoặc nhảy thời gian.
+   * Có giọng hoặc âm thanh chưa rõ trong khoảng sẽ ngăn kết luận bỏ qua chỉ từ im lặng.
+   */
   observeAudio(fromMs: number, toMs: number, activity: SingingActivity): void {
     if (
       !Number.isFinite(fromMs) ||
@@ -442,14 +474,17 @@ export class LiveSingingAttempt {
     }
   }
 
-  /** Called only after a capture has drained successfully. A timeout, pause,
-   * network failure or mere playback tick is not a silence confirmation. */
+  /**
+   * Chốt bỏ qua sau khi capture kết thúc hợp lệ và có đủ mẫu quiet phủ khoảng lời.
+   * Không dùng timing ước lượng; timeout, lỗi mạng hay pause không xác nhận bé im lặng.
+   */
   settleThrough(capturedEndMs: number): boolean {
     if (!Number.isFinite(capturedEndMs)) return false;
     let changed = false;
     for (const word of this.words) {
       if (
         word.state !== "unknown" ||
+        word.timingBasis === "estimated" ||
         word.start === null ||
         word.end === null ||
         word.uncertainAudio
@@ -461,7 +496,11 @@ export class LiveSingingAttempt {
       const end = word.end;
       const duration = end - word.start;
       if (duration <= 0) continue;
-      if (capturedEndMs >= end && word.quietMs >= duration * 0.98) {
+      // Allow a short gap at a monitor boundary once the rest was observed as
+      // quiet. Any actual voice or uncertain sample still blocks the verdict.
+      // Cho phép hở tối đa 120 ms hoặc 6% ở ranh giới mẫu; âm chưa rõ vẫn chặn kết luận bỏ qua.
+      const gapAllowance = Math.min(120, duration * 0.06);
+      if (capturedEndMs >= end && word.quietMs >= duration - gapAllowance) {
         word.state = "omitted";
         word.phase = "settled";
         changed = true;
@@ -470,7 +509,7 @@ export class LiveSingingAttempt {
     return changed;
   }
 
-  /** Close unresolved exposure without inventing omissions when ASR is absent. */
+  /** Khép trạng thái hiển thị của phần đã phát; không tự đổi unknown thành bỏ qua khi thiếu bằng chứng. */
   flushPlayedOmissions(currentMs: number): boolean {
     if (!Number.isFinite(currentMs)) return false;
     let changed = false;
@@ -483,6 +522,10 @@ export class LiveSingingAttempt {
     return changed;
   }
 
+  /**
+   * Tổng hợp đúng/sai/bỏ qua trên số tiếng đã đánh giá, loại unknown khỏi mẫu số.
+   * Chỉ trả điểm toàn bài khi đã đánh giá ít nhất 80% số tiếng và không ở chế độ luyện câu.
+   */
   result(practice = false): LiveSingingScore {
     let matchedWords = 0;
     let evaluatedWords = 0;

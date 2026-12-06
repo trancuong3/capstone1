@@ -5,6 +5,7 @@ import { translateMessage } from "@/lib/i18n/formatter";
 import { getServerI18n } from "@/lib/i18n/server";
 import { viMessages } from "@/messages/vi";
 
+/** Tạo metadata trang theo ngôn ngữ hiện tại, dùng từ điển dự phòng khi thiếu bản dịch. */
 export async function generateMetadata(): Promise<Metadata> {
   const { locale, messages } = await getServerI18n();
   return {
@@ -36,8 +37,9 @@ function firstValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-export default async function Page({ searchParams }: KaraokePageProps = {}) {
-  const query = searchParams ? await searchParams : undefined;
+/** Chuyển lựa chọn URL sang thư viện karaoke; quyền parent đã được layout cha kiểm tra. */
+export default async function Page(props: KaraokePageProps) {
+  const query = await props?.searchParams;
   const initialMode =
     firstValue(query?.mode) === "magic-chant" ? "magic-chant" : undefined;
   const autoPlay = firstValue(query?.autoplay) === "1";

@@ -331,6 +331,36 @@ describe("audio-type-classifier deterministic DSP", () => {
 });
 
 describe("Admin Karaoke Simple Mode workflow", () => {
+  it("reopens an upload from its URL without selecting or uploading the file a second time", async () => {
+    const { service } = makeWizardFixture();
+    const result = makeSimpleImportResult({
+      lyrics_source: "LOCAL_TRANSCRIPTION",
+    });
+    const simpleService = {
+      ...makeMockSimpleService(result),
+      resumeSimpleImport: vi.fn().mockResolvedValue(result),
+    };
+    const previous = window.location.href;
+    const key = "114ef671-78e2-44e3-88ad-421ec405bcd1";
+    window.history.replaceState(null, "", "?upload=" + key);
+    try {
+      render(
+        <KaraokeServicesProvider service={service}>
+          <KaraokeSimpleUploadScreen simpleService={simpleService} />
+        </KaraokeServicesProvider>,
+      );
+      await waitFor(() =>
+        expect(simpleService.resumeSimpleImport).toHaveBeenCalledWith(
+          key,
+          expect.any(AbortSignal),
+        ),
+      );
+      expect(await screen.findByDisplayValue(result.title)).toBeInTheDocument();
+      expect(simpleService.simpleImport).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, "", previous);
+    }
+  });
   it("runs 1-MP3 upload -> Review by Exception -> unchecked safety checkboxes -> publish", async () => {
     const { service } = makeWizardFixture();
     service.preview.mockResolvedValue(previewDetail());
@@ -365,9 +395,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
       }),
       expect.any(AbortSignal),
     );
-    expect(
-      screen.getByText(/Có 1 dòng cần kiểm tra nhanh/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Kiểm tra 1 câu/)).toBeInTheDocument();
     expect(screen.getByText("Đã tự tách ảnh bìa MP3")).toBeInTheDocument();
 
     // Visible, pre-filled, editable notes MUST NOT be hidden in a collapsed details tag.
@@ -395,6 +423,8 @@ describe("Admin Karaoke Simple Mode workflow", () => {
     expect(publishBtn).toBeDisabled();
 
     fireEvent.click(childSafeCheckbox);
+    expect(publishBtn).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/Tôi đã nghe duyệt lời/));
     expect(publishBtn).toBeEnabled();
 
     fireEvent.click(publishBtn);
@@ -406,6 +436,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
         draft_version_id: versionId,
         rights_confirmed: true,
         child_safe_confirmed: true,
+        confirmed_listened: true,
       }),
       expect.any(AbortSignal),
     );
@@ -488,7 +519,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
         child_safe_confirmed: true,
         source_note: "Bản sáng tác của trường",
         usage_note: "Cho phép đưa vào thư viện của trường",
-        auto_publish: true,
+        auto_publish: false,
       }),
       expect.any(AbortSignal),
     );
@@ -667,11 +698,10 @@ describe("Admin Karaoke Simple Mode workflow", () => {
     fireEvent.change(screen.getByLabelText("Dán lời bài hát hoặc .lrc"), {
       target: { value: "Cháu lên ba\nCháu đi mẫu giáo" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Áp dụng lời & chia mốc nhanh" }),
-    );
-    await screen.findByText(/Có 2 dòng cần kiểm tra nhanh/);
+    fireEvent.click(screen.getByRole("button", { name: "Áp dụng lời" }));
+    await screen.findByText(/Kiểm tra 2 câu/);
 
+    fireEvent.click(screen.getByText(/Căn nhịp 1 lượt bằng phím Space/));
     // Run 1-pass Spacebar Tap-to-Sync across both lines -> clears NEEDS_TIMING_CHECK flags!
     fireEvent.click(
       screen.getByRole("button", { name: "Căn nhịp nhanh bằng phím Space" }),
@@ -679,10 +709,14 @@ describe("Admin Karaoke Simple Mode workflow", () => {
     const tapBtn = await screen.findByRole("button", {
       name: /Gõ nhịp \(Space\)/,
     });
+    const track = document.querySelector("audio")!;
+    track.currentTime = 0.4;
     fireEvent.click(tapBtn);
+    track.currentTime = 2.1;
     fireEvent.click(tapBtn);
     await screen.findByText(/Đã hoàn tất căn nhịp 1 lượt bằng phím Space/);
 
+    fireEvent.click(screen.getByLabelText(/Tôi đã nghe duyệt lời/));
     expect(screen.getByRole("button", { name: "Xuất bản ngay" })).toBeEnabled();
   });
 
@@ -828,6 +862,7 @@ describe("Admin Karaoke Simple Mode workflow", () => {
           draft_version_id: versionId,
           rights_confirmed: true,
           child_safe_confirmed: true,
+          confirmed_listened: true,
         }),
         expect.any(AbortSignal),
       );

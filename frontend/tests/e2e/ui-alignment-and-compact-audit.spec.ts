@@ -765,7 +765,8 @@ async function installMockApi(page: Page) {
     }
 
     if (
-      p === `/fluency/children/${CHILD_ID}/sessions/${SESSION_ID}/analyze-prosody`
+      p ===
+      `/fluency/children/${CHILD_ID}/sessions/${SESSION_ID}/analyze-prosody`
     ) {
       await route.fulfill(
         json({

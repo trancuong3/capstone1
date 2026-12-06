@@ -26,6 +26,7 @@ import { isServiceError } from "@/lib/api/service-error";
 import type { MusicalEvaluationResult } from "@/lib/karaoke/musical-scoring";
 import type { ChildProfileDTO } from "@/types/child";
 
+/** Mở bài hát cho hồ sơ trẻ đã được xác nhận; tách bước kiểm tra trẻ và bước tải phiên phát. */
 export function KaraokePlayerScreen({
   songId,
   expectedVersionId,
@@ -83,6 +84,7 @@ export function KaraokePlayerScreen({
   );
 }
 
+/** Tải phiên bản bài hát được chọn, hủy request cũ khi đổi bài để tránh hiển thị nhầm kết quả. */
 function Song({
   child,
   isMobile,
@@ -161,10 +163,7 @@ function Song({
   );
 }
 
-/**
- * Directly mounts `useKaraokePlayer` + `KaraokeStage` with a memoized `source`
- * reference, eliminating per-frame `source={{ ...source, lyrics }}` cloning.
- */
+/** Ghép trình phát, bài luyện và hồ sơ âm nhạc của trẻ trong một phiên karaoke. */
 function ChildKaraokeSession({
   source,
   child,
@@ -251,6 +250,7 @@ function ChildKaraokeSession({
       }
     }, [child.id, practiceService, source.song_id]);
 
+  /** Lưu báo cáo của lượt luyện theo đúng trẻ và phiên bản bài; xử lý lỗi lưu mà vẫn giữ kết quả để bé xem. */
   const onSavePracticeSession = useCallback(
     async (
       evaluation: MusicalEvaluationResult,
@@ -364,13 +364,75 @@ function Playback({
     );
   const source = state.data;
   return (
-    <ChildKaraokeSession
-      key={`${source.version_id}:${source.audio_url}`}
+    <PlaybackModes
+      key={source.version_id}
       source={source}
       child={child}
       autoPlay={autoPlay}
       autoScored={autoScored}
       onReload={() => onRefresh(source.version_id)}
     />
+  );
+}
+
+function PlaybackModes({
+  source,
+  child,
+  autoPlay,
+  autoScored,
+  onReload,
+}: Parameters<typeof ChildKaraokeSession>[0]) {
+  const [guide, setGuide] = useState(false);
+  const active =
+    guide && source.guide_url
+      ? {
+          ...source,
+          audio_url: source.guide_url,
+          duration_ms: source.guide_duration_ms ?? source.duration_ms,
+        }
+      : source;
+  // Đổi nguồn sẽ unmount phiên cũ để dừng audio, microphone và vòng tô lời cùng lúc.
+  return (
+    <>
+      {source.audio_role && (
+        <div
+          className="flex flex-wrap items-center gap-3"
+          aria-label="Chế độ hát"
+        >
+          {source.guide_url ? (
+            <>
+              <Button
+                variant="outline"
+                aria-pressed={!guide}
+                onClick={() => setGuide(false)}
+              >
+                Bé tự hát
+              </Button>
+              <Button
+                variant="outline"
+                aria-pressed={guide}
+                onClick={() => setGuide(true)}
+              >
+                Nghe hát mẫu
+              </Button>
+            </>
+          ) : (
+            <p className="font-bold">
+              {source.audio_role === "VOCAL_GUIDE"
+                ? "Nghe hát mẫu"
+                : "Bé tự hát"}
+            </p>
+          )}
+        </div>
+      )}
+      <ChildKaraokeSession
+        key={`${active.version_id}:${active.audio_url}`}
+        source={active}
+        child={child}
+        autoPlay={autoPlay}
+        autoScored={!source.audio_role && autoScored}
+        onReload={onReload}
+      />
+    </>
   );
 }

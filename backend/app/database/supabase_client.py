@@ -38,12 +38,14 @@ def _init_supabase_client() -> Client:
 supabase: Client = _init_supabase_client()
 
 
+# Tái sử dụng client backend cho các thao tác Supabase được cấp quyền, không đưa client này ra trình duyệt.
 def get_supabase_client() -> Client:
     """Return the existing Supabase client used for token verification."""
     global supabase
     return supabase
 
 
+# Bỏ client cũ để tạo lại kết nối khi tầng xác thực gặp lỗi mạng tạm thời.
 def reset_supabase_client() -> Client:
     """Khởi tạo lại client và connection pool mới khi phát hiện socket bị máy chủ ngắt kết nối."""
     global supabase

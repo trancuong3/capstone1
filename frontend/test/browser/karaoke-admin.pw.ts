@@ -1,4 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   PLAYWRIGHT_ORIGIN,
   installApiFixture,
@@ -53,7 +55,13 @@ async function fixture(page: Page) {
       },
     );
   const data = songDetail();
-  const state = { data, conflict: false, requests: [] as string[] };
+  const state = {
+    data,
+    conflict: false,
+    requests: [] as string[],
+    importKey: "",
+    analysisReady: false,
+  };
   async function respond(route: Route, json: unknown, status = 200) {
     await route.fulfill({
       status,
@@ -96,6 +104,56 @@ async function fixture(page: Page) {
       if (request.method() === "OPTIONS") return respond(route, null, 204);
       expect(request.headers().authorization).toMatch(/^Bearer /);
       state.requests.push(`${request.method()} ${path}`);
+      if (
+        path === "/karaoke/admin/songs/simple-import" ||
+        (state.importKey &&
+          path ===
+            `/karaoke/admin/songs/simple-import/${state.importKey}/resume`)
+      ) {
+        if (path.endsWith("simple-import")) {
+          const body = request.postDataBuffer()?.toString("latin1") ?? "";
+          state.importKey =
+            /name="creation_request_id"\r\n\r\n([a-f0-9-]{36})/i.exec(
+              body,
+            )?.[1] ?? "";
+          if (!state.importKey)
+            return respond(route, { detail: "Missing upload intent" }, 422);
+        }
+        const version = data.draft!;
+        const pending = !state.analysisReady;
+        return respond(
+          route,
+          {
+            song_id: songId,
+            version_id: versionId,
+            revision: data.revision,
+            title: version.title,
+            author: version.author,
+            duration_ms: version.duration_ms,
+            has_cover: false,
+            audio_type: "UNKNOWN",
+            lyrics_source: pending ? "NONE" : "LOCAL_TRANSCRIPTION",
+            lyrics_line_count: pending ? 0 : version.lyrics.lines.length,
+            flagged_lines: [],
+            requires_lyrics_input: false,
+            guidance_vi: "",
+            ready_to_publish: false,
+            missing_checks: [],
+            lifecycle_state: pending ? "TRANSCRIBING_LYRICS" : "NEEDS_REVIEW",
+            pending_analysis: pending,
+            song: pending
+              ? {
+                  ...data,
+                  draft: {
+                    ...version,
+                    lyrics: { format_version: 1, lines: [] },
+                  },
+                }
+              : data,
+          },
+          path.endsWith("simple-import") ? 201 : 200,
+        );
+      }
       if (path.endsWith("/validation"))
         return respond(route, {
           valid: true,
@@ -131,6 +189,8 @@ async function fixture(page: Page) {
         expect(request.postDataJSON()).toEqual({
           expected_revision: data.revision,
           draft_version_id: versionId,
+          confirmed_listened: true,
+          confirmed_shared_timing: false,
         });
         data.published = { ...data.draft!, state: "PUBLISHED" };
         data.draft = null;
@@ -172,6 +232,39 @@ async function assertNoHorizontalOverflow(page: Page) {
     ),
   ).toBe(true);
 }
+
+test("one MP3 upload resumes analysis after reload and opens the recognized lyrics", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  await page
+    .context()
+    .unroute("http://127.0.0.1:8000/karaoke/admin/processing-capabilities");
+  await page.goto("/admin/karaoke/new?mode=simple");
+  await page.getByLabel("Chọn file nhạc MP3").setInputFiles({
+    name: "sample.mp3",
+    mimeType: "audio/mpeg",
+    buffer: readFileSync(
+      new URL("../../../docs/karaoke-demo/ngoi-sao-nho.mp3", import.meta.url),
+    ),
+  });
+  await expect.poll(() => state.importKey).toMatch(/^[a-f0-9-]{36}$/);
+  await expect(page).toHaveURL(new RegExp("upload=" + state.importKey));
+  state.analysisReady = true;
+  await page.reload();
+  await expect(
+    page.getByText("Lời nghe từ giọng hát", { exact: false }),
+  ).toBeVisible();
+  expect(
+    state.requests.filter(
+      (request) => request === "POST /karaoke/admin/songs/simple-import",
+    ),
+  ).toHaveLength(1);
+  expect(state.requests).toContain(
+    `POST /karaoke/admin/songs/simple-import/${state.importKey}/resume`,
+  );
+  await assertNoHorizontalOverflow(page);
+});
 
 test("upgrades a draft to syllables, marks/undoes, saves/reloads and previews before publish", async ({
   page,
@@ -308,6 +401,7 @@ test("upgrades a draft to syllables, marks/undoes, saves/reloads and previews be
     page.locator('[data-testid="karaoke-active-line"] [data-state="active"]'),
   ).toHaveCount(1);
   await page.getByRole("button", { name: "Tạm dừng", exact: true }).click();
+  await page.getByLabel(/Tôi đã nghe duyệt nguồn chính/).check();
   await page
     .getByRole("button", { name: "Xuất bản bài hát", exact: true })
     .click();
@@ -509,6 +603,7 @@ test("save, validate and listen using native audio before explicit publication",
     "Em vui đến trường",
   );
   await page.getByRole("button", { name: "Tạm dừng", exact: true }).click();
+  await page.getByLabel(/Tôi đã nghe duyệt nguồn chính/).check();
   await page.getByRole("button", { name: "Xuất bản bài hát" }).click();
   await page
     .getByRole("alertdialog")
@@ -607,6 +702,7 @@ test("an interrupted upload preserves the saved draft and shows a retryable erro
     mimeType: "audio/mpeg",
     buffer: Buffer.from("isolated upload request, never sent to Storage"),
   });
+  await page.getByRole("button", { name: "Tải nguồn đã chọn" }).click();
   await page
     .getByRole("alertdialog")
     .getByRole("button", { name: "Thay nhạc", exact: true })
@@ -619,4 +715,45 @@ test("an interrupted upload preserves the saved draft and shows a retryable erro
     "Bài hát của bé",
   );
   expect(JSON.stringify(state.data)).toBe(before);
+});
+
+// Tài nguyên riêng chỉ được chọn từ đĩa. Browser test dùng API fixture trong context này.
+test("manual editor previews both provided MP3s locally before upload", async ({
+  page,
+}) => {
+  const directory = process.env.KARAOKE_TEST_ASSET_DIR;
+  test.skip(!directory, "Cần thư mục MP3 local do người kiểm thử cung cấp.");
+  await fixture(page);
+  await page.goto(`/admin/karaoke/${songId}/edit?mode=advanced`);
+  for (const [file, role] of [
+    ["vocal.mp3", "VOCAL_GUIDE"],
+    ["beat.mp3", "INSTRUMENTAL"],
+  ]) {
+    await page.getByLabel("Loại nguồn âm thanh").selectOption(role);
+    await page
+      .getByLabel("File nhạc MP3")
+      .setInputFiles(join(directory!, file));
+    const media = page.getByLabel("Nghe file đã chọn trước khi tải");
+    await expect
+      .poll(() => media.evaluate((el: HTMLAudioElement) => el.readyState))
+      .toBeGreaterThanOrEqual(1);
+    const position = await media.evaluate(async (el: HTMLAudioElement) => {
+      await el.play();
+      el.currentTime = 12;
+      el.playbackRate = 0.75;
+      await new Promise<void>((resolve) =>
+        el.addEventListener("seeked", () => resolve(), { once: true }),
+      );
+      el.pause();
+      return {
+        position: el.currentTime,
+        rate: el.playbackRate,
+        duration: el.duration,
+      };
+    });
+    expect(position.position).toBeGreaterThanOrEqual(12);
+    expect(position.rate).toBe(0.75);
+    expect(position.duration).toBeGreaterThan(200);
+  }
+  await assertNoHorizontalOverflow(page);
 });

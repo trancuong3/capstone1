@@ -416,6 +416,10 @@ function shouldResyncServerVoiceLockOn409(input: {
   );
 }
 
+/**
+ * Adapter nhận diện và tổng hợp giọng có xác thực cho các luồng đọc/hát.
+ * Gửi audio/văn bản theo hợp đồng API và áp dụng cấu hình giọng của phiên khi cần phát mẫu.
+ */
 export function createSpeechService(): SpeechService {
   return {
     async synthesize(text, options = {}) {

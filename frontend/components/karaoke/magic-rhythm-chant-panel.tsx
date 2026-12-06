@@ -246,6 +246,7 @@ function interpolateDissolveMessage(
     .replace(/\{count\}/gu, String(count));
 }
 
+/** Đối chiếu văn bản đã nhận diện với câu cần luyện; đây là kết quả lời, không phải đánh giá cao độ. */
 export function evaluateChantTranscript(
   targetWord: string,
   lineText: string,
@@ -284,6 +285,10 @@ export interface MagicRhythmChantPanelProps {
   readonly speechPlayer?: SpeechPlayer;
 }
 
+/**
+ * Điều phối bài luyện đọc theo nhịp: phát mẫu, hướng dẫn nhịp, thu giọng, đánh giá rồi chuyển câu.
+ * Giữ phiên theo trẻ và bài để phục hồi đúng lượt, đồng thời dọn âm thanh/timer khi rời màn hình.
+ */
 export function MagicRhythmChantPanel({
   child,
   focusWords = [],
@@ -824,6 +829,7 @@ export function MagicRhythmChantPanel({
     [chant, clearTimers, enterFinale, lineIndex, speechPlayer],
   );
 
+  /** Dừng thu, chờ văn bản/kết quả cuối rồi chấm câu; không để callback của lượt trước chuyển nhầm câu. */
   const stopAndEvaluateRecording = useCallback(async () => {
     if (!chant || !currentLine) return;
     const controller = captureAbortRef.current;
@@ -1052,6 +1058,7 @@ export function MagicRhythmChantPanel({
     t,
   ]);
 
+  /** Chuẩn bị quyền mic và phiên thu mới cho câu đang luyện; xử lý riêng trường hợp không dùng được mic. */
   const startVoiceCapture = useCallback(async () => {
     if (!currentLine) return;
     // Pause 80 BPM woodblock pulse & any TTS BEFORE opening microphone (zero audio bleed).

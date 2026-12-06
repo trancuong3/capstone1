@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
   useCallback,
@@ -26,8 +27,6 @@ import {
   type FormEvent,
 } from "react";
 
-import { FamilyStoryweaverModal } from "@/components/books/family-storyweaver-modal";
-import { ReadabilityBadge } from "@/components/books/readability-badge";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { Modal } from "@/components/common/modal";
@@ -59,6 +58,12 @@ import {
 } from "@/types/parent-private-book";
 
 type BookStatusFilter = "ALL" | "READY" | "PROCESSING" | "ATTENTION";
+
+const FamilyStoryweaverModal = dynamic(() =>
+  import("@/components/books/family-storyweaver-modal").then(
+    (mod) => mod.FamilyStoryweaverModal,
+  ),
+);
 
 interface CachedPrivateBooksPage {
   readonly items: ParentPrivateBookSummaryDTO[];
@@ -131,7 +136,8 @@ export function ParentMyBooksScreen({
   initialPage = 1,
 }: ParentMyBooksScreenProps) {
   const authRuntime = useAuthRuntime();
-  const currentUserId = authRuntime.session?.user?.id ?? "";
+  const currentUserId =
+    authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? "";
   const [accountScope, setAccountScope] = useState<AccountScopeState>(() => ({
     boundUserId: currentUserId,
     epoch: 0,
@@ -160,7 +166,7 @@ function ParentMyBooksContent({
   const isMobile = useIsMobileViewport();
   const service = useParentPrivateBookService();
   const taskCenter = useOptionalAiTaskCenter();
-  const router = useRouter();
+  const { push, replace } = useRouter();
   const requestIdRef = useRef(0);
 
   const [books, setBooks] = useState<ParentPrivateBookSummaryDTO[]>([]);
@@ -221,14 +227,11 @@ function ParentMyBooksContent({
   const syncPageUrl = useCallback(
     (nextPage: number) => {
       const safePage = Math.max(1, Math.floor(nextPage));
-      router.replace(
-        safePage > 1 ? `/my-books?page=${safePage}` : "/my-books",
-        {
-          scroll: false,
-        },
-      );
+      replace(safePage > 1 ? `/my-books?page=${safePage}` : "/my-books", {
+        scroll: false,
+      });
     },
-    [router],
+    [replace],
   );
 
   const handlePageChange = useCallback(
@@ -246,7 +249,11 @@ function ParentMyBooksContent({
     setReloadKey((prev) => prev + 1);
   }, []);
 
+  const hasPendingBooks = books.some(
+    (book) => book.pending_submission_count > 0,
+  );
   const ocrWorker = useOcrWorkerStatus({
+    enabled: hasPendingBooks,
     onRecovered: loadBooks,
   });
 
@@ -422,7 +429,7 @@ function ParentMyBooksContent({
         setBooks((prev) => [created, ...prev].slice(0, PAGE_SIZE));
         setReloadKey((prev) => prev + 1);
       }
-      router.push(`/my-books/${encodeURIComponent(created.id)}`);
+      push(`/my-books/${encodeURIComponent(created.id)}`);
     } catch (error) {
       setActionError(getErrorText(error, t("myBooks.createErrorFallback")));
     } finally {
@@ -643,9 +650,6 @@ function ParentMyBooksContent({
     <section className="mx-auto flex w-full max-w-[1200px] flex-col gap-4 pb-6 sm:gap-6 sm:px-8 sm:py-8">
       <header className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4 sm:pb-5">
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-bold uppercase tracking-wider text-primary">
-            {t("myBooks.eyebrow")}
-          </p>
           <h1 className="book-title mt-0.5 text-heading text-ink sm:mt-1">
             {t("myBooks.title")}
           </h1>
@@ -691,38 +695,37 @@ function ParentMyBooksContent({
         </div>
       </header>
 
-      <FamilyStoryweaverModal
-        isOpen={showStoryweaverModal}
-        onClose={() => setShowStoryweaverModal(false)}
-        onCreated={() => {
-          setActionNotice(t("myBooks.storyweaver.createdNotice"));
-          void loadBooks();
-        }}
-      />
+      {showStoryweaverModal ? (
+        <FamilyStoryweaverModal
+          isOpen={showStoryweaverModal}
+          onClose={() => setShowStoryweaverModal(false)}
+          onCreated={() => {
+            setActionNotice(t("myBooks.storyweaver.createdNotice"));
+            void loadBooks();
+          }}
+        />
+      ) : null}
 
-      <div
-        role="note"
-        className="flex items-start gap-2.5 rounded-card border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-950 sm:gap-3 sm:p-4 sm:text-sm"
-      >
-        <Lock aria-hidden="true" className="size-4 shrink-0 text-emerald-700" />
-        <p className="min-w-0 leading-relaxed text-emerald-900">
-          <strong className="font-bold text-emerald-950">
-            {t("myBooks.privacyBannerTitle")}:
-          </strong>{" "}
-          {t("myBooks.privacyBannerBody")}
-        </p>
-      </div>
+      <details className="rounded-control bg-emerald-50/70 px-3.5 py-2 text-xs text-emerald-950 sm:text-sm">
+        <summary className="min-h-8 cursor-pointer rounded-control font-semibold focus-visible:outline-3 focus-visible:outline-primary">
+          <Lock aria-hidden="true" className="me-2 inline size-4" />
+          {t("myBooks.privacyBannerTitle")}
+        </summary>
+        <p className="pb-1 leading-relaxed">{t("myBooks.privacyBannerBody")}</p>
+      </details>
 
-      <OcrServiceStatusBanner
-        compact
-        isChecking={ocrWorker.isChecking}
-        justRecovered={ocrWorker.justRecovered}
-        onDismissRecovered={ocrWorker.dismissRecoveredNotice}
-        onRecheck={() => void ocrWorker.recheckNow()}
-        queuedCount={ocrWorker.queueDepth}
-        status={ocrWorker.status}
-        variant="parent"
-      />
+      {hasPendingBooks ? (
+        <OcrServiceStatusBanner
+          compact
+          isChecking={ocrWorker.isChecking}
+          justRecovered={ocrWorker.justRecovered}
+          onDismissRecovered={ocrWorker.dismissRecoveredNotice}
+          onRecheck={() => void ocrWorker.recheckNow()}
+          queuedCount={ocrWorker.queueDepth}
+          status={ocrWorker.status}
+          variant="parent"
+        />
+      ) : null}
 
       {actionError ? (
         <StatusMessage title={t("myBooks.actionErrorTitle")} tone="error">
@@ -1000,10 +1003,6 @@ function ParentMyBooksContent({
                         )}{" "}
                         · {gradeLabel}
                       </p>
-                      <ReadabilityBadge
-                        className="mt-2"
-                        readability={book.readability}
-                      />
                     </div>
 
                     {isSuspended && book.suspended_reason ? (

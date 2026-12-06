@@ -10,8 +10,6 @@ import type { ParentRole } from "@/types/profile";
 export const VIREAD_ROLE_CACHE_COOKIE = "viread_role_cache";
 export const VIREAD_SSR_AUTH_HEADER = "x-viread-ssr-auth";
 
-export const ROLE_CACHE_TTL_MS = 120_000;
-export const ROLE_CACHE_MAX_AGE_SECONDS = 120;
 const REQUEST_HANDOFF_TTL_MS = 10_000;
 
 export interface CookieNameValue {
@@ -19,16 +17,8 @@ export interface CookieNameValue {
   readonly value: string;
 }
 
-export interface SignedSsrRoleCachePayload {
-  readonly v: 1;
-  readonly sub: string;
-  readonly role: ParentRole;
-  readonly ch: string;
-  readonly exp: number;
-}
-
 export interface SignedSsrAuthHeaderPayload {
-  readonly v: 1;
+  readonly v: 2;
   readonly sub: string;
   readonly role?: ParentRole;
   readonly ch: string;
@@ -40,11 +30,7 @@ const globalForAuthCache = globalThis as typeof globalThis & {
 };
 
 function getSigningKey(): Buffer {
-  const configured =
-    process.env.VIREAD_SSR_AUTH_SIGNING_KEY?.trim() ||
-    process.env.SUPABASE_SECRET_KEY?.trim() ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
-    process.env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY?.trim();
+  const configured = process.env.VIREAD_SSR_AUTH_SIGNING_KEY?.trim();
 
   if (configured) {
     return createHash("sha256")
@@ -66,8 +52,8 @@ function isSupabaseAuthCookieName(name: string): boolean {
 }
 
 /**
- * Bind cached SSR auth claims/role to the exact Supabase auth session cookies
- * so sign-out, token clearing, or account switches invalidate cache at once.
+ * Băm tên và giá trị cookie Supabase theo thứ tự ổn định để ràng buộc cache với đúng phiên.
+ * Đăng xuất, xóa token hoặc đổi tài khoản làm dấu phiên đổi và cache cũ không còn dùng được.
  */
 export function computeSupabaseAuthCookieFingerprint(
   cookies: readonly CookieNameValue[],
@@ -100,6 +86,7 @@ function signPayload(payload: object): string {
   return `${encoded}.${sig}`;
 }
 
+/** Kiểm tra chữ ký HMAC của cache SSR bằng so sánh constant-time trước khi đọc payload. */
 function verifyToken(
   token: string | null | undefined,
 ): Record<string, unknown> | null {
@@ -148,20 +135,7 @@ function isValidRole(value: unknown): value is ParentRole {
   return value === "parent" || value === "admin";
 }
 
-export function readProfileRole(profile: unknown): ParentRole | null {
-  if (typeof profile !== "object" || profile === null || !("role" in profile)) {
-    return null;
-  }
-  if (
-    "active" in profile &&
-    (profile.active === 0 || profile.active === false)
-  ) {
-    return null;
-  }
-
-  return isValidRole(profile.role) ? profile.role : null;
-}
-
+/** Xóa header danh tính do request bên ngoài đưa vào trước khi proxy tạo header nội bộ đã ký. */
 export function stripUntrustedSsrAuthHeaders(headers: Headers): Headers {
   const cleaned = new Headers(headers);
   for (const key of Array.from(cleaned.keys())) {
@@ -172,51 +146,7 @@ export function stripUntrustedSsrAuthHeaders(headers: Headers): Headers {
   return cleaned;
 }
 
-export function signSsrRoleCacheCookie(params: {
-  userId: string;
-  role: ParentRole;
-  cookieHash: string;
-  now?: number;
-}): string {
-  const now = params.now ?? Date.now();
-  const payload: SignedSsrRoleCachePayload = {
-    v: 1,
-    sub: params.userId,
-    role: params.role,
-    ch: params.cookieHash,
-    exp: now + ROLE_CACHE_TTL_MS,
-  };
-  return signPayload(payload);
-}
-
-export function verifySsrRoleCacheCookie(
-  rawValue: string | null | undefined,
-  expectedUserId: string,
-  expectedCookieHash: string,
-  now: number = Date.now(),
-): ParentRole | null {
-  const parsed = verifyToken(rawValue);
-  if (!parsed) {
-    return null;
-  }
-
-  if (
-    parsed.v !== 1 ||
-    typeof parsed.sub !== "string" ||
-    parsed.sub !== expectedUserId ||
-    !isValidRole(parsed.role) ||
-    typeof parsed.ch !== "string" ||
-    parsed.ch !== expectedCookieHash ||
-    typeof parsed.exp !== "number" ||
-    !Number.isFinite(parsed.exp) ||
-    parsed.exp <= now
-  ) {
-    return null;
-  }
-
-  return parsed.role;
-}
-
+// Phiên bản 2 dành riêng cho header nội bộ, tách khỏi cookie cache đã phát hành.
 export function signSsrAuthHeader(params: {
   userId: string;
   role?: ParentRole;
@@ -225,7 +155,7 @@ export function signSsrAuthHeader(params: {
 }): string {
   const now = params.now ?? Date.now();
   const payload: SignedSsrAuthHeaderPayload = {
-    v: 1,
+    v: 2,
     sub: params.userId,
     ...(params.role ? { role: params.role } : {}),
     ch: params.cookieHash,
@@ -234,6 +164,7 @@ export function signSsrAuthHeader(params: {
   return signPayload(payload);
 }
 
+/** Kiểm tra dữ liệu bàn giao từ proxy trước khi tái sử dụng danh tính trong request SSR. */
 export function verifySsrAuthHeader(
   rawHeader: string | null | undefined,
   expectedCookieHash: string,
@@ -245,7 +176,8 @@ export function verifySsrAuthHeader(
   }
 
   if (
-    parsed.v !== 1 ||
+    !expectedCookieHash ||
+    parsed.v !== 2 ||
     typeof parsed.sub !== "string" ||
     !parsed.sub ||
     typeof parsed.ch !== "string" ||

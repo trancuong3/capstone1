@@ -12,6 +12,10 @@ type SpeechWindow = { start: number; end: number };
 // only while short enough to locate its utterance. Never invent earlier times.
 let captureSequence = 0;
 
+/**
+ * Gắn văn bản ASR với cửa sổ thu theo đồng hồ nhạc vì Web Speech không trả timestamp từng từ.
+ * Theo dõi nhóm kết quả và revision để tránh ghi trùng final hoặc gán lời sang đoạn chưa thu.
+ */
 export class CaptureWindows {
   captureId = `browser-${++captureSequence}`;
   private revision = 0;
@@ -66,6 +70,10 @@ export class CaptureWindows {
     this.speakingFrom = null;
   };
 
+  /**
+   * Tách kết quả interim/final, chống lặp và chọn khoảng thời gian có bằng chứng nói.
+   * Interim chỉ cập nhật preview; final hợp lệ mới được gửi vào lượt chấm.
+   */
   consume(event: BrowserRecognitionEventLike, attempt: LiveSingingAttempt) {
     let interimText = "";
     const startIdx = Math.max(0, event.resultIndex ?? 0);

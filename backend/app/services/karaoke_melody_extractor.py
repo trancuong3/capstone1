@@ -160,6 +160,7 @@ def _decode_via_ffmpeg(
         return None
 
 
+# Giải mã audio thành PCM mono theo tần số phân tích, có đường giải mã dự phòng cho định dạng khả dụng.
 def decode_audio_to_mono_pcm(
     audio: str | Path | bytes | np.ndarray,
     *,
@@ -207,6 +208,7 @@ def _highpass_vocal(samples: np.ndarray, sr: int) -> np.ndarray:
         return samples
 
 
+# Ước lượng tần số cơ bản của khung bằng YIN, dùng ngưỡng độ rõ để loại khung không có cao độ tin cậy.
 def _yin_frame_f0(
     frame: np.ndarray,
     sr: int,
@@ -296,6 +298,7 @@ def _yin_frame_f0(
     return hz, clarity
 
 
+# Giảm bước nhảy quãng tám do lỗi ước lượng cao độ trước khi tạo giai điệu mẫu.
 def _suppress_octave_jumps(midis: np.ndarray, voiced: np.ndarray) -> np.ndarray:
     """Correct isolated ±12 semitone glitches and apply 5-frame median smoothing."""
     out = midis.copy()
@@ -480,6 +483,8 @@ def _build_notes_from_segments(
     return notes
 
 
+# Phân tích audio thành đường cao độ, nốt và thống kê quãng giọng/BPM.
+# Gắn nốt với timing lời nếu có; đây là dữ liệu tham chiếu để chấm giọng trẻ tại client.
 def extract_melody_profile(
     audio: str | Path | bytes | np.ndarray,
     *,
@@ -595,6 +600,7 @@ def extract_melody_profile(
     }
 
 
+# Đóng gói dữ liệu giai điệu đã phân tích cùng mốc lời thành hồ sơ nhạc gọn để lưu và trả API.
 def build_musical_profile_payload(
     melody_profile: dict[str, Any],
     lyrics: dict[str, Any] | None = None,

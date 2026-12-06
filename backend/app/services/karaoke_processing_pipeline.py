@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.providers.karaoke_local_aligner_client import ALIGNMENT_MODEL, ALIGNMENT_BOUNDARIES, ALIGNMENT_ENGINE, STEM_MODEL
 from app.providers.karaoke_local_aligner_client import KaraokeEngineError
 from app.schemas.karaoke import Lyrics
-from app.services.karaoke_alignment import FLAG_NAMESPACE, MAPPING_VERSION, lyric_units, map_alignment_to_lyrics
+from app.services.karaoke_alignment import FLAG_NAMESPACE, MAPPING_VERSION, lyric_units, lyrics_from_transcription, map_alignment_to_lyrics
 from app.services.karaoke_processing_review import fingerprint, lyrics_hashes, quality_flags
 
 
@@ -36,10 +36,14 @@ class ProcessingResult:
     status: str = "NEEDS_REVIEW"
 
 
+# Chuỗi xử lý audio: xác nhận đầu vào, chuẩn bị/tách giọng, lấy/căn lời và phân tích nhạc.
+# Mỗi bước có hash, sản phẩm và checkpoint để phục hồi mà không lặp bước đã hoàn tất hợp lệ.
 class KaraokeProcessingPipeline:
     def __init__(self, client):
         self.client = client
 
+    # Chạy từng bước qua context để kiểm tra hủy/lease và lưu tiến độ.
+    # Kết quả máy phân tích được trả cùng thông tin chất lượng, còn phải qua quy tắc duyệt của hệ thống.
     async def process(self, job, context):
         await context.guard("VALIDATING_INPUT")
         source = MediaAsset(job.input_audio_path, job.input_audio_sha256,
@@ -103,18 +107,27 @@ class KaraokeProcessingPipeline:
             final_audio = stems.payload["instrumental_asset"]
             offset = stems.payload["offset_ms"]
 
+        transcribing = not job.input_lyrics.get("lines")
+
         async def align():
-            evidence = await self.client.align(stems.payload["vocal"], lyric_units(job.input_lyrics),
-                                                context.workspace, context.cancel)
-            mapped = map_alignment_to_lyrics(job.input_lyrics, evidence,
-                duration_ms=final_audio.duration_ms, job_id=job.id, offset_ms=offset)
+            lyrics = job.input_lyrics
+            if transcribing:
+                evidence = await self.client.transcribe(stems.payload["vocal"], context.workspace, context.cancel)
+                lyrics = lyrics_from_transcription(evidence, stems.payload["vocal_asset"].sha256)
+            else:
+                evidence = await self.client.align(stems.payload["vocal"], lyric_units(lyrics),
+                                                   context.workspace, context.cancel)
+            mapped = map_alignment_to_lyrics(lyrics, evidence,
+                duration_ms=final_audio.duration_ms, job_id=job.id, offset_ms=offset, free_transcription=transcribing)
             checkpoint = dict(result_lyrics=mapped["lyrics"], quality_report=mapped["quality_report"])
             return StepProduct(checkpoint, dict(model_revision=ALIGNMENT_MODEL, boundary_version=ALIGNMENT_BOUNDARIES,
+                                text_sha256=lyrics_hashes(lyrics)[0],
                                 diagnostics=mapped["diagnostics"]), [], checkpoint)
 
         async def reuse_alignment(usage, checkpoint):
             checkpoint = deepcopy(checkpoint)
-            if lyrics_hashes(checkpoint["result_lyrics"])[0] != job.lyrics_text_sha256:
+            expected_text_hash = usage.get("text_sha256") if transcribing else job.lyrics_text_sha256
+            if lyrics_hashes(checkpoint["result_lyrics"])[0] != expected_text_hash:
                 raise ValueError("Cached lyrics changed")
             flags = quality_flags(SimpleNamespace(quality_report=checkpoint["quality_report"]))
             checkpoint["quality_report"] = {"flags": [
@@ -123,7 +136,7 @@ class KaraokeProcessingPipeline:
             ]}
             return StepProduct(checkpoint, usage, [], checkpoint)
 
-        aligned = await context.step("ALIGNING_LYRICS", "ALIGN_PROVIDED_LYRICS",
+        aligned = await context.step("ALIGNING_LYRICS", "TRANSCRIBE_LYRICS" if transcribing else "ALIGN_PROVIDED_LYRICS",
             fingerprint(dict(vocal=stems.payload["vocal_asset"].sha256,
                              final_audio=final_audio.sha256, lyrics=job.lyrics_snapshot_sha256,
                              offset_ms=offset, model=ALIGNMENT_ENGINE, mapping=MAPPING_VERSION)),
@@ -159,6 +172,9 @@ class KaraokeProcessingPipeline:
         )
         if melody_profile is not None:
             provenance["melody_profile"] = melody_profile
+        if transcribing:
+            provenance["transcribed_text_sha256"] = aligned.usage["text_sha256"]
+            provenance["lyrics_source"] = "LOCAL_TRANSCRIPTION"
         values = dict(
             **aligned.checkpoint, result_audio_path=final_audio.path,
             result_audio_sha256=final_audio.sha256, result_audio_size_bytes=final_audio.size_bytes,

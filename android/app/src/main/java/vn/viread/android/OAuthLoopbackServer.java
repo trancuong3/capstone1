@@ -14,19 +14,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
 /**
- * Ephemeral RFC 8252 Section 7.3 loopback OAuth 2.0 callback listener on {@code 127.0.0.1:3000}.
- *
- * <p>Why this exists:
- * <ul>
- *   <li>Google OAuth ({@code accounts.google.com}) blocks embedded Android WebViews
- *       ({@code 403 disallowed_useragent}) and requires Chrome Custom Tabs / system browser.</li>
- *   <li>Supabase GoTrue whitelists loopback callback {@code /auth/callback} on port 3000 while
- *       preserving PKCE {@code code} and a per-attempt cryptographic {@code viread_nonce}.</li>
- *   <li>Accepting the callback on {@code 127.0.0.1} inside the app and immediately loading
- *       {@code https://<origin>/auth/callback?code=...} in {@code WebView} preserves the PKCE
- *       {@code code_verifier} cookie stored in {@code WebView}, while returning {@code 302} to
- *       {@code viread://oauth-callback} closes the Chrome Custom Tab cleanly on Android 8-16.</li>
- * </ul>
+ * Nhận callback OAuth từ trình duyệt ngoài qua địa chỉ loopback của thiết bị.
+ * Chỉ chuyển mã về WebView sau khi xác nhận đường dẫn, nonce của lượt đăng nhập và tham số an toàn.
  */
 public final class OAuthLoopbackServer {
     public static final int DEFAULT_PORT = 3000;
@@ -46,12 +35,7 @@ public final class OAuthLoopbackServer {
     private ServerSocket serverSocket;
     private volatile boolean running;
 
-    /**
-     * Bind strictly to {@code 127.0.0.1:<port>} (pass {@code 0} in unit tests for an ephemeral port)
-     * and wait for a single nonce-verified {@code GET /auth/callback} redirect.
-     *
-     * @return the bound local TCP port
-     */
+    /** Mở listener cho đúng lượt OAuth và nonce dự kiến; không dùng cổng này để cấp phiên hoặc quyền ứng dụng. */
     public int start(int port, String expectedNonce, CallbackListener listener) throws IOException {
         if (expectedNonce == null || expectedNonce.trim().isEmpty()) {
             throw new IllegalArgumentException("expectedNonce is required.");
@@ -147,6 +131,10 @@ public final class OAuthLoopbackServer {
         }
     }
 
+    /**
+     * Chỉ nhận callback GET hợp lệ, so nonce rồi loại tham số ngoài danh sách cho phép.
+     * Sau một callback đúng, đóng listener và chuyển kết quả về ứng dụng.
+     */
     private boolean handleClient(
             Socket client,
             String expectedNonce,

@@ -5,7 +5,10 @@ import {
 } from "@/lib/karaoke/syllable-timing";
 import type { KaraokeLyrics } from "@/types/karaoke";
 
-/** A proposal only: the caller must get explicit consent before applying it. */
+/**
+ * Đề xuất mở rộng hậu tố lặp rõ ràng trên cùng một dòng, chỉ áp dụng khi admin xác nhận.
+ * Ký hiệu x2 riêng một dòng còn mơ hồ nên giữ nguyên để người biên tập quyết định.
+ */
 export function suggestRepeatedLyrics(text: string): {
   text: string;
   markedLines: number;
@@ -44,7 +47,7 @@ export function suggestRepeatedLyrics(text: string): {
   };
 }
 
-/** Ordered LCS keeps IDs/timing of unchanged lines, including repeated choruses. */
+/** Chuẩn hóa lời mới rồi dùng LCS theo thứ tự câu để giữ ID/timing của phần không đổi, kể cả điệp khúc lặp. */
 export function prepareWizardLyrics(
   text: string,
   previous: KaraokeLyrics,

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { importLyrics } from "@/lib/karaoke/lyrics-import";
 import {
   activeLyricIndex,
+  applyTapStartsToLyrics,
   formatLyricTimestamp,
   timingIssues,
 } from "@/lib/karaoke/lyrics-timeline";
@@ -41,6 +42,60 @@ describe("karaoke lyric import", () => {
       ["Bé hát", 4400, 6000],
     ]);
     expect(result.suggestedEnds).toBe(true);
+  });
+  it("marks manually tapped estimated lines as line-level timing", () => {
+    const line = {
+      id: lineId,
+      text: "Bé hát",
+      start_ms: 0,
+      end_ms: 200,
+      timing_basis: "estimated" as const,
+    };
+    const result = applyTapStartsToLyrics(
+      { format_version: 1, lines: [line] },
+      [10],
+      220,
+    );
+    expect(result.lines[0]).toMatchObject({
+      id: lineId,
+      start_ms: 10,
+      end_ms: 220,
+      timing_basis: "line",
+    });
+  });
+  it("retains v2 IDs and clears only syllable timings outside the newly tapped line", () => {
+    const syllables = [
+      { id: crypto.randomUUID(), text: "Bé", start_ms: 10, end_ms: 90 },
+      { id: crypto.randomUUID(), text: "vui", start_ms: 160, end_ms: 190 },
+      { id: crypto.randomUUID(), text: "hát", start_ms: 210, end_ms: 310 },
+    ];
+    const line = {
+      id: lineId,
+      text: "Bé vui hát",
+      start_ms: 0,
+      end_ms: 320,
+      syllables,
+    };
+    const result = applyTapStartsToLyrics(
+      { format_version: 2, lines: [line] },
+      [100],
+      300,
+    );
+    expect(result).toEqual({
+      format_version: 2,
+      lines: [
+        {
+          ...line,
+          start_ms: 100,
+          end_ms: 300,
+          syllables: [
+            { ...syllables[0], start_ms: null, end_ms: null },
+            syllables[1],
+            { ...syllables[2], start_ms: null, end_ms: null },
+          ],
+        },
+      ],
+    });
   });
   it("keeps the final LRC end unknown without audio", () => {
     expect(

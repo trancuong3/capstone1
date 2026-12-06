@@ -102,9 +102,7 @@ describe("Report components with typed data and real API adapters", () => {
       screen.getByRole("heading", { name: "Sự kiện trong buổi đọc" }),
     ).toBeInTheDocument();
     expect(
-      await screen.findByText(
-        "Chưa có báo cáo cho buổi đọc này.",
-      ),
+      await screen.findByText("Chưa có báo cáo cho buổi đọc này."),
     ).toBeInTheDocument();
     expect(requestedApiUrl().pathname).toBe(
       `/reading/history/${TEST_SESSION_ID}`,

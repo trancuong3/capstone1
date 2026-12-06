@@ -225,6 +225,16 @@ const MusicalSummaryPanel = memo(function MusicalSummaryPanel({
           <p className="text-xs text-muted">
             {t("karaoke.stage.musicalSummary.pitchBasisPrefix")}{" "}
             <strong>{evaluation.pitchBasisLabelVi}</strong>
+            {evaluation.vocalSteadinessScore != null && (
+              <span>
+                {" "}
+                ·{" "}
+                {t(
+                  "karaoke.musicalScoring.pitchBasis.VOCAL_STEADINESS_AND_CONTOUR",
+                )}{" "}
+                {evaluation.vocalSteadinessScore}/100
+              </span>
+            )}
             {evaluation.speakerBleedSuspected
               ? ` · ${t("karaoke.stage.musicalSummary.speakerBleedNote")}`
               : ""}
@@ -370,7 +380,10 @@ const KaraokeAutoplayEffects = memo(function KaraokeAutoplayEffects({
   return null;
 });
 
-/** Child view shares the exact native audio/controller used by admin preview. */
+/**
+ * Điều phối màn hình hát: chuẩn bị mic, đếm ngược, phát nhạc, tô lời và chấm điểm.
+ * Đồng hồ audio là mốc chung cho lời, cao độ và các đoạn thu khi bé luyện từng câu.
+ */
 export function KaraokeStage({
   source,
   player,
@@ -878,6 +891,7 @@ export function KaraokeStage({
     document.addEventListener("fullscreenchange", changed);
     return () => document.removeEventListener("fullscreenchange", changed);
   }, []);
+  /** Hủy lượt chuẩn bị và tăng mã phiên để callback xin mic hoặc đếm ngược cũ không tự phát nhạc. */
   function cancelPreparation() {
     generation.current++;
     if (timer.current !== null) clearTimeout(timer.current);
@@ -891,6 +905,10 @@ export function KaraokeStage({
       else scoring.reset();
     }
   }
+  /**
+   * Xin quyền mic từ thao tác người dùng trước khi đếm 3–2–1.
+   * Chỉ phát nhạc khi mic sẵn sàng và lượt chuẩn bị vẫn còn hiệu lực.
+   */
   function prepare(
     start: number,
     end?: number,
@@ -919,7 +937,7 @@ export function KaraokeStage({
       }
     }
     if (requestMic) {
-      // Permission must originate from the start/replay gesture, before counting in.
+      // Xin quyền mic từ thao tác bắt đầu/hát lại, trước khi đếm ngược.
       preparingMic.current = true;
       void scoring.arm(practiceLineId).then((granted) => {
         if (ticket !== generation.current) return;
@@ -980,6 +998,7 @@ export function KaraokeStage({
     setStarted(true);
     void player.play(0, undefined, false);
   }
+  /** Xóa kết quả của lượt trước, đặt lại đoạn luyện và bắt đầu một lượt hát mới từ đầu bài. */
   function restartSong() {
     setAutoplayDismissed(true);
     cancelAutopilotCoach();
@@ -996,6 +1015,7 @@ export function KaraokeStage({
     const useMic = scoredMode && practiceMode !== "RHYTHM_TAP";
     prepare(0, undefined, false, useMic);
   }
+  /** Dừng phát và chốt lượt hát; chế độ gõ nhịp dùng dữ liệu tap, chế độ hát chờ mic trả kết quả cuối. */
   function finishAndScoreSong() {
     cancelAutopilotCoach();
     cancelPreparation();
@@ -1016,7 +1036,7 @@ export function KaraokeStage({
     finishMic();
   }
 
-  // Native playback (including buffering) determines when sung words are eligible.
+  // Trạng thái audio thực tế, gồm lúc buffer, quyết định thời gian mic được thu/chấm.
   useEffect(() => {
     if (!scoredMode || practiceMode === "RHYTHM_TAP") return;
     if (
@@ -1622,141 +1642,128 @@ export function KaraokeStage({
           <Mic aria-hidden className={isMobile ? "size-4" : "size-5"} />
           {t("karaoke.stage.scoredMode")}
         </Button>
-      </div>
-      <details className="rounded-control border border-border bg-white/80 p-3">
-        <summary className="min-h-11 cursor-pointer content-center text-sm font-bold text-primary">
-          Thêm cách luyện
-        </summary>
-        <div className="mt-3 grid gap-3">
-          <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          data-testid="karaoke-autopilot-toggle"
+          aria-pressed={autopilotActive}
+          onClick={() => {
+            const next = !autopilotActive;
+            setAutopilotActive(next);
+            if (next) {
+              autopilotAppliedRef.current = false;
+              ensureMusicalMetadataLoaded();
+              if (scoring.supported && !scoredMode) {
+                setScoredMode(true);
+                setSpeakerBacking(true);
+                player.setMuted(false);
+              }
+              if (
+                targetNotes.length > 0 &&
+                !userToggledMelodyGuideRef.current
+              ) {
+                setMelodyGuideEnabled(true);
+              }
+            } else {
+              cancelAutopilotCoach();
+            }
+          }}
+          className={`inline-flex min-h-14 items-center gap-2 rounded-control border px-4 py-2.5 text-sm font-extrabold ${
+            autopilotActive
+              ? "border-emerald-400 bg-emerald-50 text-emerald-950 shadow-xs"
+              : "border-border bg-white text-slate-800 hover:bg-sky/50"
+          }`}
+        >
+          <Sparkles aria-hidden className="size-4 text-emerald-600" />
+          {autopilotActive ? "Tự động dẫn dắt: Bật" : "Tự động dẫn dắt"}
+        </button>
+        {targetNotes.length > 0 && (
+          <>
             <button
               type="button"
-              data-testid="karaoke-autopilot-toggle"
-              aria-pressed={autopilotActive}
+              data-testid="karaoke-melody-guide-toggle"
+              aria-pressed={melodyGuideEnabled}
               onClick={() => {
-                const next = !autopilotActive;
-                setAutopilotActive(next);
-                if (next) {
-                  autopilotAppliedRef.current = false;
-                  ensureMusicalMetadataLoaded();
-                  if (scoring.supported && !scoredMode) {
-                    setScoredMode(true);
-                    setSpeakerBacking(true);
-                    player.setMuted(false);
-                  }
-                  if (
-                    targetNotes.length > 0 &&
-                    !userToggledMelodyGuideRef.current
-                  ) {
-                    setMelodyGuideEnabled(true);
-                  }
-                } else {
-                  cancelAutopilotCoach();
+                userToggledMelodyGuideRef.current = true;
+                const nextEnabled = !melodyGuideEnabled;
+                setMelodyGuideEnabled(nextEnabled);
+                if (!nextEnabled) {
+                  melodySynthRef.current?.stop();
                 }
               }}
               className={`inline-flex min-h-14 items-center gap-2 rounded-control border px-4 py-2.5 text-sm font-extrabold ${
-                autopilotActive
-                  ? "border-emerald-400 bg-emerald-50 text-emerald-950 shadow-xs"
+                melodyGuideEnabled
+                  ? "border-amber-400 bg-amber-50 text-amber-950 shadow-xs"
                   : "border-border bg-white text-slate-800 hover:bg-sky/50"
               }`}
             >
-              <Sparkles aria-hidden className="size-4 text-emerald-600" />
-              {autopilotActive ? "Tự động dẫn dắt: Bật" : "Tự động dẫn dắt"}
+              <Music2 aria-hidden className="size-4 text-amber-600" />
+              {melodyGuideEnabled ? "Đàn dẫn âm mẫu: Bật" : "Đàn dẫn âm mẫu"}
             </button>
-            {targetNotes.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  data-testid="karaoke-melody-guide-toggle"
-                  aria-pressed={melodyGuideEnabled}
-                  onClick={() => {
-                    userToggledMelodyGuideRef.current = true;
-                    const nextEnabled = !melodyGuideEnabled;
-                    setMelodyGuideEnabled(nextEnabled);
-                    if (!nextEnabled) {
-                      melodySynthRef.current?.stop();
-                    }
-                  }}
-                  className={`inline-flex min-h-14 items-center gap-2 rounded-control border px-4 py-2.5 text-sm font-extrabold ${
-                    melodyGuideEnabled
-                      ? "border-amber-400 bg-amber-50 text-amber-950 shadow-xs"
-                      : "border-border bg-white text-slate-800 hover:bg-sky/50"
-                  }`}
-                >
-                  <Music2 aria-hidden className="size-4 text-amber-600" />
-                  {melodyGuideEnabled
-                    ? "Đàn dẫn âm mẫu: Bật"
-                    : "Đàn dẫn âm mẫu"}
-                </button>
-                <button
-                  type="button"
-                  data-testid="karaoke-vocal-warmup-button"
-                  disabled={player.playing || countdown !== null}
-                  onClick={() => {
-                    if (!melodySynthRef.current) {
-                      melodySynthRef.current = createReferenceMelodySynth();
-                    }
-                    void melodySynthRef.current.playWarmupSequence(
-                      player.keyShift,
-                      (_step, stepLabel) => {
-                        setWarmupStepLabel(stepLabel);
-                      },
-                    );
-                  }}
-                  className="inline-flex min-h-14 items-center gap-2 rounded-control border border-indigo-200 bg-indigo-50/80 px-4 py-2.5 text-sm font-extrabold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50"
-                >
-                  <Sparkles aria-hidden className="size-4 text-indigo-600" />
-                  {warmupStepLabel
-                    ? `Thử giọng: ${warmupStepLabel}`
-                    : "Thử giọng 3 nốt (Thấp–Vừa–Cao)"}
-                </button>
-              </>
-            )}
-          </div>
-          {songMatchedFocusWords.length > 0 && (
-            <div
-              data-testid="karaoke-focus-words-banner"
-              className="flex flex-wrap items-center gap-2 rounded-control border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-bold text-amber-950"
+            <button
+              type="button"
+              data-testid="karaoke-vocal-warmup-button"
+              disabled={player.playing || countdown !== null}
+              onClick={() => {
+                if (!melodySynthRef.current) {
+                  melodySynthRef.current = createReferenceMelodySynth();
+                }
+                void melodySynthRef.current.playWarmupSequence(
+                  player.keyShift,
+                  (_step, stepLabel) => {
+                    setWarmupStepLabel(stepLabel);
+                  },
+                );
+              }}
+              className="inline-flex min-h-14 items-center gap-2 rounded-control border border-indigo-200 bg-indigo-50/80 px-4 py-2.5 text-sm font-extrabold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50"
             >
-              <span>⭐ Từ bé đang luyện có trong bài hát:</span>
-              {songMatchedFocusWords.map((word) => (
-                <span
-                  key={word}
-                  className="rounded-full border border-amber-400 bg-white px-2.5 py-0.5 font-extrabold text-amber-900"
-                >
-                  {word}
-                </span>
-              ))}
-            </div>
-          )}
-          <div
-            role="group"
-            aria-label={t("karaoke.stage.practiceModeGroupAria")}
-            className={
-              isMobile ? "grid grid-cols-2 gap-2" : "flex flex-wrap gap-2"
-            }
-          >
-            {PRACTICE_MODES.map((item) => {
-              const active = practiceMode === item.mode;
-              return (
-                <button
-                  key={item.mode}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => selectPracticeMode(item.mode)}
-                  className={`min-h-11 rounded-control border px-3 py-2 text-xs font-bold ${reducedMotion ? "" : "transition "}sm:text-sm ${
-                    active
-                      ? "border-primary bg-primary text-white"
-                      : "border-border bg-white text-slate-800 hover:bg-sky/50"
-                  }`}
-                >
-                  {item.labelVi}
-                </button>
-              );
-            })}
-          </div>
+              <Sparkles aria-hidden className="size-4 text-indigo-600" />
+              {warmupStepLabel
+                ? `Thử giọng: ${warmupStepLabel}`
+                : "Thử giọng 3 nốt (Thấp–Vừa–Cao)"}
+            </button>
+          </>
+        )}
+      </div>
+      {songMatchedFocusWords.length > 0 && (
+        <div
+          data-testid="karaoke-focus-words-banner"
+          className="flex flex-wrap items-center gap-2 rounded-control border border-amber-300 bg-amber-50/90 px-3.5 py-2 text-xs font-bold text-amber-950"
+        >
+          <span>⭐ Từ bé đang luyện có trong bài hát:</span>
+          {songMatchedFocusWords.map((word) => (
+            <span
+              key={word}
+              className="rounded-full border border-amber-400 bg-white px-2.5 py-0.5 font-extrabold text-amber-900"
+            >
+              {word}
+            </span>
+          ))}
         </div>
-      </details>
+      )}
+      <div
+        role="group"
+        aria-label={t("karaoke.stage.practiceModeGroupAria")}
+        className={isMobile ? "grid grid-cols-2 gap-2" : "flex flex-wrap gap-2"}
+      >
+        {PRACTICE_MODES.map((item) => {
+          const active = practiceMode === item.mode;
+          return (
+            <button
+              key={item.mode}
+              type="button"
+              aria-pressed={active}
+              onClick={() => selectPracticeMode(item.mode)}
+              className={`min-h-11 rounded-control border px-3 py-2 text-xs font-bold ${reducedMotion ? "" : "transition "}sm:text-sm ${
+                active
+                  ? "border-primary bg-primary text-white"
+                  : "border-border bg-white text-slate-800 hover:bg-sky/50"
+              }`}
+            >
+              {item.labelVi}
+            </button>
+          );
+        })}
+      </div>
 
       {scoredMode && practiceMode !== "RHYTHM_TAP" && (
         <div className="grid gap-2 rounded-control bg-sky p-3">
@@ -2001,27 +2008,22 @@ export function KaraokeStage({
         </div>
       ) : (
         <>
-          <details className="rounded-control border border-border bg-white/80 p-3">
-            <summary className="min-h-11 cursor-pointer content-center text-sm font-bold text-primary">
-              Xem giai điệu khi hát
-            </summary>
-            <PitchHighwayCanvas
-              targetNotes={targetNotes}
-              keyShift={player.keyShift}
-              getCurrentMs={player.getCurrentMs}
-              subscribeClock={player.subscribeClock}
-              getPitchRing={scoring.getPitchRing}
-              getLatestPitchSample={scoring.getLatestPitchSample}
-              playing={player.playing}
-              listening={scoring.listening}
-              scoredMode={scoredMode && practiceMode !== "RHYTHM_TAP"}
-              sttAvailable={scoring.sttAvailable}
-              beatGridMs={resolvedProfile.beatGridMs}
-              phraseStartsMs={phraseStartsMs}
-              reducedMotion={reducedMotion}
-              focusWords={focusWords}
-            />
-          </details>
+          <PitchHighwayCanvas
+            targetNotes={targetNotes}
+            keyShift={player.keyShift}
+            getCurrentMs={player.getCurrentMs}
+            subscribeClock={player.subscribeClock}
+            getPitchRing={scoring.getPitchRing}
+            getLatestPitchSample={scoring.getLatestPitchSample}
+            playing={player.playing}
+            listening={scoring.listening}
+            scoredMode={scoredMode && practiceMode !== "RHYTHM_TAP"}
+            sttAvailable={scoring.sttAvailable}
+            beatGridMs={resolvedProfile.beatGridMs}
+            phraseStartsMs={phraseStartsMs}
+            reducedMotion={reducedMotion}
+            focusWords={focusWords}
+          />
           <div
             className={`${styles.lyrics} rounded-card bg-white/80 px-4`}
             aria-label={t("karaoke.lyrics.regionAria")}
@@ -2168,6 +2170,16 @@ export function KaraokeStage({
                             })}
                           </span>
                         )}
+                        {scoring.liveTelemetry?.voiced &&
+                          scoring.liveTelemetry.frequencyHz && (
+                            <span className="rounded-full border border-indigo-300 bg-indigo-50 px-3 py-1 text-indigo-900">
+                              {t("karaoke.stage.livePitchHz", {
+                                hz: Math.round(
+                                  scoring.liveTelemetry.frequencyHz,
+                                ),
+                              })}
+                            </span>
+                          )}
                       </div>
                     )}
                     {scoredMode &&
@@ -2377,7 +2389,11 @@ export function KaraokeStage({
           }}
           className="min-h-12 w-full accent-primary"
         />
-        <div className="flex flex-wrap items-center justify-center gap-4">
+        <div
+          role="group"
+          aria-label={t("karaoke.stage.soundControls")}
+          className="flex flex-wrap items-center justify-center gap-4"
+        >
           <label className="flex flex-wrap items-center justify-center gap-3 font-bold">
             {t("karaoke.stage.tempoLabel")}
             <select
@@ -2391,47 +2407,42 @@ export function KaraokeStage({
               <option value={1}>{t("karaoke.stage.tempoNormal")}</option>
             </select>
           </label>
-          <details className="rounded-control border border-border bg-white px-3 py-1.5">
-            <summary className="min-h-11 cursor-pointer content-center text-xs font-bold text-primary">
-              Chỉnh tông bài hát
-            </summary>
-            <div
-              role="group"
-              aria-label="Chỉnh tông mục tiêu"
-              data-testid="karaoke-key-shift-controls"
-              className="flex items-center gap-1.5 rounded-control border border-border bg-white px-2.5 py-1.5"
+          <div
+            role="group"
+            aria-label="Chỉnh tông mục tiêu"
+            data-testid="karaoke-key-shift-controls"
+            className="flex items-center gap-1.5 rounded-control border border-border bg-white px-2.5 py-1.5"
+          >
+            <span className="text-xs font-extrabold text-muted">Tông:</span>
+            <button
+              type="button"
+              aria-label="Hạ tông 1 bán âm"
+              disabled={player.keyShift <= -3}
+              onClick={() => player.setKeyShift(player.keyShift - 1)}
+              className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
             >
-              <span className="text-xs font-extrabold text-muted">Tông:</span>
-              <button
-                type="button"
-                aria-label="Hạ tông 1 bán âm"
-                disabled={player.keyShift <= -3}
-                onClick={() => player.setKeyShift(player.keyShift - 1)}
-                className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
-              >
-                −
-              </button>
-              <button
-                type="button"
-                aria-label="Đặt lại tông chuẩn 0 bán âm"
-                onClick={() => player.setKeyShift(0)}
-                className="min-h-12 min-w-16 rounded-control px-2 text-sm font-extrabold text-ink tabular-nums hover:bg-cream"
-              >
-                {player.keyShift > 0
-                  ? `+${player.keyShift}`
-                  : `${player.keyShift}`}
-              </button>
-              <button
-                type="button"
-                aria-label="Tăng tông 1 bán âm"
-                disabled={player.keyShift >= 3}
-                onClick={() => player.setKeyShift(player.keyShift + 1)}
-                className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
-              >
-                +
-              </button>
-            </div>
-          </details>
+              −
+            </button>
+            <button
+              type="button"
+              aria-label="Đặt lại tông chuẩn 0 bán âm"
+              onClick={() => player.setKeyShift(0)}
+              className="min-h-12 min-w-16 rounded-control px-2 text-sm font-extrabold text-ink tabular-nums hover:bg-cream"
+            >
+              {player.keyShift > 0
+                ? `+${player.keyShift}`
+                : `${player.keyShift}`}
+            </button>
+            <button
+              type="button"
+              aria-label="Tăng tông 1 bán âm"
+              disabled={player.keyShift >= 3}
+              onClick={() => player.setKeyShift(player.keyShift + 1)}
+              className="grid min-h-12 min-w-12 place-items-center rounded-control border border-border bg-sky/50 text-lg font-black text-primary hover:bg-sky disabled:opacity-40"
+            >
+              +
+            </button>
+          </div>
         </div>
       </div>
       <details className="min-w-0 rounded-2xl border border-border bg-white/85 px-3.5 py-2 sm:rounded-control sm:bg-white/70 sm:p-4">

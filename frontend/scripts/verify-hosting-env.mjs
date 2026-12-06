@@ -1,6 +1,8 @@
 import { pathToFileURL } from "node:url";
-
-import { publicHttpsOrigin } from "../lib/auth/hosting-origins.mjs";
+import {
+  publicHttpsOrigin,
+  vercelProductionOrigin,
+} from "../lib/auth/hosting-origins.mjs";
 
 export { publicHttpsOrigin };
 
@@ -97,6 +99,23 @@ export function verifyHostingEnvironment(env = process.env) {
     throw new Error(
       "NEXT_PUBLIC_API_URL must point to the actual HTTPS FastAPI service, not Supabase or a frontend/static site",
     );
+  }
+
+  // Dừng build nếu callback production không thể chọn origin tin cậy để đổi mã PKCE.
+  if (env.VERCEL_ENV === "production") {
+    const callbackOrigins = [
+      env.NEXT_PUBLIC_SITE_URL,
+      ...(env.VIREAD_ALLOWED_CALLBACK_ORIGINS ?? "").split(","),
+    ]
+      .map((origin) => origin?.trim())
+      .filter(Boolean);
+    if (callbackOrigins.length === 0 && !vercelProductionOrigin(env)) {
+      throw new Error(
+        "NEXT_PUBLIC_SITE_URL, VIREAD_ALLOWED_CALLBACK_ORIGINS, or a valid VERCEL_PROJECT_PRODUCTION_URL is required for production callbacks",
+      );
+    }
+    for (const origin of callbackOrigins)
+      publicHttpsOrigin("Auth callback origin", origin);
   }
 
   // Return only nonsecret origins; never serialize a key to CI output.

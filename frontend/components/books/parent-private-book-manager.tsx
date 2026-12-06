@@ -2680,91 +2680,87 @@ function ParentPrivateBookManagerContent({
                           submission={sub}
                         />
 
-                        {/* 3-Stage Status Strip */}
-                        <div
-                          aria-label={t("privateManager.pipelineAria")}
-                          className="grid gap-2 sm:grid-cols-3"
-                        >
-                          <div className="rounded-control border border-border bg-canvas px-3 py-2 text-xs">
-                            <p className="font-bold text-ink">
-                              {t("privateManager.stepOcrTitle")}
-                            </p>
-                            <p className="mt-0.5 text-muted">
-                              {sub.ocr_status === "PENDING" && ocrWorkerOffline
-                                ? t("privateManager.waitingWindowsOcrShort")
-                                : stageStatusLabel(sub.ocr_status, "ocr", t)}
-                              {sub.ocr_error_code && !ocrHint
-                                ? ` (${sub.ocr_error_code})`
-                                : ""}
-                            </p>
-                            {ocrHint ? (
-                              <p className="mt-1 text-xs font-medium text-rose-800">
-                                {ocrHint}
+                        <details>
+                          <summary className="min-h-11 cursor-pointer rounded-control text-sm font-semibold text-primary focus-visible:outline-3 focus-visible:outline-primary">
+                            {t("privateManager.pipelineAria")}
+                          </summary>
+                          <div
+                            aria-label={t("privateManager.pipelineAria")}
+                            className="grid gap-2 sm:grid-cols-3"
+                          >
+                            <div className="rounded-control border border-border bg-canvas px-3 py-2 text-xs">
+                              <p className="font-bold text-ink">
+                                {t("privateManager.stepOcrTitle")}
                               </p>
-                            ) : null}
-                          </div>
-                          <div className="rounded-control border border-border bg-canvas px-3 py-2 text-xs">
-                            <p className="font-bold text-ink">
-                              {t("privateManager.stepProofreadTitle")}
-                            </p>
-                            <p className="mt-0.5 text-muted">
-                              {stageStatusLabel(
-                                sub.proofread_status,
-                                "post_ocr",
-                                t,
-                              )}
-                              {sub.proofread_suggestions.length > 0
-                                ? t(
-                                    "privateManager.proofreadSuggestionsSuffix",
-                                    {
-                                      count: sub.proofread_suggestions.length,
-                                    },
-                                  )
-                                : ""}
-                              {sub.proofread_error_code && !proofreadHint
-                                ? ` (${sub.proofread_error_code})`
-                                : ""}
-                            </p>
-                            {proofreadHint ? (
-                              <p className="mt-1 text-xs font-medium text-rose-800">
-                                {proofreadHint}
+                              <p className="mt-0.5 text-muted">
+                                {sub.ocr_status === "PENDING" &&
+                                ocrWorkerOffline
+                                  ? t("privateManager.waitingWindowsOcrShort")
+                                  : stageStatusLabel(sub.ocr_status, "ocr", t)}
                               </p>
-                            ) : null}
-                          </div>
-                          <div className="rounded-control border border-border bg-canvas px-3 py-2 text-xs">
-                            <p className="font-bold text-ink">
-                              {t("privateManager.stepSafetyTitle")}
-                            </p>
-                            <p className="mt-0.5 text-muted">
-                              {stageStatusLabel(
-                                sub.tool_check_status,
-                                "post_ocr",
-                                t,
-                              )}
-                              {sub.tool_check_findings_count > 0
-                                ? t("privateManager.safetyFindingsSuffix", {
-                                    count: sub.tool_check_findings_count,
-                                  })
-                                : ""}
-                              {sub.tool_check_error_code && !toolCheckHint
-                                ? ` (${sub.tool_check_error_code})`
-                                : ""}
-                            </p>
-                            {toolCheckHint ? (
-                              <p className="mt-1 text-xs font-medium text-rose-800">
-                                {toolCheckHint}
+                              {ocrHint ? (
+                                <p className="mt-1 text-xs font-medium text-rose-800">
+                                  {ocrHint}
+                                </p>
+                              ) : null}
+                            </div>
+                            <div className="rounded-control border border-border bg-canvas px-3 py-2 text-xs">
+                              <p className="font-bold text-ink">
+                                {t("privateManager.stepProofreadTitle")}
                               </p>
-                            ) : null}
+                              <p className="mt-0.5 text-muted">
+                                {stageStatusLabel(
+                                  sub.proofread_status,
+                                  "post_ocr",
+                                  t,
+                                )}
+                                {sub.proofread_suggestions.length > 0
+                                  ? t(
+                                      "privateManager.proofreadSuggestionsSuffix",
+                                      {
+                                        count: sub.proofread_suggestions.length,
+                                      },
+                                    )
+                                  : ""}
+                              </p>
+                              {proofreadHint ? (
+                                <p className="mt-1 text-xs font-medium text-rose-800">
+                                  {proofreadHint}
+                                </p>
+                              ) : null}
+                            </div>
+                            <div className="rounded-control border border-border bg-canvas px-3 py-2 text-xs">
+                              <p className="font-bold text-ink">
+                                {t("privateManager.stepSafetyTitle")}
+                              </p>
+                              <p className="mt-0.5 text-muted">
+                                {stageStatusLabel(
+                                  sub.tool_check_status,
+                                  "post_ocr",
+                                  t,
+                                )}
+                                {sub.tool_check_findings_count > 0
+                                  ? t("privateManager.safetyFindingsSuffix", {
+                                      count: sub.tool_check_findings_count,
+                                    })
+                                  : ""}
+                              </p>
+                              {toolCheckHint ? (
+                                <p className="mt-1 text-xs font-medium text-rose-800">
+                                  {toolCheckHint}
+                                </p>
+                              ) : null}
+                            </div>
                           </div>
-                        </div>
 
-                        {/* Tool Check Scope Disclosure */}
-                        <p className="rounded-control border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                          <strong>
-                            {t("privateManager.toolCheckScopeLabel")}
-                          </strong>{" "}
-                          {describeToolCheckScope(sub.tool_check_scope, t)}
-                        </p>
+                          {/* Tool Check Scope Disclosure */}
+                          <p className="rounded-control border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                            <strong>
+                              {t("privateManager.toolCheckScopeLabel")}
+                            </strong>{" "}
+                            {describeToolCheckScope(sub.tool_check_scope, t)}
+                          </p>
+                        </details>
 
                         {/* Parent Notice from Tool Check (non-sensitive summary) */}
                         {parentNotice ? (
@@ -2787,11 +2783,6 @@ function ParentPrivateBookManagerContent({
                               )}
                               {parentNotice.title}
                             </p>
-                            {sub.tool_check_parent_notice ? (
-                              <p className="mt-1">
-                                {sub.tool_check_parent_notice}
-                              </p>
-                            ) : null}
                             {sub.workflow_status === "CHECK_FAILED" &&
                             sub.can_retry ? (
                               <div className="mt-2.5">

@@ -10,6 +10,7 @@ from app.models.karaoke import utcnow
 OUTSTANDING = ("QUEUED", "RUNNING", "READY", "NEEDS_REVIEW")
 
 
+# Job xử lý nền lưu snapshot đầu vào, trạng thái, lease và sản phẩm để tiếp tục sau gián đoạn.
 class KaraokeProcessingJob(Base):
     __tablename__ = "karaoke_processing_jobs"
     __table_args__ = (
@@ -88,6 +89,7 @@ class KaraokeProcessingJob(Base):
     applied_at = Column(DateTime(timezone=True))
 
 
+# Nhật ký từng thao tác nhà cung cấp; phân biệt bước chưa chạy, đã gửi, hoàn tất hoặc chưa rõ kết quả.
 class KaraokeProcessingOperation(Base):
     __tablename__ = "karaoke_processing_operations"
     __table_args__ = (

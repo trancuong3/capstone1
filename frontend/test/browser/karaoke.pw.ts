@@ -386,9 +386,9 @@ test("dashboard → selected child → library → native player → leave stops
     .getByRole("button", { name: "Trò chơi và âm nhạc", exact: true })
     .click();
   await expect(page).toHaveURL(/\/dashboard$/);
-  await expect(
-    page.getByRole("region", { name: "Chọn hồ sơ trẻ" }),
-  ).toHaveClass(/family-profiles-prompt/);
+  await expect(page.getByRole("region", { name: "Chọn bé" })).toHaveClass(
+    /family-profiles-prompt/,
+  );
   await page
     .getByRole("button", { name: `${child.alias}, lớp ${child.grade}` })
     .click();
@@ -432,18 +432,27 @@ test("dashboard → selected child → library → native player → leave stops
     path: info.outputPath("karaoke-player.png"),
     fullPage: true,
   });
+  // Rời trang khi nhạc đang phát để kiểm tra chính thao tác rời trang dừng audio.
+  await page.getByRole("button", { name: "Hát tiếp", exact: true }).click();
+  await page.waitForFunction(() =>
+    (
+      window as unknown as { __karaokeAudios: HTMLAudioElement[] }
+    ).__karaokeAudios.some((audio) => !audio.paused),
+  );
   await page.getByRole("link", { name: "Về thư viện bài hát" }).click();
   await expect(
     page.getByRole("heading", { name: `Hát vui cùng ${child.alias}` }),
   ).toBeVisible();
   expect(
-    await page.evaluate(() =>
-      (
+    await page.evaluate(() => {
+      const audios = (
         window as unknown as { __karaokeAudios: HTMLAudioElement[] }
-      ).__karaokeAudios.every(
-        (audio) => audio.paused && !audio.getAttribute("src"),
-      ),
-    ),
+      ).__karaokeAudios;
+      return (
+        audios.length > 0 &&
+        audios.every((audio) => audio.paused && !audio.getAttribute("src"))
+      );
+    }),
   ).toBe(true);
   expect(errors).toEqual([]);
   expect(state.unexpected).toEqual([]);
@@ -453,25 +462,28 @@ test("refresh preserves same-tab child, ignores a foreign child_id in URL, and n
   page,
 }) => {
   const { state } = await fixture(page);
+  // Thư viện cũng hiện tên bài. Chỉ tính là đã mở bài khi tiêu đề nằm trong trình phát.
+  const playerTitle = page
+    .getByRole("region", { name: "Hát cùng bé", exact: true })
+    .getByRole("heading", { name: state.title, exact: true });
+  const songUrl = `/karaoke/${songId}?child_id=${lineId}`;
   await enter(page);
   await page
     .getByRole("link", { name: "Hát bài Bài hát do admin xuất bản" })
     .click();
-  await expect(
-    page.getByRole("heading", { name: "Bài hát do admin xuất bản" }),
-  ).toBeVisible();
-  await page.goto(`/karaoke/${songId}?child_id=${lineId}`);
-  await expect(
-    page.getByRole("heading", { name: "Bài hát do admin xuất bản" }),
-  ).toBeVisible();
+  await expect(playerTitle).toBeVisible();
+  await page.goto(songUrl);
+  await expect(playerTitle).toBeVisible();
   expect(state.requests.some((req) => req.includes(lineId))).toBe(false);
   const beforeFreshTab = state.requests.length;
-  await page.evaluate(() => window.sessionStorage.clear());
-  await page.goto(`/karaoke/${songId}?child_id=${lineId}`);
-  await expect(page).toHaveURL(
+  // Tab mới dùng chung cookie đăng nhập nhưng có sessionStorage riêng cho hồ sơ bé.
+  const freshTab = await page.context().newPage();
+  await freshTab.goto(songUrl);
+  await expect(freshTab).toHaveURL(
     /\/dashboard\?focus=child-selection&reason=missing/,
   );
   expect(state.requests).toHaveLength(beforeFreshTab);
+  await expect(playerTitle).toBeVisible();
 });
 test("admin cannot enter the parent karaoke area", async ({ page }) => {
   const { state } = await fixture(page);
@@ -533,9 +545,10 @@ type ScoringPage = Window & { __singingFixture: ScoringBrowserFixture };
 
 async function installScoringCapture(
   page: Page,
-  quiet: boolean | "stop-singing" = false,
+  quiet: boolean | "stop-singing" | "stop-singing-default-mic" = false,
 ) {
   await page.addInitScript((quiet) => {
+    const useDefaultMic = quiet === "stop-singing-default-mic";
     // Synthetic Web Audio provides real tracks with either digital mute or a
     // calibrated quiet noise floor, without physical microphone access.
     // This test cannot prompt for the device mic or call a speech service.
@@ -552,7 +565,7 @@ async function installScoringCapture(
         if (quiet) {
           const oscillator = context.createOscillator();
           const gain = context.createGain();
-          if (quiet === "stop-singing") {
+          if (quiet === "stop-singing" || useDefaultMic) {
             gain.gain.setValueAtTime(0.04, context.currentTime);
             gain.gain.setValueAtTime(0.002, context.currentTime + 0.5);
             gain.gain.setValueAtTime(0, context.currentTime + 3);
@@ -581,11 +594,16 @@ async function installScoringCapture(
       onspeechstart: (() => void) | null = null;
       onspeechend: (() => void) | null = null;
       onresult: ((e: unknown) => void) | null = null;
-      start(track: MediaStreamTrack) {
-        if (!tracks.has(track))
-          throw new Error("Expected an explicit fixture audio track");
-        if (track.readyState === "ended")
-          throw new DOMException("Track is ended", "InvalidStateError");
+      start(track?: MediaStreamTrack) {
+        if (useDefaultMic) {
+          if (track)
+            throw new TypeError("This recognizer uses the default mic");
+        } else {
+          if (!track || !tracks.has(track))
+            throw new Error("Expected an explicit fixture audio track");
+          if (track.readyState === "ended")
+            throw new DOMException("Track is ended", "InvalidStateError");
+        }
         tracksStarted++;
         Recognizer.active = this;
         queueMicrotask(() => this.onstart?.());
@@ -850,49 +868,60 @@ test("child scoring counts a wrong timed syllable separately from skips", async 
   await result.screenshot({ path: info.outputPath("karaoke-wrong-word.png") });
 });
 
-test("child scoring counts stopping singing across recognition slices in live and final results", async ({
-  page,
-}, info) => {
-  await installScoringCapture(page, "stop-singing");
-  const { state, base } = await fixture(page);
-  state.lyrics = {
-    format_version: 1,
-    lines: [
-      { id: lineId, text: "Bé hát, vui!", start_ms: 1000, end_ms: 4000 },
-      { id: versionId, text: "Cùng nhau hát", start_ms: 7500, end_ms: 10000 },
-    ],
-  };
-  await enter(page);
-  await page
-    .getByRole("link", { name: `Hát bài ${state.title}`, exact: true })
-    .click();
-  const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
-  await stage
-    .getByRole("button", { name: "Hát có chấm điểm", exact: true })
-    .click();
-  await stage.getByRole("button", { name: "Bắt đầu hát", exact: true }).click();
-  // Natural media time exercises the analyser, scheduled stop and successful
-  // drain. No manual scoring event or fabricated playback seek is involved.
-  await expect(stage.getByTestId("karaoke-live-feedback")).toContainText(
-    "Bỏ qua: 6",
-    { timeout: 20000 },
-  );
-  await stage
-    .getByRole("button", { name: "Kết thúc & chấm điểm", exact: true })
-    .click();
-  const result = stage.getByRole("region", { name: "Kết quả đúng lời" });
-  await expect(result).toContainText("Đã đánh giá 6/6 tiếng");
-  await expect(
-    result
-      .getByTestId("karaoke-score-breakdown")
-      .locator(":scope > div")
-      .filter({ hasText: "Bỏ qua" }),
-  ).toHaveText("Bỏ qua6");
-  await noOverflow(page);
-  await result.screenshot({ path: info.outputPath("karaoke-omissions.png") });
-  expect(state.unexpected).toEqual([]);
-  expect(base.unexpected).toEqual([]);
-});
+for (const input of ["shared track", "default mic"] as const) {
+  test(`child scoring counts stopping singing across recognition slices in live and final results (${input})`, async ({
+    page,
+  }, info) => {
+    await installScoringCapture(
+      page,
+      input === "default mic" ? "stop-singing-default-mic" : "stop-singing",
+    );
+    const { state, base } = await fixture(page);
+    state.lyrics = {
+      format_version: 1,
+      lines: [
+        { id: lineId, text: "Bé hát, vui!", start_ms: 1000, end_ms: 4000 },
+        { id: versionId, text: "Cùng nhau hát", start_ms: 7500, end_ms: 10000 },
+        { id: songId, text: "Bé hát tiếp", start_ms: 17500, end_ms: 19000 },
+      ],
+    };
+    await enter(page);
+    await page
+      .getByRole("link", { name: `Hát bài ${state.title}`, exact: true })
+      .click();
+    const stage = page.getByRole("region", {
+      name: "Hát cùng bé",
+      exact: true,
+    });
+    await stage
+      .getByRole("button", { name: "Hát có chấm điểm", exact: true })
+      .click();
+    await stage
+      .getByRole("button", { name: "Bắt đầu hát", exact: true })
+      .click();
+    // Natural media time exercises the analyser, scheduled stop and successful
+    // drain. No manual scoring event or fabricated playback seek is involved.
+    await expect(stage.getByTestId("karaoke-live-feedback")).toContainText(
+      "Bỏ qua: 6",
+      { timeout: 20000 },
+    );
+    await stage
+      .getByRole("button", { name: "Kết thúc & chấm điểm", exact: true })
+      .click();
+    const result = stage.getByRole("region", { name: "Kết quả đúng lời" });
+    await expect(result).toContainText("Đã đánh giá 6/9 tiếng");
+    await expect(
+      result
+        .getByTestId("karaoke-score-breakdown")
+        .locator(":scope > div")
+        .filter({ hasText: "Bỏ qua" }),
+    ).toHaveText("Bỏ qua6");
+    await noOverflow(page);
+    await result.screenshot({ path: info.outputPath("karaoke-omissions.png") });
+    expect(state.unexpected).toEqual([]);
+    expect(base.unexpected).toEqual([]);
+  });
+}
 
 test("child stage supports preparation, practice, slow loops, enlarged view and a friendly ending", async ({
   page,

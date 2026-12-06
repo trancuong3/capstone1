@@ -183,6 +183,7 @@
       "repeatLine": "Zeile wiederholen",
       "audioErrorTitle": "Problem bei der Musikwiedergabe",
       "audioErrorDesc": "Bitte laden Sie die Musik neu und versuchen Sie es erneut.",
+      "soundControls": "Tempo und Tonart",
       "tempoLabel": "Gesangstempo",
       "tempoSlow": "Langsam · 0.75×",
       "tempoNormal": "Normal · 1×",

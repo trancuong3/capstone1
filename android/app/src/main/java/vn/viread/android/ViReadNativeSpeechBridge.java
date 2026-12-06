@@ -39,21 +39,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Origin-locked Android Native Speech Bridge exposed ONLY via AndroidX
- * {@link WebViewCompat#addWebMessageListener} under {@code window.ViReadNativeSpeech}
- * (NEVER {@code @JavascriptInterface} / {@code addJavascriptInterface}).
- *
- * <p>Security & reliability invariants:
- * <ul>
- *   <li>Accepts messages strictly from main frame ({@code isMainFrame == true}) and exact
- *       trusted HTTPS origin ({@code TrustedNavigation.isTrusted(sourceOrigin)}).</li>
- *   <li>Enforces atomic TTS/STT mutual exclusion on the Main Looper: starting TTS immediately
- *       cancels/destroys any active {@link SpeechRecognizer} and waits 150ms for Android audio
- *       HAL settle; starting STT immediately stops TTS and abandons audio focus.</li>
- *   <li>Streams {@code tts_range} from API 26+ {@link UtteranceProgressListener#onRangeStart}
- *       for synchronized word highlighting and {@code stt_onset} ({@code System.currentTimeMillis()})
- *       for EchoGuard false-rejection prevention.</li>
- * </ul>
+ * Cầu nối STT/TTS giữa WebView và engine Android cho các tính năng đọc, hát.
+ * Kiểm tra origin/main frame và request ID trước khi xử lý; dọn phiên khi host dừng hoặc bị hủy.
  */
 public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageListener {
     public static final String JS_OBJECT_NAME = "ViReadNativeSpeech";
@@ -468,9 +455,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         handleIncomingMessage(payload, originStr, isMainFrame, sender);
     }
 
-    /**
-     * Origin-locked message entrypoint (package-private for JVM/Robolectric unit testing).
-     */
+    /** Chặn message ngoài nguồn tin cậy hoặc ngoài main frame trước khi phân tích JSON và chuyển lệnh sang main thread. */
     void handleIncomingMessage(
             @Nullable String rawPayload,
             @Nullable String sourceOrigin,
@@ -1032,6 +1017,10 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         sendJson(reply, evt);
     }
 
+    /**
+     * Dừng giọng mẫu TTS và phiên STT cũ trước khi mở lượt nhận diện mới.
+     * Nếu chưa có RECORD_AUDIO thì chờ kết quả cấp quyền, không tự coi thiếu mic là bé im lặng.
+     */
     private void handleStartStt(String requestId, JSONObject payload, ReplySender reply) {
         // Atomic mutual exclusion: stop any active/pending TTS & release audio focus FIRST
         boolean hadActiveTts = stopTtsInternal(null, null, "preempted_by_stt");
@@ -1140,6 +1129,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         });
     }
 
+    /** Khởi tạo recognizer khả dụng và listener của lượt hiện tại; generation ngăn kết quả cũ ghi vào lượt mới. */
     private void beginSttSessionOnMain(PendingSttRequest request, boolean forceCloudFallback) {
         if (destroyed || request.generation != sttSeq) {
             return;
@@ -1412,6 +1402,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         }
     }
 
+    /** Yêu cầu kết thúc thu theo vòng đời STT, cho phép nhận kết quả cuối trước khi đóng lượt. */
     private void handleStopStt(String requestId, ReplySender reply) {
         cancelPendingSttSettleTimer();
         cancelPendingPermissionStt("stopped");
@@ -1599,10 +1590,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         });
     }
 
-    /**
-     * Stops active TTS & SpeechRecognizer and releases audio focus when {@link MainActivity}
-     * enters background ({@code onStop}).
-     */
+    /** Dừng hoạt động giọng khi ứng dụng ra nền để không giữ microphone hoặc phát mẫu ngoài màn hình đang dùng. */
     public void onHostStop() {
         scheduler.post(() -> {
             if (destroyed) return;
@@ -1614,10 +1602,7 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         });
     }
 
-    /**
-     * Permanently shuts down TTS, destroys any SpeechRecognizer, and releases audio focus
-     * when {@link MainActivity#onDestroy} executes.
-     */
+    /** Hủy timer, phiên STT/TTS và tài nguyên bridge khi activity bị hủy. */
     public void onHostDestroy() {
         destroyed = true;
         ttsSeq++;

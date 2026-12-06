@@ -86,6 +86,7 @@ function mapMicrophonePermissionState(
   return "error";
 }
 
+/** Đọc trạng thái quyền mic nếu trình duyệt hỗ trợ Permissions API, giữ riêng unsupported và denied. */
 async function queryMicrophonePermission(): Promise<{
   permissionStatus: PermissionStatus | null;
   state: MicrophonePermissionUiState;
@@ -114,6 +115,7 @@ function stopTracks(stream: MediaStream | null): void {
   stream?.getTracks().forEach((track) => track.stop());
 }
 
+/** Quy đổi lỗi getUserMedia thành trạng thái UI để hướng dẫn đúng thao tác cấp quyền hoặc chọn thiết bị. */
 function classifyMediaError(
   error: unknown,
   kind: DeviceKind,
@@ -197,6 +199,10 @@ function classifyMediaError(
   };
 }
 
+/**
+ * Đọc và xin quyền camera/microphone ở thiết bị, phân biệt bị từ chối, thiếu thiết bị và đang bận.
+ * Quyền mic cho phép thu âm; role parent/admin quyết định quyền truy cập dữ liệu ứng dụng.
+ */
 export function createDevicePermissionService(): DevicePermissionService {
   return {
     async getSnapshot(): Promise<DevicePermissionSnapshotUI> {

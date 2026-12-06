@@ -238,10 +238,7 @@ function clampNativeTtsPitch(pitch: number | undefined): number {
   return Math.max(0.5, Math.min(2.0, Number(pitch.toFixed(2))));
 }
 
-/**
- * Converts Android `System.currentTimeMillis()` timestamps into the same
- * monotonic `performance.now()` clock used by `EchoGuard`.
- */
+/** Đổi timestamp native về mốc performance.now của WebView để các sự kiện thu cùng hệ thời gian. */
 export function normalizeNativeTimestampToPerfNow(
   rawTimestamp: number | null | undefined,
 ): number | null {
@@ -319,6 +316,7 @@ export function getCachedAndroidSpeechCapabilities(): AndroidSpeechCapabilities 
   return cachedCapabilities;
 }
 
+/** Hỏi bridge Android khả năng STT/TTS và cache có hạn, tránh giả định máy nào cũng có engine cần thiết. */
 export async function getAndroidSpeechCapabilities(options?: {
   readonly forceRefresh?: boolean;
   readonly timeoutMs?: number;
@@ -577,11 +575,8 @@ export async function speakWithAndroidNativeTts(
 }
 
 /**
- * Browser `SpeechRecognition`-compatible wrapper backed by Android native
- * `SpeechRecognizer` over `window.ViReadNativeSpeech`.
- *
- * Exposes `onsetAt` (normalized to `performance.now()` clock for `EchoGuard`)
- * and `rmsDb` for live voice activity feedback.
+ * Nối sự kiện STT của Android về giao diện recognizer dùng chung cho đọc và karaoke.
+ * Request ID và lifecycle giữ kết quả native trong đúng lượt đang hoạt động.
  */
 export class AndroidNativeSpeechRecognition implements SegmentSpeechRecognitionLike {
   continuous = true;

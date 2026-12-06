@@ -628,7 +628,7 @@ describe("E2 [harness]: baseline proxy matcher & OAuth spoofed-host rejection", 
   });
 });
 
-describe("E2 [M3-target]: proxy relay exclusion, unauthenticated / redirect, role TTL & preview OAuth", () => {
+describe("E2 [M3-target]: proxy relay exclusion, unauthenticated / redirect, SSR handoff & preview OAuth", () => {
   it("proxy.ts matcher excludes /api/parent-email-relay", async () => {
     const { config } = await import("../../proxy.ts");
     assert.equal(
@@ -718,59 +718,22 @@ describe("E2 [M3-target]: proxy relay exclusion, unauthenticated / redirect, rol
     }
   });
 
-  it("ssr-auth-cache.ts tunes ROLE_CACHE_TTL_MS > 30_000 and rejects tampered, expired, wrong-user, or wrong-cookie-hash tokens", async () => {
-    const cacheMod = await import("../../lib/auth/ssr-auth-cache.ts");
-    assert.ok(
-      cacheMod.ROLE_CACHE_TTL_MS > 30_000,
-      `Expected ROLE_CACHE_TTL_MS > 30_000, got ${cacheMod.ROLE_CACHE_TTL_MS}`,
-    );
-    assert.ok(
-      cacheMod.ROLE_CACHE_MAX_AGE_SECONDS > 30,
-      `Expected ROLE_CACHE_MAX_AGE_SECONDS > 30, got ${cacheMod.ROLE_CACHE_MAX_AGE_SECONDS}`,
-    );
-
-    const cookieHash = "hash-abc";
-    const token = cacheMod.signSsrRoleCacheCookie({
+  it("binds the short-lived SSR handoff to the verified session", async () => {
+    const { signSsrAuthHeader, verifySsrAuthHeader } =
+      await import("../../lib/auth/ssr-auth-cache.ts");
+    const handoff = signSsrAuthHeader({
       userId: "user-1",
       role: "parent",
-      cookieHash,
-      now: 1_000_000,
+      cookieHash: "session-a",
+      now: 1000,
     });
-    assert.equal(
-      cacheMod.verifySsrRoleCacheCookie(token, "user-1", cookieHash, 1_000_500),
-      "parent",
-    );
-    assert.equal(
-      cacheMod.verifySsrRoleCacheCookie(
-        `${token}tamper`,
-        "user-1",
-        cookieHash,
-        1_000_500,
-      ),
-      null,
-    );
-    assert.equal(
-      cacheMod.verifySsrRoleCacheCookie(
-        token,
-        "user-1",
-        cookieHash,
-        1_000_000 + cacheMod.ROLE_CACHE_TTL_MS,
-      ),
-      null,
-    );
-    assert.equal(
-      cacheMod.verifySsrRoleCacheCookie(token, "user-2", cookieHash, 1_000_500),
-      null,
-    );
-    assert.equal(
-      cacheMod.verifySsrRoleCacheCookie(
-        token,
-        "user-1",
-        "hash-other",
-        1_000_500,
-      ),
-      null,
-    );
+    assert.deepEqual(verifySsrAuthHeader(handoff, "session-a", 1500), {
+      userId: "user-1",
+      role: "parent",
+    });
+    assert.equal(verifySsrAuthHeader(handoff, "session-b", 1500), null);
+    assert.equal(verifySsrAuthHeader(handoff + "x", "session-a", 1500), null);
+    assert.equal(verifySsrAuthHeader(handoff, "session-a", 11000), null);
   });
 
   it("auth/callback/route.ts allows VERCEL_ENV=preview VERCEL_URL origin while rejecting spoofed preview hosts", async () => {

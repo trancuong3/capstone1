@@ -41,6 +41,10 @@ export interface AdminServices {
 
 export const AdminServicesContext = createContext<AdminServices | null>(null);
 
+/**
+ * Tạo các service thật một lần cho cây giao diện admin, gồm adapter đăng nhập Supabase.
+ * Props tương thích cũ không cho phép chọn mock service hay bỏ qua phân quyền.
+ */
 export function AdminServicesProvider({
   children,
 }: {

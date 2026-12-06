@@ -159,6 +159,7 @@ class AvatarStorageLifecycleTests(unittest.IsolatedAsyncioTestCase):
             Id=PARENT_ID,
             DisplayName="Ba mẹ An",
             Role="parent",
+            Active=1,
             CreatedAt=child.CreatedAt,
             ContactPhone=None,
             AvatarPath=f"profiles/{PARENT_ID}/avatar/parent.webp",

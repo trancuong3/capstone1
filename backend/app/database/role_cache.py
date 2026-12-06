@@ -17,6 +17,7 @@ _lock = threading.Lock()
 _role_cache: dict[UUID, tuple[float, str | None]] = {}
 
 
+# Xóa quyền đã cache sau khi cập nhật hồ sơ để lần tra cứu kế tiếp đọc dữ liệu mới.
 def invalidate_cached_role(profile_id: UUID | None = None) -> None:
     """Invalidate one cached role or clear the entire process role cache."""
     with _lock:
@@ -48,38 +49,23 @@ def put_cached_profile_role(profile_id: UUID, role: str | None) -> None:
         _role_cache[profile_id] = (now + _ROLE_TTL_SECONDS, role)
 
 
+# Chỉ giữ kết quả từ chối trong cache liên request. Khi cấp quyền phải đọc role/active hiện tại.
 async def get_cached_profile_role(db: AsyncSession, profile_id: UUID) -> str | None:
-    """Cache only active profile roles; inactive parents and admins have no access."""
-    if APP_ENVIRONMENT == "test" or not isinstance(db, AsyncSession):
-        return await db.scalar(select(Profile.Role).where(Profile.Id == profile_id, Profile.Active == 1))
-
-    now = time.monotonic()
-    with _lock:
-        entry = _role_cache.get(profile_id)
-        if entry is not None and entry[0] > now:
-            return entry[1]
-
+    cache_denials = APP_ENVIRONMENT != "test" and isinstance(db, AsyncSession)
+    if cache_denials and peek_cached_profile_role(profile_id) is None:
+        return None
     role = await db.scalar(select(Profile.Role).where(Profile.Id == profile_id, Profile.Active == 1))
-    with _lock:
-        if len(_role_cache) >= _MAX_CACHE_ENTRIES:
-            _role_cache.clear()
-        _role_cache[profile_id] = (now + _ROLE_TTL_SECONDS, role)
+    if cache_denials and role is None:
+        put_cached_profile_role(profile_id, None)
     return role
 
 
 async def get_cached_profile_active_role(profile_id: UUID) -> str | None:
-    """Check cached Profile.Active == 1 role first, querying DB lazily only on cache miss."""
-    if APP_ENVIRONMENT != "test":
-        cached = peek_cached_profile_role(profile_id)
-        if cached is not _MISSING:
-            return cached  # type: ignore[return-value]
+    """Tránh mở kết nối cho hồ sơ vừa bị từ chối, đọc DB cho mọi quyết định cấp quyền."""
+    if APP_ENVIRONMENT != "test" and peek_cached_profile_role(profile_id) is None:
+        return None
 
     from app.database.session import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
-        role = await db.scalar(
-            select(Profile.Role).where(Profile.Id == profile_id, Profile.Active == 1)
-        )
-    if APP_ENVIRONMENT != "test":
-        put_cached_profile_role(profile_id, role)
-    return role
+        return await get_cached_profile_role(db, profile_id)

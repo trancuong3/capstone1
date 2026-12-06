@@ -36,12 +36,14 @@ test("Image overlay fits the source and large controls at every required viewpor
       scrollWidth: element.scrollWidth,
       clientWidth: element.clientWidth,
     }));
-    expect(dimensions.scrollHeight, `${dimensions.text} height`).toBeLessThanOrEqual(
-      dimensions.clientHeight,
-    );
-    expect(dimensions.scrollWidth, `${dimensions.text} width`).toBeLessThanOrEqual(
-      dimensions.clientWidth,
-    );
+    expect(
+      dimensions.scrollHeight,
+      `${dimensions.text} height`,
+    ).toBeLessThanOrEqual(dimensions.clientHeight);
+    expect(
+      dimensions.scrollWidth,
+      `${dimensions.text} width`,
+    ).toBeLessThanOrEqual(dimensions.clientWidth);
   }
   for (const word of await viewer.locator("[data-word-id]").all()) {
     expect(

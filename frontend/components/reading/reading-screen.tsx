@@ -1763,41 +1763,12 @@ function ReadingSessionScreen({
   ]);
 
   const prefetchPhonics = speechPlayer.prefetchPhonics;
-  const prefetchSpeech = speechPlayer.prefetch;
   const speechPlayerIsPlaying = speechPlayer.isPlaying;
   const speechPlayerState = speechPlayer.state;
-  useEffect(() => {
-    if (
-      typeof prefetchSpeech !== "function" ||
-      !page?.words?.length ||
-      speechPlayerIsPlaying ||
-      speechPlayerState === "loading"
-    ) {
-      return;
-    }
-    const pageSampleText =
-      page.text?.trim() || page.words.map((w) => w.text).join(" ");
-    if (!pageSampleText) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      if (controller.signal.aborted) return;
-      void prefetchSpeech(pageSampleText, {
-        signal: controller.signal,
-      });
-    }, 120);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [
-    page?.page_id,
-    page?.text,
-    page?.words,
-    prefetchSpeech,
-    speechPlayerIsPlaying,
-    speechPlayerState,
-  ]);
-
+  // Avoid speculative full-page short-TTS synthesis on mount. The explicit page
+  // sample uses timed TTS first and requests short TTS only when that path fails;
+  // prefetching the same passage here can race with that fallback and duplicate
+  // the request (and its provider cost).
   useEffect(() => {
     if (
       typeof prefetchPhonics !== "function" ||

@@ -5,6 +5,7 @@ import {
   processingSummarySchema,
 } from "@/types/karaoke-processing-shared";
 
+/** Kiểm tra metadata bài theo cùng hợp đồng với backend trước khi lưu bản nháp. */
 export const karaokeMetadataSchema = z.object({
   title: z.string().max(200),
   author: z.string().max(200),
@@ -27,8 +28,10 @@ const lyricUnitSchema = z
   .strict();
 export const syllableSchema = lyricUnitSchema;
 export const lyricLineSchema = lyricUnitSchema.extend({
+  timing_basis: z.enum(["line", "estimated"]).optional(),
   syllables: z.array(syllableSchema).max(150).optional(),
 });
+/** Hợp đồng lời v1/v2: giới hạn số câu/tiếng, ID duy nhất và văn bản khớp giữa câu với tiếng. */
 export const lyricsSchema = z
   .object({
     format_version: z.union([z.literal(1), z.literal(2)]),
@@ -69,10 +72,17 @@ export const lyricsSchema = z
   });
 const date = z.iso.datetime({ offset: true });
 const status = z.enum(["DRAFT", "PUBLISHED", "HIDDEN"]);
+/** Một phiên bản nội dung gắn với audio, lời và trạng thái bản nháp/xuất bản. */
+export const audioRoleSchema = z.enum(["VOCAL_GUIDE", "INSTRUMENTAL"]);
+export type AudioRole = z.infer<typeof audioRoleSchema>;
 export const karaokeVersionSchema = karaokeMetadataSchema.extend({
   id: z.guid(),
   version_no: z.number().int().positive(),
   state: z.enum(["DRAFT", "PUBLISHED", "SUPERSEDED"]),
+  audio_layout: z
+    .enum(["VOCAL_GUIDE", "INSTRUMENTAL", "PAIR", "PAIR_REVIEWED"])
+    .nullable()
+    .optional(),
   has_audio: z.boolean(),
   has_cover: z.boolean(),
   duration_ms: milliseconds.nullable(),
@@ -85,6 +95,7 @@ export const karaokeVersionSchema = karaokeMetadataSchema.extend({
   updated_at: date,
   published_at: date.nullable(),
 });
+/** Chi tiết quản trị gồm revision, bản nháp, bản xuất bản và trạng thái xử lý/duyệt. */
 export const adminKaraokeDetailSchema = z.object({
   processing_summary: processingSummarySchema.nullable().optional(),
   processing_review: processingReviewSchema.optional(),
@@ -150,6 +161,7 @@ export const melodyContourPointSchema = z.object({
   confidence: z.number().min(0).max(1).default(0.8),
 });
 
+/** Nốt và đường cao độ mẫu đã phân tích để hiển thị, so giọng và luyện tông. */
 export const melodyProfileSchema = z.object({
   melody_version: z.number().int().min(1).default(1),
   hop_ms: z.number().int().min(10).max(200).default(40),
@@ -162,6 +174,7 @@ export const melodyProfileSchema = z.object({
   pitch_contour: z.array(melodyContourPointSchema).max(3000).default([]),
 });
 
+/** Nguồn nghe thử có hạn URL và dữ liệu lời; client kiểm tra lại thời gian trước khi phát. */
 export const karaokePreviewSchema = z.object({
   song_id: z.guid(),
   version_id: z.guid(),
@@ -169,6 +182,9 @@ export const karaokePreviewSchema = z.object({
   title: z.string(),
   author: z.string(),
   duration_ms: milliseconds,
+  audio_role: audioRoleSchema.nullable().optional(),
+  guide_url: mediaUrl.nullable().optional(),
+  guide_duration_ms: milliseconds.nullable().optional(),
   audio_url: mediaUrl,
   audio_url_expires_at: date,
   cover_url: mediaUrl.nullable(),
@@ -237,6 +253,7 @@ export type KaraokePreview = z.infer<typeof karaokePreviewSchema>;
 export type SongCard = z.infer<typeof songCardSchema>;
 export type KaraokeSongCard = SongCard;
 export type KaraokeValidation = z.infer<typeof karaokeValidationSchema>;
+/** Nội dung lưu kèm revision và ID bản nháp để backend chặn sửa đè bản mới. */
 export type KaraokeDraftWrite = KaraokeMetadata & {
   expected_revision: number;
   draft_version_id: string;

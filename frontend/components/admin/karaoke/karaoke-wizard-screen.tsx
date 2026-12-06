@@ -33,6 +33,7 @@ import { karaokeErrorMessage } from "@/lib/api/admin-karaoke-service";
 import type { AdminKaraokeDetail } from "@/types/karaoke";
 import type { ProcessingCapabilities } from "@/types/karaoke-processing";
 
+/** Hướng dẫn admin qua các bước nhập nhạc, chuẩn bị lời, căn thời gian và duyệt xuất bản. */
 export function KaraokeWizardScreen({
   initial,
   capabilities,

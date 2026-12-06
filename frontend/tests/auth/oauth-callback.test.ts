@@ -38,7 +38,7 @@ function makeSupabase({
     email,
   };
   const maybeSingle = vi.fn().mockResolvedValue({
-    data: role ? { role } : null,
+    data: role ? { role, active: 1 } : null,
     error: profileError,
   });
   const eq = vi.fn(() => ({ maybeSingle }));
@@ -172,6 +172,8 @@ describe("OAuth callback", () => {
     const response = await GET(requestFor(CALLBACK_PATH));
 
     expect(response.headers.get("location")).toBe(`${APP_ORIGIN}/dashboard`);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     expect(harness.exchangeCodeForSession).toHaveBeenCalledWith("oauth-code");
     expect(harness.select).toHaveBeenCalledWith("role, active");
     expect(harness.eq).toHaveBeenCalledWith(

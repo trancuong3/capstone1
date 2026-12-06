@@ -89,6 +89,7 @@ export interface MusicalEvaluationResult {
   practiceMode: KaraokePracticeMode;
   pitchBasis: PitchScoringBasis;
   pitchBasisLabelVi: string;
+  vocalSteadinessScore?: number | null;
   overallScore: number | null;
   rhythmScore: number | null;
   pitchScore: number | null;
@@ -229,8 +230,11 @@ function scopedLines(
   return result;
 }
 
-/** Collect expected onset timestamps for one lyric line (syllable-accurate when v2). */
+/** Chọn mốc vào tiếng theo độ tin cậy của timing: bỏ mốc ước lượng, mốc theo câu chỉ lấy đầu câu. */
 export function expectedOnsetsForLine(line: KaraokeLine): number[] {
+  if (line.timing_basis === "estimated") return [];
+  if (line.timing_basis === "line")
+    return line.start_ms === null ? [] : [line.start_ms];
   if (line.syllables?.length) {
     const timed = line.syllables
       .map((s) => s.start_ms)
@@ -244,15 +248,7 @@ export function expectedOnsetsForLine(line: KaraokeLine): number[] {
   ) {
     return [];
   }
-  const tokens = line.text.trim().split(/\s+/).filter(Boolean);
-  const count = Math.max(1, Math.min(8, tokens.length));
-  const span = line.end_ms - line.start_ms;
-  const step = span / count;
-  const out: number[] = [];
-  for (let i = 0; i < count; i++) {
-    out.push(Math.round(line.start_ms + i * step));
-  }
-  return out;
+  return [line.start_ms];
 }
 
 /**
@@ -785,8 +781,8 @@ function buildLineTipVi(params: {
 }
 
 /**
- * Evaluate a child's karaoke performance across Rhythm, Pitch/Melody, Lyrics,
- * and Fluency without conflating unavailable modalities.
+ * Chấm nhịp, giai điệu, lời và độ liền mạch theo những nguồn bằng chứng thực sự có.
+ * Tách chế độ gõ nhịp khỏi hát có mic; thiếu dữ liệu thì trả null hoặc INSUFFICIENT_EVIDENCE.
  */
 export function evaluateMusicalPerformance(
   input: EvaluateMusicalInput,
@@ -1116,7 +1112,7 @@ export function evaluateMusicalPerformance(
             vocalCoverage > 0 ? 1 : 0,
           )
         : {
-            score: 0,
+            score: lineExpected.length ? 0 : null,
             meanSignedOffsetMs: null,
             meanAbsErrorMs: null,
             matchedCount: 0,
@@ -1127,10 +1123,15 @@ export function evaluateMusicalPerformance(
       (p) => p.timeMs >= entry.startMs - 150 && p.timeMs <= entry.endMs + 150,
     );
     const lineVoiced = lineFrames.filter((f) => f.voiced);
-    const linePitch =
+    const linePitchEvidence =
       hasReliablePitch && lineVoiced.length >= 3
         ? evaluatePitchForFrames(lineFrames, lineRefContour)
         : { score: null, basis: "UNAVAILABLE" as const, meanCentsError: null };
+
+    const linePitch =
+      linePitchEvidence.basis === "REFERENCE_MELODY"
+        ? linePitchEvidence.score
+        : null;
 
     const lineEv = liveLyrics?.lineScores.find(
       (ls) => ls.lineId === entry.line.id,
@@ -1147,8 +1148,8 @@ export function evaluateMusicalPerformance(
       lineWeighted += lineRhythm.score * 0.45;
       lineWeightSum += 0.45;
     }
-    if (linePitch.score !== null) {
-      lineWeighted += linePitch.score * 0.35;
+    if (linePitch !== null) {
+      lineWeighted += linePitch * 0.35;
       lineWeightSum += 0.35;
     }
     if (lineLyrics !== null) {
@@ -1156,7 +1157,7 @@ export function evaluateMusicalPerformance(
       lineWeightSum += 0.2;
     }
     const lineOverall =
-      vocalCoverage < 0.12 && (lineLyrics ?? 0) < 20
+      lineWeightSum > 0 && vocalCoverage < 0.12 && (lineLyrics ?? 0) < 20
         ? 0
         : lineWeightSum > 0
           ? roundScore(lineWeighted / lineWeightSum)
@@ -1176,7 +1177,7 @@ export function evaluateMusicalPerformance(
       endMs: entry.endMs,
       text: entry.line.text,
       rhythmScore: lineRhythm.score,
-      pitchScore: linePitch.score,
+      pitchScore: linePitch,
       lyricsScore: lineLyrics,
       vocalCoverage: Number(vocalCoverage.toFixed(3)),
       lineOverallScore: lineOverall,
@@ -1185,7 +1186,7 @@ export function evaluateMusicalPerformance(
         status,
         vocalCoverage,
         rhythmScore: lineRhythm.score,
-        pitchScore: linePitch.score,
+        pitchScore: linePitch,
         lyricsScore: lineLyrics,
         meanSignedOffsetMs: lineRhythm.meanSignedOffsetMs,
       }),
@@ -1208,10 +1209,36 @@ export function evaluateMusicalPerformance(
   let weightsUsed: MusicalScoreWeights;
   let overallScore: number;
 
-  const rhythmScore = rhythmEval.score ?? 0;
-  const pitchScore = pitchEval.score;
+  const rhythmScore = rhythmEval.score;
+  const pitchScore =
+    pitchEval.basis === "REFERENCE_MELODY" ? pitchEval.score : null;
+  const pitchBasis = pitchScore === null ? "UNAVAILABLE" : pitchEval.basis;
 
-  if (pitchScore !== null) {
+  if (rhythmScore === null) {
+    if (pitchScore === null && lyricsScore === null) {
+      return buildInsufficientResult({
+        practiceMode,
+        headphoneMode,
+        linesInScope,
+        reason: "OK",
+        speakerBleedSuspected: gate.speakerBleedSuspected,
+        activeVocalCoverage: gate.activeVocalCoverageRatio,
+        voicedCoverage: gate.voicedCoverageRatio,
+      });
+    }
+    scoringMode = pitchScore === null ? "LYRICS_ONLY" : "FULL_MUSICAL";
+    const pitchWeight =
+      pitchScore === null ? 0 : lyricsScore === null ? 1 : 0.6;
+    weightsUsed = {
+      rhythm: 0,
+      pitch: pitchWeight,
+      lyrics: 1 - pitchWeight,
+      fluency: 0,
+    };
+    overallScore = roundScore(
+      (pitchScore ?? 0) * pitchWeight + (lyricsScore ?? 0) * (1 - pitchWeight),
+    );
+  } else if (pitchScore !== null) {
     scoringMode = "FULL_MUSICAL";
     if (lyricsScore !== null) {
       weightsUsed = { rhythm: 0.4, pitch: 0.3, lyrics: 0.2, fluency: 0.1 };
@@ -1245,6 +1272,7 @@ export function evaluateMusicalPerformance(
   // a near-perfect full-song score even if the 30% sung portion was accurate.
   if (
     practiceMode === "FULL_SONG" &&
+    rhythmScore !== null &&
     segments.length >= 2 &&
     lineCompletionRatio < 0.85
   ) {
@@ -1263,8 +1291,12 @@ export function evaluateMusicalPerformance(
     scoringMode,
     scoringModeLabelVi: SCORING_MODE_LABELS_VI[scoringMode],
     practiceMode,
-    pitchBasis: pitchEval.basis,
-    pitchBasisLabelVi: PITCH_BASIS_LABELS_VI[pitchEval.basis],
+    pitchBasis,
+    pitchBasisLabelVi: PITCH_BASIS_LABELS_VI[pitchBasis],
+    vocalSteadinessScore:
+      pitchEval.basis === "VOCAL_STEADINESS_AND_CONTOUR"
+        ? pitchEval.score
+        : null,
     overallScore,
     rhythmScore,
     pitchScore,

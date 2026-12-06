@@ -427,6 +427,7 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Cài cầu nối giọng nói cho WebView ở nguồn tin cậy, nối quyền mic Android với các lệnh đọc/hát. */
     private void installNativeSpeechBridge() {
         nativeSpeechBridge = ViReadNativeSpeechBridge.createDefault(
                 this,
@@ -1223,6 +1224,7 @@ public final class MainActivity extends Activity {
         return true; // Block HTTP, file:, intent:, javascript: and untrusted navigation.
     }
 
+    /** Đưa luồng OAuth ra trình duyệt ngoài theo cơ chế callback của ứng dụng. */
     private void openExternalOAuthTab(Uri uri) {
         oauthExternalTabLaunched = true;
         oauthTabLeftForeground = false;
@@ -1251,6 +1253,7 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Nhận tham số OAuth đã làm sạch và đưa về WebView giữ PKCE verifier để hoàn tất đăng nhập. */
     private void onOAuthLoopbackCompleted(String sanitizedQuerySuffix) {
         mainHandler.post(() -> {
             oauthExternalTabLaunched = false;
@@ -1428,6 +1431,10 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Chỉ xét quyền camera/mic của origin tin cậy, sau đó xin quyền hệ điều hành nếu còn thiếu.
+     * Quyền phần cứng không thay thế kiểm tra tài khoản hoặc role của API.
+     */
     private void requestWebPermission(PermissionRequest request) {
         String origin = request.getOrigin() != null ? request.getOrigin().toString() : null;
         if (isFinishing() || !navigation.isTrustedMediaOrigin(origin)) {
@@ -1465,6 +1472,7 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Cấp các tài nguyên WebView đã có quyền Android tương ứng, không cấp toàn bộ yêu cầu một cách mặc định. */
     private void grantPending() {
         awaitingSystemPermission = false;
         PermissionRequest request = pendingPermission;

@@ -2520,9 +2520,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     const user = userEvent.setup();
     renderReading("reading");
 
-    expect(
-      await screen.findByText(/Đọc trang 4–5/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Đọc trang 4–5/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Trang trước" })).toBeDisabled();
     const nextButton = screen.getByRole("button", { name: "Trang tiếp theo" });
     expect(nextButton).toBeEnabled();

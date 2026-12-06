@@ -639,9 +639,7 @@ export function SessionDetailScreen({
                   .join(" ");
                 return (
                   <div className={cellBorders} key={label}>
-                    <dt className="text-xs font-bold text-muted">
-                      {label}
-                    </dt>
+                    <dt className="text-xs font-bold text-muted">{label}</dt>
                     <dd
                       className={
                         isMissing

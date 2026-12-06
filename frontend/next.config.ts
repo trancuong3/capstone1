@@ -102,15 +102,20 @@ function buildContentSecurityPolicy(): string {
     formActionSources.add(supabaseOrigin);
   }
 
+  // Chỉ cho tải script và iframe Turnstile khi bản build có site key công khai.
+  const challengeOrigin = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim()
+    ? " https://challenges.cloudflare.com"
+    : "";
   const directives = [
     "default-src 'self'",
-    `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:${isDev ? " 'unsafe-eval'" : ""}`,
+    `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:${challengeOrigin}${isDev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' https: blob: data:${localMediaOrigin}`,
     `media-src 'self' https: blob: data:${localMediaOrigin}`,
     "font-src 'self' data:",
     "worker-src 'self' blob:",
     `connect-src ${Array.from(connectSources).join(" ")}`,
+    ...(challengeOrigin ? [`frame-src 'self'${challengeOrigin}`] : []),
     "object-src 'none'",
     "base-uri 'self'",
     `form-action ${Array.from(formActionSources).join(" ")}`,
@@ -128,6 +133,22 @@ const isPlaywrightDev =
 const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR ?? ".next",
   allowedDevOrigins: ["127.0.0.1"],
+  webpack:
+    isPlaywrightDev && !process.env.TURBOPACK
+      ? (config) => {
+          // Ảnh chụp và báo cáo được ghi giữa các thao tác. Nếu theo dõi chúng,
+          // Webpack sẽ ghi lại manifest và các chunk ngay khi trình duyệt đang tải.
+          const ignored: RegExp = config.watchOptions.ignored;
+          config.watchOptions = {
+            ...config.watchOptions,
+            ignored: new RegExp(
+              `${ignored.source}|(?:^|/)(?:test-results|playwright-report)(?:/|$)`,
+              ignored.flags,
+            ),
+          };
+          return config;
+        }
+      : undefined,
   reactStrictMode: true,
   poweredByHeader: false,
   images: {
