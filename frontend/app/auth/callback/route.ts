@@ -5,7 +5,10 @@ import {
   isSafeRelativeNextCandidate,
   sanitizeNextPath,
 } from "@/lib/auth/route-policy";
-import { vercelProductionOrigin } from "@/lib/auth/hosting-origins.mjs";
+import {
+  canonicalizeVireadOrigin,
+  vercelProductionOrigin,
+} from "@/lib/auth/hosting-origins.mjs";
 import { readProfileRole } from "@/lib/auth/profile-role";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
@@ -38,7 +41,7 @@ function parseConfiguredOrigin(raw: string | undefined): string | null {
     ) {
       return null;
     }
-    return parsed.origin;
+    return canonicalizeVireadOrigin(parsed.origin);
   } catch {
     return null;
   }
