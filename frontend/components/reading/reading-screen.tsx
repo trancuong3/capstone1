@@ -985,7 +985,7 @@ function ReadingSessionScreen({
   const [isOfflinePackMode, setIsOfflinePackMode] = useState(false);
   const services = useReadingServices();
   const speechService = useMemo(() => createSpeechService(), []);
-  const speechPlayer = useSpeechPlayer();
+  const speechPlayer = useSpeechPlayer({ allowBrowserVoice: false });
   const recorderFailureHandlerRef = useRef<() => void>(() => {});
   const speechRecorder = useSpeechRecorder(() =>
     recorderFailureHandlerRef.current(),
@@ -1904,6 +1904,7 @@ function ReadingSessionScreen({
     document.addEventListener("viread:android-background", handlePageHide);
     const handleOnline = () => {
       automationRuntimeRef.current?.dispatch({ type: "NETWORK", online: true });
+      void warmWasmTtsIfNeeded(resolveVoiceGender(getEffectiveVoiceId()));
       if (
         pendingRetryEventRef.current &&
         !retryProcessingRef.current &&
@@ -2105,33 +2106,12 @@ function ReadingSessionScreen({
             if (!activeLock || activeLock.sessionId !== sessionId) {
               lockSessionVoice(sessionId);
             }
-            if (!getActiveSessionVoiceLock() && !ttsUsingCachedAudio) {
-              // Only advertise browser TTS fallback when no SessionVoiceLock forbids it.
-              const effectiveVoiceId = getEffectiveVoiceId();
-              recordTtsEngineUsage({
-                provider: "browser",
-                fallbackUsed: true,
-                fallbackReason: "LOCAL_TTS_UNAVAILABLE",
-                voiceId: effectiveVoiceId,
-                voiceGender: resolveVoiceGender(effectiveVoiceId),
-              });
-            }
           }
         } else {
           if (getActiveSessionVoiceLock()?.sessionId !== sessionId) {
             lockSessionVoice(sessionId);
           }
-          const currentTtsSnapshot = getVoiceEngineStatus().tts;
-          const preserveWarmWasmTts =
-            localTtsDown &&
-            currentTtsSnapshot.tier === "browser_wasm" &&
-            !ttsAllowsFallback;
-          if (
-            !ttsUsingCachedAudio &&
-            !preserveWarmWasmTts &&
-            (!localTtsDown ||
-              (!ttsAllowsFallback && currentTtsSnap.fallbackUsed))
-          ) {
+          if (!ttsUsingCachedAudio && !localTtsDown) {
             const activeLock = getActiveSessionVoiceLock();
             const resolvedVoiceId =
               activeLock?.voiceId ?? getEffectiveVoiceId();

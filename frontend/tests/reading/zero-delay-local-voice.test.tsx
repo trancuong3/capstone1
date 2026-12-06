@@ -4,11 +4,16 @@ import type {
   TimedSpeech,
   VoiceStudioService,
 } from "@/lib/api/voice-studio-service";
-import { resetBrowserWasmTtsForTests } from "@/lib/reading/browser-wasm-tts";
+import {
+  getBrowserWasmTtsClient,
+  resetBrowserWasmTtsForTests,
+} from "@/lib/reading/browser-wasm-tts";
 import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
 import {
   clearSessionDeviceTransports,
+  countUnintendedVoiceSwitches,
   getSessionDeviceTransport,
+  getSessionVoiceAudit,
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
   setVoicePolicyPreferences,
@@ -575,6 +580,98 @@ describe("Zero-delay local voice previews, speed-invariant caches & dead-worker 
       1.15 / 0.9,
       5,
     );
+  });
+
+  it("uses the same on-device voice for a cold passage and phonics even after the server recovers", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("Worker", MockWasmTtsWorker);
+    vi.stubGlobal("SpeechSynthesisUtterance", class {});
+    const browserSpeak = vi.fn();
+    vi.stubGlobal("speechSynthesis", {
+      speak: browserSpeak,
+      getVoices: () => [{ lang: "vi-VN", localService: true }],
+    });
+    setCachedVoiceEngineHealth(OFFLINE_LOCAL_HEALTH);
+    const voiceId = "local_central_quang_son";
+    setSpeechPreferences({ voiceId, speed: 0.85 });
+    lockSessionVoice("device-reading-sync", { voiceId, speed: 0.85 });
+
+    const speech: SpeechService = {
+      synthesize: vi.fn(),
+      synthesizePhonics: vi.fn(),
+      transcribe: vi.fn(),
+    };
+    const studio: VoiceStudioService = {
+      listVoices: vi.fn(),
+      synthesizeTimed: vi.fn(),
+    };
+    const playbackOptions = { allowBrowserVoice: false };
+    const reader = new TtsPlayback(speech, studio, playbackOptions);
+    const words = ["Bé", "đọc", "hai", "mươi", "mốt"];
+    const timed = reader.playWithWordTimings(words, {
+      text: words.join(" "),
+      bookId: "book-1",
+      pageId: "page-1",
+      onWordChange: vi.fn(),
+    });
+    await vi.runAllTimersAsync();
+    await timed;
+
+    expect(getSessionDeviceTransport(`device-reading-sync::${voiceId}`)).toBe(
+      "wasm_tts",
+    );
+    expect(MockWasmTtsWorker.synthesizedPayloads).toEqual([
+      expect.objectContaining({ gender: "male", speed: 0.85 }),
+    ]);
+    expect(studio.synthesizeTimed).not.toHaveBeenCalled();
+
+    // Playback stays with the actual device voice across players and cache targets.
+    setCachedVoiceEngineHealth(HEALTHY_LOCAL_HEALTH);
+    const practice = new TtsPlayback(speech, studio, playbackOptions);
+    const stream = vi
+      .spyOn(getBrowserWasmTtsClient(), "synthesizePhonicsStream")
+      .mockImplementation(async (steps, options) => {
+        steps.forEach((step, index) => {
+          options.onStepReady({
+            stepIndex: step.index ?? index,
+            sequenceIndex: index,
+            totalSteps: steps.length,
+            wavBuffer: buildFakeWavBuffer(),
+            sampleRate: 22050,
+            durationSeconds: 0.4,
+            pauseAfterMs: step.pauseAfterMs,
+            synthMs: 12,
+            gender: "male",
+          });
+        });
+      });
+    const lesson = buildPhonicsLesson("mốt");
+    if (!lesson.supported)
+      throw new Error("Expected a spelling lesson for mốt");
+    const spokenSteps: number[] = [];
+    const phonics = practice.playPhonicsLesson(lesson, {
+      cacheScope: "COACHING",
+      onStepChange: (index) => spokenSteps.push(index),
+    });
+    await vi.runAllTimersAsync();
+    await phonics;
+
+    expect(stream).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({
+        gender: "male",
+        region: "central",
+        speed: 0.85,
+      }),
+    );
+    expect(spokenSteps).toEqual(lesson.steps.map((step) => step.index));
+    expect(speech.synthesizePhonics).not.toHaveBeenCalled();
+    expect(browserSpeak).not.toHaveBeenCalled();
+    expect(getVoiceEngineStatus().tts.tier).toBe("browser_wasm");
+    expect(getSessionVoiceAudit("device-reading-sync")).toHaveLength(2);
+    expect(countUnintendedVoiceSwitches("device-reading-sync")).toBe(0);
+    reader.dispose();
+    practice.dispose();
   });
 
   it("fast-skips dead localhost worker at 0ms with WASM TTS, keeps session pinned, warms stale-health WASM, and preserves JSDOM local_only lock invariant", async () => {

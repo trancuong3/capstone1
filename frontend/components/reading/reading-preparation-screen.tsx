@@ -122,7 +122,7 @@ export function ReadingPreparationScreen({
   const bookService = useBookService();
   const childService = useChildService();
   const { devicePermissionService, readingService } = useReadingServices();
-  const speechPlayer = useSpeechPlayer();
+  const speechPlayer = useSpeechPlayer({ allowBrowserVoice: false });
   const preloadState = useSyncExternalStore(
     subscribeVoicePreloadState,
     getVoicePreloadState,
