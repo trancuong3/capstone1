@@ -456,6 +456,7 @@ function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
       ttsProgressFraction = null;
       const agg = computeAggregateWasmProgress();
       updateState({
+        ttsStatus: "degraded",
         ttsProgressStage: "error",
         wasmDownloadActive: agg.active,
         wasmDownloadPercent: agg.percent,
@@ -821,7 +822,6 @@ export function preloadReadingVoiceEngines(
       }
     }
 
-    let earlyWasmTtsStarted = false;
     const warmTtsAfterOptionalStt = () => {
       const targetGender = resolveVoiceGender(getEffectiveVoiceId());
       return startWasmTtsWarmup(targetGender).then((ok) => {
@@ -865,7 +865,6 @@ export function preloadReadingVoiceEngines(
       });
     };
     if (wasmTtsSupported && shouldWarmWasmTts(initialHealth)) {
-      earlyWasmTtsStarted = true;
       if (isCompactMobileDevice && sttWarmupPromise) {
         void sttWarmupPromise.then(() => warmTtsAfterOptionalStt());
       } else {
@@ -937,28 +936,13 @@ export function preloadReadingVoiceEngines(
           : options;
       void warmInitialTtsCues(mergedTtsOptions, health);
     }
-    if (hasLiveServerTts(health)) {
+    if (hasLiveServerTts(health) || androidCaps?.ttsAvailable) {
       updateState({ ttsStatus: "ready", readyAt: Date.now() });
     } else if (wasmTtsSupported) {
-      earlyWasmTtsStarted = true;
-      void startWasmTtsWarmup(resolveVoiceGender(getEffectiveVoiceId())).then(
-        () => {
-          updateState({ ttsStatus: "ready", readyAt: Date.now() });
-        },
-      );
-      if (
-        getBrowserWasmTtsClient().isReady(
-          resolveVoiceGender(getEffectiveVoiceId()),
-        )
-      ) {
-        updateState({ ttsStatus: "ready", readyAt: Date.now() });
-      }
-    } else {
-      // Hosted on-device TTS (Android Native or Browser SpeechSynthesis):
-      // already warmed via getAndroidSpeechCapabilities() / warmBrowserSpeechVoices().
-      updateState({ ttsStatus: "ready", readyAt: Date.now() });
+      void startWasmTtsWarmup(resolveVoiceGender(getEffectiveVoiceId()));
+    } else if (options.warmTts !== false) {
+      updateState({ ttsStatus: "degraded" });
     }
-    void earlyWasmTtsStarted;
   };
 
   const preload: Promise<void> = run().finally(() => {

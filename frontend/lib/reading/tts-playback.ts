@@ -34,6 +34,7 @@ import {
   getBrowserWasmTtsClient,
   normalizePhonicsSpeechTextForTts,
   normalizeVietnameseSpeechForWasmTts,
+  SHERPA_WASM_TTS_MODEL_IDS,
   type PhonicsStepTiming as WasmPhonicsStepTiming,
 } from "@/lib/reading/browser-wasm-tts";
 import type {
@@ -213,6 +214,7 @@ export interface TtsPlaybackCacheContext {
 }
 
 interface ResolvedOperationVoice {
+  readonly allowBrowserVoice: boolean;
   readonly sessionId: string | null;
   readonly bypassSessionLock?: boolean;
   readonly utteranceKind?: string;
@@ -234,6 +236,29 @@ interface Operation {
   browserVoice?: SpeechSynthesisVoice;
   offlineOnly?: boolean;
   resumeWait?: () => void;
+}
+
+function resolveDeviceVoice(
+  voice: ResolvedOperationVoice,
+  transport: SessionDeviceTtsTransport,
+) {
+  const gender = resolveVoiceGender(
+    voice.requestedVoiceId ?? voice.cacheVoiceId,
+  );
+  return {
+    provider: transport,
+    voiceId:
+      transport === "wasm_tts"
+        ? gender === "male"
+          ? "local_north_thien_minh"
+          : "local_north_truc_ly"
+        : transport === "android_native"
+          ? "android_vi_vn"
+          : voice.cacheVoiceId,
+    region: voice.region,
+    modelVersion:
+      transport === "wasm_tts" ? SHERPA_WASM_TTS_MODEL_IDS[gender] : undefined,
+  };
 }
 
 // Guidance shares one lane across books, practice, tutor and games. Karaoke
@@ -627,6 +652,7 @@ function canUseAllowedDeviceFallbackTts(
   //     active ElevenLabs/Google server TTS, allowing 100% on-device
   //     Android Native / WASM Vietnamese Neural TTS fallback.
   const voice = voiceOrOp && "voice" in voiceOrOp ? voiceOrOp.voice : voiceOrOp;
+  const allowBrowserVoice = voice?.allowBrowserVoice !== false;
   if (
     getVoicePolicyPreferences().providerMode === "local_only" &&
     (isAndroidNativeSpeechAvailable() ||
@@ -662,7 +688,9 @@ function canUseAllowedDeviceFallbackTts(
     : null;
   const hostedOnDeviceFallback =
     isHostedNoLiveServerTts(error, voice) &&
-    (androidAvailable || wasmAvailable || hasVietnameseBrowserVoice());
+    (androidAvailable ||
+      wasmAvailable ||
+      (allowBrowserVoice && hasVietnameseBrowserVoice()));
   const wasmBusyFallback =
     wasmAvailable && !androidAvailable && isTransientBusyTtsError(error);
   // When local server TTS is unavailable (`local.available === false`) without
@@ -692,6 +720,7 @@ function canUseAllowedDeviceFallbackTts(
     return true;
   }
   if (
+    allowBrowserVoice &&
     voice?.bypassSessionLock &&
     voice?.utteranceKind === "voice_preview" &&
     error !== undefined &&
@@ -701,7 +730,9 @@ function canUseAllowedDeviceFallbackTts(
     return true;
   }
   if (hostedOnDeviceFallback) {
-    return wasmAvailable || canUseBrowserSpeechSynthesis();
+    return (
+      wasmAvailable || (allowBrowserVoice && canUseBrowserSpeechSynthesis())
+    );
   }
   const policy = getVoicePolicyPreferences();
   if (policy.providerMode === "local_only") {
@@ -709,7 +740,7 @@ function canUseAllowedDeviceFallbackTts(
   }
   return (
     canUseGoogleTtsFallback() &&
-    (wasmAvailable || canUseBrowserSpeechSynthesis())
+    (wasmAvailable || (allowBrowserVoice && canUseBrowserSpeechSynthesis()))
   );
 }
 
@@ -750,6 +781,16 @@ function shouldSkipBackendTtsForVoice(
     readonly targetKind?: SessionLocalUnconfiguredTargetKind;
   },
 ): boolean {
+  // When a reading session needs the on-device engine, every utterance uses it,
+  // even if only one of the passage and spelling lesson has server-cached audio.
+  if (
+    !voice.allowBrowserVoice &&
+    voice.provider === "local" &&
+    isNoLiveServerTtsKnown(voice) &&
+    (hasWasmVietnameseTts() || isAndroidNativeSpeechAvailable())
+  ) {
+    return true;
+  }
   // Offline policy prefers a ready, compatible on-device model. Regional
   // voices without a matching bundled model can still use the local worker;
   // this does not enable any Google/paid cloud fallback.
@@ -1446,6 +1487,7 @@ function resolveOperationVoice(
   speedScale = 1,
   bypassSessionLock = false,
   utteranceKind?: string,
+  allowBrowserVoice = true,
 ): ResolvedOperationVoice {
   const rawActiveLock = bypassSessionLock ? null : getActiveSessionVoiceLock();
   const prefs = getSpeechPreferences();
@@ -1468,6 +1510,7 @@ function resolveOperationVoice(
 
   if (activeLock) {
     return {
+      allowBrowserVoice,
       sessionId: activeLock.sessionId,
       bypassSessionLock: false,
       utteranceKind,
@@ -1497,6 +1540,7 @@ function resolveOperationVoice(
   );
 
   return {
+    allowBrowserVoice,
     sessionId:
       rawActiveLock && !bypassSessionLock ? rawActiveLock.sessionId : null,
     bypassSessionLock,
@@ -1874,25 +1918,37 @@ export class TtsPlayback {
     return `${policy.providerMode}::${policy.allowGoogleTtsFallback}::${effectiveVoice}::${effectiveGender}`;
   }
 
-  private sessionTransportKey(operation: Operation): string | null {
-    if (operation.voice.bypassSessionLock) return null;
+  private sessionTransportKey(voice: ResolvedOperationVoice): string | null {
+    if (voice.bypassSessionLock) return null;
     const sid =
-      operation.voice.sessionId ??
-      getActiveSessionVoiceLock()?.sessionId ??
-      null;
+      voice.sessionId ?? getActiveSessionVoiceLock()?.sessionId ?? null;
     if (!sid) return null;
-    return `${sid}::${operation.voice.cacheVoiceId}`;
+    return `${sid}::${voice.cacheVoiceId}`;
+  }
+
+  private getPinnedDeviceTransport(
+    voice: ResolvedOperationVoice,
+  ): SessionDeviceTtsTransport | null {
+    const key = this.sessionTransportKey(voice);
+    if (!key) return null;
+    const pinned =
+      getSessionDeviceTransport(key) ?? this.sessionDeviceTransport.get(key);
+    return pinned === "browser" && !voice.allowBrowserVoice
+      ? null
+      : (pinned ?? null);
   }
 
   private isSessionPinnedToDeviceTts(
     operation: Operation,
     hasBackendCacheTarget = false,
   ): boolean {
-    const key = this.sessionTransportKey(operation);
-    if (!key) return false;
-    const pinned =
-      getSessionDeviceTransport(key) ?? this.sessionDeviceTransport.get(key);
+    const pinned = this.getPinnedDeviceTransport(operation.voice);
     if (!pinned) return false;
+    if (!operation.voice.allowBrowserVoice) {
+      return pinned === "wasm_tts"
+        ? hasWasmVietnameseTts()
+        : isAndroidNativeSpeechAvailable();
+    }
     const requestedVoiceId =
       operation.voice.requestedVoiceId ?? operation.voice.cacheVoiceId;
     if (
@@ -2109,7 +2165,13 @@ export class TtsPlayback {
     operation: Operation,
     transport?: SessionDeviceTtsTransport,
   ): void {
-    const key = this.sessionTransportKey(operation);
+    if (
+      !operation.voice.allowBrowserVoice &&
+      (!transport || transport !== operation.deviceTransport)
+    ) {
+      return;
+    }
+    const key = this.sessionTransportKey(operation.voice);
     if (!key) return;
     const resolvedTransport: SessionDeviceTtsTransport =
       transport ??
@@ -2126,7 +2188,7 @@ export class TtsPlayback {
   }
 
   private markSessionServerAudioServed(operation: Operation): void {
-    const key = this.sessionTransportKey(operation);
+    const key = this.sessionTransportKey(operation.voice);
     if (!key) return;
     this.sessionServerAudioServed.add(key);
     markSessionServerAudioServedKey(key);
@@ -2134,7 +2196,7 @@ export class TtsPlayback {
   }
 
   private hasPriorServerAudioInSession(operation: Operation): boolean {
-    const key = this.sessionTransportKey(operation);
+    const key = this.sessionTransportKey(operation.voice);
     return key
       ? hasSessionServerAudioServedKey(key) ||
           this.sessionServerAudioServed.has(key)
@@ -2276,6 +2338,7 @@ export class TtsPlayback {
   constructor(
     private readonly speech: SpeechService,
     private readonly studio: VoiceStudioService,
+    private readonly options: { readonly allowBrowserVoice?: boolean } = {},
   ) {
     installAndroidAudioUnlock();
     this.lastPreferencesVoiceKey = this.computePreferencesVoiceKey();
@@ -2497,6 +2560,7 @@ export class TtsPlayback {
         speedScale,
         bypassSessionLock,
         utteranceKind,
+        this.options.allowBrowserVoice,
       ),
       paused: false,
       started: false,
@@ -2793,16 +2857,11 @@ export class TtsPlayback {
           voiceMismatch || !isUnconfiguredHosted
             ? "LOCAL_TTS_UNAVAILABLE"
             : null,
-        voiceId:
-          preferredGender === "male"
-            ? "local_north_thien_minh"
-            : "local_north_truc_ly",
+        voiceId: resolveDeviceVoice(operation.voice, "wasm_tts").voiceId,
         voiceGender: preferredGender,
       });
       this.setFallbackNotice(
-        voiceMismatch
-          ? "Giọng đã chọn chưa sẵn sàng. Đang dùng giọng dự phòng trên máy."
-          : null,
+        voiceMismatch ? getServerFallbackVoiceNotice() : null,
       );
     };
 
@@ -3018,12 +3077,7 @@ export class TtsPlayback {
       ) => void;
     } = {},
   ): Promise<number> {
-    const transportKey = this.sessionTransportKey(operation);
-    const pinnedTransport = transportKey
-      ? (getSessionDeviceTransport(transportKey) ??
-        this.sessionDeviceTransport.get(transportKey) ??
-        null)
-      : null;
+    const pinnedTransport = this.getPinnedDeviceTransport(operation.voice);
     const preferredGender = resolveVoiceGender(
       operation.voice.requestedVoiceId,
     );
@@ -3032,6 +3086,7 @@ export class TtsPlayback {
     // A ready Vietnamese device voice can finish the whole turn without a
     // model download. Do not put cold WASM initialization on the tap path.
     const readyBrowserFallback =
+      operation.voice.allowBrowserVoice &&
       !operation.deviceTransport &&
       !isAndroid &&
       hasVietnameseBrowserVoice(operation.offlineOnly) &&
@@ -3051,48 +3106,51 @@ export class TtsPlayback {
     );
     const tryOrder: SessionDeviceTtsTransport[] = operation.deviceTransport
       ? [operation.deviceTransport]
-      : pinnedTransport === "browser" || readyBrowserFallback
-        ? [
-            "browser",
-            ...(wasmSupported ? ["wasm_tts" as const] : []),
-            ...(isAndroid ? ["android_native" as const] : []),
-          ]
-        : pinnedTransport === "wasm_tts"
+      : !operation.voice.allowBrowserVoice && pinnedTransport
+        ? [pinnedTransport]
+        : pinnedTransport === "browser" || readyBrowserFallback
           ? [
-              "wasm_tts",
-              ...(isAndroid ? ["android_native" as const] : []),
               "browser",
+              ...(wasmSupported ? ["wasm_tts" as const] : []),
+              ...(isAndroid ? ["android_native" as const] : []),
             ]
-          : pinnedTransport === "android_native" &&
-              isAndroid &&
-              !androidGenderMismatch
+          : pinnedTransport === "wasm_tts"
             ? [
-                "android_native",
-                ...(wasmSupported ? ["wasm_tts" as const] : []),
+                "wasm_tts",
+                ...(isAndroid ? ["android_native" as const] : []),
                 "browser",
               ]
-            : isAndroid && !androidGenderMismatch && !androidCapsUnresolvedMale
+            : pinnedTransport === "android_native" &&
+                isAndroid &&
+                !androidGenderMismatch
               ? [
                   "android_native",
                   ...(wasmSupported ? ["wasm_tts" as const] : []),
                   "browser",
                 ]
-              : [
-                  ...(wasmSupported ? ["wasm_tts" as const] : []),
-                  ...(isAndroid ? ["android_native" as const] : []),
-                  "browser",
-                ];
+              : isAndroid &&
+                  !androidGenderMismatch &&
+                  !androidCapsUnresolvedMale
+                ? [
+                    "android_native",
+                    ...(wasmSupported ? ["wasm_tts" as const] : []),
+                    "browser",
+                  ]
+                : [
+                    ...(wasmSupported ? ["wasm_tts" as const] : []),
+                    ...(isAndroid ? ["android_native" as const] : []),
+                    "browser",
+                  ];
 
     const allowBrowserFallback =
-      readyBrowserFallback ||
-      canUseGoogleTtsFallback() ||
-      ((isNoLiveServerTtsAvailable(undefined, operation.voice) ||
-        Boolean(pinnedTransport)) &&
-        hasVietnameseBrowserVoice()) ||
-      Boolean(
-        operation.voice.bypassSessionLock &&
-        operation.voice.utteranceKind === "voice_preview",
-      );
+      operation.voice.allowBrowserVoice &&
+      (readyBrowserFallback ||
+        canUseGoogleTtsFallback() ||
+        ((isNoLiveServerTtsAvailable(undefined, operation.voice) ||
+          Boolean(pinnedTransport)) &&
+          hasVietnameseBrowserVoice()) ||
+        (operation.voice.bypassSessionLock &&
+          operation.voice.utteranceKind === "voice_preview"));
 
     let lastError: unknown = null;
     for (const candidate of tryOrder) {
@@ -3101,6 +3159,9 @@ export class TtsPlayback {
         ...options,
         onStart: (duration: number) => {
           operation.deviceTransport = candidate;
+          if (!operation.voice.allowBrowserVoice) {
+            this.pinSessionToDeviceTts(operation, candidate);
+          }
           options.onStart?.(duration);
         },
       };
@@ -3697,7 +3758,9 @@ export class TtsPlayback {
       rawProvider === "google_cloud" ||
       inferProviderFromVoiceId(resolvedVoiceId) === "google"
         ? "google"
-        : operation.voice.provider;
+        : rawProvider === "wasm_tts" || rawProvider === "android_native"
+          ? "local"
+          : operation.voice.provider;
     const resolvedRegion: VoiceRegion =
       served?.region === "north" ||
       served?.region === "central" ||
@@ -3776,6 +3839,8 @@ export class TtsPlayback {
         options.bypassSessionLock ||
         this.defaultCacheContext?.bypassSessionLock,
       ),
+      undefined,
+      this.options.allowBrowserVoice,
     );
     const isPrivateBook = Boolean(
       options.cacheScope === "PRIVATE" ||
@@ -3989,6 +4054,7 @@ export class TtsPlayback {
         this.defaultCacheContext?.bypassSessionLock,
       ),
       "phonics_lesson",
+      this.options.allowBrowserVoice,
     );
     const preferredGender = resolveVoiceGender(
       voice.requestedVoiceId ?? voice.cacheVoiceId,
@@ -4009,17 +4075,7 @@ export class TtsPlayback {
         this.defaultCacheContext?.pageRevisionId,
       );
 
-    const activeSid = !voice.bypassSessionLock
-      ? (voice.sessionId ?? getActiveSessionVoiceLock()?.sessionId ?? null)
-      : null;
-    const transportKey = activeSid
-      ? `${activeSid}::${voice.cacheVoiceId}`
-      : null;
-    const pinnedTransport = transportKey
-      ? (getSessionDeviceTransport(transportKey) ??
-        this.sessionDeviceTransport.get(transportKey) ??
-        null)
-      : null;
+    const pinnedTransport = this.getPinnedDeviceTransport(voice);
 
     const health =
       getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
@@ -4037,9 +4093,10 @@ export class TtsPlayback {
     const wasmReady = Boolean(wasmClient?.isReady(preferredGender));
 
     const useDeviceWasmPath =
-      (doesWasmMatchRequestedVoiceTimbre(
-        voice.requestedVoiceId ?? voice.cacheVoiceId,
-      ) ||
+      (!voice.allowBrowserVoice ||
+        doesWasmMatchRequestedVoiceTimbre(
+          voice.requestedVoiceId ?? voice.cacheVoiceId,
+        ) ||
         !getBrowserOnlineStatus()) &&
       (Boolean(pinnedTransport) ||
         shouldSkipBackendTtsForVoice(voice, hasPhonicsCacheTarget, {
@@ -4818,22 +4875,10 @@ export class TtsPlayback {
                 wordSample: Boolean(options.wordSample),
                 onStart,
                 onTime,
-                onTransportChosen: (transport) => {
-                  recordActualUtterance({
-                    provider:
-                      transport === "wasm_tts"
-                        ? "wasm_tts"
-                        : transport === "android_native"
-                          ? "android_native"
-                          : transport === "browser"
-                            ? "browser"
-                            : operation.voice.provider,
-                    voiceId:
-                      transport === "android_native"
-                        ? "android_vi_vn"
-                        : operation.voice.cacheVoiceId,
-                  });
-                },
+                onTransportChosen: (transport) =>
+                  recordActualUtterance(
+                    resolveDeviceVoice(operation.voice, transport),
+                  ),
               },
             );
             completedChunks += 1;
@@ -4889,22 +4934,10 @@ export class TtsPlayback {
                   wordSample: Boolean(options.wordSample),
                   onStart,
                   onTime,
-                  onTransportChosen: (transport) => {
-                    recordActualUtterance({
-                      provider:
-                        transport === "wasm_tts"
-                          ? "wasm_tts"
-                          : transport === "android_native"
-                            ? "android_native"
-                            : transport === "browser"
-                              ? "browser"
-                              : operation.voice.provider,
-                      voiceId:
-                        transport === "android_native"
-                          ? "android_vi_vn"
-                          : operation.voice.cacheVoiceId,
-                    });
-                  },
+                  onTransportChosen: (transport) =>
+                    recordActualUtterance(
+                      resolveDeviceVoice(operation.voice, transport),
+                    ),
                 },
               );
               completedChunks += 1;
@@ -5059,31 +5092,31 @@ export class TtsPlayback {
         const isEphemeral = Boolean(
           options.ephemeral || this.defaultCacheContext?.ephemeral,
         );
-        const playPhonicsViaBrowser = async () => {
+        const playPhonicsOnDevice = async () => {
           const preferredGender = resolveVoiceGender(
             operation.voice.requestedVoiceId,
           );
           const hasReadyOfflineBrowserVoice =
+            operation.voice.allowBrowserVoice &&
             !isAndroidNativeSpeechAvailable() &&
             hasVietnameseBrowserVoice(true);
           const readyBrowserFallback =
+            operation.voice.allowBrowserVoice &&
             !isAndroidNativeSpeechAvailable() &&
             (hasReadyOfflineBrowserVoice || hasVietnameseBrowserVoice()) &&
             (!hasWasmVietnameseTts() ||
               !getBrowserWasmTtsClient().isReady(preferredGender));
           let wasmFailed = readyBrowserFallback;
-          const transportKey = this.sessionTransportKey(operation);
-          const pinnedTransport = transportKey
-            ? (getSessionDeviceTransport(transportKey) ??
-              this.sessionDeviceTransport.get(transportKey) ??
-              null)
-            : null;
+          const pinnedTransport = this.getPinnedDeviceTransport(
+            operation.voice,
+          );
           const canTrySingleWavWasm =
             !readyBrowserFallback &&
-            !isAndroidNativeSpeechAvailable() &&
             hasWasmVietnameseTts() &&
             pinnedTransport !== "browser" &&
-            pinnedTransport !== "android_native";
+            pinnedTransport !== "android_native" &&
+            (!isAndroidNativeSpeechAvailable() ||
+              pinnedTransport === "wasm_tts");
 
           if (canTrySingleWavWasm) {
             const wasmClient = getBrowserWasmTtsClient();
@@ -5119,10 +5152,11 @@ export class TtsPlayback {
                 operation.voice.requestedVoiceId ??
                   operation.voice.cacheVoiceId,
               );
-              const actualVoiceId =
-                preferredGender === "male"
-                  ? "local_north_thien_minh"
-                  : "local_north_truc_ly";
+              const actualVoice = resolveDeviceVoice(
+                operation.voice,
+                "wasm_tts",
+              );
+              operation.deviceTransport = "wasm_tts";
               this.pinSessionToDeviceTts(operation, "wasm_tts");
               recordTtsEngineUsage({
                 provider: "wasm_tts",
@@ -5130,15 +5164,12 @@ export class TtsPlayback {
                 fallbackReason: isUnconfiguredHosted
                   ? null
                   : "LOCAL_TTS_UNAVAILABLE",
-                voiceId: actualVoiceId,
+                voiceId: actualVoice.voiceId,
                 voiceGender: preferredGender,
               });
-              recordPhonicsUtterance({
-                provider: "wasm_tts",
-                voiceId: actualVoiceId,
-              });
+              recordPhonicsUtterance(actualVoice);
               this.setFallbackNotice(
-                timbreMatches ? null : getBrowserFallbackVoiceNotice(),
+                timbreMatches ? null : getServerFallbackVoiceNotice(),
               );
             };
             const waitCancellableStepPause = async (pauseAfterMs: number) => {
@@ -5169,7 +5200,6 @@ export class TtsPlayback {
               cachedStepsEntry.steps.every((item) => item !== undefined)
             ) {
               try {
-                recordWasmPhonicsUsage();
                 const totalEstimatedDuration = cachedStepsEntry.steps.reduce(
                   (sum, item) => sum + (item?.durationSeconds ?? 0),
                   0,
@@ -5189,6 +5219,7 @@ export class TtsPlayback {
                     (duration) => {
                       options.onStepChange?.(step.index, step);
                       this.started(operation, () => {
+                        recordWasmPhonicsUsage();
                         if (!playNotified) {
                           playNotified = true;
                           options.onPlay?.(
@@ -5386,7 +5417,8 @@ export class TtsPlayback {
                       priority: "high",
                       // Leave time for device recovery before practice's 16s
                       // first-audio deadline when a Vietnamese voice is ready.
-                      ...(hasVietnameseBrowserVoice()
+                      ...(operation.voice.allowBrowserVoice &&
+                      hasVietnameseBrowserVoice()
                         ? { initTimeoutMs: 4_000, stepTimeoutMs: 4_000 }
                         : {}),
                       signal: streamController.signal,
@@ -5528,9 +5560,6 @@ export class TtsPlayback {
                         )
                       : await this.wait(operation, slot.deferred.promise);
                   this.ensure(operation);
-                  if (slotIdx === 0) {
-                    recordWasmPhonicsUsage();
-                  }
                   const playedDur = await this.playAudio(
                     operation,
                     stepAudio.blob,
@@ -5540,6 +5569,7 @@ export class TtsPlayback {
                       if (slot.emitStepChange)
                         options.onStepChange?.(slot.step.index, slot.step);
                       this.started(operation, () => {
+                        recordWasmPhonicsUsage();
                         if (!playNotified) {
                           playNotified = true;
                           options.onPlay?.(duration);
@@ -5715,8 +5745,6 @@ export class TtsPlayback {
                   }
                 }
 
-                recordWasmPhonicsUsage();
-
                 const stepTimings = cachedWasmPhonics.stepTimings;
                 let lastEmittedStep = -1;
                 const emitWasmStepAt = (tSec: number) => {
@@ -5743,6 +5771,7 @@ export class TtsPlayback {
                   0,
                   (duration) =>
                     this.started(operation, () => {
+                      recordWasmPhonicsUsage();
                       emitWasmStepAt(0);
                       options.onPlay?.(duration);
                     }),
@@ -5830,22 +5859,10 @@ export class TtsPlayback {
                     browserElapsed + time,
                     browserElapsed + duration,
                   ),
-                onTransportChosen: (transport) => {
-                  recordPhonicsUtterance({
-                    provider:
-                      transport === "wasm_tts"
-                        ? "wasm_tts"
-                        : transport === "android_native"
-                          ? "android_native"
-                          : transport === "browser"
-                            ? "browser"
-                            : operation.voice.provider,
-                    voiceId:
-                      transport === "android_native"
-                        ? "android_vi_vn"
-                        : operation.voice.cacheVoiceId,
-                  });
-                },
+                onTransportChosen: (transport) =>
+                  recordPhonicsUtterance(
+                    resolveDeviceVoice(operation.voice, transport),
+                  ),
               },
             );
             await this.wait(
@@ -5894,7 +5911,7 @@ export class TtsPlayback {
           )
         ) {
           this.pinSessionToDeviceTts(operation);
-          await playPhonicsViaBrowser();
+          await playPhonicsOnDevice();
           return;
         }
 
@@ -5962,7 +5979,8 @@ export class TtsPlayback {
             : (this.phonicsCache.get(effectivePhonicsKey) ??
               getSharedBackendPhonics(effectivePhonicsKey));
           const deviceReady =
-            hasVietnameseBrowserVoice() ||
+            (operation.voice.allowBrowserVoice &&
+              hasVietnameseBrowserVoice()) ||
             Boolean(getCachedAndroidSpeechCapabilities()?.ttsAvailable) ||
             (hasWasmVietnameseTts() &&
               getBrowserWasmTtsClient().isReady(
@@ -5989,7 +6007,7 @@ export class TtsPlayback {
               } catch (error) {
                 this.ensure(operation);
                 if (!deviceReady || isAbort(error)) throw error;
-                await playPhonicsViaBrowser();
+                await playPhonicsOnDevice();
                 return;
               }
               this.ensure(operation);
@@ -6024,7 +6042,7 @@ export class TtsPlayback {
                 error instanceof DOMException &&
                 error.name === "TimeoutError"
               ) {
-                await playPhonicsViaBrowser();
+                await playPhonicsOnDevice();
                 return;
               }
               if (canUseGoogleTtsFallback()) {
@@ -6246,7 +6264,7 @@ export class TtsPlayback {
                       ? "wasm_tts"
                       : undefined,
                   );
-                  await playPhonicsViaBrowser();
+                  await playPhonicsOnDevice();
                   return;
                 }
                 // A phonics lesson must retain every spelling step. A cached
@@ -6254,7 +6272,7 @@ export class TtsPlayback {
                 if (this.hasPriorServerAudioInSession(operation)) {
                   if (canUseAllowedDeviceFallbackTts(operation, error)) {
                     this.pinSessionToDeviceTts(operation);
-                    await playPhonicsViaBrowser();
+                    await playPhonicsOnDevice();
                     return;
                   }
                   if (
@@ -6262,13 +6280,13 @@ export class TtsPlayback {
                     !isAndroidNativeSpeechAvailable()
                   ) {
                     this.pinSessionToDeviceTts(operation, "wasm_tts");
-                    await playPhonicsViaBrowser();
+                    await playPhonicsOnDevice();
                     return;
                   }
                 } else {
                   if (canUseAllowedDeviceFallbackTts(operation, error)) {
                     this.pinSessionToDeviceTts(operation);
-                    await playPhonicsViaBrowser();
+                    await playPhonicsOnDevice();
                     return;
                   }
                   if (
@@ -6276,7 +6294,7 @@ export class TtsPlayback {
                     !isAndroidNativeSpeechAvailable()
                   ) {
                     this.pinSessionToDeviceTts(operation, "wasm_tts");
-                    await playPhonicsViaBrowser();
+                    await playPhonicsOnDevice();
                     return;
                   }
                 }
@@ -6632,6 +6650,10 @@ export class TtsPlayback {
             words,
             onStart: () => this.started(operation, () => options.onPlay?.()),
             onWord: canMap ? options.onWordChange : undefined,
+            onTransportChosen: (transport) =>
+              recordTimedUtterance(
+                resolveDeviceVoice(operation.voice, transport),
+              ),
           });
           this.ensure(operation);
           options.onEnded?.();
@@ -7042,22 +7064,10 @@ export class TtsPlayback {
                 words: chunk.words,
                 onStart: () => onStart(),
                 onWord,
-                onTransportChosen: (transport) => {
-                  recordTimedUtterance({
-                    provider:
-                      transport === "wasm_tts"
-                        ? "wasm_tts"
-                        : transport === "android_native"
-                          ? "android_native"
-                          : transport === "browser"
-                            ? "browser"
-                            : operation.voice.provider,
-                    voiceId:
-                      transport === "android_native"
-                        ? "android_vi_vn"
-                        : operation.voice.cacheVoiceId,
-                  });
-                },
+                onTransportChosen: (transport) =>
+                  recordTimedUtterance(
+                    resolveDeviceVoice(operation.voice, transport),
+                  ),
               },
             );
             completedChunks += 1;
@@ -7287,22 +7297,10 @@ export class TtsPlayback {
                   words: chunk.words,
                   onStart: () => onStart(),
                   onWord,
-                  onTransportChosen: (transport) => {
-                    recordTimedUtterance({
-                      provider:
-                        transport === "wasm_tts"
-                          ? "wasm_tts"
-                          : transport === "android_native"
-                            ? "android_native"
-                            : transport === "browser"
-                              ? "browser"
-                              : operation.voice.provider,
-                      voiceId:
-                        transport === "android_native"
-                          ? "android_vi_vn"
-                          : operation.voice.cacheVoiceId,
-                    });
-                  },
+                  onTransportChosen: (transport) =>
+                    recordTimedUtterance(
+                      resolveDeviceVoice(operation.voice, transport),
+                    ),
                 },
               );
               completedChunks += 1;

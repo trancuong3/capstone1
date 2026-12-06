@@ -84,7 +84,7 @@ export function DifficultWordsScreen({
   const isMobile = useIsMobileViewport();
   const authRuntime = useAuthRuntime();
   const appStore = useContext(AppStoreContext);
-  const speechPlayer = useSpeechPlayer();
+  const speechPlayer = useSpeechPlayer({ allowBrowserVoice: false });
   const userId =
     authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? null;
   const preferredChildId =

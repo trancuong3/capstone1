@@ -60,11 +60,16 @@ export interface SpeechPlayer {
   stop(): void;
 }
 
-export function useSpeechPlayer(): SpeechPlayer {
+export function useSpeechPlayer({
+  allowBrowserVoice = true,
+}: { readonly allowBrowserVoice?: boolean } = {}): SpeechPlayer {
   const mounted = useRef(false);
   const player = useMemo(
-    () => new TtsPlayback(createSpeechService(), createVoiceStudioService()),
-    [],
+    () =>
+      new TtsPlayback(createSpeechService(), createVoiceStudioService(), {
+        allowBrowserVoice,
+      }),
+    [allowBrowserVoice],
   );
   const state = useSyncExternalStore(
     player.subscribe,
