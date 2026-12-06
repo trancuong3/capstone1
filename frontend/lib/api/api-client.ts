@@ -582,6 +582,10 @@ export async function shouldRetryColdStartResponse(
 
 const DEFAULT_COLD_START_DEADLINE_MS = 65_000;
 const POST_COLD_START_RETRY_DELAY_MS = 1_200;
+const GET_COLD_START_RETRY_STATUSES: ReadonlySet<number> = new Set([
+  ...COLD_START_RETRY_STATUSES,
+  503,
+]);
 
 export {
   COLD_START_RETRY_DELAY_MS,
@@ -594,7 +598,7 @@ export {
 function isColdStartRetryableGetError(error: ServiceError): boolean {
   return (
     error.retryable &&
-    (error.status === 0 || COLD_START_RETRY_STATUSES.has(error.status))
+    (error.status === 0 || GET_COLD_START_RETRY_STATUSES.has(error.status))
   );
 }
 
@@ -713,6 +717,10 @@ export async function requestApi<T>(
   }
 
   const method = requestOptions.method ?? "GET";
+  const coldStartStatuses =
+    method === "GET"
+      ? GET_COLD_START_RETRY_STATUSES
+      : COLD_START_RETRY_STATUSES;
   const allowRetryMethod =
     method === "GET" || requestOptions.retryOnColdStart === true;
   const maxRetries = !allowRetryMethod
@@ -894,10 +902,11 @@ export async function requestApi<T>(
               attemptHandle.signal,
             );
             coldStartGateway =
-              !COLD_START_RETRY_STATUSES.has(response.status) ||
+              !coldStartStatuses.has(response.status) ||
               (await shouldRetryColdStartResponse(
                 response,
                 attemptHandle.signal,
+                coldStartStatuses,
               ));
             await cancelResponseBodyQuietly(response, attemptHandle.signal);
           } catch (error) {
@@ -923,8 +932,7 @@ export async function requestApi<T>(
 
           allowColdStartAutoRetry =
             method === "GET"
-              ? COLD_START_RETRY_STATUSES.has(response.status) &&
-                coldStartGateway
+              ? coldStartStatuses.has(response.status) && coldStartGateway
               : (response.status === 502 || response.status === 504) &&
                 coldStartGateway;
           const messageWithCorrelation =
