@@ -36,6 +36,7 @@ import {
   type ProsodyAnalysisResponse,
   type WordTiming,
 } from "@/lib/api/fluency-prosody-service";
+import { isAndroidNativeSpeechAvailable } from "@/lib/reading/native-speech-bridge";
 import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { cn } from "@/lib/utils/cn";
@@ -188,7 +189,7 @@ export function SessionComplete({
       typeof window.AudioContext === "function" ||
       typeof (window as unknown as { webkitAudioContext?: unknown })
         .webkitAudioContext === "function" ||
-      Boolean(window.speechSynthesis?.getVoices?.().length);
+      isAndroidNativeSpeechAvailable();
     if (!hasVoiceApi) return;
     offeredVoiceRef.current = true;
     const offerText = adaptTextToTeacherPersona(

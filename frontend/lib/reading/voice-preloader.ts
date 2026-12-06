@@ -3,8 +3,8 @@
  *
  * Starts warming voice engines the moment the user taps "Chuẩn bị đọc" / enters
  * Reading Preparation, Reading Screen, or Difficult Words Practice — so STT
- * (especially 33.92 MB Browser WASM Sherpa-ONNX) and TTS (Backend / Android Native /
- * Browser SpeechSynthesis voices) are ALREADY initialized before the child speaks
+ * (especially 33.92 MB Browser WASM Sherpa-ONNX) and TTS (local worker, Android
+ * Native or on-device WASM) are initialized before the child speaks
  * the first word!
  */
 
@@ -206,59 +206,6 @@ export function subscribeVoicePreloadState(listener: () => void): () => void {
   };
 }
 
-function warmBrowserSpeechVoices(): Promise<boolean> {
-  if (
-    typeof window === "undefined" ||
-    !("speechSynthesis" in window) ||
-    typeof window.speechSynthesis?.getVoices !== "function"
-  ) {
-    return Promise.resolve(false);
-  }
-  try {
-    const existing = window.speechSynthesis.getVoices() ?? [];
-    if (existing.length > 0) {
-      return Promise.resolve(true);
-    }
-    if (typeof window.speechSynthesis.addEventListener !== "function") {
-      return Promise.resolve(false);
-    }
-    return new Promise<boolean>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        try {
-          window.speechSynthesis.removeEventListener?.(
-            "voiceschanged",
-            onVoicesChanged,
-          );
-        } catch {
-          // Ignore cleanup errors
-        }
-        try {
-          resolve((window.speechSynthesis.getVoices?.() ?? []).length > 0);
-        } catch {
-          resolve(false);
-        }
-      };
-      const onVoicesChanged = () => done();
-      try {
-        window.speechSynthesis.addEventListener(
-          "voiceschanged",
-          onVoicesChanged,
-        );
-      } catch {
-        done();
-        return;
-      }
-      const timer = window.setTimeout(done, 800);
-    });
-  } catch {
-    return Promise.resolve(false);
-  }
-}
-
 function startWasmSttWarmup(): Promise<boolean> {
   const wasmClient = getBrowserWasmSttClient();
   if (wasmClient.isReady()) {
@@ -456,6 +403,7 @@ function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
       ttsProgressFraction = null;
       const agg = computeAggregateWasmProgress();
       updateState({
+        ttsStatus: "degraded",
         ttsProgressStage: "error",
         wasmDownloadActive: agg.active,
         wasmDownloadPercent: agg.percent,
@@ -764,8 +712,7 @@ export function preloadReadingVoiceEngines(
     // 1. Auth token cache
     // 2. Backend /voice/status health (wakes Render Free backend early!)
     // 3. Android native capabilities (warms Android TextToSpeech + SpeechRecognizer)
-    // 4. Browser SpeechSynthesis voice list population
-    // 5. IndexedDB WASM cache check (if already cached, boot WASM worker immediately!)
+    // 4. IndexedDB WASM cache check to start the cached models immediately
     const tokenPromise = getBrowserAccessToken({
       onUnauthorized: () => new Error("unauthorized"),
     }).catch(() => null);
@@ -773,12 +720,7 @@ export function preloadReadingVoiceEngines(
     const androidCapsPromise = isAndroid
       ? getAndroidSpeechCapabilities().catch(() => null)
       : Promise.resolve(null);
-    const browserVoicesPromise = !isAndroid
-      ? warmBrowserSpeechVoices()
-      : Promise.resolve(false);
-
     const wasmTtsSupported =
-      !isAndroid &&
       !isMockedLocalHarness &&
       options.warmTts !== false &&
       detectBrowserWasmTtsSupport().supported;
@@ -797,7 +739,6 @@ export function preloadReadingVoiceEngines(
         window.innerWidth < 768);
 
     let earlyWasmStarted = false;
-    let sttWarmupPromise: Promise<void> | null = null;
     if (wasmSupported) {
       if (
         initialUnconfigured ||
@@ -805,7 +746,7 @@ export function preloadReadingVoiceEngines(
         isHostedOrigin
       ) {
         earlyWasmStarted = true;
-        sttWarmupPromise = startWasmSttWarmup().then(() => undefined);
+        void startWasmSttWarmup();
       } else {
         void getWasmModelCacheStatus()
           .then((cacheStatus) => {
@@ -821,8 +762,7 @@ export function preloadReadingVoiceEngines(
       }
     }
 
-    let earlyWasmTtsStarted = false;
-    const warmTtsAfterOptionalStt = () => {
+    const warmSelectedTts = () => {
       const targetGender = resolveVoiceGender(getEffectiveVoiceId());
       return startWasmTtsWarmup(targetGender).then((ok) => {
         if (ok) {
@@ -865,23 +805,30 @@ export function preloadReadingVoiceEngines(
       });
     };
     if (wasmTtsSupported && shouldWarmWasmTts(initialHealth)) {
-      earlyWasmTtsStarted = true;
-      if (isCompactMobileDevice && sttWarmupPromise) {
-        void sttWarmupPromise.then(() => warmTtsAfterOptionalStt());
-      } else {
-        void warmTtsAfterOptionalStt();
-      }
+      void warmSelectedTts();
     }
 
     const [, fetchedHealth, androidCaps] = await Promise.all([
       tokenPromise,
       healthPromise,
       androidCapsPromise,
-      browserVoicesPromise,
     ]);
     // A reset may have retired this preload while device readiness was pending.
     if (activePreloadPromise !== preload) return;
     const health = fetchedHealth ?? getFreshVoiceEngineHealth();
+    const voiceGender = resolveVoiceGender(getEffectiveVoiceId());
+    const nativeTtsReady =
+      androidCaps?.ttsAvailable &&
+      (voiceGender === "male"
+        ? androidCaps.hasMaleViVoice !== false
+        : androidCaps.hasFemaleViVoice !== false);
+    if (hasLiveServerTts(health) || nativeTtsReady) {
+      updateState({ ttsStatus: "ready", readyAt: Date.now() });
+    } else if (wasmTtsSupported) {
+      void startWasmTtsWarmup(voiceGender);
+    } else if (options.warmTts !== false) {
+      updateState({ ttsStatus: "degraded" });
+    }
 
     const policy = getVoicePolicyPreferences();
     const localSttReady = Boolean(
@@ -937,28 +884,6 @@ export function preloadReadingVoiceEngines(
           : options;
       void warmInitialTtsCues(mergedTtsOptions, health);
     }
-    if (hasLiveServerTts(health)) {
-      updateState({ ttsStatus: "ready", readyAt: Date.now() });
-    } else if (wasmTtsSupported) {
-      earlyWasmTtsStarted = true;
-      void startWasmTtsWarmup(resolveVoiceGender(getEffectiveVoiceId())).then(
-        () => {
-          updateState({ ttsStatus: "ready", readyAt: Date.now() });
-        },
-      );
-      if (
-        getBrowserWasmTtsClient().isReady(
-          resolveVoiceGender(getEffectiveVoiceId()),
-        )
-      ) {
-        updateState({ ttsStatus: "ready", readyAt: Date.now() });
-      }
-    } else {
-      // Hosted on-device TTS (Android Native or Browser SpeechSynthesis):
-      // already warmed via getAndroidSpeechCapabilities() / warmBrowserSpeechVoices().
-      updateState({ ttsStatus: "ready", readyAt: Date.now() });
-    }
-    void earlyWasmTtsStarted;
   };
 
   const preload: Promise<void> = run().finally(() => {

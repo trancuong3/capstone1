@@ -24,7 +24,6 @@ import { RealtimeAlignmentEngine } from "@/lib/reading/realtime-alignment";
 import {
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
-  setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import {
   resetSpeechPreferencesCache,
@@ -37,6 +36,10 @@ import {
   putCachedTtsAudio,
 } from "@/lib/reading/tts-audio-cache";
 import { TtsPlayback } from "@/lib/reading/tts-playback";
+import {
+  installDeviceTtsFixture,
+  makeDeviceSpeech,
+} from "./device-tts-fixture";
 
 const { voiceStudioMock } = vi.hoisted(() => ({
   voiceStudioMock: {
@@ -63,6 +66,7 @@ describe("Wave 2+3 reading core, WASM STT, cache, and hooks regressions", () => 
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("terminates crashed WASM worker on worker.onerror and respawns cleanly on retry", async () => {
@@ -464,58 +468,45 @@ describe("Wave 2+3 reading core, WASM STT, cache, and hooks regressions", () => 
     expect(waitedIdle.state.runId).toBeGreaterThan(idleListeningState.runId);
   });
 
-  it("cancels hung browser SpeechSynthesis via watchdog and keeps shortCacheBytes non-negative", async () => {
+  it("aborts stalled device synthesis before two seconds and discards late audio", async () => {
     vi.useFakeTimers();
-    const cancelSpy = vi.fn();
-    const speakSpy = vi.fn();
-    const fakeSynth = {
-      speaking: true,
-      pending: false,
-      getVoices: () => [{ lang: "vi-VN", name: "Vietnamese", default: true }],
-      speak: speakSpy,
-      cancel: cancelSpy,
-      pause: vi.fn(),
-      resume: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    };
-    class FakeUtterance {
-      text: string;
-      lang = "";
-      rate = 1;
-      voice: unknown = null;
-      onstart: (() => void) | null = null;
-      onend: (() => void) | null = null;
-      onerror: ((ev: { error?: string }) => void) | null = null;
-      onboundary: ((ev: { charIndex?: number }) => void) | null = null;
-      constructor(text: string) {
-        this.text = text;
-      }
-    }
-    vi.stubGlobal("speechSynthesis", fakeSynth);
-    vi.stubGlobal("SpeechSynthesisUtterance", FakeUtterance);
-    setVoicePolicyPreferences({
-      providerMode: "local_with_google_fallback",
-      allowGoogleTtsFallback: true,
+    const device = installDeviceTtsFixture();
+    let signal: AbortSignal | undefined;
+    let finishSynthesis!: (sample: ReturnType<typeof makeDeviceSpeech>) => void;
+    device.synthesize.mockImplementation((_text, options) => {
+      signal = options?.signal;
+      return new Promise((resolve) => {
+        finishSynthesis = resolve;
+      });
     });
+    const playback = new TtsPlayback({} as never, {} as never);
+    try {
+      const onPlay = vi.fn();
+      const playPromise = playback.play("Con mèo", {
+        deviceOnly: true,
+        onPlay,
+      });
+      const timeout = expect(playPromise).rejects.toMatchObject({
+        name: "TimeoutError",
+      });
+      await vi.advanceTimersByTimeAsync(1_900);
+      await timeout;
+      expect(signal?.aborted).toBe(true);
+      expect(playback.getState()).toBe("error");
 
-    const speech = {
-      synthesize: vi.fn().mockRejectedValue(new Error("local down")),
-    };
-    const studio = {
-      listVoices: vi.fn(),
-      synthesizeTimed: vi.fn(),
-    };
+      finishSynthesis(makeDeviceSpeech());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(device.audio).toHaveLength(0);
+      expect(onPlay).not.toHaveBeenCalled();
+      expect(device.browserSpeak).not.toHaveBeenCalled();
+    } finally {
+      playback.dispose();
+    }
+  });
 
-    const playback = new TtsPlayback(speech as never, studio as never);
-    const playPromise = playback.play("Con mèo");
+  it("keeps shortCacheBytes non-negative on cache overwrite", () => {
+    const playback = new TtsPlayback({} as never, {} as never);
 
-    // Advance past 40ms cancel-delay + 8s minimum watchdog deadline without firing onend
-    await vi.advanceTimersByTimeAsync(9_000);
-    await expect(playPromise).resolves.toBeUndefined();
-    expect(cancelSpy).toHaveBeenCalled();
-
-    // Verify shortCacheBytes guard never goes negative
     const internal = playback as unknown as {
       shortCacheBytes: number;
       cacheShort: (
@@ -541,6 +532,7 @@ describe("Wave 2+3 reading core, WASM STT, cache, and hooks regressions", () => 
       cachedSpeed: 1,
     });
     expect(internal.shortCacheBytes).toBeGreaterThanOrEqual(0);
+    playback.dispose();
   });
 
   it("strips Vietnamese hesitation FILLER_WORDS before computing isOffTopicText", () => {

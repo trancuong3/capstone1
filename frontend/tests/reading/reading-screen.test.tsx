@@ -764,6 +764,22 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
   });
 
+  it("releases the page sample controls after playback with an idle microphone", async () => {
+    const user = userEvent.setup();
+    renderReading("reading");
+    const listen = await screen.findByRole("button", {
+      name: "Nghe đọc mẫu cả trang",
+    });
+
+    await user.click(listen);
+
+    await waitFor(() =>
+      expect(speechPlayerMock.playWithWordTimings).toHaveBeenCalledOnce(),
+    );
+    await waitFor(() => expect(listen).toBeEnabled());
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+  });
+
   it("shows a recoverable page sample failure without automatically starting the microphone", async () => {
     const user = userEvent.setup();
     speechPlayerMock.playWithWordTimings.mockRejectedValueOnce(

@@ -3,12 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { ServiceError } from "@/lib/api/service-error";
+import * as wasm from "@/lib/reading/browser-wasm-tts";
 import {
   lockSessionVoice,
   resetVoiceLockAndPolicyForTests,
   setVoicePolicyPreferences,
 } from "@/lib/reading/session-voice-lock";
 import { resetVoiceEngineStatus } from "@/lib/reading/voice-engine-status";
+
+import { makeDeviceSpeech } from "./device-tts-fixture";
 
 const { speechServiceMock } = vi.hoisted(() => ({
   speechServiceMock: {
@@ -160,6 +163,7 @@ afterEach(() => {
   } else {
     Reflect.deleteProperty(globalThis, "SpeechSynthesisUtterance");
   }
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -316,73 +320,88 @@ describe("useSpeechPlayer", () => {
     expect(revokeObjectURL).toHaveBeenCalledTimes(2);
   });
 
-  it("allows voice_preview with bypassSessionLock=true to fall back to on-device speechSynthesis on 503 or network outage even under local_only, while blocking locked or auth/busy errors", async () => {
+  it.each([
+    {
+      status: 503,
+      provider_code: "LOCAL_TTS_UNAVAILABLE",
+      phrase: "Mời con nghe câu đọc mẫu của cô.",
+    },
+    {
+      status: 0,
+      provider_code: undefined,
+      phrase: "Con hãy nghe cô đọc câu này.",
+    },
+    {
+      status: 503,
+      provider_code: "LOCAL_TTS_BUSY",
+      phrase: "Cô sẽ đọc mẫu một câu nhé.",
+    },
+  ])(
+    "uses the device model for previews when local synthesis fails with $status $provider_code",
+    async ({ status, provider_code, phrase }) => {
+      setVoicePolicyPreferences({
+        providerMode: "local_only",
+        allowGoogleSttFallback: false,
+        allowGoogleTtsFallback: false,
+      });
+      vi.spyOn(wasm, "detectBrowserWasmTtsSupport").mockReturnValue({
+        supported: true,
+        worker: true,
+        wasm: true,
+        simd: true,
+        indexedDb: true,
+        subtleCrypto: true,
+      });
+      const synthesize = vi.fn<wasm.BrowserWasmTtsClient["synthesize"]>(
+        async () => makeDeviceSpeech(),
+      );
+      vi.spyOn(wasm, "getBrowserWasmTtsClient").mockReturnValue({
+        isReady: () => false,
+        synthesize,
+      } as unknown as wasm.BrowserWasmTtsClient);
+      speechServiceMock.synthesize.mockRejectedValueOnce(
+        new ServiceError({
+          code: "TTS_UNAVAILABLE",
+          provider_code,
+          message: "Máy trạm giọng đọc tạm nghỉ",
+          status,
+          request_id: "req-preview",
+          retryable: true,
+        }),
+      );
+      const { result } = renderHook(() => useSpeechPlayer());
+
+      let playback!: Promise<void>;
+      act(() => {
+        playback = result.current.play(phrase, {
+          coaching: true,
+          cacheScope: "COACHING",
+          bypassSessionLock: true,
+          utteranceKind: "voice_preview",
+        });
+      });
+      void playback.catch(() => {});
+
+      await waitFor(() =>
+        expect(FakeAudio.instances[0]?.play).toHaveBeenCalledOnce(),
+      );
+      await act(async () => {
+        FakeAudio.instances[0].finish();
+        await playback;
+      });
+      expect(speechServiceMock.synthesize).toHaveBeenCalledOnce();
+      expect(synthesize).toHaveBeenCalledWith(phrase, expect.any(Object));
+      expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
+    },
+  );
+
+  it("surfaces preview errors without browser speech when the device model is unavailable", async () => {
     setVoicePolicyPreferences({
       providerMode: "local_only",
       allowGoogleSttFallback: false,
       allowGoogleTtsFallback: false,
     });
-    speechSynthesisMock.speak.mockImplementation(
-      (utterance: FakeSpeechSynthesisUtterance) => {
-        queueMicrotask(() => {
-          utterance.onstart?.({} as SpeechSynthesisEvent);
-          utterance.onend?.({} as SpeechSynthesisEvent);
-        });
-      },
-    );
-
     const { result } = renderHook(() => useSpeechPlayer());
-
-    // 1. 503 LOCAL_TTS_UNAVAILABLE on voice_preview + bypassSessionLock: true -> speaks via OS speechSynthesis
-    speechServiceMock.synthesize.mockRejectedValueOnce(
-      new ServiceError({
-        code: "TTS_UNAVAILABLE",
-        provider_code: "LOCAL_TTS_UNAVAILABLE",
-        message: "Máy trạm giọng đọc tạm nghỉ",
-        status: 503,
-        request_id: "req-503",
-        retryable: true,
-      }),
-    );
-    await act(async () => {
-      await result.current.play(
-        "Chào con, hôm nay thầy trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
-        {
-          coaching: true,
-          cacheScope: "COACHING",
-          bypassSessionLock: true,
-          utteranceKind: "voice_preview",
-        },
-      );
-    });
-    expect(speechSynthesisMock.speak).toHaveBeenCalledTimes(1);
-
-    // 2. status: 0 network failure ServiceError on voice_preview -> also speaks via OS speechSynthesis
-    speechSynthesisMock.speak.mockClear();
-    speechServiceMock.synthesize.mockRejectedValueOnce(
-      new ServiceError({
-        code: "TTS_UNAVAILABLE",
-        message: "Chưa kết nối được dịch vụ giọng đọc",
-        status: 0,
-        request_id: "",
-        retryable: true,
-      }),
-    );
-    await act(async () => {
-      await result.current.play(
-        "Chào con, hôm nay cô trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
-        {
-          coaching: true,
-          cacheScope: "COACHING",
-          bypassSessionLock: true,
-          utteranceKind: "voice_preview",
-        },
-      );
-    });
-    expect(speechSynthesisMock.speak).toHaveBeenCalledTimes(1);
-
-    // 3. Edge case: 401 auth failure or transient LOCAL_TTS_BUSY MUST NOT fall back to speechSynthesis
-    speechSynthesisMock.speak.mockClear();
     speechServiceMock.synthesize.mockRejectedValueOnce(
       new ServiceError({
         code: "AUTH_REQUIRED",
@@ -394,7 +413,7 @@ describe("useSpeechPlayer", () => {
     );
     await act(async () => {
       await expect(
-        result.current.play("Chào con", {
+        result.current.play("Mời con nghe giọng cô.", {
           coaching: true,
           cacheScope: "COACHING",
           bypassSessionLock: true,
@@ -402,38 +421,13 @@ describe("useSpeechPlayer", () => {
         }),
       ).rejects.toThrow();
     });
-    expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
-
-    speechServiceMock.synthesize.mockRejectedValueOnce(
-      new ServiceError({
-        code: "TTS_UNAVAILABLE",
-        provider_code: "LOCAL_TTS_BUSY",
-        message: "Busy",
-        status: 503,
-        request_id: "req-busy",
-        retryable: true,
-      }),
-    );
-    await act(async () => {
-      await expect(
-        result.current.play("Chào con", {
-          coaching: true,
-          cacheScope: "COACHING",
-          bypassSessionLock: true,
-          utteranceKind: "voice_preview",
-        }),
-      ).rejects.toThrow();
-    });
-    expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
-
-    // 4. Edge case: without bypassSessionLock while a reading session lock is active -> MUST NOT fall back
     lockSessionVoice("active-reading-session-1");
     speechServiceMock.synthesize.mockRejectedValueOnce(
       new Error("503 LOCAL_TTS_UNAVAILABLE"),
     );
     await act(async () => {
       await expect(
-        result.current.play("Chào con", {
+        result.current.play("Mời con nghe câu mẫu này.", {
           utteranceKind: "voice_preview",
         }),
       ).rejects.toThrow();

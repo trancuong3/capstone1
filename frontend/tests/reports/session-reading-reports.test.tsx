@@ -110,7 +110,10 @@ describe("SessionReadingReports", () => {
     expect(
       await screen.findByRole("heading", { name: "Trang 7" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Bé", { exact: true })).toBeInTheDocument();
+    expect(screen.getByText("Bé", { exact: true })).toHaveAttribute(
+      "data-reading-state",
+      "correct",
+    );
     expect(screen.getByText("khỏe", { exact: true })).toBeInTheDocument();
     expect(screen.getByText("đang", { exact: true })).toBeInTheDocument();
     expect(screen.getByText("đọc", { exact: true })).toBeInTheDocument();
@@ -150,6 +153,56 @@ describe("SessionReadingReports", () => {
       PAGE_ID,
       SESSION_ID,
       REVISION_ID,
+    );
+  });
+
+  it("keeps correct words green when the saved report records repetition or hesitation", async () => {
+    comparisonApi.getSessionReports.mockResolvedValueOnce({
+      session_id: SESSION_ID,
+      total: 1,
+      reports: [
+        {
+          ...report,
+          summary: {
+            ...report.summary,
+            assessment_version: 1,
+            initial_assessment: historicalPage.words.map((word, index) => ({
+              word_id: word.word_id,
+              word_index: word.word_index,
+              text: word.text,
+              status: ["CORRECT", "CORRECT", "OMISSION", "UNCERTAIN"][index],
+            })),
+            repeated_words: ["Bé"],
+            repeated_book_indices: [0],
+            repeated_count: 1,
+            hesitations: [
+              {
+                after_word: "Bé",
+                before_word: "khỏe",
+                before_book_index: 1,
+                pause: 2.1,
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    render(<SessionReadingReports sessionId={SESSION_ID} />);
+
+    const firstWord = await screen.findByText("Bé", { exact: true });
+    expect(firstWord).toHaveAttribute("data-reading-state", "correct");
+    expect(firstWord).toHaveAttribute("data-report-fluency", "repeated");
+    const secondWord = screen.getByText("khỏe", { exact: true });
+    expect(secondWord).toHaveAttribute("data-reading-state", "correct");
+    expect(secondWord).toHaveAttribute("data-report-fluency", "hesitation");
+    expect(screen.getByText("đang", { exact: true })).toHaveAttribute(
+      "data-reading-state",
+      "omission",
+    );
+    expect(screen.getByText("đọc", { exact: true })).toHaveAttribute(
+      "data-reading-state",
+      "uncertain",
     );
   });
 

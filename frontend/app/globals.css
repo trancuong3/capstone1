@@ -473,7 +473,8 @@
   padding: 10px 14px 56px;
 }
 /* Soften per-word highlights on text reading surface without altering box geometry (Zero-Layout-Shift). */
-[data-reading-panel="text"] [data-word-id][data-reading-state="correct"] {
+[data-reading-panel="text"]:not([data-reading-report])
+  [data-word-id][data-reading-state="correct"] {
   background-color: rgb(236 253 245 / 0.9);
   color: #064e3b;
 }

@@ -114,23 +114,29 @@ export async function installReadingExperience(
     events.filter(
       (event) => event.Status === "FAILED" || event.status === "FAILED",
     ).length;
-  const summary = () => ({
-    assessment_version: 1,
-    initial_assessment: initialAssessment,
-    missing_words: [],
-    extra_words: [],
-    substitutions: [{ book_word: "mèo", spoken_word: "chó", book_index: 1 }],
-    repeated_count: 0,
-    repeated_words: [],
-    hesitations: [],
-    hesitation_seconds: null,
-  });
+  const summary = () => {
+    const repeatedCat = comparisons.at(-1)?.transcript === "Bé mèo mèo đọc";
+    return {
+      assessment_version: 1,
+      initial_assessment: initialAssessment,
+      missing_words: [],
+      extra_words: [],
+      substitutions: repeatedCat
+        ? []
+        : [{ book_word: "mèo", spoken_word: "chó", book_index: 1 }],
+      repeated_count: repeatedCat ? 1 : 0,
+      repeated_words: repeatedCat ? ["mèo"] : [],
+      repeated_book_indices: repeatedCat ? [1] : [],
+      hesitations: [],
+      hesitation_seconds: null,
+    };
+  };
   const report = () => ({
     report_id: ids.oldRevision,
     created_at: now,
     page_id: ids.page,
     page_revision_id: ids.revision,
-    transcript: "Bé chó đọc",
+    transcript: comparisons.at(-1)?.transcript ?? "Bé chó đọc",
     distance: 1,
     alignment: readingWords.map((word) => ({
       book_word: word.text,

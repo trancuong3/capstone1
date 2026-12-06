@@ -401,7 +401,7 @@ describe("Hosted Audit Regressions (DEF-H01..DEF-H10)", () => {
     ).toContain("đang khởi động");
   });
 
-  it("DEF-H03b: TtsPlayback still queries backend precomputed cache for COACHING even with Google/browser fallback enabled", async () => {
+  it("DEF-H03b: checks the coaching cache and reports an outage without browser speech", async () => {
     setVoicePolicyPreferences({
       providerMode: "local_with_google_fallback",
       allowGoogleTtsFallback: true,
@@ -469,13 +469,14 @@ describe("Hosted Audit Regressions (DEF-H01..DEF-H10)", () => {
       } as never,
     );
 
-    await playback.play("Tuyệt vời!", { coaching: true });
-    // Must query backend cache BEFORE falling back to browser speechSynthesis!
+    await expect(
+      playback.play("Tuyệt vời!", { coaching: true }),
+    ).rejects.toThrow(/Giọng đọc trên máy/);
     expect(synthesizeMock).toHaveBeenCalledTimes(1);
-    expect(speakMock).toHaveBeenCalledTimes(1);
+    expect(speakMock).not.toHaveBeenCalled();
   });
 
-  it("Wi-Fi-only phonics TTS tries backend precomputed phonics BEFORE step-by-step browser SpeechSynthesis fallback", async () => {
+  it("checks precomputed phonics and leaves browser speech unused when the local voice is unavailable", async () => {
     setVoicePolicyPreferences({
       providerMode: "local_with_google_fallback",
       allowGoogleTtsFallback: true,
@@ -547,30 +548,29 @@ describe("Hosted Audit Regressions (DEF-H01..DEF-H10)", () => {
       pageId: "22222222-2222-4222-8222-222222222222",
     });
 
-    await playback.playPhonicsLesson(
-      {
-        word: "mèo",
-        focusSyllable: "mèo",
-        syllables: ["mèo"],
-        steps: [
-          {
-            id: "s1",
-            index: 0,
-            kind: "whole_syllable",
-            displayText: "mèo",
-            spokenText: "mèo",
-            pauseAfterMs: 10,
-          },
-        ],
-      } as never,
-      {},
-    );
-    // Must NOT skip Render precomputed phonics; when /phonics returns 503 and
-    // browser fallback is allowed, prefer step-by-step phonics spelling over
-    // whole-word cached synthesis.
+    await expect(
+      playback.playPhonicsLesson(
+        {
+          word: "mèo",
+          focusSyllable: "mèo",
+          syllables: ["mèo"],
+          steps: [
+            {
+              id: "s1",
+              index: 0,
+              kind: "whole_syllable",
+              displayText: "mèo",
+              spokenText: "mèo",
+              pauseAfterMs: 10,
+            },
+          ],
+        } as never,
+        {},
+      ),
+    ).rejects.toThrow(/Giọng đọc trên máy/);
     expect(synthesizePhonicsMock).toHaveBeenCalledTimes(1);
     expect(synthesizeMock).not.toHaveBeenCalled();
-    expect(speakMock).toHaveBeenCalledTimes(1);
+    expect(speakMock).not.toHaveBeenCalled();
   });
 
   it("BookScannerScreen shows unreachable/waking banner (not offline) when /health returns probe_degraded=true", async () => {

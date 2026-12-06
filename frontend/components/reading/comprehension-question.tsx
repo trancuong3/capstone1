@@ -321,8 +321,7 @@ function hasBrowserAudioOrVoiceApi(): boolean {
     Boolean(getSpeechRecognitionCtor()) ||
     isAndroidNativeSpeechAvailable() ||
     typeof win.AudioContext === "function" ||
-    typeof win.webkitAudioContext === "function" ||
-    Boolean(window.speechSynthesis?.getVoices?.().length)
+    typeof win.webkitAudioContext === "function"
   );
 }
 
@@ -336,8 +335,7 @@ function hasQuizVoiceCapabilities(): boolean {
   return (
     Boolean(getSpeechRecognitionCtor()) ||
     isAndroidNativeSpeechAvailable() ||
-    typeof window.AudioContext === "function" ||
-    Boolean(window.speechSynthesis?.getVoices?.().length)
+    typeof window.AudioContext === "function"
   );
 }
 

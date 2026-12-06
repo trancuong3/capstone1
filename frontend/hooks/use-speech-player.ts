@@ -34,6 +34,7 @@ export interface SpeechPlayer {
     options?: {
       readonly coaching?: boolean;
       readonly wordSample?: boolean;
+      readonly words?: readonly string[];
       readonly speedScale?: number;
       readonly bypassSessionLock?: boolean;
       readonly cacheScope?: SpeechPlayOptions["cacheScope"];
@@ -89,6 +90,7 @@ export function useSpeechPlayer(): SpeechPlayer {
         options?: {
           readonly coaching?: boolean;
           readonly wordSample?: boolean;
+          readonly words?: readonly string[];
           readonly speedScale?: number;
           readonly bypassSessionLock?: boolean;
           readonly cacheScope?: SpeechPlayOptions["cacheScope"];
@@ -130,12 +132,21 @@ export function useSpeechPlayer(): SpeechPlayer {
   );
   useEffect(() => {
     mounted.current = true;
-    const unsubSpeech = subscribeSpeechPreferences(
-      player.handlePreferencesChange,
-    );
-    const unsubPolicy = subscribeVoicePolicyPreferences(
-      player.handlePreferencesChange,
-    );
+    const warmDeviceVoice = () => {
+      if (typeof Worker !== "function") return;
+      void import("@/lib/reading/voice-preloader")
+        .then(({ warmWasmTtsIfNeeded }) => {
+          if (mounted.current) return warmWasmTtsIfNeeded();
+        })
+        .catch(() => undefined);
+    };
+    const onPreferencesChange = () => {
+      player.handlePreferencesChange();
+      warmDeviceVoice();
+    };
+    warmDeviceVoice();
+    const unsubSpeech = subscribeSpeechPreferences(onPreferencesChange);
+    const unsubPolicy = subscribeVoicePolicyPreferences(onPreferencesChange);
     const onAndroidBackground = () => {
       player.stop();
     };

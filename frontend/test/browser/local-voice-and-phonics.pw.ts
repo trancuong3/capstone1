@@ -329,6 +329,7 @@ async function probeFirstDecodedPhonicsAudio(page: Page) {
       arm() {
         context ??= new AudioContext();
         clickedAt = performance.now();
+        probe.elapsedMs = null;
         void context.resume();
       },
       elapsedMs: null,
@@ -415,7 +416,7 @@ for (const flow of ["reading", "difficult-words"] as const) {
   });
 }
 
-async function installPhonicsOutage(page: Page) {
+async function installPhonicsOutage(page: Page, modelAvailable = true) {
   await installVoiceAndPhonicsFixture(page);
   const headers = {
     "access-control-allow-origin": `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT ?? "3106"}`,
@@ -436,26 +437,56 @@ async function installPhonicsOutage(page: Page) {
       headers,
     });
   });
-  await page.route("**/voice/text-to-speech/phonics", (route) => {
-    if (route.request().method() === "OPTIONS")
-      return route.fulfill({ status: 204, headers });
-    return route.fulfill({
-      status: 503,
-      json: { detail: { code: "LOCAL_VOICE_UNAVAILABLE" } },
-      headers,
-    });
-  });
+  await page.route(
+    /\/voice\/text-to-speech(?:\/(?:timed|phonics))?$/,
+    (route) => {
+      if (route.request().method() === "OPTIONS")
+        return route.fulfill({ status: 204, headers });
+      return route.fulfill({
+        status: 503,
+        json: { detail: { code: "LOCAL_VOICE_UNAVAILABLE" } },
+        headers,
+      });
+    },
+  );
   await page.route("**/workers/sherpa-tts-worker.js", (route) =>
     route.fulfill({
       contentType: "application/javascript",
-      body: `self.onmessage = ({data}) => self.postMessage({
-        type: "error", id: data.id, message: "Fixture: model download unavailable"
-      });`,
+      body: modelAvailable
+        ? `
+          const wav = Uint8Array.from(atob("${fixtureWav(0.18, true)}"), c => c.charCodeAt(0)).buffer;
+          self.onmessage = ({ data }) => {
+            const { id, gender } = data;
+            const audio = { id, gender, wavBuffer: wav, sampleRate: 16000, durationSeconds: 0.18 };
+            if (data.type === "init") {
+              setTimeout(() => self.postMessage({ type: "ready", id, gender }), 650);
+            } else if (data.type === "synthesize") {
+              self.postMessage({ ...audio, type: "result" });
+            } else if (data.type === "synthesize_phonics_stream") {
+              data.steps.forEach((step, index) => {
+                self.postMessage({
+                  ...audio, type: "phonics_step", stepIndex: step.index,
+                  sequenceIndex: index, totalSteps: data.steps.length, pauseAfterMs: step.pauseAfterMs,
+                });
+              });
+              self.postMessage({ type: "phonics_stream_done", id, gender });
+            } else if (data.type === "warm_phonics_units") {
+              self.postMessage({ type: "ready", id, gender });
+            }
+          };`
+        : `self.onmessage = ({ data }) => self.postMessage({
+          type: "error", id: data.id, message: "Fixture: model download unavailable"
+        });`,
     }),
   );
   await page.addInitScript(() => {
-    const spoken: string[] = [];
-    Object.assign(window, { __phonicsRecoverySpoken: spoken });
+    const playback = { browserCalls: 0, audioStarts: 0 };
+    Object.assign(window, { __phonicsPlayback: playback });
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      if (this.src.startsWith("blob:")) playback.audioStarts++;
+      return play.call(this);
+    };
     localStorage.setItem(
       "viread.speech-preferences.v1",
       JSON.stringify({ voiceId: "local_north_truc_ly", speed: 1 }),
@@ -480,7 +511,7 @@ async function installPhonicsOutage(page: Page) {
       value: {
         getVoices: () => [voice],
         speak: (utterance: Utterance) => {
-          spoken.push(utterance.text);
+          playback.browserCalls++;
           setTimeout(() => {
             utterance.onstart?.();
             utterance.onend?.();
@@ -499,8 +530,19 @@ async function installPhonicsOutage(page: Page) {
   });
 }
 
+async function readPlayback(page: Page) {
+  return page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __phonicsPlayback: { browserCalls: number; audioStarts: number };
+        }
+      ).__phonicsPlayback,
+  );
+}
+
 for (const flow of ["reading", "difficult-words"] as const) {
-  test(`${flow}: completes every spelling step when server and WASM model are unavailable`, async ({
+  test(`${flow}: completes every spelling step with the device voice during a server outage`, async ({
     page,
   }) => {
     await installPhonicsOutage(page);
@@ -510,36 +552,96 @@ for (const flow of ["reading", "difficult-words"] as const) {
         : `/reports/difficult-words?childId=${ids.child}&word=m%E1%BB%91t`,
     );
     if (flow === "reading") {
+      const sample = page.getByRole("button", {
+        name: "Nghe đọc mẫu cả trang",
+      });
+      await sample.click();
+      await expect
+        .poll(async () => (await readPlayback(page)).audioStarts)
+        .toBeGreaterThan(0);
+      await expect(sample).toBeEnabled();
       await page.getByRole("button", { name: "mốt", exact: true }).click();
-      await page
-        .getByRole("button", { name: "Nghe đánh vần", exact: true })
-        .click();
-    } else {
-      const card = page.getByTestId("phonics-lesson-card");
-      await expect(card).toBeVisible();
-      await card.getByRole("button", { name: /Nghe đánh vần/ }).click();
     }
+    const card = page.getByTestId("phonics-lesson-card");
+    const spellTrigger = (flow === "reading" ? page : card).getByRole(
+      "button",
+      { name: "Nghe đánh vần", exact: true },
+    );
+    await expect(spellTrigger).toBeEnabled();
+    const beforePhonics = (await readPlayback(page)).audioStarts;
+    await spellTrigger.click();
     await expect
-      .poll(() =>
-        page.evaluate(
-          () =>
-            (window as unknown as { __phonicsRecoverySpoken: string[] })
-              .__phonicsRecoverySpoken,
-        ),
-      )
-      .toEqual(
-        expect.arrayContaining(["ô, tờ, ốt.", "mờ, ốt.", "sắc, mốt.", "mốt."]),
-      );
+      .poll(async () => (await readPlayback(page)).audioStarts - beforePhonics)
+      .toBeGreaterThanOrEqual(4);
     await expect(
       page.getByText(/Giọng đánh vần đã khóa đang tạm bận/),
     ).toHaveCount(0);
     await expect(
-      page.getByTestId("phonics-lesson-card").getByRole("button", {
-        name: /Nghe đánh vần/,
-      }),
+      card.getByRole("button", { name: /Nghe đánh vần/ }),
     ).toBeEnabled();
+    expect((await readPlayback(page)).browserCalls).toBe(0);
   });
 }
+
+test("reading: shows retry when both speech engines are unavailable", async ({
+  page,
+}) => {
+  await installPhonicsOutage(page, false);
+  await page.goto(`/reading/${ids.session}?state=reading`);
+  await page.getByRole("button", { name: "mốt", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Nghe đánh vần", exact: true })
+    .click();
+  await expect(
+    page.getByText(/Giọng đánh vần đã khóa đang tạm bận/),
+  ).toBeVisible();
+  expect((await readPlayback(page)).browserCalls).toBe(0);
+});
+
+test("reads a page and phonics with the same device model under two seconds", async ({
+  page,
+}) => {
+  await installPhonicsOutage(page);
+  await probeFirstDecodedPhonicsAudio(page);
+  await page.goto(`/reading/${ids.session}?state=reading`);
+  const read = page.getByRole("button", { name: "Nghe đọc mẫu cả trang" });
+  const measure = async (button: typeof read) => {
+    await expect(button).toBeEnabled();
+    await button.evaluate((element) => {
+      const probe = (
+        window as unknown as { __phonicsSignalProbe: PhonicsSignalProbe }
+      ).__phonicsSignalProbe;
+      element.addEventListener("click", () => probe.arm(), {
+        capture: true,
+        once: true,
+      });
+    });
+    await button.click();
+    const signal = await page.waitForFunction(
+      () => {
+        const probe = (
+          window as unknown as { __phonicsSignalProbe: PhonicsSignalProbe }
+        ).__phonicsSignalProbe;
+        return probe.elapsedMs;
+      },
+      undefined,
+      { timeout: 5_000 },
+    );
+    const milliseconds = await signal.jsonValue();
+    expect(milliseconds).toBeLessThan(2_000);
+    return Math.round(milliseconds!);
+  };
+  const readingMs = await measure(read);
+  await expect(read).toBeEnabled();
+  await page.getByRole("button", { name: "mốt", exact: true }).click();
+  const phonicsMs = await measure(
+    page.getByRole("button", { name: "Nghe đánh vần", exact: true }),
+  );
+  console.log(
+    `On-device fixture: page ${readingMs} ms, phonics ${phonicsMs} ms`,
+  );
+  expect((await readPlayback(page)).browserCalls).toBe(0);
+});
 
 test("ReadingScreen: Bắc · Trung · Nam selector, local-first Google fallback toggles, and in-place 'mốt' phonics", async ({
   page,

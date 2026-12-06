@@ -314,8 +314,7 @@ function removeFromPreviousSessionIds(sessionId: string): void {
   }
 }
 
-export type SessionDeviceTtsTransport =
-  "wasm_tts" | "android_native" | "browser";
+export type SessionDeviceTtsTransport = "wasm_tts" | "android_native";
 
 const sessionDeviceTransports = new Map<string, SessionDeviceTtsTransport>();
 const sessionServerAudioServedKeys = new Set<string>();

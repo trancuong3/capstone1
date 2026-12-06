@@ -20,10 +20,7 @@ import {
   resetSpeechPreferencesCache,
   setSpeechPreferences,
 } from "@/lib/reading/speech-preferences";
-import {
-  clearPinnedBrowserVoices,
-  TtsPlayback,
-} from "@/lib/reading/tts-playback";
+import { TtsPlayback } from "@/lib/reading/tts-playback";
 import {
   fetchVoiceEngineHealth,
   resetVoiceEngineStatus,
@@ -127,7 +124,6 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
     resetVoiceLockAndPolicyForTests();
     resetVoiceEngineStatus();
     resetVoicePreloaderForTests();
-    clearPinnedBrowserVoices();
   });
 
   afterEach(() => {
@@ -136,155 +132,49 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
     vi.unstubAllEnvs();
   });
 
-  it("pins ONE gender-matched Vietnamese browser voice (treating Microsoft An as female and NamMinh as male) across guidance, phonics, comprehension, and difficult words on hosted LOCAL_VOICE_UNCONFIGURED at exact user speed", async () => {
-    const spokenUtterances: Array<{
-      text: string;
-      rate: number;
-      voiceName: string | null;
-    }> = [];
-    const femaleAnVoice = {
-      name: "Microsoft An - Vietnamese (Vietnam)",
-      voiceURI: "Microsoft An - Vietnamese (Vietnam)",
-      lang: "vi-VN",
-      localService: true,
-      default: true,
-    } as SpeechSynthesisVoice;
-    const maleNamMinhVoice = {
-      name: "Microsoft NamMinh - Vietnamese (Vietnam)",
-      voiceURI: "Microsoft NamMinh",
-      lang: "vi-VN",
-      localService: true,
-      default: false,
-    } as SpeechSynthesisVoice;
-
-    class FakeUtterance {
-      text: string;
-      lang = "";
-      rate = 1;
-      voice: SpeechSynthesisVoice | null = null;
-      onstart: (() => void) | null = null;
-      onend: (() => void) | null = null;
-      onerror: ((ev: { error?: string }) => void) | null = null;
-      onboundary: ((ev: { charIndex: number }) => void) | null = null;
-      constructor(text: string) {
-        this.text = text;
-      }
-    }
-
-    const speakMock = vi.fn((u: FakeUtterance) => {
-      spokenUtterances.push({
-        text: u.text,
-        rate: u.rate,
-        voiceName: u.voice?.name ?? null,
-      });
-      queueMicrotask(() => {
-        u.onstart?.();
-        u.onend?.();
-      });
-    });
-
-    vi.stubGlobal("SpeechSynthesisUtterance", FakeUtterance);
+  it("leaves browser speech unused for every playback entry point if the local engine is missing", async () => {
+    const speak = vi.fn();
+    vi.stubGlobal("SpeechSynthesisUtterance", class {});
     vi.stubGlobal("speechSynthesis", {
-      speak: speakMock,
+      speak,
       cancel: vi.fn(),
-      pause: vi.fn(),
-      resume: vi.fn(),
-      getVoices: () => [femaleAnVoice, maleNamMinhVoice],
+      getVoices: () => [
+        { lang: "vi-VN", localService: true, name: "Microsoft NamMinh" },
+      ],
     });
-
-    // Hosted Vercel deployment with default local_only and LOCAL_VOICE_UNCONFIGURED
-    setVoicePolicyPreferences({
-      providerMode: "local_only",
-      allowGoogleSttFallback: false,
-      allowGoogleTtsFallback: false,
-    });
-    setCachedVoiceEngineHealth({
-      default_mode: "local_only",
-      default_voice_id: "local_north_truc_ly",
-      local: {
-        configured: false,
-        available: false,
-        stt_ready: false,
-        tts_ready: false,
-        error_code: "LOCAL_VOICE_UNCONFIGURED",
-        stt_error_code: "LOCAL_VOICE_UNCONFIGURED",
-        tts_error_code: "LOCAL_VOICE_UNCONFIGURED",
-      },
-      google: {
-        stt_configured: false,
-        tts_configured: false,
-        stt_cooldown: false,
-        tts_cooldown: false,
-      },
-    } as never);
-
-    // Child picks MALE teacher voice at speed 0.85
-    setSpeechPreferences({
-      voiceId: "local_north_thien_minh",
-      speed: 0.85,
-    });
+    setVoicePolicyPreferences({ providerMode: "local_only" });
     lockSessionVoice("sess-hosted-male-sync", {
       voiceId: "local_north_thien_minh",
       speed: 0.85,
-      forceUpdate: true,
     });
-
-    const err503 = buildSpeechServiceError({
+    const unavailable = buildSpeechServiceError({
       capability: "TTS_UNAVAILABLE",
       status: 503,
       providerCode: "LOCAL_VOICE_UNCONFIGURED",
     });
-    const speech: SpeechService = {
-      synthesize: vi.fn().mockRejectedValue(err503),
-      synthesizePhonics: vi.fn().mockRejectedValue(err503),
-      transcribe: vi.fn(),
-    };
-    const studio = {
-      listVoices: vi.fn(),
-      synthesizeTimed: vi.fn().mockRejectedValue(err503),
-    } as unknown as VoiceStudioService;
+    const player = new TtsPlayback(
+      {
+        synthesize: vi.fn().mockRejectedValue(unavailable),
+        synthesizePhonics: vi.fn().mockRejectedValue(unavailable),
+        transcribe: vi.fn(),
+      },
+      {
+        listVoices: vi.fn(),
+        synthesizeTimed: vi.fn().mockRejectedValue(unavailable),
+      },
+    );
+    const lesson = buildPhonicsLesson("tròn");
+    if (!lesson.supported) throw new Error("Expected a phonics lesson");
 
-    const player = new TtsPlayback(speech, studio);
-
-    // 1. Guidance cue
-    await player.play("Không sao hết con ơi!", { coaching: true });
-    // 2. Phonics lesson for "tròn" — MUST NOT fail with "Giọng đánh vần đã khóa đang tạm bận"!
-    const plan = buildPhonicsLesson("tròn");
-    expect(plan.supported).toBe(true);
-    if (!plan.supported) return;
-    await player.playPhonicsLesson(plan, { cacheScope: "COACHING" });
-    // 3. Comprehension question
-    await player.play("Bạn Miu thích làm gì vào buổi sáng?", {
-      coaching: true,
-    });
-    // 4. Difficult word sample
-    await player.play("tròn", { wordSample: true });
-
-    // Every single utterance used the EXACT same MALE voice (NamMinh, NOT Microsoft An!)
-    // and the EXACT user-chosen speed 0.85!
-    expect(spokenUtterances.length).toBe(3 + plan.steps.length);
-    for (const utt of spokenUtterances) {
-      expect(utt.voiceName).toBe(maleNamMinhVoice.name);
-      expect(utt.rate).toBe(0.85);
-    }
-
-    // Now user explicitly switches to FEMALE voice at speed 1.05
-    setSpeechPreferences({
-      voiceId: "local_north_truc_ly",
-      speed: 1.05,
-    });
-    lockSessionVoice("sess-hosted-male-sync", {
-      voiceId: "local_north_truc_ly",
-      speed: 1.05,
-      forceUpdate: true,
-    });
-    player.handlePreferencesChange();
-    spokenUtterances.length = 0;
-
-    await player.play("Con đọc giỏi lắm!", { coaching: true });
-    expect(spokenUtterances).toHaveLength(1);
-    expect(spokenUtterances[0].voiceName).toBe(femaleAnVoice.name);
-    expect(spokenUtterances[0].rate).toBe(1.05);
+    await expect(
+      player.play("Mời con đọc.", { coaching: true }),
+    ).rejects.toThrow();
+    await expect(
+      player.playWithWordTimings(["Bé", "đọc"], {}),
+    ).rejects.toThrow();
+    await expect(player.playPhonicsLesson(lesson)).rejects.toThrow();
+    await expect(player.play("tròn", { wordSample: true })).rejects.toThrow();
+    expect(speak).not.toHaveBeenCalled();
 
     releaseSessionVoiceLock("sess-hosted-male-sync");
     player.dispose();
@@ -418,17 +308,13 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
 
   it("does not synthesize a cue from a previous preload after the voice state is reset", async () => {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "http://127.0.0.1:8000");
-    vi.spyOn(browserAuth, "getBrowserAccessToken").mockResolvedValue(
-      "test-token",
-    );
-    let releaseVoices!: () => void;
-    vi.stubGlobal("speechSynthesis", {
-      getVoices: () => [],
-      addEventListener: (_event: string, listener: () => void) => {
-        releaseVoices = listener;
-      },
-      removeEventListener: vi.fn(),
+    let releaseToken!: (token: string) => void;
+    const firstToken = new Promise<string>((resolve) => {
+      releaseToken = resolve;
     });
+    vi.spyOn(browserAuth, "getBrowserAccessToken")
+      .mockResolvedValue("test-token")
+      .mockReturnValueOnce(firstToken);
     const posts: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -457,7 +343,7 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
     await fetchVoiceEngineHealth();
     resetVoiceEngineStatus();
     resetVoicePreloaderForTests();
-    releaseVoices();
+    releaseToken("test-token");
     await oldPreload;
     expect(posts).toEqual([]);
     expect(getVoicePreloadState().ttsStatus).toBe("idle");
@@ -469,13 +355,9 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
       "test-access-token",
     );
 
-    const voiceChangeListeners: Array<() => void> = [];
-    vi.stubGlobal("speechSynthesis", {
-      getVoices: () => [],
-      addEventListener: (_event: string, listener: () => void) => {
-        voiceChangeListeners.push(listener);
-      },
-      removeEventListener: vi.fn(),
+    let releaseStatus!: () => void;
+    const pendingStatus = new Promise<void>((resolve) => {
+      releaseStatus = resolve;
     });
 
     const ttsBodies: Array<Record<string, unknown>> = [];
@@ -484,6 +366,7 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (url.endsWith("/voice/status")) {
+          await pendingStatus;
           return new Response(
             JSON.stringify({
               default_mode: "local_only",
@@ -518,11 +401,11 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
     await vi.waitFor(() => {
       expect(fetch).toHaveBeenCalledTimes(1);
     });
-    // Second call arrives while first preload is still waiting on browser voices
+    // Second call arrives while the first preload is still waiting for health.
     const secondPreload = preloadReadingVoiceEngines({
       previewWords: ["Bé", "mèo"],
     });
-    voiceChangeListeners.forEach((listener) => listener());
+    releaseStatus();
     await Promise.all([firstPreload, secondPreload]);
     await new Promise((resolve) => setTimeout(resolve, 20));
 
