@@ -312,7 +312,7 @@ export function BookLibraryScreen() {
         {isMobile ? (
           <div className="flex flex-col gap-3.5 border-b border-border pb-4">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <h1 className="book-title min-w-0 flex-1 break-words text-[26px] leading-tight text-ink">
+              <h1 className="book-title min-w-0 flex-1 break-words text-heading leading-tight text-ink">
                 {child
                   ? t("catalog.familyBooksTitle", { alias: child.alias })
                   : t("catalog.familyBooksDefaultTitle")}

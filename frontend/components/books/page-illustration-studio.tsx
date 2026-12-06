@@ -533,7 +533,7 @@ export function PageIllustrationStudio({
             )}
           </div>
           {asset ? (
-            <p className="text-center text-[11px] font-medium text-muted">
+            <p className="text-center text-caption font-medium text-muted">
               {SOURCE_LABELS_VI[asset.source_type] ?? asset.source_type}
               {ocrGateMode ? ` · Cổng OCR: ${ocrGateMode}` : ""}
             </p>
@@ -636,7 +636,7 @@ export function PageIllustrationStudio({
                 Tạo tranh minh họa bằng AI (miễn phí 0 VND)
               </p>
               {summary ? (
-                <span className="text-[11px] font-semibold text-muted">
+                <span className="text-caption font-semibold text-muted">
                   {summary.ai_image_provider_available
                     ? `Nhà cung cấp: ${summary.ai_image_provider_name ?? "AI 0 VND"}`
                     : "Chưa cấu hình nhà cung cấp tạo ảnh AI"}
@@ -687,7 +687,7 @@ export function PageIllustrationStudio({
               />
             ) : null}
             {summary && !summary.ai_image_provider_available ? (
-              <p className="text-[11px] text-muted">
+              <p className="text-caption text-muted">
                 {summary.ai_image_provider_message_vi}
               </p>
             ) : null}

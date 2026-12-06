@@ -221,7 +221,7 @@ export function ParentOcrContributionCard({
                 ? t("ocrContribution.enabling")
                 : t("ocrContribution.enableAction")}
             </Button>
-            <span className="text-[11px] text-muted">
+            <span className="text-xs text-muted">
               {t("ocrContribution.footerNote")}
             </span>
           </div>

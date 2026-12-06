@@ -66,14 +66,14 @@ export function ReadabilityBadge({
     >
       <span
         className={cn(
-          "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold",
+          "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-caption font-bold",
           statusTone,
         )}
       >
         <BookCheck aria-hidden="true" className="size-3 shrink-0" />
         {statusLabel}
       </span>
-      <span className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50/80 px-2.5 py-0.5 text-[11px] font-bold text-teal-900">
+      <span className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50/80 px-2.5 py-0.5 text-caption font-bold text-teal-900">
         <Sparkles aria-hidden="true" className="size-3 shrink-0" />
         {t("readability.phonicsScore", { score: readinessRounded })}
       </span>

@@ -163,7 +163,7 @@ async function assertFits(page: Page) {
 }
 
 async function ensureExtraSessionDetailsOpen(page: Page) {
-  const summary = page.getByText("Thông tin khác của buổi đọc", {
+  const summary = page.getByText("Thông tin thêm", {
     exact: true,
   });
   await expect(summary).toBeVisible();

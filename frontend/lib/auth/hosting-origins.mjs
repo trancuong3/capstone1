@@ -1,3 +1,13 @@
+export const VIREAD_LEGACY_VERCEL_HOST = "viread.vercel.app";
+export const VIREAD_CANONICAL_VERCEL_ORIGIN =
+  "https://viread-frontend.vercel.app";
+
+export function canonicalizeVireadOrigin(origin) {
+  return origin === `https://${VIREAD_LEGACY_VERCEL_HOST}`
+    ? VIREAD_CANONICAL_VERCEL_ORIGIN
+    : origin;
+}
+
 export function publicHttpsOrigin(name, value) {
   let parsed;
   try {
@@ -52,9 +62,8 @@ export function vercelProductionOrigin(env) {
     return null;
   }
   try {
-    return publicHttpsOrigin(
-      "VERCEL_PROJECT_PRODUCTION_URL",
-      `https://${host}`,
+    return canonicalizeVireadOrigin(
+      publicHttpsOrigin("VERCEL_PROJECT_PRODUCTION_URL", `https://${host}`),
     );
   } catch {
     return null;

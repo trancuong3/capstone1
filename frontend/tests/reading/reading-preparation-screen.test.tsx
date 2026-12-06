@@ -160,11 +160,9 @@ describe("Shared reading preparation", () => {
     expect(
       screen.getByText(new RegExp(childFixture.alias)),
     ).toBeInTheDocument();
+    expect(screen.getByText(/Đã nhận diện trang 1 · 91%/)).toBeInTheDocument();
     expect(
-      screen.getByText(/Trang đã nhận diện: Trang 1 · Độ tin cậy 91%/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "Kiểm tra microphone" }),
+      screen.getByRole("heading", { name: "Kiểm tra micro" }),
     ).toBeInTheDocument();
     expect(screen.queryByText("Camera")).not.toBeInTheDocument();
     expect(getSnapshotMock).not.toHaveBeenCalled();

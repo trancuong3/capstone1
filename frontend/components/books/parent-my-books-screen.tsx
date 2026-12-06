@@ -650,10 +650,10 @@ function ParentMyBooksContent({
     <section className="mx-auto flex w-full max-w-[1200px] flex-col gap-4 pb-6 sm:gap-6 sm:px-8 sm:py-8">
       <header className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4 sm:pb-5">
         <div className="min-w-0 flex-1">
-          <h1 className="book-title mt-0.5 text-2xl text-ink sm:mt-1 sm:text-4xl">
+          <h1 className="book-title mt-0.5 text-heading text-ink sm:mt-1">
             {t("myBooks.title")}
           </h1>
-          <p className="mt-1 max-w-2xl text-sm leading-5 text-muted sm:mt-2 sm:text-body sm:leading-6">
+          <p className="mt-1 max-w-2xl text-sm text-muted sm:mt-2 sm:text-body">
             {t("myBooks.headingSubtitle")}
           </p>
         </div>
@@ -869,7 +869,7 @@ function ParentMyBooksContent({
                   >
                     <span>{pill.label}</span>
                     <span
-                      className={`rounded-full px-1.5 py-0.25 text-[11px] font-extrabold ${
+                      className={`rounded-full px-1.5 py-0.25 text-xs font-extrabold ${
                         active
                           ? "bg-white/20 text-white"
                           : "bg-canvas text-muted"
@@ -1051,21 +1051,21 @@ function ParentMyBooksContent({
                       {hasConditionPills ? (
                         <div className="flex flex-wrap gap-1.5">
                           {book.pending_submission_count > 0 ? (
-                            <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-900">
+                            <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-xs font-bold text-sky-900">
                               {t("myBooks.pillPending", {
                                 count: book.pending_submission_count,
                               })}
                             </span>
                           ) : null}
                           {book.flagged_submission_count > 0 ? (
-                            <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                            <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-900">
                               {t("myBooks.pillFlagged", {
                                 count: book.flagged_submission_count,
                               })}
                             </span>
                           ) : null}
                           {book.failed_submission_count > 0 ? (
-                            <span className="inline-flex items-center rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-900">
+                            <span className="inline-flex items-center rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-xs font-bold text-rose-900">
                               {t("myBooks.pillFailed", {
                                 count: book.failed_submission_count,
                               })}

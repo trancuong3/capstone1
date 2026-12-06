@@ -88,7 +88,7 @@ export function MobileProgressReport({
             grade: child.grade,
           })}
         </span>
-        <h1 className="book-title text-[26px] leading-tight text-ink">
+        <h1 className="book-title text-heading leading-tight text-ink">
           {t("overview.childTitle", { alias: child.alias })}
         </h1>
         <p className="text-sm leading-relaxed text-muted">
@@ -212,7 +212,7 @@ export function MobileProgressReport({
                   {delta ? (
                     <span
                       className={cn(
-                        "inline-flex shrink-0 items-center rounded-control px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
+                        "inline-flex shrink-0 items-center rounded-control px-1.5 py-0.5 text-xs font-bold tabular-nums",
                         DELTA_TONE_CLASSES[delta.tone],
                       )}
                     >
@@ -225,14 +225,18 @@ export function MobileProgressReport({
                     "break-words leading-tight",
                     metric.unavailable
                       ? "text-sm font-bold text-muted"
-                      : "text-[22px] font-extrabold tracking-tight tabular-nums text-primary",
+                      : "text-xl font-extrabold tracking-tight tabular-nums text-primary",
                   )}
                   data-metric-value="true"
                   data-unavailable={metric.unavailable || undefined}
                 >
                   {metric.value}
                 </p>
-                <p className="text-xs leading-snug text-muted">{metric.hint}</p>
+                {metric.hint ? (
+                  <p className="text-xs leading-snug text-muted">
+                    {metric.hint}
+                  </p>
+                ) : null}
               </article>
             ))}
           </div>
@@ -252,49 +256,9 @@ export function MobileProgressReport({
             {report.availability.comparison === "available" &&
             report.previous_period &&
             report.trend_deltas ? (
-              <>
-                <p className="mt-1 text-sm text-muted">
-                  {t("overview.comparisonSubtitle")}
-                </p>
-                <dl className="mt-3.5 flex flex-col gap-2">
-                  {[
-                    {
-                      label: t("overview.deltaCompletedSessionsLabel"),
-                      value: report.trend_deltas.completed_sessions,
-                      key: "overview.deltaSessions",
-                    },
-                    {
-                      label: t("overview.deltaReadingTimeLabel"),
-                      value:
-                        report.trend_deltas.reading_duration_ms === null
-                          ? null
-                          : report.trend_deltas.reading_duration_ms / 60000,
-                      key: "overview.deltaMinutes",
-                    },
-                    {
-                      label: t("overview.deltaComprehensionLabel"),
-                      value: report.trend_deltas.comprehension_accuracy,
-                      key: "overview.deltaPoints",
-                    },
-                  ].map((row) => (
-                    <div
-                      className="flex items-baseline justify-between gap-3 rounded-2xl border border-border bg-white/90 px-3.5 py-2.5"
-                      key={row.label}
-                    >
-                      <dt className="text-sm font-semibold text-muted">
-                        {row.label}
-                      </dt>
-                      <dd className="text-base font-extrabold tabular-nums text-ink">
-                        {typeof row.value !== "number"
-                          ? t("overview.notEnoughData")
-                          : t(row.key, {
-                              value: `${row.value > 0 ? "+" : ""}${Number(row.value.toFixed(2))}`,
-                            })}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </>
+              <p className="mt-1 text-sm text-muted">
+                {t("overview.comparisonSubtitle")}
+              </p>
             ) : (
               <StatusMessage
                 className="mt-3"

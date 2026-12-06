@@ -127,6 +127,44 @@ describe("OAuth callback", () => {
     }
   });
 
+  it.each([
+    "VERCEL_PROJECT_PRODUCTION_URL",
+    "NEXT_PUBLIC_SITE_URL",
+    "VIREAD_ALLOWED_CALLBACK_ORIGINS",
+  ])(
+    "uses the canonical origin when %s names the retired alias",
+    async (key) => {
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "");
+      vi.stubEnv("NEXT_PUBLIC_SITE_URL", "");
+      vi.stubEnv("VIREAD_ALLOWED_CALLBACK_ORIGINS", "");
+      vi.stubEnv(
+        key,
+        key === "VERCEL_PROJECT_PRODUCTION_URL"
+          ? "viread.vercel.app"
+          : "https://viread.vercel.app",
+      );
+      try {
+        const harness = makeSupabase();
+        createServerSupabaseClientMock.mockResolvedValue(harness.client);
+        const response = await GET(
+          new NextRequest(
+            new URL(CALLBACK_PATH, "https://viread-frontend.vercel.app"),
+          ),
+        );
+        expect(response.headers.get("location")).toBe(
+          "https://viread-frontend.vercel.app/dashboard",
+        );
+        expect(harness.exchangeCodeForSession).toHaveBeenCalledWith(
+          "oauth-code",
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("routes a parent to the dashboard", async () => {
     const harness = makeSupabase();
     createServerSupabaseClientMock.mockResolvedValue(harness.client);

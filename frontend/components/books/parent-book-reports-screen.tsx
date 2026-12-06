@@ -104,10 +104,7 @@ export function ParentBookReportsScreen() {
     <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-4 pb-2 sm:gap-6 sm:pb-0">
       <header className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-start sm:justify-between sm:gap-4">
         <div className="flex flex-col gap-2.5 sm:block">
-          <p className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-extrabold tracking-wide text-primary sm:rounded-none sm:bg-transparent sm:px-0 sm:py-0 sm:text-label sm:font-bold sm:tracking-normal">
-            {t("bookReports.eyebrow")}
-          </p>
-          <h1 className="book-title text-[26px] leading-tight text-ink sm:mt-1 sm:text-heading sm:font-extrabold">
+          <h1 className="book-title text-heading leading-tight text-ink sm:mt-1">
             {t("bookReports.heading")}
           </h1>
           <p className="text-sm leading-relaxed text-muted sm:mt-2 sm:max-w-2xl sm:text-body">

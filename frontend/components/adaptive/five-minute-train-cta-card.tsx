@@ -56,25 +56,23 @@ export function FiveMinuteTrainCtaCard({
         )}
       >
         <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
+          {!compact ? (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-0.5 text-xs font-extrabold text-emerald-800 shadow-xs">
               <TrainFront aria-hidden="true" className="size-3.5 shrink-0" />
               {t("fiveMinTrain.cta.badge")}
             </span>
-          </div>
+          ) : null}
 
           <h3
             className={cn(
               "font-extrabold text-ink",
-              compact
-                ? "text-sm @[560px]:text-base"
-                : "text-base @[560px]:text-lg",
+              compact ? "text-lg" : "text-lg @[560px]:text-xl",
             )}
           >
             {t("fiveMinTrain.cta.title")}
           </h3>
 
-          <p className="text-xs leading-relaxed text-muted @[560px]:text-sm">
+          <p className="text-sm text-muted">
             {childAlias
               ? t("fiveMinTrain.cta.descriptionWithChild", {
                   alias: childAlias,
@@ -82,23 +80,25 @@ export function FiveMinuteTrainCtaCard({
               : t("fiveMinTrain.cta.descriptionGeneric")}
           </p>
 
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] font-bold text-emerald-950">
-            <span className="rounded-full bg-white/90 px-2.5 py-0.5">
-              {t("fiveMinTrain.cta.car1Chip")}
-            </span>
-            <span aria-hidden="true" className="text-muted">
-              →
-            </span>
-            <span className="rounded-full bg-white/90 px-2.5 py-0.5">
-              {t("fiveMinTrain.cta.car2Chip")}
-            </span>
-            <span aria-hidden="true" className="text-muted">
-              →
-            </span>
-            <span className="rounded-full bg-white/90 px-2.5 py-0.5">
-              {t("fiveMinTrain.cta.car3Chip")}
-            </span>
-          </div>
+          {!compact ? (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs font-bold text-emerald-950">
+              <span className="rounded-full bg-white/90 px-2.5 py-0.5">
+                {t("fiveMinTrain.cta.car1Chip")}
+              </span>
+              <span aria-hidden="true" className="text-muted">
+                →
+              </span>
+              <span className="rounded-full bg-white/90 px-2.5 py-0.5">
+                {t("fiveMinTrain.cta.car2Chip")}
+              </span>
+              <span aria-hidden="true" className="text-muted">
+                →
+              </span>
+              <span className="rounded-full bg-white/90 px-2.5 py-0.5">
+                {t("fiveMinTrain.cta.car3Chip")}
+              </span>
+            </div>
+          ) : null}
 
           {cleanWords.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs">
@@ -122,7 +122,7 @@ export function FiveMinuteTrainCtaCard({
 
         <div className="flex shrink-0 items-center">
           <ButtonLink
-            className="min-h-12 w-full whitespace-nowrap @[560px]:w-auto"
+            className="min-h-12 w-full @[560px]:w-auto"
             data-testid="five-minute-train-launch-btn"
             href={href}
             size="compact"

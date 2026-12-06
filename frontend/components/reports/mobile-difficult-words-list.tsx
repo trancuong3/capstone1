@@ -79,10 +79,7 @@ export function MobileDifficultWordsList({
   return (
     <section className="flex w-full flex-col gap-4 pb-2">
       <header className="flex flex-col gap-2.5">
-        <span className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-extrabold tracking-wide text-primary">
-          {t("screen.eyebrow")}
-        </span>
-        <h1 className="book-title text-[26px] leading-tight text-ink">
+        <h1 className="book-title text-heading leading-tight text-ink">
           {t("screen.headerTitle", { alias: child.alias })}
         </h1>
         <p className="text-sm leading-relaxed text-muted">

@@ -21,7 +21,11 @@ const REPORT_1_ID = "85000000-0000-4000-8000-000000000011";
 const PERIOD_1_ID = "86000000-0000-4000-8000-000000000001";
 const NOW = "2026-11-21T10:00:00Z";
 
-function makeFakeJwt(sub: string, role: "parent" | "admin"): string {
+function makeFakeJwt(
+  sub: string,
+  role: "parent" | "admin",
+  jti?: string,
+): string {
   const header = Buffer.from(
     JSON.stringify({ alg: "HS256", typ: "JWT" }),
   ).toString("base64url");
@@ -30,6 +34,7 @@ function makeFakeJwt(sub: string, role: "parent" | "admin"): string {
       aud: "authenticated",
       exp: Math.floor(Date.now() / 1000) + 36000,
       iat: Math.floor(Date.now() / 1000) - 60,
+      jti,
       role: "authenticated",
       sub,
       user_metadata: { role },
@@ -259,7 +264,12 @@ async function installAuthenticatedMockApi(
     if (p === "/books/catalog" || p === "/books/") {
       catalogAttempts += 1;
       if (behavior.catalogMode === "fail-once-503" && catalogAttempts === 1) {
-        await finish(json({ detail: "cold start" }, 503));
+        await finish({
+          status: 503,
+          headers: corsHeaders,
+          contentType: "text/plain",
+          body: "Service Unavailable",
+        });
         return;
       }
       if (behavior.catalogMode === "fail-once-401" && catalogAttempts === 1) {
@@ -847,7 +857,7 @@ test.describe("[M3-target] Authenticated catalog concurrency, scoped cache & res
     await seedAuthenticatedParentContext(context, {
       onRefreshToken: () => {
         refreshCount += 1;
-        return makeFakeJwt(PARENT_ID, "parent");
+        return makeFakeJwt(PARENT_ID, "parent", `refresh-${refreshCount}`);
       },
     });
     const tracker = await installAuthenticatedMockApi(page, {

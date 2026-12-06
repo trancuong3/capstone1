@@ -492,9 +492,7 @@ test.describe("Tier 2: Geometry, Touch Targets, Zoom & Error Boundaries", () => 
       /\/dashboard\?focus=child-selection&reason=missing/,
     );
     await expect(
-      page.getByText(
-        "Vui lòng chọn hồ sơ trẻ trước khi bắt đầu đọc hoặc chơi.",
-      ),
+      page.getByText("Chọn hồ sơ bé trước khi đọc hoặc chơi."),
     ).toBeVisible();
 
     // 2. Reports 503 degrades gracefully without leaking raw detail

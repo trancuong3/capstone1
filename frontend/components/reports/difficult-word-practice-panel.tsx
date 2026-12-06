@@ -842,7 +842,7 @@ export function DifficultWordPracticePanel({
       usedPhonicsRef.current = true;
       setFlowState("INSTRUCTING");
       setIsPlayingPhonics(true);
-      setActivePhonicsStep(0);
+      setActivePhonicsStep(null);
       const phonicsTeacher =
         getEffectiveTeacherPersona().gender === "male" ? "Thầy" : "Cô";
       setCoachCue(
@@ -907,9 +907,7 @@ export function DifficultWordPracticePanel({
                 pageRevisionId: primarySource?.page_revision_id ?? null,
                 isPrivateBook: isPrivateBookSource,
                 cacheScope: isPrivateBookSource ? "PRIVATE" : "CATALOG",
-                onPlay: () => {
-                  onFirstAudio();
-                },
+                onPlay: onFirstAudio,
                 onStepChange: (idx) => {
                   if (
                     mountedRef.current &&

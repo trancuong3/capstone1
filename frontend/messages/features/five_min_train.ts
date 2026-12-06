@@ -7,15 +7,13 @@ export const fiveMinTrainVi: MessageTree = {
   cta: {
     badge: "~5 phút · 3 toa cá nhân hóa",
     title: "Chuyến Tàu Luyện Đọc 5 Phút",
-    descriptionWithChild:
-      "Lộ trình 1 chạm dành riêng cho {alias}: khởi động từ cần ôn, chơi ghép câu ngữ cảnh và đọc trôi chảy tốc độ êm 0.85x.",
-    descriptionGeneric:
-      "Khởi hành 3 toa ngắn gọn (~5 phút): ôn từ khó có gợi ý đánh vần, vận dụng qua trò chơi và về đích đọc trôi chảy.",
+    descriptionWithChild: "{alias} ôn từ, ghép câu rồi đọc thành tiếng.",
+    descriptionGeneric: "Ôn từ, ghép câu rồi đọc thành tiếng.",
     car1Chip: "Toa 1 · Khởi động từ khó (~90s)",
     car2Chip: "Toa 2 · Trò chơi ngữ cảnh (~120s)",
     car3Chip: "Toa 3 · Về đích trôi chảy (~90s)",
-    focusWordsLabel: "Từ trọng tâm hôm nay:",
-    launchAction: "Lên tàu 5 phút ngay",
+    focusWordsLabel: "Từ hôm nay",
+    launchAction: "Luyện 5 phút",
     selectChildAction: "Mở chuyến tàu 5 phút",
   },
   header: {

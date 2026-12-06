@@ -61,7 +61,7 @@ export function ProgressChart({
         >
           {t("overview.chart.title")}
         </h2>
-        <span className="text-[11px] font-semibold text-muted">
+        <span className="text-xs font-semibold text-muted">
           {t("overview.chart.unitLabel")}
         </span>
       </div>

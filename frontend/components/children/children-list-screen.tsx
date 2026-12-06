@@ -70,10 +70,7 @@ export function ChildrenListScreen() {
       <section className="flex w-full flex-col gap-5 pb-2">
         <header className="flex flex-col gap-3">
           <div className="flex flex-col gap-1.5">
-            <span className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-extrabold tracking-wide text-primary">
-              {t("parent.children.listPageTitle")}
-            </span>
-            <h1 className="book-title text-[26px] leading-tight text-ink">
+            <h1 className="book-title text-heading leading-tight text-ink">
               {t("parent.children.listTitle")}
             </h1>
             <p className="text-sm leading-relaxed text-muted">

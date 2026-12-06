@@ -2426,9 +2426,7 @@ test("Flow 7: Parent Progress Report with non-diagnostic EntertainmentLearningSu
   ).toBeVisible();
   await expect(page.getByText("Kỳ: 2026-09-09 → 2026-10-08")).toBeVisible();
 
-  const summaryToggle = page.getByText(
-    "Học tập qua Giải trí & Kỹ năng ngôn ngữ (V4.0)",
-  );
+  const summaryToggle = page.getByText("Kết quả học qua trò chơi");
   await expect(summaryToggle).toBeVisible();
   await summaryToggle.click();
 

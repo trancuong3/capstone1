@@ -25,7 +25,7 @@ interface ReadingControlsProps {
 }
 
 export const READING_DOCK_BUTTON_CLASS =
-  "min-h-12 min-w-0 flex-col gap-0.5! px-1 py-1.5 text-[11px] leading-tight sm:px-1.5 sm:text-xs sm:leading-snug @4xl:min-h-14 @4xl:flex-row @4xl:gap-2! @4xl:px-3 @4xl:py-2 @4xl:text-button";
+  "min-h-12 min-w-0 flex-col gap-0.5! px-1 py-1.5 text-xs leading-normal sm:px-1.5 sm:text-sm sm:leading-snug @4xl:min-h-14 @4xl:flex-row @4xl:gap-2! @4xl:px-3 @4xl:py-2 @4xl:text-button";
 
 const DOCK_LABEL_CLASS =
   "max-w-full text-center whitespace-normal break-words [overflow-wrap:anywhere] [@media(max-height:520px)]:whitespace-normal! [@media(max-height:520px)]:overflow-visible! [@media(max-height:520px)]:[text-overflow:clip]!";

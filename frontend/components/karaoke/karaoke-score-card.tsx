@@ -101,12 +101,12 @@ function SongPitchOverviewChart({
       data-testid="karaoke-pitch-overview-chart"
       className="grid gap-1.5 rounded-control border border-indigo-200 bg-slate-950 p-3 text-start text-white"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
         <span className="inline-flex items-center gap-1 text-sky-200">
           <Music2 aria-hidden className="size-3.5" />
           Tổng quan đường tông cả bài
         </span>
-        <span className="flex items-center gap-3 text-[10px] text-slate-300">
+        <span className="flex items-center gap-3 text-xs text-slate-300">
           {targetNotes.length > 0 && (
             <span className="inline-flex items-center gap-1">
               <span className="inline-block h-2 w-4 rounded-full bg-sky-400/80" />
@@ -469,7 +469,7 @@ export function KaraokeScoreCard({
                       >
                         {line.text}
                       </p>
-                      <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                      <div className="mt-1 flex flex-wrap gap-1.5 text-xs font-bold">
                         <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-emerald-900">
                           Tông:{" "}
                           {line.pitchScore !== null ? line.pitchScore : "—"}
@@ -511,7 +511,7 @@ export function KaraokeScoreCard({
               <Headphones aria-hidden className="size-4 text-emerald-700" />
               Nghe lại giọng hát vừa thu của bé
             </span>
-            <span className="text-[11px] font-semibold text-emerald-800">
+            <span className="text-xs font-semibold text-emerald-800">
               Chỉ lưu tạm trên máy của bé, không gửi lên mạng
             </span>
           </div>

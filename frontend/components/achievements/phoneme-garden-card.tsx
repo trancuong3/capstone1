@@ -275,7 +275,7 @@ function BedCard({
       <div className="flex flex-col items-center text-center">
         <div className="flex w-full items-center justify-between gap-2">
           <span
-            className="viread-learning-content rounded-full bg-cream px-2.5 py-0.5 text-[11px] font-extrabold text-ink"
+            className="viread-learning-content rounded-full bg-cream px-2.5 py-0.5 text-xs font-extrabold text-ink"
             dir="ltr"
             lang="vi"
           >
@@ -283,7 +283,7 @@ function BedCard({
           </span>
           <span
             className={cn(
-              "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold",
+              "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-extrabold",
               STAGE_BADGE_STYLES[bed.stage],
             )}
             data-testid={`phoneme-bed-stage-${bed.bed_key}`}
@@ -322,7 +322,7 @@ function BedCard({
       <div className="mt-3 space-y-2 border-t border-border/60 pt-2.5">
         {bed.mastered_words.length > 0 ? (
           <div>
-            <p className="text-[11px] font-bold text-muted">
+            <p className="text-xs font-bold text-muted">
               {t("bedMasteredWordsLabel")}
             </p>
             <div className="mt-1 flex flex-wrap gap-1">
@@ -339,7 +339,7 @@ function BedCard({
             </div>
           </div>
         ) : (
-          <p className="text-[11px] font-medium text-muted">
+          <p className="text-xs font-medium text-muted">
             {bed.stage === "SEED"
               ? t("bedSeedWaitingHint")
               : t("bedNextStageHint", { count: bed.words_to_next_stage })}

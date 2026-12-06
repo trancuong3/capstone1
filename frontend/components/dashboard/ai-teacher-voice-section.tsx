@@ -863,7 +863,7 @@ export function AiTeacherVoiceSection({
                     {card.title}
                   </span>
                   {isSelected ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-primary px-2.5 py-0.5 text-[11px] font-extrabold text-white">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-primary px-2.5 py-0.5 text-xs font-extrabold text-white">
                       <Check aria-hidden="true" className="size-3" />
                       {tParent("teacherVoice.selectedBadge")}
                     </span>
@@ -951,7 +951,7 @@ export function AiTeacherVoiceSection({
                     ) : null}
                     <span>{cleanVoiceName(voice)}</span>
                     {voice.provider === "google" ? (
-                      <span className="rounded-full bg-amber-100 px-1.5 py-0.25 text-[10px] font-bold text-amber-900">
+                      <span className="rounded-full bg-amber-100 px-1.5 py-0.25 text-xs font-bold text-amber-900">
                         {tSpeech("settings.googleProviderLabel")}
                       </span>
                     ) : null}

@@ -480,7 +480,7 @@ export function SessionHistoryScreen({
               </div>
             </dl>
             <span
-              className="hidden shrink-0 items-center rounded-full bg-canvas px-2 py-0.5 text-[11px] font-bold text-muted tabular-nums sm:inline-flex"
+              className="hidden shrink-0 items-center rounded-full bg-canvas px-2 py-0.5 text-xs font-bold text-muted tabular-nums sm:inline-flex"
               title={t("sessions.showingPageSummary", {
                 count: state.items.length,
                 page: currentPage,
@@ -572,7 +572,7 @@ export function SessionHistoryScreen({
                   {formatGroupHeading(group.dayKey, group.heading)}
                 </h2>
                 <span aria-hidden="true" className="h-px flex-1 bg-border/80" />
-                <span className="shrink-0 text-[11px] font-bold text-muted tabular-nums">
+                <span className="shrink-0 text-xs font-bold text-muted tabular-nums">
                   {t("sessions.groupCount", { count: group.items.length })}
                 </span>
               </div>

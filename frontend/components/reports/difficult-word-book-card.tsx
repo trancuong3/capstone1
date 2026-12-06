@@ -295,7 +295,7 @@ export function DifficultWordBookCard({
                         {word.display_text}
                       </span>
                       {source?.page_number ? (
-                        <span className="inline-flex items-center rounded-full border border-border bg-white px-2 py-0.5 text-[11px] font-bold text-muted">
+                        <span className="inline-flex items-center rounded-full border border-border bg-white px-2 py-0.5 text-xs font-bold text-muted">
                           {tr("progress.pageLabel", {
                             page: formatNumber(source.page_number),
                           })}
@@ -313,7 +313,7 @@ export function DifficultWordBookCard({
                     ) : null}
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5 tabular-nums">
-                    <span className="rounded-full border border-border bg-white px-2 py-0.5 text-[11px] font-bold text-ink">
+                    <span className="rounded-full border border-border bg-white px-2 py-0.5 text-xs font-bold text-ink">
                       {
                         t("bookCard.wordStats", {
                           score: formatNumber(word.difficulty_score),
@@ -324,21 +324,21 @@ export function DifficultWordBookCard({
                       }
                     </span>
                     {mispronounced > 0 ? (
-                      <span className="rounded-full bg-orange-100/90 px-2 py-0.5 text-[11px] font-bold text-orange-900">
+                      <span className="rounded-full bg-orange-100/90 px-2 py-0.5 text-xs font-bold text-orange-900">
                         {t("bookCard.tagMispronounced", {
                           count: formatNumber(mispronounced),
                         })}
                       </span>
                     ) : null}
                     {word.omission_count > 0 ? (
-                      <span className="rounded-full bg-warning-surface px-2 py-0.5 text-[11px] font-bold text-warning">
+                      <span className="rounded-full bg-warning-surface px-2 py-0.5 text-xs font-bold text-warning">
                         {t("bookCard.tagOmitted", {
                           count: formatNumber(word.omission_count),
                         })}
                       </span>
                     ) : null}
                     {word.repetition_count > 0 ? (
-                      <span className="rounded-full bg-sky px-2 py-0.5 text-[11px] font-bold text-primary-hover">
+                      <span className="rounded-full bg-sky px-2 py-0.5 text-xs font-bold text-primary-hover">
                         {t("bookCard.tagRepeated", {
                           count: formatNumber(word.repetition_count),
                         })}

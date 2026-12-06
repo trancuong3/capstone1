@@ -28,10 +28,9 @@ export const prosodyCoachVi = {
   gradeBandGood: "Tốt",
   gradeBandDeveloping: "Đang tiến bộ",
   gradeBandNeedsPractice: "Cần luyện thêm",
-  sessionCardHeading: "Đọc diễn cảm & Ngắt nhịp dấu câu",
-  sessionCardPrompt:
-    "Xem nhận xét cách ngắt hơi ở dấu phẩy, dấu chấm và lên xuống giọng cuối câu của bé.",
-  runSampleAction: "Xem đánh giá nhịp đọc",
+  sessionCardHeading: "Nhịp đọc của bé",
+  sessionCardPrompt: "Xem cách bé ngắt hơi và lên xuống giọng.",
+  runSampleAction: "Xem nhịp đọc",
   analyzingAction: "Đang phân tích nhịp đọc...",
   retryAction: "Phân tích lại",
   errorNotice: "Chưa thể phân tích nhịp đọc lúc này, bé thử lại nhé!",

@@ -120,12 +120,12 @@ export function ReadingGoalsSection({
                       · {goal.timezone}
                     </p>
                   </div>
-                  <span className="shrink-0 rounded-full bg-sky/70 px-2 py-0.5 text-[11px] font-bold text-primary">
+                  <span className="shrink-0 rounded-full bg-sky/70 px-2 py-0.5 text-xs font-bold text-primary">
                     {t(`readingManagement.goalStatus.${goal.status}`)}
                   </span>
                 </div>
 
-                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-semibold">
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-xs font-semibold">
                   <span className="text-muted">
                     {t("readingManagement.goalCycleProgress")}
                   </span>
@@ -251,7 +251,7 @@ export function ReadingGoalsSection({
         </>
       )}
 
-      <p className="mt-2.5 text-[11px] leading-snug text-muted">
+      <p className="mt-2.5 text-xs leading-snug text-muted">
         {t("readingManagement.goalsTimezoneRule")}
       </p>
     </section>

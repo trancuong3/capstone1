@@ -248,19 +248,19 @@ export function EntertainmentLearningSummary({
                   )}
                 </p>
                 {mod.recent_average_pct !== null ? (
-                  <span className="shrink-0 rounded-full bg-sky px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-primary-hover">
+                  <span className="shrink-0 rounded-full bg-sky px-2 py-0.5 text-xs font-extrabold tabular-nums text-primary-hover">
                     {t("entertainmentSummary.avgScoreBadge", {
                       pct: mod.recent_average_pct,
                     })}
                   </span>
                 ) : (
-                  <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-muted">
+                  <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-muted">
                     {t("entertainmentSummary.noScoreBadge")}
                   </span>
                 )}
               </div>
               <p
-                className="viread-learning-content mt-1 text-[11px] leading-snug text-muted"
+                className="viread-learning-content mt-1 text-xs leading-snug text-muted"
                 dir="ltr"
                 lang="vi"
               >
@@ -301,7 +301,7 @@ export function EntertainmentLearningSummary({
                     >
                       {skill.label_vi}
                     </p>
-                    <p className="text-[11px] text-muted">
+                    <p className="text-xs text-muted">
                       {skill.evidence_count > 0
                         ? t("entertainmentSummary.evidenceCount", {
                             count: skill.evidence_count,
@@ -316,7 +316,7 @@ export function EntertainmentLearningSummary({
                       </span>
                     ) : null}
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${badge.className}`}
+                      className={`rounded-full px-2 py-0.5 text-xs font-bold ${badge.className}`}
                     >
                       {t(badge.key)}
                     </span>
@@ -349,7 +349,7 @@ export function EntertainmentLearningSummary({
                 </span>
                 {word.phonics_label_vi ? (
                   <span
-                    className="viread-learning-content rounded-full bg-white/85 px-1.5 py-0.5 text-[10px] font-semibold text-ink"
+                    className="viread-learning-content rounded-full bg-white/85 px-1.5 py-0.5 text-xs font-semibold text-ink"
                     dir="ltr"
                     lang="vi"
                   >
@@ -395,7 +395,7 @@ export function EntertainmentLearningSummary({
                       “{seg.line_text}”
                     </p>
                     <p
-                      className="viread-learning-content text-[11px] text-muted"
+                      className="viread-learning-content text-xs text-muted"
                       dir="ltr"
                       lang="vi"
                     >

@@ -167,7 +167,7 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("never retries POST/PUT/DELETE, 4xx, 500, 501, 503, schema errors, or caller aborts", async () => {
+  it("does not retry mutations, structured HTTP errors, schema failures, or caller aborts", async () => {
     vi.stubEnv("NODE_ENV", "production");
 
     // Mutation POST must not retry on 503
@@ -181,10 +181,12 @@ describe("requestApi cold-start resilience, 204 support, scoped cache invalidati
     ).rejects.toMatchObject({ status: 503 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // 404 / 422 / 500 / 501 / 503 must not retry
+    // API errors, including a structured 503, do not indicate a gateway cold start.
     for (const status of [404, 422, 500, 501, 503]) {
       fetchMock.mockClear();
-      fetchMock.mockResolvedValueOnce(new Response("err", { status }));
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ detail: "Request failed" }, { status }),
+      );
       await expect(
         requestApi("/books/catalog", okSchema, undefined, { retryDelayMs: 1 }),
       ).rejects.toMatchObject({ status });

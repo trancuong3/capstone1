@@ -1182,7 +1182,7 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
 
       await parent.page.goto("/reports", { waitUntil: "domcontentloaded" });
       await parent.page
-        .getByText("Học tập qua Giải trí & Kỹ năng ngôn ngữ (V4.0)", {
+        .getByText("Kết quả học qua trò chơi", {
           exact: true,
         })
         .click();

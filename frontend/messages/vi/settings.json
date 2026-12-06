@@ -2,7 +2,7 @@
   "account": {
     "eyebrow": "Tài khoản ViRead",
     "title": "Cài đặt tài khoản",
-    "description": "Quản lý thông tin tài khoản, bảo mật và các tùy chọn sử dụng ViRead.",
+    "description": "Quản lý tài khoản và bảo mật.",
     "infoHeading": "Thông tin tài khoản",
     "displayName": "Tên hiển thị",
     "email": "Email tài khoản",
@@ -11,8 +11,8 @@
     "manageProfile": "Quản lý hồ sơ",
     "changePassword": "Đổi mật khẩu",
     "emailVerificationHeading": "Email và xác minh",
-    "readingRemindersHeading": "Quản lý lịch nhắc đọc sách",
-    "readingRemindersDescription": "Điều chỉnh lịch đọc và các thông báo nhắc nhở cho bé.",
+    "readingRemindersHeading": "Lịch nhắc đọc",
+    "readingRemindersDescription": "Hẹn giờ nhắc bé đọc.",
     "loadingAria": "Đang tải cài đặt tài khoản",
     "loadErrorBody": "ViRead chưa thể tải dữ liệu tài khoản. Ba mẹ vui lòng thử tải lại trang hoặc đăng nhập lại.",
     "notUpdated": "Chưa cập nhật",
@@ -20,8 +20,8 @@
     "emailStatusPending": "Đang chờ xác nhận email mới",
     "emailVerified": "Đã xác minh",
     "emailUnverified": "Chưa xác minh",
-    "emailPendingBody": "Yêu cầu đổi email đang chờ xác minh. Email hiện tại vẫn là địa chỉ đã được xác nhận trước đó.",
-    "emailDefaultBody": "Để đổi email hoặc gửi lại email xác minh, hãy sử dụng chức năng hiện có trong hồ sơ phụ huynh.",
+    "emailPendingBody": "Email cũ vẫn có hiệu lực trong lúc chờ xác minh email mới.",
+    "emailDefaultBody": "Mở hồ sơ để đổi email hoặc gửi lại email xác minh.",
     "openParentProfile": "Mở hồ sơ phụ huynh"
   },
   "password": {
@@ -41,7 +41,7 @@
   },
   "language": {
     "heading": "Ngôn ngữ hiển thị",
-    "description": "Chọn ngôn ngữ cho giao diện điều hướng và cài đặt. Nội dung sách tiếng Việt vẫn được giữ nguyên.",
-    "learningContentNote": "Ngôn ngữ này dùng cho giao diện. Sách và giọng đọc vẫn bằng tiếng Việt."
+    "description": "Chọn ngôn ngữ giao diện.",
+    "learningContentNote": "Sách, nhận diện trang và giọng nói, cùng giọng đọc mẫu vẫn dùng tiếng Việt."
   }
 }

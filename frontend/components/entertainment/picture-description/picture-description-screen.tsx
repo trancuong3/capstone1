@@ -2494,7 +2494,7 @@ export function PictureDescriptionScreen({
                         className="inline-flex items-center gap-1 rounded-full bg-sky/50 px-2.5 py-1 text-xs font-extrabold text-ink"
                         key={chip.id}
                       >
-                        <span className="inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-white">
+                        <span className="inline-flex size-4 items-center justify-center rounded-full bg-primary text-xs text-white">
                           {chip.badge}
                         </span>
                         {t(chip.textKey)}
@@ -2532,7 +2532,7 @@ export function PictureDescriptionScreen({
               <ol className="grid grid-cols-3 gap-1.5 sm:gap-2">
                 {STORYTELLING_STEPS.map((item) => (
                   <li
-                    className="rounded-control bg-white/90 p-2 text-[11px] leading-tight shadow-2xs sm:p-2.5 sm:text-xs sm:leading-normal"
+                    className="rounded-control bg-white/90 p-2 text-xs leading-tight shadow-2xs sm:p-2.5 sm:text-xs sm:leading-normal"
                     key={item.step}
                   >
                     <span className="font-extrabold text-primary">

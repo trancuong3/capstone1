@@ -412,7 +412,7 @@ export function SessionDetailScreen({
                       </p>
                       {answerStatusLabel ? (
                         <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold leading-tight ${answerBadgeClass}`}
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-bold leading-tight ${answerBadgeClass}`}
                         >
                           {answerStatusLabel}
                         </span>
@@ -639,9 +639,7 @@ export function SessionDetailScreen({
                   .join(" ");
                 return (
                   <div className={cellBorders} key={label}>
-                    <dt className="text-[11px] font-bold text-muted">
-                      {label}
-                    </dt>
+                    <dt className="text-xs font-bold text-muted">{label}</dt>
                     <dd
                       className={
                         isMissing

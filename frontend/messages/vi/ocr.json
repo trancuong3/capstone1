@@ -1,7 +1,7 @@
 {
   "scanner": {
     "title": "Quét trang sách",
-    "subtitle": "Chụp hoặc tải lên trang sách rõ nét để nhận diện chữ tiếng Việt.",
+    "subtitle": "Chụp hoặc tải ảnh trang sách rõ nét.",
     "selectImage": "Chọn ảnh trang sách",
     "processing": "Đang nhận diện văn bản…",
     "matchPage": "Đối chiếu trang sách",

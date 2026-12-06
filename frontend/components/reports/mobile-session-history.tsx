@@ -50,7 +50,7 @@ export function MobileSessionHistory({
             grade: child.grade,
           })}
         </span>
-        <h1 className="book-title text-[26px] leading-tight text-ink">
+        <h1 className="book-title text-heading leading-tight text-ink">
           {t("sessions.title")}
         </h1>
         <p className="text-sm leading-relaxed text-muted">

@@ -229,6 +229,10 @@ async function installMockApi(page: Page) {
       );
       return;
     }
+    if (p === `/vocabulary/children/${CHILD_ID}/notebook`) {
+      await route.fulfill(json({ child_id: CHILD_ID, total: 0, items: [] }));
+      return;
+    }
     if (p.includes("/learning/children/") && p.endsWith("/parent-analytics")) {
       await route.fulfill(
         json({
@@ -682,8 +686,11 @@ async function installMockApi(page: Page) {
           practiced_words: 20,
           spoken_words: ["Bé", "mèo", "khóe"],
           transcripts: ["Bé mèo nhỏ đang đọc sách"],
-          correct_words: ["Bé", "mèo"],
-          mispronounced_words: ["khỏe"],
+          correct_words:
+            "Bé mèo nhỏ ra vườn vào sáng sớm và gặp một chú chim non đang hót trên cành".split(
+              " ",
+            ),
+          mispronounced_words: ["cây", "khỏe"],
           skipped_words: [],
           score: 90,
           assessment: {
@@ -752,6 +759,31 @@ async function installMockApi(page: Page) {
           min_grade: 1,
           max_grade: 3,
           lifecycle_status: "ACTIVE",
+        }),
+      );
+      return;
+    }
+
+    if (
+      p ===
+      `/fluency/children/${CHILD_ID}/sessions/${SESSION_ID}/analyze-prosody`
+    ) {
+      await route.fulfill(
+        json({
+          child_id: CHILD_ID,
+          session_id: SESSION_ID,
+          comma_pause_score: 80,
+          period_pause_score: 84,
+          intonation_contour_score: 76,
+          overall_prosody_score: 80,
+          grade_band_verdict: "GOOD",
+          coaching_tip_vi: "Bé nghỉ nhẹ sau dấu phẩy nhé.",
+          clauses: [],
+          median_inter_word_gap_ms: 180,
+          noise_floor_rms: 0,
+          audio_analyzed: false,
+          model_version: "fixture",
+          persisted: false,
         }),
       );
       return;
@@ -1793,10 +1825,10 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
     await context.close();
   });
 
-  test("Parent screens (Entertainment, Reading Management, Progress, Session Report) are compact & aligned", async ({
+  test("Parent screens keep their layout with larger text", async ({
     browser,
   }, testInfo) => {
-    test.setTimeout(120_000);
+    test.setTimeout(180_000);
     const isDesktop = testInfo.project.name === "desktop-chromium";
     const context = await browser.newContext({
       viewport: isDesktop
@@ -1826,7 +1858,9 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
         els.map((el) => {
           const r = el.getBoundingClientRect();
           const style = window.getComputedStyle(el);
-          const btn = el.querySelector("a")!.getBoundingClientRect();
+          const btn = el
+            .querySelector('[data-testid^="quick-play-"]')!
+            .getBoundingClientRect();
           return {
             y: r.y,
             h: r.height,
@@ -1895,7 +1929,7 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
       const reportsHeight = await page.evaluate(
         () => document.documentElement.scrollHeight,
       );
-      expect(reportsHeight).toBeLessThanOrEqual(2000);
+      expect(reportsHeight).toBeLessThanOrEqual(2150);
     }
 
     // 4. /sessions/[id] — compact post-reading detail with single ReadingAssessmentSummary & compact details buttons
@@ -1919,15 +1953,19 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
       .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
     expect(detailOtherBtnHeights.length).toBeGreaterThanOrEqual(2);
     for (const h of detailOtherBtnHeights) {
-      expect(h).toBeLessThanOrEqual(38);
+      if (isDesktop) expect(h).toBeLessThanOrEqual(38);
+      else expect(h).toBeGreaterThanOrEqual(44);
     }
     await assertNoHorizontalOverflow(page);
 
-    // 5. /sessions/[id]/report — aligned post-reading standalone report & consistent 36px delete buttons
+    // 5. /sessions/[id]/report — aligned report controls with room for touch on mobile
     await page.goto(`/sessions/${SESSION_ID}/report`, {
       waitUntil: "networkidle",
     });
     await expect(page.getByTestId("standalone-session-report")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Báo cáo đọc", level: 1 }),
+    ).toHaveCSS("font-size", isDesktop ? "36px" : "30px");
     await expect(
       page.getByRole("region", { name: "Kết quả lượt đầu và luyện lại" }),
     ).toHaveCount(1);
@@ -1941,7 +1979,8 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
       .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
     expect(standaloneDeleteHeights).toHaveLength(2);
     for (const h of standaloneDeleteHeights) {
-      expect(h).toBeLessThanOrEqual(38);
+      if (isDesktop) expect(h).toBeLessThanOrEqual(38);
+      else expect(h).toBeGreaterThanOrEqual(44);
     }
     await assertNoHorizontalOverflow(page);
 
@@ -1953,11 +1992,35 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
       page.getByTestId("practice-difficult-words-banner"),
     ).toBeVisible();
     await expect(
+      page.getByRole("heading", { name: "Buổi đọc đã hoàn thành" }),
+    ).toHaveCSS("font-size", isDesktop ? "36px" : "30px");
+    await expect(page.getByText("90%", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("practice-difficult-words-cta")).toHaveCSS(
+      "font-size",
+      "16px",
+    );
+    await expect(
       page.getByTestId("session-primary-reading-report"),
     ).toBeVisible();
     await expect(
       page.getByRole("region", { name: "Kết quả lượt đầu và luyện lại" }),
     ).toHaveCount(1);
+    if (process.env.PARENT_UI_SCREENSHOTS === "1") {
+      await page.screenshot({
+        path: testInfo.outputPath("reading-complete.png"),
+      });
+    }
+    const transcript = page.locator("details").filter({
+      has: page.getByText("Lời bé đọc", { exact: true }),
+    });
+    const words = transcript.getByText("Bé mèo khỏe", {
+      exact: true,
+    });
+    await expect(words).toBeHidden();
+    await transcript.locator("summary").click();
+    await expect(words).toBeVisible();
+    await expect(words).toHaveCSS("font-size", "18px");
+    await transcript.locator("summary").click();
     await assertNoHorizontalOverflow(page);
     if (isDesktop) {
       const kpiIconsY = await page
@@ -1969,6 +2032,16 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
       for (let i = 1; i < kpiIconsY.length; i++) {
         expect(Math.abs(kpiIconsY[i] - kpiIconsY[0])).toBeLessThanOrEqual(2);
       }
+    }
+
+    if (!isDesktop) {
+      await page.setViewportSize({ width: 320, height: 720 });
+      await assertNoHorizontalOverflow(page);
+      await page.goto("/dashboard", { waitUntil: "networkidle" });
+      await expect(
+        page.getByTestId("mobile-bottom-nav").getByText("Tổng quan"),
+      ).toHaveCSS("font-size", "14px");
+      await assertNoHorizontalOverflow(page);
     }
 
     expect(consoleErrors).toEqual([]);

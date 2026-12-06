@@ -87,7 +87,7 @@ describe("Saved reading progress UI", () => {
     expect(screen.getByText(/Kỳ: 2026-09-02 → 2026-10-01/)).toBeInTheDocument();
     expect(screen.getByLabelText("Kỳ báo cáo đã lưu")).toHaveValue("latest");
     expect(
-      screen.getByText(/không tự tính lại sau mỗi buổi đọc/),
+      screen.getByText(/Báo cáo không đổi sau từng buổi/),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Lịch sử đọc" })).toHaveAttribute(
       "href",

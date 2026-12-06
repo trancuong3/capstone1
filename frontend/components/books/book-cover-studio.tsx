@@ -497,7 +497,7 @@ export function BookCoverStudio({
               />
             )}
           </div>
-          <p className="text-center text-[11px] font-medium text-muted">
+          <p className="text-center text-caption font-medium text-muted">
             {isInitialLoading
               ? "Đang tải trạng thái ảnh bìa…"
               : stagedFile
@@ -628,7 +628,7 @@ export function BookCoverStudio({
 
               {cropPreset === "CUSTOM" ? (
                 <div className="grid gap-2 sm:grid-cols-3">
-                  <label className="flex min-h-11 flex-col justify-center gap-1 text-[11px] font-semibold text-ink">
+                  <label className="flex min-h-11 flex-col justify-center gap-1 text-caption font-semibold text-ink">
                     Dịch ngang ({Math.round(customCrop.crop_x * 100)}%)
                     <input
                       aria-label="Vị trí cắt ngang"
@@ -643,7 +643,7 @@ export function BookCoverStudio({
                       value={Math.round(customCrop.crop_x * 100)}
                     />
                   </label>
-                  <label className="flex min-h-11 flex-col justify-center gap-1 text-[11px] font-semibold text-ink">
+                  <label className="flex min-h-11 flex-col justify-center gap-1 text-caption font-semibold text-ink">
                     Dịch dọc ({Math.round(customCrop.crop_y * 100)}%)
                     <input
                       aria-label="Vị trí cắt dọc"
@@ -658,7 +658,7 @@ export function BookCoverStudio({
                       value={Math.round(customCrop.crop_y * 100)}
                     />
                   </label>
-                  <label className="flex min-h-11 flex-col justify-center gap-1 text-[11px] font-semibold text-ink">
+                  <label className="flex min-h-11 flex-col justify-center gap-1 text-caption font-semibold text-ink">
                     Kích thước khung ({Math.round(customCrop.crop_w * 100)}%)
                     <input
                       aria-label="Kích thước khung cắt"
@@ -732,7 +732,7 @@ export function BookCoverStudio({
                 Tạo bìa bằng AI (miễn phí 0 VND)
               </p>
               {summary ? (
-                <span className="text-[11px] font-semibold text-muted">
+                <span className="text-caption font-semibold text-muted">
                   {summary.ai_image_provider_available
                     ? `Nhà cung cấp: ${summary.ai_image_provider_name ?? "AI"}`
                     : "Chưa cấu hình nhà cung cấp tạo ảnh AI"}
@@ -774,7 +774,7 @@ export function BookCoverStudio({
               />
             ) : null}
             {summary && !summary.ai_image_provider_available ? (
-              <p className="text-[11px] text-muted">
+              <p className="text-caption text-muted">
                 {summary.ai_image_provider_message_vi}
               </p>
             ) : null}

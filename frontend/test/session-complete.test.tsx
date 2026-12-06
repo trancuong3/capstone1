@@ -49,7 +49,7 @@ describe("SessionComplete component", () => {
     expect(screen.getByTestId("spoken-words-container")).toBeInTheDocument();
     expect(
       screen.getByRole("heading", {
-        name: "Kết quả nhận diện giọng đọc của bé",
+        name: "Từ bé đã đọc",
       }),
     ).toBeInTheDocument();
     expect(screen.getByText("3 từ nhận diện")).toBeInTheDocument();
@@ -236,9 +236,7 @@ describe("SessionComplete component", () => {
       );
 
       expect(
-        await screen.findByText(
-          "Buổi đọc này chưa có báo cáo đối chiếu được lưu.",
-        ),
+        await screen.findByText("Chưa có báo cáo cho buổi đọc này."),
       ).toBeInTheDocument();
       expect(
         screen.getAllByRole("region", {
@@ -281,7 +279,7 @@ describe("SessionComplete component", () => {
     expect(screen.queryByText("từ-25")).not.toBeInTheDocument();
 
     const wordsNav = screen.getByRole("navigation", {
-      name: "Kết quả nhận diện giọng đọc của bé",
+      name: "Từ bé đã đọc",
     });
     await user.click(
       Array.from(wordsNav.querySelectorAll("button")).find((b) =>
@@ -295,7 +293,7 @@ describe("SessionComplete component", () => {
     expect(screen.getByText(/Câu bé đọc số 5/)).toBeInTheDocument();
     expect(screen.queryByText(/Câu bé đọc số 6/)).not.toBeInTheDocument();
     const transcriptsNav = screen.getByRole("navigation", {
-      name: "Câu nhận diện từ microphone:",
+      name: "Câu đã nghe",
     });
     await user.click(
       Array.from(transcriptsNav.querySelectorAll("button")).find((b) =>

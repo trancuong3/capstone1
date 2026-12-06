@@ -128,7 +128,7 @@ describe("AccountSettingsScreen", () => {
       screen.getByRole("heading", { name: "Ngôn ngữ hiển thị" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Sách và giọng đọc vẫn bằng tiếng Việt/),
+      screen.getByText(/Sách.*giọng đọc mẫu vẫn dùng tiếng Việt/),
     ).toBeInTheDocument();
 
     const trigger = screen.getByRole("button", {

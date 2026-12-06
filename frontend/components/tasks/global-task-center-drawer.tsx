@@ -265,6 +265,7 @@ export function GlobalTaskCenterDrawer() {
           "flex w-full flex-col bg-white shadow-2xl outline-none",
           "max-h-[82dvh] rounded-t-2xl border-t border-border",
           "sm:h-dvh sm:max-h-dvh sm:w-[min(28rem,100vw)] sm:rounded-none sm:border-s sm:border-t-0",
+          !isAdminPortal && "parent-typography",
         )}
         data-portal={actorRole}
         data-testid="global-task-center-panel"
@@ -284,7 +285,10 @@ export function GlobalTaskCenterDrawer() {
         <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3.5 sm:px-5">
           <div className="min-w-0 space-y-1">
             <span
-              className="inline-flex items-center gap-1 rounded-full border border-primary/20 bg-sky/75 px-2 py-0.5 text-[11px] font-bold text-primary-hover"
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full border border-primary/20 bg-sky/75 px-2 py-0.5 font-bold text-primary-hover",
+                isAdminPortal ? "text-[11px]" : "text-xs",
+              )}
               data-testid="task-center-scope-badge"
             >
               <ShieldCheck aria-hidden="true" className="size-3 shrink-0" />

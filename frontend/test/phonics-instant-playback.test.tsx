@@ -1057,7 +1057,7 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
     });
   });
 
-  it("ReadingScreen does not drop explicit phonics click during in-flight listeningStopRef, uses non-blocking drain, and prefetches in parallel", async () => {
+  it("ReadingScreen starts explicit phonics in under a second during a stalled mic handoff", async () => {
     const activePage = makePage(["Nắng", "vàng", "chiếu", "nhẹ."], 1);
     servicesHook.mockReturnValue(createReadingServices(activePage));
 
@@ -1116,29 +1116,39 @@ describe("Instant Vietnamese Phonics Spelling Playback", () => {
       name: /Dừng nhận diện giọng nói/i,
     });
 
-    // Tap a word on the page -> starts playAssistantAudio -> stopListeningAndTranscribe sets listeningStopRef.current
-    // in-flight awaiting slow speechRecorder.stop() (while controls remain enabled!)
-    fireEvent.click(screen.getByRole("button", { name: "vàng" }));
+    vi.useFakeTimers();
+    const onAudioStart = vi.fn();
+    speechPlayerMock.playPhonicsLesson.mockImplementation(
+      async (plan, opts) => {
+        onAudioStart(plan.focusSyllable);
+        opts?.onPlay?.(1);
+      },
+    );
 
-    // Immediately click "Nghe đánh vần" while listeningStopRef is STILL in-flight!
-    // Must NOT drop the click, must kick off prefetchPhonics in parallel, and must play phonics!
-    const callsBeforeClick = speechPlayerMock.prefetchPhonics.mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "Nghe đánh vần" }));
+    // The sample begins stopping the recorder, and neither recorder nor
+    // recognizer acknowledges the stop before the explicit spelling request.
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "vàng" })),
+    );
+    expect(speechRecorderMock.stop).toHaveBeenCalled();
+    expect(
+      speechPlayerMock.prefetchPhonics.mock.calls.some(
+        ([plan]) => plan.focusSyllable === "vàng",
+      ),
+    ).toBe(true);
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "Nghe đánh vần" })),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(800));
+    expect(onAudioStart).toHaveBeenCalledExactlyOnceWith("vàng");
+    expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+      retainStream: false,
+    });
 
-    // Resolve the slow recorder stop shortly after (well within the 150ms race window)
-    setTimeout(() => {
+    await act(async () => {
       speechRecorderMock.isRecording = false;
       resolveSlowStop?.(new Blob(["wav"], { type: "audio/webm" }));
-    }, 30);
-
-    await waitFor(
-      () => {
-        expect(
-          speechPlayerMock.prefetchPhonics.mock.calls.length,
-        ).toBeGreaterThan(callsBeforeClick);
-        expect(speechPlayerMock.playPhonicsLesson).toHaveBeenCalledTimes(1);
-      },
-      { timeout: 5000 },
-    );
+    });
+    expect(onAudioStart).toHaveBeenCalledTimes(1);
   });
 });

@@ -156,9 +156,7 @@ describe("DashboardScreen with real API adapters", () => {
     expect(firstProfile).toHaveAttribute("aria-pressed", "true");
     expect(routerPushMock).not.toHaveBeenCalled();
     expect(
-      screen.getByText(
-        `Mở tủ sách và chọn một cuốn cho ${childFixture.alias}.`,
-      ),
+      screen.getByText(`Chọn sách cho ${childFixture.alias}.`),
     ).toBeInTheDocument();
 
     await user.click(secondProfile);
@@ -167,7 +165,7 @@ describe("DashboardScreen with real API adapters", () => {
     expect(screen.getAllByRole("button", { pressed: true })).toHaveLength(1);
     expect(routerPushMock).not.toHaveBeenCalled();
     expect(
-      screen.getByText(`Mở tủ sách và chọn một cuốn cho ${secondChild.alias}.`),
+      screen.getByText(`Chọn sách cho ${secondChild.alias}.`),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Quét sách" }));
@@ -194,12 +192,10 @@ describe("DashboardScreen with real API adapters", () => {
 
     await user.click(screen.getByRole("button", { name: "Quét sách" }));
     expect(
-      screen.getByText(
-        "Vui lòng chọn hồ sơ trẻ trước khi bắt đầu đọc hoặc chơi.",
-      ),
+      screen.getByText("Chọn hồ sơ bé trước khi đọc hoặc chơi."),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Chọn hồ sơ của bé để mở tủ sách riêng."),
+      screen.getByText("Chọn hồ sơ để mở tủ sách của bé."),
     ).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Chọn bé" })).toHaveClass(
       "family-profiles-prompt",
@@ -213,9 +209,7 @@ describe("DashboardScreen with real API adapters", () => {
     );
     expect(routerPushMock).not.toHaveBeenCalled();
     expect(
-      screen.getByText(
-        "Vui lòng chọn hồ sơ trẻ trước khi bắt đầu đọc hoặc chơi.",
-      ),
+      screen.getByText("Chọn hồ sơ bé trước khi đọc hoặc chơi."),
     ).toBeInTheDocument();
   });
 
@@ -225,7 +219,9 @@ describe("DashboardScreen with real API adapters", () => {
     );
     renderDashboard();
     expect(
-      await screen.findByText(/Gia đình mình chưa có hồ sơ bé/),
+      await screen.findByText(
+        /Tạo hồ sơ để bé có tủ sách và lịch sử đọc riêng/,
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Tạo hồ sơ đầu tiên" }),
@@ -251,7 +247,7 @@ describe("DashboardScreen with real API adapters", () => {
       name: "Góc đọc gia đình",
     });
     expect(
-      await screen.findByText(/Hồ sơ đã thay đổi hoặc không còn khả dụng/),
+      await screen.findByText(/Hồ sơ đã thay đổi. Hãy chọn lại/),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", {
@@ -429,9 +425,7 @@ describe("DashboardScreen with real API adapters", () => {
     const child6Btn = screen.getByRole("button", { name: "Bé số 6, lớp 1" });
     await user.click(child6Btn);
     expect(child6Btn).toHaveAttribute("aria-pressed", "true");
-    expect(
-      screen.getByText("Mở tủ sách và chọn một cuốn cho Bé số 6."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Chọn sách cho Bé số 6.")).toBeInTheDocument();
 
     // Navigate to page 3 -> shows children 9..10 and does not snap back to page 2
     await user.click(within(pagination).getByRole("button", { name: /Tiếp/ }));

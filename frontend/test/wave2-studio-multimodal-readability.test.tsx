@@ -179,7 +179,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
     const bridge = screen.getByTestId("multimodal-bridge-panel");
     expect(bridge).toBeInTheDocument();
     const pictureLink = screen.getByRole("link", {
-      name: /Tả tranh trang sách/i,
+      name: /Tả tranh/i,
     });
     expect(pictureLink.getAttribute("href")).toContain(
       "/entertainment/picture-description?",

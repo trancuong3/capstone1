@@ -406,7 +406,9 @@ describe("real API client", () => {
     }
   });
 
-  it.each([502, 504, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530])(
+  it.each([
+    502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530,
+  ])(
     "retries idempotent GET once on Cloudflare/Render status %i and recovers",
     async (status) => {
       vi.useFakeTimers();
@@ -437,7 +439,7 @@ describe("real API client", () => {
   );
 
   it.each([401, 403, 404, 422, 429, 503])(
-    "does not retry idempotent GET on HTTP %i",
+    "does not retry idempotent GET on structured HTTP %i responses",
     async (status) => {
       fetchMock.mockResolvedValueOnce(
         Response.json({ detail: `status ${status}` }, { status }),

@@ -980,7 +980,7 @@ export function ReadingVoiceSettings({
             {hasRealReadingSessionLock ||
             !isBrowserOnline ||
             isAndroidNativeSpeechAvailable() ? (
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold">
                 {hasRealReadingSessionLock ? (
                   <span
                     data-testid="session-voice-lock-badge"
@@ -1250,7 +1250,7 @@ export function ReadingVoiceSettings({
                             <span>{voiceTitle(voice)}</span>
                             {isCachedOffline ? (
                               <span
-                                className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
+                                className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800"
                                 data-testid={`voice-wifi-ready-badge-${voice.voice_id}`}
                               >
                                 {t("settings.wifiReadyBadge")}
@@ -1343,7 +1343,7 @@ export function ReadingVoiceSettings({
             {voiceHealth ? (
               <div
                 data-testid="voice-health-status-pills"
-                className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold"
+                className="flex flex-wrap items-center gap-1.5 text-xs font-semibold"
               >
                 {voiceHealth.elevenlabs?.tts_configured ||
                 voiceHealth.elevenlabs?.stt_configured ? (
@@ -1391,7 +1391,7 @@ export function ReadingVoiceSettings({
                   voiceHealth.local.available && voiceHealth.local.tts_ready
                 ) ? (
                   <p
-                    className="w-full rounded-control border border-sky-200 bg-sky-50/75 px-2.5 py-1.5 text-[11px] leading-relaxed text-sky-950"
+                    className="w-full rounded-control border border-sky-200 bg-sky-50/75 px-2.5 py-1.5 text-xs leading-relaxed text-sky-950"
                     data-testid="voice-settings-offline-wasm-note"
                   >
                     {t("settings.offlineWasmVoiceNote")}
@@ -1529,7 +1529,7 @@ export function ReadingVoiceSettings({
                 {!voiceHealth ||
                 (!voiceHealth.google.stt_configured &&
                   !voiceHealth.google.tts_configured) ? (
-                  <p className="text-[11px] leading-relaxed text-muted">
+                  <p className="text-xs leading-relaxed text-muted">
                     {t("settings.missingGoogleKeyHint")}
                   </p>
                 ) : null}

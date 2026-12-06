@@ -148,7 +148,7 @@ test("Parent empty catalog and detail route require a selected child", async ({
     /\/dashboard\?focus=child-selection&reason=missing$/,
   );
   await expect(
-    page.getByText("Vui lòng chọn hồ sơ trẻ trước khi bắt đầu đọc hoặc chơi."),
+    page.getByText("Chọn hồ sơ bé trước khi đọc hoặc chơi."),
   ).toBeVisible();
   expect(api.unexpected).toEqual([]);
 });
