@@ -391,7 +391,8 @@ describe("parent karaoke library with real guards and HTTP adapters", () => {
 });
 
 describe("parent karaoke playback", () => {
-  it("switches a reviewed guide without leaving the previous audio running", async () => {
+  it("switches between a reviewed guide and the backing track, using the backing for scoring", async () => {
+    vi.stubGlobal("SpeechRecognition", class {});
     const guide = "https://media.example.test/guide.mp3";
     fetchMock.mockImplementation(async (input) =>
       new URL(String(input)).pathname.endsWith("/playback")
@@ -413,8 +414,15 @@ describe("parent karaoke playback", () => {
     fireEvent.click(choice);
     await waitFor(() => expect(audios.at(-1)?.src).toBe(guide));
     expect(first.pause).toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Bé tự hát" }));
+    const guidePlayer = audios.at(-1)!;
+    fireEvent.click(screen.getByRole("button", { name: "Hát có chấm điểm" }));
     await waitFor(() => expect(audios.at(-1)?.src).toBe(playback().audio_url));
+    expect(guidePlayer.pause).toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Hát có chấm điểm" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await screen.findByRole("button", { name: /Bật nhạc đệm qua loa/ });
+    expect(audios.at(-1)?.play).not.toHaveBeenCalled();
   });
   it("waits for explicit play, follows native time, shows end/replay", async () => {
     render(

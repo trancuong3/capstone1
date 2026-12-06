@@ -8,6 +8,7 @@ class StageAudio extends EventTarget {
   src = "";
   preload = "";
   volume = 1;
+  muted = false;
   currentTime = 0;
   duration = 20;
   paused = true;
@@ -47,9 +48,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-function stage() {
+function stage(audioRole?: "VOCAL_GUIDE" | "INSTRUMENTAL" | null) {
   const source = {
     ...previewDetail(),
+    audio_role: audioRole,
     lyrics: syllableLyrics(),
     author:
       "Alexander Blu · CC BY 4.0 https://creativecommons.org/licenses/by/4.0/",
@@ -357,9 +359,9 @@ function finishSong() {
     audio.dispatchEvent(new Event("ended"));
   });
 }
-async function scoredStage() {
+async function scoredStage(audioRole?: "INSTRUMENTAL") {
   const recognizers = installRecognition();
-  const view = stage();
+  const view = stage(audioRole);
   clickButton("Hát có chấm điểm");
   clickButton("Bắt đầu hát");
   const probe = recognizers[0];
@@ -377,6 +379,44 @@ async function scoredStage() {
 }
 
 describe("child karaoke microphone lifecycle", () => {
+  it.each(["VOCAL_GUIDE", null] as const)(
+    "keeps a %s recording out of microphone scoring and restores it for free singing",
+    async (audioRole) => {
+      const recognizers = installRecognition();
+      stage(audioRole);
+      const audio = audios[0];
+      expect(audio.muted).toBe(false);
+      clickButton("Hát có chấm điểm");
+      const speaker = screen.queryByRole("button", {
+        name: /Bật nhạc đệm qua loa/,
+      });
+      if (speaker) fireEvent.click(speaker);
+      expect(audio.muted).toBe(true);
+
+      fireEvent.click(screen.getByTestId("karaoke-autopilot-toggle"));
+      await act(async () => {});
+      expect(audio.muted).toBe(true);
+
+      clickButton("Bắt đầu hát");
+      await act(async () => recognizers[0].onstart?.());
+      await finishPreparation();
+      expect(audio.play).toHaveBeenCalledOnce();
+      expect(audio.muted).toBe(true);
+      act(() => {
+        audio.currentTime = 1.5;
+        audio.dispatchEvent(new Event("timeupdate"));
+      });
+      expect(screen.getByTestId("karaoke-active-line")).toHaveTextContent("Bé");
+
+      clickButton("Gõ nhịp theo bài hát");
+      expect(audio.muted).toBe(false);
+      clickButton("Hát cả bài");
+      expect(audio.muted).toBe(true);
+      clickButton("Hát tự do");
+      expect(audio.muted).toBe(false);
+    },
+  );
+
   it("waits for permission before playback and lets the child sing freely after denial", async () => {
     const recognizers = installRecognition();
     stage();
@@ -526,7 +566,7 @@ describe("child karaoke microphone lifecycle", () => {
   });
 
   it("marks the exact live words, isolates speaker backing and preserves the song score after practice", async () => {
-    const { capture, recognizers } = await scoredStage();
+    const { capture, recognizers } = await scoredStage("INSTRUMENTAL");
     expect(audios[0]).toHaveProperty("muted", true);
     const headphones = screen.getByRole("checkbox", { name: /tai nghe/ });
     fireEvent.click(headphones);
