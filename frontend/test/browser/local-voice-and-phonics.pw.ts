@@ -562,16 +562,22 @@ for (const flow of ["reading", "difficult-words"] as const) {
       await page.getByRole("button", { name: "mốt", exact: true }).click();
     }
     const card = page.getByTestId("phonics-lesson-card");
-    const spell = card.getByRole("button", { name: /Nghe đánh vần/ });
+    const spellTrigger = (flow === "reading" ? page : card).getByRole(
+      "button",
+      { name: "Nghe đánh vần", exact: true },
+    );
+    await expect(spellTrigger).toBeEnabled();
     const beforePhonics = (await readPlayback(page)).audioStarts;
-    await spell.click();
+    await spellTrigger.click();
     await expect
       .poll(async () => (await readPlayback(page)).audioStarts - beforePhonics)
       .toBeGreaterThanOrEqual(4);
     await expect(
       page.getByText(/Giọng đánh vần đã khóa đang tạm bận/),
     ).toHaveCount(0);
-    await expect(spell).toBeEnabled();
+    await expect(
+      card.getByRole("button", { name: /Nghe đánh vần/ }),
+    ).toBeEnabled();
     expect((await readPlayback(page)).browserCalls).toBe(0);
   });
 }
