@@ -211,6 +211,7 @@
       "practiceModeGroupAria": "Gesangs-Übungsmodus",
       "headphoneRecommendation": "Kopfhörer werden für die genaueste Tonhöhen- und Rhythmusbewertung empfohlen!",
       "speakerFilterHint": "Bei Lautsprecherwiedergabe ist die intelligente Rückkopplungsfilterung aktiv.",
+      "scoringWithoutBacking": "Die Aufnahme ist für diese Wertung stummgeschaltet. Singe nach dem Text auf dem Bildschirm.",
       "speakerBackingOn": "Lautsprecher-Begleitung an",
       "speakerBackingOff": "Begleitung über Lautsprecher abspielen (gefiltert)",
       "unsupportedScoringWithRhythmHint": "Dieser Browser unterstützt freies Singen und Rhythmus-Tippen. Für Mikrofonwertung bitte einen Browser mit Spracherkennung nutzen.",

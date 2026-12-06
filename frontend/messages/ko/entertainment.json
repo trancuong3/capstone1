@@ -211,6 +211,7 @@
       "practiceModeGroupAria": "노래 연습 방식",
       "headphoneRecommendation": "음정과 리듬을 가장 정확하게 채점하려면 이어폰 또는 헤드폰 착용을 권장해요!",
       "speakerFilterHint": "스피커 사용 시 스마트 스피커 잡음 필터링이 작동합니다.",
+      "scoringWithoutBacking": "이번 채점에서는 녹음 음원이 음소거돼요. 화면에 나오는 가사를 따라 불러 보세요.",
       "speakerBackingOn": "스피커 반주 켜짐",
       "speakerBackingOff": "스피커로 반주 켜기 (잡음 필터링)",
       "unsupportedScoringWithRhythmHint": "이 브라우저는 자유 부르기와 리듬 탭을 지원해요. 마이크 채점을 사용하려면 음성 인식을 지원하는 브라우저로 열어주세요.",

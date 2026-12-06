@@ -211,6 +211,7 @@
       "practiceModeGroupAria": "练唱模式",
       "headphoneRecommendation": "建议佩戴耳机，以获得最准确的音高与节奏评分！",
       "speakerFilterHint": "使用外放扬声器时，已开启智能防回声过滤。",
+      "scoringWithoutBacking": "本次评分已将录音静音。请跟着屏幕上的歌词唱。",
       "speakerBackingOn": "扬声器伴奏已开启",
       "speakerBackingOff": "开启扬声器伴奏（智能降噪）",
       "unsupportedScoringWithRhythmHint": "当前浏览器支持自由欢唱与节拍敲击。如需麦克风评分，请使用支持语音识别的浏览器打开。",

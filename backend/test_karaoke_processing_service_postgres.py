@@ -189,6 +189,7 @@ class ProcessingServicePostgresTests(unittest.IsolatedAsyncioTestCase):
         cloned_ref = await self.proc.preview_reference(self.admin, self.song_id)
         self.assertIn(source, cloned_ref.reference_audio_url)
         playback = await self.service.playback(self.parent, self.song_id, self.child)
+        self.assertEqual(playback.audio_role, "INSTRUMENTAL")
         self.assertNotIn("reference_audio_url", playback.model_dump())
         self.assertNotIn("processing_review", playback.model_dump())
 

@@ -211,6 +211,7 @@
       "practiceModeGroupAria": "Mode d'entraînement vocal",
       "headphoneRecommendation": "Le casque est recommandé pour évaluer la justesse et le rythme avec précision !",
       "speakerFilterHint": "Avec haut-parleurs, le filtrage intelligent du retour sonore est activé.",
+      "scoringWithoutBacking": "L’enregistrement est coupé pendant cette séance de notation. Suis les paroles à l’écran en chantant.",
       "speakerBackingOn": "Accompagnement haut-parleur activé",
       "speakerBackingOff": "Diffuser la musique sur haut-parleur (filtrée)",
       "unsupportedScoringWithRhythmHint": "Ce navigateur prend en charge le chant libre et le mode Rythme. Pour la notation au micro, utilise un navigateur compatible.",

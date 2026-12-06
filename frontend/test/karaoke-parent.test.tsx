@@ -391,7 +391,8 @@ describe("parent karaoke library with real guards and HTTP adapters", () => {
 });
 
 describe("parent karaoke playback", () => {
-  it("switches a reviewed guide without leaving the previous audio running", async () => {
+  it("switches between a reviewed guide and the backing track, using the backing for scoring", async () => {
+    vi.stubGlobal("SpeechRecognition", class {});
     const guide = "https://media.example.test/guide.mp3";
     fetchMock.mockImplementation(async (input) =>
       new URL(String(input)).pathname.endsWith("/playback")
@@ -409,12 +410,22 @@ describe("parent karaoke playback", () => {
       </Harness>,
     );
     const choice = await screen.findByRole("button", { name: "Nghe hát mẫu" });
+    const backing = playback().audio_url;
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(backing));
     const first = audios.at(-1)!;
     fireEvent.click(choice);
     await waitFor(() => expect(audios.at(-1)?.src).toBe(guide));
     expect(first.pause).toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Bé tự hát" }));
-    await waitFor(() => expect(audios.at(-1)?.src).toBe(playback().audio_url));
+    const guidePlayer = audios.at(-1)!;
+    fireEvent.click(screen.getByRole("button", { name: "Hát có chấm điểm" }));
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(backing));
+    expect(guidePlayer.pause).toHaveBeenCalled();
+    await screen.findByRole("button", {
+      name: "Hát có chấm điểm",
+      pressed: true,
+    });
+    await screen.findByRole("button", { name: /Bật nhạc đệm qua loa/ });
+    expect(audios.at(-1)?.play).not.toHaveBeenCalled();
   });
   it("waits for explicit play, follows native time, shows end/replay", async () => {
     render(

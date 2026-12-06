@@ -211,6 +211,7 @@
       "practiceModeGroupAria": "練習モード",
       "headphoneRecommendation": "音程とリズムを最も正確に採点するため、ヘッドホンの使用をおすすめします！",
       "speakerFilterHint": "スピーカー再生時は、スマートな音漏れフィルタが有効になります。",
+      "scoringWithoutBacking": "この採点では録音の音声がミュートされています。画面に流れる歌詞に合わせて歌いましょう。",
       "speakerBackingOn": "スピーカー伴奏：オン",
       "speakerBackingOff": "スピーカーで伴奏を再生（ノイズ抑制）",
       "unsupportedScoringWithRhythmHint": "このブラウザはフリー歌唱とリズムタップに対応しています。マイク採点を使うには音声認識対応ブラウザで開いてください。",

@@ -211,6 +211,7 @@
       "practiceModeGroupAria": "Modo de práctica vocal",
       "headphoneRecommendation": "¡Se recomiendan auriculares para evaluar el tono y el ritmo con mayor precisión!",
       "speakerFilterHint": "Al usar altavoces, el filtro inteligente de retorno está activado.",
+      "scoringWithoutBacking": "La grabación está silenciada durante esta sesión de puntuación. Sigue la letra en pantalla mientras cantas.",
       "speakerBackingOn": "Acompañamiento por altavoz activado",
       "speakerBackingOff": "Reproducir acompañamiento por altavoz (con filtro)",
       "unsupportedScoringWithRhythmHint": "Este navegador admite canto libre y Marcar el ritmo. Para puntuar con micrófono, ábrelo en uno con reconocimiento de voz.",

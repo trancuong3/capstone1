@@ -170,12 +170,14 @@ function ChildKaraokeSession({
   autoPlay,
   autoScored,
   onReload,
+  onUseScoredBacking,
 }: {
   source: KaraokePlayback;
   child: ChildProfileDTO;
   autoPlay: boolean;
   autoScored: boolean;
   onReload: () => void;
+  onUseScoredBacking?: () => void;
 }) {
   const t = useTranslations("entertainment");
   const practiceService = useMemo(() => createKaraokePracticeService(), []);
@@ -292,6 +294,7 @@ function ChildKaraokeSession({
       onSavePracticeSession={onSavePracticeSession}
       autoPlay={autoPlay}
       autoScored={autoScored}
+      onUseScoredBacking={onUseScoredBacking}
     />
   );
 }
@@ -382,11 +385,15 @@ function PlaybackModes({
   autoScored,
   onReload,
 }: Parameters<typeof ChildKaraokeSession>[0]) {
-  const [guide, setGuide] = useState(false);
-  const active =
+  const [selection, setSelection] = useState<
+    "initial" | "backing" | "guide" | "scored"
+  >("initial");
+  const guide = selection === "guide" && !!source.guide_url;
+  const active: KaraokePlayback =
     guide && source.guide_url
       ? {
           ...source,
+          audio_role: "VOCAL_GUIDE",
           audio_url: source.guide_url,
           duration_ms: source.guide_duration_ms ?? source.duration_ms,
         }
@@ -404,14 +411,14 @@ function PlaybackModes({
               <Button
                 variant="outline"
                 aria-pressed={!guide}
-                onClick={() => setGuide(false)}
+                onClick={() => setSelection("backing")}
               >
                 Bé tự hát
               </Button>
               <Button
                 variant="outline"
                 aria-pressed={guide}
-                onClick={() => setGuide(true)}
+                onClick={() => setSelection("guide")}
               >
                 Nghe hát mẫu
               </Button>
@@ -429,9 +436,17 @@ function PlaybackModes({
         key={`${active.version_id}:${active.audio_url}`}
         source={active}
         child={child}
-        autoPlay={autoPlay}
-        autoScored={!source.audio_role && autoScored}
+        autoPlay={selection === "initial" && autoPlay}
+        autoScored={
+          selection === "scored" ||
+          (selection === "initial" && !source.audio_role && autoScored)
+        }
         onReload={onReload}
+        onUseScoredBacking={
+          guide && source.audio_role === "INSTRUMENTAL"
+            ? () => setSelection("scored")
+            : undefined
+        }
       />
     </>
   );

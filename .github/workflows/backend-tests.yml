@@ -108,6 +108,12 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python -B .github/scripts/prepare_viread_ocr_test_schema.py
 
+      - name: Prepare the locked VietOCR checkpoint
+        timeout-minutes: 8
+        run: |
+          export VIREAD_OCR_MODEL_CACHE_DIR="$RUNNER_TEMP/viread-ocr-models"
+          python ../.github/scripts/prepare_vietocr_ci_weights.py
+          printf 'VIREAD_OCR_MODEL_CACHE_DIR=%s\n' "$VIREAD_OCR_MODEL_CACHE_DIR" >> "$GITHUB_ENV"
       - name: Run backend unit, API and isolated PostgreSQL tests with skip audit
         run: python scripts/run_ci_tests.py
 
@@ -183,6 +189,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --no-cache-dir -r requirements.txt
+      - name: Prepare the locked VietOCR checkpoint
+        timeout-minutes: 8
+        run: |
+          export VIREAD_OCR_MODEL_CACHE_DIR="$RUNNER_TEMP/viread-ocr-models"
+          python ../.github/scripts/prepare_vietocr_ci_weights.py
+          printf 'VIREAD_OCR_MODEL_CACHE_DIR=%s\n' "$VIREAD_OCR_MODEL_CACHE_DIR" >> "$GITHUB_ENV"
       - name: Fail closed unless PaddleOCR, VietOCR and Vietnamese Tesseract pass real fixture gates
         timeout-minutes: 45
         run: python scripts/run_real_ocr_gate.py
