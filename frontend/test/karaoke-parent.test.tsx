@@ -410,17 +410,20 @@ describe("parent karaoke playback", () => {
       </Harness>,
     );
     const choice = await screen.findByRole("button", { name: "Nghe hát mẫu" });
+    const backing = playback().audio_url;
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(backing));
     const first = audios.at(-1)!;
     fireEvent.click(choice);
     await waitFor(() => expect(audios.at(-1)?.src).toBe(guide));
     expect(first.pause).toHaveBeenCalled();
     const guidePlayer = audios.at(-1)!;
     fireEvent.click(screen.getByRole("button", { name: "Hát có chấm điểm" }));
-    await waitFor(() => expect(audios.at(-1)?.src).toBe(playback().audio_url));
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(backing));
     expect(guidePlayer.pause).toHaveBeenCalled();
-    expect(
-      screen.getByRole("button", { name: "Hát có chấm điểm" }),
-    ).toHaveAttribute("aria-pressed", "true");
+    await screen.findByRole("button", {
+      name: "Hát có chấm điểm",
+      pressed: true,
+    });
     await screen.findByRole("button", { name: /Bật nhạc đệm qua loa/ });
     expect(audios.at(-1)?.play).not.toHaveBeenCalled();
   });
