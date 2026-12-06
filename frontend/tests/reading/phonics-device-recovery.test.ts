@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SpeechService } from "@/lib/api/speech-service";
 import type { VoiceStudioService } from "@/lib/api/voice-studio-service";
-import * as wasm from "@/lib/reading/browser-wasm-tts";
 import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
 import {
   lockSessionVoice,
@@ -21,73 +20,34 @@ import {
   resetVoiceEngineStatus,
   setCachedVoiceEngineHealth,
 } from "@/lib/reading/voice-engine-status";
+import { installDeviceTtsFixture } from "./device-tts-fixture";
 
-class Utterance {
-  lang = "";
-  rate = 1;
-  pitch = 1;
-  volume = 1;
-  voice: SpeechSynthesisVoice | null = null;
-  onstart: (() => void) | null = null;
-  onend: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  onboundary: (() => void) | null = null;
-  constructor(readonly text: string) {}
-}
-
-const spoken: Utterance[] = [];
-const browserVoice = {
-  lang: "vi-VN",
-  name: "Microsoft HoaiMy",
-  voiceURI: "offline-vietnamese-female",
-  localService: true,
-  default: false,
-} as SpeechSynthesisVoice;
 let player: TtsPlayback | null = null;
+let device: ReturnType<typeof installDeviceTtsFixture>;
+const serverPhonics = vi.fn<NonNullable<SpeechService["synthesizePhonics"]>>();
 
 beforeEach(() => {
+  vi.useFakeTimers();
   localStorage.clear();
   sessionStorage.clear();
   resetSpeechPreferencesCache();
   resetVoiceLockAndPolicyForTests();
   resetVoiceEngineStatus();
   resetSharedPhonicsCachesForTests();
-  setSpeechPreferences({ voiceId: "local_north_truc_ly", speed: 0.9 });
   setVoicePolicyPreferences({
     providerMode: "local_only",
     allowGoogleTtsFallback: false,
-  });
-  lockSessionVoice("phonics-device-recovery", {
-    voiceId: "local_north_truc_ly",
-    speed: 0.9,
   });
   setCachedVoiceEngineHealth({
     local: { available: false, tts_ready: false, stt_ready: false },
     google: { tts_configured: false, tts_cooldown: false },
   } as never);
-  spoken.length = 0;
-  vi.stubGlobal("SpeechSynthesisUtterance", Utterance);
-  vi.stubGlobal("speechSynthesis", {
-    getVoices: () => [browserVoice],
-    speak: (utterance: Utterance) => {
-      spoken.push(utterance);
-      queueMicrotask(() => {
-        utterance.onstart?.();
-        utterance.onend?.();
-      });
-    },
-    cancel: vi.fn(),
-    pause: vi.fn(),
-    resume: vi.fn(),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    speaking: false,
-    pending: false,
-    paused: false,
-  });
-  vi.spyOn(wasm, "detectBrowserWasmTtsSupport").mockReturnValue({
-    supported: true,
-  } as never);
+  device = installDeviceTtsFixture();
+  serverPhonics.mockReset();
+  player = new TtsPlayback(
+    { synthesizePhonics: serverPhonics } as unknown as SpeechService,
+    {} as VoiceStudioService,
+  );
 });
 
 afterEach(() => {
@@ -95,73 +55,80 @@ afterEach(() => {
   player = null;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("phonics device recovery", () => {
   it.each([
-    ["Mỗi", "local_north_truc_ly"],
-    ["tròn", "local_north_truc_ly"],
-    ["mốt", "local_north_thien_minh"],
+    ["Mỗi", "local_north_truc_ly", "female"],
+    ["tròn", "local_north_truc_ly", "female"],
+    ["mốt", "local_north_thien_minh", "male"],
   ])(
-    "spells and replays every step of %s with %s while WASM is cold",
-    async (word, voiceId) => {
+    "spells and replays every step of %s with device voice %s",
+    async (word, voiceId, gender) => {
       setSpeechPreferences({ voiceId, speed: 0.9 });
-      lockSessionVoice("phonics-device-recovery", {
-        voiceId,
-        forceUpdate: true,
-      });
-      const lesson = buildPhonicsLesson(word);
-      if (!lesson.supported) throw new Error("Expected supported lesson");
-      const fail = () =>
-        Promise.reject(new Error("WASM model download failed"));
-      const stream =
-        vi.fn<
-          InstanceType<
-            typeof wasm.BrowserWasmTtsClient
-          >["synthesizePhonicsStream"]
-        >(fail);
-      const singleWav = vi.fn(fail);
-      const synthesize = vi.fn(fail);
-      vi.spyOn(wasm, "getBrowserWasmTtsClient").mockReturnValue({
-        isReady: () => false,
-        synthesizePhonicsStream: stream,
-        synthesizePhonics: singleWav,
-        synthesize,
-      } as never);
-      const serverPhonics = vi.fn(fail);
-      player = new TtsPlayback(
-        { synthesizePhonics: serverPhonics } as unknown as SpeechService,
-        {} as VoiceStudioService,
-      );
-      const steps: number[] = [];
-      const ended = vi.fn();
-      await player.playPhonicsLesson(lesson, {
-        isPrivateBook: true,
-        onStepChange: (index) => steps.push(index),
-        onEnded: ended,
-      });
-      expect(spoken.map((item) => item.text)).toEqual(
-        lesson.steps.map((step) => step.spokenText.normalize("NFC")),
-      );
-      expect(steps).toEqual(lesson.steps.map((step) => step.index));
-      expect(ended).toHaveBeenCalledOnce();
-      expect(serverPhonics).not.toHaveBeenCalled();
-      expect(singleWav).not.toHaveBeenCalled();
-      expect(synthesize).not.toHaveBeenCalled();
-      expect(stream).not.toHaveBeenCalled();
-      expect(spoken.every((item) => item.voice === browserVoice)).toBe(true);
-      expect(getVoiceEngineStatus().tts.provider).toBe("browser");
-      expect(getVoiceEngineStatus().tts.voiceGender).toBe("female");
+      lockSessionVoice("phonics-device-recovery", { voiceId, speed: 0.9 });
+      const plan = buildPhonicsLesson(word);
+      if (!plan.supported || !player)
+        throw new Error("Expected supported lesson");
 
-      // Keep the working device voice on replay without starting the failed
-      // model again, including when it differs from the requested gender.
-      spoken.length = 0;
-      await player.playPhonicsLesson(lesson, { isPrivateBook: true });
-      expect(spoken.map((item) => item.text)).toEqual(
-        lesson.steps.map((step) => step.spokenText.normalize("NFC")),
+      const onStepChange = vi.fn();
+      const onEnded = vi.fn();
+      const options = { isPrivateBook: true, onStepChange, onEnded };
+      const expectedSteps = plan.steps.map((step) => [step.index, step]);
+      const first = player.playPhonicsLesson(plan, options);
+      void first.catch(() => {});
+      await vi.runAllTimersAsync();
+      await first;
+      expect(onStepChange.mock.calls).toEqual(expectedSteps);
+      expect(onEnded).toHaveBeenCalledOnce();
+      expect(device.stream).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Array),
+        expect.objectContaining({ gender, speed: 0.9 }),
       );
-      expect(stream).not.toHaveBeenCalled();
-      expect(synthesize).not.toHaveBeenCalled();
+      expect(getVoiceEngineStatus().tts).toMatchObject({
+        provider: "wasm_tts",
+        voiceId,
+        voiceGender: gender,
+      });
+
+      onStepChange.mockClear();
+      const replay = player.playPhonicsLesson(plan, options);
+      void replay.catch(() => {});
+      await vi.runAllTimersAsync();
+      await replay;
+      expect(onStepChange.mock.calls).toEqual(expectedSteps);
+      expect(onEnded).toHaveBeenCalledTimes(2);
+      expect(device.stream).toHaveBeenCalledOnce();
+      expect(device.synthesizePhonics).not.toHaveBeenCalled();
+      expect(device.synthesize).not.toHaveBeenCalled();
+      expect(serverPhonics).not.toHaveBeenCalled();
+      expect(device.browserSpeak).not.toHaveBeenCalled();
     },
   );
+
+  it("surfaces a cold-model error without changing the selected voice or sending private text", async () => {
+    setSpeechPreferences({ voiceId: "local_north_thien_minh", speed: 0.9 });
+    lockSessionVoice("phonics-device-recovery", {
+      voiceId: "local_north_thien_minh",
+      speed: 0.9,
+    });
+    const plan = buildPhonicsLesson("mốt");
+    if (!plan.supported || !player)
+      throw new Error("Expected supported lesson");
+    device.stream.mockRejectedValueOnce(new Error("Model download failed"));
+    const onPlay = vi.fn();
+
+    await expect(
+      player.playPhonicsLesson(plan, { isPrivateBook: true, onPlay }),
+    ).rejects.toThrow();
+    expect(player.getState()).toBe("error");
+    expect(device.stream).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Array),
+      expect.objectContaining({ gender: "male" }),
+    );
+    expect(onPlay).not.toHaveBeenCalled();
+    expect(serverPhonics).not.toHaveBeenCalled();
+    expect(device.browserSpeak).not.toHaveBeenCalled();
+  });
 });

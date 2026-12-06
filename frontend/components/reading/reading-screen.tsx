@@ -1687,7 +1687,7 @@ function ReadingSessionScreen({
     try {
       await playAssistantAudio(
         () => speakGuarded(word.text, { wordSample: true }),
-        true,
+        false,
         true,
         "fast-playback",
       );
@@ -6188,7 +6188,7 @@ function ReadingSessionScreen({
               },
             },
           ),
-        true,
+        false,
         true,
         "fast-playback",
       );

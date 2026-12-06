@@ -51,6 +51,7 @@ import {
   resetSpeechPreferencesCache,
 } from "@/lib/reading/speech-preferences";
 import { TtsPlayback } from "@/lib/reading/tts-playback";
+import { installDeviceTtsFixture } from "./device-tts-fixture";
 import type { ChildProfileDTO } from "@/types/child";
 import type { MemoryGameService } from "@/lib/api/memory-game-service";
 import type { SpeechService } from "@/lib/api/speech-service";
@@ -2230,7 +2231,7 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     }
   });
 
-  it("resets preview buttons from 'Dừng nghe thử' back to 'Nghe thử giọng' / 'Nghe thử' immediately when playback finishes (including swallowed onended / SpeechSynthesis onend)", async () => {
+  it("resets preview buttons from 'Dừng nghe thử' back to 'Nghe thử giọng' / 'Nghe thử' immediately when playback finishes (including device playback)", async () => {
     const user = userEvent.setup();
 
     // 1. Dashboard AiTeacherVoiceSection: button toggles "Nghe thử giọng" -> "Dừng nghe thử" -> "Nghe thử giọng"
@@ -2297,102 +2298,44 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
       ).toBeInTheDocument();
     });
     unmountModal();
+  });
 
-    // 3. TtsPlayback: resolves promptly when SpeechSynthesis finishes (speaking: true -> false) WITHOUT firing utterance.onend, and bounds voice_preview timeoutMs to 4500ms
+  it("completes a device voice preview promptly when the audio end event is missing", async () => {
     vi.useFakeTimers();
+    const device = installDeviceTtsFixture({ autoFinish: false });
+    const synthMock = vi
+      .fn()
+      .mockRejectedValue(new Error("503 LOCAL_TTS_UNAVAILABLE"));
+    const player = new TtsPlayback(
+      { synthesize: synthMock } as unknown as SpeechService,
+      {} as VoiceStudioService,
+    );
+    const options = {
+      coaching: true,
+      cacheScope: "COACHING",
+      bypassSessionLock: true,
+      utteranceKind: "voice_preview",
+    } as const;
     try {
-      let synthSpeaking = false;
-      const fakeSynth = {
-        get speaking() {
-          return synthSpeaking;
-        },
-        pending: false,
-        paused: false,
-        getVoices: () => [
-          {
-            name: "Microsoft NamMinh - Vietnamese (Vietnam)",
-            voiceURI: "Microsoft NamMinh local",
-            lang: "vi-VN",
-            localService: true,
-          } as SpeechSynthesisVoice,
-        ],
-        speak: vi.fn((u: { onstart?: () => void }) => {
-          synthSpeaking = true;
-          u.onstart?.();
-          // Simulate browser finishing audio output at 600ms while swallowing `u.onend`!
-          setTimeout(() => {
-            synthSpeaking = false;
-          }, 600);
-        }),
-        cancel: vi.fn(),
-        pause: vi.fn(),
-        resume: vi.fn(),
-      };
-      Object.defineProperty(window, "speechSynthesis", {
-        configurable: true,
-        value: fakeSynth,
-      });
-      vi.stubGlobal(
-        "SpeechSynthesisUtterance",
-        class NoEndUtterance {
-          text: string;
-          lang = "";
-          rate = 1;
-          voice: SpeechSynthesisVoice | null = null;
-          onstart: (() => void) | null = null;
-          onend: (() => void) | null = null;
-          onerror: (() => void) | null = null;
-          onboundary: (() => void) | null = null;
-          constructor(t: string) {
-            this.text = t;
-          }
-        },
+      const playPromise = player.play(
+        "Mời con nghe câu đọc mẫu của thầy.",
+        options,
       );
-
-      const synthMock = vi
-        .fn()
-        .mockRejectedValue(new Error("503 LOCAL_TTS_UNAVAILABLE"));
-      const player = new TtsPlayback(
-        {
-          synthesize: synthMock,
-          transcribe: vi.fn(),
-        } as unknown as SpeechService,
-        {
-          listVoices: vi.fn(),
-          synthesizeTimed: vi.fn(),
-        } as unknown as VoiceStudioService,
-      );
-
-      let completed = false;
-      const playPromise = player
-        .play(
-          "Chào con, hôm nay thầy trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
-          {
-            coaching: true,
-            cacheScope: "COACHING",
-            bypassSessionLock: true,
-            utteranceKind: "voice_preview",
-          },
-        )
-        .then(() => {
-          completed = true;
-        });
-
-      // Healthy/unknown local worker gives uncached ONNX CPU preview 12_000ms (never aborts prematurely at 4.5s)
-      await vi.advanceTimersByTimeAsync(10);
+      void playPromise.catch(() => {});
+      await vi.advanceTimersByTimeAsync(20);
       expect(synthMock).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({ timeoutMs: 12_000 }),
       );
       expect(player.getState()).toBe("playing");
-
-      // Advance past 600ms audio finish + two 150ms watchdog ticks (~950ms total, NOT 7-19s!)
+      const audio = device.audio[0];
+      audio.currentTime = audio.duration;
+      audio.paused = true;
+      audio.ended = true;
       await vi.advanceTimersByTimeAsync(1_000);
-      await playPromise;
-      expect(completed).toBe(true);
       expect(player.getState()).toBe("completed");
+      await playPromise;
 
-      // When health already confirms local worker unavailable, preview bounds timeout to 4_500ms
       synthMock.mockClear();
       setCachedVoiceEngineHealth({
         default_mode: "local_only",
@@ -2410,19 +2353,21 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
           tts_cooldown: false,
         },
       });
-      const offlinePreview = player.play("Chào con nhé.", {
-        coaching: true,
-        cacheScope: "COACHING",
-        bypassSessionLock: true,
-        utteranceKind: "voice_preview",
-      });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await offlinePreview;
+      const offlinePhrase = "Hôm nay mình luyện đọc câu này.";
+      const offlinePreview = player.play(offlinePhrase, options);
+      void offlinePreview.catch(() => {});
+      await vi.advanceTimersByTimeAsync(20);
       expect(synthMock).toHaveBeenCalledWith(
-        "Chào con nhé.",
+        offlinePhrase,
         expect.objectContaining({ timeoutMs: 4_500 }),
       );
+      expect(player.getState()).toBe("playing");
+      device.audio[1].finish();
+      await offlinePreview;
+      expect(device.synthesize).toHaveBeenCalledTimes(2);
+      expect(device.browserSpeak).not.toHaveBeenCalled();
     } finally {
+      player.dispose();
       vi.useRealTimers();
     }
   });

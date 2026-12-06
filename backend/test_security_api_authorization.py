@@ -307,12 +307,17 @@ class ApiAuthorizationTests(unittest.TestCase):
         self.db.assert_only_role_authorization_queries()
 
     def test_report_period_validation_precedes_resource_queries(self):
-        for start, end in (("2026-01-08", "2026-01-07"),
-                           ("2026-12-01", "2026-12-07"),
-                           ("2024-01-01", "2026-01-07")):
-            with self.subTest(start=start, end=end):
-                payload = {**REPORT, "PeriodStart": start, "PeriodEnd": end}
-                self.assertEqual(self.request("POST", "/system/reports", payload).status_code, 422)
+        with patch.object(system, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 1, 7, 12, tzinfo=timezone.utc)
+            periods = (
+                ("2026-01-08", "2026-01-07"),
+                ("2026-01-06", "2026-01-08"),
+                ("2024-01-01", "2026-01-07"),
+            )
+            for start, end in periods:
+                with self.subTest(start=start, end=end):
+                    payload = {**REPORT, "PeriodStart": start, "PeriodEnd": end}
+                    self.assertEqual(self.request("POST", "/system/reports", payload).status_code, 422)
         self.db.add.assert_not_called()
         self.db.assert_only_role_authorization_queries()
 
