@@ -2,8 +2,14 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import * as browserAuth from "@/lib/api/browser-auth";
-import type { SynthesizedPhonicsSpeech } from "@/lib/api/speech-service";
-import type { TimedSpeech } from "@/lib/api/voice-studio-service";
+import type {
+  SpeechService,
+  SynthesizedPhonicsSpeech,
+} from "@/lib/api/speech-service";
+import type {
+  TimedSpeech,
+  VoiceStudioService,
+} from "@/lib/api/voice-studio-service";
 import { buildPhonicsLesson } from "@/lib/reading/phonics-lesson";
 import {
   resetAndroidNativeSpeechBridgeForTests,
@@ -24,7 +30,10 @@ import {
   setSpeechPreferences,
 } from "@/lib/reading/speech-preferences";
 import { setSynthesizedAudioMeta } from "@/lib/reading/synthesized-audio-meta";
-import { computeEffectivePlaybackRate } from "@/lib/reading/tts-playback";
+import {
+  computeEffectivePlaybackRate,
+  TtsPlayback,
+} from "@/lib/reading/tts-playback";
 import {
   fetchVoiceEngineHealth,
   getVoiceEngineStatus,
@@ -996,7 +1005,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     }
   });
 
-  it("handles Android WebView local_only /phonics 503: spells every phonics step via on-device Android native TTS on LOCAL_VOICE_UNCONFIGURED without 'tạm bận'", async () => {
+  it("plays every step in the selected installed Android voice through a bridge that only replies to speak", async () => {
     const sent: Array<Record<string, unknown>> = [];
     const port: ViReadNativeSpeechPort = {
       onmessage: null,
@@ -1027,11 +1036,10 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       expect(plan.supported).toBe(true);
       if (!plan.supported) return;
 
-      // Case 1: Under local_only with an active SessionVoiceLock and hosted LOCAL_VOICE_UNCONFIGURED,
-      // on-device Android native TTS spells every phonics step in the matching gender and speed.
+      setSpeechPreferences({ voiceId: "local_north_thien_minh", speed: 0.9 });
       lockSessionVoice("android-lock-test", {
-        voiceId: "local_north_thien_minh",
-        speed: 0.9,
+        voiceId: "local_north_truc_ly",
+        speed: 1.2,
         forceUpdate: true,
       });
       speech.synthesizePhonics.mockRejectedValueOnce(
@@ -1054,6 +1062,9 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
         expect(msg.rate).toBe(0.9);
       }
       expect(onEnded).toHaveBeenCalledOnce();
+      expect(speech.synthesizePhonics).not.toHaveBeenCalled();
+      expect(speech.synthesize).not.toHaveBeenCalled();
+      expect(synthesis.speak).not.toHaveBeenCalled();
     } finally {
       releaseSessionVoiceLock("android-lock-test");
       resetAndroidNativeSpeechBridgeForTests();
@@ -1075,6 +1086,10 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     };
     win.ViReadNativeSpeech = port;
     resetAndroidNativeSpeechBridgeForTests();
+    const player = new TtsPlayback(
+      speech as unknown as SpeechService,
+      studio as unknown as VoiceStudioService,
+    );
 
     try {
       lockSessionVoice("android-partial-lock-test", {
@@ -1102,8 +1117,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       });
       speech.synthesize.mockResolvedValueOnce(cachedWordBlob);
 
-      const { result } = renderHook(() => useSpeechPlayer());
-      const playback = result.current.playPhonicsLesson(plan, {
+      const playback = player.playPhonicsLesson(plan, {
         cacheScope: "COACHING",
       });
       const rejection = expect(playback).rejects.toThrow();
@@ -1123,6 +1137,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       );
       expect(sent.filter((m) => m.action === "speak")).toHaveLength(0);
     } finally {
+      player.dispose();
       releaseSessionVoiceLock("android-partial-lock-test");
       resetAndroidNativeSpeechBridgeForTests();
       delete win.ViReadNativeSpeech;
@@ -1143,6 +1158,10 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     };
     win.ViReadNativeSpeech = port;
     resetAndroidNativeSpeechBridgeForTests();
+    const player = new TtsPlayback(
+      speech as unknown as SpeechService,
+      studio as unknown as VoiceStudioService,
+    );
 
     try {
       lockSessionVoice("android-evict-lock-test", {
@@ -1170,8 +1189,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
         .mockResolvedValue(goodWav)
         .mockResolvedValueOnce(badMp3);
 
-      const { result } = renderHook(() => useSpeechPlayer());
-      const firstPlay = result.current.playPhonicsLesson(plan, {
+      const firstPlay = player.playPhonicsLesson(plan, {
         cacheScope: "COACHING",
       });
       const rejection = expect(firstPlay).rejects.toThrow();
@@ -1184,7 +1202,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
 
       // Next call refetches fresh audio instead of reusing the evicted bad blob
       const steps: number[] = [];
-      const secondPlay = result.current.playPhonicsLesson(plan, {
+      const secondPlay = player.playPhonicsLesson(plan, {
         cacheScope: "COACHING",
         onStepChange: (index) => steps.push(index),
       });
@@ -1198,6 +1216,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       expect(speech.synthesize.mock.calls[1][0]).toBe(plan.steps[0].spokenText);
       expect(steps).toEqual(plan.steps.map((step) => step.index));
     } finally {
+      player.dispose();
       releaseSessionVoiceLock("android-evict-lock-test");
       resetAndroidNativeSpeechBridgeForTests();
       delete win.ViReadNativeSpeech;

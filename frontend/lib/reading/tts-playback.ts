@@ -24,7 +24,6 @@ import {
   installAndroidAudioUnlock,
 } from "@/lib/reading/android-audio-unlock";
 import {
-  getAndroidSpeechCapabilities,
   getCachedAndroidSpeechCapabilities,
   isAndroidNativeSpeechAvailable,
   speakWithAndroidNativeTts,
@@ -2295,16 +2294,14 @@ export class TtsPlayback {
       return true;
     }
     if (operation.deviceTeacherTransport === "android_native") {
-      operation.preparingDeviceVoice = true;
-      const capabilities = await this.wait(
-        operation,
-        getAndroidSpeechCapabilities(),
-      );
+      // Native speech initializes its installed voice in the speak command.
+      // Older bridges can play locally before reporting capabilities.
+      const capabilities = getCachedAndroidSpeechCapabilities();
       const hasVoice =
         gender === "male"
           ? capabilities?.hasMaleViVoice
           : capabilities?.hasFemaleViVoice;
-      if (capabilities?.ttsAvailable && hasVoice) return true;
+      if (!capabilities?.ttsAvailable || hasVoice !== false) return false;
     }
     throw unavailable();
   }
@@ -2516,12 +2513,17 @@ export class TtsPlayback {
                 operation.controller.signal.aborted
               )
                 return;
+              const usedFallback =
+                !operation.deviceTeacherTransport ||
+                Boolean(meta?.voiceGenderMismatch);
               recordTtsEngineUsage({
                 provider: "android_native",
-                fallbackUsed: true,
+                fallbackUsed: usedFallback,
                 fallbackReason: meta?.voiceGenderMismatch
                   ? "BROWSER_VOICE_GENDER_MISMATCH"
-                  : "LOCAL_TTS_UNAVAILABLE",
+                  : usedFallback
+                    ? "LOCAL_TTS_UNAVAILABLE"
+                    : null,
                 voiceId: meta?.resolvedVoiceName ?? "android_vi_vn",
                 voiceGender:
                   meta?.actualVoiceGender === "male" ||
