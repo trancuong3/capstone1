@@ -117,6 +117,7 @@
   },
   "playback": {
     "unavailable": "Giọng đọc trên máy hiện chưa sẵn sàng. Ba mẹ và bé có thể xem chữ trên màn hình và bấm Thử lại nhé.",
+    "preparingDevice": "Đang chuẩn bị giọng tiếng Việt trên thiết bị…",
     "lockedVoiceUnavailableNotice": "Giọng đọc đã khóa đang tạm bận. ViRead giữ nguyên hướng dẫn bằng chữ để không tự đổi giọng khác — bé bấm Thử lại nhé.",
     "serverFallbackNotice": "Giọng đã chọn hiện chưa khả dụng, hệ thống đang đọc bằng giọng dự phòng.",
     "androidNativeFallbackNotice": "Giọng đọc trực tuyến tạm nghỉ — ViRead đang dùng giọng tiếng Việt trên thiết bị.",

@@ -31,6 +31,7 @@ import {
 import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
 import type { PhonicsLessonPlan } from "@/lib/reading/phonics-lesson";
 import { TtsPlayback } from "@/lib/reading/tts-playback";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { cn } from "@/lib/utils/cn";
 import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
@@ -351,6 +352,7 @@ export function PhonicsLessonCard({
           lazyPlayerRef.current = new TtsPlayback(
             createSpeechService(),
             createVoiceStudioService(),
+            requiresDeviceTeacherVoice,
           );
         }
         await lazyPlayerRef.current.play(spokenExplanation, {

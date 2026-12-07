@@ -30,6 +30,7 @@ import {
 } from "@/lib/api/vocabulary-notebook-service";
 import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
 import { TtsPlayback } from "@/lib/reading/tts-playback";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
 
@@ -168,6 +169,7 @@ export function VocabularyNotebookDrawer({
           lazyPlayerRef.current = new TtsPlayback(
             createSpeechService(),
             createVoiceStudioService(),
+            requiresDeviceTeacherVoice,
           );
         }
         await lazyPlayerRef.current.play(spokenText, {

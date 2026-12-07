@@ -154,7 +154,7 @@
     "timeInvalid": "Chưa rõ thời gian",
     "sampleErrorGeneric": "Chưa phát được giọng đọc mẫu tiếng Việt. Bé có thể đọc cùng ba mẹ nhé.",
     "sampleErrorDevice": "Chưa phát được giọng đọc mẫu tiếng Việt trên thiết bị này. Bé vẫn có thể đọc cùng ba mẹ nhé.",
-    "phonicsLockedBusy": "Giọng đánh vần đã khóa đang tạm bận. Bé xem các bước trên màn hình và bấm Thử lại nhé.",
+    "phonicsLockedBusy": "Bé có thể xem các bước đánh vần hoặc bấm Thử lại.",
     "evaluationTimeoutError": "Máy kiểm tra lâu hơn dự kiến. Bé có thể gửi lại bản ghi vừa rồi.",
     "evaluationSaveError": "Chưa lưu được kết quả. Giọng đọc của bé vẫn được giữ nguyên — bấm Lưu lại kết quả nhé.",
     "micPermissionError": "Trình duyệt chưa được cấp quyền Micro. Ba mẹ hãy cho phép quyền micro trong cài đặt trình duyệt rồi thử lại nhé.",

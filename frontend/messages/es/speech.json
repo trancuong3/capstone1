@@ -117,6 +117,7 @@
   },
   "playback": {
     "unavailable": "La voz en el dispositivo no está lista. Los padres y el niño pueden seguir el texto en pantalla y pulsar Reintentar.",
+    "preparingDevice": "Preparando la voz vietnamita en este dispositivo…",
     "lockedVoiceUnavailableNotice": "La voz seleccionada está ocupada. ViRead mantendrá las instrucciones de texto para evitar cambiar de voz; por favor, pulsa Reintentar.",
     "serverFallbackNotice": "La voz seleccionada no está disponible; se está utilizando una voz de respaldo.",
     "androidNativeFallbackNotice": "La voz en línea está en pausa — ViRead usa la voz vietnamita de tu dispositivo.",

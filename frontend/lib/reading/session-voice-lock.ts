@@ -868,8 +868,8 @@ export function countUnintendedVoiceSwitches(
 }
 
 /** Resolve the single source of truth for the active/selected voice across ALL screens. */
-export function getEffectiveVoiceId(): string {
-  const active = getActiveSessionVoiceLock();
+export function getEffectiveVoiceId(ignoreSessionLock = false): string {
+  const active = ignoreSessionLock ? null : getActiveSessionVoiceLock();
   const prefs = getSpeechPreferences();
   const meta = getSpeechPreferencesMeta();
   const activeLockedAtMs = active ? Date.parse(active.lockedAt) : 0;
@@ -891,6 +891,14 @@ export function getEffectiveVoiceId(): string {
   }
   const policy = getVoicePolicyPreferences();
   return getDefaultVoiceIdForRegionAndGender(policy.region, meta.gender);
+}
+
+export function getSelectedDeviceTeacherVoiceId(): string {
+  const selected = getEffectiveVoiceId(true);
+  return getDefaultVoiceIdForRegionAndGender(
+    inferRegionFromVoiceId(selected, getVoicePolicyPreferences().region),
+    resolveVoiceGender(selected),
+  );
 }
 
 /** Resolve the consistent Teacher Persona ("Cô giáo AI" vs "Thầy giáo AI") across ALL screens. */

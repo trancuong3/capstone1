@@ -28,6 +28,7 @@ import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { useRecordingPlayback } from "@/hooks/use-recording-playback";
@@ -496,6 +497,7 @@ export function DifficultWordPracticePanel({
   const shouldFetchAiPhonics =
     !staticPhonicsLesson.supported &&
     staticPhonicsLesson.canPlayWholeWord &&
+    !requiresDeviceTeacherVoice() &&
     typeof speechService.analyzePhonics === "function";
 
   useEffect(() => {

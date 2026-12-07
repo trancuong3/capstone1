@@ -16,6 +16,7 @@ const PRECACHE_SHELL_URLS = [
   "/icon.svg",
   "/favicon.ico",
   "/workers/sherpa-stt-worker.js",
+  "/workers/sherpa-tts-worker.js?v=2",
 ];
 
 const DENYLIST_PATH_PREFIXES = [

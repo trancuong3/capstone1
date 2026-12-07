@@ -23,6 +23,10 @@ import {
   getBrowserWasmTtsClient,
   type WasmTtsProgressEvent,
 } from "@/lib/reading/browser-wasm-tts";
+import {
+  getDeviceTeacherTransport,
+  requiresDeviceTeacherVoice,
+} from "@/lib/reading/device-teacher-voice";
 import { isInjectedTestSpeechRecognition } from "@/lib/reading/local-segment-speech-recognition";
 import {
   getAndroidSpeechCapabilities,
@@ -31,6 +35,7 @@ import {
 import {
   getActiveSessionVoiceLock,
   getEffectiveVoiceId,
+  getSelectedDeviceTeacherVoiceId,
   getVoicePolicyPreferences,
   registerVoiceCacheInvalidator,
 } from "@/lib/reading/session-voice-lock";
@@ -323,15 +328,25 @@ function triggerWasmPhonicsUnitWarmup(
 }
 
 function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
-  const resolvedGender = gender ?? resolveVoiceGender(getEffectiveVoiceId());
+  const resolvedGender =
+    gender ??
+    resolveVoiceGender(
+      requiresDeviceTeacherVoice()
+        ? getSelectedDeviceTeacherVoiceId()
+        : getEffectiveVoiceId(),
+    );
   if (
-    isAndroidNativeSpeechAvailable() ||
+    (isAndroidNativeSpeechAvailable() && !requiresDeviceTeacherVoice()) ||
     !detectBrowserWasmTtsSupport().supported
   ) {
     return Promise.resolve(false);
   }
   const client = getBrowserWasmTtsClient();
   if (client.isReady(resolvedGender)) {
+    wasmTtsWarmGender = resolvedGender;
+    wasmTtsInitPromise = null;
+    wasmTtsProgressUnsub?.();
+    wasmTtsProgressUnsub = null;
     ttsProgressFraction = 1;
     const agg = computeAggregateWasmProgress();
     updateState({
@@ -361,6 +376,7 @@ function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
   wasmTtsProgressUnsub?.();
   wasmTtsProgressUnsub = client.subscribeProgress(
     (evt: WasmTtsProgressEvent) => {
+      if (evt.gender && evt.gender !== resolvedGender) return;
       if (
         typeof evt.index === "number" &&
         typeof evt.total === "number" &&
@@ -385,6 +401,7 @@ function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
   const req = client
     .init({ gender: resolvedGender })
     .then(() => {
+      if (wasmTtsInitPromise !== req) return true;
       ttsProgressFraction = 1;
       const agg = computeAggregateWasmProgress();
       updateState({
@@ -400,6 +417,7 @@ function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
       return true;
     })
     .catch(() => {
+      if (wasmTtsInitPromise !== req) return false;
       ttsProgressFraction = null;
       const agg = computeAggregateWasmProgress();
       updateState({
@@ -412,11 +430,10 @@ function startWasmTtsWarmup(gender?: VoiceGender): Promise<boolean> {
       return false;
     })
     .finally(() => {
+      if (wasmTtsInitPromise !== req) return;
       wasmTtsProgressUnsub?.();
       wasmTtsProgressUnsub = null;
-      if (wasmTtsInitPromise === req && !client.isReady(resolvedGender)) {
-        wasmTtsInitPromise = null;
-      }
+      wasmTtsInitPromise = null;
     });
   wasmTtsInitPromise = req;
   return req;
@@ -452,6 +469,9 @@ export function shouldWarmWasmTts(
   health: VoiceEngineHealthSnapshot | null = getFreshVoiceEngineHealth() ??
     getCachedVoiceEngineHealth(),
 ): boolean {
+  if (requiresDeviceTeacherVoice()) {
+    return getDeviceTeacherTransport() === "wasm_tts";
+  }
   if (
     isAndroidNativeSpeechAvailable() ||
     isLocalMockedSpeechHarness() ||
@@ -512,7 +532,7 @@ function hasLiveServerTts(health: VoiceEngineHealthSnapshot | null): boolean {
 function hasBackendTtsCueWarmupTarget(
   health: VoiceEngineHealthSnapshot | null,
 ): boolean {
-  return hasLiveServerTts(health);
+  return !requiresDeviceTeacherVoice() && hasLiveServerTts(health);
 }
 
 registerVoiceCacheInvalidator(() => {
@@ -690,7 +710,11 @@ export function preloadReadingVoiceEngines(
       }
       warmTtsAbortController?.abort();
       if (shouldWarmWasmTts(existingFreshHealth)) {
-        const targetGender = resolveVoiceGender(getEffectiveVoiceId());
+        const targetGender = resolveVoiceGender(
+          requiresDeviceTeacherVoice()
+            ? getSelectedDeviceTeacherVoiceId()
+            : getEffectiveVoiceId(),
+        );
         if (!getBrowserWasmTtsClient().isReady(targetGender)) {
           return startWasmTtsWarmup(targetGender).then(() => undefined);
         }
@@ -701,6 +725,7 @@ export function preloadReadingVoiceEngines(
 
   const run = async (): Promise<void> => {
     const isAndroid = isAndroidNativeSpeechAvailable();
+    const useDeviceTeacher = requiresDeviceTeacherVoice();
     const isMockedLocalHarness = isLocalMockedSpeechHarness();
     const wasmSupported =
       !isAndroid &&
@@ -763,17 +788,20 @@ export function preloadReadingVoiceEngines(
     }
 
     const warmSelectedTts = () => {
-      const targetGender = resolveVoiceGender(getEffectiveVoiceId());
+      const targetVoice = useDeviceTeacher
+        ? getSelectedDeviceTeacherVoiceId()
+        : getEffectiveVoiceId();
+      const targetGender = resolveVoiceGender(targetVoice);
       return startWasmTtsWarmup(targetGender).then((ok) => {
         if (ok) {
           const latestHealth =
             getVoiceEngineHealthForRouting() ?? getCachedVoiceEngineHealth();
-          if (!hasLiveServerTts(latestHealth)) {
+          if (useDeviceTeacher || !hasLiveServerTts(latestHealth)) {
             recordTtsEngineUsage({
               provider: "wasm_tts",
               fallbackUsed: false,
               fallbackReason: null,
-              voiceId: getEffectiveVoiceId(),
+              voiceId: targetVoice,
               voiceGender: targetGender,
             });
           }
@@ -816,13 +844,20 @@ export function preloadReadingVoiceEngines(
     // A reset may have retired this preload while device readiness was pending.
     if (activePreloadPromise !== preload) return;
     const health = fetchedHealth ?? getFreshVoiceEngineHealth();
-    const voiceGender = resolveVoiceGender(getEffectiveVoiceId());
+    const voiceGender = resolveVoiceGender(
+      useDeviceTeacher
+        ? getSelectedDeviceTeacherVoiceId()
+        : getEffectiveVoiceId(),
+    );
     const nativeTtsReady =
       androidCaps?.ttsAvailable &&
       (voiceGender === "male"
         ? androidCaps.hasMaleViVoice !== false
         : androidCaps.hasFemaleViVoice !== false);
-    if (hasLiveServerTts(health) || nativeTtsReady) {
+    if (
+      (!useDeviceTeacher && hasLiveServerTts(health)) ||
+      (nativeTtsReady && (!useDeviceTeacher || !wasmTtsSupported))
+    ) {
       updateState({ ttsStatus: "ready", readyAt: Date.now() });
     } else if (wasmTtsSupported) {
       void startWasmTtsWarmup(voiceGender);
