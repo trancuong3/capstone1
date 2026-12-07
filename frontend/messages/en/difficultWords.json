@@ -154,7 +154,7 @@
     "timeInvalid": "Time unknown",
     "sampleErrorGeneric": "Cannot play sample audio. The child can read with parents.",
     "sampleErrorDevice": "Cannot play sample audio on this device. The child can still read with parents.",
-    "phonicsLockedBusy": "Phonics audio is temporarily busy. Please follow the steps on screen and tap Retry.",
+    "phonicsLockedBusy": "Follow the phonics steps on screen or tap Retry.",
     "evaluationTimeoutError": "System check is taking longer than expected. You can resend the recording.",
     "evaluationSaveError": "Could not save the result yet. The child's recording is kept — tap Save result to retry.",
     "micPermissionError": "Browser microphone permission denied. Parents, please enable microphone access in browser settings and try again.",

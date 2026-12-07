@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { createSpeechService } from "@/lib/api/speech-service";
 import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
 import type { SupportedPhonicsLessonPlan } from "@/lib/reading/phonics-lesson";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { subscribeVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
 import { subscribeSpeechPreferences } from "@/lib/reading/speech-preferences";
 import {
@@ -64,7 +65,12 @@ export interface SpeechPlayer {
 export function useSpeechPlayer(): SpeechPlayer {
   const mounted = useRef(false);
   const player = useMemo(
-    () => new TtsPlayback(createSpeechService(), createVoiceStudioService()),
+    () =>
+      new TtsPlayback(
+        createSpeechService(),
+        createVoiceStudioService(),
+        requiresDeviceTeacherVoice,
+      ),
     [],
   );
   const state = useSyncExternalStore(
@@ -151,12 +157,14 @@ export function useSpeechPlayer(): SpeechPlayer {
       player.stop();
     };
     document.addEventListener("viread:android-background", onAndroidBackground);
+    window.addEventListener("online", warmDeviceVoice);
     return () => {
       mounted.current = false;
       document.removeEventListener(
         "viread:android-background",
         onAndroidBackground,
       );
+      window.removeEventListener("online", warmDeviceVoice);
       unsubSpeech();
       unsubPolicy();
       player.dispose();

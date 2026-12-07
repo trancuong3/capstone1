@@ -25,6 +25,7 @@ import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useReadingServices } from "@/hooks/use-reading-services";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { invalidateApiReadCacheByPrefix } from "@/lib/api/read-cache";
 import { isServiceError } from "@/lib/api/service-error";
@@ -1407,7 +1408,10 @@ export function ComprehensionQuestion({
               });
             }
           })();
-        } else if (typeof speechService.synthesize === "function") {
+        } else if (
+          !requiresDeviceTeacherVoice() &&
+          typeof speechService.synthesize === "function"
+        ) {
           void (async () => {
             await waitForQuestionDispatch();
             for (const phrase of prefetchChoices) {

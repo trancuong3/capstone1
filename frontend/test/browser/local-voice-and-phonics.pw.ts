@@ -416,7 +416,11 @@ for (const flow of ["reading", "difficult-words"] as const) {
   });
 }
 
-async function installPhonicsOutage(page: Page, modelAvailable = true) {
+async function installPhonicsOutage(
+  page: Page,
+  modelAvailable = true,
+  serverReady = false,
+) {
   await installVoiceAndPhonicsFixture(page);
   const headers = {
     "access-control-allow-origin": `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT ?? "3106"}`,
@@ -428,12 +432,14 @@ async function installPhonicsOutage(page: Page, modelAvailable = true) {
     if (route.request().method() === "OPTIONS")
       return route.fulfill({ status: 204, headers });
     return route.fulfill({
-      json: {
-        default_mode: "local_only",
-        default_voice_id: "local_north_truc_ly",
-        local: { available: false, tts_ready: false, stt_ready: false },
-        google: { tts_configured: false, stt_configured: false },
-      },
+      json: serverReady
+        ? readyVoiceStatus("local_north_truc_ly")
+        : {
+            default_mode: "local_only",
+            default_voice_id: "local_north_truc_ly",
+            local: { available: false, tts_ready: false, stt_ready: false },
+            google: { tts_configured: false, stt_configured: false },
+          },
       headers,
     });
   });
@@ -449,7 +455,7 @@ async function installPhonicsOutage(page: Page, modelAvailable = true) {
       });
     },
   );
-  await page.route("**/workers/sherpa-tts-worker.js", (route) =>
+  await page.route("**/workers/sherpa-tts-worker.js*", (route) =>
     route.fulfill({
       contentType: "application/javascript",
       body: modelAvailable
@@ -530,6 +536,71 @@ async function installPhonicsOutage(page: Page, modelAvailable = true) {
   });
 }
 
+test("reading completes every spelling step on device even when server TTS is healthy", async ({
+  page,
+}) => {
+  await installPhonicsOutage(page, true, true);
+  await page.addInitScript(() => {
+    const port = {
+      onmessage: null as ((event: { data: string }) => void) | null,
+      postMessage(raw: string) {
+        const request = JSON.parse(raw) as {
+          action: string;
+          requestId: string;
+        };
+        if (request.action !== "getCapabilities") return;
+        queueMicrotask(() =>
+          port.onmessage?.({
+            data: JSON.stringify({
+              type: "capabilities",
+              requestId: request.requestId,
+              ttsAvailable: true,
+              hasFemaleViVoice: true,
+              hasMaleViVoice: true,
+            }),
+          }),
+        );
+      },
+    };
+    Object.defineProperty(window, "ViReadNativeSpeech", { value: port });
+  });
+  const serverTts: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      request.method() === "POST" &&
+      path.startsWith("/voice/text-to-speech")
+    ) {
+      serverTts.push(path);
+    }
+  });
+  await page.goto(`/reading/${ids.session}?state=reading`);
+  const sample = page.getByRole("button", { name: "Nghe đọc mẫu cả trang" });
+  await sample.click();
+  await expect
+    .poll(async () => (await readPlayback(page)).audioStarts)
+    .toBeGreaterThan(0);
+  await expect(sample).toBeEnabled();
+  await page.getByRole("button", { name: "mốt", exact: true }).click();
+  const beforeSpelling = (await readPlayback(page)).audioStarts;
+  const spell = page.getByRole("button", {
+    name: "Nghe đánh vần",
+    exact: true,
+  });
+  await spell.click();
+  await expect
+    .poll(async () => (await readPlayback(page)).audioStarts - beforeSpelling)
+    .toBeGreaterThanOrEqual(4);
+  await expect(
+    page.getByTestId("phonics-lesson-card").getByRole("button", {
+      name: "Nghe đánh vần",
+      exact: true,
+    }),
+  ).toBeEnabled();
+  expect(serverTts).toEqual([]);
+  expect((await readPlayback(page)).browserCalls).toBe(0);
+});
+
 async function readPlayback(page: Page) {
   return page.evaluate(
     () =>
@@ -574,7 +645,9 @@ for (const flow of ["reading", "difficult-words"] as const) {
       .poll(async () => (await readPlayback(page)).audioStarts - beforePhonics)
       .toBeGreaterThanOrEqual(4);
     await expect(
-      page.getByText(/Giọng đánh vần đã khóa đang tạm bận/),
+      page.getByText(
+        /Bé có thể xem các bước hoặc bấm Nghe đánh vần để thử lại/,
+      ),
     ).toHaveCount(0);
     await expect(
       card.getByRole("button", { name: /Nghe đánh vần/ }),
@@ -593,7 +666,7 @@ test("reading: shows retry when both speech engines are unavailable", async ({
     .getByRole("button", { name: "Nghe đánh vần", exact: true })
     .click();
   await expect(
-    page.getByText(/Giọng đánh vần đã khóa đang tạm bận/),
+    page.getByText(/Bé có thể xem các bước hoặc bấm Nghe đánh vần để thử lại/),
   ).toBeVisible();
   expect((await readPlayback(page)).browserCalls).toBe(0);
 });

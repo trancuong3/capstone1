@@ -117,6 +117,7 @@
   },
   "playback": {
     "unavailable": "デバイス上の音声が準備できていません。画面のテキストを確認し、「再試行」をタップしてください。",
+    "preparingDevice": "この端末でベトナム語の音声を準備しています…",
     "lockedVoiceUnavailableNotice": "選択した音声は現在ビジー状態です。別の音声に切り替わらないよう、ViReadは現在のテキストガイドを維持します。「再試行」をタップしてください。",
     "serverFallbackNotice": "選択した音声は現在利用できません。システムはフォールバック音声で読み上げています。",
     "androidNativeFallbackNotice": "オンライン音声は一時停止中です。端末のベトナム語音声を使用しています。",

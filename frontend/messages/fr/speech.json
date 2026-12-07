@@ -117,6 +117,7 @@
   },
   "playback": {
     "unavailable": "La voix sur l'appareil n'est pas prête. Vous pouvez suivre le texte à l'écran et appuyer sur Réessayer.",
+    "preparingDevice": "Préparation de la voix vietnamienne sur cet appareil…",
     "lockedVoiceUnavailableNotice": "La voix sélectionnée est temporairement occupée. ViRead conserve les instructions textuelles pour éviter de changer de voix — veuillez appuyer sur Réessayer.",
     "serverFallbackNotice": "La voix choisie n'est pas disponible pour le moment, le système utilise une voix de secours.",
     "androidNativeFallbackNotice": "La voix en ligne est en pause — ViRead utilise la voix vietnamienne de l'appareil.",

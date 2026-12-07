@@ -117,6 +117,7 @@
   },
   "playback": {
     "unavailable": "기기 내 음성을 사용할 수 없습니다. 화면의 텍스트를 확인하고 다시 시도하세요.",
+    "preparingDevice": "이 기기에서 베트남어 음성을 준비하고 있어요…",
     "lockedVoiceUnavailableNotice": "선택한 음성이 현재 사용 중입니다. 음성 변경을 방지하기 위해 텍스트 안내를 유지합니다. 다시 시도하세요.",
     "serverFallbackNotice": "선택한 음성을 사용할 수 없어 대체 음성으로 읽고 있습니다.",
     "androidNativeFallbackNotice": "온라인 음성이 일시 중지되어 기기의 베트남어 음성을 사용 중입니다.",

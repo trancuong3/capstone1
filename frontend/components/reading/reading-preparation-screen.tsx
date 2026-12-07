@@ -117,6 +117,7 @@ export function ReadingPreparationScreen({
 }: ReadingPreparationScreenProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("reading");
+  const tSpeech = useTranslations("speech");
   const tc = useTranslations("child");
   const router = useRouter();
   const bookService = useBookService();
@@ -680,9 +681,11 @@ export function ReadingPreparationScreen({
               {preloadState.sttStatus === "ready" &&
               preloadState.ttsStatus === "ready"
                 ? `Giọng đọc & nhận diện giọng nói${preloadState.sttEngineLabel ? ` (${preloadState.sttEngineLabel})` : ""} đã sẵn sàng.`
-                : preloadState.sttStatus === "loading"
-                  ? "Đang tải sẵn bộ nhận diện giọng nói & giọng đọc cho bé..."
-                  : "Giọng đọc & nhận diện giọng nói sẽ sẵn sàng ngay khi bé đọc."}
+                : preloadState.ttsStatus === "loading"
+                  ? tSpeech("playback.preparingDevice")
+                  : preloadState.sttStatus === "loading"
+                    ? "Đang tải sẵn bộ nhận diện giọng nói & giọng đọc cho bé..."
+                    : "Giọng đọc & nhận diện giọng nói sẽ sẵn sàng ngay khi bé đọc."}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">

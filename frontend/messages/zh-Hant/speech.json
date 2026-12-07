@@ -117,6 +117,7 @@
   },
   "playback": {
     "unavailable": "裝置端語音尚未就緒。請家長和寶貝查看螢幕上的文字，然後點擊「重試」。",
+    "preparingDevice": "正在此裝置上準備越南語語音…",
     "lockedVoiceUnavailableNotice": "選定的語音暫時忙碌。ViRead 會保留文字指引，避免自動切換其他語音——請寶貝點擊「重試」。",
     "serverFallbackNotice": "所選語音目前不可用，系統正使用備用語音朗讀。",
     "androidNativeFallbackNotice": "線上語音暫停中，ViRead 正在使用裝置內建的越南語語音。",

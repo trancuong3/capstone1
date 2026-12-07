@@ -23,11 +23,14 @@ import {
   isTimeoutError,
 } from "@/lib/api/speech-error";
 import { withRequestDeadline } from "@/lib/api/request-deadline";
+import { SHERPA_WASM_TTS_MODEL_IDS } from "@/lib/reading/browser-wasm-tts";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import {
   approveSessionVoiceSwitch,
   clearPendingSessionVoiceSwitch,
   DEFAULT_LOCAL_VOICE_ID,
   getActiveSessionVoiceLock,
+  getDefaultVoiceIdForRegionAndGender,
   getEffectiveVoiceId,
   getVoicePolicyPreferences,
   hasPendingSessionVoiceSwitch,
@@ -353,6 +356,22 @@ export function createVoiceStudioService(): VoiceStudioService {
     async listVoices(signal) {
       if (signal?.aborted) {
         throw getAbortReason(signal);
+      }
+      if (requiresDeviceTeacherVoice()) {
+        const voices = STATIC_LOCAL_VOICES.filter(
+          (voice) =>
+            voice.voice_id ===
+            getDefaultVoiceIdForRegionAndGender(voice.region, voice.gender),
+        ).map((voice) => ({
+          ...voice,
+          model_version: SHERPA_WASM_TTS_MODEL_IDS[voice.gender],
+        }));
+        return {
+          voices,
+          default_voice_id: DEFAULT_LOCAL_VOICE_ID,
+          local_worker_ready: false,
+          google_tts_available: false,
+        };
       }
       const buildStaticFallback = (): VoiceList => ({
         voices: [...STATIC_LOCAL_VOICES],

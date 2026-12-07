@@ -15,6 +15,7 @@ import { Button } from "@/components/common/button";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import {
   useSpeechPreferences,
   useSpeechVolume,
@@ -281,6 +282,11 @@ export function AiTeacherVoiceSection({
     getVoicePolicyPreferences,
     getDefaultVoicePolicyPreferences,
   );
+  const deviceVoiceOnly = useSyncExternalStore(
+    subscribeVoicePolicy,
+    requiresDeviceTeacherVoice,
+    () => false,
+  );
   const effectiveVoiceId = useSyncExternalStore(
     subscribeVoiceLock,
     getEffectiveVoiceId,
@@ -300,6 +306,7 @@ export function AiTeacherVoiceSection({
     null,
   );
   const googleBackupEnabled =
+    !deviceVoiceOnly &&
     policy.providerMode === "local_with_google_fallback" &&
     policy.allowGoogleTtsFallback;
   const mountedRef = useRef(true);
@@ -1061,6 +1068,7 @@ export function AiTeacherVoiceSection({
                     : "border-border bg-white text-ink hover:border-primary/60",
                 )}
                 data-testid="teacher-policy-online-backup"
+                hidden={deviceVoiceOnly}
                 onClick={() =>
                   handleSelectProviderMode("local_with_google_fallback")
                 }

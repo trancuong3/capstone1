@@ -99,6 +99,9 @@ export function installDeviceTtsFixture({
   });
 
   const isReady = vi.fn(() => ready);
+  const init = vi.fn<wasm.BrowserWasmTtsClient["init"]>(async () => {
+    isReady.mockReturnValue(true);
+  });
   const synthesize = vi.fn<wasm.BrowserWasmTtsClient["synthesize"]>(
     async (_text, options) => makeDeviceSpeech(options?.gender),
   );
@@ -118,6 +121,7 @@ export function installDeviceTtsFixture({
     },
   );
   const client = {
+    init,
     isReady,
     synthesize,
     synthesizePhonics,
@@ -129,6 +133,7 @@ export function installDeviceTtsFixture({
   return {
     audio,
     browserSpeak,
+    init,
     isReady,
     synthesize,
     synthesizePhonics,

@@ -14,6 +14,7 @@
 const IDB_NAME = "viread-wasm-tts-v1";
 const IDB_STORE = "files";
 const FETCH_TIMEOUT_MS = 60_000;
+const ASSET_RETRY_DELAYS_MS = [0, 250, 900];
 const ESPEAK_HF_BASE_URL =
   "https://huggingface.co/csukuangfj/vits-piper-vi_VN-vivos-x_low/resolve/main/espeak-ng-data";
 
@@ -692,15 +693,42 @@ async function loadOrFetchVerifiedFile(
   }
   let buffer;
   try {
-    const fetchOpts = { mode: "cors", credentials: "omit" };
-    if (controller) fetchOpts.signal = controller.signal;
-    const resp = await fetch(fetchUrl, fetchOpts);
-    if (!resp.ok) {
-      throw new Error(
-        `TTS asset fetch failed (${cacheKey}): HTTP ${resp.status}`,
-      );
+    for (const [attempt, delay] of ASSET_RETRY_DELAYS_MS.entries()) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (epoch !== loadEpoch || controller?.signal.aborted) {
+        throw new Error("WASM TTS init disposed");
+      }
+      let status = 0;
+      try {
+        const resp = await fetch(fetchUrl, {
+          mode: "cors",
+          credentials: "omit",
+          ...(attempt ? { cache: "reload" } : {}),
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        status = resp.status;
+        if (!resp.ok) throw new Error(`HTTP ${status}`);
+        buffer = await resp.arrayBuffer();
+        break;
+      } catch (error) {
+        const retryable =
+          status === 0 ||
+          status === 200 ||
+          status === 403 ||
+          status === 408 ||
+          status === 429 ||
+          status >= 500;
+        if (
+          !retryable ||
+          controller?.signal.aborted ||
+          attempt === ASSET_RETRY_DELAYS_MS.length - 1
+        ) {
+          throw new Error(
+            `TTS asset fetch failed (${cacheKey}): ${String(error)}`,
+          );
+        }
+      }
     }
-    buffer = await resp.arrayBuffer();
   } catch (err) {
     if (timedOut) {
       throw new Error(`TTS asset fetch timed out (${cacheKey})`);
@@ -728,6 +756,14 @@ async function loadOrFetchVerifiedFile(
   }
   await writeCachedFile(db, cacheKey, modelVersion, buffer, actualSha);
   return new Uint8Array(buffer);
+}
+
+async function finishModelAssetDownloads(tasks) {
+  // Keep IndexedDB open until every successful asset has been written.
+  return (await Promise.allSettled(tasks)).map((result) => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
 }
 
 function ensureRuntimeScriptsLoaded() {
@@ -830,7 +866,7 @@ async function ensureSharedEspeakAssets(epoch, genderForProgress) {
     const db = await openModelsDb();
     try {
       let idx = 0;
-      const assets = await Promise.all(
+      const assets = await finishModelAssetDownloads(
         ESPEAK_FILES.map(async (ef) => {
           const bytes = await loadOrFetchVerifiedFile(
             db,
@@ -911,7 +947,7 @@ async function ensureTtsReadyForGender(rawGender) {
         (!piperModule ? ESPEAK_FILES.length : 0) + spec.files.length;
       let progressIndex = !piperModule ? ESPEAK_FILES.length : 0;
 
-      const modelPromise = Promise.all(
+      const modelPromise = finishModelAssetDownloads(
         spec.files.map(async (mf) => {
           self.postMessage({
             type: "progress",
@@ -935,7 +971,7 @@ async function ensureTtsReadyForGender(rawGender) {
         }),
       );
 
-      [espeakAssets, modelAssets] = await Promise.all([
+      [espeakAssets, modelAssets] = await finishModelAssetDownloads([
         ensureSharedEspeakAssets(epoch, gender),
         modelPromise,
       ]);

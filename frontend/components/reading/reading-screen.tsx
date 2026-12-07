@@ -74,10 +74,12 @@ import {
   type PhonicsLessonPlan,
   type SupportedPhonicsLessonPlan,
 } from "@/lib/reading/phonics-lesson";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import {
   getActiveSessionVoiceLock,
   getEffectiveTeacherPersona,
   getEffectiveVoiceId,
+  getSelectedDeviceTeacherVoiceId,
   getSessionVoiceAudit,
   getVoicePolicyPreferences,
   hasPendingSessionVoiceSwitch,
@@ -1874,7 +1876,12 @@ function ReadingSessionScreen({
     // Wait for /voice/status before locking session when health is not cached yet;
     // if routing health is already available, lock immediately with the right voice.
     const cachedHealth = getVoiceEngineHealthForRouting();
-    if (cachedHealth) {
+    if (requiresDeviceTeacherVoice()) {
+      lockSessionVoice(sessionId, {
+        voiceId: getSelectedDeviceTeacherVoiceId(),
+        forceUpdate: true,
+      });
+    } else if (cachedHealth) {
       const policy = getVoicePolicyPreferences();
       const ttsAllowsFallback =
         policy.providerMode === "local_with_google_fallback" &&
@@ -2064,6 +2071,10 @@ function ReadingSessionScreen({
           });
         }
 
+        if (requiresDeviceTeacherVoice()) {
+          void warmWasmTtsIfNeeded(undefined, health);
+          return;
+        }
         if (localTtsDown) {
           void warmWasmTtsIfNeeded(
             resolveVoiceGender(getEffectiveVoiceId()),
@@ -4063,6 +4074,7 @@ function ReadingSessionScreen({
           if (
             !plan.supported &&
             plan.canPlayWholeWord &&
+            !requiresDeviceTeacherVoice() &&
             typeof speechService.analyzePhonics === "function" &&
             !offlineSessionCtxRef.current &&
             (typeof navigator === "undefined" || navigator.onLine !== false)

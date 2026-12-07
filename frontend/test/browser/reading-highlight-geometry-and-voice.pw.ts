@@ -887,7 +887,7 @@ test.describe("Vercel Reading Flow Overhaul: Zero-Layout-Shift Highlighting & Vo
     test(`keeps reading controls interactive ${scenario.label}`, async ({
       page,
     }) => {
-      await page.route("**/workers/sherpa-tts-worker.js", (route) =>
+      await page.route("**/workers/sherpa-tts-worker.js*", (route) =>
         route.abort(),
       );
       await page.addInitScript(() => {

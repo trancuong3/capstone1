@@ -117,6 +117,7 @@
   },
   "playback": {
     "unavailable": "Die Gerätestimme ist noch nicht bereit. Eltern und Kind können dem Text auf dem Bildschirm folgen und auf Wiederholen tippen.",
+    "preparingDevice": "Die vietnamesische Stimme wird auf diesem Gerät vorbereitet…",
     "lockedVoiceUnavailableNotice": "Die ausgewählte Stimme ist vorübergehend beschäftigt. ViRead behält die Textanweisungen bei, um nicht automatisch zu einer anderen Stimme zu wechseln – bitte tippe auf Wiederholen.",
     "serverFallbackNotice": "Die ausgewählte Stimme ist derzeit nicht verfügbar, das System liest mit einer Fallback-Stimme vor.",
     "androidNativeFallbackNotice": "Die Online-Stimme pausiert — ViRead nutzt die vietnamesische Gerätestimme.",

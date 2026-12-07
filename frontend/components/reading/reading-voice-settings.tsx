@@ -65,6 +65,7 @@ import {
 } from "@/lib/reading/speech-preferences";
 import { detectBrowserWasmTtsSupport } from "@/lib/reading/browser-wasm-tts";
 import { warmWasmTtsIfNeeded } from "@/lib/reading/voice-preloader";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import {
   fetchVoiceEngineHealth,
   getBrowserOnlineStatus,
@@ -583,7 +584,11 @@ export function ReadingVoiceSettings({
     setIsSynthesizingPreview(false);
     onStopPreview();
     setPreviewError(false);
-    const updated = setVoicePolicyPreferences(nextPolicy);
+    const updated = setVoicePolicyPreferences(
+      requiresDeviceTeacherVoice()
+        ? { ...nextPolicy, allowGoogleTtsFallback: false }
+        : nextPolicy,
+    );
     // If Google TTS was disabled while a Google voice was chosen, downgrade
     // cleanly to the matching region+gender local voice (treating default as null).
     const currentVoiceId = getSpeechPreferences().voiceId;
@@ -1513,7 +1518,12 @@ export function ReadingVoiceSettings({
                     type="checkbox"
                   />
                 </label>
-                <label className="flex min-h-11 cursor-pointer items-center justify-between gap-2 font-medium text-ink">
+                <label
+                  className={cn(
+                    "min-h-11 cursor-pointer items-center justify-between gap-2 font-medium text-ink",
+                    requiresDeviceTeacherVoice() ? "hidden" : "flex",
+                  )}
+                >
                   <span>{t("settings.googleTtsFallback")}</span>
                   <input
                     checked={policy.allowGoogleTtsFallback}

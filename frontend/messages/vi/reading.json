@@ -117,7 +117,7 @@
     "noSpokenReportHint": "Chưa nhận diện được lời đọc thực tế nên chưa thể tạo báo cáo đối chiếu.",
     "uncertainRecordedSeparately": "Phần nhận diện chưa rõ được ghi nhận riêng; chỉ các từ có bằng chứng mới được đánh giá.",
     "saveSessionReportFailed": "Chưa lưu được bài đọc. Phần bé vừa đọc vẫn được giữ, mình thử lưu lại nhé.",
-    "phonicsLockedVoiceBusy": "Giọng đánh vần đã khóa đang tạm bận. Bé xem các bước trên màn hình và bấm Nghe đánh vần lại nhé."
+    "phonicsLockedVoiceBusy": "Bé có thể xem các bước hoặc bấm Nghe đánh vần để thử lại."
   },
   "preparation": {
     "title": "Chuẩn bị buổi đọc",

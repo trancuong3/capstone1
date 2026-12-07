@@ -117,7 +117,7 @@
     "noSpokenReportHint": "Speech not recognized; cannot generate a comparison report.",
     "uncertainRecordedSeparately": "Recognition segment not clearly recorded; only words with evidence are evaluated.",
     "saveSessionReportFailed": "Could not save the reading session. Your progress is saved; let's try saving again.",
-    "phonicsLockedVoiceBusy": "The phonics voice is currently busy. Please follow the on-screen steps and click Listen to phonics again."
+    "phonicsLockedVoiceBusy": "Follow the on-screen steps or tap Listen to phonics to try again."
   },
   "preparation": {
     "title": "Prepare reading session",
