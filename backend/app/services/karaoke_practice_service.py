@@ -384,9 +384,12 @@ class KaraokePracticeService:
                 )
 
         try:
-            saved = await self.repository.create_practice_session(
-                session_row, evidence_rows, idempotent=attempt_scope is not None
-            )
+            if attempt_scope is None:
+                saved = await self.repository.create_practice_session(session_row, evidence_rows)
+            else:
+                saved = await self.repository.create_practice_session(
+                    session_row, evidence_rows, idempotent=True
+                )
             if saved is None:
                 # Một yêu cầu khác vừa lưu lượt này. Đọc kết quả theo đúng phạm vi.
                 previous = (
