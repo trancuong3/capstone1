@@ -1426,7 +1426,7 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
   const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
   await expect(stage).toBeVisible({ timeout: 30_000 });
 
-  await expect(stage.getByTestId("pitch-highway-canvas")).toBeVisible();
+  await expect(stage.getByTestId("pitch-highway-canvas")).toHaveCount(0);
   await expect(
     stage.getByRole("group", { name: "Chỉnh tông mục tiêu" }),
   ).toBeVisible();
@@ -1452,7 +1452,10 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
     stage.getByText(/Khuyên dùng tai nghe để chấm cao độ và nhịp điệu/),
   ).toBeVisible();
   await expect(
-    stage.getByRole("button", { name: /Bật nhạc đệm qua loa/ }),
+    stage.getByRole("button", {
+      name: "Đang bật nhạc đệm qua loa",
+      pressed: true,
+    }),
   ).toBeVisible();
 
   // Switch through SEGMENT and LINE_PRACTICE

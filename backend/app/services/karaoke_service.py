@@ -378,6 +378,11 @@ class KaraokeService:
                 raise HTTPException(422, "Karaoke listening review is required")
         layout = getattr(initial.draft, "audio_layout", None)
         shared = getattr(payload, "confirmed_shared_timing", False)
+        if layout == "PAIR":
+            if not shared:
+                raise HTTPException(422, "Both recordings require shared timing review")
+            if initial.draft.audio_sha256 == initial.draft.reference_audio_sha256:
+                raise HTTPException(422, {"code": "KARAOKE_DUPLICATE_AUDIO_SOURCES"})
         if shared:
             if layout != "PAIR" or timing_issues(Lyrics.model_validate(initial.draft.lyrics), initial.draft.reference_duration_ms):
                 raise HTTPException(422, "Karaoke guide timing is invalid")
@@ -452,10 +457,16 @@ class KaraokeService:
 
     # Kiểm tra quyền/revision trước, kiểm tra tệp và upload ngoài giao dịch ghi dài.
     # Khi gắn tệp thất bại sẽ dọn object mới; thay audio xóa timing cũ vì không còn cùng bản thu.
-    async def upload(self, actor_id, song_id, payload, file, *, cover=False, reference=False, audio_role=None):
+    async def upload(self, actor_id, song_id, payload, file, *, cover=False, reference=False,
+                     audio_role=None, keep_existing_as_guide=False):
         try:
             initial = await self._admin_snapshot(actor_id, song_id, payload)
-            if not (cover or reference or audio_role) and getattr(initial.draft, "audio_layout", None):
+            initial_layout = initial.draft.audio_layout
+            if keep_existing_as_guide and (
+                audio_role != "INSTRUMENTAL" or not initial.draft.audio_path or initial_layout is not None
+            ):
+                raise HTTPException(422, "Only existing unclassified recordings can be kept as a guide")
+            if not (cover or reference or audio_role) and initial_layout:
                 raise HTTPException(422, "Karaoke audio role is required for this draft")
             data = await read_upload(file, MAX_COVER_BYTES if cover else MAX_AUDIO_BYTES)
         finally:
@@ -474,6 +485,19 @@ class KaraokeService:
             else:
                 audio = await run_in_threadpool(inspect_audio, data)
             suffix, kind, content_type = "mp3", "audio", "audio/mpeg"
+        # Nhận dạng theo bytes để không dùng cùng một bản thu ở cả hai chế độ.
+        keep_primary_as_guide = audio_role == "INSTRUMENTAL" and (
+            initial_layout == "VOCAL_GUIDE" or keep_existing_as_guide
+        )
+        if keep_primary_as_guide or (audio_role == "VOCAL_GUIDE" and initial_layout in ("INSTRUMENTAL", "PAIR")):
+            other_audio_hash = initial.draft.audio_sha256
+        elif audio_role == "INSTRUMENTAL" and initial_layout == "PAIR":
+            other_audio_hash = initial.draft.reference_audio_sha256
+        else:
+            other_audio_hash = None
+        if other_audio_hash and audio.sha256 == other_audio_hash:
+            raise HTTPException(422, {"code": "KARAOKE_DUPLICATE_AUDIO_SOURCES"})
+
         path = f"songs/{song_id}/versions/{payload.draft_version_id}/{kind}/{uuid4()}.{suffix}"
         # Ảnh ID3 đã qua normalize_cover; giữ nguyên ảnh admin đã chọn. Dọn cả hai object nếu lỗi.
         embedded_cover = tags["cover_bytes"] if tags and not initial.draft.cover_path else None
@@ -505,14 +529,14 @@ class KaraokeService:
                 else:
                     draft = state.draft
                     layout = getattr(draft, "audio_layout", None)
-                    if audio_role == "INSTRUMENTAL" and layout == "VOCAL_GUIDE":
+                    if keep_primary_as_guide:
                         # Thêm nền sau giọng mẫu: giữ bản mẫu và bắt đầu căn lại trên nền.
                         draft.reference_audio_path = draft.audio_path
                         draft.reference_audio_sha256 = draft.audio_sha256
                         draft.reference_audio_size_bytes = draft.audio_size_bytes
                         draft.reference_duration_ms = draft.duration_ms
-                    draft.audio_layout = ("PAIR" if audio_role == "INSTRUMENTAL" and
-                                          layout in ("VOCAL_GUIDE", "PAIR") else audio_role)
+                    draft.audio_layout = ("PAIR" if keep_primary_as_guide or
+                                          (audio_role == "INSTRUMENTAL" and layout == "PAIR") else audio_role)
                     first_audio = not draft.audio_path
                     state.draft.audio_path = path
                     state.draft.audio_sha256 = audio.sha256
@@ -578,6 +602,10 @@ class KaraokeService:
         cover_url = (await run_in_threadpool(self.storage.sign, version.cover_path, song_id)
                      if version.cover_path else None)
         layout = getattr(version, "audio_layout", None)
+        # Các cặp cũ có hai bản giống nhau chỉ được dùng như bản hát mẫu.
+        if (layout in ("PAIR", "PAIR_REVIEWED")
+                and version.audio_sha256 == version.reference_audio_sha256):
+            layout = "VOCAL_GUIDE"
         role = "INSTRUMENTAL" if processed_backing or layout in ("PAIR", "PAIR_REVIEWED") else layout
         guide_url = None
         # Chỉ cấp URL giọng mẫu phụ cho admin đang duyệt hoặc cho trẻ khi cả hai bản đã khớp lời.

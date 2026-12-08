@@ -170,14 +170,16 @@ function ChildKaraokeSession({
   autoPlay,
   autoScored,
   onReload,
-  onUseScoredBacking,
+  initialAutopilot,
+  onSwitchSingingTrack,
 }: {
   source: KaraokePlayback;
   child: ChildProfileDTO;
   autoPlay: boolean;
   autoScored: boolean;
   onReload: () => void;
-  onUseScoredBacking?: () => void;
+  initialAutopilot: boolean;
+  onSwitchSingingTrack?: (scored: boolean, autopilot: boolean) => void;
 }) {
   const t = useTranslations("entertainment");
   const practiceService = useMemo(() => createKaraokePracticeService(), []);
@@ -196,14 +198,6 @@ function ChildKaraokeSession({
       .filter(Boolean)
       .slice(0, 8);
   });
-  const initialAutopilot = useMemo(() => {
-    if (typeof window === "undefined") return false;
-    const params = new URLSearchParams(window.location.search);
-    return (
-      params.get("autopilot") === "1" || params.get("autopilot") === "true"
-    );
-  }, []);
-
   useEffect(() => {
     if (focusWords.length > 0) return;
     let active = true;
@@ -294,7 +288,7 @@ function ChildKaraokeSession({
       onSavePracticeSession={onSavePracticeSession}
       autoPlay={autoPlay}
       autoScored={autoScored}
-      onUseScoredBacking={onUseScoredBacking}
+      onSwitchSingingTrack={onSwitchSingingTrack}
     />
   );
 }
@@ -384,70 +378,54 @@ function PlaybackModes({
   autoPlay,
   autoScored,
   onReload,
-}: Parameters<typeof ChildKaraokeSession>[0]) {
-  const [selection, setSelection] = useState<
-    "initial" | "backing" | "guide" | "scored"
-  >("initial");
-  const guide = selection === "guide" && !!source.guide_url;
+}: Omit<
+  Parameters<typeof ChildKaraokeSession>[0],
+  "initialAutopilot" | "onSwitchSingingTrack"
+>) {
+  const [selection, setSelection] = useState<{
+    scored: boolean;
+    autopilot: boolean;
+  } | null>(null);
+  const [requestedAutopilot] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const requested = new URLSearchParams(window.location.search).get(
+      "autopilot",
+    );
+    return requested === "1" || requested === "true";
+  });
+  const guideUrl = source.guide_url;
+  const paired =
+    source.audio_role === "INSTRUMENTAL" &&
+    Boolean(guideUrl) &&
+    guideUrl !== source.audio_url;
+  const scored =
+    selection?.scored ?? (autoScored || (paired && requestedAutopilot));
   const active: KaraokePlayback =
-    guide && source.guide_url
+    paired && !scored && guideUrl
       ? {
           ...source,
           audio_role: "VOCAL_GUIDE",
-          audio_url: source.guide_url,
+          audio_url: guideUrl,
           duration_ms: source.guide_duration_ms ?? source.duration_ms,
         }
       : source;
-  // Đổi nguồn sẽ unmount phiên cũ để dừng audio, microphone và vòng tô lời cùng lúc.
+
+  // Khi đổi nguồn, kết thúc phiên cũ để giải phóng audio, micro và bộ tô lời.
   return (
-    <>
-      {source.audio_role && (
-        <div
-          className="flex flex-wrap items-center gap-3"
-          aria-label="Chế độ hát"
-        >
-          {source.guide_url ? (
-            <>
-              <Button
-                variant="outline"
-                aria-pressed={!guide}
-                onClick={() => setSelection("backing")}
-              >
-                Bé tự hát
-              </Button>
-              <Button
-                variant="outline"
-                aria-pressed={guide}
-                onClick={() => setSelection("guide")}
-              >
-                Nghe hát mẫu
-              </Button>
-            </>
-          ) : (
-            <p className="font-bold">
-              {source.audio_role === "VOCAL_GUIDE"
-                ? "Nghe hát mẫu"
-                : "Bé tự hát"}
-            </p>
-          )}
-        </div>
-      )}
-      <ChildKaraokeSession
-        key={`${active.version_id}:${active.audio_url}`}
-        source={active}
-        child={child}
-        autoPlay={selection === "initial" && autoPlay}
-        autoScored={
-          selection === "scored" ||
-          (selection === "initial" && !source.audio_role && autoScored)
-        }
-        onReload={onReload}
-        onUseScoredBacking={
-          guide && source.audio_role === "INSTRUMENTAL"
-            ? () => setSelection("scored")
-            : undefined
-        }
-      />
-    </>
+    <ChildKaraokeSession
+      key={active.audio_url}
+      source={active}
+      child={child}
+      autoPlay={selection === null && autoPlay}
+      autoScored={scored}
+      initialAutopilot={selection?.autopilot ?? requestedAutopilot}
+      onReload={onReload}
+      onSwitchSingingTrack={
+        paired
+          ? (nextScored, autopilot) =>
+              setSelection({ scored: nextScored, autopilot })
+          : undefined
+      }
+    />
   );
 }

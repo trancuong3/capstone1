@@ -146,6 +146,7 @@
       "expand": "展開演唱畫面",
       "modeGroupAria": "演唱模式",
       "freeMode": "自由歡唱",
+      "singAlongMode": "跟唱",
       "scoredMode": "評分演唱",
       "headphonesLabel": "正在使用耳機 · 已啟用伴奏",
       "headphonesHint": "使用喇叭時，請跟隨滾動歌詞，以確保麥克風只收錄寶貝的聲音。",

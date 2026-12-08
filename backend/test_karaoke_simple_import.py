@@ -723,6 +723,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         body = resp.json()
         transcriber.assert_not_called()
         self.assertEqual(body["audio_type"], "INSTRUMENTAL_ONLY")
+        self.assertIsNone(body["song"]["draft"]["audio_layout"])
         self.assertEqual(body["lyrics_source"], "NONE")
         self.assertTrue(body["requires_lyrics_input"])
         self.assertFalse(body["ready_to_publish"])
@@ -742,6 +743,16 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(blocked.status_code, 422)
+
+    def test_explicit_instrumental_selection_preserves_the_backing_role(self):
+        client, _, _, _ = self._build_client()
+        response = client.post(
+            "/api/v1/karaoke/admin/songs/simple-import",
+            files={"audio": ("beat.mp3", mp3_fixture(frames=200), "audio/mpeg")},
+            data={"audio_type": "INSTRUMENTAL_ONLY", "confirmed_instrumental": "true"},
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["song"]["draft"]["audio_layout"], "INSTRUMENTAL")
 
     def test_upload_always_waits_for_listening_review_even_with_trusted_timing(self):
         client, _, _, _ = self._build_client(
@@ -944,6 +955,7 @@ class SimpleImportAndPublishApiTests(unittest.TestCase):
         self.assertFalse(result["requires_lyrics_input"])
         self.assertEqual(result["lifecycle_state"], "QUEUED")
         self.assertTrue(result["song"]["draft"]["has_audio"])
+        self.assertEqual(result["song"]["draft"]["audio_layout"], "VOCAL_GUIDE")
         self.assertFalse(result["published"])
         transcribe.assert_not_awaited()
 

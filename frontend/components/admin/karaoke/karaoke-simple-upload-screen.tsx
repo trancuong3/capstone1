@@ -696,6 +696,9 @@ export function KaraokeSimpleUploadScreen({
           max_grade: step1MaxGrade,
           lyrics_text: step1LyricsText.trim() || undefined,
           audio_type: audioType,
+          ...(audioTypeOverride === "INSTRUMENTAL_ONLY"
+            ? { confirmed_instrumental: true }
+            : {}),
           estimated_bpm: detected?.estimatedBpm ?? null,
           auto_transcribe:
             audioType === "INSTRUMENTAL_ONLY" ? false : autoTranscribe,
@@ -1036,6 +1039,9 @@ export function KaraokeSimpleUploadScreen({
   }, [imported, lyrics]);
 
   const hasEmptyLineText = lyrics.lines.some((line) => !line.text.trim());
+  const audioLayout = (processingStatus?.song ?? imported?.song)?.draft
+    ?.audio_layout;
+  const requiresPairReview = audioLayout === "PAIR";
 
   const activeReviewMeta =
     processingStatus?.song.processing_review ??
@@ -1053,6 +1059,7 @@ export function KaraokeSimpleUploadScreen({
     !publishedDetail &&
     !publishing &&
     !processingBusy &&
+    !requiresPairReview &&
     !isPipelineRunning &&
     !processingStatus?.can_apply &&
     rightsConfirmed &&
@@ -2153,6 +2160,16 @@ export function KaraokeSimpleUploadScreen({
                 }
               </div>
 
+              {requiresPairReview ? (
+                <p className="text-sm text-muted">
+                  Mở biên tập nâng cao để nghe đối chiếu hai bản và xuất bản.
+                </p>
+              ) : audioLayout !== "INSTRUMENTAL" ? (
+                <p className="text-sm text-muted">
+                  Có file beat riêng? Mở biên tập nâng cao để thêm beat cho chế
+                  độ Hát có chấm điểm.
+                </p>
+              ) : null}
               <div className="flex flex-wrap gap-3">
                 <Button
                   disabled={!canPublish}

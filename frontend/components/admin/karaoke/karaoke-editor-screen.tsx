@@ -299,7 +299,12 @@ export function KaraokeEditorScreen({
     return saved;
   }
 
-  function upload(kind: "audio" | "cover", file: File, role?: AudioRole) {
+  function upload(
+    kind: "audio" | "cover",
+    file: File,
+    role?: AudioRole,
+    keepExistingAsGuide = false,
+  ) {
     const parsed = karaokeMetadataSchema.safeParse(metadata);
     if (!parsed.success) {
       setError(t("karaoke.editor.invalidMetadataNotice"));
@@ -321,6 +326,7 @@ export function KaraokeEditorScreen({
           target.draft.id,
           signal,
           role,
+          keepExistingAsGuide,
         );
       },
       (data) => {
@@ -442,7 +448,8 @@ export function KaraokeEditorScreen({
     validation?.valid &&
     validation.revision === detail?.revision &&
     preview?.revision === detail?.revision &&
-    reviewed;
+    reviewed &&
+    (draft?.audio_layout !== "PAIR" || shared);
   if (loading) return <AdminLoading label={t("karaoke.editor.loadingSong")} />;
   return (
     <div className="grid gap-5">
@@ -629,6 +636,12 @@ export function KaraokeEditorScreen({
                       : t("karaoke.editor.loadPreviewBtn")}
                   </Button>
                 </div>
+                {draft.audio_layout === "PAIR" && (
+                  <p className="text-sm text-muted">
+                    Căn lời trên bản beat, lưu mốc rồi nghe đối chiếu với bản
+                    hát mẫu.
+                  </p>
+                )}
                 {preview &&
                   draft.audio_layout === "PAIR" &&
                   !preview.guide_url && (
@@ -724,8 +737,7 @@ export function KaraokeEditorScreen({
                       disabled={!heardGuide || !heard || dirty || disabled}
                       onChange={(e) => setShared(e.target.checked)}
                     />
-                    Hai bản khớp lời từ đầu đến cuối. Mở thêm chế độ nghe hát
-                    mẫu cho bé.
+                    Tôi đã nghe cả hai bản và xác nhận khớp lời từ đầu đến cuối.
                   </label>
                 )}
                 <div className="flex flex-wrap items-center gap-2.5">

@@ -61,6 +61,7 @@ async def simple_import_song(
     max_grade: int = Form(default=5, ge=1, le=5),
     lyrics_text: str | None = Form(default=None),
     audio_type: AudioType = Form(default="UNKNOWN"),
+    confirmed_instrumental: bool = Form(default=False),
     bpm: float | None = Form(default=None),
     estimated_bpm: float | None = Form(default=None, ge=30, le=240),
     auto_transcribe: bool = Form(default=True),
@@ -89,6 +90,9 @@ async def simple_import_song(
         if isinstance(audio_type, str)
         and audio_type in ("VOCAL_FULL", "INSTRUMENTAL_ONLY", "DUAL_TRACK", "UNKNOWN")
         else "UNKNOWN"
+    )
+    resolved_confirmed_instrumental = (
+        confirmed_instrumental if isinstance(confirmed_instrumental, bool) else False
     )
     resolved_bpm = (
         float(bpm) if isinstance(bpm, (int, float)) and not isinstance(bpm, bool) else None
@@ -121,6 +125,7 @@ async def simple_import_song(
         max_grade=resolved_max_grade,
         lyrics_text=resolved_lyrics_text,
         audio_type=resolved_audio_type,
+        **({"confirmed_instrumental": True} if resolved_confirmed_instrumental else {}),
         bpm=resolved_bpm,
         estimated_bpm=resolved_estimated_bpm,
         auto_transcribe=resolved_auto_transcribe,

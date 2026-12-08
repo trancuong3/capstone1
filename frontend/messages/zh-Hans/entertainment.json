@@ -146,6 +146,7 @@
       "expand": "展开演唱界面",
       "modeGroupAria": "演唱模式",
       "freeMode": "自由演唱",
+      "singAlongMode": "跟唱",
       "scoredMode": "评分演唱",
       "headphonesLabel": "正在使用耳机 · 已开启伴奏",
       "headphonesHint": "使用扬声器时，请跟随滚动歌词演唱，以便麦克风仅拾取您的声音。",

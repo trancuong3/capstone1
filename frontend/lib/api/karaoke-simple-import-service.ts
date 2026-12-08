@@ -133,6 +133,7 @@ export interface SimpleImportInput {
   max_grade?: number;
   lyrics_text?: string;
   audio_type?: SimpleAudioType;
+  confirmed_instrumental?: boolean;
   bpm?: number | null;
   estimated_bpm?: number | null;
   auto_transcribe?: boolean;
@@ -212,6 +213,9 @@ export function createKaraokeSimpleImportService() {
       }
       if (input.audio_type !== undefined) {
         form.set("audio_type", input.audio_type);
+      }
+      if (input.confirmed_instrumental) {
+        form.set("confirmed_instrumental", "true");
       }
       if (input.bpm !== undefined && input.bpm !== null) {
         form.set("bpm", String(input.bpm));

@@ -146,6 +146,7 @@
       "expand": "ステージを広げる",
       "modeGroupAria": "歌唱モード",
       "freeMode": "フリー歌唱",
+      "singAlongMode": "いっしょに歌う",
       "scoredMode": "採点付き歌唱",
       "headphonesLabel": "ヘッドホン使用中 · 伴奏有効",
       "headphonesHint": "スピーカー使用時は、マイクが歌声のみを拾うよう、流れる歌詞に合わせて歌ってください。",

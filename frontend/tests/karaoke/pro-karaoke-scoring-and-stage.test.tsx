@@ -693,7 +693,7 @@ describe("Pro Karaoke UI Components & Lifecycle Cleanup", () => {
     getContextSpy.mockRestore();
   });
 
-  it("shows the pitch graph and tuning controls while keeping mic calibration in the song settings", () => {
+  it("keeps the pitch graph and mic calibration in song settings", async () => {
     class DummyAudio extends EventTarget {
       src = "";
       preload = "";
@@ -722,20 +722,23 @@ describe("Pro Karaoke UI Components & Lifecycle Cleanup", () => {
       />,
     );
 
-    const graph = screen.getByTestId("karaoke-pitch-highway");
     const tuning = screen.getByRole("group", { name: "Chỉnh tông mục tiêu" });
-    expect(graph).toBeVisible();
+    expect(
+      screen.queryByTestId("karaoke-pitch-highway"),
+    ).not.toBeInTheDocument();
     expect(tuning).toBeVisible();
 
     const upBtn = screen.getByRole("button", { name: "Tăng tông 1 bán âm" });
     fireEvent.click(upBtn);
     fireEvent.click(upBtn);
     expect(tuning).toHaveTextContent("+2");
-    expect(graph).toHaveTextContent("Tông +2 bán âm");
 
     fireEvent.click(
       screen.getByText("Âm lượng và thông tin bài hát", { exact: true }),
     );
+    expect(
+      await screen.findByTestId("karaoke-pitch-highway"),
+    ).toHaveTextContent("Tông +2 bán âm");
     const latencySlider = screen.getByRole("slider", {
       name: "Hiệu chỉnh độ trễ micro",
     });

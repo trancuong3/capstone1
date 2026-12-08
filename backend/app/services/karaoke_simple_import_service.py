@@ -940,11 +940,18 @@ class KaraokeSimpleImportService:
         child_safe_confirmed: bool = False,
         auto_publish: bool = False,
         creation_request_id: UUID | None = None,
+        confirmed_instrumental: bool = False,
     ) -> SimpleImportResult:
         if min_grade < 1 or max_grade > 5 or min_grade > max_grade:
             raise HTTPException(422, "Invalid grade range")
         if bpm is not None and (not math.isfinite(bpm) or bpm < 30.0 or bpm > 240.0):
             raise HTTPException(422, "BPM must be between 30 and 240")
+
+        if confirmed_instrumental and audio_type != "INSTRUMENTAL_ONLY":
+            raise HTTPException(422, "Instrumental confirmation requires an instrumental audio type")
+        audio_layout = "INSTRUMENTAL" if confirmed_instrumental else None
+        if audio_type in ("VOCAL_FULL", "DUAL_TRACK"):
+            audio_layout = "VOCAL_GUIDE"
 
         # Chỉ kiểm schema cho admin có quyền, trước khi xử lý MP3 hoặc ghi Storage.
         async with self.repository.read():
@@ -980,6 +987,7 @@ class KaraokeSimpleImportService:
                 background=enable_background_processing, auto_publish=auto_publish,
                 source=resolved_source_note, usage=resolved_usage_note,
                 rights=rights_confirmed, child_safe=child_safe_confirmed,
+                **({"confirmed_instrumental": True} if confirmed_instrumental else {}),
             ))
             async with self.repository.read():
                 previous = await self.imports.existing(actor_id, creation_request_id, request_hash)
@@ -1185,6 +1193,7 @@ class KaraokeSimpleImportService:
                         "audio_size_bytes": audio_size_bytes,
                         "duration_ms": duration_ms,
                         "cover_path": cover_path,
+                        "audio_layout": audio_layout,
                     },
                     song_id=song_id,
                     draft_version_id=draft_version_id,
@@ -1670,6 +1679,8 @@ class KaraokeSimpleImportService:
         draft = snapshot.draft
         if draft is None:
             raise HTTPException(409, "Karaoke draft is missing")
+        if draft.audio_layout == "PAIR":
+            raise HTTPException(422, "Review both recordings in the advanced karaoke editor")
 
         next_title = payload.title if payload.title is not None else draft.title
         next_author = payload.author if payload.author is not None else draft.author

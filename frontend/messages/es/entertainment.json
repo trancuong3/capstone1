@@ -146,6 +146,7 @@
       "expand": "Expandir escenario",
       "modeGroupAria": "Modos de canto",
       "freeMode": "Canto libre",
+      "singAlongMode": "Cantar con la voz guía",
       "scoredMode": "Canto puntuado",
       "headphonesLabel": "Usando auriculares · Música instrumental activada",
       "headphonesHint": "Al usar un altavoz, sigue la letra en pantalla para que el micrófono solo capte tu voz.",
