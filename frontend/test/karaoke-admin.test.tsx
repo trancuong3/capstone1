@@ -222,6 +222,7 @@ describe("karaoke admin editor", () => {
       versionId,
       expect.any(AbortSignal),
       "INSTRUMENTAL",
+      false,
     );
     expect(service.startProcessing).not.toHaveBeenCalled();
   });
@@ -343,6 +344,45 @@ describe("karaoke admin editor", () => {
       { confirmed_listened: true, confirmed_shared_timing: false },
     );
   });
+  it("requires confirmation of both recordings on a shared timeline", async () => {
+    const service = makeService();
+    const data = songDetail();
+    service.get.mockResolvedValue({
+      ...data,
+      draft: { ...data.draft!, audio_layout: "PAIR" },
+    });
+    service.preview.mockResolvedValue({
+      ...previewDetail(),
+      guide_url: "https://media.example.test/vocal.mp3",
+    });
+
+    editor(service);
+    await waitEditor();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Kiểm tra điều kiện xuất bản" }),
+    );
+    await screen.findByText("Bản nháp hợp lệ");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Tải bản nghe thử / Căn thời gian" }),
+    );
+    const play = await screen.findByRole("button", {
+      name: "Phát nghe thử kiểm tra",
+    });
+    fireEvent.click(play);
+    fireEvent.click(screen.getByLabelText(/Tôi đã nghe duyệt nguồn chính/));
+    const shared = screen.getByRole("checkbox", { name: /xác nhận khớp lời/ });
+    const publish = screen.getByRole("button", { name: "Xuất bản bài hát" });
+    expect(shared).toBeDisabled();
+    expect(publish).toBeDisabled();
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Đối chiếu lời trên bản hát mẫu" }),
+    );
+    fireEvent.click(play);
+    expect(shared).toBeEnabled();
+    fireEvent.click(shared);
+    expect(publish).toBeEnabled();
+  });
+
   it("invalidates validation/review when lyrics change, not only metadata", async () => {
     const service = makeService();
     editor(service);
@@ -406,6 +446,7 @@ describe("karaoke admin editor", () => {
       versionId,
       expect.any(AbortSignal),
       "VOCAL_GUIDE",
+      false,
     );
     expect(screen.getByLabelText("Bắt đầu dòng 1 (ms)")).toHaveValue(null);
   });

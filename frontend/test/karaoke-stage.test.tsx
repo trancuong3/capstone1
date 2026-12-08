@@ -75,7 +75,7 @@ async function finishPreparation() {
 }
 
 describe("child karaoke stage", () => {
-  it("shows the live pitch graph, tuning and practice choices on the stage", () => {
+  it("shows playback and tuning with the pitch graph closed by default", () => {
     stage();
     expect(screen.getByRole("button", { name: "Bắt đầu hát" })).toBeVisible();
     expect(
@@ -85,7 +85,9 @@ describe("child karaoke stage", () => {
     expect(
       screen.getByRole("button", { name: "Tăng tông 1 bán âm" }),
     ).toBeVisible();
-    expect(screen.getByTestId("karaoke-pitch-highway")).toBeVisible();
+    expect(
+      screen.queryByTestId("karaoke-pitch-highway"),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("karaoke-autopilot-toggle")).toBeVisible();
   });
   it("sounds 3, 2, 1 and a distinct start cue, and stops sound on cancel or unmount", async () => {
@@ -412,7 +414,7 @@ describe("child karaoke microphone lifecycle", () => {
       expect(audio.muted).toBe(false);
       clickButton("Hát cả bài");
       expect(audio.muted).toBe(true);
-      clickButton("Hát tự do");
+      clickButton(audioRole === "VOCAL_GUIDE" ? "Hát theo" : "Hát tự do");
       expect(audio.muted).toBe(false);
     },
   );
@@ -567,6 +569,8 @@ describe("child karaoke microphone lifecycle", () => {
 
   it("marks the exact live words, isolates speaker backing and preserves the song score after practice", async () => {
     const { capture, recognizers } = await scoredStage("INSTRUMENTAL");
+    expect(audios[0]).toHaveProperty("muted", false);
+    clickButton("Đang bật nhạc đệm qua loa");
     expect(audios[0]).toHaveProperty("muted", true);
     const headphones = screen.getByRole("checkbox", { name: /tai nghe/ });
     fireEvent.click(headphones);

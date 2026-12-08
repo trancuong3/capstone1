@@ -366,9 +366,10 @@ const KaraokeAutoplayEffects = memo(function KaraokeAutoplayEffects({
   useEffect(() => {
     if (!autoPlay || !autoPlayFlow) return;
     if (!playerReady || playerError) return;
-    if (autoplayAttemptedRef.current) return;
+    if (autoplayAttemptedRef.current || (autoScored && !scoringSupported))
+      return;
     autoplayAttemptedRef.current = true;
-    handleAutoplay(autoScored && scoringSupported);
+    handleAutoplay(autoScored);
   }, [
     autoPlay,
     autoPlayFlow,
@@ -398,7 +399,7 @@ export function KaraokeStage({
   onSavePracticeSession,
   autoPlay = false,
   autoScored = false,
-  onUseScoredBacking,
+  onSwitchSingingTrack,
 }: {
   source: Omit<KaraokePreview, "revision">;
   player: KaraokePlayerController;
@@ -421,7 +422,7 @@ export function KaraokeStage({
   ) => Promise<void>;
   autoPlay?: boolean;
   autoScored?: boolean;
-  onUseScoredBacking?: () => void;
+  onSwitchSingingTrack?: (scored: boolean, autopilot: boolean) => void;
 }) {
   // Stabilize lyric & song references even if parent wrapper clones `source` per frame.
   const lyrics = source.lyrics;
@@ -442,6 +443,7 @@ export function KaraokeStage({
   const [autoplayDismissed, setAutoplayDismissed] = useState(false);
   const [micBlockedOnAutoplay, setMicBlockedOnAutoplay] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [showAudioSettings, setShowAudioSettings] = useState(false);
   const [practiceId, setPracticeId] = useState<string | null>(null);
   const [practiceMode, setPracticeMode] =
     useState<KaraokePracticeMode>("FULL_SONG");
@@ -989,13 +991,8 @@ export function KaraokeStage({
       useScored &&
       !["armed", "paused", "listening"].includes(scoring.status)
     ) {
-      prepare(0, undefined, false, true, undefined, () => {
-        // If microphone permission remains denied after user tap, fall back smoothly to free singing.
-        setAutoplayDismissed(true);
-        setScoredMode(false);
-        setStarted(true);
-        void player.play(0, undefined, false);
-      });
+      setAutoplayDismissed(true);
+      prepare(0, undefined, false, true);
       return;
     }
     setStarted(true);
@@ -1119,11 +1116,13 @@ export function KaraokeStage({
     return () => devices?.removeEventListener?.("devicechange", recheckOutput);
   }, [microphoneScoring, headphones, setMuted]);
 
-  function selectMode(scored: boolean) {
-    if (scored && onUseScoredBacking) {
+  function selectMode(scored: boolean, autopilot = autopilotActive) {
+    if (onSwitchSingingTrack && scored !== hasBackingTrack) {
       cancelPreparation();
+      cancelAutopilotCoach();
       player.pause();
-      onUseScoredBacking();
+      scoring.reset();
+      onSwitchSingingTrack(scored, scored && autopilot);
       return;
     }
     if (scored === scoredMode) return;
@@ -1137,7 +1136,7 @@ export function KaraokeStage({
     setManualEnded(false);
     setStarted(false);
     setHeadphones(false);
-    setSpeakerBacking(false);
+    setSpeakerBacking(scored && hasBackingTrack);
     setRhythmTapResult(null);
     if (scored) {
       ensureMusicalMetadataLoaded();
@@ -1543,11 +1542,13 @@ export function KaraokeStage({
           onStartAutoScored={() => {
             ensureMusicalMetadataLoaded();
             setScoredMode(true);
+            setSpeakerBacking(hasBackingTrack);
           }}
           onStartAutoplay={(useScored) => {
             if (useScored) {
               ensureMusicalMetadataLoaded();
               setScoredMode(true);
+              setSpeakerBacking(hasBackingTrack);
             }
             prepare(0, undefined, false, useScored, undefined, () => {
               setMicBlockedOnAutoplay(true);
@@ -1642,7 +1643,11 @@ export function KaraokeStage({
           onClick={() => selectMode(false)}
         >
           <MicOff aria-hidden className={isMobile ? "size-4" : "size-5"} />
-          {t("karaoke.stage.freeMode")}
+          {t(
+            onSwitchSingingTrack || source.audio_role === "VOCAL_GUIDE"
+              ? "karaoke.stage.singAlongMode"
+              : "karaoke.stage.freeMode",
+          )}
         </Button>
         <Button
           fullWidth={false}
@@ -1661,6 +1666,15 @@ export function KaraokeStage({
           aria-pressed={autopilotActive}
           onClick={() => {
             const next = !autopilotActive;
+            if (
+              next &&
+              scoring.supported &&
+              onSwitchSingingTrack &&
+              !hasBackingTrack
+            ) {
+              selectMode(true, true);
+              return;
+            }
             setAutopilotActive(next);
             if (next) {
               autopilotAppliedRef.current = false;
@@ -2015,22 +2029,6 @@ export function KaraokeStage({
         </div>
       ) : (
         <>
-          <PitchHighwayCanvas
-            targetNotes={targetNotes}
-            keyShift={player.keyShift}
-            getCurrentMs={player.getCurrentMs}
-            subscribeClock={player.subscribeClock}
-            getPitchRing={scoring.getPitchRing}
-            getLatestPitchSample={scoring.getLatestPitchSample}
-            playing={player.playing}
-            listening={scoring.listening}
-            scoredMode={scoredMode && practiceMode !== "RHYTHM_TAP"}
-            sttAvailable={scoring.sttAvailable}
-            beatGridMs={resolvedProfile.beatGridMs}
-            phraseStartsMs={phraseStartsMs}
-            reducedMotion={reducedMotion}
-            focusWords={focusWords}
-          />
           <div
             className={`${styles.lyrics} rounded-card bg-white/80 px-4`}
             aria-label={t("karaoke.lyrics.regionAria")}
@@ -2473,11 +2471,32 @@ export function KaraokeStage({
           </Button>
         )}
       </details>
-      <details className="min-w-0 rounded-2xl border border-border bg-white/85 px-3.5 py-2 sm:rounded-control sm:bg-white/70 sm:p-4">
+      <details
+        className="min-w-0 rounded-2xl border border-border bg-white/85 px-3.5 py-2 sm:rounded-control sm:bg-white/70 sm:p-4"
+        onToggle={(event) => setShowAudioSettings(event.currentTarget.open)}
+      >
         <summary className="flex min-h-11 cursor-pointer items-center font-bold text-primary">
           {t("karaoke.stage.volumeAndInfoSummary")}
         </summary>
         <div className="mt-3 grid min-w-0 gap-4">
+          {showAudioSettings && (
+            <PitchHighwayCanvas
+              targetNotes={targetNotes}
+              keyShift={player.keyShift}
+              getCurrentMs={player.getCurrentMs}
+              subscribeClock={player.subscribeClock}
+              getPitchRing={scoring.getPitchRing}
+              getLatestPitchSample={scoring.getLatestPitchSample}
+              playing={player.playing}
+              listening={scoring.listening}
+              scoredMode={scoredMode && practiceMode !== "RHYTHM_TAP"}
+              sttAvailable={scoring.sttAvailable}
+              beatGridMs={resolvedProfile.beatGridMs}
+              phraseStartsMs={phraseStartsMs}
+              reducedMotion={reducedMotion}
+              focusWords={focusWords}
+            />
+          )}
           <label className="grid gap-2 font-bold">
             {t("karaoke.controls.volumeLabel")}
             <input

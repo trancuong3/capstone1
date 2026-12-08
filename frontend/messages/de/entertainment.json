@@ -146,6 +146,7 @@
       "expand": "Bühne ausklappen",
       "modeGroupAria": "Sing-Modi",
       "freeMode": "Freies Singen",
+      "singAlongMode": "Mitsingen",
       "scoredMode": "Singen mit Bewertung",
       "headphonesLabel": "Kopfhörer verwendet · Instrumental aktiviert",
       "headphonesHint": "Bei Verwendung eines Lautsprechers folgen Sie dem laufenden Text, damit das Mikrofon nur Ihre Stimme aufnimmt.",

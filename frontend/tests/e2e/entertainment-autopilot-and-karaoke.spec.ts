@@ -560,7 +560,10 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
     );
     await expect(page.getByTestId("karaoke-melody-guide-toggle")).toBeVisible();
     await expect(page.getByTestId("karaoke-vocal-warmup-button")).toBeVisible();
-    await expect(page.getByTestId("karaoke-pitch-highway")).toBeVisible();
+    await expect(page.getByTestId("karaoke-pitch-highway")).toHaveCount(0);
+    await page
+      .getByText("Âm lượng và thông tin bài hát", { exact: true })
+      .click();
     await expect(page.getByTestId("pitch-highway-canvas")).toBeVisible();
     if (shotsDir) {
       await page.screenshot({

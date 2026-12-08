@@ -102,6 +102,7 @@ class FakeAudio extends EventTarget {
   currentTime = 0;
   duration = 20;
   volume = 1;
+  muted = false;
   preload = "";
   paused = true;
   ended = false;
@@ -409,14 +410,11 @@ describe("parent karaoke playback", () => {
         <KaraokePlayerScreen songId={songId} />
       </Harness>,
     );
-    const choice = await screen.findByRole("button", { name: "Nghe hát mẫu" });
     const backing = playback().audio_url;
-    await waitFor(() => expect(audios.at(-1)?.src).toBe(backing));
-    const first = audios.at(-1)!;
-    fireEvent.click(choice);
+    await screen.findByRole("button", { name: "Hát theo", pressed: true });
     await waitFor(() => expect(audios.at(-1)?.src).toBe(guide));
-    expect(first.pause).toHaveBeenCalled();
     const guidePlayer = audios.at(-1)!;
+    expect(guidePlayer.muted).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Hát có chấm điểm" }));
     await waitFor(() => expect(audios.at(-1)?.src).toBe(backing));
     expect(guidePlayer.pause).toHaveBeenCalled();
@@ -424,8 +422,38 @@ describe("parent karaoke playback", () => {
       name: "Hát có chấm điểm",
       pressed: true,
     });
-    await screen.findByRole("button", { name: /Bật nhạc đệm qua loa/ });
-    expect(audios.at(-1)?.play).not.toHaveBeenCalled();
+    const backingPlayer = audios.at(-1)!;
+    expect(backingPlayer.muted).toBe(false);
+    expect(backingPlayer.play).not.toHaveBeenCalled();
+    act(() => {
+      backingPlayer.currentTime = 1.5;
+      backingPlayer.dispatchEvent(new Event("timeupdate"));
+    });
+    expect(screen.getByTestId("karaoke-active-line")).toHaveTextContent(
+      "Em vui đến trường",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Hát theo" }));
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(guide));
+    expect(backingPlayer.pause).toHaveBeenCalled();
+  });
+  it("honors a scored link for a vocal-only upload without playing the singer", async () => {
+    vi.stubGlobal("SpeechRecognition", class {});
+    fetchMock.mockImplementation(async (input) =>
+      new URL(String(input)).pathname.endsWith("/playback")
+        ? Response.json({ ...playback(), audio_role: "VOCAL_GUIDE" })
+        : response(input),
+    );
+    render(
+      <Harness>
+        <KaraokePlayerScreen songId={songId} autoScored />
+      </Harness>,
+    );
+    await screen.findByRole("button", {
+      name: "Hát có chấm điểm",
+      pressed: true,
+    });
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(playback().audio_url));
+    expect(audios.at(-1)?.muted).toBe(true);
   });
   it("waits for explicit play, follows native time, shows end/replay", async () => {
     render(

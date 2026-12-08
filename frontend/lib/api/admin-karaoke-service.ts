@@ -287,9 +287,15 @@ export function createAdminKaraokeService() {
       draftId: string,
       signal?: AbortSignal,
       role?: AudioRole,
+      keepExistingAsGuide = false,
     ) {
       const body = new FormData();
-      if (role) body.set("audio_role", role);
+      if (role) {
+        body.set(
+          "audio_role",
+          keepExistingAsGuide ? "INSTRUMENTAL_KEEP_GUIDE" : role,
+        );
+      }
       body.set("file", file);
       body.set("expected_revision", String(revision));
       body.set("draft_version_id", draftId);
@@ -297,8 +303,8 @@ export function createAdminKaraokeService() {
       const schema = role
         ? detail(id).refine(
             (value) =>
-              value.draft?.audio_layout === role ||
-              value.draft?.audio_layout === "PAIR",
+              value.draft?.audio_layout === "PAIR" ||
+              (!keepExistingAsGuide && value.draft?.audio_layout === role),
           )
         : detail(id);
       return requestApi(`${path(id)}/draft/${kind}`, schema, signal, {

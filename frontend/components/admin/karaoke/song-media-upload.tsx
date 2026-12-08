@@ -20,7 +20,12 @@ export function SongMediaUpload({
 }: {
   draft?: NonNullable<AdminKaraokeDetail["draft"]>;
   disabled: boolean;
-  onUpload: (kind: "audio" | "cover", file: File, role?: AudioRole) => void;
+  onUpload: (
+    kind: "audio" | "cover",
+    file: File,
+    role?: AudioRole,
+    keepExistingAsGuide?: boolean,
+  ) => void;
 }) {
   const t = useTranslations("admin");
   const { formatNumber } = useI18n();
@@ -29,7 +34,18 @@ export function SongMediaUpload({
     useState<KaraokeConfirmRequest | null>(null);
   const audio = useRef<HTMLInputElement>(null);
   const cover = useRef<HTMLInputElement>(null);
-  const [role, setRole] = useState<AudioRole>("VOCAL_GUIDE");
+  const [role, setRole] = useState<AudioRole>(
+    draft?.audio_layout === "VOCAL_GUIDE" ? "INSTRUMENTAL" : "VOCAL_GUIDE",
+  );
+  const [keepExistingAsGuide, setKeepExistingAsGuide] = useState(false);
+  const canKeepExistingAsGuide =
+    draft?.has_audio && !draft.audio_layout && role === "INSTRUMENTAL";
+  const addingGuide =
+    role === "VOCAL_GUIDE" && draft?.audio_layout === "INSTRUMENTAL";
+  const addingBeat =
+    role === "INSTRUMENTAL" &&
+    (draft?.audio_layout === "VOCAL_GUIDE" ||
+      (canKeepExistingAsGuide && keepExistingAsGuide));
   const [selected, setSelected] = useState<File | null>(null);
   const localPreview = useRef<HTMLAudioElement>(null);
   useEffect(() => {
@@ -92,25 +108,34 @@ export function SongMediaUpload({
     // Khi có nguồn chính, giải thích cả trường hợp chuyển trục timing sang nhạc nền.
     if (draft?.has_audio) {
       setConfirmRequest({
-        title: t(
-          "karaoke.confirm.replaceAudioTitle",
-          undefined,
-          "Thay file nhạc MP3?",
-        ),
-        description:
-          role === "INSTRUMENTAL"
+        title:
+          addingBeat || addingGuide
+            ? "Thêm nguồn âm thanh?"
+            : t(
+                "karaoke.confirm.replaceAudioTitle",
+                undefined,
+                "Thay file nhạc MP3?",
+              ),
+        description: addingBeat
+          ? "Giữ bản vocal đã lưu. Cần căn lại mốc lời trên beat mới."
+          : role === "INSTRUMENTAL"
             ? "Nguồn chính sẽ là bản nhạc nền này. Các mốc lời hiện tại sẽ được xóa để căn lại."
             : draft?.audio_layout === "PAIR" ||
                 draft?.audio_layout === "INSTRUMENTAL"
               ? "Lưu bản hát mẫu bên cạnh nhạc nền. Hãy nghe đối chiếu trước khi dùng chung mốc lời."
               : t("karaoke.upload.replaceAudioConfirm"),
-        confirmLabel: t(
-          "karaoke.confirm.replaceAudioAction",
-          undefined,
-          "Thay nhạc",
-        ),
-        variant: "destructive",
-        onConfirm: () => onUpload("audio", selected, role),
+        confirmLabel:
+          addingBeat || addingGuide
+            ? "Thêm nguồn"
+            : t("karaoke.confirm.replaceAudioAction", undefined, "Thay nhạc"),
+        variant: addingBeat || addingGuide ? "primary" : "destructive",
+        onConfirm: () =>
+          onUpload(
+            "audio",
+            selected,
+            role,
+            Boolean(canKeepExistingAsGuide && keepExistingAsGuide),
+          ),
       });
       return;
     }
@@ -120,6 +145,10 @@ export function SongMediaUpload({
   return (
     <div className="grid gap-4">
       <p className="text-sm text-muted">{t("karaoke.upload.instructions")}</p>
+      <p className="text-sm text-muted">
+        Tải hai file MP3 riêng có cùng nhịp và điểm bắt đầu để dùng chung mốc
+        lời. Bé dùng vocal khi Hát theo và beat khi Hát có chấm điểm.
+      </p>
       <label className="grid gap-1 font-semibold">
         Loại nguồn âm thanh
         <select
@@ -128,18 +157,33 @@ export function SongMediaUpload({
           disabled={disabled}
           onChange={(e) => setRole(e.target.value as AudioRole)}
         >
-          <option value="VOCAL_GUIDE">Nhạc có giọng hát — bé nghe mẫu</option>
-          <option value="INSTRUMENTAL">Nhạc nền — bé tự hát</option>
+          <option value="VOCAL_GUIDE">Vocal có lời cho Hát theo</option>
+          <option value="INSTRUMENTAL">
+            Beat không lời cho Hát có chấm điểm
+          </option>
         </select>
       </label>
+      {canKeepExistingAsGuide && (
+        <label className="flex min-h-11 items-center gap-2">
+          <input
+            type="checkbox"
+            checked={keepExistingAsGuide}
+            disabled={disabled}
+            onChange={(event) =>
+              setKeepExistingAsGuide(event.currentTarget.checked)
+            }
+          />
+          Giữ bản đã lưu làm bản hát theo
+        </label>
+      )}
       {draft?.audio_layout && (
         <p role="status">
           Nguồn đã lưu:{" "}
           {draft?.audio_layout === "VOCAL_GUIDE"
-            ? "nhạc có giọng hát"
-            : draft?.audio_layout === "INSTRUMENTAL"
-              ? "nhạc nền"
-              : "nhạc nền và giọng hát mẫu"}
+            ? "vocal có lời. Tải thêm beat cho chế độ chấm điểm"
+            : draft.audio_layout === "INSTRUMENTAL"
+              ? "beat không lời. Tải thêm vocal cho chế độ Hát theo"
+              : "cả vocal và beat"}
           .
         </p>
       )}
@@ -197,9 +241,11 @@ export function SongMediaUpload({
             variant="secondary"
           >
             <UploadCloud aria-hidden className="size-4" />
-            {draft?.has_audio
-              ? t("karaoke.upload.replaceAudioBtn")
-              : t("karaoke.upload.uploadAudioBtn")}
+            {addingGuide || addingBeat
+              ? "Đưa thêm file MP3"
+              : draft?.has_audio
+                ? t("karaoke.upload.replaceAudioBtn")
+                : t("karaoke.upload.uploadAudioBtn")}
           </Button>
         </div>
 

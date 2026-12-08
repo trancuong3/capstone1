@@ -146,6 +146,7 @@
       "expand": "화면 확장",
       "modeGroupAria": "노래 모드",
       "freeMode": "자유롭게 부르기",
+      "singAlongMode": "따라 부르기",
       "scoredMode": "점수 매기며 부르기",
       "headphonesLabel": "헤드폰 사용 중 · 반주 활성화됨",
       "headphonesHint": "스피커 사용 시, 마이크가 아이의 목소리만 인식하도록 가사를 따라 불러주세요.",

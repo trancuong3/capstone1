@@ -367,12 +367,17 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
         # Hai bản có thể cùng độ dài nhưng lệch nhịp; chỉ xác nhận của admin mở cả hai.
         from io import BytesIO
         from fastapi import UploadFile
-        def file():
-            return UploadFile(file=BytesIO(mp3_fixture()), filename="track.mp3")
+        def file(frames=100):
+            return UploadFile(file=BytesIO(mp3_fixture(frames=frames)), filename="track.mp3")
         guide = await self.service.upload(ADMIN, self.song_id, self.request(self.detail),
                                           file(), audio_role="VOCAL_GUIDE")
+        with self.assertRaises(HTTPException) as duplicate:
+            await self.service.upload(ADMIN, self.song_id, self.request(guide), file(),
+                                      audio_role="INSTRUMENTAL")
+        self.assertEqual(duplicate.exception.status_code, 422)
+        self.assertEqual(len(self.storage.objects), 1)
         beat = await self.service.upload(ADMIN, self.song_id, self.request(guide),
-                                         file(), audio_role="INSTRUMENTAL")
+                                         file(105), audio_role="INSTRUMENTAL")
         self.assertEqual(beat.draft.audio_layout, "PAIR")
         with self.assertRaises(HTTPException) as untyped:
             await self.service.upload(ADMIN, self.song_id, self.request(beat), file())
@@ -384,6 +389,22 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as failure:
             await self.service.publish(ADMIN, self.song_id, PublishRequest(**self.request(beat).model_dump()))
         self.assertEqual(failure.exception.status_code, 422)
+
+    async def test_admin_can_keep_untyped_original_when_adding_a_backing_track(self):
+        from io import BytesIO
+        from fastapi import UploadFile
+
+        original = await self.upload()
+        await self.service.upload(
+            ADMIN, self.song_id, self.request(original),
+            UploadFile(file=BytesIO(mp3_fixture(frames=105)), filename="backing.mp3"),
+            audio_role="INSTRUMENTAL", keep_existing_as_guide=True,
+        )
+        preview = await self.service.preview(ADMIN, self.song_id)
+        state = await self.repository.state(self.song_id)
+        self.assertEqual(state.draft.audio_layout, "PAIR")
+        self.assertEqual(self.storage.objects[state.draft.reference_audio_path], mp3_fixture())
+        self.assertNotEqual(preview.audio_url, preview.guide_url)
 
     async def test_upload_race_cleans_only_unreferenced_new_asset(self):
         self.storage.on_upload = lambda: setattr(self.repository.songs[self.song_id], "revision", 2)

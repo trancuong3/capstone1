@@ -146,6 +146,7 @@
       "expand": "Expand stage",
       "modeGroupAria": "Singing modes",
       "freeMode": "Free Singing",
+      "singAlongMode": "Sing along",
       "scoredMode": "Scored Singing",
       "headphonesLabel": "Using headphones · Instrumental enabled",
       "headphonesHint": "When using a speaker, follow the scrolling lyrics so the mic only picks up your voice.",
