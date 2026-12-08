@@ -5,7 +5,8 @@ import json
 from typing import Any, Sequence
 from uuid import UUID
 
-from sqlalchemy import delete, desc, func, select, text
+from sqlalchemy import delete, desc, func, inspect, select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,15 +85,53 @@ class KaraokePracticeRepository:
             )
         return song, published
 
+    async def find_practice_attempt(
+        self, session_id: UUID, parent_id: UUID, child_id: UUID, song_id: UUID, version_id: UUID,
+    ) -> KaraokePracticeSession | None:
+        try:
+            async with self.db.begin_nested():
+                return await self.db.scalar(
+                    select(KaraokePracticeSession).where(
+                        KaraokePracticeSession.Id == session_id,
+                        KaraokePracticeSession.ParentId == parent_id,
+                        KaraokePracticeSession.ChildId == child_id,
+                        KaraokePracticeSession.SongId == song_id,
+                        KaraokePracticeSession.SongVersionId == version_id,
+                    )
+                )
+        except SQLAlchemyError as exc:
+            if is_missing_table_error(exc):
+                return None
+            raise
+
     # Ghi một lượt luyện có song_version_id để lịch sử giữ đúng nguồn lời/giai điệu đã dùng lúc hát.
     async def create_practice_session(
         self,
         session_row: KaraokePracticeSession,
         evidence_rows: Sequence[LearningSkillEvidence],
-    ) -> KaraokePracticeSession:
+        *,
+        idempotent: bool = False,
+    ) -> KaraokePracticeSession | None:
         try:
-            self.db.add(session_row)
-            await self.db.flush()
+            if idempotent:
+                # Chỉ giao dịch tạo được lượt luyện mới được ghi bằng chứng.
+                values = {
+                    attr.key: getattr(session_row, attr.key)
+                    for attr in inspect(KaraokePracticeSession).column_attrs
+                }
+                statement = (
+                    insert(KaraokePracticeSession)
+                    .values(values)
+                    .on_conflict_do_nothing(index_elements=[KaraokePracticeSession.Id])
+                    .returning(KaraokePracticeSession)
+                )
+                inserted = await self.db.scalar(statement)
+                if inserted is None:
+                    return None
+                session_row = inserted
+            else:
+                self.db.add(session_row)
+                await self.db.flush()
         except (ProgrammingError, OperationalError, SQLAlchemyError) as exc:
             if is_missing_table_error(exc):
                 await self.db.rollback()

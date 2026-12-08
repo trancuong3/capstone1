@@ -722,6 +722,7 @@ describe("Pro Karaoke UI Components & Lifecycle Cleanup", () => {
       />,
     );
 
+    fireEvent.click(screen.getByText("Luyện thêm", { exact: true }));
     const tuning = screen.getByRole("group", { name: "Chỉnh tông mục tiêu" });
     expect(
       screen.queryByTestId("karaoke-pitch-highway"),

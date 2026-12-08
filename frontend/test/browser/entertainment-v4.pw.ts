@@ -1393,7 +1393,7 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
     { timeout: 30_000 },
   );
 
-  // V4.1 Karaoke Library: boost hint, "Ôn từ khó" chips, 1-tap "Hát ngay" (?autoplay=1&scored=1)
+  // V4.1 Karaoke Library: boost hint, "Ôn từ khó" chips, 1-tap "Hát ngay" (?autoplay=1&scored=0)
   await expect(
     page.getByTestId("karaoke-difficult-words-boost-hint"),
   ).toBeVisible();
@@ -1406,7 +1406,7 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
   await expect(singNowLink).toHaveAttribute(
     "href",
     new RegExp(
-      `^/karaoke/${songId}\\?version=${versionId}&autoplay=1&scored=1(?:&focus=.+)?$`,
+      `^/karaoke/${songId}\\?version=${versionId}&autoplay=1&scored=0(?:&focus=.+)?$`,
     ),
   );
 
@@ -1427,6 +1427,7 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
   await expect(stage).toBeVisible({ timeout: 30_000 });
 
   await expect(stage.getByTestId("pitch-highway-canvas")).toHaveCount(0);
+  await stage.getByText("Luyện thêm", { exact: true }).click();
   await expect(
     stage.getByRole("group", { name: "Chỉnh tông mục tiêu" }),
   ).toBeVisible();
@@ -1448,6 +1449,7 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
 
   // Scored mode reveals headphone / speaker-filter / DSP notice UI
   await stage.getByRole("button", { name: "Hát có chấm điểm" }).click();
+  await stage.getByText("Luyện thêm", { exact: true }).click();
   await expect(
     stage.getByText(/Khuyên dùng tai nghe để chấm cao độ và nhịp điệu/),
   ).toBeVisible();
@@ -1471,6 +1473,7 @@ test("Flow 4: Karaoke & Musical Karaoke Stage (modes, beat/pitch/rhythm UI, repo
   // Return to FULL_SONG (free mode for safe seek + syllable highlight capture)
   await fullSongBtn.click();
   await stage.getByRole("button", { name: "Hát tự do" }).click();
+  await stage.getByText("Luyện thêm", { exact: true }).click();
 
   const seekSlider = stage.getByRole("slider", { name: "Vị trí phát" });
   await expect(seekSlider).toBeEnabled();
@@ -3263,7 +3266,7 @@ test("Flow 10: Memory Game V4.1 Autopilot (1-tap Hub launch, ?autoplay=1 auto-th
   expect(base.unexpected).toEqual([]);
 });
 
-test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=1 + calm NotAllowedError fallback + weakest segment 0.85×)", async ({
+test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=0 + calm NotAllowedError fallback + weakest segment 0.85×)", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -3315,6 +3318,9 @@ test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=
     });
     const control = {
       audio: null as HTMLAudioElement | null,
+      get capturing() {
+        return Boolean(Recognizer.active?.onspeechstart);
+      },
       sing(startSeconds: number, endSeconds: number, text: string) {
         const current = Recognizer.active;
         if (!current || !this.audio || this.audio.paused) {
@@ -3497,6 +3503,7 @@ test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=
           ...source,
           title: "Ngôi sao nhỏ",
           author: "Nhạc thiếu nhi",
+          audio_role: "INSTRUMENTAL",
           duration_ms: durationMs,
           version_id: versionId,
           lyrics: twoLineLyrics,
@@ -3569,7 +3576,7 @@ test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=
   ).toHaveAttribute(
     "href",
     new RegExp(
-      `^/karaoke/${songId}\\?version=${versionId}&autoplay=1&scored=1`,
+      `^/karaoke/${songId}\\?version=${versionId}&autoplay=1&scored=0`,
     ),
   );
 
@@ -3578,16 +3585,16 @@ test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=
   await expect(page).toHaveURL(/\/entertainment/, { timeout: 30_000 });
   await page.getByTestId("quick-play-karaoke").click();
   await expect(page).toHaveURL(
-    new RegExp(`/karaoke/${songId}\\?version=${versionId}&autoplay=1&scored=1`),
+    new RegExp(`/karaoke/${songId}\\?version=${versionId}&autoplay=1&scored=0`),
     { timeout: 30_000 },
   );
 
   const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
   await expect(
-    stage.getByRole("button", { name: "Hát có chấm điểm", exact: true }),
+    stage.getByRole("button", { name: "Hát tự do", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
 
-  // Autoplay enters 3-2-1 countdown automatically (0 stage clicks)
+  // Autoplay enters the free-singing countdown without requesting a microphone.
   await expect(stage.getByTestId("karaoke-countdown")).toBeVisible({
     timeout: 10_000,
   });
@@ -3610,14 +3617,25 @@ test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=
   ).toBeVisible({ timeout: 10_000 });
   await expect(tapBtn).toHaveCount(0);
 
+  await stage
+    .getByRole("button", { name: "Hát có chấm điểm", exact: true })
+    .click();
+  await stage.getByRole("button", { name: "Bắt đầu hát", exact: true }).click();
+  await stage.getByText("Luyện thêm", { exact: true }).click();
+
   // Sing line 1 cleanly and skip line 2 -> weakest segment CTA appears above score report
   await page.waitForFunction(() => {
     const fixture = (
       window as unknown as {
-        __v4KaraokeFixture?: { audio?: HTMLAudioElement | null };
+        __v4KaraokeFixture?: {
+          audio?: HTMLAudioElement | null;
+          capturing: boolean;
+        };
       }
     ).__v4KaraokeFixture;
-    return Boolean(fixture?.audio && !fixture.audio.paused);
+    return Boolean(
+      fixture?.capturing && fixture.audio && !fixture.audio.paused,
+    );
   });
   await page.evaluate(() => {
     const fixture = (

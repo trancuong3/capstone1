@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ServiceError } from "@/lib/api/service-error";
 import { KaraokePlayer } from "@/components/karaoke/karaoke-player";
+import { KaraokeStage } from "@/components/karaoke/karaoke-stage";
+import { useKaraokePlayer } from "@/hooks/use-karaoke-player";
 import { previewDetail, syllableLyrics } from "@/test/karaoke-fixtures";
 
 const audios: StageAudio[] = [];
@@ -48,7 +51,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-function stage(audioRole?: "VOCAL_GUIDE" | "INSTRUMENTAL" | null) {
+function stage(
+  audioRole?: "VOCAL_GUIDE" | "INSTRUMENTAL" | null,
+  openMore = true,
+) {
   const source = {
     ...previewDetail(),
     audio_role: audioRole,
@@ -66,6 +72,8 @@ function stage(audioRole?: "VOCAL_GUIDE" | "INSTRUMENTAL" | null) {
     />,
   );
   act(() => audios[0].dispatchEvent(new Event("loadedmetadata")));
+  if (openMore)
+    fireEvent.click(screen.getByText("Luyện thêm", { exact: true }));
   return result;
 }
 async function finishPreparation() {
@@ -75,12 +83,14 @@ async function finishPreparation() {
 }
 
 describe("child karaoke stage", () => {
-  it("shows playback and tuning with the pitch graph closed by default", () => {
-    stage();
+  it("keeps essentials visible with practice controls folded by default", () => {
+    stage(undefined, false);
     expect(screen.getByRole("button", { name: "Bắt đầu hát" })).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Hát có chấm điểm" }),
     ).toBeVisible();
+    expect(screen.getByTestId("karaoke-autopilot-toggle")).not.toBeVisible();
+    fireEvent.click(screen.getByText("Luyện thêm", { exact: true }));
     expect(screen.getByRole("combobox", { name: "Tốc độ hát" })).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Tăng tông 1 bán âm" }),
@@ -174,6 +184,77 @@ describe("child karaoke stage", () => {
     await act(async () => {});
     expect(audio.play).toHaveBeenCalledTimes(2);
   });
+  it("cancels a pending start on Android background and waits for a new gesture", async () => {
+    stage();
+    const audio = audios[0];
+    clickButton("Bắt đầu hát");
+    expect(screen.getByTestId("karaoke-countdown")).toHaveTextContent("3");
+    act(() => document.dispatchEvent(new Event("viread:android-background")));
+    expect(screen.queryByTestId("karaoke-countdown")).toBeNull();
+    await finishPreparation();
+    expect(audio.play).not.toHaveBeenCalled();
+    clickButton("Bắt đầu hát");
+    await finishPreparation();
+    expect(audio.play).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["retries with the same attempt after a storage failure", false],
+    ["keeps the result visible after a publication conflict", true],
+  ] as const)("%s", async (_, conflict) => {
+    const save = vi.fn().mockResolvedValue({ persisted: true });
+    if (conflict) {
+      save.mockRejectedValueOnce(
+        new ServiceError({
+          code: "VALIDATION_ERROR",
+          status: 409,
+          message: "Song version changed",
+          request_id: "test",
+          retryable: false,
+        }),
+      );
+    } else {
+      save.mockResolvedValueOnce({ persisted: false });
+    }
+    const source = { ...previewDetail(), lyrics: syllableLyrics() };
+    function SaveStage() {
+      const player = useKaraokePlayer(
+        source.audio_url,
+        source.duration_ms,
+        source.audio_url_expires_at,
+      );
+      return (
+        <KaraokeStage
+          source={source}
+          player={player}
+          childAlias="Bé Tú"
+          label="Hát cùng bé"
+          onSavePracticeSession={save}
+        />
+      );
+    }
+    render(<SaveStage />);
+    act(() => audios[0].dispatchEvent(new Event("loadedmetadata")));
+    fireEvent.click(screen.getByText("Luyện thêm", { exact: true }));
+    clickButton("Gõ nhịp theo bài hát");
+    clickButton("Bắt đầu hát");
+    await finishPreparation();
+    clickButton("Kết thúc & chấm điểm");
+    await act(async () => {});
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Kết quả vẫn ở đây/)).toBeVisible();
+    if (conflict) {
+      expect(screen.queryByRole("button", { name: "Thử lưu lại" })).toBeNull();
+      return;
+    }
+
+    clickButton("Thử lưu lại");
+    await act(async () => {});
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1]).toEqual(save.mock.calls[0]);
+    expect(screen.getByText("Đã lưu kết quả.")).toBeVisible();
+  });
+
   it("never starts a pending countdown after leaving the stage", async () => {
     const { unmount } = stage();
     const audio = audios[0];

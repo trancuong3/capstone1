@@ -62,6 +62,28 @@ def content_issues(version, *, require_binding=True):
     return issues
 
 
+def guide_content_issues(version, primary_issues):
+    if getattr(version, "audio_layout", None) != "PAIR":
+        return []
+    if not (version.reference_audio_path and version.reference_audio_sha256
+            and version.reference_audio_size_bytes and version.reference_duration_ms):
+        return [ValidationIssue(code="GUIDE_MEDIA_UNAVAILABLE", field="media")]
+    if version.audio_sha256 == version.reference_audio_sha256:
+        return [ValidationIssue(code="KARAOKE_DUPLICATE_AUDIO_SOURCES", field="audio")]
+    if any(issue.code == "CONTENT_INVALID" for issue in primary_issues):
+        return []
+    lyrics = Lyrics.model_validate(version.lyrics)
+    # Chỉ hiển thị những mốc vượt giới hạn riêng của bản vocal.
+    primary = {(issue.code, issue.line_id, issue.syllable_id) for issue in primary_issues}
+    return [
+        ValidationIssue(code="GUIDE_TIMING_INVALID", field="lyrics",
+                        line_id=issue.line_id, syllable_id=issue.syllable_id)
+        for issue in timing_issues(lyrics, version.reference_duration_ms)
+        if issue.code == "TIMING_OUT_OF_RANGE"
+        and (issue.code, issue.line_id, issue.syllable_id) not in primary
+    ]
+
+
 def _extract_lyrics_search_text(lyrics) -> str:
     """Read-only lyric text extraction for matching difficult words without altering lyrics."""
     if not isinstance(lyrics, dict):
@@ -339,10 +361,14 @@ class KaraokeService:
             state = await self._state(song_id, payload)
             return state.snapshot()
 
-    async def _media_available(self, song_id, version):
+    async def _media_available(self, song_id, version, *, check_cover=True):
         await run_in_threadpool(self.storage.verify, version.audio_path, song_id, version.audio_size_bytes)
-        if version.cover_path:
+        if check_cover and version.cover_path:
             await run_in_threadpool(self.storage.verify, version.cover_path, song_id)
+
+    async def _verify_guide(self, song_id, version):
+        await run_in_threadpool(self.storage.verify, version.reference_audio_path, song_id,
+                                version.reference_audio_size_bytes)
 
     # Tổng hợp lỗi nội dung cùng khả năng truy cập media để admin biết mục cần sửa trước khi xuất bản.
     async def validation(self, actor_id, song_id):
@@ -361,6 +387,15 @@ class KaraokeService:
                 await self._media_available(song_id, state.draft)
             except HTTPException:
                 issues.append(ValidationIssue(code="MEDIA_UNAVAILABLE", field="media"))
+        guide_issues = guide_content_issues(state.draft, issues)
+        if getattr(state.draft, "audio_layout", None) == "PAIR" and not any(
+            issue.code == "GUIDE_MEDIA_UNAVAILABLE" for issue in guide_issues
+        ):
+            try:
+                await self._verify_guide(song_id, state.draft)
+            except HTTPException:
+                guide_issues.append(ValidationIssue(code="GUIDE_MEDIA_UNAVAILABLE", field="media"))
+        issues.extend(guide_issues)
         return ValidationRead(valid=not issues, revision=state.song.revision,
                               draft_version_id=state.draft.id, issues=issues)
 
@@ -378,18 +413,18 @@ class KaraokeService:
                 raise HTTPException(422, "Karaoke listening review is required")
         layout = getattr(initial.draft, "audio_layout", None)
         shared = getattr(payload, "confirmed_shared_timing", False)
-        if layout == "PAIR":
-            if not shared:
-                raise HTTPException(422, "Both recordings require shared timing review")
-            if initial.draft.audio_sha256 == initial.draft.reference_audio_sha256:
-                raise HTTPException(422, {"code": "KARAOKE_DUPLICATE_AUDIO_SOURCES"})
-        if shared:
-            if layout != "PAIR" or timing_issues(Lyrics.model_validate(initial.draft.lyrics), initial.draft.reference_duration_ms):
-                raise HTTPException(422, "Karaoke guide timing is invalid")
-            await run_in_threadpool(self.storage.verify, initial.draft.reference_audio_path, song_id,
-                                    initial.draft.reference_audio_size_bytes)
-        if content_issues(initial.draft):
+        if layout == "PAIR" and not shared:
+            raise HTTPException(422, "Both recordings require shared timing review")
+        if shared and layout != "PAIR":
+            raise HTTPException(422, "Karaoke guide timing is invalid")
+        issues = content_issues(initial.draft)
+        if issues:
             raise HTTPException(422, "Karaoke draft is not ready to publish")
+        if shared:
+            guide_issues = guide_content_issues(initial.draft, issues)
+            if guide_issues:
+                raise HTTPException(422, {"code": guide_issues[0].code})
+            await self._verify_guide(song_id, initial.draft)
         await self._media_available(song_id, initial.draft)
         async with self.repository.write():
             await self._actor(actor_id, "admin")
@@ -595,12 +630,19 @@ class KaraokeService:
     # Tạo URL ký có thời hạn tại lúc cần phát, database chỉ giữ đường dẫn object.
     # Trả kèm hạn URL để client biết khi nào cần xin nguồn phát mới.
     async def _media_dto(self, song_id, version, *, melody_profile=None, processed_backing=False):
-        await self._media_available(song_id, version)
+        await self._media_available(song_id, version, check_cover=False)
         # Expiry is conservative: start the clock before asking Storage to sign.
         expires = utcnow() + timedelta(seconds=URL_TTL)
         audio_url = await run_in_threadpool(self.storage.sign, version.audio_path, song_id)
-        cover_url = (await run_in_threadpool(self.storage.sign, version.cover_path, song_id)
-                     if version.cover_path else None)
+        cover_url = None
+        if version.cover_path:
+            try:
+                await run_in_threadpool(self.storage.verify, version.cover_path, song_id)
+                cover_url = await run_in_threadpool(self.storage.sign, version.cover_path, song_id)
+            except HTTPException as exc:
+                if exc.status_code != 503:
+                    raise
+                logger.warning("karaoke_cover_unavailable")
         layout = getattr(version, "audio_layout", None)
         # Các cặp cũ có hai bản giống nhau chỉ được dùng như bản hát mẫu.
         if (layout in ("PAIR", "PAIR_REVIEWED")
@@ -608,18 +650,20 @@ class KaraokeService:
             layout = "VOCAL_GUIDE"
         role = "INSTRUMENTAL" if processed_backing or layout in ("PAIR", "PAIR_REVIEWED") else layout
         guide_url = None
+        guide_unavailable = False
         # Chỉ cấp URL giọng mẫu phụ cho admin đang duyệt hoặc cho trẻ khi cả hai bản đã khớp lời.
         if layout == "PAIR_REVIEWED" or (layout == "PAIR" and version.state == "DRAFT"):
             try:
-                await run_in_threadpool(self.storage.verify, version.reference_audio_path, song_id,
-                                        version.reference_audio_size_bytes)
+                await self._verify_guide(song_id, version)
                 guide_url = await run_in_threadpool(self.storage.sign, version.reference_audio_path, song_id)
             except HTTPException as exc:
                 # Một object phụ lỗi vẫn cho phép nghe và căn trên nguồn chính đã xác thực.
                 if exc.status_code != 503:
                     raise
-                logger.warning("karaoke_guide_preview_unavailable")
-        return dict(audio_role=role, guide_url=guide_url, guide_duration_ms=version.reference_duration_ms if guide_url else None,
+                guide_unavailable = True
+                logger.warning("karaoke_guide_unavailable")
+        return dict(audio_role=role, guide_url=guide_url, guide_unavailable=guide_unavailable,
+                    guide_duration_ms=version.reference_duration_ms if guide_url else None,
                     song_id=song_id, version_id=version.id, title=version.title,
                     author=version.author, duration_ms=version.duration_ms,
                     audio_url=audio_url, audio_url_expires_at=expires,

@@ -82,5 +82,6 @@ async def get_song_musical_profile(
     song_id: UUID,
     _actor_id: UUID = Depends(require_karaoke_profile),
     service: KaraokePracticeService = Depends(get_karaoke_practice_service),
+    expected_version_id: UUID | None = None,
 ) -> MusicalProfileRead:
-    return await service.get_musical_profile(song_id)
+    return await service.get_musical_profile(song_id, expected_version_id=expected_version_id)

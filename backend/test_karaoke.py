@@ -390,6 +390,72 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.service.publish(ADMIN, self.song_id, PublishRequest(**self.request(beat).model_dump()))
         self.assertEqual(failure.exception.status_code, 422)
 
+    async def test_validation_identifies_missing_guide_and_timing_beyond_guide(self):
+        def file(frames):
+            return UploadFile(file=BytesIO(mp3_fixture(frames=frames)), filename="track.mp3")
+
+        guide = await self.service.upload(
+            ADMIN, self.song_id, self.request(), file(100), audio_role="VOCAL_GUIDE",
+        )
+        pair = await self.service.upload(
+            ADMIN, self.song_id, self.request(guide), file(120), audio_role="INSTRUMENTAL",
+        )
+        saved = await self.service.save(ADMIN, self.song_id, DraftWrite(
+            **self.request(pair).model_dump(), title="Bài thử", source_note="Synthetic fixture",
+            usage_note="Test only", lyrics=lyrics(end=pair.draft.duration_ms),
+        ))
+        validation = await self.service.validation(ADMIN, self.song_id)
+        self.assertFalse(validation.valid)
+        self.assertEqual(
+            [(issue.code, issue.line_id) for issue in validation.issues],
+            [("GUIDE_TIMING_INVALID", saved.draft.lyrics.lines[0].id)],
+        )
+        with self.assertRaises(HTTPException) as invalid:
+            await self.service.publish(ADMIN, self.song_id, PublishRequest(
+                **self.request(saved).model_dump(), confirmed_listened=True,
+                confirmed_shared_timing=True,
+            ))
+        self.assertEqual(invalid.exception.detail, {"code": "GUIDE_TIMING_INVALID"})
+
+        state = await self.repository.state(self.song_id)
+        self.storage.objects.pop(state.draft.reference_audio_path)
+        validation = await self.service.validation(ADMIN, self.song_id)
+        self.assertIn("GUIDE_MEDIA_UNAVAILABLE", {issue.code for issue in validation.issues})
+
+    async def test_reviewed_backing_stays_available_if_optional_media_disappears(self):
+        beat = await self.service.upload(
+            ADMIN, self.song_id, self.request(),
+            UploadFile(file=BytesIO(mp3_fixture(frames=120)), filename="backing.mp3"),
+            audio_role="INSTRUMENTAL",
+        )
+        pair = await self.service.upload(
+            ADMIN, self.song_id, self.request(beat),
+            UploadFile(file=BytesIO(mp3_fixture()), filename="vocal.mp3"),
+            audio_role="VOCAL_GUIDE",
+        )
+        saved = await self.service.save(ADMIN, self.song_id, DraftWrite(
+            **self.request(pair).model_dump(), title="Bài thử", source_note="Synthetic fixture",
+            usage_note="Test only", lyrics=lyrics(),
+        ))
+        await self.service.publish(ADMIN, self.song_id, PublishRequest(
+            **self.request(saved).model_dump(), confirmed_listened=True,
+            confirmed_shared_timing=True,
+        ))
+        state = await self.repository.state(self.song_id)
+        original = await self.service.playback(PARENT, self.song_id, CHILD)
+        self.assertIsNotNone(original.guide_url)
+        self.assertFalse(original.guide_unavailable)
+
+        state.published.cover_path = "unavailable-cover.webp"
+        self.storage.objects.pop(state.published.reference_audio_path)
+        playback = await self.service.playback(PARENT, self.song_id, CHILD)
+        self.assertEqual(playback.audio_url, original.audio_url)
+        self.assertEqual(playback.version_id, original.version_id)
+        self.assertEqual(playback.audio_role, "INSTRUMENTAL")
+        self.assertIsNone(playback.guide_url)
+        self.assertTrue(playback.guide_unavailable)
+        self.assertIsNone(playback.cover_url)
+
     async def test_admin_can_keep_untyped_original_when_adding_a_backing_track(self):
         from io import BytesIO
         from fastapi import UploadFile

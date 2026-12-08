@@ -146,6 +146,10 @@ const hasMediaMic = () =>
 const supported = () => browserSingingProvider.supported() || hasMediaMic();
 const serverSupported = () => false;
 const subscribeSupport = () => () => {};
+
+export function useKaraokeScoringSupport(): boolean {
+  return useSyncExternalStore(subscribeSupport, supported, serverSupported);
+}
 const startWaitMs = 15_000;
 const finalWaitMs = 2_000;
 const maxEmptyRestarts = 2;
@@ -956,6 +960,16 @@ class KaraokeMicSession {
     this.update("paused");
   };
 
+  suspend = () => {
+    if (this.snapshot.status === "arming") {
+      this.reset();
+    } else if (this.snapshot.status === "finishing") {
+      this.complete();
+    } else {
+      this.pause();
+    }
+  };
+
   /** Ngắt nhóm nhận diện ở điểm tua hoặc lặp câu để kết quả đến trễ không ghi đè đoạn khác. */
   seekBoundary = (repeatPractice = false) => {
     if (
@@ -1135,17 +1149,13 @@ export function useKaraokeScoring(
     session.getSnapshot,
     session.getSnapshot,
   );
-  const available = useSyncExternalStore(
-    subscribeSupport,
-    supported,
-    serverSupported,
-  );
+  const available = useKaraokeScoringSupport();
   useEffect(() => session.reset, [session, lyrics]);
   useEffect(() => {
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") session.reset();
+      if (document.visibilityState === "hidden") session.suspend();
     };
-    const onAndroidBackground = () => session.reset();
+    const onAndroidBackground = () => session.suspend();
     document.addEventListener("visibilitychange", onVisibilityChange);
     document.addEventListener("viread:android-background", onAndroidBackground);
     return () => {

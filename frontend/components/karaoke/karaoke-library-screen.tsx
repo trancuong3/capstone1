@@ -316,7 +316,7 @@ function Catalog({
     redirectedRef.current = true;
     const extraQuery = launchQuery ? `&${launchQuery}` : "";
     router.replace(
-      `/karaoke/${autoLaunchSong.song_id}?version=${autoLaunchSong.version_id}&autoplay=1&scored=1${extraQuery}`,
+      `/karaoke/${autoLaunchSong.song_id}?version=${autoLaunchSong.version_id}&autoplay=1&scored=0${extraQuery}`,
     );
   }, [autoLaunchSong, launchQuery, router]);
 
