@@ -66,6 +66,7 @@ export interface SaveScanToMyBooksModalProps {
   readonly onSaved?: (result: SaveScanToMyBooksResponseDTO) => void;
 }
 
+// Chuyển kết quả quét trang sang luồng tạo sách riêng hoặc thêm trang vào cuốn phụ huynh đã chọn.
 export function SaveScanToMyBooksModal(props: SaveScanToMyBooksModalProps) {
   if (!props.open) return null;
   return <SaveScanToMyBooksModalContent {...props} />;

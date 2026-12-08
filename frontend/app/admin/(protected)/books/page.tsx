@@ -15,6 +15,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// Điểm vào kho quản trị để tìm sách, xem tình trạng duyệt và thực hiện thao tác vòng đời.
 export default function Page() {
   return <AdminBooksScreen />;
 }

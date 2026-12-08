@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
+# Chuẩn hóa metadata đầu vào và kiểm tra khoảng lớp trước khi ghi sách vào kho quản trị.
 class AdminBookWriteRequest(BaseModel):
     name: str = Field(min_length=1, max_length=250)
     title: str = Field(min_length=1, max_length=250)
@@ -43,6 +44,7 @@ class AdminBookWriteRequest(BaseModel):
         return self
 
 
+# Yêu cầu đổi trạng thái vòng đời riêng với thao tác sửa tên, tác giả và khoảng lớp.
 class AdminBookLifecycleRequest(BaseModel):
     status: Literal["ACTIVE", "RETIRED"]
 

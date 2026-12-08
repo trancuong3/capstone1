@@ -43,6 +43,7 @@ def _clamp(value: float) -> int:
     return max(0, min(100, round(value)))
 
 
+# Tính từng thành phần từ chỉ số của kỳ, giữ trạng thái thiếu bằng chứng cho phần chưa thể chấm.
 def component_scores(metrics: WindowMetrics, days: int) -> list[ComponentScore]:
     enough_words = metrics.words_read >= MIN_WORDS_FOR_READING_SCORES
 
@@ -99,6 +100,7 @@ def component_scores(metrics: WindowMetrics, days: int) -> list[ComponentScore]:
     ]
 
 
+# Tính điểm tổng hợp từ các thành phần có dữ liệu, giữ kết quả trống khi bằng chứng chưa đủ.
 def overall_score(components: list[ComponentScore]) -> int | None:
     """Weighted mean over the components that have evidence.
 

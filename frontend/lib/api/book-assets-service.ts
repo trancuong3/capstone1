@@ -81,6 +81,7 @@ export interface BookAssetsService {
   ): Promise<BookPresentationAssetDTO>;
 }
 
+// Gọi các thao tác media của cuốn và kiểm dữ liệu bìa trước khi đưa vào màn biên tập.
 export function createBookAssetsService(): BookAssetsService {
   return {
     getBookAssets: (bookId, signal) =>

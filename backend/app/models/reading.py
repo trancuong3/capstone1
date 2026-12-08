@@ -4,6 +4,7 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database.session import Base
 
+# Gắn một phiên đọc với hồ sơ bé và cuốn sách, đồng thời lưu trạng thái và thời điểm cho lịch sử.
 class ReadingSession(Base):
     __tablename__ = "readingsessions"
 
@@ -25,6 +26,8 @@ class ReadingSession(Base):
     fluency_assessments = relationship("FluencyAssessment", back_populates="session", cascade="all, delete-orphan")
 
 
+# Giữ mốc thời gian và bản sửa trang của từng sự kiện đọc để báo cáo đối chiếu đúng nội dung của
+# phiên.
 class ReadingEvent(Base):
     __tablename__ = "readingevents"
     __table_args__ = (
@@ -70,6 +73,7 @@ class FluencyAssessment(Base):
     session = relationship("ReadingSession", back_populates="fluency_assessments")
 
 
+# Ghi thứ tự các trang và bản sửa đã chọn tại thời điểm bé đọc.
 class ReadingSessionPage(Base):
     """Immutable page/revision snapshot and durable progress for one reading session."""
 

@@ -16,6 +16,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// Mở phần sửa metadata và giữ đích quay lại nếu quản trị viên đi từ danh sách chất lượng.
 export default async function Page({
   params,
   searchParams,

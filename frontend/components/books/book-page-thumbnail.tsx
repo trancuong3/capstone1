@@ -14,6 +14,7 @@ interface BookPageThumbnailProps {
   page: BookPagePreviewDTO;
 }
 
+// Hiển thị ảnh thu nhỏ theo thứ tự trang để phụ huynh chọn trang xem trước hoặc bắt đầu đọc.
 export function BookPageThumbnail({
   isSelected,
   onSelect,

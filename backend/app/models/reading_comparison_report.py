@@ -14,6 +14,7 @@ from sqlalchemy.sql import func
 from app.database.session import Base
 
 
+# Lưu bằng chứng của một lượt đọc theo phiên và bản sửa trang để lịch sử và tiến độ dùng chung.
 class ReadingComparisonReport(Base):
     __tablename__ = "readingcomparisonreports"
 

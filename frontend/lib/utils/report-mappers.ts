@@ -69,6 +69,7 @@ export function formatPercent(value: number | null): string {
   return value === null ? "Chưa đủ dữ liệu" : `${value.toFixed(1)}%`;
 }
 
+// Ghép dữ liệu phiên, hồ sơ và sách thành một dòng lịch sử dùng chung cho desktop và mobile.
 export function mapSessionHistoryItem(
   session: HistorySessionSummaryDTO,
   child: ChildProfileDTO,
@@ -101,6 +102,7 @@ export function formatHistoryTime(value: string): string {
   return timeFormatter.format(new Date(value));
 }
 
+// Dùng múi giờ báo cáo để các phiên sát nửa đêm được nhóm đúng ngày của phụ huynh.
 export function historyDayKey(value: string | Date): string {
   const date = value instanceof Date ? value : new Date(value);
   const parts = dayKeyFormatter.formatToParts(date);
@@ -137,6 +139,7 @@ export interface SessionHistoryDayGroup {
   readonly items: readonly SessionHistoryItemViewModelUI[];
 }
 
+// Nhóm các phiên đang hiển thị theo ngày đọc và giữ thứ tự trong từng nhóm.
 export function groupSessionHistoryByDay(
   items: readonly SessionHistoryItemViewModelUI[],
   now: Date = new Date(),
@@ -193,12 +196,14 @@ export function getHistoryStatePresentation(
   };
 }
 
+// Chỉ chấp nhận định dạng con trỏ do API lịch sử cấp trước khi dùng làm số trang.
 export function historyPageFromCursor(cursor: string): number | null {
   if (!/^page-[1-9][0-9]{0,5}$/.test(cursor)) return null;
   const page = Number(cursor.slice(5));
   return page <= 100000 ? page : null;
 }
 
+// Đổi chỉ số lưu trong báo cáo thành giá trị hiển thị, giữ riêng trường hợp chưa có bằng chứng.
 export function mapReportMetrics(
   report: ProgressReportDTO,
 ): MetricViewModelUI[] {

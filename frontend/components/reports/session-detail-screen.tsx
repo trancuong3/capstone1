@@ -37,6 +37,7 @@ type DetailState =
   | { readonly status: "unavailable" }
   | { readonly status: "error" };
 
+// Mở phiên đọc theo mã và trình bày các nhóm dữ liệu đã được ghi nhận trong phiên đó.
 export function SessionDetailScreen({
   sessionId,
   requestedChildId,
@@ -65,6 +66,8 @@ export function SessionDetailScreen({
   }>({ sessionId, page: 1 });
   const EVENTS_PAGE_SIZE = 8;
   const COMPREHENSION_PAGE_SIZE = 6;
+  // Gắn trang sự kiện và câu hỏi với mã phiên để khi đổi phiên, cả hai danh sách đều bắt đầu từ
+  // trang đầu.
   const rawEventsPage =
     eventsPageState.sessionId === sessionId ? eventsPageState.page : 1;
   const rawComprehensionPage =
@@ -82,6 +85,8 @@ export function SessionDetailScreen({
       setState({ status: "loading" });
       try {
         const detail = await sessionService.get(sessionId);
+        // Lấy hồ sơ và sách theo thông tin của phiên. Kiểm tra lại mã để tránh hiển thị nhầm dữ
+        // liệu khi đồng bộ.
         const [child, book] = await Promise.all([
           childService.get(detail.child_id),
           sessionService.getBook(sessionId),
@@ -110,6 +115,7 @@ export function SessionDetailScreen({
           });
       }
     }
+    // Bỏ kết quả cũ khi phụ huynh rời trang hoặc mở một phiên khác.
     void load();
     return () => {
       active = false;

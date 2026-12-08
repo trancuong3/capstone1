@@ -65,6 +65,8 @@ interface SessionHistoryScreenProps {
   readonly requestedChildId?: string;
 }
 
+// Hiển thị lịch sử của bé theo từng trang, ưu tiên hồ sơ được chỉ định và đồng bộ lại dữ liệu khi
+// đổi trang.
 export function SessionHistoryScreen({
   page,
   requestedChildId,
@@ -96,6 +98,7 @@ export function SessionHistoryScreen({
     let active = true;
     const canUseSwrCache = Boolean(userId) && process.env.NODE_ENV !== "test";
 
+    // Dùng cache theo tài khoản, bé và trang để hiển thị sớm, sau đó làm mới dữ liệu từ API.
     async function load(): Promise<void> {
       let hydratedFromCache = false;
       if (canUseSwrCache && userId) {
@@ -156,8 +159,8 @@ export function SessionHistoryScreen({
           limit: 10,
         });
 
-        // Use inline book metadata returned by the backend batch loader whenever
-        // present, falling back to deduplicated per-book fetches for legacy mocks.
+        // Ưu tiên metadata sách đi kèm phiên. Khi cần tải riêng, dùng chung yêu cầu cho các phiên
+        // tham chiếu cùng sách.
         const bookPromises = new Map<string, Promise<BookDetailDTO>>();
         const items = await Promise.all(
           history.sessions.map(async (session) => {
@@ -234,6 +237,7 @@ export function SessionHistoryScreen({
     userId,
   ]);
 
+  // Tổng hợp số phiên và thời lượng trong trang hiện tại. Bỏ qua thời lượng chưa ghi nhận.
   const summary = useMemo(() => {
     if (state.status !== "ready") {
       return { totalCount: 0, completedCount: 0, totalDurationMs: 0 };
@@ -258,6 +262,7 @@ export function SessionHistoryScreen({
     };
   }, [state]);
 
+  // Áp dụng tên sách và trạng thái cho các phiên đang có trên trang.
   const filteredItems = useMemo(() => {
     if (state.status !== "ready") return [];
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase("vi");

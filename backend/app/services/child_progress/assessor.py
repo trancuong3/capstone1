@@ -52,6 +52,7 @@ def weakest_comprehension_type(metrics: WindowMetrics) -> str | None:
     return worst[1] if best[0] - worst[0] >= 0.2 else None
 
 
+# Chuẩn bị các chỉ số và nhận định đã tính để nhận xét bám đúng bằng chứng.
 def facts_payload(facts: AssessmentFacts) -> dict[str, Any]:
     """The only data an AI model receives: aggregates, no names or identifiers."""
 
@@ -126,6 +127,7 @@ def _encouragement(grade_key: str | None) -> str:
     }.get(grade_key or "", "Mỗi lần đọc là một bước tiến. Cùng đọc tiếp nhé bé!")
 
 
+# Tạo nhận xét dựa trên quy tắc từ cùng số liệu, phục vụ cả khi chưa chọn hoặc chưa dùng được AI.
 def rule_based_assessment(facts: AssessmentFacts) -> AssessmentTextRead:
     """Honest, evidence-based comments built from the numbers alone."""
 

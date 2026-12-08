@@ -287,6 +287,7 @@ function InsightColumn({
   );
 }
 
+// Hiển thị đánh giá theo kỳ của bé từ chỉ số thực tế và nhận xét được bổ sung riêng.
 export function ChildProgressAssessmentCard({
   childId,
   childName,
@@ -384,6 +385,7 @@ export function ChildProgressAssessmentCard({
     };
   }, [service, childId, days, reloadKey, teacherPersona.gender]);
 
+  // Hủy yêu cầu cũ khi tạo lại nhận xét và chỉ nhận kết quả của hồ sơ, kỳ đang hiển thị.
   const refreshAi = useCallback(() => {
     if (!service || view.status !== "ready") return;
     refreshControllerRef.current?.abort();

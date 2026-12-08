@@ -130,6 +130,7 @@ async def _verify_optional_active_actor(
     return actor_uuid
 
 
+# Dùng cùng cách cắt trang cho danh sách thư viện và kho quản trị sau khi đã áp dụng bộ lọc.
 def _apply_optional_slice(items: list[Any], limit: int | None, offset: int) -> list[Any]:
     safe_offset = (
         offset
@@ -273,6 +274,8 @@ async def get_book_pages(
     return sanitized
 
 
+# Tìm theo từ khóa, tác giả hoặc lớp trong các sách bé được phép đọc. Phản hồi có sách riêng được
+# đánh dấu theo tài khoản.
 @router.get("/catalog", response_model=list[CatalogBookResponse])
 async def get_parent_catalog(
     response: Response,
@@ -306,6 +309,7 @@ async def get_parent_catalog(
     return _apply_optional_slice(items, limit, offset)
 
 
+# Kiểm quyền đọc của phụ huynh trước khi cấp thông tin một cuốn từ thư viện.
 @router.get("/catalog/{book_id}", response_model=CatalogBookResponse)
 async def get_parent_catalog_book(
     book_id: UUID,
@@ -322,6 +326,7 @@ async def get_parent_catalog_book(
     return result
 
 
+# Trả trang xem trước theo quy tắc đọc của cuốn sách với địa chỉ ảnh phù hợp phạm vi truy cập.
 @router.get("/catalog/{book_id}/preview", response_model=list[CatalogPagePreviewResponse])
 async def get_parent_catalog_previews(
     book_id: UUID,
@@ -365,6 +370,7 @@ async def update_admin_book(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    # Giao kiểm quyền và cập nhật metadata của sách cho lớp nghiệp vụ.
     return await AdminBookService(AdminBookRepository(db)).update(actor_id, book_id, payload)
 
 
@@ -378,6 +384,7 @@ async def update_admin_book_status(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    # Chuyển trạng thái phát hành qua bước kiểm tra độ sẵn sàng của nội dung.
     return await AdminBookService(AdminBookRepository(db)).update_lifecycle(
         actor_id, book_id, payload.status
     )
@@ -392,9 +399,12 @@ async def delete_admin_book(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    # Gỡ sách khỏi danh sách bằng trạng thái xóa mềm để giữ liên kết với dữ liệu đọc đã lưu.
     return await AdminBookService(AdminBookRepository(db)).soft_delete(actor_id, book_id)
 
 
+# Tách bộ lọc vòng đời sách và trạng thái duyệt trang vì hai trạng thái phục vụ các quyết định khác
+# nhau.
 @router.get("/admin/catalog", response_model=list[AdminCatalogBookResponse])
 async def get_admin_catalog(
     search: str | None = None,
@@ -429,6 +439,7 @@ async def get_admin_book(
     return await service.book_detail(book_id)
 
 
+# Tải các trang và trạng thái đang dùng trong màn biên tập của quản trị viên.
 @router.get("/admin/catalog/{book_id}/pages", response_model=list[AdminPageListRead])
 async def get_admin_pages(
     book_id: UUID,

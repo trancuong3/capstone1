@@ -258,6 +258,8 @@ const suspendResponseSchema = z.object({
   audit_log_id: z.string(),
 });
 
+// Gom các thao tác sách riêng và trang nhập vào một service để giao diện dùng cùng xác thực và
+// schema phản hồi.
 export function createParentPrivateBookService(): ParentPrivateBookService {
   return {
     list: (readyOnly = false, signal) =>

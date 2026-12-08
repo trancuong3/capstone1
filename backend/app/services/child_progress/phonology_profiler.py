@@ -334,6 +334,7 @@ def _build_minimal_pairs_for_pattern(
     return pairs
 
 
+# Gom bằng chứng phát âm thành nhóm nhầm âm để báo cáo đề xuất nội dung luyện phù hợp.
 def compute_phonological_patterns(
     *,
     start: date,

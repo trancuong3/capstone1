@@ -18,6 +18,7 @@ interface ChildSelectorProps {
   readonly className?: string;
 }
 
+// Đổi hồ sơ bé qua hàm được màn hình cung cấp để trang đang mở quyết định đích điều hướng.
 export function ChildSelector({
   childrenProfiles,
   selectedChildId,

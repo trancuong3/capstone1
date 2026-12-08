@@ -51,6 +51,8 @@ import { isServiceError } from "@/lib/api/service-error";
 import type { AdminBookDTO, AdminPageListItemUI } from "@/types/admin";
 import type { AssetSourceType } from "@/types/book-assets";
 
+// Tải tổng quan của sách và các trang để quản trị viên theo dõi nội dung đang chờ OCR hoặc đã
+// duyệt.
 export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
   const { books, pages } = useAdminServices();
   const taskCenter = useOptionalAiTaskCenter();
@@ -279,6 +281,8 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
       if (mountedRef.current) setBusyJobId(null);
     }
   }
+  // Thực hiện xác nhận cho trang đang được chọn và đồng bộ lại danh sách trang khi trạng thái thay
+  // đổi.
   async function retirePendingPage() {
     const item = pendingRetire;
     const pageId = item?.processing.page_id;

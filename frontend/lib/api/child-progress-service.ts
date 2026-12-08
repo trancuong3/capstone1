@@ -156,6 +156,7 @@ function path(childId: string): string {
   return `/tutor/children/${encodeURIComponent(childId)}/progress-assessment`;
 }
 
+// Tách đọc đánh giá hiện có và yêu cầu sinh lại nhận xét theo hồ sơ và số ngày đã chọn.
 export function createChildProgressService(): ChildProgressService {
   return {
     get: (childId, days, signal, teacherGender) => {

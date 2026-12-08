@@ -9,6 +9,8 @@ class ProgressReportBase(BaseModel):
     PeriodEnd: date
     Summary: Dict[str, Any]
 
+# Hợp đồng yêu cầu tạo báo cáo theo kỳ. Backend tính số liệu từ phiên đã lưu của hồ sơ được chỉ
+# định.
 class ProgressReportCreate(ProgressReportBase):
     ChildId: UUID
 
@@ -126,6 +128,7 @@ class ProgressTrendRead(BaseModel):
     comprehension_accuracy: float | None
 
 
+# Biểu diễn chỉ số hợp lệ trong snapshot. Giá trị null giữ nguyên ý nghĩa chưa có dữ liệu.
 class SavedProgressPeriodRead(BaseModel):
     completed_sessions: int | None = Field(default=None, ge=0, strict=True)
     reading_duration_ms: int | None = Field(default=None, ge=0, strict=True)
@@ -143,6 +146,7 @@ class ProgressLegacyRead(BaseModel):
     total_books: int | None = Field(default=None, ge=0, strict=True)
 
 
+# Định danh kỳ báo cáo bằng hồ sơ bé và hai ngày biên để giao diện chọn đúng bản lưu.
 class ProgressPeriodOptionRead(BaseModel):
     id: UUID
     child_id: UUID
@@ -164,6 +168,7 @@ class AssessmentCoverage(BaseModel):
     total_sessions: int = Field(ge=0)
 
 
+# Gom chỉ số của kỳ, so sánh kỳ trước và mức đầy đủ dữ liệu để giao diện chọn cách hiển thị.
 class ProgressRead(SavedProgressPeriodRead, ProgressPeriodOptionRead):
     # Derived read-only from finalized session evidence within this saved period.
     assessment: ReadingAssessmentMetrics | None = None

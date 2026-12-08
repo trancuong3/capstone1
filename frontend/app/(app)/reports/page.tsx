@@ -26,6 +26,7 @@ interface ReportsPageProps {
   }>;
 }
 
+// Chuyển hồ sơ và khoảng ngày từ URL vào màn tiến độ để có thể mở lại một kỳ đã lưu.
 export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const query = await searchParams;
   return (

@@ -14,6 +14,7 @@ import { viMessages } from "@/messages/vi";
 import type { BookListItemDTO } from "@/types/book";
 import type { BookCollectionType } from "@/types/reading-management";
 
+// Gom khoảng lớp thành nhãn ngắn để phụ huynh so sánh nhanh các kết quả tìm kiếm.
 export function formatGradeRange(
   book: BookListItemDTO,
   t?: (key: string, params?: Record<string, string | number>) => string,
@@ -43,6 +44,7 @@ interface BookCardProps {
   collectionBusy?: boolean;
 }
 
+// Trình bày ảnh bìa, metadata và lối mở chi tiết từ danh sách sách.
 export function BookCard({
   book,
   savedTypes = [],

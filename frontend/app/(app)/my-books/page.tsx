@@ -33,6 +33,7 @@ function parsePositivePage(raw: string | string[] | undefined): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 
+// Khôi phục trang danh sách sách riêng từ URL khi phụ huynh quay lại.
 export default async function MyBooksPage({ searchParams }: MyBooksPageProps) {
   const query = searchParams ? await searchParams : undefined;
   return <ParentMyBooksScreen initialPage={parsePositivePage(query?.page)} />;

@@ -16,6 +16,7 @@ export interface ReportService {
   ): Promise<ProgressPeriodsDTO>;
 }
 
+// Giữ null cho chỉ số chưa ghi nhận và kiểm tra miền giá trị của số lần, thời gian và tỷ lệ.
 const periodSchema = z.object({
   completed_sessions: z.number().int().nonnegative().nullable(),
   reading_duration_ms: z.number().int().nonnegative().nullable(),
@@ -77,6 +78,8 @@ const reportSchema = periodSchema.extend({
   }),
 });
 
+// Cấp danh sách kỳ và báo cáo đã lưu. Xác nhận phản hồi thuộc đúng hồ sơ và đúng khoảng ngày được
+// yêu cầu.
 export function createReportService(): ReportService {
   return {
     listPeriods: (childId, options) =>

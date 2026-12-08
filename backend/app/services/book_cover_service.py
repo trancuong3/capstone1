@@ -935,6 +935,7 @@ class BookCoverService:
         except (TypeError, ValueError):
             return await fn(book_id)
 
+    # Kiểm ảnh đầu vào và đổi bìa của cuốn theo phạm vi truy cập của người đang chỉnh sửa.
     async def upload_user_cover(
         self,
         actor_id: UUID,
@@ -1021,6 +1022,7 @@ class BookCoverService:
 
         return asset_to_dto(asset)
 
+    # Gỡ ảnh bìa đang dùng để phần xem sách có thể biểu diễn bìa từ metadata.
     async def delete_book_cover(
         self, actor_id: UUID, book_id: UUID
     ) -> BookCoverDeleteResponse:

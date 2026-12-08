@@ -754,6 +754,8 @@ class ParentPrivateBookService:
     # ------------------------------------------------------------------
     # Parent Book CRUD
     # ------------------------------------------------------------------
+    # Lưu cuốn sách riêng cùng chủ sở hữu và khai báo nguồn. Khả năng đọc được xác định sau khi sách
+    # có trang hợp lệ.
     async def create_book(
         self, actor_id: UUID, payload: ParentPrivateBookCreate
     ) -> ParentPrivateBookSummaryRead:
@@ -795,6 +797,7 @@ class ParentPrivateBookService:
             ocr_contribution=contrib_map.get(book.Id),
         )
 
+    # Lưu trang vừa quét vào cuốn mới hoặc cuốn đang có của phụ huynh và trả điểm đến sau khi ghi.
     async def save_from_scan(
         self,
         actor_id: UUID,
@@ -1207,6 +1210,7 @@ class ParentPrivateBookService:
             return set(readable_rows.scalars().all())
         return None
 
+    # Gom số trang, trạng thái xử lý và khả năng đọc cho cả danh sách trước khi trả kết quả.
     async def _serialize_book_summaries(
         self,
         actor_id: UUID,
@@ -1297,6 +1301,8 @@ class ParentPrivateBookService:
             actor_id, books, ready_only=ready_only
         )
 
+    # Đọc trang sách trong phạm vi tài khoản và trả tổng số kết quả để giao diện khôi phục phân
+    # trang.
     async def list_books_paged(
         self,
         actor_id: UUID,
@@ -1324,6 +1330,8 @@ class ParentPrivateBookService:
             offset=offset,
         )
 
+    # Đọc trang đã thêm và bài gửi đang xử lý. Chế độ tóm tắt phục vụ các lần kiểm tra trạng thái
+    # định kỳ.
     async def get_book(
         self,
         actor_id: UUID,
@@ -1504,6 +1512,7 @@ class ParentPrivateBookService:
             submissions=submissions_dto,
         )
 
+    # Áp dụng thay đổi metadata theo trạng thái kiểm duyệt hiện có của cuốn sách.
     async def update_book(
         self, actor_id: UUID, book_id: UUID, payload: ParentPrivateBookUpdate
     ) -> ParentPrivateBookSummaryRead:
@@ -1827,6 +1836,8 @@ class ParentPrivateBookService:
             if sub.WorkflowStatus == "CHECKING" and sub.OcrStatus in ("COMPLETED", "NO_TEXT_DETECTED"):
                 schedule_parent_submission_post_ocr(sub.Id)
 
+    # Giữ bản ghi cho lịch sử, đồng thời dừng các trang, yêu cầu xử lý và luồng duyệt còn mở của
+    # sách.
     async def delete_book(
         self, actor_id: UUID, book_id: UUID
     ) -> ParentDeletePrivateBookResponse:
@@ -2372,6 +2383,7 @@ class ParentPrivateBookService:
     # ------------------------------------------------------------------
     # Parent Page Submission (Upload -> Staging -> Check Queue)
     # ------------------------------------------------------------------
+    # Tạo các bài gửi trang để kiểm tra theo lô trước khi nội dung xuất hiện trong cuốn sách.
     async def submit_pages(
         self,
         actor_id: UUID,
@@ -3228,6 +3240,8 @@ class ParentPrivateBookService:
     # ------------------------------------------------------------------
     # Transactional Add Page to Private Book Gate (Section 3.8)
     # ------------------------------------------------------------------
+    # Kiểm tra lại bằng chứng duyệt của đúng phiên bản bài gửi trước khi ghi trang vào sách trong
+    # cùng giao dịch.
     async def add_page_to_book(
         self,
         actor_id: UUID,

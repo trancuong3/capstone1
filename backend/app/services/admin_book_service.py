@@ -12,6 +12,8 @@ from app.schemas.book import AdminBookMetadataResponse
 from app.services.tts_audio_cache_service import invalidate_tts_cache_best_effort
 
 
+# Thực thi quyền quản trị và quy tắc thay đổi metadata, trạng thái phát hành và xóa mềm sách thư
+# viện.
 class AdminBookService:
     def __init__(self, repository: AdminBookRepository):
         self.repository = repository
@@ -25,6 +27,7 @@ class AdminBookService:
         if not isinstance(payload.name, str) or not payload.name.strip():
             raise HTTPException(status_code=422, detail="Vui lòng nhập tên sách.")
 
+    # Xác minh quyền và tên sách trước khi lưu để phản hồi lỗi dữ liệu đúng với form tạo sách.
     async def create(
         self, actor_id: UUID, payload: AdminBookWriteRequest
     ) -> AdminBookMetadataResponse:
@@ -49,6 +52,8 @@ class AdminBookService:
                 detail="Không thể tạo sách lúc này. Vui lòng thử lại.",
             ) from None
 
+    # Cập nhật metadata trên bản ghi hiện có, giữ định danh để nội dung và lịch sử tiếp tục tham
+    # chiếu cùng cuốn sách.
     async def update(
         self, actor_id: UUID, book_id: UUID, payload: AdminBookWriteRequest
     ) -> AdminBookMetadataResponse:
@@ -73,6 +78,8 @@ class AdminBookService:
                 detail="Không thể cập nhật sách lúc này. Vui lòng thử lại.",
             ) from None
 
+    # Chỉ kích hoạt sách đủ metadata và có bằng chứng duyệt toàn bộ trang hiện tại. Khi ngừng phát
+    # hành, làm mất hiệu lực cache giọng đọc liên quan.
     async def update_lifecycle(
         self, actor_id: UUID, book_id: UUID, status: str
     ) -> AdminBookMetadataResponse:
@@ -136,6 +143,7 @@ class AdminBookService:
                 detail="Không thể cập nhật trạng thái sách lúc này. Vui lòng thử lại.",
             ) from None
 
+    # Ủy quyền xóa mềm cho repository rồi vô hiệu hóa cache giọng đọc theo cuốn đã gỡ.
     async def soft_delete(
         self, actor_id: UUID, book_id: UUID
     ) -> AdminBookSoftDeleteResponse:

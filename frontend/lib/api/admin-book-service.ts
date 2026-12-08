@@ -33,6 +33,7 @@ export interface AdminBookService {
   delete(bookId: string): Promise<{ book_id: string; is_deleted: true }>;
 }
 
+// Giữ các truy vấn và thao tác ghi kho sách sau một hợp đồng API đã kiểm tra dữ liệu phản hồi.
 export function createAdminBookService(): AdminBookService {
   return {
     list: (query) =>
@@ -83,6 +84,7 @@ export function createAdminBookService(): AdminBookService {
           },
         },
       ),
+    // Đổi vòng đời bằng endpoint riêng để giữ nguyên metadata và nội dung sách.
     updateStatus: (bookId, request) =>
       requestApi(
         `/books/admin/catalog/${encodeURIComponent(bookId)}/status`,

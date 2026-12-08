@@ -1628,6 +1628,7 @@ class AdminOcrService:
                 changed = True
         return changed
 
+    # Tiếp nhận ảnh cho cuốn đang quản trị và lưu trang theo quy trình xử lý hiện tại của dịch vụ.
     async def upload_page(
         self,
         actor_id: UUID,
@@ -3074,6 +3075,7 @@ class AdminOcrService:
             raise
         return await self.revision_detail(page, revision)
 
+    # Đối chiếu bản sửa cần duyệt với trang và quyền quản trị trước khi ghi nội dung xác minh.
     async def verify(self, actor_id: UUID, page_id: UUID, payload: AdminOcrVerifyRequest) -> AdminRevisionDetailRead:
         await self.require_admin(actor_id)
         page = await self.repo.page(page_id, lock=True)
@@ -3891,6 +3893,8 @@ class AdminOcrService:
             await self.db.rollback()
             raise
 
+    # Ngừng sử dụng trang đang hoạt động và cập nhật trạng thái liên quan để danh sách phản ánh đúng
+    # nội dung của sách.
     async def retire_page(self, actor_id: UUID, page_id: UUID) -> AdminPageLifecycleRead:
         await self.require_admin(actor_id)
         probe = await self.repo.page(page_id)

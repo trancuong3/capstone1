@@ -1,5 +1,7 @@
 import type { ReportDateWindow } from "@/types/reports";
 
+// Đọc hai ngày biên như một cặp để phân biệt kỳ chỉ định, lựa chọn kỳ mặc định và khoảng ngày không
+// hợp lệ.
 export function parseProgressPeriod(
   start?: string | string[],
   end?: string | string[],
@@ -19,6 +21,7 @@ export function parseProgressPeriod(
   };
 }
 
+// Tạo đường dẫn có mã bé và kỳ đã chọn để người dùng có thể quay lại đúng báo cáo.
 export function progressHref(
   childId: string,
   period?: Pick<ReportDateWindow, "period_start" | "period_end">,

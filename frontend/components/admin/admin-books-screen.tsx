@@ -51,6 +51,7 @@ interface CatalogOverviewSnapshot {
   readonly eligible: number;
 }
 
+// Tính số sách và số trang cần duyệt từ kết quả toàn kho, dùng cho phần tổng quan.
 function summarizeCatalog(
   list: readonly AdminBookListItemUI[],
 ): CatalogOverviewSnapshot {
@@ -77,6 +78,8 @@ function summarizeCatalog(
   };
 }
 
+// Quản lý danh sách sách của admin với bộ lọc tìm kiếm, tình trạng duyệt và các thao tác phát hành,
+// ngừng phát hành, xóa mềm.
 export function AdminBooksScreen() {
   const { books } = useAdminServices();
   const t = useTranslations("admin");
@@ -112,6 +115,8 @@ export function AdminBooksScreen() {
     (options?: { resetPage?: boolean }) => Promise<boolean>
   >(async () => false);
 
+  // Chỉ nhận phản hồi của lượt tải mới nhất. Cập nhật thống kê toàn kho từ truy vấn không có bộ
+  // lọc.
   const load = useCallback(
     async (options?: { resetPage?: boolean }): Promise<boolean> => {
       const requestId = ++requestIdRef.current;
@@ -165,6 +170,7 @@ export function AdminBooksScreen() {
     };
   }, [load]);
 
+  // Đổi trạng thái sau xác nhận và tải lại kho để cập nhật điều kiện hiển thị của sách.
   async function confirmLifecycleChange() {
     const book = pendingLifecycleBook;
     if (!book || lifecycleBusyBookId !== null) return;
@@ -232,6 +238,7 @@ export function AdminBooksScreen() {
     setDeleteError(null);
   }
 
+  // Chờ xác nhận xóa đúng sách từ API rồi cập nhật danh sách cục bộ và chỉnh lại số trang nếu cần.
   async function confirmDeleteBook() {
     const book = pendingDelete;
     if (!book || deleteInFlightRef.current) return;

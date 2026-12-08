@@ -242,6 +242,7 @@ async def get_reports(
     return result.scalars().all()
 
 
+# Đọc bằng chứng giới hạn trong phạm vi chủ hồ sơ để ghi snapshot cho đường dẫn tạo báo cáo cũ.
 class LegacyReportRepository:
     """Bounded, owner-scoped evidence for the legacy snapshot writer."""
 
@@ -305,6 +306,8 @@ class LegacyReportRepository:
         return snapshot
 
 
+# Tạo snapshot theo kỳ từ bằng chứng đã lưu. Tái sử dụng bản cùng kỳ đã được tạo theo hợp đồng tin
+# cậy.
 class LegacyReportService:
     """Never trust client-generated progress metrics as persisted evidence."""
 
@@ -375,6 +378,7 @@ class LegacyReportService:
             raise HTTPException(status_code=409, detail="No completed reading sessions in period")
 
         duration_ms = sum(valid_durations)
+        # Lưu số liệu tổng hợp do backend tính để kỳ báo cáo có thể được mở lại từ màn tiến độ.
         snapshot = ProgressReport(
             ChildId=report_in.ChildId,
             PeriodStart=start,
@@ -465,10 +469,13 @@ async def create_audit_log(
     return new_log
 
 
+# Đọc báo cáo đã lưu và bằng chứng đọc của hồ sơ bé qua quan hệ sở hữu với phụ huynh.
 class ProgressRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    # Tính ngày theo UTC+7 và chỉ dùng phiên đã hoàn tất tại thời điểm tạo báo cáo. Gom bằng chứng
+    # theo phiên trước khi tổng hợp.
     async def period_assessment(self, child_id, actor_id, start, end, generated_at):
         from app.models import ReadingComparisonReport, ReadingEvent, ReadingSession
         from app.services.reading_assessment import aggregate_period_assessment
@@ -530,6 +537,7 @@ class ProgressRepository:
         ]
         return aggregate_period_assessment(evidence)
 
+    # Khi một khoảng ngày được tạo lại nhiều lần, chọn bản lưu mới nhất của đúng kỳ đó.
     async def report(self, child_id: UUID, period_start: date, period_end: date, actor_id: UUID):
         return await self.db.scalar(
             select(ProgressReport)
@@ -544,6 +552,8 @@ class ProgressRepository:
             .limit(1)
         )
 
+    # Ưu tiên kỳ có ngày kết thúc gần nhất. Dùng thời điểm tạo và mã báo cáo để phân định các bản
+    # cùng kỳ.
     async def latest(self, child_id: UUID, actor_id: UUID):
         return await self.db.scalar(
             select(ProgressReport)
@@ -558,6 +568,7 @@ class ProgressRepository:
             .limit(1)
         )
 
+    # Gộp các lần tạo lại của cùng khoảng ngày trước khi phân trang để mỗi kỳ chỉ xuất hiện một lần.
     async def periods(self, child_id: UUID, actor_id: UUID, offset: int, limit: int):
         from sqlalchemy import func
 
@@ -594,11 +605,13 @@ class ProgressRepository:
         return result.mappings().all()
 
 
+# Điều phối quyền truy cập, kỳ báo cáo đã lưu và mức đầy đủ của từng nhóm dữ liệu tiến độ.
 class ProgressService:
     def __init__(self, repository: ProgressRepository, access: HistoryService):
         self.repository = repository
         self.access = access
 
+    # Kiểm tra phạm vi phân trang rồi trả các kỳ để giao diện chỉ cho chọn khoảng ngày có báo cáo.
     async def periods(self, child_id: UUID, actor_id: UUID, cursor: str | None, limit: int):
         await self.access.require_child(child_id, actor_id)
         if not 1 <= limit <= 100 or (
@@ -621,6 +634,8 @@ class ProgressService:
         except (ValidationError, TypeError, ValueError):
             raise HTTPException(status_code=501, detail="Report contract is not available yet") from None
 
+    # Đọc từng chỉ số từ snapshot đã lưu và giữ giá trị trống khi dữ liệu thiếu. Điều này giúp phân
+    # biệt số 0 thực tế với chỉ số chưa có bằng chứng.
     @staticmethod
     def saved_report(row):
         from math import isfinite
@@ -729,6 +744,8 @@ class ProgressService:
         except (ValidationError, TypeError, ValueError):
             raise HTTPException(status_code=501, detail="Report contract is not available yet") from None
 
+    # Chọn một kỳ cụ thể hoặc kỳ gần nhất. Kết hợp snapshot với bằng chứng của chính kỳ đó sau khi
+    # kiểm tra quyền sở hữu.
     async def read(
         self,
         child_id: UUID,
@@ -775,6 +792,7 @@ class ProgressService:
             raise HTTPException(status_code=501, detail="Report contract is not available yet") from None
 
 
+# Trả báo cáo tiến độ đã lưu cho bé đang được phụ huynh chọn.
 @router.get("/progress/{child_id}", response_model=ProgressRead)
 async def get_owned_progress(
     child_id: UUID,
@@ -788,6 +806,7 @@ async def get_owned_progress(
     ).read(child_id, actor_id, period_start, period_end)
 
 
+# Cấp danh sách kỳ báo cáo theo trang cho bộ lọc tiến độ.
 @router.get("/progress/{child_id}/periods", response_model=ProgressPeriodsRead)
 async def get_owned_progress_periods(
     child_id: UUID,

@@ -80,6 +80,7 @@ function compareIsoTimestamps(left: string, right: string): number {
  * none exists, the newest comparison is selected as primary and all remaining
  * entries are kept in `additionalReports` (newest first).
  */
+// Nhóm các lần đánh giá theo trang và bản sửa để thao tác chọn trang giữ đúng nội dung được đọc.
 export function groupSessionReportsByPageRevision(
   reports: readonly SavedReadingReport[],
 ): readonly SessionPageReportGroup[] {
@@ -127,6 +128,7 @@ export function groupSessionReportsByPageRevision(
   );
 }
 
+// Tổng hợp trạng thái từng từ thành số liệu cho báo cáo, dựa trên bằng chứng đọc đã lưu.
 export function buildReportWordMetrics(
   report: Pick<ComparisonResult, "alignment" | "summary">,
 ): readonly ReportWordMetric[] {

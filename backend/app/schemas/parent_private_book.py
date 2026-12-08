@@ -69,6 +69,7 @@ SOURCE_TYPE_LABELS: dict[str, str] = {
 # ---------------------------------------------------------------------------
 # Parent Private Book write requests (strict extra="forbid" — rejects spoofed owner/visibility/approval)
 # ---------------------------------------------------------------------------
+# Chuẩn hóa metadata và khai báo nguồn cho cuốn sách được tạo trong phạm vi phụ huynh.
 class ParentPrivateBookCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -198,6 +199,7 @@ class ParentRequestAdminReviewRequest(BaseModel):
         return cleaned or None
 
 
+# Ghi xác nhận cho bản nội dung cụ thể của bài gửi để API phát hiện thay đổi trước khi thêm trang.
 class ParentAddPageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -337,6 +339,7 @@ class ParentPageSubmissionRead(BaseModel):
     updated_at: datetime
 
 
+# Dữ liệu tóm tắt dành cho danh sách sách riêng và thao tác chọn sách đã sẵn sàng.
 class ParentPrivateBookSummaryRead(BaseModel):
     id: UUID
     title: str
@@ -387,6 +390,7 @@ class ParentPrivateBookPageRead(BaseModel):
     offset: int = 0
 
 
+# Tách các trang đã được thêm khỏi bài gửi còn trong quy trình kiểm tra.
 class ParentPrivateBookDetailRead(BaseModel):
     book: ParentPrivateBookSummaryRead
     pages: list[ParentPrivatePageRead] = Field(default_factory=list)

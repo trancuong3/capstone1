@@ -2,6 +2,7 @@
 
 BOOK_APPROVAL_POLICY_VERSION = "book-children-assessment-v3"
 LEGACY_BOOK_APPROVAL_POLICY_VERSION = "book-children-assessment-v2"
+# Chấp nhận bằng chứng duyệt cũ thuộc các phiên bản còn được hỗ trợ khi kiểm tra sách.
 SUPPORTED_BOOK_APPROVAL_POLICY_VERSIONS = (
     BOOK_APPROVAL_POLICY_VERSION,
     LEGACY_BOOK_APPROVAL_POLICY_VERSION,

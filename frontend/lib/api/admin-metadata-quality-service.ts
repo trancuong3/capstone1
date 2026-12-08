@@ -44,6 +44,7 @@ export interface AdminMetadataQualityService {
   get(query?: MetadataQualityQuery): Promise<MetadataQualityDashboardDTO>;
 }
 
+// Gửi điều kiện tìm kiếm và phân trang khi tải thống kê, danh sách sách cần rà metadata.
 export function createAdminMetadataQualityService(): AdminMetadataQualityService {
   return {
     get: (query) =>

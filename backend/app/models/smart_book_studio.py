@@ -20,6 +20,8 @@ from sqlalchemy.sql import func
 from app.database.session import Base
 
 
+# Theo dõi các phiên bản ảnh của cuốn hoặc trang để trình biên tập xác định tài nguyên đang có hiệu
+# lực.
 class BookPresentationAsset(Base):
     """Stores cover and page presentation assets strictly isolated from Source Evidence & OCR training."""
 

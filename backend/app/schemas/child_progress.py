@@ -40,6 +40,8 @@ class ScoreComponentRead(BaseModel):
     detail: str
 
 
+# Trả điểm kỳ hiện tại, kỳ trước và thành phần chi tiết với giá trị trống cho phần chưa đủ bằng
+# chứng.
 class ScoreRead(BaseModel):
     overall: int | None = Field(default=None, ge=0, le=100)
     previous_overall: int | None = Field(default=None, ge=0, le=100)
@@ -58,6 +60,7 @@ class ComprehensionTypeRead(BaseModel):
 from app.schemas.reading import ReadingAssessmentMetrics
 
 
+# Định nghĩa chỉ số từ những phiên và lượt luyện nằm trong kỳ đánh giá.
 class ProgressMetricsRead(BaseModel):
     reading_assessment: ReadingAssessmentMetrics | None = None
     sessions: int = Field(ge=0)

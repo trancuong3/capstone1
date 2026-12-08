@@ -49,6 +49,7 @@ interface BookDetailScreenProps {
   bookId: string;
 }
 
+// Hiển thị metadata và các trang có thể đọc của cuốn sách cho hồ sơ bé đang được xác nhận.
 export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const { formatPercent } = useI18n();
   const t = useTranslations("books");
@@ -87,6 +88,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   useEffect(() => {
     let isActive = true;
 
+    // Tải metadata và trang xem trước song song. Khi ảnh xem trước tạm thời chưa sẵn, giữ thông tin
+    // sách để phụ huynh biết mình đang mở cuốn nào.
     async function loadDetail() {
       setState({ status: "loading" });
       setSelectedPage(null);
@@ -220,6 +223,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     }
   }, [state, targetPageId]);
 
+  // Dùng hồ sơ bé và phạm vi trang đang chọn để điều hướng sang phiên đọc của cuốn này.
   function handleStartReading() {
     if (
       state.status !== "ready" ||

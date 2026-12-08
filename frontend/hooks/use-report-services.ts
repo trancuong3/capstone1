@@ -16,6 +16,7 @@ export type ReportServices = Pick<
   | "sessionService"
 >;
 
+// Giữ tham chiếu ổn định cho các service mà màn lịch sử và tiến độ dùng trong hook tải dữ liệu.
 export function useReportServices(): ReportServices {
   const services = useContext(AppServicesContext);
 

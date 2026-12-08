@@ -4,6 +4,7 @@ export type BookLifecycleStatus = "ACTIVE" | "RETIRED";
 
 export type BookVisibilityScope = "CATALOG" | "PARENT_PRIVATE";
 
+// Dữ liệu rút gọn của cuốn sách dùng trong thư viện và các kết quả tìm kiếm.
 export interface BookListItemDTO {
   readonly id: UUID;
   readonly name?: string | null;
@@ -29,6 +30,7 @@ export interface BookPagePreviewDTO {
   readonly preview_url: string;
 }
 
+// Các trường truy vấn mà màn thư viện có thể gửi cho bộ lọc phía API.
 export interface BookCatalogQuery {
   readonly search?: string;
   readonly author?: string;

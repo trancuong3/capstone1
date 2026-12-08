@@ -29,6 +29,7 @@ interface MobileSessionHistoryProps {
   readonly nextPage: number | null;
 }
 
+// Trình bày danh sách phiên và thao tác phân trang cho màn hình nhỏ từ dữ liệu đã tải.
 export function MobileSessionHistory({
   child,
   childrenProfiles,

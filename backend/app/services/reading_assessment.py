@@ -49,6 +49,7 @@ def _is_assisted_retry(event, assisted_at_by_key: dict) -> bool:
     return True
 
 
+# Tổng hợp bằng chứng của một phiên để đánh giá tiến trình và kết quả theo trang đã đọc.
 def aggregate_assessment(session_id, reports, events) -> dict:
     words = {}
     transcripts = []
@@ -140,6 +141,7 @@ def aggregate_assessment(session_id, reports, events) -> dict:
     }
 
 
+# Gom các phiên trong cùng kỳ và giữ số phiên đủ bằng chứng để màn tiến độ diễn giải chỉ số.
 def aggregate_period_assessment(sessions) -> dict:
     totals = {name: 0 for name in ReadingAssessmentMetrics.model_fields}
     assessed = 0

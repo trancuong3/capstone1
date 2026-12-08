@@ -21,6 +21,7 @@ def _service(db: AsyncSession) -> ChildProgressService:
     return ChildProgressService(ChildProgressRepository(db))
 
 
+# Đọc đánh giá theo số ngày của đúng hồ sơ. Điểm và chỉ số được xây dựng từ bằng chứng đã lưu.
 @router.get(
     "/children/{child_id}/progress-assessment",
     response_model=ChildProgressAssessmentRead,
@@ -50,6 +51,7 @@ async def get_progress_assessment(
     )
 
 
+# Tạo nhận xét cho kỳ đánh giá hiện tại sau khi kiểm quyền và giới hạn tần suất yêu cầu.
 @router.post(
     "/children/{child_id}/progress-assessment",
     response_model=ChildProgressAssessmentRead,

@@ -59,6 +59,7 @@ interface MobileProgressReportProps {
   >;
 }
 
+// Hiển thị chỉ số, kỳ báo cáo và các mục tiến độ theo bố cục màn hình nhỏ.
 export function MobileProgressReport({
   child,
   childrenProfiles,

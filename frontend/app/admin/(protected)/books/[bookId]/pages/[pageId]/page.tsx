@@ -19,6 +19,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// Mở nội dung của trang theo cặp mã sách và mã trang trong luồng quản trị.
 export default async function Page({
   params,
 }: {

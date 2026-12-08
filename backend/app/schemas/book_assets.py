@@ -20,6 +20,7 @@ CoverPrioritySource = Literal["USER_UPLOAD", "AI_GENERATED", "METADATA_RENDER"]
 ReadingDisplayMode = Literal["ILLUSTRATED", "TEXT", "ORIGINAL"]
 
 
+# Dữ liệu để dựng ảnh bìa khi cuốn sách chưa có bìa riêng đang dùng.
 class MetadataCoverFallbackRead(BaseModel):
     """Deterministic high-craft Vietnamese metadata cover configuration (never labeled AI)."""
 

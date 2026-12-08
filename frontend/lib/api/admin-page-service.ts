@@ -118,6 +118,7 @@ export async function getAdminOcrJob(
   );
 }
 
+// Đọc các công việc theo mã sách để màn quản trị cập nhật tiến độ của đợt nhập trang.
 export async function listAdminBookOcrJobs(
   bookId: string,
   signal?: AbortSignal,
@@ -613,6 +614,7 @@ function formatDocumentSummary(
   });
 }
 
+// Điều phối hợp đồng quản trị trang, gồm tải tệp, theo dõi OCR và lấy bản sửa để duyệt.
 export function createAdminPageService(options?: {
   readonly pollIntervalMs?: number;
   readonly maxPollAttempts?: number;

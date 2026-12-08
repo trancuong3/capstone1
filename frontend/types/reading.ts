@@ -21,6 +21,7 @@ export interface ReadingSessionSummaryDTO {
   readonly duration_ms: number | null;
 }
 
+// Dữ liệu phiên trong lịch sử có thể kèm metadata sách để dựng danh sách.
 export interface HistorySessionSummaryDTO extends Omit<
   ReadingSessionSummaryDTO,
   "state"
@@ -394,6 +395,7 @@ export interface HistoryFluencyAssessmentDTO extends Omit<
   readonly metrics: FluencyComponentMetricsDTO | null;
 }
 
+// Bổ sung bằng chứng và mức sẵn có của từng phần cho màn chi tiết phiên.
 export interface ReadingSessionDetailDTO extends HistorySessionSummaryDTO {
   readonly assessment?: ReadingAssessmentMetricsDTO | null;
   readonly selected_range_pages?: number | null;
