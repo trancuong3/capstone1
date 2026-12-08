@@ -113,12 +113,13 @@ async def upload_audio(
     audio_role: AudioRole | Literal["INSTRUMENTAL_KEEP_GUIDE"] | None = Form(default=None),
 ):
     # Dùng giá trị riêng để API cũ từ chối yêu cầu và giữ nguyên bản hát mẫu đã lưu.
-    keep_guide = audio_role == "INSTRUMENTAL_KEEP_GUIDE"
-    role = "INSTRUMENTAL" if keep_guide else audio_role
+    requested_role = audio_role if isinstance(audio_role, str) else None
+    keep_guide = requested_role == "INSTRUMENTAL_KEEP_GUIDE"
+    role = "INSTRUMENTAL" if keep_guide else requested_role
     return await service.upload(
         actor_id, song_id, DraftRequest(
             expected_revision=expected_revision, draft_version_id=draft_version_id,
-        ), file, audio_role=role if isinstance(role, str) else None,
+        ), file, audio_role=role,
         keep_existing_as_guide=keep_guide,
     )
 
