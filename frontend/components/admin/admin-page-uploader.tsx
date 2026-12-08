@@ -309,6 +309,8 @@ function UploadFileProgressItem({
   );
 }
 
+// Điều phối tải ảnh hoặc tài liệu vào cuốn đang quản trị và hiển thị tiến trình xử lý theo từng
+// tệp.
 export function AdminPageUploader({
   bookId,
   collapsed = false,
@@ -392,6 +394,7 @@ export function AdminPageUploader({
     return null;
   }
 
+  // Chuẩn hóa lựa chọn tệp và thông tin trang trước khi chuyển yêu cầu sang phiên tải lên.
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError(null);

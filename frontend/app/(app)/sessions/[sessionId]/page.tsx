@@ -28,6 +28,7 @@ interface SessionDetailPageProps {
   }>;
 }
 
+// Giữ ngữ cảnh hồ sơ bé và trang lịch sử để liên kết quay lại đúng danh sách.
 export default async function SessionDetailPage({
   params,
   searchParams,

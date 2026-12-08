@@ -185,6 +185,7 @@ function buildSubmissionTransitionSignature(
   return `${data.pages.length}|${subs}`;
 }
 
+// Dùng bản nhẹ khi thăm dò trạng thái xử lý, giữ dữ liệu chi tiết của những trang đã được tải.
 function mergeSummaryOnlyDetail(
   prev: ParentPrivateBookDetailDTO | null,
   next: ParentPrivateBookDetailDTO,
@@ -528,6 +529,8 @@ interface ParentPrivateBookManagerProps {
   returnPage?: number;
 }
 
+// Mở màn quản lý cho tài khoản đang đăng nhập và đặt lại trạng thái riêng khi thay đổi phiên người
+// dùng.
 export function ParentPrivateBookManager({
   bookId,
   returnPage = 1,
@@ -659,6 +662,8 @@ function ParentPrivateBookManagerContent({
   >(null);
   const [smartOcrPageId, setSmartOcrPageId] = useState<string | null>(null);
 
+  // Lấy metadata, trang đã thêm và các bài gửi đang xử lý của cuốn. Yêu cầu nhẹ dùng trong các lần
+  // thăm dò.
   const loadDetail = useCallback(
     async (silent = false, options?: { readonly summaryOnly?: boolean }) => {
       const requestId = ++detailRequestIdRef.current;
@@ -860,6 +865,7 @@ function ParentPrivateBookManagerContent({
     };
   }, [hasCheckingSubmission, loadDetail, ocrWorker.isChecking]);
 
+  // Gửi tệp vào hàng đợi kiểm tra và gắn khóa yêu cầu để lần thử lại có thể được nhận diện.
   async function handleUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setActionError(null);
@@ -945,6 +951,8 @@ function ParentPrivateBookManagerContent({
     }
   }
 
+  // Chỉ thêm bản trang đã được phụ huynh xác nhận. Dùng dữ liệu API trả về để cập nhật cuốn đang
+  // mở.
   async function handleAddPage(sub: ParentPageSubmissionDTO) {
     if (!sub.can_add_to_book || !sub.candidate_hash) return;
     setBusyKey(`add:${sub.id}`);
@@ -1203,6 +1211,7 @@ function ParentPrivateBookManagerContent({
     setActionNotice(null);
   }
 
+  // Ghi thông tin sách riêng cùng khai báo nguồn rồi tải lại những phần phụ thuộc metadata.
   async function handleSaveBookEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setActionError(null);
@@ -1247,6 +1256,7 @@ function ParentPrivateBookManagerContent({
     }
   }
 
+  // Thoát khỏi màn chi tiết sau khi đã gỡ sách riêng và giữ đường dẫn quay lại danh sách.
   async function handleDeleteBook() {
     setBusyKey("book:delete");
     setActionError(null);
@@ -1277,6 +1287,7 @@ function ParentPrivateBookManagerContent({
     setActionNotice(null);
   }
 
+  // Lưu nội dung trang đã thêm qua API riêng rồi lấy lại trạng thái kiểm tra của bản sửa.
   async function handleSaveCommittedPageEdit(page: ParentPrivatePageDTO) {
     setBusyKey(`page-edit:${page.page_id}`);
     setActionError(null);

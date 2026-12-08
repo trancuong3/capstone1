@@ -120,6 +120,7 @@ class PageRevisionWordResponse(PageRevisionWordBase):
 from pydantic import AliasChoices
 
 
+# Định nghĩa dữ liệu sách dùng cho thư viện, kết quả tìm kiếm và liên kết đến phiên đọc.
 class CatalogBookResponse(BaseModel):
     id: UUID = Field(validation_alias=AliasChoices("id", "Id"))
     name: str | None = Field(default=None, validation_alias=AliasChoices("name", "Name"))
@@ -139,6 +140,7 @@ class CatalogBookResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+# Trả metadata và trạng thái sách sau các thao tác tạo, sửa và đổi vòng đời trong kho quản trị.
 class AdminBookMetadataResponse(BaseModel):
     """Admin metadata contract tolerates legacy values so invalid rows remain repairable."""
 
@@ -166,6 +168,7 @@ class AdminCatalogBookDetailResponse(AdminBookMetadataResponse):
     next_page_number: int = Field(ge=1)
 
 
+# Chỉ chuyển các trường cần thiết cho trình xem trước một trang.
 class CatalogPagePreviewResponse(BaseModel):
     page_id: UUID
     page_number: int = Field(gt=0)
@@ -175,6 +178,7 @@ class CatalogPagePreviewResponse(BaseModel):
     tts_audio_url: str | None = None
 
 
+# Gom thông tin sách với số liệu xử lý trang và trạng thái đủ điều kiện để phụ huynh mở.
 class AdminCatalogBookResponse(BaseModel):
     book: AdminBookMetadataResponse
     page_count: int = Field(ge=0)

@@ -67,6 +67,7 @@ _PRIVATE_NO_STORE_HEADERS = {
 }
 
 
+# Giữ phản hồi sách và ảnh riêng ngoài cache dùng chung của trình duyệt hoặc proxy.
 def _apply_no_store(response: Response) -> None:
     for key, value in _PRIVATE_NO_STORE_HEADERS.items():
         response.headers[key] = value
@@ -75,6 +76,7 @@ def _apply_no_store(response: Response) -> None:
 # ---------------------------------------------------------------------------
 # Parent Private Books ("Sách của tôi")
 # ---------------------------------------------------------------------------
+# Bắt đầu cuốn sách trong phạm vi tài khoản phụ huynh và ghi khai báo nguồn đi kèm.
 @router.post(
     "/my-books",
     response_model=ParentPrivateBookSummaryRead,
@@ -111,6 +113,7 @@ async def list_my_private_books(
     return items[safe_offset : (safe_offset + safe_limit if safe_limit is not None else None)]
 
 
+# Trả một trang sách riêng dựa trên quyền sở hữu, từ khóa và lựa chọn chỉ lấy sách đã sẵn sàng.
 @router.get("/my-books/paged", response_model=ParentPrivateBookPageRead)
 async def list_my_private_books_paged(
     response: Response,
@@ -222,6 +225,7 @@ class ParentRetryFailedSubmissionsResponse(BaseModel):
     queue_full_retry_after_seconds: int | None = Field(default=None, ge=1)
 
 
+# Cấp chế độ tóm tắt cho thăm dò trạng thái và chế độ chi tiết khi phụ huynh mở cuốn sách.
 @router.get("/my-books/{book_id}", response_model=ParentPrivateBookDetailRead)
 async def get_my_private_book(
     book_id: UUID,
@@ -241,6 +245,7 @@ async def get_my_private_book(
     )
 
 
+# Ghi metadata qua service kiểm quyền và áp dụng các điều kiện của sách riêng.
 @router.patch("/my-books/{book_id}", response_model=ParentPrivateBookSummaryRead)
 async def update_my_private_book(
     book_id: UUID,
@@ -253,6 +258,7 @@ async def update_my_private_book(
     return await ParentPrivateBookService(db).update_book(actor_id, book_id, payload)
 
 
+# Chuyển yêu cầu gỡ sách cho luồng ngừng phát hành trang và dọn công việc còn mở.
 @router.delete("/my-books/{book_id}", response_model=ParentDeletePrivateBookResponse)
 async def delete_my_private_book(
     book_id: UUID,
@@ -335,6 +341,7 @@ async def delete_my_private_book_page(
     )
 
 
+# Nhận tệp trang để kiểm tra trước khi phụ huynh thêm nội dung đã duyệt vào sách.
 @router.post(
     "/my-books/{book_id}/submissions",
     response_model=ParentSubmitPagesResponse,
@@ -556,6 +563,7 @@ async def request_admin_review_for_submission(
     )
 
 
+# Xác nhận bản trang đã kiểm tra và thêm vào cuốn của đúng phụ huynh.
 @router.post(
     "/my-books/{book_id}/submissions/{submission_id}/add-page",
     response_model=ParentAddPageResponse,
@@ -579,6 +587,7 @@ async def add_submission_page_to_my_book(
 # ---------------------------------------------------------------------------
 # Authenticated Private Image Proxies (NEVER cached, verified on EVERY request)
 # ---------------------------------------------------------------------------
+# Phục vụ ảnh trang trong phạm vi chủ sở hữu để thông tin Storage không phải công khai.
 @router.get("/my-books/{book_id}/pages/{page_id}/image")
 async def get_my_private_page_image(
     book_id: UUID,

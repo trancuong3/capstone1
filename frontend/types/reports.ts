@@ -206,6 +206,7 @@ export interface ProgressTrendDeltasDTO {
   readonly comprehension_accuracy: number | null;
 }
 
+// Hợp đồng báo cáo đã lưu, gồm kỳ, chỉ số, xu hướng và mức đầy đủ của dữ liệu.
 export interface ProgressReportDTO extends ProgressPeriodSummaryDTO {
   readonly assessment?:
     import("@/types/reading").ReadingAssessmentMetricsDTO | null;
@@ -254,6 +255,7 @@ export interface ReportDateWindow {
   readonly timezone: "Asia/Ho_Chi_Minh";
 }
 
+// Dữ liệu một dòng lịch sử đã ghép với hồ sơ bé và metadata sách để dùng ở các bố cục.
 export interface SessionHistoryItemViewModelUI {
   readonly session: HistorySessionSummaryDTO;
   readonly book: BookListItemDTO;

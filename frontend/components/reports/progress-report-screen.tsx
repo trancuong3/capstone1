@@ -172,10 +172,14 @@ function metricDeltaFor(
 }
 
 // Reset immediately on URL changes; an old child's report must not flash under new filters.
+// Tạo lại trạng thái màn hình khi hồ sơ hoặc kỳ trên URL đổi để dữ liệu phân trang cũ không theo
+// sang kỳ mới.
 export function ProgressReportScreen(props: Props) {
   return <ProgressReportContent key={JSON.stringify(props)} {...props} />;
 }
 
+// Tải các kỳ đã lưu và báo cáo của một hồ sơ. Giữ kết quả rỗng, dữ liệu chưa sẵn có và lỗi tải
+// thành các trạng thái riêng.
 function ProgressReportContent({
   requestedChildId,
   requestedPeriodStart,
@@ -239,6 +243,7 @@ function ProgressReportContent({
             (failure: unknown) => ({ ok: false as const, failure }),
           );
 
+        // Diễn giải 404 thành chưa có báo cáo của kỳ đang chọn để giao diện có thông báo phù hợp.
         const resolveReportStatus = (
           outcome: ReportFetchOutcome,
         ): {
@@ -261,6 +266,8 @@ function ProgressReportContent({
           };
         };
 
+        // Tải song song khi URL đã xác định bé và chỉ hiển thị sau khi đối chiếu với danh sách hồ
+        // sơ của phụ huynh.
         if (requestedChildId) {
           const childrenPromise = childService.list();
           const periodsPromise = reportService
@@ -387,6 +394,7 @@ function ProgressReportContent({
     retry,
   ]);
 
+  // Nạp trang kỳ tiếp theo theo con trỏ và khóa thao tác đến khi yêu cầu hiện tại hoàn tất.
   async function loadMore() {
     if (
       state.status !== "loaded" ||

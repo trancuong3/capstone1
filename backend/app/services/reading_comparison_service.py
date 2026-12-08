@@ -272,6 +272,7 @@ class ReadingComparisonService:
         )
         return self._to_read(persisted)
 
+    # Xác minh quyền trên phiên trước khi trả các báo cáo đọc để phụ huynh xem lại.
     async def list_for_session(
         self, session_id: UUID, actor_id: UUID
     ) -> ReadingSessionReportsRead:
@@ -307,6 +308,8 @@ class ReadingComparisonService:
             ],
         )
 
+    # Kiểm tra quyền trên báo cáo và áp dụng quy tắc giữ bằng chứng phiên trước khi xóa bản được
+    # phép.
     async def delete(
         self, report_id: UUID, actor_id: UUID
     ) -> dict[str, str]:

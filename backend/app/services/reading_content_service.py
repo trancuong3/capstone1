@@ -861,6 +861,7 @@ class ReadingContentService:
             duration_ms=duration_ms,
         )
 
+    # Chốt thời điểm kết thúc đúng một lần để lịch sử và tiến độ dùng cùng phiên đã hoàn tất.
     async def finish_session(
         self,
         session_id: UUID,
@@ -890,6 +891,7 @@ class ReadingContentService:
                 session = await self.repository.save_session(session)
         return self._summary(session)
 
+    # Kiểm tra quyền trên phiên và hồ sơ bé trước khi trả bản tóm tắt cho màn báo cáo.
     async def get_session_summary(
         self,
         session_id: UUID,

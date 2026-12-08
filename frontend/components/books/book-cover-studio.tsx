@@ -89,6 +89,7 @@ export interface BookCoverStudioProps {
   readonly className?: string;
 }
 
+// Theo dõi ảnh bìa đang dùng của cuốn và đồng bộ khi thao tác thay, tạo hoặc gỡ bìa hoàn tất.
 export function BookCoverStudio({
   bookId,
   bookTitle,

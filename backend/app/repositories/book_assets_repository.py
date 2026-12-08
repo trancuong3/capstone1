@@ -205,6 +205,7 @@ class BookAssetsRepository:
                 return [], True
             raise
 
+    # Chọn ảnh bìa đang có hiệu lực theo thứ tự ưu tiên giữa các nguồn của cùng cuốn sách.
     async def get_effective_cover(
         self, book_id: UUID
     ) -> tuple[BookPresentationAsset | None, bool]:

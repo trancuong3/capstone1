@@ -84,6 +84,7 @@ class ReadingComparisonRepository:
             raise
         return report
 
+    # Lấy các báo cáo theo mã phiên với thứ tự ổn định để giao diện nhóm đúng các lần đọc.
     async def list_for_session(
         self, session_id: UUID
     ) -> list[ReadingComparisonReport]:

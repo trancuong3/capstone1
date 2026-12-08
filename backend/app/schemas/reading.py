@@ -222,6 +222,7 @@ class ReadingSessionPageProgressDTO(BaseModel):
     pages: list[ReadingSessionPageProgressItem]
 
 
+# Bổ sung metadata sách tùy chọn cho phiên cũ, kể cả khi tên sách chưa tải được.
 class HistorySessionSummaryRead(SessionSummaryRead):
     # History understands persisted session states without changing live reading.
     state: SessionStateRead | Literal["IN_PROGRESS"]
@@ -230,6 +231,7 @@ class HistorySessionSummaryRead(SessionSummaryRead):
     book: CatalogBookResponse | None = None
 
 
+# Đóng gói một trang lịch sử cùng con trỏ để giao diện tải trang kế tiếp.
 class SessionHistoryRead(BaseModel):
     sessions: list[HistorySessionSummaryRead]
     next_cursor: str | None
@@ -249,6 +251,7 @@ class SessionEventRead(BaseModel):
     metadata: dict[str, object]
 
 
+# Dữ liệu sự kiện dùng để đọc lại phiên, bao gồm metadata đã được chọn lọc cho giao diện phụ huynh.
 class HistoryEventRead(SessionEventRead):
     type: Literal["OMISSION", "REPETITION", "LONG_PAUSE", "SUBSTITUTION", "SELF_CORRECTION", "READ_EXAMPLE", "MISPRONUNCIATION","WORD_RETRY"]
     status: Literal["CANDIDATE", "CONFIRMED", "FAILED", "UNCERTAIN", "DISMISSED", "DETECTED", "FEEDBACK_GIVEN", "IGNORED_BY_GATE"]
@@ -338,6 +341,7 @@ class HistoryAvailabilityRead(BaseModel):
     comprehension: HistorySectionStatus
 
 
+# Mô tả phiên đã lưu và trạng thái sẵn có của sự kiện, độ lưu loát và đọc hiểu.
 class SessionDetailRead(HistorySessionSummaryRead):
     assessment: ReadingAssessmentMetrics | None = None
     selected_range_pages: int | None = Field(default=None, ge=0)

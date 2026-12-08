@@ -616,6 +616,7 @@ function ReportCard({
   );
 }
 
+// Tải báo cáo của phiên và nhóm theo trang cùng bản sửa đã dùng để phụ huynh xem lại đúng lần đọc.
 export function SessionReadingReports({
   sessionId,
   showAssessment = true,
@@ -745,6 +746,7 @@ export function SessionReadingReports({
       });
   }, [activeGroup, requestKey, sessionId]);
 
+  // Xóa báo cáo đã được chọn sau xác nhận và đồng bộ lại các nhóm báo cáo đang hiển thị.
   async function confirmDeleteReport(): Promise<void> {
     if (!pendingDeleteId || deletingId) return;
     const targetId = pendingDeleteId;

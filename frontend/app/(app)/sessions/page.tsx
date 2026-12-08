@@ -26,6 +26,7 @@ interface SessionsPageProps {
   }>;
 }
 
+// Nhận hồ sơ bé và số trang từ URL để có thể mở lại đúng vị trí trong lịch sử.
 export default async function SessionsPage({
   searchParams,
 }: SessionsPageProps) {

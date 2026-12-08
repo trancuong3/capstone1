@@ -17,6 +17,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// Chuyển bộ lọc chất lượng metadata từ URL vào danh sách sách cần rà soát.
 export default async function MetadataQualityPage({
   searchParams,
 }: {

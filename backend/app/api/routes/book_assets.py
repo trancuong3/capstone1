@@ -70,6 +70,7 @@ async def get_book_assets(
     return summary
 
 
+# Gắn tệp ảnh bìa với cuốn sách qua service kiểm quyền, chuẩn hóa ảnh và lưu phiên bản mới.
 @router.post(
     "/books/{book_id}/cover/upload",
     response_model=BookPresentationAssetRead,

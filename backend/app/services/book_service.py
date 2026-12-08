@@ -225,6 +225,7 @@ class BookService:
         return await self.repository.list_pages(book_id)
 
 
+# Xác định sách và trang mà phụ huynh được phép mở, rồi ghép ảnh bìa vào dữ liệu công khai.
 class CatalogService:
     def __init__(self, db: AsyncSession | None = None, *, repository: CatalogRepository | None = None):
         if repository is not None:
@@ -261,6 +262,8 @@ class CatalogService:
         actor_id: UUID | None = None,
         include_private: bool = False,
     ):
+        # Chỉ mở rộng kết quả sang sách riêng khi có cả lựa chọn của client và danh tính phụ huynh
+        # đã xác thực.
         if include_private and actor_id is not None:
             books = await self.repository.list(
                 search,
@@ -287,6 +290,8 @@ class CatalogService:
             output.append(dto)
         return output
 
+    # Dùng chung điều kiện mở chi tiết và xem trước. Sách riêng cần đúng chủ sở hữu, còn sách thư
+    # viện cần đủ điều kiện phát hành.
     async def _require_readable_book(
         self, book_id: UUID, *, actor_id: UUID | None = None
     ) -> Book:
@@ -428,6 +433,7 @@ class CatalogService:
         ]
 
 
+# Tổng hợp thông tin sách, tiến trình duyệt trang và bản sửa cho màn quản trị thư viện.
 class AdminCatalogService:
     def __init__(self, db: AsyncSession | None = None, *, repository: AdminCatalogRepository | None = None):
         if repository is not None:
@@ -491,6 +497,7 @@ class AdminCatalogService:
             require_begin_nested=False,
         )
 
+    # Đọc số liệu duyệt theo từng sách để bộ lọc và thẻ trạng thái phản ánh các trang đang xử lý.
     async def list(self, search: str | None, lifecycle_status: str | None, verification_status: str | None):
         if isinstance(self.repository, AdminCatalogRepository):
             rows = await self.repository.catalog_rows(
@@ -674,6 +681,8 @@ class AdminCatalogService:
         compact = " ".join(text_value.split())
         return compact[:120] + ("…" if len(compact) > 120 else "")
 
+    # Trả tóm tắt các trang để quản trị viên xác định trang đang chạy OCR, cần duyệt hoặc đã xác
+    # minh.
     async def pages(self, book_id: UUID):
         await self.book(book_id)
         try:

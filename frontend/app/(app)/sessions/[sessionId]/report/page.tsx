@@ -74,6 +74,7 @@ function buildVisiblePageSlots(total: number, activeIndex: number): PageSlot[] {
   ];
 }
 
+// Mở báo cáo của phiên từ mã trên URL và tải lại dữ liệu để phụ huynh xem chi tiết sau khi đọc.
 export default function ReadingReportPage() {
   const t = useTranslations("reports");
   const { formatDateTime } = useI18n();

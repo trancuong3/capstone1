@@ -158,6 +158,8 @@ class ChildProgressService:
                     return "female"
         return None
 
+    # Đọc cùng tập bằng chứng cho hai kỳ liền nhau có độ dài bằng nhau, rồi tính chỉ số và mức đủ dữ
+    # liệu của mỗi kỳ.
     async def assess(
         self,
         child_id: UUID,
@@ -192,6 +194,8 @@ class ChildProgressService:
         practice_attempts = (
             await practice_fn(child_id, since) if callable(practice_fn) else []
         )
+        # Giải phóng kết nối DB trước bước tổng hợp hoặc sinh nhận xét để thời gian chờ provider
+        # không chiếm kết nối.
         await self.repository.release()
 
         data = dict(
@@ -264,6 +268,7 @@ class ChildProgressService:
             ai_fallback_reason=fallback_reason,
         )
 
+    # Chọn nhận xét phù hợp từ bằng chứng, ưu tiên tái sử dụng kết quả hợp lệ khi có.
     async def _comments(
         self,
         child_id: UUID,

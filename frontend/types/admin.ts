@@ -49,6 +49,7 @@ export interface AdminParentDetailDTO {
   readonly contact_info_status: AdminParentContactInfoStatus;
 }
 
+// Các trường metadata mà form quản trị được phép ghi khi tạo hoặc sửa sách.
 export interface AdminBookCreateDTO {
   readonly name: string;
   readonly title: string;
@@ -59,6 +60,7 @@ export interface AdminBookCreateDTO {
 
 export type AdminBookUpdateDTO = AdminBookCreateDTO;
 
+// Bộ lọc kho quản trị kết hợp từ khóa, vòng đời sách và trạng thái duyệt nội dung.
 export interface AdminBookQueryUI {
   readonly search?: string;
   readonly lifecycle_status?: BookLifecycleStatus;

@@ -44,6 +44,8 @@ interface AdminBookEditorScreenProps {
   assetsService?: BookAssetsService;
 }
 
+// Tách thao tác ghi metadata và thao tác đổi vòng đời để giao diện phản ánh đúng kết quả của từng
+// yêu cầu.
 export function AdminBookEditorScreen({
   bookId,
   returnTo = "detail",
@@ -76,6 +78,7 @@ export function AdminBookEditorScreen({
   } | null>(null);
   const requestIdRef = useRef(0);
 
+  // Giữ mã lượt tải để phản hồi của cuốn đã rời không ghi đè cuốn đang sửa.
   const load = useCallback(async () => {
     const requestId = ++requestIdRef.current;
     setLoading(true);
@@ -117,6 +120,7 @@ export function AdminBookEditorScreen({
     };
   }, [load]);
 
+  // Lưu metadata đã chuẩn hóa rồi quay lại màn đã mở phần chỉnh sửa.
   async function saveMetadata(value: AdminBookCreateDTO) {
     await books.update(bookId, {
       ...value,
@@ -132,6 +136,7 @@ export function AdminBookEditorScreen({
     router.refresh();
   }
 
+  // Cập nhật trạng thái hiển thị sau khi API xác nhận đúng cuốn và đúng trạng thái yêu cầu.
   async function changeLifecycle() {
     if (!book || statusBusy) return;
     const nextStatus =

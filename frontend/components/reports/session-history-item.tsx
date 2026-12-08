@@ -21,6 +21,7 @@ interface SessionHistoryItemProps {
   readonly variant?: "desktop-row" | "mobile-card";
 }
 
+// Hiển thị trạng thái và thời lượng của một phiên, đồng thời giữ ngữ cảnh khi mở trang chi tiết.
 export function SessionHistoryItem({
   item,
   page = 1,

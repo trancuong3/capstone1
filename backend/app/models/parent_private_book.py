@@ -17,6 +17,8 @@ from sqlalchemy.sql import func
 from app.database.session import Base
 
 
+# Lưu bài gửi trang trong giai đoạn kiểm tra, cùng trạng thái và dấu vết cần để duyệt đúng bản nội
+# dung.
 class ParentBookPageSubmission(Base):
     __tablename__ = "parent_book_page_submissions"
 
@@ -99,6 +101,7 @@ class ParentBookPageSubmission(Base):
     UpdatedAt = Column("updated_at", DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+# Lưu lần gửi quản trị viên xem xét nội dung sách riêng và kết quả xử lý để đối chiếu về sau.
 class ParentBookModerationRequest(Base):
     __tablename__ = "parent_book_moderation_requests"
 

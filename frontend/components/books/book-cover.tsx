@@ -140,6 +140,7 @@ export interface BookCoverProps {
   coverSourceType?: AssetSourceType | null;
 }
 
+// Dùng ảnh bìa hợp lệ khi có và giữ bìa tạo từ metadata khi tải ảnh gặp lỗi.
 export function BookCover({
   book,
   className,

@@ -30,6 +30,8 @@ interface MobileSessionDetailProps {
   readonly summaryItems: readonly MobileSummaryItem[];
 }
 
+// Trình bày thông tin phiên và từng nhóm kết quả trên màn hình nhỏ với cùng dữ liệu của màn chi
+// tiết.
 export function MobileSessionDetail({
   returnHref,
   stateBadgeClassName,

@@ -40,6 +40,7 @@ export interface AdminBookFormProps {
 const inputBaseClassName =
   "h-11 w-full rounded-control border bg-white px-3.5 text-sm text-ink placeholder:text-muted/70 transition-colors focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-muted";
 
+// Dùng chung quy tắc nhập metadata cho màn tạo và sửa, gồm tên, tiêu đề và khoảng lớp.
 export function AdminBookForm({
   bookId = "draft-book",
   cancelHref = "/admin/books",
@@ -122,6 +123,7 @@ export function AdminBookForm({
   const previewMinGrade = Number(watchedMinGrade);
   const previewMaxGrade = Number(watchedMaxGrade);
 
+  // Đánh dấu thao tác đang lưu để hai lần bấm liên tiếp tạo một yêu cầu.
   async function handleValidSubmit(value: AdminBookCreateDTO) {
     if (submittingRef.current) return;
     submittingRef.current = true;

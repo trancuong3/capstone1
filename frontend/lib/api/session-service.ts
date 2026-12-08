@@ -43,6 +43,7 @@ const summarySchema = z.object({
   duration_ms: z.number().int().nonnegative().nullable(),
   book: bookDtoSchema.nullable().optional(),
 });
+// Kiểm tra các phần tùy chọn của phiên đã lưu và giữ tín hiệu sẵn có của từng nhóm trên giao diện.
 const detailSchema = summarySchema.extend({
   assessment: readingAssessmentSchema.nullable().optional(),
   selected_range_pages: z.number().int().nonnegative().nullable().optional(),
@@ -141,6 +142,8 @@ const detailSchema = summarySchema.extend({
   }),
 });
 
+// Đọc lịch sử qua API theo phiên, đối chiếu mã hồ sơ và phiên trong phản hồi trước khi chuyển dữ
+// liệu cho màn hình.
 export function createSessionService(): SessionService {
   return {
     list: (childId, query) =>

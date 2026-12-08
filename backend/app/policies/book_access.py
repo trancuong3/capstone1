@@ -51,6 +51,8 @@ def is_private_book():
     return Book.VisibilityScope == VISIBILITY_PARENT_PRIVATE
 
 
+# Ràng buộc sách riêng với phụ huynh sở hữu ngay trong truy vấn, bao gồm điều kiện vòng đời phù hợp
+# thao tác.
 def is_private_book_owned_by(actor_id: UUID, *, include_retired: bool = False):
     """Match private books owned by `actor_id` (management scope; includes drafts/suspended, excludes deleted/RETIRED by default)."""
     criteria = [
@@ -77,6 +79,7 @@ def _private_page_has_incomplete_multipage_batch():
     )
 
 
+# Kiểm trang đã hoàn tất quy trình riêng để phần xem trước và đọc sách dùng cùng điều kiện.
 def is_private_page_readable():
     """Committed ACTIVE+VERIFIED page of a private book not blocked by an incomplete multi-page batch."""
     return and_(
@@ -88,6 +91,7 @@ def is_private_page_readable():
     )
 
 
+# Kết hợp quyền sở hữu và bằng chứng sách đủ trang đọc được trước khi hiện trong danh sách của bé.
 def is_private_book_readable_by(actor_id: UUID | None, *, require_active: bool = True):
     """True only when `actor_id` is the active owner parent, book is ACTIVE & not SUSPENDED,
     and at least one verified committed page is ready (not part of an incomplete held multi-page batch).

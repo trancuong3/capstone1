@@ -3,6 +3,8 @@ from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
 from app.database.session import Base
 
+# Lưu ảnh chụp chỉ số theo khoảng ngày của từng bé. Thời điểm tạo giúp chọn bản gần nhất khi cùng kỳ
+# có nhiều bản lưu.
 class ProgressReport(Base):
     __tablename__ = "progressreports"
 

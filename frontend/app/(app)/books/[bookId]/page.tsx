@@ -21,6 +21,7 @@ interface BookDetailPageProps {
   params: Promise<{ bookId: string }>;
 }
 
+// Đưa mã sách từ URL vào trình xem trước của thư viện và bước chọn phạm vi đọc.
 export default async function BookDetailPage({ params }: BookDetailPageProps) {
   const { bookId } = await params;
 

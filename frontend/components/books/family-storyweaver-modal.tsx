@@ -34,6 +34,7 @@ interface FamilyStoryweaverModalProps {
   readonly onCreated?: (result: ParentStoryweaverResponseDTO) => void;
 }
 
+// Nhập thông tin câu chuyện mới và chuyển kết quả tạo thành một cuốn sách trong danh sách riêng.
 export function FamilyStoryweaverModal({
   isOpen,
   onClose,

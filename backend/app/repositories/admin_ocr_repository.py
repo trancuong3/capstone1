@@ -11,6 +11,7 @@ from app.models import Book, BookPage, PageRevision, PageRevisionWord
 from app.policies.book_access import is_catalog_book
 
 
+# Lưu và khóa sách, trang cùng các bản sửa trong thao tác nhập trang và duyệt nội dung.
 class AdminOcrRepository:
     """Persistence-only operations; the service owns authorization and business rules."""
 
@@ -45,6 +46,7 @@ class AdminOcrRepository:
                 pg_insert(PageRevisionWord).values(rows[start : start + 500])
             )
 
+    # Tìm trang theo mã của lần tải trong đúng cuốn để thao tác gửi lại có thể lấy bản ghi cũ.
     async def page_for_upload(self, book_id: UUID, upload_id: UUID) -> BookPage | None:
         return await self.db.scalar(
             select(BookPage).where(

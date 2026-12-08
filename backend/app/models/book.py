@@ -4,6 +4,8 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database.session import Base
 
+# Định danh sách và lưu phạm vi truy cập, lớp phù hợp cùng trạng thái phát hành dùng trong quản trị
+# và tìm kiếm.
 class Book(Base):
     __tablename__ = "books"
 
@@ -31,6 +33,7 @@ class Book(Base):
     pages = relationship("BookPage", back_populates="book", cascade="all, delete-orphan")
 
 
+# Liên kết trang với sách và bản sửa được xác minh để giao diện mở đúng nội dung đang có hiệu lực.
 class BookPage(Base):
     __tablename__ = "bookpages"
 
@@ -51,6 +54,8 @@ class BookPage(Base):
     revisions = relationship("PageRevision", back_populates="page", foreign_keys="[PageRevision.PageId]", cascade="all, delete-orphan")
 
 
+# Giữ từng phiên bản chữ của trang để quản trị viên duyệt và phiên đọc tham chiếu đúng nội dung đã
+# dùng.
 class PageRevision(Base):
     __tablename__ = "pagerevisions"
 

@@ -27,6 +27,7 @@ interface ProgressReportFiltersProps {
 const SELECT_CLASSES =
   "min-h-11 w-full min-w-0 cursor-pointer rounded-control border border-border bg-white px-2.5 text-base font-bold text-ink outline-none transition-colors hover:border-primary/50 focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:h-9 sm:min-h-9 sm:text-sm";
 
+// Đưa hồ sơ và kỳ được chọn lên URL, giới hạn các lựa chọn vào những kỳ có báo cáo đã lưu.
 export function ProgressReportFilters({
   childrenProfiles,
   childId,

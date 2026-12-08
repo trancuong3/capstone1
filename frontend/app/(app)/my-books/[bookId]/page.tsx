@@ -29,6 +29,7 @@ function parsePositivePage(raw: string | string[] | undefined): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 
+// Mở trình quản lý sách riêng theo mã sách và giữ số trang danh sách để quay lại.
 export default async function MyBookDetailPage({
   params,
   searchParams,

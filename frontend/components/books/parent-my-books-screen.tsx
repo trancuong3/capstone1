@@ -132,6 +132,7 @@ interface ParentMyBooksScreenProps {
   initialPage?: number;
 }
 
+// Ràng buộc danh sách, thao tác chỉnh sửa và cache sách riêng với tài khoản phụ huynh hiện tại.
 export function ParentMyBooksScreen({
   initialPage = 1,
 }: ParentMyBooksScreenProps) {
@@ -224,6 +225,7 @@ function ParentMyBooksContent({
     [books, confirmDeleteBookId],
   );
 
+  // Giữ số trang trong URL khi người dùng chuyển trang hoặc danh sách thay đổi sau khi xóa sách.
   const syncPageUrl = useCallback(
     (nextPage: number) => {
       const safePage = Math.max(1, Math.floor(nextPage));
@@ -265,7 +267,10 @@ function ParentMyBooksContent({
 
   useEffect(() => {
     const requestId = ++requestIdRef.current;
+    // Hủy lượt tải cũ khi đổi trang hoặc tải lại để phản hồi đến muộn không thay danh sách hiện
+    // hành.
     const controller = new AbortController();
+    // Ghép phân trang của API với cache theo tài khoản để lần tải lại thể hiện đúng trang.
     const offset = (page - 1) * PAGE_SIZE;
     const cacheKey = `my-books:p${page}`;
     const canUseSwrCache =
@@ -367,6 +372,8 @@ function ParentMyBooksContent({
     };
   }, [books]);
 
+  // Lọc tiêu đề, tác giả và trạng thái trên trang sách đã tải. Ưu tiên trạng thái cần xử lý khi một
+  // cuốn có bài gửi lỗi.
   const filteredBooks = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return books.filter((book) => {
@@ -393,6 +400,7 @@ function ParentMyBooksContent({
 
   const hasActiveFilter = statusFilter !== "ALL" || searchQuery.trim() !== "";
 
+  // Kiểm dữ liệu nhập và mở cuốn vừa tạo để phụ huynh có thể bổ sung trang ngay.
   async function handleCreateBook(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setActionError(null);
@@ -451,6 +459,7 @@ function ParentMyBooksContent({
     setActionNotice(null);
   }
 
+  // Cập nhật thông tin của đúng cuốn trên trang và giữ khai báo nguồn theo dữ liệu vừa lưu.
   async function handleSaveBookEdit(
     event: FormEvent<HTMLFormElement>,
     book: ParentPrivateBookSummaryDTO,
@@ -503,6 +512,8 @@ function ParentMyBooksContent({
     }
   }
 
+  // Sau khi gỡ cuốn, lùi về trang trước nếu vừa xóa sách cuối của trang. Đồng bộ lại các tác vụ
+  // liên quan.
   async function handleDeleteBook(book: ParentPrivateBookSummaryDTO) {
     setActionError(null);
     setActionNotice(null);

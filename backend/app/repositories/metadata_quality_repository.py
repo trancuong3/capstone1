@@ -151,6 +151,7 @@ class MetadataQualityRepository:
             filters.append(Book.LifecycleStatus == lifecycle_status)
         return conditions, filters
 
+    # Giữ cùng phạm vi lọc cho truy vấn đếm và danh sách các sách có metadata cần kiểm tra.
     async def list_issues(
         self,
         *,

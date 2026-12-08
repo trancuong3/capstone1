@@ -17,6 +17,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// Mở thư viện để phụ huynh tìm sách và chọn cuốn phù hợp với hồ sơ bé đang dùng.
 export default function BooksPage() {
   return <BookLibraryScreen />;
 }

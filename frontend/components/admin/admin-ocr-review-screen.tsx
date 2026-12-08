@@ -888,6 +888,8 @@ function getWordRangeInText(
   return null;
 }
 
+// Mở bản sửa của trang để quản trị viên kiểm tra chữ OCR và xác minh nội dung trước khi trang đủ
+// điều kiện đọc.
 export function AdminOcrReviewScreen({
   bookId,
   pageId,

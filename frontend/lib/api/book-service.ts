@@ -14,6 +14,7 @@ export interface BookService {
   listPages(bookId: string): Promise<BookPagePreviewDTO[]>;
 }
 
+// Kiểm dữ liệu hiển thị của sách, gồm thông tin lớp, phạm vi truy cập và ảnh bìa tùy chọn.
 export const bookDtoSchema = z.object({
   // PostgreSQL/Pydantic UUIDs do not require RFC version/variant bits.
   // Keep the canonical hex format and the stored ID without rewriting it.
@@ -54,6 +55,7 @@ const previewSchema = z.object({
   }),
 });
 
+// Đóng gói tìm kiếm, lấy chi tiết và tải trang xem trước qua API thư viện.
 export function createBookService(): BookService {
   return {
     list: (query) =>

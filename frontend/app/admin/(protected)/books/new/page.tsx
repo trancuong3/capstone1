@@ -15,6 +15,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// Mở form tạo sách để lưu metadata trước khi nhập các trang nội dung.
 export default function Page() {
   return <AdminNewBookScreen />;
 }

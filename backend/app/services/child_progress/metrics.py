@@ -247,6 +247,7 @@ def analyze_first_pass(report: ReportRow) -> dict[str, Any] | None:
             "errors": errors, "heard": {}}
 
 
+# Chọn bằng chứng lần đọc đầu theo từng trang để các lượt luyện lại không làm lệch chỉ số tiến bộ.
 def first_pass_reports(reports: list[ReportRow]) -> list[ReportRow]:
     selected = {}
     legacy_without_identity = []
@@ -269,6 +270,7 @@ def _as_utc(moment: datetime) -> datetime:
     return moment.astimezone(timezone.utc)
 
 
+# Tính thời lượng phiên bằng các mốc đã lưu và giới hạn ảnh hưởng của phiên mở quá lâu.
 def session_minutes(
     session: SessionRow,
     *,
@@ -338,6 +340,7 @@ def session_minutes(
     return max(0.0, min(active_minutes, float(MAX_SESSION_MINUTES)))
 
 
+# Gom phiên, kết quả đọc và lượt luyện vào kỳ đang xét để tính thống kê và chuỗi theo tuần.
 def compute_window(
     *,
     start: date,

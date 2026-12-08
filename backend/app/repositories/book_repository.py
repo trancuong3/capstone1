@@ -67,6 +67,7 @@ class BookRepository:
         return list(result.scalars().all())
 
 
+# Dùng chung điều kiện xuất hiện trong kết quả tìm kiếm, mở sách và kiểm tra khả năng phát hành.
 class CatalogRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -93,6 +94,8 @@ class CatalogRepository:
             ).correlate(BookPage)
         )
 
+    # Đối chiếu lần duyệt với bản sửa và dấu vết nội dung hiện tại để quyết định trước đó không áp
+    # dụng nhầm sang trang đã sửa.
     @staticmethod
     def current_page_safety_approved(*, require_verified: bool = False):
         conditions = [
@@ -146,6 +149,8 @@ class CatalogRepository:
             .correlate(BookPage)
         )
 
+    # Xét điều kiện ở mức sách và các trang đang dùng. Bỏ điều kiện đang phát hành khi quản trị viên
+    # chỉ kiểm tra khả năng kích hoạt.
     @classmethod
     def eligible_book(cls, *, require_active: bool = True):
         child_content_page = exists(
@@ -207,11 +212,14 @@ class CatalogRepository:
             is_private_book_readable_by(actor_id, require_active=require_active),
         )
 
+    # Thoát ký tự đặc biệt của LIKE để dấu gạch dưới và phần trăm được tìm như chữ nhập.
     @staticmethod
     def search_pattern(value: str) -> str:
         escaped = value.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return f"%{escaped}%"
 
+    # Áp dụng phạm vi sách trước bộ lọc tên, tác giả và khoảng lớp. Dùng mã sách làm thứ tự phụ khi
+    # trùng tiêu đề.
     async def list(
         self,
         search: str | None,
@@ -265,6 +273,7 @@ class CatalogRepository:
             )
         ) is not None
 
+    # Đọc bản sửa hiện đang được xác minh của từng trang xem trước, theo thứ tự trang.
     async def previews(self, book_id: UUID, *, private: bool = False):
         page_filter = is_private_page_readable() if private else self.eligible_page()
         result = await self.db.execute(
@@ -276,6 +285,8 @@ class CatalogRepository:
         return result.scalars().all()
 
 
+# Bổ sung dữ liệu duyệt trang cho kho quản trị và dùng lại điều kiện hiển thị của thư viện phụ
+# huynh.
 class AdminCatalogRepository(CatalogRepository):
     @staticmethod
     def _latest_revision_subquery(*, book_id: UUID | None = None):
@@ -337,6 +348,7 @@ class AdminCatalogRepository(CatalogRepository):
         result = await self.db.execute(query.order_by(Book.Title, Book.Id))
         return result.scalars().all()
 
+    # Gom các trạng thái xử lý theo sách để trả kết quả lọc và số lượng trang trong cùng truy vấn.
     async def catalog_rows(
         self,
         search: str | None,

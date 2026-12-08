@@ -17,6 +17,8 @@ interface SessionEventListProps {
   readonly events: readonly HistoryEventDTO[];
 }
 
+// Hiển thị nhãn và trạng thái dựa trên dữ liệu đã ghi từ phiên đọc, kể cả sự kiện còn ở trạng thái
+// cần đối chiếu.
 export function SessionEventList({ events }: SessionEventListProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("reports");

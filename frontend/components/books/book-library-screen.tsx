@@ -39,6 +39,8 @@ type CatalogState =
 
 const BOOKS_PAGE_SIZE = 9;
 
+// Điều phối thư viện theo hồ sơ bé và phạm vi sách của tài khoản. Tìm kiếm gọi API, còn lọc lớp áp
+// dụng trên kết quả đã tải.
 export function BookLibraryScreen() {
   const t = useTranslations("books");
   const tc = useTranslations("child");
@@ -80,6 +82,8 @@ export function BookLibraryScreen() {
   } | null>(null);
   const child = childState.status === "ready" ? childState.child : null;
   const selectedChildId = child?.id ?? "";
+  // Lấy lớp hiện tại của bé làm mặc định. Lựa chọn lớp thủ công được giữ cùng mã hồ sơ để không
+  // theo sang bé khác.
   const selectedGrade = child
     ? gradeSelection && gradeSelection.childId === child.id
       ? gradeSelection.grade
@@ -104,6 +108,7 @@ export function BookLibraryScreen() {
     if (!search.trim() || debouncedSearch === search) {
       return;
     }
+    // Chờ phụ huynh ngừng nhập trước khi gọi API, còn thao tác xóa từ khóa có hiệu lực ngay.
     const timer = globalThis.setTimeout(() => {
       setDebouncedSearch(search);
     }, 250);
@@ -137,6 +142,7 @@ export function BookLibraryScreen() {
     };
   }, [readingManagementService, selectedChildId, requestKey, t]);
 
+  // Cập nhật bộ sưu tập của đúng hồ sơ và dùng kết quả từ server để hiển thị trạng thái đã lưu.
   async function toggleSavedCollection(
     bookId: string,
     type: BookCollectionType,
@@ -198,6 +204,8 @@ export function BookLibraryScreen() {
     }
     let isActive = true;
 
+    // Tải lại thư viện khi từ khóa hoặc tài khoản đổi và bỏ phản hồi đến sau khi ngữ cảnh đã thay
+    // đổi.
     async function loadCatalog() {
       setCatalogState((current) =>
         current.status === "loading" ? current : { status: "loading" },
@@ -211,6 +219,8 @@ export function BookLibraryScreen() {
         if (!isActive) return;
         const hasFilters = effectiveSearch.length > 0;
         let hasCatalog = books.length > 0;
+        // Kiểm tra thư viện chưa có sách hay từ khóa hiện tại không khớp cuốn nào để hiển thị đúng
+        // trạng thái rỗng.
         if (!hasCatalog && hasFilters) {
           hasCatalog =
             knownNonEmptyCatalogRef.current.nonEmpty ||

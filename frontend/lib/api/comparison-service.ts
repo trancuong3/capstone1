@@ -168,6 +168,7 @@ export type SavedReadingReport = z.infer<typeof savedReportSchema>;
 export type SessionReports = z.infer<typeof sessionReportsSchema>;
 
 // Lấy tất cả báo cáo của một session
+// Tải các báo cáo đã lưu của đúng phiên để màn lịch sử nhóm theo từng trang đọc.
 export async function getSessionReports(
   sessionId: string,
 ): Promise<SessionReports> {
@@ -189,6 +190,7 @@ export async function getReadingPage(
   );
 }
 
+// Gửi yêu cầu gỡ một báo cáo theo mã sau khi phụ huynh xác nhận trên giao diện.
 export async function deleteReadingReport(reportId: string): Promise<void> {
   await requestApi(`/reading/reports/${reportId}`, z.unknown(), undefined, {
     method: "DELETE",

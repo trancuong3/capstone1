@@ -23,6 +23,7 @@ interface AdminPageImagePreviewProps {
   readonly onReplaced?: (event: AdminPageImageReplacedEvent) => void;
 }
 
+// Hiển thị ảnh của trang đang biên tập và để màn gọi quyết định ngữ cảnh xem trước.
 export function AdminPageImagePreview(props: AdminPageImagePreviewProps) {
   const t = useTranslations("admin");
   const [expanded, setExpanded] = useState(false);

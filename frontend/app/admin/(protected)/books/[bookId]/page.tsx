@@ -17,6 +17,7 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// Mở trang quản trị của cuốn đã chọn, gồm metadata, danh sách trang và tiến trình xử lý.
 export default async function Page({
   params,
 }: {

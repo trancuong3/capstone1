@@ -297,6 +297,8 @@ from app.schemas.reading import (
 )
 
 
+# Truy vấn lịch sử trong phạm vi phụ huynh sở hữu hồ sơ bé. Các truy vấn phụ theo mã phiên được dùng
+# sau khi đã xác minh phiên.
 class HistoryRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -313,6 +315,8 @@ class HistoryRepository:
     async def owned_child(self, child_id: UUID, actor_id: UUID):
         return await self.db.scalar(select(ChildProfile.Id).where(ChildProfile.Id == child_id, ChildProfile.ParentId == actor_id))
 
+    # Dùng mã phiên để phân định các phiên trùng thời điểm bắt đầu. Đọc thêm một dòng để biết còn
+    # trang kế tiếp.
     async def sessions(self, child_id: UUID, actor_id: UUID, offset: int, limit: int):
         result = await self.db.execute(
             select(ReadingSession).join(ChildProfile, ReadingSession.ChildId == ChildProfile.Id)
@@ -388,6 +392,7 @@ class HistoryRepository:
     async def answer(self, question_id: UUID):
         return await self.db.scalar(select(ComprehensionAnswer).where(ComprehensionAnswer.QuestionId == question_id).order_by(ComprehensionAnswer.CreatedAt.desc(), ComprehensionAnswer.Id.desc()).limit(1))
 
+    # Lấy lần trả lời mới nhất theo thứ tự tạo ổn định của từng câu hỏi trong phiên.
     async def answers_for_questions(self, question_ids: list[UUID]) -> dict[UUID, ComprehensionAnswer]:
         """Batch-load the newest comprehension answer for each question ID."""
         if not question_ids:
@@ -407,6 +412,7 @@ class HistoryRepository:
         return answers
 
 
+# Chuyển phiên đọc đã lưu thành dữ liệu cho màn lịch sử và kiểm tra quyền trước khi đọc chi tiết.
 class HistoryService:
     def __init__(self, repository: HistoryRepository):
         self.repository = repository
@@ -415,11 +421,15 @@ class HistoryService:
         if await self.repository.role(actor_id) != "parent":
             raise HTTPException(status_code=403, detail="Access denied")
 
+    # Áp dụng cùng quy tắc sở hữu cho lịch sử và tiến độ. Dùng 404 khi hồ sơ nằm ngoài phạm vi tài
+    # khoản.
     async def require_child(self, child_id: UUID, actor_id: UUID):
         await self.require_parent(actor_id)
         if await self.repository.owned_child(child_id, actor_id) is None:
             raise HTTPException(status_code=404, detail="Resource not found")
 
+    # Chuyển trạng thái phiên đã hoàn tất sang nhãn giao diện. Thời lượng còn trống khi phiên chưa
+    # có thời điểm kết thúc.
     @staticmethod
     def summary(row, book: CatalogBookResponse | None = None):
         from app.services.child_progress.metrics import MAX_SESSION_MINUTES
@@ -495,6 +505,8 @@ class HistoryService:
 
         return result
 
+    # Kiểm tra con trỏ phân trang và gom metadata sách theo trang để mỗi phiên dùng đúng dữ liệu của
+    # cuốn đã đọc.
     async def list(self, child_id: UUID, actor_id: UUID, cursor: str | None, limit: int):
         await self.require_child(child_id, actor_id)
         page = 1
@@ -522,6 +534,8 @@ class HistoryService:
             next_cursor=f"page-{page + 1}" if len(rows) > limit and page < 100000 else None,
         )
 
+    # Tổng hợp sự kiện, độ lưu loát và câu hỏi của đúng phiên. Báo riêng phần dữ liệu thiếu hoặc
+    # chưa đọc được để giao diện hiển thị chính xác.
     async def get(self, session_id: UUID, actor_id: UUID):
         await self.require_parent(actor_id)
         row = await self.repository.session(session_id, actor_id)
@@ -609,6 +623,7 @@ class HistoryService:
             except ValidationError:
                 continue
 
+        # Phân biệt phần chưa được ghi nhận với phần chỉ đọc được một số bản ghi hợp lệ.
         def section_status(total, readable, partial=False):
             if total == 0:
                 return "absent"
@@ -683,6 +698,7 @@ class HistoryService:
             raise HTTPException(status_code=501, detail="Book metadata is not available yet") from None
 
 
+# Trả lịch sử của một hồ sơ bé theo từng trang bằng con trỏ do API cấp.
 @router.get("/history", response_model=SessionHistoryRead)
 async def get_owned_history(
     child_id: UUID,
@@ -696,6 +712,7 @@ async def get_owned_history(
     return await HistoryService(HistoryRepository(db)).list(child_id, actor_id, cursor, limit)
 
 
+# Tải chi tiết từ mã phiên đã lưu để phụ huynh có thể mở lại trực tiếp.
 @router.get("/history/{session_id}", response_model=SessionDetailRead)
 async def get_owned_session_detail(
     session_id: UUID,
@@ -705,6 +722,7 @@ async def get_owned_session_detail(
     return await HistoryService(HistoryRepository(db)).get(session_id, actor_id)
 
 
+# Cấp metadata sách trong phạm vi phiên cũ và quyền truy cập hiện tại của phụ huynh.
 @router.get("/history/{session_id}/book", response_model=CatalogBookResponse)
 async def get_owned_session_book(
     session_id: UUID,

@@ -390,6 +390,7 @@ export type AdminFlow2CandidateDecisionResponseDTO = z.infer<
   typeof adminFlow2CandidateDecisionResponseSchema
 >;
 
+// Dữ liệu cho danh sách sách riêng, gồm trạng thái cuốn và số trang đang được xử lý.
 export const parentPrivateBookSummarySchema = z.object({
   id: z.guid(),
   title: z.string(),
@@ -427,6 +428,7 @@ export type ParentPrivateBookPageDTO = z.infer<
   typeof parentPrivateBookPageSchema
 >;
 
+// Dữ liệu riêng của trang quản lý một cuốn, gồm trang đã thêm và các yêu cầu xử lý đang theo dõi.
 export const parentPrivateBookDetailSchema = z.object({
   book: parentPrivateBookSummarySchema,
   pages: z.array(parentPrivatePageSchema),

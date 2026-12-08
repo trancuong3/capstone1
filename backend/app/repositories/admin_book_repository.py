@@ -12,6 +12,8 @@ from app.models import Book
 from app.repositories.book_repository import CatalogRepository
 
 
+# Ghi metadata và trạng thái cho sách thư viện. Phép đọc để cập nhật chỉ lấy sách thuộc danh mục và
+# chưa bị xóa mềm.
 class AdminBookRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -76,6 +78,7 @@ class AdminBookRepository:
     async def is_ready_for_children(self, book_id: UUID) -> bool:
         return await CatalogRepository(self.db).is_ready_for_children(book_id)
 
+    # Ghi người tạo cùng metadata và đọc lại bản ghi sau commit để trả dữ liệu do cơ sở dữ liệu cấp.
     async def create(self, *, actor_id: UUID, values: dict[str, object]) -> Book:
         book = Book(
             Name=str(values["name"]),
@@ -95,6 +98,8 @@ class AdminBookRepository:
             raise
         return book
 
+    # Lưu các trường do form quản trị sở hữu, giữ dữ liệu trang và trạng thái phát hành ở luồng
+    # riêng.
     async def update_metadata(self, book: Book, *, values: dict[str, object]) -> Book:
         book.Name = str(values["name"])
         book.Title = str(values["title"])

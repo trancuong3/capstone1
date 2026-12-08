@@ -28,6 +28,7 @@ from app.policies.book_access import (
 )
 
 
+# Truy vấn sách riêng, trang đã thêm và bài gửi theo phạm vi sở hữu của phụ huynh.
 class ParentPrivateBookRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -61,6 +62,7 @@ class ParentPrivateBookRepository:
         await self.db.flush([book])
         return book
 
+    # Áp dụng ràng buộc chủ sở hữu và khóa bản ghi khi luồng ghi cần giữ trạng thái nhất quán.
     async def get_owned_private_book(
         self, book_id: UUID, owner_parent_id: UUID, *, lock: bool = False
     ) -> Book | None:
@@ -94,6 +96,8 @@ class ParentPrivateBookRepository:
         )
         return list(result.scalars().all())
 
+    # Dùng cùng điều kiện cho số lượng và danh sách để bộ lọc tìm kiếm, trạng thái và số trang khớp
+    # nhau.
     async def list_owned_private_books_paged(
         self,
         owner_parent_id: UUID,
@@ -146,6 +150,7 @@ class ParentPrivateBookRepository:
         )
         return found is not None
 
+    # Đọc các trang đang hoạt động theo thứ tự, cùng bản sửa đã được xác minh của từng trang.
     async def list_committed_pages(
         self, book_id: UUID, *, lock: bool = False
     ) -> list[tuple[BookPage, PageRevision | None]]:

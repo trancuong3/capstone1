@@ -32,6 +32,7 @@ MAX_ANSWERS = 5_000
 MAX_PRACTICE_ATTEMPTS = 2_000
 
 
+# Lấy bằng chứng đọc và luyện tập đã ghi sau khi xác minh hồ sơ thuộc phụ huynh.
 class ChildProgressRepository:
     """Read-only queries for one child's reading history."""
 
@@ -65,6 +66,7 @@ class ChildProgressRepository:
         )
         return [SessionRow(*row) for row in result.all()]
 
+    # Lấy các báo cáo đọc của bé trong cửa sổ bằng chứng để tính chỉ số giữa các kỳ.
     async def reports(self, child_id: UUID, since: datetime) -> list[ReportRow]:
         result = await self.db.execute(
             select(
@@ -165,6 +167,7 @@ class ChildProgressRepository:
         except SQLAlchemyError:
             return []
 
+    # Giải phóng giao dịch đọc trước khi service gọi nhà cung cấp nhận xét.
     async def release(self) -> None:
         """End the read transaction so no DB slot is held during a slow AI call."""
         await self.db.rollback()

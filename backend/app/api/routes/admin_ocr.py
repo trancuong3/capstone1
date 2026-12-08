@@ -86,6 +86,7 @@ def _job_read(job: AdminOcrCorrectionJob) -> AdminOcrAiCorrectionJobRead:
 
 
 
+# Nhận ảnh một trang sách qua yêu cầu quản trị và chuyển sang luồng tạo trang để xử lý OCR.
 @router.post("/admin/catalog/{book_id}/pages", response_model=AdminRevisionDetailRead, status_code=201)
 async def upload_admin_page(
     book_id: UUID,
@@ -142,6 +143,7 @@ async def upload_admin_page(
     return detail
 
 
+# Nhận tài liệu nhiều trang và chuyển sang luồng tách trang của cuốn đang biên tập.
 @router.post(
     "/admin/catalog/{book_id}/documents",
     response_model=AdminDocumentUploadResponse,
@@ -212,6 +214,7 @@ async def verify_admin_page(
     return await AdminOcrService(db).verify(actor_id, page_id, payload)
 
 
+# Ngừng đưa trang đã chọn vào nội dung đang dùng sau khi kiểm quyền quản trị.
 @router.delete("/admin/pages/{page_id}", response_model=AdminPageLifecycleRead)
 async def retire_admin_page(
     page_id: UUID,
@@ -311,6 +314,7 @@ async def get_admin_ocr_job_status(
     )
 
 
+# Trả các job của đúng cuốn sách để màn chi tiết cập nhật tiến độ nhập trang.
 @router.get("/admin/catalog/{book_id}/ocr-jobs")
 async def list_admin_book_ocr_jobs(
     book_id: UUID,

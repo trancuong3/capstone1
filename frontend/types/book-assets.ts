@@ -202,6 +202,7 @@ export type PageIllustrationGenerateResponseDTO = z.infer<
 >;
 export type BookAssetsSummaryDTO = z.infer<typeof bookAssetsSummarySchema>;
 
+// Tọa độ vùng cắt dùng khi lấy ảnh bìa từ một trang sách.
 export interface CoverCropRect {
   readonly crop_x: number;
   readonly crop_y: number;

@@ -206,6 +206,7 @@ def _text(value: Any, limit: int) -> str | None:
     return cleaned[:limit].rstrip() if cleaned else None
 
 
+# Kiểm tra cấu trúc và kích thước nhận xét do nhà cung cấp trả về trước khi hiển thị cho phụ huynh.
 def parse_assessment(
     payload: Any, *, allowed_words: list[str], model: str
 ) -> AssessmentTextRead | None:
@@ -266,6 +267,7 @@ def parse_assessment(
     )
 
 
+# Sinh phần diễn giải từ các chỉ số đã tính và trả nhận xét theo hợp đồng của màn tiến độ.
 class ChildProgressAI:
     """Gemini primary -> Gemini fallback -> Groq."""
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+// Dùng cùng hợp đồng đánh giá đọc cho chi tiết phiên và báo cáo tiến độ.
 export const readingAssessmentSchema = z.object({
   first_pass_correct: z.number().int().nonnegative(),
   first_pass_incorrect: z.number().int().nonnegative(),

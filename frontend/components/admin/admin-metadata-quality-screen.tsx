@@ -55,6 +55,7 @@ function getIssueTone(
   }
 }
 
+// Trình bày vấn đề metadata theo loại và dẫn đến đúng sách để quản trị viên sửa.
 export function AdminMetadataQualityScreen({
   embedded = false,
   refreshSignal = 0,

@@ -11,6 +11,7 @@ interface ProgressChartProps {
   readonly className?: string;
 }
 
+// So sánh số lần bỏ sót, lặp và ngừng lâu trong kỳ đang xem. Giữ riêng trường hợp chưa có số liệu.
 export function ProgressChart({
   report,
   horizontal = false,

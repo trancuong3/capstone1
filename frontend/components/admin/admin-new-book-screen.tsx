@@ -31,6 +31,7 @@ interface AdminNewBookScreenProps {
   readonly assetsService?: BookAssetsService;
 }
 
+// Điều phối form metadata, tệp bìa tùy chọn và điều hướng đến cuốn vừa tạo.
 export function AdminNewBookScreen({
   assetsService,
 }: AdminNewBookScreenProps = {}) {
@@ -92,6 +93,7 @@ export function AdminNewBookScreen({
     [],
   );
 
+  // Tạo mã sách trước rồi mới tải bìa. Bản ghi vừa tạo vẫn mở được để thử tải bìa lại khi cần.
   async function handleCreate(value: AdminBookCreateDTO) {
     setCoverNotice(null);
     const created = await books.create({
