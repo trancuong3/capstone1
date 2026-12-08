@@ -27,21 +27,33 @@ import {
   versionId,
 } from "@/test/karaoke-fixtures";
 
-const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
+const { replace, seekPreview } = vi.hoisted(() => ({
+  replace: vi.fn(),
+  seekPreview: vi.fn(),
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
 // Audio mechanics are exercised separately against native-event test doubles.
 // This component stub exposes only the user-gesture review callback here.
 vi.mock("@/components/karaoke/karaoke-player", () => ({
   KaraokePlayer: ({
+    source,
     onPlayed,
     children,
   }: {
+    source: { audio_url: string };
     onPlayed?: () => void;
     children?: (p: unknown) => unknown;
   }) => (
-    <div>
+    <div key={source.audio_url}>
       <button onClick={onPlayed}>Phát nghe thử kiểm tra</button>
-      {children?.(undefined) as React.ReactNode}
+      {
+        children?.({
+          ready: true,
+          getCurrentMs: () => 2500,
+          pause: () => {},
+          seek: seekPreview,
+        }) as React.ReactNode
+      }
     </div>
   ),
 }));
@@ -98,6 +110,7 @@ function editor(service: AdminKaraokeService, id: string | undefined = songId) {
 let confirmSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   replace.mockReset();
+  seekPreview.mockReset();
   confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 afterEach(() => {
@@ -199,19 +212,20 @@ describe("karaoke admin editor", () => {
         <KaraokeEditorScreen />
       </KaraokeServicesProvider>,
     );
-    fireEvent.change(screen.getByLabelText("Loại nguồn âm thanh"), {
-      target: { value: "INSTRUMENTAL" },
-    });
     const file = new File(["audio fixture"], "track.mp3", {
       type: "audio/mpeg",
     });
-    fireEvent.change(screen.getByLabelText("File nhạc MP3"), {
+    fireEvent.change(screen.getByLabelText("File MP3 beat không lời"), {
       target: { files: [file] },
     });
     expect(service.create).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Tải nguồn đã chọn" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Tải lên beat không lời" }),
+    );
     await screen.findByRole("alert");
-    fireEvent.click(screen.getByRole("button", { name: "Tải nguồn đã chọn" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Thử tải lại beat không lời" }),
+    );
     await waitFor(() => expect(service.upload).toHaveBeenCalledTimes(2));
     expect(service.create).toHaveBeenCalledTimes(1);
     expect(service.upload).toHaveBeenLastCalledWith(
@@ -235,9 +249,8 @@ describe("karaoke admin editor", () => {
     fireEvent.change(screen.getByLabelText("Tên bài hát"), {
       target: { value: "Tên đang sửa" },
     });
-    expect(
-      screen.getByRole("button", { name: "Thay nhạc MP3" }),
-    ).toBeDisabled();
+    expect(screen.getByLabelText("File MP3 giọng mẫu")).toBeDisabled();
+    expect(screen.getByLabelText("File MP3 beat không lời")).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Lưu bản nháp" }));
     await screen.findByText(/Chưa hoàn tất yêu cầu/);
     expect(screen.getByLabelText("Tên bài hát")).toHaveValue("Tên đang sửa");
@@ -374,13 +387,43 @@ describe("karaoke admin editor", () => {
     const publish = screen.getByRole("button", { name: "Xuất bản bài hát" });
     expect(shared).toBeDisabled();
     expect(publish).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Nghe giọng mẫu" }));
+    expect(seekPreview).toHaveBeenCalledWith(2500);
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Đối chiếu lời trên bản hát mẫu" }),
+      screen.getByRole("button", { name: "Phát nghe thử kiểm tra" }),
     );
-    fireEvent.click(play);
     expect(shared).toBeEnabled();
     fireEvent.click(shared);
     expect(publish).toBeEnabled();
+  });
+
+  it("takes the editor to the affected audio slot or lyric line from validation", async () => {
+    const service = makeService();
+    service.validate.mockResolvedValue({
+      valid: false,
+      revision: 1,
+      draft_version_id: versionId,
+      issues: [
+        { code: "GUIDE_MEDIA_UNAVAILABLE", field: "media", line_id: null },
+        { code: "GUIDE_TIMING_INVALID", field: "lyrics", line_id: lineId },
+      ],
+    });
+    editor(service);
+    await waitEditor();
+    const line = document.getElementById(`lyric-line-${lineId}`)!;
+    line.scrollIntoView = vi.fn();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Kiểm tra điều kiện xuất bản" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Chưa đọc được bản vocal/ }),
+    );
+    expect(screen.getByRole("region", { name: "Vocal có lời" })).toHaveFocus();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Mốc lời vượt khỏi bản vocal/ }),
+    );
+    expect(line).toHaveFocus();
+    expect(line.scrollIntoView).toHaveBeenCalledWith({ block: "center" });
   });
 
   it("invalidates validation/review when lyrics change, not only metadata", async () => {
@@ -418,20 +461,20 @@ describe("karaoke admin editor", () => {
     const file = new File(["test-only bytes"], "song.mp3", {
       type: "audio/mpeg",
     });
-    fireEvent.change(screen.getByLabelText("File nhạc MP3"), {
+    fireEvent.change(screen.getByLabelText("File MP3 giọng mẫu"), {
       target: { files: [file] },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Tải nguồn đã chọn" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tải lên giọng mẫu" }));
     fireEvent.click(
       within(screen.getByRole("alertdialog")).getByRole("button", {
         name: "Hủy",
       }),
     );
     expect(service.upload).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("File nhạc MP3"), {
+    fireEvent.change(screen.getByLabelText("File MP3 giọng mẫu"), {
       target: { files: [file] },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Tải nguồn đã chọn" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tải lên giọng mẫu" }));
     fireEvent.click(
       within(screen.getByRole("alertdialog")).getByRole("button", {
         name: "Thay nhạc",

@@ -301,7 +301,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
 
     expect(screen.getByRole("link", { name: "Hát ngay" })).toHaveAttribute(
       "href",
-      `/karaoke/${songId}?version=${versionId}&autoplay=1&scored=1`,
+      `/karaoke/${songId}?version=${versionId}&autoplay=1&scored=0`,
     );
     expect(
       screen.getByRole("link", { name: `Hát bài ${songCardWithWords.title}` }),
@@ -330,7 +330,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     );
     await vi.waitFor(() => {
       expect(replace).toHaveBeenCalledWith(
-        `/karaoke/${songId}?version=${versionId}&autoplay=1&scored=1`,
+        `/karaoke/${songId}?version=${versionId}&autoplay=1&scored=0`,
       );
     });
     view1.unmount();
@@ -391,7 +391,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
       );
       await vi.waitFor(() => {
         expect(replace).toHaveBeenCalledWith(
-          `/karaoke/${songId}?version=${versionId}&autoplay=1&scored=1&focus=tr%C6%B0%E1%BB%9Dng`,
+          `/karaoke/${songId}?version=${versionId}&autoplay=1&scored=0&focus=tr%C6%B0%E1%BB%9Dng`,
         );
       });
       view1.unmount();
@@ -497,6 +497,47 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     expect(
       screen.getByRole("button", { name: "Hát có chấm điểm" }),
     ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("opens quick play on the vocal guide and handles a browser block without asking for the mic", async () => {
+    const recognizers = installRecognition();
+    searchParamsState.current = new URLSearchParams("autoplay=1&scored=0");
+    const guide = "https://media.example.test/guide.mp3";
+    fetchMock.mockImplementationOnce(async () => Response.json(childProfile));
+    fetchMock.mockImplementationOnce(async () =>
+      Response.json({
+        ...twoLinePlayback(),
+        audio_role: "INSTRUMENTAL",
+        guide_url: guide,
+        guide_duration_ms: 20000,
+      }),
+    );
+
+    render(
+      <Harness>
+        <KaraokePlayerScreen songId={songId} expectedVersionId={versionId} />
+      </Harness>,
+    );
+    await screen.findByRole("button", { name: "Hát theo", pressed: true });
+    const audio = audios.at(-1)!;
+    expect(audio.src).toBe(guide);
+    audio.play.mockRejectedValueOnce(
+      new DOMException("Autoplay is not allowed", "NotAllowedError"),
+    );
+
+    vi.useFakeTimers();
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
+    expect(screen.getByTestId("karaoke-countdown")).toHaveTextContent("3");
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    const tap = screen.getByTestId("karaoke-autoplay-tap-btn");
+    expect(screen.queryByRole("button", { name: "Bắt đầu hát" })).toBeNull();
+    await act(async () => fireEvent.click(tap));
+
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    expect(audio.paused).toBe(false);
+    expect(recognizers).toHaveLength(0);
   });
 
   it("shows calm single centered CTA without red error alert when browser blocks autoplay playback (NotAllowedError)", async () => {

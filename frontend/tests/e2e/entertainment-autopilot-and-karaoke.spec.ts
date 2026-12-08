@@ -558,6 +558,7 @@ test.describe("Entertainment Autopilot, 0ms Instant Auto-Mic & Karaoke Reference
     await expect(page.getByTestId("karaoke-focus-words-banner")).toContainText(
       "lung linh",
     );
+    await page.getByText("Luyện thêm", { exact: true }).click();
     await expect(page.getByTestId("karaoke-melody-guide-toggle")).toBeVisible();
     await expect(page.getByTestId("karaoke-vocal-warmup-button")).toBeVisible();
     await expect(page.getByTestId("karaoke-pitch-highway")).toHaveCount(0);

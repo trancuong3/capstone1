@@ -386,7 +386,7 @@ describe("parent karaoke library with real guards and HTTP adapters", () => {
     ).toHaveTextContent(card.title);
     expect(screen.getByRole("link", { name: "Hát ngay" })).toHaveAttribute(
       "href",
-      `/karaoke/${songId}?version=${versionId}&autoplay=1&scored=1`,
+      `/karaoke/${songId}?version=${versionId}&autoplay=1&scored=0`,
     );
   });
 });
@@ -436,6 +436,74 @@ describe("parent karaoke playback", () => {
     await waitFor(() => expect(audios.at(-1)?.src).toBe(guide));
     expect(backingPlayer.pause).toHaveBeenCalled();
   });
+  it("keeps the vocal guide as the active track when opening a scored link on a device without mic support", async () => {
+    vi.stubGlobal("SpeechRecognition", undefined);
+    vi.stubGlobal("webkitSpeechRecognition", undefined);
+    vi.stubGlobal("AudioContext", undefined);
+    const guide = "https://media.example.test/guide.mp3";
+    fetchMock.mockImplementation(async (input) =>
+      new URL(String(input)).pathname.endsWith("/playback")
+        ? Response.json({
+            ...playback(),
+            audio_role: "INSTRUMENTAL",
+            guide_url: guide,
+            guide_duration_ms: 20000,
+          })
+        : response(input),
+    );
+    render(
+      <Harness>
+        <KaraokePlayerScreen songId={songId} autoScored />
+      </Harness>,
+    );
+    await screen.findByRole("button", { name: "Hát theo", pressed: true });
+    expect(
+      screen.getByRole("button", { name: "Hát có chấm điểm" }),
+    ).toBeDisabled();
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(guide));
+    expect(audios.at(-1)?.muted).toBe(false);
+  });
+
+  it("waits for a choice when the guide is temporarily unavailable and can load it on retry", async () => {
+    const guide = "https://media.example.test/guide.mp3";
+    let guideUnavailable = true;
+    fetchMock.mockImplementation(async (input) =>
+      new URL(String(input)).pathname.endsWith("/playback")
+        ? Response.json({
+            ...playback(),
+            audio_role: "INSTRUMENTAL",
+            guide_unavailable: guideUnavailable,
+            guide_url: guideUnavailable ? null : guide,
+            guide_duration_ms: 20000,
+          })
+        : response(input),
+    );
+    render(
+      <Harness>
+        <KaraokePlayerScreen songId={songId} autoPlay />
+      </Harness>,
+    );
+    expect(
+      await screen.findByText(/Bản hát mẫu tạm thời chưa tải được/),
+    ).toBeVisible();
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(playback().audio_url));
+    const backing = audios.at(-1)!;
+    act(() => backing.dispatchEvent(new Event("loadedmetadata")));
+    expect(screen.queryByTestId("karaoke-countdown")).toBeNull();
+    expect(backing.play).not.toHaveBeenCalled();
+
+    guideUnavailable = false;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Tải lại nhạc để thử lại" }),
+    );
+
+    await screen.findByRole("button", { name: "Hát theo", pressed: true });
+    await waitFor(() => expect(audios.at(-1)?.src).toBe(guide));
+    expect(
+      screen.queryByText(/Bản hát mẫu tạm thời chưa tải được/),
+    ).not.toBeInTheDocument();
+  });
+
   it("honors a scored link for a vocal-only upload without playing the singer", async () => {
     vi.stubGlobal("SpeechRecognition", class {});
     fetchMock.mockImplementation(async (input) =>
@@ -545,6 +613,7 @@ describe("parent karaoke playback", () => {
     await screen.findByRole("heading", { name: card.title });
     await waitFor(() => expect(audios).toHaveLength(1));
     expect(audios[0].play).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Luyện thêm", { exact: true }));
     fireEvent.click(screen.getByText("Âm lượng và thông tin bài hát"));
     fireEvent.click(screen.getByRole("button", { name: "Tải lại nhạc" }));
     await screen.findByRole("heading", { name: card.title });
@@ -563,6 +632,12 @@ describe("parent karaoke playback", () => {
     await screen.findByRole("heading", { name: card.title });
     await waitFor(() => expect(audios).toHaveLength(1));
     const old = audios[0];
+    act(() => {
+      old.dispatchEvent(new Event("loadedmetadata"));
+      old.currentTime = 4.5;
+      old.dispatchEvent(new Event("timeupdate"));
+    });
+    fireEvent.click(screen.getByText("Luyện thêm", { exact: true }));
     fireEvent.click(screen.getByText("Âm lượng và thông tin bài hát"));
     fireEvent.click(screen.getByRole("button", { name: "Tải lại nhạc" }));
     expect(old.src).toBe("");
@@ -573,7 +648,10 @@ describe("parent karaoke playback", () => {
         "expected_version_id",
       ),
     ).toBe(versionId);
-    expect(audios.at(-1)!.play).not.toHaveBeenCalled();
+    const renewed = audios.at(-1)!;
+    act(() => renewed.dispatchEvent(new Event("loadedmetadata")));
+    expect(renewed.currentTime).toBe(4.5);
+    expect(renewed.play).not.toHaveBeenCalled();
   });
   it.each([401, 403, 404, 503])(
     "does not create audio for unavailable playback HTTP %d",

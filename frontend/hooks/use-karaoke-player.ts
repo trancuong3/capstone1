@@ -240,10 +240,13 @@ export function useKaraokePlayer(
     listeners.forEach(([event, listener]) =>
       audio.addEventListener(event, listener),
     );
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") audio.pause();
+    const onAndroidBackground = () => {
+      invalidate();
+      audio.pause();
     };
-    const onAndroidBackground = () => audio.pause();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") onAndroidBackground();
+    };
     document.addEventListener("visibilitychange", onVisibilityChange);
     document.addEventListener("viread:android-background", onAndroidBackground);
     audio.src = url;

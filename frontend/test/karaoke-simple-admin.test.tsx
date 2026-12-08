@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KaraokeSimpleUploadScreen } from "@/components/admin/karaoke/karaoke-simple-upload-screen";
@@ -636,6 +637,112 @@ describe("Admin Karaoke Simple Mode workflow", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Chỉnh sửa nâng cao" }));
     await screen.findByRole("button", { name: "Tạo bản nháp" });
+  });
+
+  it.each(["in workspace", "on the direct route"] as const)(
+    "saves edited lyrics with the loaded revision before opening Advanced %s",
+    async (destination) => {
+      const { service } = makeWizardFixture();
+      const simpleService = makeMockSimpleService();
+      const onSwitchAdvanced =
+        destination === "in workspace" ? vi.fn() : undefined;
+      const nextRevision = { ...songDetail(), revision: 3 };
+      let finishSave!: (value: typeof nextRevision) => void;
+      service.save.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishSave = resolve;
+          }),
+      );
+      render(
+        <KaraokeServicesProvider service={service}>
+          <KaraokeSimpleUploadScreen
+            simpleService={simpleService}
+            onSwitchAdvanced={onSwitchAdvanced}
+            classifier={vi.fn().mockResolvedValue(vocalClassification)}
+          />
+        </KaraokeServicesProvider>,
+      );
+      fireEvent.change(screen.getByLabelText("Chọn file nhạc MP3"), {
+        target: { files: [new File(["mp3"], "deo.mp3")] },
+      });
+      await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+      const editedTitle = screen.getByLabelText("Tên bài hát");
+      fireEvent.change(editedTitle, { target: { value: "Tên nhạc đã sửa" } });
+      fireEvent.click(screen.getByText(/Xem \/ sửa toàn bộ lời/));
+      const editedLine = screen.getByLabelText("Lời dòng 1");
+      fireEvent.change(editedLine, { target: { value: "Bé hát, hay!" } });
+      fireEvent.click(screen.getByText("Chỉnh sửa nâng cao", { exact: true }));
+      const dialog = screen.getByRole("alertdialog");
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Tiếp tục chỉnh" }),
+      );
+      expect(editedTitle).toHaveValue("Tên nhạc đã sửa");
+      expect(editedLine).toHaveValue("Bé hát, hay!");
+      expect(service.save).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("Chỉnh sửa nâng cao", { exact: true }));
+      fireEvent.click(
+        within(screen.getByRole("alertdialog")).getByRole("button", {
+          name: "Lưu và chuyển",
+        }),
+      );
+      expect(service.save).toHaveBeenCalledExactlyOnceWith(
+        songId,
+        expect.objectContaining({
+          title: "Tên nhạc đã sửa",
+          expected_revision: 2,
+          draft_version_id: versionId,
+          lyrics: expect.objectContaining({
+            lines: [expect.objectContaining({ text: "Bé hát, hay!" })],
+          }),
+        }),
+        expect.any(AbortSignal),
+      );
+      expect(onSwitchAdvanced ?? push).not.toHaveBeenCalled();
+      await act(async () => finishSave(nextRevision));
+      expect(onSwitchAdvanced ?? push).toHaveBeenCalledExactlyOnceWith(
+        onSwitchAdvanced
+          ? songId
+          : `/admin/karaoke/${songId}/edit?mode=advanced`,
+      );
+    },
+  );
+
+  it("keeps Simple edits when the saved draft changes before handoff", async () => {
+    const { service } = makeWizardFixture();
+    const simpleService = makeMockSimpleService();
+    const onSwitchAdvanced = vi.fn();
+    service.save.mockRejectedValueOnce(
+      new ServiceError({
+        code: "VALIDATION_ERROR",
+        status: 409,
+        message: "revision mismatch",
+        request_id: "",
+        retryable: false,
+      }),
+    );
+    render(
+      <KaraokeServicesProvider service={service}>
+        <KaraokeSimpleUploadScreen
+          simpleService={simpleService}
+          onSwitchAdvanced={onSwitchAdvanced}
+          classifier={vi.fn().mockResolvedValue(vocalClassification)}
+        />
+      </KaraokeServicesProvider>,
+    );
+    fireEvent.change(screen.getByLabelText("Chọn file nhạc MP3"), {
+      target: { files: [new File(["mp3"], "deo.mp3")] },
+    });
+    await screen.findByText(/Bước 2 — Kiểm tra nhanh/);
+    const title = screen.getByLabelText("Tên bài hát");
+    fireEvent.change(title, { target: { value: "Tên cần giữ" } });
+    fireEvent.click(screen.getByRole("button", { name: "Chỉnh sửa nâng cao" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lưu và chuyển" }));
+    expect(
+      await screen.findByRole("link", { name: "Mở bản lưu ở tab mới" }),
+    ).toHaveAttribute("href", `/admin/karaoke/${songId}/edit?mode=advanced`);
+    expect(title).toHaveValue("Tên cần giữ");
+    expect(onSwitchAdvanced).not.toHaveBeenCalled();
   });
 
   it("handles INSTRUMENTAL_ONLY draft cleanly with 1-step inline lyrics & Spacebar tap-to-sync", async () => {

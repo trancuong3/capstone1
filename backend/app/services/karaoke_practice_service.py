@@ -2,9 +2,10 @@
 
 from datetime import datetime, timezone
 import inspect
+import json
 from statistics import median
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import HTTPException
 
@@ -121,6 +122,18 @@ def _session_to_read(
     )
 
 
+def _same_practice_attempt(
+    saved: KaraokePracticeSession,
+    payload: KaraokePracticeSessionCreate,
+) -> KaraokePracticeSessionRead:
+    result = _session_to_read(saved)
+    requested = payload.model_dump(mode="json", exclude={"attempt_id"})
+    stored = result.model_dump(mode="json", include=set(requested))
+    if json.dumps(stored, sort_keys=True) != json.dumps(requested, sort_keys=True):
+        raise HTTPException(status_code=409, detail="Karaoke practice attempt does not match")
+    return result
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
@@ -223,6 +236,20 @@ class KaraokePracticeService:
         payload: KaraokePracticeSessionCreate,
     ) -> KaraokePracticeSessionRead:
         child = await self._require_owned_child(parent_id, payload.child_id, lock=True)
+        if payload.attempt_id is not None and payload.song_version_id is not None:
+            session_id = uuid5(
+                NAMESPACE_URL,
+                f"viread:karaoke-practice:{parent_id}:{payload.child_id}:"
+                f"{payload.song_id}:{payload.song_version_id}:{payload.attempt_id}",
+            )
+            attempt_scope = (session_id, parent_id, payload.child_id, payload.song_id, payload.song_version_id)
+            previous = await self.repository.find_practice_attempt(*attempt_scope)
+            if previous is not None:
+                return _same_practice_attempt(previous, payload)
+        else:
+            session_id = uuid4()
+            attempt_scope = None
+
         song_bundle = await self.repository.get_song_and_published_version(payload.song_id, lock=True)
         if song_bundle is None:
             raise HTTPException(status_code=404, detail="Karaoke song not found")
@@ -235,7 +262,6 @@ class KaraokePracticeService:
         if payload.song_version_id is not None and payload.song_version_id != published.id:
             raise HTTPException(409, "Karaoke published version changed")
         version_id = published.id
-        session_id = uuid4()
         now = _utcnow()
 
         session_row = KaraokePracticeSession(
@@ -359,8 +385,18 @@ class KaraokePracticeService:
 
         try:
             saved = await self.repository.create_practice_session(
-                session_row, evidence_rows
+                session_row, evidence_rows, idempotent=attempt_scope is not None
             )
+            if saved is None:
+                # Một yêu cầu khác vừa lưu lượt này. Đọc kết quả theo đúng phạm vi.
+                previous = (
+                    await self.repository.find_practice_attempt(*attempt_scope)
+                    if attempt_scope is not None
+                    else None
+                )
+                if previous is None:
+                    raise HTTPException(status_code=409, detail="Karaoke practice attempt is unavailable")
+                return _same_practice_attempt(previous, payload)
             if (
                 practiced_words
                 and payload.scoring_mode != "INSUFFICIENT_EVIDENCE"
@@ -431,7 +467,9 @@ class KaraokePracticeService:
             )
 
     # Trả metadata nhịp/giai điệu của phiên bản đang phát hành cho tài khoản đủ quyền.
-    async def get_musical_profile(self, song_id: UUID) -> MusicalProfileRead:
+    async def get_musical_profile(
+        self, song_id: UUID, *, expected_version_id: UUID | None = None,
+    ) -> MusicalProfileRead:
         song_bundle = await self.repository.get_song_and_published_version(song_id)
         if song_bundle is None:
             raise HTTPException(status_code=404, detail="Karaoke song not found")
@@ -440,6 +478,9 @@ class KaraokePracticeService:
             raise HTTPException(
                 status_code=404, detail="Published karaoke song not found"
             )
+
+        if expected_version_id is not None and expected_version_id != published.id:
+            raise HTTPException(status_code=409, detail="Karaoke published version changed")
 
         derived_beats, derived_bpm, derived_phrases = derive_musical_profile_from_lyrics(
             published.lyrics if isinstance(published.lyrics, dict) else None

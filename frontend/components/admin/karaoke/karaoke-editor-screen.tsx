@@ -17,6 +17,7 @@ import { StatusMessage } from "@/components/common/status-message";
 import { KaraokePlayer } from "@/components/karaoke/karaoke-player";
 import { useAdminKaraoke } from "@/components/karaoke/karaoke-services-provider";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import type { KaraokePlayerController } from "@/hooks/use-karaoke-player";
 import { karaokeErrorMessage } from "@/lib/api/admin-karaoke-service";
 import { isServiceError, ServiceError } from "@/lib/api/service-error";
 import type { TimingFocus } from "./syllable-timing-editor";
@@ -45,6 +46,36 @@ function metadataFrom(value: KaraokeMetadata): KaraokeMetadata {
     source_note: value.source_note,
     usage_note: value.usage_note,
   };
+}
+
+const mediaIssueLabels: Partial<
+  Record<KaraokeValidation["issues"][number]["code"], string>
+> = {
+  KARAOKE_DUPLICATE_AUDIO_SOURCES:
+    "Hai nguồn dùng cùng một file. Hãy chọn hai bản thu riêng.",
+  GUIDE_MEDIA_UNAVAILABLE:
+    "Chưa đọc được bản vocal. Hãy tải lại bản nghe thử hoặc thay file.",
+  GUIDE_TIMING_INVALID:
+    "Mốc lời vượt khỏi bản vocal. Hãy kiểm tra dòng này hoặc chọn bản vocal khớp beat.",
+};
+
+/** Khôi phục mốc nghe khi trình phát mới đọc được metadata của nguồn vừa chọn. */
+function RestorePreviewPosition({
+  player,
+  positionMs,
+}: {
+  player: KaraokePlayerController;
+  positionMs: number | null;
+}) {
+  const restored = useRef(false);
+  const ready = player?.ready;
+  const seek = player?.seek;
+  useEffect(() => {
+    if (restored.current || positionMs === null || !ready || !seek) return;
+    restored.current = true;
+    seek(positionMs);
+  }, [positionMs, ready, seek]);
+  return null;
 }
 
 /** Biên tập đầy đủ metadata, media và timing của bản nháp; bảo vệ dữ liệu chưa lưu khi rời trang. */
@@ -77,6 +108,9 @@ export function KaraokeEditorScreen({
   const [shared, setShared] = useState(false);
   const [heardGuide, setHeardGuide] = useState(false);
   const [guidePreview, setGuidePreview] = useState(false);
+  const [previewPositionMs, setPreviewPositionMs] = useState<number | null>(
+    null,
+  );
   const createIntent = useRef<{
     metadata: KaraokeMetadata;
     requestId: string;
@@ -98,6 +132,7 @@ export function KaraokeEditorScreen({
     setHeardGuide(false);
     setShared(false);
     setGuidePreview(false);
+    setPreviewPositionMs(null);
     setReviewed(false);
   }, []);
   const adopt = useCallback(
@@ -215,7 +250,7 @@ export function KaraokeEditorScreen({
     request: (signal: AbortSignal) => Promise<T>,
     success: (value: T) => void,
   ) {
-    if (action.current) return;
+    if (action.current) return false;
     const controller = new AbortController();
     action.current = controller;
     setBusy(label);
@@ -223,7 +258,9 @@ export function KaraokeEditorScreen({
     setNotice("");
     try {
       const result = await request(controller.signal);
-      if (!controller.signal.aborted) success(result);
+      if (controller.signal.aborted) return false;
+      success(result);
+      return true;
     } catch (e) {
       if (!controller.signal.aborted) {
         setError(karaokeErrorMessage(e));
@@ -234,6 +271,7 @@ export function KaraokeEditorScreen({
           setPreview(null);
         }
       }
+      return false;
     } finally {
       action.current = null;
       if (!controller.signal.aborted) setBusy("");
@@ -299,7 +337,7 @@ export function KaraokeEditorScreen({
     return saved;
   }
 
-  function upload(
+  async function upload(
     kind: "audio" | "cover",
     file: File,
     role?: AudioRole,
@@ -308,10 +346,10 @@ export function KaraokeEditorScreen({
     const parsed = karaokeMetadataSchema.safeParse(metadata);
     if (!parsed.success) {
       setError(t("karaoke.editor.invalidMetadataNotice"));
-      return;
+      return false;
     }
     setPreview(null);
-    void run(
+    return run(
       kind === "audio"
         ? t("karaoke.editor.uploadingAudio")
         : t("karaoke.editor.uploadingCover"),
@@ -430,7 +468,7 @@ export function KaraokeEditorScreen({
     executeReload();
   }
   /** Chỉ nghe duyệt nội dung đã lưu và không xung đột; bỏ player cũ để dừng âm thanh của bản trước. */
-  function loadPreview() {
+  function loadPreview(role?: AudioRole) {
     if (!songId || !detail || !draft || dirty || conflict) return;
     // Removing the old player immediately stops audio and invalidates prior review.
     setPreview(null);
@@ -438,7 +476,10 @@ export function KaraokeEditorScreen({
     void run(
       t("karaoke.editor.loadingPreview"),
       (signal) => service.preview(songId, detail.revision, draft.id, signal),
-      setPreview,
+      (result) => {
+        setPreview(result);
+        setGuidePreview(role === "VOCAL_GUIDE" && Boolean(result.guide_url));
+      },
     );
   }
   const disabled = !!busy || conflict;
@@ -450,6 +491,15 @@ export function KaraokeEditorScreen({
     preview?.revision === detail?.revision &&
     reviewed &&
     (draft?.audio_layout !== "PAIR" || shared);
+  const publishHint = dirty
+    ? "Lưu bản nháp để kiểm tra phiên bản hiện tại."
+    : validation?.valid !== true
+      ? "Kiểm tra các điều kiện xuất bản của bản nháp."
+      : !preview || !heard || (draft?.audio_layout === "PAIR" && !heardGuide)
+        ? draft?.audio_layout === "PAIR"
+          ? "Nghe thử beat và giọng mẫu để xác nhận hai bản khớp lời."
+          : "Nghe thử bản thu đang lưu trước khi xác nhận."
+        : "Hoàn tất xác nhận nghe duyệt để xuất bản.";
   if (loading) return <AdminLoading label={t("karaoke.editor.loadingSong")} />;
   return (
     <div className="grid gap-5">
@@ -604,9 +654,10 @@ export function KaraokeEditorScreen({
               {t("karaoke.editor.section2Heading")}
             </h2>
             <SongMediaUpload
-              key={detail?.revision ?? "new"}
               draft={draft ?? undefined}
               disabled={disabled || (!!detail && dirty)}
+              guideDurationMs={preview?.guide_duration_ms}
+              onPreview={songId ? loadPreview : undefined}
               onUpload={upload}
             />
             {(busy === t("karaoke.editor.uploadingAudio") ||
@@ -627,7 +678,7 @@ export function KaraokeEditorScreen({
                   <Button
                     disabled={disabled || dirty || !draft.has_audio}
                     fullWidth={false}
-                    onClick={loadPreview}
+                    onClick={() => loadPreview()}
                     size="admin"
                     variant="secondary"
                   >
@@ -650,16 +701,6 @@ export function KaraokeEditorScreen({
                       chiếu hai nguồn.
                     </StatusMessage>
                   )}
-                {preview?.guide_url && (
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={guidePreview}
-                      onChange={(e) => setGuidePreview(e.target.checked)}
-                    />
-                    Đối chiếu lời trên bản hát mẫu
-                  </label>
-                )}
                 {preview ? (
                   <KaraokePlayer
                     source={
@@ -680,17 +721,56 @@ export function KaraokeEditorScreen({
                       }
                     }}
                   >
-                    {(player) => (
-                      <LyricTimingEditor
-                        lyrics={lyrics}
-                        duration={draft.duration_ms}
-                        disabled={disabled || guidePreview}
-                        player={player}
-                        onChange={changeLyrics}
-                        onSave={save}
-                        focusTarget={focusTarget}
-                      />
-                    )}
+                    {(player) => {
+                      function chooseTrack(nextGuide: boolean) {
+                        if (nextGuide === guidePreview) return;
+                        setPreviewPositionMs(player?.getCurrentMs() ?? 0);
+                        player?.pause();
+                        setGuidePreview(nextGuide);
+                      }
+
+                      return (
+                        <>
+                          <RestorePreviewPosition
+                            player={player}
+                            positionMs={previewPositionMs}
+                          />
+                          {preview.guide_url && (
+                            <div
+                              role="group"
+                              aria-label="Đối chiếu hai nguồn"
+                              className="flex flex-wrap gap-2"
+                            >
+                              <Button
+                                size="admin"
+                                aria-pressed={!guidePreview}
+                                variant={guidePreview ? "outline" : "primary"}
+                                onClick={() => chooseTrack(false)}
+                              >
+                                Nghe beat
+                              </Button>
+                              <Button
+                                size="admin"
+                                aria-pressed={guidePreview}
+                                variant={guidePreview ? "primary" : "outline"}
+                                onClick={() => chooseTrack(true)}
+                              >
+                                Nghe giọng mẫu
+                              </Button>
+                            </div>
+                          )}
+                          <LyricTimingEditor
+                            lyrics={lyrics}
+                            duration={draft.duration_ms}
+                            disabled={disabled || guidePreview}
+                            player={player}
+                            onChange={changeLyrics}
+                            onSave={save}
+                            focusTarget={focusTarget}
+                          />
+                        </>
+                      );
+                    }}
                   </KaraokePlayer>
                 ) : (
                   <LyricTimingEditor
@@ -805,6 +885,9 @@ export function KaraokeEditorScreen({
                     {t("karaoke.editor.publishBtn")}
                   </Button>
                 </div>
+                {!canPublish && (
+                  <p className="text-sm text-muted">{publishHint}</p>
+                )}
                 {validation && (
                   <StatusMessage
                     tone={validation.valid ? "success" : "warning"}
@@ -822,30 +905,60 @@ export function KaraokeEditorScreen({
                           const index = lyrics.lines.findIndex(
                             (l) => l.id === issue.line_id,
                           );
+                          const reason =
+                            mediaIssueLabels[issue.code] ??
+                            t(`karaoke.editor.reasons.${issue.code}`);
+                          const mediaTarget =
+                            issue.code === "GUIDE_MEDIA_UNAVAILABLE" ||
+                            issue.code === "KARAOKE_DUPLICATE_AUDIO_SOURCES" ||
+                            issue.code === "GUIDE_TIMING_INVALID"
+                              ? "karaoke-vocal-slot"
+                              : issue.field === "audio" ||
+                                  issue.field === "media"
+                                ? "karaoke-beat-slot"
+                                : undefined;
                           return (
                             <li key={i}>
                               {issue.line_id ? (
                                 <button
                                   type="button"
                                   className="min-h-10 text-start underline"
-                                  onClick={() =>
+                                  onClick={() => {
+                                    if (guidePreview) {
+                                      setPreviewPositionMs(
+                                        lyrics.lines[index]?.start_ms ?? 0,
+                                      );
+                                      setGuidePreview(false);
+                                    }
                                     setFocusTarget({
                                       lineId: issue.line_id!,
                                       syllableId:
                                         issue.syllable_id ?? undefined,
                                       request: (focusTarget?.request ?? 0) + 1,
-                                    })
-                                  }
+                                    });
+                                  }}
                                 >
-                                  {t(`karaoke.editor.reasons.${issue.code}`)}
+                                  {reason}
                                   {index >= 0
                                     ? t("karaoke.editor.linePrefix", {
                                         num: formatNumber(index + 1),
                                       })
                                     : ""}
                                 </button>
+                              ) : mediaTarget ? (
+                                <button
+                                  type="button"
+                                  className="min-h-10 text-start underline"
+                                  onClick={() =>
+                                    document
+                                      .getElementById(mediaTarget)
+                                      ?.focus()
+                                  }
+                                >
+                                  {reason}
+                                </button>
                               ) : (
-                                t(`karaoke.editor.reasons.${issue.code}`)
+                                reason
                               )}
                             </li>
                           );

@@ -309,6 +309,53 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await connection.close()
 
+    async def test_concurrent_practice_retry_records_one_attempt_and_one_evidence(self):
+        from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
+        from app.schemas.karaoke_practice import KaraokePracticeSessionCreate
+        from app.services.karaoke_practice_service import KaraokePracticeService
+
+        published = await self.publish(await self.ready())
+        payload = KaraokePracticeSessionCreate(
+            child_id=self.child,
+            song_id=self.song_id,
+            song_version_id=published.published.id,
+            attempt_id=uuid4(),
+            scoring_mode="RHYTHM_AND_LYRICS",
+            rhythm_score=79,
+            overall_score=79,
+            stars=2,
+            report_payload={"active_vocal_coverage": 0.75, "speaker_bleed_suspected": False},
+        )
+        reads = asyncio.Barrier(2)
+
+        class ConcurrentRepository(KaraokePracticeRepository):
+            async def find_practice_attempt(self, *args):
+                attempt = await super().find_practice_attempt(*args)
+                if attempt is None:
+                    await reads.wait()
+                return attempt
+
+        async def save_attempt():
+            async with self.sessions() as session:
+                service = KaraokePracticeService(ConcurrentRepository(session))
+                return await service.create_practice_session(self.parent, payload)
+
+        first, second = await asyncio.wait_for(asyncio.gather(save_attempt(), save_attempt()), 15)
+        self.assertEqual(first, second)
+        self.assertTrue(first.persisted)
+        connection = await connect()
+        try:
+            self.assertEqual(await connection.fetchval(
+                "SELECT count(*) FROM public.karaoke_practice_sessions WHERE song_id=$1", self.song_id,
+            ), 1)
+            self.assertEqual(await connection.fetchval(
+                """SELECT count(*) FROM public.learning_skill_evidence
+                WHERE child_id=$1 AND source_module='KARAOKE' AND source_record_id=$2""",
+                self.child, str(first.id),
+            ), 1)
+        finally:
+            await connection.close()
+
     async def test_changing_lyrics_clears_only_draft_analysis(self):
         published = await self.publish(await self.ready())
         draft = await self.service.draft(self.admin, self.song_id, RevisionRequest(expected_revision=published.revision))

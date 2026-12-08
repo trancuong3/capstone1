@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   PLAYWRIGHT_ORIGIN,
+  child,
   installApiFixture,
   setRole,
 } from "./real-data-fixture";
@@ -32,7 +33,17 @@ function silentWav(seconds = 20) {
   data.writeUInt32LE(data.length - 44, 40);
   return data;
 }
-async function fixture(page: Page) {
+const backingUrl = "https://media.example.test/backing.mp3?token=test-only";
+const guideUrl = "https://media.example.test/guide.mp3?token=test-only";
+
+interface TwoTrackFixture {
+  backing: Buffer;
+  backingDurationMs: number;
+  guide: Buffer;
+  guideDurationMs: number;
+}
+
+async function fixture(page: Page, pair?: TwoTrackFixture) {
   await installApiFixture(page);
   await setRole(page, "admin");
   await page
@@ -55,6 +66,13 @@ async function fixture(page: Page) {
       },
     );
   const data = songDetail();
+  if (pair) {
+    Object.assign(data.draft!, {
+      has_audio: false,
+      duration_ms: null,
+      audio_size_bytes: null,
+    });
+  }
   const state = {
     data,
     conflict: false,
@@ -75,7 +93,14 @@ async function fixture(page: Page) {
     });
   }
   await page.context().route("https://media.example.test/**", (route) => {
-    const bytes = silentWav();
+    const path = new URL(route.request().url()).pathname;
+    const mp3 =
+      path === "/backing.mp3"
+        ? pair?.backing
+        : path === "/guide.mp3"
+          ? pair?.guide
+          : undefined;
+    const bytes = mp3 ?? silentWav();
     const range = /^bytes=(\d+)-(\d*)$/.exec(
       route.request().headers().range ?? "",
     );
@@ -85,7 +110,7 @@ async function fixture(page: Page) {
       : bytes.length - 1;
     return route.fulfill({
       status: range ? 206 : 200,
-      contentType: "audio/wav",
+      contentType: mp3 ? "audio/mpeg" : "audio/wav",
       body: bytes.subarray(start, end + 1),
       headers: {
         "access-control-allow-origin": "*",
@@ -154,6 +179,49 @@ async function fixture(page: Page) {
           path.endsWith("simple-import") ? 201 : 200,
         );
       }
+      if (
+        pair &&
+        path.endsWith("/draft/audio") &&
+        request.method() === "POST"
+      ) {
+        const bytes = request.postDataBuffer()!;
+        const form = bytes.toString("latin1");
+        const role = /name="audio_role"\r\n\r\n([A-Z_]+)/.exec(form)?.[1];
+        const draft = data.draft!;
+        expect(form).toContain('name="draft_version_id"\r\n\r\n' + versionId);
+        expect(form).toContain(
+          'name="expected_revision"\r\n\r\n' + data.revision,
+        );
+        if (role === "VOCAL_GUIDE") {
+          expect(bytes.includes(pair.guide)).toBe(true);
+          Object.assign(draft, {
+            audio_layout: "VOCAL_GUIDE",
+            has_audio: true,
+            duration_ms: pair.guideDurationMs,
+            audio_size_bytes: pair.guide.length,
+          });
+        } else {
+          expect(role).toBe("INSTRUMENTAL");
+          expect(bytes.includes(pair.backing)).toBe(true);
+          expect(draft.audio_layout).toBe("VOCAL_GUIDE");
+          Object.assign(draft, {
+            audio_layout: "PAIR",
+            has_reference_audio: true,
+            duration_ms: pair.backingDurationMs,
+            audio_size_bytes: pair.backing.length,
+            lyrics: {
+              ...draft.lyrics,
+              lines: draft.lyrics.lines.map((line) => ({
+                ...line,
+                start_ms: null,
+                end_ms: null,
+              })),
+            },
+          });
+        }
+        data.revision++;
+        return respond(route, data);
+      }
       if (path.endsWith("/validation"))
         return respond(route, {
           valid: true,
@@ -166,6 +234,13 @@ async function fixture(page: Page) {
           ...previewDetail(),
           revision: data.revision,
           lyrics: data.draft!.lyrics,
+          ...(pair && {
+            duration_ms: data.draft!.duration_ms,
+            audio_role: "INSTRUMENTAL",
+            audio_url: backingUrl,
+            guide_url: guideUrl,
+            guide_duration_ms: pair.guideDurationMs,
+          }),
         });
       if (path.endsWith("/draft") && request.method() === "PUT") {
         if (state.conflict)
@@ -190,9 +265,13 @@ async function fixture(page: Page) {
           expected_revision: data.revision,
           draft_version_id: versionId,
           confirmed_listened: true,
-          confirmed_shared_timing: false,
+          confirmed_shared_timing: Boolean(pair),
         });
-        data.published = { ...data.draft!, state: "PUBLISHED" };
+        data.published = {
+          ...data.draft!,
+          state: "PUBLISHED",
+          ...(pair && { audio_layout: "PAIR_REVIEWED" }),
+        };
         data.draft = null;
         data.status = "PUBLISHED";
         data.revision++;
@@ -223,6 +302,52 @@ async function fixture(page: Page) {
         return respond(route, data);
       return respond(route, { detail: "Unexpected test request" }, 500);
     });
+  if (pair) {
+    await page
+      .context()
+      .route("http://127.0.0.1:8000/karaoke/songs**", async (route) => {
+        if (route.request().method() === "OPTIONS")
+          return respond(route, null, 204);
+        const url = new URL(route.request().url());
+        const published = data.published;
+        expect(published?.audio_layout).toBe("PAIR_REVIEWED");
+        if (url.pathname.endsWith("/musical-profile")) {
+          expect(url.searchParams.get("expected_version_id")).toBe(versionId);
+          return respond(route, null, 404);
+        }
+        expect(url.searchParams.get("child_id")).toBe(child.id);
+        if (url.pathname.endsWith("/playback")) {
+          expect(url.searchParams.get("expected_version_id")).toBe(versionId);
+          return respond(route, {
+            ...previewDetail(),
+            revision: undefined,
+            lyrics: published!.lyrics,
+            duration_ms: published!.duration_ms,
+            audio_role: "INSTRUMENTAL",
+            audio_url: backingUrl,
+            guide_url: guideUrl,
+            guide_duration_ms: pair.guideDurationMs,
+          });
+        }
+        return respond(route, {
+          items: [
+            {
+              song_id: songId,
+              version_id: versionId,
+              title: published!.title,
+              author: published!.author,
+              duration_ms: published!.duration_ms,
+              min_grade: published!.min_grade,
+              max_grade: published!.max_grade,
+              cover_url: null,
+            },
+          ],
+          total: 1,
+          limit: 12,
+          offset: 0,
+        });
+      });
+  }
   return state;
 }
 async function assertNoHorizontalOverflow(page: Page) {
@@ -576,7 +701,7 @@ test("save, validate and listen using native audio before explicit publication",
   await page.goto(`/admin/karaoke/${songId}/edit`);
   await page.getByLabel("Tên bài hát", { exact: true }).fill("Bé hát cùng nhà");
   await expect(
-    page.getByRole("button", { name: "Thay nhạc MP3" }),
+    page.getByLabel("File MP3 giọng mẫu", { exact: true }),
   ).toBeDisabled();
   await page.getByRole("button", { name: "Lưu bản nháp", exact: true }).click();
   await expect(
@@ -697,19 +822,21 @@ test("an interrupted upload preserves the saved draft and shows a retryable erro
       (route) => route.abort("internetdisconnected"),
     );
   await page.goto(`/admin/karaoke/${songId}/edit`);
-  await page.getByLabel("File nhạc MP3").setInputFiles({
+  await page.getByLabel("File MP3 giọng mẫu", { exact: true }).setInputFiles({
     name: "interrupted.mp3",
     mimeType: "audio/mpeg",
     buffer: Buffer.from("isolated upload request, never sent to Storage"),
   });
-  await page.getByRole("button", { name: "Tải nguồn đã chọn" }).click();
+  await page
+    .getByRole("button", { name: "Tải lên giọng mẫu", exact: true })
+    .click();
   await page
     .getByRole("alertdialog")
     .getByRole("button", { name: "Thay nhạc", exact: true })
     .click();
   await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Thay nhạc MP3", exact: true }),
+    page.getByLabel("File MP3 giọng mẫu", { exact: true }),
   ).toBeEnabled();
   await expect(page.getByLabel("Tên bài hát", { exact: true })).toHaveValue(
     "Bài hát của bé",
@@ -725,15 +852,16 @@ test("manual editor previews both provided MP3s locally before upload", async ({
   test.skip(!directory, "Cần thư mục MP3 local do người kiểm thử cung cấp.");
   await fixture(page);
   await page.goto(`/admin/karaoke/${songId}/edit?mode=advanced`);
-  for (const [file, role] of [
-    ["vocal.mp3", "VOCAL_GUIDE"],
-    ["beat.mp3", "INSTRUMENTAL"],
+  for (const [file, label] of [
+    ["vocal.mp3", "giọng mẫu"],
+    ["beat.mp3", "beat không lời"],
   ]) {
-    await page.getByLabel("Loại nguồn âm thanh").selectOption(role);
     await page
-      .getByLabel("File nhạc MP3")
+      .getByLabel("File MP3 " + label, { exact: true })
       .setInputFiles(join(directory!, file));
-    const media = page.getByLabel("Nghe file đã chọn trước khi tải");
+    const media = page.getByLabel("Nghe file " + label + " đã chọn", {
+      exact: true,
+    });
     await expect
       .poll(() => media.evaluate((el: HTMLAudioElement) => el.readyState))
       .toBeGreaterThanOrEqual(1);
@@ -755,5 +883,152 @@ test("manual editor previews both provided MP3s locally before upload", async ({
     expect(position.rate).toBe(0.75);
     expect(position.duration).toBeGreaterThan(200);
   }
+  await assertNoHorizontalOverflow(page);
+});
+
+test("reviewed vocal and backing move from admin upload to the matching child modes", async ({
+  page,
+}) => {
+  const pair = {
+    guideDurationMs: 3864,
+    backingDurationMs: 103367,
+    guide: readFileSync(
+      join(
+        process.cwd(),
+        "public",
+        "audio",
+        "voice-previews",
+        "local_north_truc_ly.mp3",
+      ),
+    ),
+    backing: readFileSync(
+      join(process.cwd(), "..", "docs", "karaoke-demo", "ngoi-sao-nho.mp3"),
+    ),
+  };
+  const state = await fixture(page, pair);
+  await page.addInitScript(() => {
+    const NativeAudio = window.Audio;
+    const players: HTMLAudioElement[] = [];
+    Reflect.set(window, "__karaokePairPlayers", players);
+    window.Audio = new Proxy(NativeAudio, {
+      construct(target, args) {
+        const audio = Reflect.construct(target, args) as HTMLAudioElement;
+        players.push(audio);
+        return audio;
+      },
+    });
+    if (
+      !Reflect.get(window, "SpeechRecognition") &&
+      !Reflect.get(window, "webkitSpeechRecognition")
+    )
+      Reflect.set(window, "SpeechRecognition", class {});
+  });
+  await page.goto("/admin/karaoke/" + songId + "/edit?mode=advanced");
+  await page.getByLabel("File MP3 giọng mẫu", { exact: true }).setInputFiles({
+    name: "test-vocal.mp3",
+    mimeType: "audio/mpeg",
+    buffer: pair.guide,
+  });
+  await page
+    .getByRole("button", { name: "Tải lên giọng mẫu", exact: true })
+    .click();
+  await expect.poll(() => state.data.draft?.audio_layout).toBe("VOCAL_GUIDE");
+
+  await page
+    .getByLabel("File MP3 beat không lời", { exact: true })
+    .setInputFiles({
+      name: "test-beat.mp3",
+      mimeType: "audio/mpeg",
+      buffer: pair.backing,
+    });
+  await page
+    .getByRole("button", { name: "Tải lên beat không lời", exact: true })
+    .click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Thêm nguồn", exact: true })
+    .click();
+  await expect.poll(() => state.data.draft?.audio_layout).toBe("PAIR");
+
+  await page.getByLabel("Bắt đầu dòng 1 (ms)", { exact: true }).fill("0");
+  await page.getByLabel("Kết thúc dòng 1 (ms)", { exact: true }).fill("1400");
+  await page.getByRole("button", { name: "Lưu bản nháp", exact: true }).click();
+  await expect(
+    page.getByText("Trạng thái: Đã đồng bộ", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Kiểm tra điều kiện xuất bản" })
+    .click();
+  await expect(
+    page.getByText("Bản nháp hợp lệ", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Tải bản nghe thử / Căn thời gian" })
+    .click();
+
+  const play = page.getByRole("button", { name: "Phát", exact: true });
+  const pause = page.getByRole("button", { name: "Tạm dừng", exact: true });
+  await play.click();
+  await expect(pause).toBeVisible();
+  await pause.click();
+  await page
+    .getByRole("button", { name: "Nghe giọng mẫu", exact: true })
+    .click();
+  await play.click();
+  await expect(pause).toBeVisible();
+  await pause.click();
+  await page.getByLabel(/Tôi đã nghe duyệt nguồn chính/).check();
+  await page.getByLabel(/xác nhận khớp lời/).check();
+  await page
+    .getByRole("button", { name: "Xuất bản bài hát", exact: true })
+    .click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Xác nhận xuất bản", exact: true })
+    .click();
+  await expect(
+    page.getByText("Đã xuất bản bài hát.", { exact: true }),
+  ).toBeVisible();
+
+  await setRole(page, "parent");
+  await page.goto("/dashboard");
+  await page
+    .getByRole("button", { name: child.alias + ", lớp " + child.grade })
+    .click();
+  await page.goto("/karaoke");
+  await page
+    .getByRole("link", {
+      name: "Hát bài " + state.data.published!.title,
+      exact: true,
+    })
+    .click();
+  const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
+  const source = () =>
+    page.evaluate(() => {
+      const players = Reflect.get(
+        window,
+        "__karaokePairPlayers",
+      ) as HTMLAudioElement[];
+      return players?.at(-1)?.src;
+    });
+  await expect(
+    stage.getByRole("button", { name: "Hát theo", pressed: true }),
+  ).toBeVisible();
+  await expect.poll(source).toBe(guideUrl);
+  await expect(stage.getByTestId("karaoke-active-line")).toContainText(
+    "Em vui đến trường",
+  );
+
+  await stage.getByRole("button", { name: "Hát có chấm điểm" }).click();
+  await expect(
+    stage.getByRole("button", { name: "Hát có chấm điểm", pressed: true }),
+  ).toBeVisible();
+  await expect.poll(source).toBe(backingUrl);
+  await expect(stage.getByTestId("karaoke-active-line")).toContainText(
+    "Em vui đến trường",
+  );
+
+  await stage.getByRole("button", { name: "Hát theo" }).click();
+  await expect.poll(source).toBe(guideUrl);
   await assertNoHorizontalOverflow(page);
 });

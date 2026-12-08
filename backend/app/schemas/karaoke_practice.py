@@ -99,6 +99,7 @@ class KaraokePracticeSessionCreate(BaseModel):
     child_id: UUID
     song_id: UUID
     song_version_id: UUID | None = None
+    attempt_id: UUID | None = None
     practice_mode: PracticeMode = "FULL_SONG"
     scoring_mode: ScoringMode
     playback_rate: float = Field(default=1.0, ge=0.5, le=1.5)
@@ -115,6 +116,8 @@ class KaraokePracticeSessionCreate(BaseModel):
 
     @model_validator(mode="after")
     def _validate_contract(self) -> "KaraokePracticeSessionCreate":
+        if self.attempt_id is not None and self.song_version_id is None:
+            raise ValueError("song_version_id is required for a retryable attempt")
         if (self.segment_start_ms is None) != (self.segment_end_ms is None):
             raise ValueError(
                 "segment_start_ms and segment_end_ms must both be provided or both omitted"

@@ -280,6 +280,7 @@ test("Ngôi sao nhỏ highlights the current v2 syllable while seeking and with 
     .click();
   const seek = page.getByRole("slider", { name: "Vị trí phát" });
   await expect(seek).toBeEnabled();
+  await page.getByText("Luyện thêm", { exact: true }).click();
   await page.getByRole("combobox", { name: "Tốc độ hát" }).selectOption("0.75");
   await page.getByRole("button", { name: "Bắt đầu hát", exact: true }).click();
   await page.getByRole("button", { name: "Tạm dừng", exact: true }).click();
@@ -517,6 +518,7 @@ test("catalog failures differ from empty; playback updates need explicit action"
     page.getByRole("button", { name: "Bắt đầu hát", exact: true }),
   ).toBeEnabled();
   state.conflict = true;
+  await page.getByText("Luyện thêm", { exact: true }).click();
   await page
     .getByText("Âm lượng và thông tin bài hát", { exact: true })
     .click();
@@ -1013,6 +1015,7 @@ test("child stage supports preparation, practice, slow loops, enlarged view and 
       ).__cueFrequencies.slice(-4),
     ),
   ).toEqual([520, 520, 520, 880]);
+  await stage.getByText("Luyện thêm", { exact: true }).click();
   await stage.getByText("Chọn câu để luyện", { exact: true }).click();
   await stage
     .getByRole("button", { name: "Luyện câu 2: Bé hát, vui!", exact: true })

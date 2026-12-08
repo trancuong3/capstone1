@@ -2,12 +2,13 @@
 
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { KaraokeChildBoundary } from "@/components/karaoke/karaoke-child-boundary";
 import {
   KaraokeStage,
   type KaraokePracticeHistorySummary,
+  type KaraokePracticeSaveMeta,
 } from "@/components/karaoke/karaoke-stage";
 import { useKaraokeService } from "@/components/karaoke/karaoke-services-provider";
 import { SelectedChildIdentity } from "@/components/children/selected-child-identity";
@@ -15,6 +16,7 @@ import { Button, ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { useKaraokePlayer } from "@/hooks/use-karaoke-player";
+import { useKaraokeScoringSupport } from "@/hooks/use-karaoke-scoring";
 import { useTranslations } from "@/hooks/use-i18n";
 import {
   karaokeParentErrorMessage,
@@ -42,9 +44,7 @@ export function KaraokePlayerScreen({
   const searchParams = useSearchParams();
   const resolvedAutoPlay = autoPlay ?? searchParams?.get("autoplay") === "1";
   const scoredParam = searchParams?.get("scored");
-  const resolvedAutoScored =
-    autoScored ??
-    (scoredParam === "1" || (resolvedAutoPlay && scoredParam !== "0"));
+  const resolvedAutoScored = autoScored ?? scoredParam === "1";
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -84,7 +84,13 @@ export function KaraokePlayerScreen({
   );
 }
 
-/** Tải phiên bản bài hát được chọn, hủy request cũ khi đổi bài để tránh hiển thị nhầm kết quả. */
+type PlaybackResume = {
+  positionMs?: number;
+  scored: boolean;
+  autopilot: boolean;
+};
+
+/** Tải phiên bản bài hát được chọn và giữ vị trí khi gia hạn nguồn của chính phiên bản đó. */
 function Song({
   child,
   isMobile,
@@ -101,10 +107,11 @@ function Song({
   autoScored: boolean;
 }) {
   const t = useTranslations("entertainment");
-  const [request, setRequest] = useState({
-    version: expectedVersionId,
-    attempt: 0,
-  });
+  const [request, setRequest] = useState<{
+    version: string | undefined;
+    attempt: number;
+    resume?: PlaybackResume;
+  }>({ version: expectedVersionId, attempt: 0 });
   return (
     <section
       className={
@@ -155,8 +162,13 @@ function Song({
         expectedVersionId={request.version}
         autoPlay={autoPlay}
         autoScored={autoScored}
-        onRefresh={(version) =>
-          setRequest({ version, attempt: request.attempt + 1 })
+        resume={request.resume}
+        onRefresh={(version, resume) =>
+          setRequest((previous) => ({
+            version,
+            attempt: previous.attempt + 1,
+            resume,
+          }))
         }
       />
     </section>
@@ -171,15 +183,17 @@ function ChildKaraokeSession({
   autoScored,
   onReload,
   initialAutopilot,
+  resumeAtMs,
   onSwitchSingingTrack,
 }: {
   source: KaraokePlayback;
   child: ChildProfileDTO;
   autoPlay: boolean;
   autoScored: boolean;
-  onReload: () => void;
+  onReload: (positionMs: number, autopilot: boolean) => void;
   initialAutopilot: boolean;
-  onSwitchSingingTrack?: (scored: boolean, autopilot: boolean) => void;
+  resumeAtMs?: number;
+  onSwitchSingingTrack: (scored: boolean, autopilot: boolean) => void;
 }) {
   const t = useTranslations("entertainment");
   const practiceService = useMemo(() => createKaraokePracticeService(), []);
@@ -220,13 +234,25 @@ function ChildKaraokeSession({
     source.audio_url_expires_at,
   );
 
+  const pendingResume = useRef(resumeAtMs);
+  const { ready, seek } = player;
+  useEffect(() => {
+    if (!ready || pendingResume.current === undefined) return;
+    seek(pendingResume.current);
+    pendingResume.current = undefined;
+  }, [ready, seek]);
+
   const onLoadMusicalProfile = useCallback(async () => {
     try {
-      return await practiceService.getMusicalProfile(source.song_id);
+      return await practiceService.getMusicalProfile(
+        source.song_id,
+        undefined,
+        source.version_id,
+      );
     } catch {
       return null;
     }
-  }, [practiceService, source.song_id]);
+  }, [practiceService, source.song_id, source.version_id]);
 
   const onLoadPracticeHistory =
     useCallback(async (): Promise<KaraokePracticeHistorySummary | null> => {
@@ -248,17 +274,9 @@ function ChildKaraokeSession({
 
   /** Lưu báo cáo của lượt luyện theo đúng trẻ và phiên bản bài; xử lý lỗi lưu mà vẫn giữ kết quả để bé xem. */
   const onSavePracticeSession = useCallback(
-    async (
-      evaluation: MusicalEvaluationResult,
-      meta: {
-        playbackRate: number;
-        headphoneMode: boolean;
-        segmentStartMs: number | null;
-        segmentEndMs: number | null;
-        matchedDifficultWords?: string[];
-      },
-    ) => {
-      await practiceService.savePracticeSession({
+    (evaluation: MusicalEvaluationResult, meta: KaraokePracticeSaveMeta) =>
+      practiceService.savePracticeSession({
+        attemptId: meta.attemptId,
         childId: child.id,
         songId: source.song_id,
         songVersionId: source.version_id,
@@ -269,8 +287,7 @@ function ChildKaraokeSession({
         segmentEndMs: meta.segmentEndMs,
         evaluation,
         matchedDifficultWords: meta.matchedDifficultWords,
-      });
-    },
+      }),
     [child.id, practiceService, source.song_id, source.version_id],
   );
 
@@ -299,6 +316,7 @@ function Playback({
   expectedVersionId,
   autoPlay,
   autoScored,
+  resume,
   onRefresh,
 }: {
   child: ChildProfileDTO;
@@ -306,7 +324,8 @@ function Playback({
   expectedVersionId?: string;
   autoPlay: boolean;
   autoScored: boolean;
-  onRefresh: (version?: string) => void;
+  resume?: PlaybackResume;
+  onRefresh: (version?: string, resume?: PlaybackResume) => void;
 }) {
   const t = useTranslations("entertainment");
   const service = useKaraokeService();
@@ -350,7 +369,7 @@ function Playback({
           fullWidth={false}
           variant="secondary"
           onClick={() =>
-            onRefresh(state.conflict ? undefined : expectedVersionId)
+            state.conflict ? onRefresh() : onRefresh(expectedVersionId, resume)
           }
         >
           {state.conflict
@@ -367,7 +386,8 @@ function Playback({
       child={child}
       autoPlay={autoPlay}
       autoScored={autoScored}
-      onReload={() => onRefresh(source.version_id)}
+      resume={source.version_id === expectedVersionId ? resume : undefined}
+      onReload={(snapshot) => onRefresh(source.version_id, snapshot)}
     />
   );
 }
@@ -377,15 +397,19 @@ function PlaybackModes({
   child,
   autoPlay,
   autoScored,
+  resume,
   onReload,
-}: Omit<
-  Parameters<typeof ChildKaraokeSession>[0],
-  "initialAutopilot" | "onSwitchSingingTrack"
->) {
-  const [selection, setSelection] = useState<{
-    scored: boolean;
-    autopilot: boolean;
-  } | null>(null);
+}: {
+  source: KaraokePlayback;
+  child: ChildProfileDTO;
+  autoPlay: boolean;
+  autoScored: boolean;
+  resume?: PlaybackResume;
+  onReload: (resume: PlaybackResume) => void;
+}) {
+  const [selection, setSelection] = useState<PlaybackResume | null>(
+    resume ?? null,
+  );
   const [requestedAutopilot] = useState(() => {
     if (typeof window === "undefined") return false;
     const requested = new URLSearchParams(window.location.search).get(
@@ -393,38 +417,42 @@ function PlaybackModes({
     );
     return requested === "1" || requested === "true";
   });
+  const scoringSupported = useKaraokeScoringSupport();
+  const scored = scoringSupported && (selection?.scored ?? autoScored);
   const guideUrl = source.guide_url;
-  const paired =
+  const guideTrack =
     source.audio_role === "INSTRUMENTAL" &&
-    Boolean(guideUrl) &&
-    guideUrl !== source.audio_url;
-  const scored =
-    selection?.scored ?? (autoScored || (paired && requestedAutopilot));
+    guideUrl &&
+    guideUrl !== source.audio_url
+      ? guideUrl
+      : null;
   const active: KaraokePlayback =
-    paired && !scored && guideUrl
+    !scored && guideTrack
       ? {
           ...source,
           audio_role: "VOCAL_GUIDE",
-          audio_url: guideUrl,
+          audio_url: guideTrack,
           duration_ms: source.guide_duration_ms ?? source.duration_ms,
         }
       : source;
 
-  // Khi đổi nguồn, kết thúc phiên cũ để giải phóng audio, micro và bộ tô lời.
+  // Đổi chế độ kết thúc lượt cũ để audio, đồng hồ lời và mic luôn thuộc cùng một lượt.
   return (
     <ChildKaraokeSession
-      key={active.audio_url}
+      key={`${active.audio_url}:${scored}`}
       source={active}
       child={child}
-      autoPlay={selection === null && autoPlay}
+      autoPlay={
+        selection === null && autoPlay && (scored || !source.guide_unavailable)
+      }
       autoScored={scored}
-      initialAutopilot={selection?.autopilot ?? requestedAutopilot}
-      onReload={onReload}
-      onSwitchSingingTrack={
-        paired
-          ? (nextScored, autopilot) =>
-              setSelection({ scored: nextScored, autopilot })
-          : undefined
+      initialAutopilot={scored && (selection?.autopilot ?? requestedAutopilot)}
+      resumeAtMs={selection?.positionMs}
+      onReload={(positionMs, autopilot) =>
+        onReload({ scored, autopilot, positionMs })
+      }
+      onSwitchSingingTrack={(nextScored, autopilot) =>
+        setSelection({ scored: nextScored, autopilot })
       }
     />
   );

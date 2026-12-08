@@ -1213,6 +1213,7 @@ describe("PictureDescriptionScreen 0ms Instant Auto-Mic & Typing Cancellation", 
 
       // Switch tab to "Gõ nhịp" right at 1s
       await act(async () => {
+        fireEvent.click(screen.getByText("Luyện thêm", { exact: true }));
         fireEvent.click(screen.getByRole("button", { name: /Gõ nhịp/i }));
         await Promise.resolve();
       });

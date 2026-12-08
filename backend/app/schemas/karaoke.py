@@ -218,6 +218,7 @@ IssueCode = Literal[
     "TIMING_OUT_OF_RANGE", "TIMING_AUDIO_MISMATCH", "MEDIA_UNAVAILABLE",
     "CONTENT_INVALID", "SYLLABLES_REQUIRED", "SYLLABLE_TEXT_MISMATCH",
     "PROCESSING_IN_PROGRESS", "PROCESSING_REVIEW_REQUIRED",
+    "KARAOKE_DUPLICATE_AUDIO_SOURCES", "GUIDE_MEDIA_UNAVAILABLE", "GUIDE_TIMING_INVALID",
 ]
 
 
@@ -305,6 +306,7 @@ class DraftPreview(Contract):
     audio_role: AudioRole | None = None
     guide_url: str | None = None
     guide_duration_ms: int | None = None
+    guide_unavailable: bool = False
     audio_url_expires_at: datetime
     cover_url: str | None
     lyrics: Lyrics
@@ -330,6 +332,7 @@ class Playback(Contract):
     audio_role: AudioRole | None = None
     guide_url: str | None = None
     guide_duration_ms: int | None = None
+    guide_unavailable: bool = False
     audio_url_expires_at: datetime
     cover_url: str | None
     lyrics: TimedLyrics

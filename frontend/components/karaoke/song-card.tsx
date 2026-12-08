@@ -237,7 +237,7 @@ export function SongCard({
         <ButtonLink
           className="min-h-12 break-words"
           style={{ height: "auto" }}
-          href={`/karaoke/${song.song_id}?version=${song.version_id}&autoplay=1&scored=1${extraQuery}`}
+          href={`/karaoke/${song.song_id}?version=${song.version_id}&autoplay=1&scored=0${extraQuery}`}
         >
           <Play aria-hidden className="size-4 shrink-0" />
           {t("karaoke.library.singNowAction")}

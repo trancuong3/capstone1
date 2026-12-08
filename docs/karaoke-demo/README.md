@@ -90,3 +90,25 @@ hiển thị cho người nghe cả ghi công, URL nguồn và giấy phép. `so
 
 Không tự seed trong startup, không ghi vào bảng lịch sử/tiến bộ đọc và không
 thu âm giọng trẻ. Cách triển khai migration/bucket xem `KARAOKE_SETUP.md` ở root.
+
+## Nghiệm thu luồng hai nguồn trên staging
+
+Dùng phụ huynh và hồ sơ bé thử nghiệm của môi trường staging. Chuẩn bị hai MP3
+được phép sử dụng, cùng bản phối và điểm bắt đầu. Chuẩn bị thêm một bài chỉ có
+vocal và một bản vocal kết thúc trước mốc lời cuối. Ghi thiết bị, trình duyệt và
+thời gian từ khi mở mỗi bài đến âm thanh đầu tiên, với cùng cách đo ở mỗi lượt.
+
+| Luồng | Kết quả cần thấy |
+| --- | --- |
+| Sửa lời trong chế độ đơn giản rồi mở nâng cao | Lưu thành công thì màn nâng cao nhận đúng lời. Khi hai tab xung đột, bản đang nhập vẫn còn để đối chiếu. |
+| Tải vocal và beat, căn lời, nghe duyệt | Từng ô hiện đúng tệp. Chuyển bản nghe ở cùng mốc. Vocal ngắn hơn mốc cuối được báo ngay trong kiểm tra bản nháp. |
+| Mở thư viện của bé đúng lớp | Hát ngay mở bản hát theo. Hát có chấm điểm phát beat và giữ cùng lời. Bài một vocal tắt tiếng bản thu khi chấm điểm. |
+| Từ chối mic, dùng loa hoặc tai nghe, đổi app ra nền | Có thao tác để hát theo hoặc tiếp tục. Giao diện báo phần chưa đủ dữ liệu và chuẩn bị lại mic khi cần. |
+| Mạng gián đoạn hoặc URL ký hết hạn | Thử lại đúng phiên bản và đúng nguồn. Khi bài đã có phiên bản mới, ứng dụng yêu cầu xác nhận chuyển. |
+| Xuất bản lại lúc bé đang hát | Giai điệu và điểm gắn với phiên bản đang phát. Khi có xung đột lưu, kết quả còn trên màn hình. |
+| Gửi kết quả lần nữa sau lỗi mạng | Cùng một lượt chỉ tạo một mục trong lịch sử. Lượt chưa lưu có trạng thái rõ ràng. |
+
+Chạy ca hai MP3 qua API fixture của Playwright và kiểm tra hợp đồng trên
+PostgreSQL cô lập trước khi nghiệm thu mic thật trên desktop và Android. Trên
+staging, đối chiếu phiên bản frontend, API và schema Karaoke. Với lỗi lưu hoặc
+phát, ghi mã yêu cầu và trạng thái của lượt thử để chẩn đoán.

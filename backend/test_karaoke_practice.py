@@ -117,9 +117,21 @@ class FakePracticeRepository:
     async def get_song_and_published_version(self, song_id: UUID, *, lock: bool = False):
         return self.songs.get(song_id)
 
-    async def create_practice_session(self, session_row, evidence_rows):
+    async def find_practice_attempt(self, session_id, parent_id, child_id, song_id, version_id):
+        return next(
+            (
+                row for row in self.sessions
+                if (row.Id, row.ParentId, row.ChildId, row.SongId, row.SongVersionId)
+                == (session_id, parent_id, child_id, song_id, version_id)
+            ),
+            None,
+        )
+
+    async def create_practice_session(self, session_row, evidence_rows, *, idempotent=False):
         if self.unmigrated:
             raise KaraokePracticeTableUnavailable("table missing")
+        if idempotent and any(row.Id == session_row.Id for row in self.sessions):
+            return None
         self.sessions.append(session_row)
         self.evidence.extend(evidence_rows)
         return session_row
@@ -194,6 +206,56 @@ def test_practice_requires_the_current_grade_appropriate_publication():
         result = client.post("/karaoke/practice-sessions", json=body)
         assert result.status_code == (409 if change == "version" else 404), result.text
         assert not repo.sessions and not repo.evidence
+
+
+def test_same_practice_attempt_replays_only_for_the_same_report_and_owner():
+    repo = FakePracticeRepository()
+    client = _make_client(repo)
+    url = "/karaoke/practice-sessions"
+    body = {
+        "child_id": str(CHILD_A),
+        "song_id": str(SONG_ID),
+        "song_version_id": str(VERSION_ID),
+        "attempt_id": str(uuid4()),
+        "scoring_mode": "RHYTHM_AND_LYRICS",
+        "overall_score": 80,
+        "rhythm_score": 82,
+        "stars": 2,
+        "report_payload": {"clips": [True, "vui"]},
+    }
+    assert client.post(url, json={**body, "song_version_id": None}).status_code == 422
+    first = client.post(url, json=body)
+    assert first.status_code == 201, first.text
+    assert client.post(url, json=body).json() == first.json()
+    assert client.post(url, json={**body, "overall_score": 81}).status_code == 409
+    assert client.post(url, json={**body, "report_payload": {"clips": [1, "vui"]}}).status_code == 409
+    assert _make_client(repo, PARENT_B).post(url, json=body).status_code == 404
+
+    song, published = repo.songs[SONG_ID]
+    second_version = uuid4()
+    published.id = song.published_version_id = second_version
+    assert client.post(url, json=body).json() == first.json()
+    assert client.post(url, json={**body, "attempt_id": str(uuid4())}).status_code == 409
+    assert len(repo.sessions) == len(repo.evidence) == 1
+
+
+def test_retryable_practice_still_reports_unavailable_storage():
+    client = _make_client(FakePracticeRepository(unmigrated=True))
+    url = "/karaoke/practice-sessions"
+    body = {
+        "child_id": str(CHILD_A),
+        "song_id": str(SONG_ID),
+        "song_version_id": str(VERSION_ID),
+        "attempt_id": str(uuid4()),
+        "scoring_mode": "RHYTHM_AND_LYRICS",
+        "overall_score": 80,
+        "stars": 2,
+    }
+    first = client.post(url, json=body).json()
+    second = client.post(url, json=body).json()
+    assert first["id"] == second["id"]
+    assert first["persisted"] is False and second["persisted"] is False
+    assert first["storage_notice"] == "KARAOKE_PRACTICE_STORAGE_UNAVAILABLE"
 
 
 def test_create_full_musical_session_records_evidence_and_history():
@@ -511,8 +573,17 @@ def test_musical_profile_returns_stored_profile_or_404_for_draft():
     assert len(data["pitch_contour"]) == 2
     assert data["pitch_contour"][0]["hz"] == _approx(261.63)
 
+    profile_url = f"/karaoke/songs/{SONG_ID}/musical-profile"
+    pinned = client.get(profile_url, params={"expected_version_id": str(VERSION_ID)})
+    assert pinned.status_code == 200
+    assert pinned.json()["song_version_id"] == str(VERSION_ID)
+    assert client.get(profile_url, params={"expected_version_id": str(uuid4())}).status_code == 409
+
     # Draft/unpublished song returns 404.
-    r_draft = client.get(f"/karaoke/songs/{DRAFT_SONG_ID}/musical-profile")
+    r_draft = client.get(
+        f"/karaoke/songs/{DRAFT_SONG_ID}/musical-profile",
+        params={"expected_version_id": str(VERSION_ID)},
+    )
     assert r_draft.status_code == 404
 
 
@@ -739,3 +810,12 @@ class KaraokePracticeUnittestBridge(unittest.TestCase):
 
     def test_09_difficult_word_mastery_loop(self):
         test_karaoke_practice_closes_difficult_word_mastery_loop()
+
+    def test_retry_replays_only_the_same_report(self):
+        test_same_practice_attempt_replays_only_for_the_same_report_and_owner()
+
+    def test_retry_returns_unavailable_storage(self):
+        test_retryable_practice_still_reports_unavailable_storage()
+
+    def test_published_profile_requires_active_account(self):
+        test_musical_profile_requires_an_active_authenticated_account()

@@ -3,13 +3,19 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
   type DragEvent,
   type KeyboardEvent,
 } from "react";
+import { useRouter } from "next/navigation";
 import { AdminPageHeader } from "@/components/admin/admin-ui";
+import {
+  KaraokeConfirmModal,
+  type KaraokeConfirmRequest,
+} from "@/components/admin/karaoke/karaoke-confirm-modal";
 import { karaokeInputClass } from "@/components/admin/karaoke/song-metadata-form";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
@@ -43,11 +49,13 @@ import {
   canonicalLyricText,
   syllableIssues,
 } from "@/lib/karaoke/syllable-timing";
-import type {
-  AdminKaraokeDetail,
-  KaraokeLine,
-  KaraokeLyrics,
-  KaraokePreview,
+import {
+  karaokeMetadataSchema,
+  lyricsSchema,
+  type AdminKaraokeDetail,
+  type KaraokeLine,
+  type KaraokeLyrics,
+  type KaraokePreview,
 } from "@/types/karaoke";
 
 const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
@@ -106,6 +114,7 @@ export function KaraokeSimpleUploadScreen({
   onSwitchAdvanced?: (songId?: string) => void;
   onSwitchWizard?: () => void;
 }) {
+  const router = useRouter();
   const t = useTranslations("admin");
   const adminService = useAdminKaraoke();
   const importService = useMemo(
@@ -183,6 +192,10 @@ export function KaraokeSimpleUploadScreen({
     useState<AdminKaraokeDetail | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [switchRequest, setSwitchRequest] =
+    useState<KaraokeConfirmRequest | null>(null);
+  const [savingForAdvanced, setSavingForAdvanced] = useState(false);
+  const [draftConflict, setDraftConflict] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const referencePlayer = useRef<HTMLAudioElement | null>(null);
@@ -196,6 +209,36 @@ export function KaraokeSimpleUploadScreen({
   const pipelineRequestRef = useRef<AbortController | null>(null);
   const previewRequestRef = useRef<AbortController | null>(null);
   const classificationRequest = useRef<AbortController | null>(null);
+  const handoffRequest = useRef<AbortController | null>(null);
+  const savedDraft = imported?.song.draft;
+  const draftMetadata = {
+    title: title.trim(),
+    author: author.trim(),
+    source_note: sourceNote.trim(),
+    usage_note: usageNote.trim(),
+    min_grade: minGrade,
+    max_grade: maxGrade,
+  };
+  const draftChanged = Boolean(
+    savedDraft &&
+    (draftMetadata.title !== savedDraft.title ||
+      draftMetadata.author !== savedDraft.author ||
+      draftMetadata.min_grade !== savedDraft.min_grade ||
+      draftMetadata.max_grade !== savedDraft.max_grade ||
+      draftMetadata.source_note !==
+        (savedDraft.source_note?.trim() || defaultSourceNote) ||
+      draftMetadata.usage_note !==
+        (savedDraft.usage_note?.trim() || defaultUsageNote) ||
+      JSON.stringify(lyrics) !== JSON.stringify(savedDraft.lyrics) ||
+      inlineLyricsInput.trim() ||
+      tapStarts.length),
+  );
+  const protectLocalDraft = useEffectEvent((serverRevision: number) => {
+    if (handoffRequest.current) return true;
+    if (draftChanged && serverRevision !== imported?.revision)
+      setDraftConflict(true);
+    return draftChanged;
+  });
 
   useEffect(() => {
     return () => {
@@ -204,6 +247,7 @@ export function KaraokeSimpleUploadScreen({
       classificationRequest.current = null;
       requestRef.current?.abort();
       pipelineRequestRef.current?.abort();
+      handoffRequest.current?.abort();
     };
   }, []);
 
@@ -331,6 +375,7 @@ export function KaraokeSimpleUploadScreen({
   const displayImport = useCallback(
     (result: SimpleImportResult) => {
       setImported(result);
+      setDraftConflict(false);
       if (result.published && result.song.published) {
         setPublishedDetail(result.song);
         setMinGrade(result.song.published.min_grade);
@@ -392,6 +437,7 @@ export function KaraokeSimpleUploadScreen({
           setRightsConfirmed(result.rights_confirmed === true);
           setChildSafeConfirmed(result.child_safe_confirmed === true);
         }
+        if (hasImport && protectLocalDraft(result.revision)) return;
         displayImport(result);
         if (result.pending_analysis)
           timer = setTimeout(refresh, PIPELINE_POLL_INTERVAL_MS);
@@ -437,6 +483,7 @@ export function KaraokeSimpleUploadScreen({
       const updatedLyrics = updatedDraft.lyrics;
       const nextVersionId = updatedDraft.id;
       setProcessingStatus(applied);
+      setDraftConflict(false);
       // Kết quả mới cần được nghe lại trước khi gửi lệnh xuất bản.
       setProcessingReviewConfirmed(false);
       setImported((prev) =>
@@ -504,7 +551,8 @@ export function KaraokeSimpleUploadScreen({
           nextStatus.song.draft &&
           nextStatus.draft_version_id === nextStatus.song.draft.id
         ) {
-          showAppliedDraft(nextStatus);
+          if (!protectLocalDraft(nextStatus.revision))
+            showAppliedDraft(nextStatus);
           return;
         }
         setProcessingStatus(nextStatus);
@@ -843,6 +891,7 @@ export function KaraokeSimpleUploadScreen({
         imported.duration_ms,
       );
       setLyrics(next);
+      setInlineLyricsInput("");
       setFlaggedLines(
         looksLikeLrc
           ? []
@@ -968,7 +1017,13 @@ export function KaraokeSimpleUploadScreen({
 
   /** Lấy timestamp trực tiếp từ audio khi bấm, giữ thứ tự mốc và áp dụng khi đã đánh dấu đủ câu. */
   function recordTap() {
-    if (!imported || !tapSyncActive || tapIndex >= lyrics.lines.length) return;
+    if (
+      handoffRequest.current ||
+      !imported ||
+      !tapSyncActive ||
+      tapIndex >= lyrics.lines.length
+    )
+      return;
     const audio = audioRef.current;
     if (!audio) return;
     const ms = Math.round(audio.currentTime * 1000);
@@ -1059,6 +1114,7 @@ export function KaraokeSimpleUploadScreen({
     !publishedDetail &&
     !publishing &&
     !processingBusy &&
+    !draftConflict &&
     !requiresPairReview &&
     !isPipelineRunning &&
     !processingStatus?.can_apply &&
@@ -1235,43 +1291,195 @@ export function KaraokeSimpleUploadScreen({
     setRightsConfirmed(false);
     setChildSafeConfirmed(false);
     setPublishedDetail(null);
+    setDraftConflict(false);
     setError("");
     setNotice("");
+  }
+
+  const advancedHref = imported
+    ? `/admin/karaoke/${encodeURIComponent(imported.song_id)}/edit?mode=advanced`
+    : "/admin/karaoke/new?mode=advanced";
+  const handoffBusy =
+    importing ||
+    recovering ||
+    classifying ||
+    processingBusy ||
+    publishing ||
+    savingForAdvanced;
+  const pendingFirstStep =
+    !imported &&
+    Boolean(
+      selectedFile ||
+      step1Title.trim() ||
+      step1Author.trim() ||
+      step1LyricsText.trim() ||
+      step1MinGrade !== 1 ||
+      step1MaxGrade !== 5 ||
+      sourceNote.trim() ||
+      usageNote.trim(),
+    );
+
+  function openAdvanced() {
+    if (onSwitchAdvanced) onSwitchAdvanced(imported?.song_id);
+    else router.push(advancedHref);
+  }
+
+  async function saveAndOpenAdvanced() {
+    if (!imported || !savedDraft || handoffRequest.current) return;
+    setError("");
+    const metadata = karaokeMetadataSchema.safeParse(draftMetadata);
+    if (
+      !metadata.success ||
+      draftMetadata.min_grade > draftMetadata.max_grade
+    ) {
+      setError(
+        "Hãy kiểm tra thông tin bài và phạm vi lớp trước khi lưu bản nháp.",
+      );
+      return;
+    }
+    let pendingLyrics = lyrics;
+    try {
+      if (inlineLyricsInput.trim()) {
+        const raw = inlineLyricsInput.trim();
+        pendingLyrics = importLyrics(
+          raw,
+          /\[\d{1,3}:[0-5]\d/.test(raw) ? "lrc" : "txt",
+          imported.duration_ms,
+        ).lyrics;
+      } else if (tapStarts.length) {
+        // Giữ mốc bắt đầu cuối cùng để hoàn tất khoảng thời gian trong trình biên tập.
+        const partial = applyTapStartsToLyrics(
+          { ...lyrics, lines: lyrics.lines.slice(0, tapStarts.length) },
+          tapStarts,
+          imported.duration_ms,
+        ).lines;
+        const last = partial[partial.length - 1];
+        partial[partial.length - 1] = {
+          ...last,
+          end_ms: null,
+          ...(last.syllables && {
+            syllables: last.syllables.map((unit) => ({
+              ...unit,
+              start_ms: null,
+              end_ms: null,
+            })),
+          }),
+        };
+        pendingLyrics = {
+          ...lyrics,
+          lines: [...partial, ...lyrics.lines.slice(tapStarts.length)],
+        };
+      }
+    } catch {
+      setError("Hãy kiểm tra định dạng lời trước khi lưu bản nháp.");
+      return;
+    }
+    const checkedLyrics = lyricsSchema.safeParse(pendingLyrics);
+    if (!checkedLyrics.success) {
+      setError("Hãy sửa lời chưa hợp lệ trước khi lưu bản nháp.");
+      return;
+    }
+    const controller = new AbortController();
+    handoffRequest.current = controller;
+    setSavingForAdvanced(true);
+    try {
+      await adminService.save(
+        imported.song_id,
+        {
+          ...metadata.data,
+          lyrics: checkedLyrics.data,
+          expected_revision: imported.revision,
+          draft_version_id: savedDraft.id,
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) openAdvanced();
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(karaokeErrorMessage(err));
+        if (isServiceError(err) && err.status === 409) setDraftConflict(true);
+      }
+    } finally {
+      if (handoffRequest.current === controller) handoffRequest.current = null;
+      if (!controller.signal.aborted) setSavingForAdvanced(false);
+    }
+  }
+
+  function requestAdvanced() {
+    if (handoffBusy || draftConflict || handoffRequest.current) return;
+    if (draftChanged && savedDraft) {
+      setSwitchRequest({
+        title: "Lưu bản nháp trước khi chuyển?",
+        description:
+          "Lời, mốc thời gian và thông tin đang chỉnh sẽ được lưu vào bản nháp này.",
+        cancelLabel: "Tiếp tục chỉnh",
+        confirmLabel: "Lưu và chuyển",
+        onConfirm: () => void saveAndOpenAdvanced(),
+      });
+    } else if (pendingFirstStep) {
+      setSwitchRequest({
+        title: "Chuyển khi chưa tạo bản nháp?",
+        description:
+          "Hãy tải MP3 ở màn này để lưu thông tin đang nhập. Bạn có thể chọn chuyển sang tạo một bản nháp mới.",
+        cancelLabel: "Giữ thông tin đang nhập",
+        confirmLabel: "Chuyển sang bản nháp mới",
+        variant: "destructive",
+        onConfirm: openAdvanced,
+      });
+    } else {
+      openAdvanced();
+    }
+  }
+
+  function advancedAction(label: string) {
+    if (onSwitchAdvanced) {
+      return (
+        <Button
+          variant="secondary"
+          size="compact"
+          className="sm:w-auto"
+          disabled={handoffBusy || draftConflict}
+          onClick={requestAdvanced}
+        >
+          {label}
+        </Button>
+      );
+    }
+    return (
+      <ButtonLink
+        href={advancedHref}
+        variant="secondary"
+        size="compact"
+        className="sm:w-auto"
+        aria-disabled={handoffBusy || draftConflict || undefined}
+        onClick={(event) => {
+          if (
+            !handoffBusy &&
+            !draftConflict &&
+            !draftChanged &&
+            !pendingFirstStep
+          )
+            return;
+          event.preventDefault();
+          requestAdvanced();
+        }}
+      >
+        {label}
+      </ButtonLink>
+    );
   }
 
   const currentStep = publishedDetail ? 3 : imported ? 2 : 1;
 
   return (
-    <div className="grid gap-6">
+    <fieldset className="grid min-w-0 gap-6" disabled={savingForAdvanced}>
       <AdminPageHeader
         eyebrow={t("karaoke.simpleUpload.eyebrow")}
         title={t("karaoke.simpleUpload.title")}
         description={t("karaoke.simpleUpload.description")}
         actions={
           <div className="flex flex-wrap gap-2">
-            {onSwitchAdvanced ? (
-              <Button
-                variant="secondary"
-                size="compact"
-                className="sm:w-auto"
-                onClick={() => onSwitchAdvanced(imported?.song_id)}
-              >
-                {t("karaoke.simpleUpload.advancedEditBtn")}
-              </Button>
-            ) : (
-              <ButtonLink
-                href={
-                  imported
-                    ? `/admin/karaoke/${imported.song_id}/edit?mode=advanced`
-                    : "/admin/karaoke/new?mode=advanced"
-                }
-                variant="secondary"
-                size="compact"
-                className="sm:w-auto"
-              >
-                {t("karaoke.simpleUpload.advancedEditBtn")}
-              </ButtonLink>
-            )}
+            {advancedAction(t("karaoke.simpleUpload.advancedEditBtn"))}
             {onSwitchWizard ? (
               <Button
                 variant="quiet"
@@ -1626,6 +1834,22 @@ export function KaraokeSimpleUploadScreen({
         </Card>
       ) : null}
 
+      {savingForAdvanced && <p role="status">Đang lưu bản nháp…</p>}
+      {draftConflict && (
+        <StatusMessage tone="warning">
+          Bản lưu đã thay đổi. Phần đang nhập vẫn ở trang này để bạn sao chép.
+          <ButtonLink
+            href={advancedHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            variant="outline"
+            size="compact"
+            fullWidth={false}
+          >
+            Mở bản lưu ở tab mới
+          </ButtonLink>
+        </StatusMessage>
+      )}
       {imported && !publishedDetail ? (
         <>
           <Card
@@ -2180,30 +2404,18 @@ export function KaraokeSimpleUploadScreen({
                 >
                   {t("karaoke.simpleUpload.publishBtn")}
                 </Button>
-                {onSwitchAdvanced ? (
-                  <Button
-                    variant="secondary"
-                    size="compact"
-                    className="sm:w-auto"
-                    onClick={() => onSwitchAdvanced(imported.song_id)}
-                  >
-                    {t("karaoke.simpleUpload.openAdvancedEditorBtn")}
-                  </Button>
-                ) : (
-                  <ButtonLink
-                    href={`/admin/karaoke/${imported.song_id}/edit?mode=advanced`}
-                    variant="secondary"
-                    size="compact"
-                    className="sm:w-auto"
-                  >
-                    {t("karaoke.simpleUpload.openAdvancedEditorBtn")}
-                  </ButtonLink>
+                {advancedAction(
+                  t("karaoke.simpleUpload.openAdvancedEditorBtn"),
                 )}
               </div>
             </Card>
           )}
         </>
       ) : null}
-    </div>
+      <KaraokeConfirmModal
+        onClose={() => setSwitchRequest(null)}
+        request={switchRequest}
+      />
+    </fieldset>
   );
 }

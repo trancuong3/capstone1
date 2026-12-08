@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { AdminLoading } from "@/components/admin/admin-ui";
 import { KaraokeEditorScreen } from "@/components/admin/karaoke/karaoke-editor-screen";
 import { KaraokeSimpleUploadScreen } from "@/components/admin/karaoke/karaoke-simple-upload-screen";
@@ -50,6 +51,7 @@ function KaraokeWorkspaceContent({
   simpleService?: KaraokeSimpleImportService;
 }) {
   const t = useTranslations("admin");
+  const router = useRouter();
   const [viewMode, setViewMode] = useState<"default" | "advanced">(
     advanced ? "advanced" : "default",
   );
@@ -90,6 +92,10 @@ function KaraokeWorkspaceContent({
       onSwitchAdvanced={(nextSongId) => {
         if (nextSongId) setActiveSongId(nextSongId);
         setViewMode("advanced");
+        if (nextSongId)
+          router.replace(
+            `/admin/karaoke/${encodeURIComponent(nextSongId)}/edit?mode=advanced`,
+          );
       }}
     />
   );

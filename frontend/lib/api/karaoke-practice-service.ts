@@ -100,6 +100,7 @@ export interface SavePracticeSessionPayload {
   childId: string;
   songId: string;
   songVersionId?: string | null;
+  attemptId?: string;
   practiceMode: KaraokePracticeMode;
   playbackRate: number;
   headphoneMode: boolean;
@@ -122,6 +123,10 @@ export function createKaraokePracticeService() {
       z.guid().parse(payload.childId);
       z.guid().parse(payload.songId);
       if (payload.songVersionId) z.guid().parse(payload.songVersionId);
+      if (payload.attemptId !== undefined) {
+        z.guid().parse(payload.attemptId);
+        z.guid().parse(payload.songVersionId);
+      }
 
       const ev = payload.evaluation;
       const isInsufficient = ev.scoringMode === "INSUFFICIENT_EVIDENCE";
@@ -130,6 +135,7 @@ export function createKaraokePracticeService() {
         child_id: payload.childId,
         song_id: payload.songId,
         song_version_id: payload.songVersionId ?? null,
+        ...(payload.attemptId ? { attempt_id: payload.attemptId } : {}),
         practice_mode: payload.practiceMode,
         scoring_mode: ev.scoringMode,
         playback_rate: payload.playbackRate,
@@ -174,7 +180,13 @@ export function createKaraokePracticeService() {
 
       return requestApi(
         "/karaoke/practice-sessions",
-        karaokePracticeSessionSchema,
+        karaokePracticeSessionSchema.refine(
+          (result) =>
+            result.child_id === payload.childId.toLowerCase() &&
+            result.song_id === payload.songId.toLowerCase() &&
+            (!payload.songVersionId ||
+              result.song_version_id === payload.songVersionId.toLowerCase()),
+        ),
         signal,
         { method: "POST", body },
       );
@@ -202,11 +214,20 @@ export function createKaraokePracticeService() {
     async getMusicalProfile(
       songId: string,
       signal?: AbortSignal,
+      expectedVersionId?: string,
     ): Promise<MusicalProfileData> {
       z.guid().parse(songId);
+      if (expectedVersionId !== undefined) z.guid().parse(expectedVersionId);
       const dto = await requestApi(
-        `/karaoke/songs/${songId}/musical-profile`,
-        musicalProfileResponseSchema,
+        `/karaoke/songs/${songId}/musical-profile${apiQuery({
+          expected_version_id: expectedVersionId,
+        })}`,
+        musicalProfileResponseSchema.refine(
+          (profile) =>
+            profile.song_id === songId.toLowerCase() &&
+            (!expectedVersionId ||
+              profile.song_version_id === expectedVersionId.toLowerCase()),
+        ),
         signal,
       );
       return {
