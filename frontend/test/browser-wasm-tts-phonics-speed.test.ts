@@ -755,6 +755,65 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
       ).toBe(false);
     },
   );
+  it("uses the word's natural pace and encodes brief spelling gaps with PCM unit timings", async () => {
+    const harness = createWorkerHarness();
+    await harness.dispatch({
+      type: "init",
+      id: "levels_init",
+      gender: "female",
+    });
+    await harness.dispatch({
+      type: "synthesize_phonics",
+      id: "levels",
+      gender: "female",
+      speed: 1,
+      steps: [
+        {
+          index: 0,
+          kind: "rhyme_build",
+          spokenText: "ô, ngờ, ông.",
+          pauseAfterMs: 420,
+        },
+        {
+          index: 1,
+          kind: "whole_syllable",
+          spokenText: "ông.",
+          pauseAfterMs: 320,
+        },
+      ],
+    });
+
+    const result = await harness.waitForMessage(
+      (message) => message.type === "phonics_result" && message.id === "levels",
+    );
+    const [rhyme, word] = result.stepTimings as {
+      startSec: number;
+      endSec: number;
+      unitStarts: number[];
+    }[];
+    expect(rhyme.unitStarts).toHaveLength(3);
+    expect(rhyme.unitStarts[1]).toBeGreaterThan(rhyme.unitStarts[0]);
+    expect(rhyme.unitStarts[2]).toBeGreaterThan(rhyme.unitStarts[1]);
+    expect(word.unitStarts).toHaveLength(1);
+    expect(word.startSec - rhyme.endSec).toBeCloseTo(0.13, 2);
+    expect(result.durationSeconds).toBe(word.endSec);
+    expect(harness.generatedCalls.filter(({ text }) => text !== "a")).toEqual([
+      { text: "ô", speed: 0.92 },
+      { text: "ngờ", speed: 0.92 },
+      { text: "ông", speed: 1 },
+    ]);
+
+    const wav = new DataView(result.wavBuffer as ArrayBuffer);
+    const sampleRate = wav.getUint32(24, true);
+    for (const start of rhyme.unitStarts) {
+      const sample = wav.getInt16(
+        44 + 2 * Math.round(start * sampleRate),
+        true,
+      );
+      expect(Math.abs(sample) / 32767).toBeGreaterThanOrEqual(0.0079);
+    }
+  });
+
   it("caches duplicate phonics units in PHONICS_UNIT_CACHE so generateWithConfig runs once per unique unit", async () => {
     const harness = createWorkerHarness();
 

@@ -135,6 +135,7 @@ export function InstantScanReadAlongPanel({
     null,
   );
   const [phonicsStepIndex, setPhonicsStepIndex] = useState<number | null>(null);
+  const [phonicsUnitIndex, setPhonicsUnitIndex] = useState<number | null>(null);
   const [aiPhonicsOverride, setAiPhonicsOverride] = useState<{
     readonly wordKey: string;
     readonly lesson: SupportedPhonicsLessonPlan;
@@ -449,18 +450,21 @@ export function InstantScanReadAlongPanel({
     if (!activePhonicsLesson || !activePhonicsLesson.supported) return;
     const expectedIndex = selectedWordIndex;
     clearPhonicsAutoHideTimer();
-    if (speechRecorder.isRecording) {
-      stopLiveRecognition();
-      speechRecorder.cancel();
-    }
+    stopLiveRecognition();
+    speechRecorder.cancel({ retainStream: false });
     setTtsError(null);
-    setPhonicsStepIndex(0);
+    setPhonicsStepIndex(null);
+    setPhonicsUnitIndex(null);
     setTtsMode("phonics");
     try {
       await speechPlayer.playPhonicsLesson(activePhonicsLesson, {
         isPrivateBook: true,
         cacheScope: "PRIVATE",
-        onStepChange: (stepIndex) => setPhonicsStepIndex(stepIndex),
+        onStepChange: (stepIndex) => {
+          setPhonicsStepIndex(stepIndex);
+          setPhonicsUnitIndex(null);
+        },
+        onUnitChange: (_stepIndex, unitIndex) => setPhonicsUnitIndex(unitIndex),
         onEnded: () => {
           setPhonicsStepIndex(null);
           setTtsMode("idle");
@@ -1010,6 +1014,7 @@ export function InstantScanReadAlongPanel({
       {activePhonicsLesson ? (
         <PhonicsLessonCard
           activeStepIndex={phonicsStepIndex}
+          activeUnitIndex={phonicsUnitIndex}
           autoHideDurationMs={PHONICS_AUTO_HIDE_DELAY_MS}
           compact
           glossarySpeechPlayer={speechPlayer}

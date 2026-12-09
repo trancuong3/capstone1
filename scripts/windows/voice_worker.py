@@ -2453,7 +2453,7 @@ def _make_phonics_cache_key(
     return make_cache_key(
         voice_id=voice_id,
         speed=normalize_speed(speed),
-        mode="phonics_steps",
+        mode="phonics_steps_v2",
         payload=serialized_steps,
         precision=precision,
     )
@@ -2577,9 +2577,10 @@ def synthesize_phonics_steps_sync(
         assembled.append(stretched)
         cursor_samples += len(stretched)
 
-        pause_samples = int(sr * (step.pause_after_ms / 1000.0))
-        assembled.append(np.zeros(pause_samples, dtype=np.float32))
-        cursor_samples += pause_samples
+        if idx < len(steps) - 1:
+            pause_samples = int(sr * (step.pause_after_ms / 1000.0))
+            assembled.append(np.zeros(pause_samples, dtype=np.float32))
+            cursor_samples += pause_samples
 
     if cancel_event is not None and cancel_event.is_set():
         raise TtsSynthesisCancelledError("tts_phonics_cancelled")

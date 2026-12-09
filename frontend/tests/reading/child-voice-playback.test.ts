@@ -176,7 +176,7 @@ describe("child guidance playback", () => {
       cacheScope: "CATALOG",
       onPlay,
     });
-    const rejected = expect(done).rejects.toMatchObject({ name: "AbortError" });
+    void done.catch(() => {});
     await vi.advanceTimersByTimeAsync(200);
     expect(synthesizePhonics).toHaveBeenCalledOnce();
     expect(requestSignal?.aborted).toBe(false);
@@ -186,8 +186,8 @@ describe("child guidance playback", () => {
     expect(onPlay).toHaveBeenCalledOnce();
     expect(device.stream).toHaveBeenCalledOnce();
     expect(device.browserSpeak).not.toHaveBeenCalled();
-    p.stop();
-    await rejected;
+    await vi.runAllTimersAsync();
+    await done;
   });
 
   it("starts the same warm model in under a second if phonics streaming fails", async () => {
@@ -254,8 +254,9 @@ describe("child guidance playback", () => {
       ).toEqual(
         plan.steps.slice(1).map((step) => step.spokenText.normalize("NFC")),
       );
-      expect(device.audio.length).toBeGreaterThanOrEqual(plan.steps.length);
-      expect(device.audio.every(({ volume }) => volume === 0.65)).toBe(true);
+      expect(device.audio).toHaveLength(1);
+      expect(device.audio[0].play).toHaveBeenCalledTimes(requested.length);
+      expect(device.audio[0].volume).toBe(0.65);
       expect(getVoiceEngineStatus().tts.provider).toBe("wasm_tts");
       expect(device.browserSpeak).not.toHaveBeenCalled();
     },
@@ -297,11 +298,14 @@ describe("child guidance playback", () => {
     const rejected = expect(done).rejects.toBeInstanceOf(Error);
     await vi.advanceTimersByTimeAsync(10);
     expect(device.audio).toHaveLength(1);
-    device.audio[0].finish();
-    await vi.advanceTimersByTimeAsync(660);
-    expect(device.audio).toHaveLength(2);
-    device.audio[1].currentTime = 0.05;
-    device.audio[1].onerror?.();
+    const audio = device.audio[0];
+    expect(audio.play).toHaveBeenCalledTimes(1);
+    audio.finish();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(device.audio).toHaveLength(1);
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    audio.currentTime = 0.05;
+    audio.onerror?.();
     await rejected;
     expect(device.stream).toHaveBeenCalledOnce();
     expect(device.synthesize).not.toHaveBeenCalled();

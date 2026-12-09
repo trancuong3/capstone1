@@ -390,6 +390,9 @@ export function DifficultWordPracticePanel({
   const [activePhonicsStep, setActivePhonicsStep] = useState<number | null>(
     null,
   );
+  const [activePhonicsUnit, setActivePhonicsUnit] = useState<number | null>(
+    null,
+  );
   const [isPlayingPhonics, setIsPlayingPhonics] = useState(false);
   const [aiPhonicsResult, setAiPhonicsResult] = useState<{
     readonly key: string;
@@ -845,6 +848,7 @@ export function DifficultWordPracticePanel({
       setFlowState("INSTRUCTING");
       setIsPlayingPhonics(true);
       setActivePhonicsStep(null);
+      setActivePhonicsUnit(null);
       const phonicsTeacher =
         getEffectiveTeacherPersona().gender === "male" ? "Thầy" : "Cô";
       setCoachCue(
@@ -916,6 +920,15 @@ export function DifficultWordPracticePanel({
                     generation === flowGenerationRef.current
                   ) {
                     setActivePhonicsStep(idx);
+                    setActivePhonicsUnit(null);
+                  }
+                },
+                onUnitChange: (_stepIndex, unitIndex) => {
+                  if (
+                    mountedRef.current &&
+                    generation === flowGenerationRef.current
+                  ) {
+                    setActivePhonicsUnit(unitIndex);
                   }
                 },
               }),
@@ -2745,6 +2758,7 @@ export function DifficultWordPracticePanel({
       <div ref={phonicsCardRef}>
         <PhonicsLessonCard
           activeStepIndex={activePhonicsStep}
+          activeUnitIndex={activePhonicsUnit}
           glossarySpeechPlayer={speechPlayer}
           isAnalyzingAi={isAnalyzingPhonicsAi}
           isListeningRetry={flowState === "LISTENING"}

@@ -1211,6 +1211,26 @@ function generateSamplesWithCancel(tts, phonemeCodepoints, speed, reqId) {
   return fallbackOut;
 }
 
+function activeSpeechRms(samples, start, end, sampleRate, dcMean) {
+  const frameSize = Math.max(1, Math.round(sampleRate * 0.02));
+  let rmsSum = 0;
+  let activeFrames = 0;
+  for (let frame = start; frame < end; frame += frameSize) {
+    const stop = Math.min(end, frame + frameSize);
+    let sumSquares = 0;
+    for (let i = frame; i < stop; i += 1) {
+      const centered = samples[i] - dcMean;
+      sumSquares += centered * centered;
+    }
+    const rms = Math.sqrt(sumSquares / (stop - frame));
+    if (rms >= 0.015) {
+      rmsSum += rms;
+      activeFrames += 1;
+    }
+  }
+  return activeFrames ? rmsSum / activeFrames : 0;
+}
+
 function trimAndNormalizeFloat32(rawSamples, sampleRate, options = {}) {
   const sr = sampleRate > 0 ? sampleRate : 22050;
   const threshold =
@@ -1275,8 +1295,14 @@ function trimAndNormalizeFloat32(rawSamples, sampleRate, options = {}) {
     const centered = Math.abs(rawSamples[startIdx + i] - dcMean);
     if (centered > maxAbs) maxAbs = centered;
   }
-  const gain =
+  const peakGain =
     maxAbs > 0.005 ? Math.min(maxGain, (targetPeak / maxAbs) * extraGain) : 1.0;
+  const rms = options.targetRms
+    ? activeSpeechRms(rawSamples, startIdx, endIdx, sr, dcMean)
+    : 0;
+  const gain = options.targetRms
+    ? Math.min(peakGain, rms > 0 ? options.targetRms / rms : 1)
+    : peakGain;
   const fadeSamples = Math.min(
     Math.max(1, Math.round(sr * fadeSec)),
     Math.floor(activeLen / 4),
@@ -1344,10 +1370,25 @@ function splitPhonicsStepUnits(step) {
     .normalize("NFC")
     .replace(/[.!?…]+$/g, "")
     .trim();
+  if (step.kind === "context_phrase" || step.kind === "whole_syllable") {
+    return cleanedStepText ? [cleanedStepText] : [];
+  }
   return cleanedStepText
     .split(",")
     .map((part) => part.trim())
     .filter(Boolean);
+}
+
+function phonicsComponentSpeed(speed) {
+  return Math.max(0.64, Math.min(1.3, speed * 0.92));
+}
+
+function phonicsStepGapMs(step) {
+  const requested = Number(step.pauseAfterMs);
+  return Math.min(
+    130,
+    Math.max(0, Number.isFinite(requested) ? requested : 130),
+  );
 }
 
 function synthesizePhonicsUnitFloat32(
@@ -1408,21 +1449,14 @@ function synthesizePhonicsUnitFloat32(
   const normSamples = trimAndNormalizeFloat32(
     generated.samples,
     generated.sampleRate || sr,
-    isFinalBlend
-      ? {
-          leadSec: 0.02,
-          tailSec: 0.045,
-          fadeSec: 0.01,
-          targetPeak: 0.84,
-          maxGain: 2.6,
-        }
-      : {
-          leadSec: 0.012,
-          tailSec: 0.018,
-          fadeSec: 0.008,
-          targetPeak: 0.76,
-          maxGain: 2.4,
-        },
+    {
+      leadSec: 0.012,
+      tailSec: 0.018,
+      fadeSec: 0.008,
+      targetRms: 0.14,
+      targetPeak: 0.84,
+      maxGain: 2.4,
+    },
   );
   setCachedPhonicsUnit(cacheKey, normSamples);
   return normSamples;
@@ -1440,8 +1474,8 @@ function buildPhonicsStepSegments(
 ) {
   const units = splitPhonicsStepUnits(step);
   if (!units.length) throw new Error("WASM phonics step has no spoken units");
-  const speedScaleFactor = Math.sqrt(speed);
   const segments = [];
+  const unitStarts = [];
   let sampleCount = 0;
 
   for (let uIdx = 0; uIdx < units.length; uIdx += 1) {
@@ -1450,9 +1484,7 @@ function buildPhonicsStepSegments(
     }
     const unitText = units[uIdx];
     const isFinalBlend = step.kind !== "lead_unit" && uIdx === units.length - 1;
-    const unitSpeed = isFinalBlend
-      ? Math.max(0.62, Math.min(1.25, speed * 0.8))
-      : Math.max(0.64, Math.min(1.3, speed * 0.84));
+    const unitSpeed = isFinalBlend ? speed : phonicsComponentSpeed(speed);
     const normSamples = synthesizePhonicsUnitFloat32(
       piper,
       tts,
@@ -1467,19 +1499,22 @@ function buildPhonicsStepSegments(
     if (!normSamples) {
       continue;
     }
+    const firstAudible = normSamples.findIndex(
+      (sample) => Math.abs(sample) >= 0.008,
+    );
+    unitStarts.push(sampleCount + Math.max(0, firstAudible));
     segments.push(normSamples);
     sampleCount += normSamples.length;
 
     if (uIdx < units.length - 1) {
-      const isBeforeBlend = units.length >= 2 && uIdx + 1 === units.length - 1;
-      const gapSec = (isBeforeBlend ? 0.26 : 0.115) / speedScaleFactor;
+      const gapSec = uIdx + 1 === units.length - 1 ? 0.1 : 0.075;
       const gapSamples = Math.max(1, Math.round(sr * gapSec));
       segments.push(new Float32Array(gapSamples));
       sampleCount += gapSamples;
     }
   }
 
-  return { segments, sampleCount };
+  return { segments, sampleCount, unitStarts };
 }
 
 function synthesizePhonicsStepWav(
@@ -1494,8 +1529,7 @@ function synthesizePhonicsStepWav(
   sr,
   reqId,
 ) {
-  const lead = new Float32Array(Math.round(sr * (sIdx === 0 ? 0.02 : 0.012)));
-  const { segments, sampleCount } = buildPhonicsStepSegments(
+  const { segments, sampleCount, unitStarts } = buildPhonicsStepSegments(
     piper,
     tts,
     espeakVoice,
@@ -1505,27 +1539,21 @@ function synthesizePhonicsStepWav(
     sr,
     reqId,
   );
-  const tail = new Float32Array(
-    Math.round(
-      sr *
-        (step.kind === "lead_unit"
-          ? 0.012
-          : sIdx === totalSteps - 1
-            ? 0.05
-            : 0.02),
-    ),
+  const tailMs = sIdx < totalSteps - 1 ? phonicsStepGapMs(step) : 0;
+  const totalSamples = Math.max(
+    1,
+    sampleCount + Math.round((sr * tailMs) / 1000),
   );
-  const totalSamples = Math.max(1, lead.length + sampleCount + tail.length);
   const combined = new Float32Array(totalSamples);
   let writeOffset = 0;
-  combined.set(lead, writeOffset);
-  writeOffset += lead.length;
   for (const seg of segments) {
     combined.set(seg, writeOffset);
     writeOffset += seg.length;
   }
-  combined.set(tail, writeOffset);
-  return encodeWavFromFloat32(combined, sr, { preNormalized: true });
+  return {
+    ...encodeWavFromFloat32(combined, sr, { preNormalized: true }),
+    unitStarts: unitStarts.map((sample) => sample / sr),
+  };
 }
 
 self.onmessage = async (event) => {
@@ -1629,9 +1657,9 @@ self.onmessage = async (event) => {
       const { piper, tts, gender } = await ensureTtsReadyForGender(msg.gender);
       const sr = tts.sampleRate || 22050;
       const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
-      const unitSpeed = Math.max(0.64, Math.min(1.3, speed * 0.84));
+      const unitSpeed = phonicsComponentSpeed(speed);
       const useIdbPack = uniqueUnits.length >= 20;
-      const idbWarmKey = `phonics-units-v3/${gender}/${espeakVoice}/${unitSpeed.toFixed(3)}`;
+      const idbWarmKey = `phonics-units-v4/${gender}/${espeakVoice}/${unitSpeed.toFixed(3)}`;
 
       if (useIdbPack) {
         let db = null;
@@ -1805,18 +1833,19 @@ self.onmessage = async (event) => {
         }
         const step = steps[sIdx] || {};
         const stepT0 = self.performance ? self.performance.now() : Date.now();
-        const { wavBuffer, durationSeconds } = synthesizePhonicsStepWav(
-          piper,
-          tts,
-          espeakVoice,
-          gender,
-          step,
-          sIdx,
-          steps.length,
-          speed,
-          sr,
-          id,
-        );
+        const { wavBuffer, durationSeconds, unitStarts } =
+          synthesizePhonicsStepWav(
+            piper,
+            tts,
+            espeakVoice,
+            gender,
+            step,
+            sIdx,
+            steps.length,
+            speed,
+            sr,
+            id,
+          );
         if (cancelledIds.has(id)) {
           cancelledIds.delete(id);
           return;
@@ -1843,6 +1872,7 @@ self.onmessage = async (event) => {
             sampleRate: sr,
             durationSeconds,
             pauseAfterMs,
+            unitStarts,
             synthMs,
             wavBuffer,
           },
@@ -1912,10 +1942,8 @@ self.onmessage = async (event) => {
 
       const sr = tts.sampleRate || 22050;
       const espeakVoice = resolveEspeakVoiceForRegion(msg.region);
-      const speedScaleFactor = Math.sqrt(speed);
-      const initialLead = new Float32Array(Math.round(sr * 0.035));
-      const segments = [initialLead];
-      let totalSampleCount = initialLead.length;
+      const segments = [];
+      let totalSampleCount = 0;
       const stepTimings = [];
       const t0 = self.performance ? self.performance.now() : Date.now();
 
@@ -1926,17 +1954,20 @@ self.onmessage = async (event) => {
         }
         const step = steps[sIdx] || {};
         const stepStartSample = totalSampleCount;
-        const { segments: stepSegs, sampleCount: stepSamples } =
-          buildPhonicsStepSegments(
-            piper,
-            tts,
-            espeakVoice,
-            gender,
-            step,
-            speed,
-            sr,
-            id,
-          );
+        const {
+          segments: stepSegs,
+          sampleCount: stepSamples,
+          unitStarts,
+        } = buildPhonicsStepSegments(
+          piper,
+          tts,
+          espeakVoice,
+          gender,
+          step,
+          speed,
+          sr,
+          id,
+        );
         for (const seg of stepSegs) {
           segments.push(seg);
         }
@@ -1947,23 +1978,13 @@ self.onmessage = async (event) => {
           index: typeof step.index === "number" ? step.index : sIdx,
           startSec: Number((stepStartSample / sr).toFixed(3)),
           endSec: Number((stepEndSample / sr).toFixed(3)),
+          unitStarts: unitStarts.map((sample) => sample / sr),
         });
 
         if (sIdx < steps.length - 1) {
-          const pauseMs = Math.max(
-            260,
-            Math.min(520, Number(step.pauseAfterMs) || 380),
-          );
-          const pauseSamples = Math.max(
-            1,
-            Math.round((pauseMs / 1000 / speedScaleFactor) * sr),
-          );
+          const pauseSamples = Math.round((phonicsStepGapMs(step) / 1000) * sr);
           segments.push(new Float32Array(pauseSamples));
           totalSampleCount += pauseSamples;
-        } else {
-          const endTail = new Float32Array(Math.round(sr * 0.06));
-          segments.push(endTail);
-          totalSampleCount += endTail.length;
         }
       }
 

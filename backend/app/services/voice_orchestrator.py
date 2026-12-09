@@ -74,7 +74,7 @@ from app.services.vietnamese_phonics import (
 logger = logging.getLogger("viread.voice_orchestrator")
 
 MAX_CONTRASTIVE_KEYTERMS = 14
-PEDAGOGICAL_PHONICS_PAUSE_MIN_MS = 380
+PEDAGOGICAL_PHONICS_PAUSE_MIN_MS = 80
 PEDAGOGICAL_PHONICS_PAUSE_MAX_MS = 450
 PEDAGOGICAL_PHONICS_PAUSE_DEFAULT_MS = 420
 _PROHIBITED_ENGLISH_ELEVENLABS_VOICE_IDS: frozenset[str] = frozenset(

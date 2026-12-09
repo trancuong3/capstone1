@@ -750,10 +750,11 @@ class GoogleCloudVoiceProvider:
             pcm_chunks.append(pcm)
             cursor_samples += step_samples
 
-            pause_ms = int(step.get("pause_after_ms", 400))
-            pause_samples = int(sr * (pause_ms / 1000.0))
-            pcm_chunks.append(b"\x00\x00" * pause_samples)
-            cursor_samples += pause_samples
+            if idx < len(steps) - 1:
+                pause_ms = int(step.get("pause_after_ms", 400))
+                pause_samples = int(sr * (pause_ms / 1000.0))
+                pcm_chunks.append(b"\x00\x00" * pause_samples)
+                cursor_samples += pause_samples
 
         merged_wav = _wrap_pcm16_mono_wav(b"".join(pcm_chunks), sr)
         duration = round(cursor_samples / sr, 3)

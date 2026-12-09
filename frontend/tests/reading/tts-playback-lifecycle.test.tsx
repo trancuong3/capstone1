@@ -65,7 +65,7 @@ class AudioFixture {
   playbackRate = 1;
   preservesPitch = false;
   volume = 1;
-  src = "";
+  private source = "";
   paused = true;
   ended = false;
   onended: (() => void) | null = null;
@@ -78,6 +78,15 @@ class AudioFixture {
   pause = vi.fn(() => {
     this.paused = true;
   });
+  get src() {
+    return this.source;
+  }
+  set src(source: string) {
+    this.source = source;
+    this.currentTime = 0;
+    this.ended = false;
+    this.paused = true;
+  }
   constructor(src: string) {
     this.src = src;
     AudioFixture.instances.push(this);
@@ -474,6 +483,13 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
     const playback = result.current.playPhonicsLesson(plan, { onStepChange });
 
     const audio = await audioAt(0);
+    expect(onStepChange).not.toHaveBeenCalled();
+    audio.currentTime = 0.08;
+    act(() => audio.ontimeupdate?.());
+    expect(onStepChange).toHaveBeenLastCalledWith(0, plan.steps[0]);
+
+    audio.currentTime = 1.11;
+    act(() => audio.ontimeupdate?.());
     expect(onStepChange).toHaveBeenLastCalledWith(0, plan.steps[0]);
 
     audio.currentTime = 1.2;
@@ -1206,8 +1222,9 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
         cacheScope: "COACHING",
         onStepChange: (index) => steps.push(index),
       });
+      const freshAudio = await audioAt(1);
       for (let index = 0; index < plan.steps.length; index++) {
-        const freshAudio = await audioAt(index + 1);
+        await waitFor(() => expect(steps).toHaveLength(index + 1));
         act(() => freshAudio.finish());
       }
       await secondPlay;
@@ -1215,6 +1232,7 @@ describe("TTS lifecycle & One-Session-One-Voice guarantees", () => {
       expect(speech.synthesize.mock.calls[0][0]).toBe(plan.steps[0].spokenText);
       expect(speech.synthesize.mock.calls[1][0]).toBe(plan.steps[0].spokenText);
       expect(steps).toEqual(plan.steps.map((step) => step.index));
+      expect(AudioFixture.instances).toHaveLength(2);
     } finally {
       player.dispose();
       releaseSessionVoiceLock("android-evict-lock-test");
