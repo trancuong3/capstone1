@@ -36,6 +36,8 @@ export function installDeviceTtsFixture({
 } = {}) {
   const audio: DeviceAudio[] = [];
   class DeviceAudio {
+    private source = "";
+    private finishTimer: ReturnType<typeof setTimeout> | undefined;
     duration = durationSeconds;
     currentTime = 0;
     volume = 1;
@@ -52,20 +54,34 @@ export function installDeviceTtsFixture({
     onwaiting: (() => void) | null = null;
     onstalled: (() => void) | null = null;
 
-    constructor(public src: string) {
+    constructor(src: string) {
+      this.src = src;
       audio.push(this);
+    }
+
+    get src() {
+      return this.source;
+    }
+
+    set src(source: string) {
+      clearTimeout(this.finishTimer);
+      this.source = source;
+      this.currentTime = 0;
+      this.ended = false;
+      this.paused = true;
     }
 
     play = vi.fn(async () => {
       this.paused = false;
       if (autoFinish) {
-        setTimeout(() => {
+        this.finishTimer = setTimeout(() => {
           if (!this.paused) this.finish();
         }, 25);
       }
     });
 
     pause = vi.fn(() => {
+      clearTimeout(this.finishTimer);
       this.paused = true;
     });
 

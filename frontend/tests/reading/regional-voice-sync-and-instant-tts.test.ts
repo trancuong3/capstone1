@@ -773,7 +773,7 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     player.dispose();
   });
 
-  it("splits WASM speech at punctuation when text.length > 22 and honors phonics step.pauseAfterMs up to 650ms", async () => {
+  it("splits guide speech at punctuation and advances spelling as each WAV ends", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("Worker", StubWasmWorker);
     setCachedVoiceEngineHealth(HOSTED_UNCONFIGURED_HEALTH);
@@ -814,7 +814,7 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     await shortPunctuatedPromise;
     expect(clauseTexts).toEqual(["Chào con,", "hôm nay đọc nhé!"]);
 
-    // Verify 550ms and 800ms->650ms pauses in playPhonicsLesson
+    // The streamed WAV contains its own pedagogical gap.
     const streamSpy = vi
       .spyOn(
         wasmClient as BrowserWasmTtsClient & {
@@ -851,7 +851,9 @@ describe("regional voice sync & instant WASM TTS routing", () => {
       });
     void streamSpy;
 
-    let ended = false;
+    const audioCount = MockAudio.instances.length;
+    const onStepChange = vi.fn();
+    const onEnded = vi.fn();
     const phonicsPromise = player.playPhonicsLesson(
       {
         word: "bà",
@@ -877,20 +879,16 @@ describe("regional voice sync & instant WASM TTS routing", () => {
         ],
       } as never,
       {
-        onEnded: () => {
-          ended = true;
-        },
+        onStepChange,
+        onEnded,
       },
     );
 
-    // At 300ms (past the old 200-250ms clamp), step 0 -> step 1 pause (550ms) MUST still be waiting
-    await vi.advanceTimersByTimeAsync(300);
-    expect(ended).toBe(false);
-
-    // After another 300ms (total 600ms > 550ms), playback finishes cleanly!
-    await vi.advanceTimersByTimeAsync(350);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onEnded).toHaveBeenCalledOnce();
     await phonicsPromise;
-    expect(ended).toBe(true);
+    expect(onStepChange.mock.calls.map(([index]) => index)).toEqual([0, 1]);
+    expect(MockAudio.instances).toHaveLength(audioCount + 1);
     player.dispose();
   });
 

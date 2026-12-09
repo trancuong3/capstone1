@@ -357,7 +357,7 @@ describe("Pure Vietnamese WASM TTS prosody & worker normalization", () => {
     expect(flatCps).not.toContain(41);
   });
 
-  it("applies slow pedagogical speeds (0.80 wordSample, 0.84/0.80 phonics) and 0.26s pre-final-blend silence", async () => {
+  it("paces spelling components, blends at the selected speed, and reuses warmed units", async () => {
     const harness = createPureVietnameseWorkerHarness({
       unitSamplesCount: 2205, // 0.1s mock unit
     });
@@ -383,7 +383,7 @@ describe("Pure Vietnamese WASM TTS prosody & worker normalization", () => {
     );
     expect(harness.generateCalls[callsBeforeWord]?.speed).toBeCloseTo(0.8, 2);
 
-    // 2. Phonics stream at speed=1.0 -> non-final units 0.84, final blend 0.80, pre-blend pause 0.26s
+    // Spelling components are slightly slower than the familiar blended rhyme.
     const callsBeforePhonics = harness.generateCalls.length;
     await harness.dispatch({
       type: "synthesize_phonics_stream",
@@ -409,15 +409,17 @@ describe("Pure Vietnamese WASM TTS prosody & worker normalization", () => {
 
     const phonicsCalls = harness.generateCalls.slice(callsBeforePhonics);
     expect(phonicsCalls.map((c) => c.text)).toEqual(["ư", "ơ", "ngờ", "ương"]);
-    expect(phonicsCalls[0]?.speed).toBeCloseTo(0.84, 2);
-    expect(phonicsCalls[1]?.speed).toBeCloseTo(0.84, 2);
-    expect(phonicsCalls[2]?.speed).toBeCloseTo(0.84, 2);
-    expect(phonicsCalls[3]?.speed).toBeCloseTo(0.8, 2);
+    expect(phonicsCalls[0]?.speed).toBeCloseTo(0.92, 2);
+    expect(phonicsCalls[1]?.speed).toBeCloseTo(0.92, 2);
+    expect(phonicsCalls[2]?.speed).toBeCloseTo(0.92, 2);
+    expect(phonicsCalls[3]?.speed).toBeCloseTo(1, 2);
 
-    // Total step WAV includes 0.26s pre-final-blend silence (plus 2*0.115s gaps + 4 normalized units)
-    expect(Number(stepMsg.durationSeconds)).toBeGreaterThan(0.95);
+    const unitStarts = stepMsg.unitStarts as number[];
+    expect(unitStarts).toHaveLength(4);
+    expect(unitStarts[3] - unitStarts[2]).toBeCloseTo(0.23, 2);
+    expect(Number(stepMsg.durationSeconds)).toBeCloseTo(0.77, 2);
 
-    // 3. Warmup units share the 0.84 speed so subsequent lead_unit hits cache with 0 ONNX calls
+    // The warmup and the first component use the same speed and cache entry.
     await harness.dispatch({
       type: "warm_phonics_units",
       id: "warm_slow",

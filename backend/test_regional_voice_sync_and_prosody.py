@@ -466,7 +466,7 @@ class RegionalVoiceSyncAndProsodyTests(unittest.IsolatedAsyncioTestCase):
         unit_wav_word = _make_wav_bytes(duration_ms=140, sample_rate=16000)
 
         steps = [
-            {"id": "onset", "spoken_text": "b", "pause_after_ms": 120},       # clamped up to 380ms
+            {"id": "onset", "spoken_text": "b", "pause_after_ms": 40},        # clamped up to the minimum
             {"id": "rhyme", "spoken_text": "a", "pause_after_ms": 900},       # clamped down to 450ms
             {"id": "word", "spoken_text": "ba", "pause_after_ms": 420},
         ]
@@ -556,7 +556,7 @@ class RegionalVoiceSyncAndProsodyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(gap_0_1_ms, PEDAGOGICAL_PHONICS_PAUSE_MIN_MS)
             self.assertEqual(gap_1_2_ms, PEDAGOGICAL_PHONICS_PAUSE_MAX_MS)
 
-        # Also validate pure-Python MP3 splice assembly inserts valid 380-450ms pauses without PyAV
+        # Also validate pure-Python MP3 splice assembly respects the pause bounds.
         mp3_clip = _make_mp3_mpeg2_24k_bytes(num_frames=5)
         mp3_res = _assemble_mp3_phonics_steps(
             [
