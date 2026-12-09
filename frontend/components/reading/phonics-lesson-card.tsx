@@ -41,6 +41,7 @@ type LessonTab = "PHONICS" | "MEANING";
 export interface PhonicsLessonCardProps {
   readonly lesson: PhonicsLessonPlan;
   readonly activeStepIndex: number | null;
+  readonly activeUnitIndex?: number | null;
   readonly isAnalyzingAi?: boolean;
   readonly isPreparing?: boolean;
   readonly isPlayingPhonics?: boolean;
@@ -75,6 +76,7 @@ export interface PhonicsLessonCardProps {
 export function PhonicsLessonCard({
   lesson,
   activeStepIndex,
+  activeUnitIndex = null,
   isAnalyzingAi = false,
   isPreparing = false,
   isPlayingPhonics = false,
@@ -749,6 +751,14 @@ export function PhonicsLessonCard({
             {lesson.steps.map((step, idx) => {
               const isCurrent = activeStepIndex === idx;
               const isDone = activeStepIndex !== null && activeStepIndex > idx;
+              const displayParts =
+                isCurrent && isPlayingPhonics && activeUnitIndex !== null
+                  ? step.displayText.split(/(\s+[·+→]\s+)/u)
+                  : [];
+              const hasMatchingUnits =
+                displayParts.length > 1 &&
+                (displayParts.length + 1) / 2 ===
+                  step.spokenText.split(",").length;
               return (
                 <li
                   aria-current={isCurrent ? "step" : undefined}
@@ -784,7 +794,20 @@ export function PhonicsLessonCard({
                     dir="ltr"
                     lang="vi"
                   >
-                    {step.displayText}
+                    {hasMatchingUnits
+                      ? displayParts.map((part, partIndex) =>
+                          partIndex === activeUnitIndex! * 2 ? (
+                            <mark
+                              className="rounded-sm bg-white text-primary"
+                              key={partIndex}
+                            >
+                              {part}
+                            </mark>
+                          ) : (
+                            part
+                          ),
+                        )
+                      : step.displayText}
                   </span>
                 </li>
               );

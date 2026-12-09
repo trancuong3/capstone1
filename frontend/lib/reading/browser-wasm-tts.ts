@@ -76,6 +76,8 @@ export interface PhonicsStepTiming {
   readonly index: number;
   readonly startSec: number;
   readonly endSec: number;
+  /** Actual starts of spoken units, in seconds relative to this step. */
+  readonly unitStarts?: readonly number[];
 }
 
 export interface BrowserWasmPhonicsResult extends BrowserWasmSynthesizeResult {
@@ -90,6 +92,7 @@ export interface BrowserWasmPhonicsStepEvent {
   readonly sampleRate: number;
   readonly durationSeconds: number;
   readonly pauseAfterMs: number;
+  readonly unitStarts?: readonly number[];
   readonly synthMs: number;
   readonly gender: VoiceGender;
 }
@@ -1015,7 +1018,7 @@ export class BrowserWasmTtsClient {
     if (!caps.supported) {
       throw new Error("Browser WASM TTS is not supported on this device");
     }
-    const worker = new Worker("/workers/sherpa-tts-worker.js?v=2");
+    const worker = new Worker("/workers/sherpa-tts-worker.js?v=3");
     worker.onmessage = (event: MessageEvent) => {
       const msg = event.data as {
         type?: string;
@@ -1028,6 +1031,7 @@ export class BrowserWasmTtsClient {
         total?: number;
         sampleRate?: number;
         durationSeconds?: number;
+        unitStarts?: number[];
         synthMs?: number;
         stepTimings?: readonly PhonicsStepTiming[];
         stepIndex?: number;
@@ -1088,6 +1092,7 @@ export class BrowserWasmTtsClient {
               durationSeconds: msg.durationSeconds ?? 0,
               pauseAfterMs:
                 typeof msg.pauseAfterMs === "number" ? msg.pauseAfterMs : 380,
+              unitStarts: msg.unitStarts,
               synthMs: msg.synthMs ?? 0,
               gender: resolvedGender,
             });

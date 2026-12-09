@@ -31,6 +31,7 @@ export interface CachedPhonicsStepTimingRecord {
   readonly index: number;
   readonly start: number;
   readonly end: number;
+  readonly unitStarts?: readonly number[];
 }
 
 interface StoredTtsEntry {

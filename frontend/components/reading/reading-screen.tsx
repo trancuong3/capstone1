@@ -1416,6 +1416,10 @@ function ReadingSessionScreen({
   const [activePhonicsStepIndex, setActivePhonicsStepIndex] = useState<
     number | null
   >(null);
+  const [activePhonicsUnitIndex, setActivePhonicsUnitIndex] = useState<
+    number | null
+  >(null);
+  const phonicsAudioGenerationRef = useRef<number | null>(null);
   const [isPlayingPhonicsLesson, setIsPlayingPhonicsLesson] = useState(false);
   const [phonicsStatusHint, setPhonicsStatusHint] = useState<string | null>(
     null,
@@ -1437,6 +1441,7 @@ function ReadingSessionScreen({
     clearPhonicsAutoHideTimer();
     setActivePhonicsLesson(null);
     setActivePhonicsStepIndex(null);
+    setActivePhonicsUnitIndex(null);
     setPhonicsStatusHint(null);
   }, [clearPhonicsAutoHideTimer]);
 
@@ -1651,12 +1656,25 @@ function ReadingSessionScreen({
     [],
   );
 
-  async function handleWordClick(word: ReadingPageWordDTO): Promise<void> {
+  async function handleWordClick(
+    word: Pick<ReadingPageWordDTO, "word_id" | "text">,
+    keepPhonicsCard = false,
+  ): Promise<void> {
     if (uiStateRef.current === "tts-error") {
       setUiState("reading");
     }
-    if (activePhonicsLessonRef.current) {
-      dismissPhonicsCard();
+    if (
+      activePhonicsLessonRef.current ||
+      phonicsAudioGenerationRef.current !== null
+    ) {
+      stopAssistantAudio();
+      if (keepPhonicsCard) {
+        clearPhonicsAutoHideTimer();
+        setActivePhonicsStepIndex(null);
+        setActivePhonicsUnitIndex(null);
+      } else {
+        dismissPhonicsCard();
+      }
     }
     setCompanionBubble(null);
     setPreviewSnapshot(null);
@@ -1673,22 +1691,32 @@ function ReadingSessionScreen({
 
     // Fire word-sample TTS cache lookup / synthesis immediately in parallel
     // with microphone teardown so the audio is ready as soon as mic releases.
-    const clickedPlan = buildPhonicsLesson(word.text);
-    if (clickedPlan.supported) {
-      void speechPlayer.prefetchPhonics?.(clickedPlan, {
-        bookId: activeCacheBookId,
-        pageId: activeCachePageId,
-        pageRevisionId: activeCachePageRevisionId,
-        isPrivateBook: activeCacheIsPrivate,
-      });
+    if (!keepPhonicsCard) {
+      const clickedPlan = buildPhonicsLesson(word.text);
+      if (clickedPlan.supported) {
+        void speechPlayer.prefetchPhonics?.(clickedPlan, {
+          bookId: activeCacheBookId,
+          pageId: activeCachePageId,
+          pageRevisionId: activeCachePageRevisionId,
+          isPrivateBook: activeCacheIsPrivate,
+        });
+      }
     }
     void speechPlayer.prefetch?.(word.text, { wordSample: true });
 
     setIsReadingWord(true);
     const playbackGeneration = assistantAudioGenerationRef.current + 1;
+    if (keepPhonicsCard) phonicsAudioGenerationRef.current = playbackGeneration;
     try {
       await playAssistantAudio(
-        () => speakGuarded(word.text, { wordSample: true }),
+        async () => {
+          if (
+            keepPhonicsCard &&
+            phonicsAudioGenerationRef.current !== playbackGeneration
+          )
+            return;
+          await speakGuarded(word.text, { wordSample: true });
+        },
         false,
         true,
         "fast-playback",
@@ -1705,6 +1733,9 @@ function ReadingSessionScreen({
         console.warn("Lỗi phát âm 1 từ:", err);
       }
     } finally {
+      if (phonicsAudioGenerationRef.current === playbackGeneration) {
+        phonicsAudioGenerationRef.current = null;
+      }
       if (
         mountedRef.current &&
         playbackGeneration === assistantAudioGenerationRef.current
@@ -1726,6 +1757,20 @@ function ReadingSessionScreen({
     if (word) {
       void handleWordClick(word);
     }
+  }
+
+  function handleReadPhonicsWord(): void {
+    const wordId = activePhonicsLessonRef.current?.wordId;
+    if (!wordId) return;
+    const candidate = retryCandidatesRef.current[retryPositionRef.current];
+    if (retryModeRef.current && candidate?.wordId === wordId) {
+      void handleWordClick({ word_id: wordId, text: candidate.text }, true);
+      return;
+    }
+    const word = (pageRef.current ?? page)?.words.find(
+      (item) => item.word_id === wordId,
+    );
+    if (word) void handleWordClick(word, true);
   }
 
   const voiceStudio = useMemo(() => createVoiceStudioService(), []);
@@ -3787,6 +3832,7 @@ function ReadingSessionScreen({
   async function speakPhonicsLessonGuarded(
     lesson: SupportedPhonicsLessonPlan,
     onStep?: (stepIdx: number) => void,
+    onUnit?: (stepIdx: number, unitIdx: number) => void,
   ): Promise<void> {
     const generation = assistantAudioGenerationRef.current;
     const id = `assistant-${(assistantPlaybackSeqRef.current += 1)}`;
@@ -3798,6 +3844,7 @@ function ReadingSessionScreen({
       if (typeof speechPlayer.playPhonicsLesson === "function") {
         await speechPlayer.playPhonicsLesson(lesson, {
           onStepChange: (idx) => onStep?.(idx),
+          onUnitChange: onUnit,
         });
       } else {
         for (const step of lesson.steps) {
@@ -3981,23 +4028,10 @@ function ReadingSessionScreen({
     options?: { readonly resumeRetryAfter?: boolean },
   ): Promise<void> {
     const resumeRetryAfter = Boolean(options?.resumeRetryAfter);
-    if (listeningStopRef.current) {
-      if (!allowInterrupt) {
-        if (resumeRetryAfter && retryModeRef.current && mountedRef.current) {
-          retryProcessingRef.current = false;
-          setRetryFeedback("waiting");
-        }
-        return;
-      }
-      await Promise.race([
-        listeningStopRef.current.catch(() => undefined),
-        new Promise<void>((resolve) => {
-          window.setTimeout(resolve, 45);
-        }),
-      ]);
-      if (!mountedRef.current) return;
-    }
-    if (assistantAudioPendingRef.current && !allowInterrupt) {
+    if (
+      !allowInterrupt &&
+      (listeningStopRef.current || assistantAudioPendingRef.current)
+    ) {
       if (resumeRetryAfter && retryModeRef.current && mountedRef.current) {
         retryProcessingRef.current = false;
         setRetryFeedback("waiting");
@@ -4046,6 +4080,7 @@ function ReadingSessionScreen({
     setCompanionBubble(null);
     setActivePhonicsLesson({ wordId: target.word_id, plan });
     setActivePhonicsStepIndex(null);
+    setActivePhonicsUnitIndex(null);
     setPhonicsStatusHint(null);
     setIsAnalyzingPhonicsAi(false);
     if (resumeRetryAfter && retryModeRef.current) {
@@ -4062,8 +4097,11 @@ function ReadingSessionScreen({
     }
 
     const generation = assistantAudioGenerationRef.current + 1;
+    phonicsAudioGenerationRef.current = generation;
     const isCurrent = () =>
-      mountedRef.current && generation === assistantAudioGenerationRef.current;
+      mountedRef.current &&
+      generation === assistantAudioGenerationRef.current &&
+      generation === phonicsAudioGenerationRef.current;
     const wasListening = isListeningActiveRef.current || isMicRecording;
     const shouldResumeRetry = resumeRetryAfter || wasListening;
 
@@ -4095,7 +4133,7 @@ function ReadingSessionScreen({
                 setActivePhonicsLesson({ wordId: target.word_id, plan });
               }
             } finally {
-              if (mountedRef.current) {
+              if (isCurrent()) {
                 setIsAnalyzingPhonicsAi(false);
               }
             }
@@ -4107,24 +4145,21 @@ function ReadingSessionScreen({
             }
             return;
           }
-          const invitePrefetchTimer = window.setTimeout(() => {
-            if (isCurrent()) {
-              void speechPlayer.prefetch?.("Đến lượt con đọc nhé.", {
-                coaching: true,
-              });
-            }
-          }, 350);
-          try {
-            await speakPhonicsLessonGuarded(plan, (stepIdx) => {
-              if (isCurrent()) setActivePhonicsStepIndex(stepIdx);
-            });
-          } finally {
-            window.clearTimeout(invitePrefetchTimer);
-          }
+          await speakPhonicsLessonGuarded(
+            plan,
+            (stepIdx) => {
+              if (isCurrent()) {
+                setActivePhonicsStepIndex(stepIdx);
+                setActivePhonicsUnitIndex(null);
+              }
+            },
+            (_stepIdx, unitIdx) => {
+              if (isCurrent()) setActivePhonicsUnitIndex(unitIdx);
+            },
+          );
           if (!isCurrent()) return;
           const invite = `Giờ con đọc trọn tiếng “${plan.focusSyllable}” nhé.`;
           setPhonicsStatusHint(invite);
-          await speakGuarded("Đến lượt con đọc nhé.", { coaching: true });
         },
         true,
         false,
@@ -4184,6 +4219,10 @@ function ReadingSessionScreen({
             retryCandidatesRef.current[retryPositionRef.current];
           if (candidate && isCurrent()) await startRetryRecognition(candidate);
         }
+      }
+    } finally {
+      if (phonicsAudioGenerationRef.current === generation) {
+        phonicsAudioGenerationRef.current = null;
       }
     }
   }
@@ -6106,6 +6145,14 @@ function ReadingSessionScreen({
   }
 
   function stopAssistantAudio(): void {
+    if (phonicsAudioGenerationRef.current !== null) {
+      phonicsAudioGenerationRef.current = null;
+      setActivePhonicsStepIndex(null);
+      setActivePhonicsUnitIndex(null);
+      setIsAnalyzingPhonicsAi(false);
+      setIsPlayingPhonicsLesson(false);
+      setIsReadingWord(false);
+    }
     if (isVoicePreviewPlayingRef.current) {
       retryResumeAfterAssistantAudioRef.current = null;
       if (retryModeRef.current) {
@@ -10804,6 +10851,7 @@ function ReadingSessionScreen({
               >
                 <PhonicsLessonCard
                   activeStepIndex={activePhonicsStepIndex}
+                  activeUnitIndex={activePhonicsUnitIndex}
                   autoHideDurationMs={PHONICS_AUTO_HIDE_DELAY_MS}
                   bookId={book.id}
                   childGrade={child.grade}
@@ -10820,11 +10868,7 @@ function ReadingSessionScreen({
                   }
                   lesson={activePhonicsLesson.plan}
                   onPlayPhonics={handleSpellCurrentWord}
-                  onPlayWord={
-                    retryMode
-                      ? () => void handleReadSample()
-                      : handleReadCurrentWord
-                  }
+                  onPlayWord={handleReadPhonicsWord}
                   onStopAudio={stopAssistantAudio}
                   onUserInteract={clearPhonicsAutoHideTimer}
                   onClose={() => {
