@@ -26,6 +26,8 @@ class SourcePage:
     page_kind: str | None = None
     blocks: tuple[dict[str, Any], ...] = ()
     style_bible: dict[str, Any] | None = None
+    review_targets: tuple[str, ...] = ()
+    word_offset: int = 0
 
 
 @dataclass(frozen=True)

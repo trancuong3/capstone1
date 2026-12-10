@@ -210,6 +210,10 @@ export type ReadingUiState =
   | "stt-error"
   | "tts-error"
   | "page-turn"
+  | "finishing"
+  | "preparing-questions"
+  | "question-empty"
+  | "question-error"
   | "question"
   | "complete";
 

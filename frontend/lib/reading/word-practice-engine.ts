@@ -70,6 +70,14 @@ export const SHORT_WORD_CAPTURE_CONFIG = {
   autoRetryPauseMs: 900,
 } as const;
 
+/** Timing for retrying a misread word at the end of a reading session. */
+export const RETRY_WORD_CAPTURE_CONFIG = {
+  ...SHORT_WORD_CAPTURE_CONFIG,
+  noSpeechTimeoutMs: 3_000,
+  postSpeechSilenceMs: 850,
+  maxCaptureMs: 12_000,
+} as const;
+
 export const PHRASE_CAPTURE_CONFIG = {
   ...SHORT_WORD_CAPTURE_CONFIG,
   minCaptureMs: 1_000,

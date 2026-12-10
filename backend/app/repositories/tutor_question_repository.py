@@ -15,9 +15,11 @@ from app.models import (
     PageRevisionWord,
     ReadingSession,
     ReadingSessionPage,
+    ReadingComparisonReport,
     BookPage,
 )
 from app.repositories.book_repository import CatalogRepository
+from app.repositories.reading_comparison_repository import ReadingComparisonRepository
 
 
 class TutorQuestionRepository:
@@ -72,16 +74,36 @@ class TutorQuestionRepository:
             select(PageRevision).where(PageRevision.Id == revision_id)
         )
 
+    async def verified_source_revision(
+        self, book_id: UUID, page_id: UUID, revision_id: UUID,
+    ) -> PageRevision | None:
+        return await self.db.scalar(
+            select(PageRevision)
+            .join(BookPage, BookPage.Id == PageRevision.PageId)
+            .where(
+                PageRevision.Id == revision_id,
+                PageRevision.PageId == page_id,
+                PageRevision.VerificationStatus == "VERIFIED",
+                BookPage.BookId == book_id,
+            )
+        )
+
+    async def comparison_reports(self, session_id: UUID) -> list[ReadingComparisonReport]:
+        return await ReadingComparisonRepository(self.db).list_for_session(session_id)
+
     async def page_number(self, page_id: UUID) -> int | None:
         return await self.db.scalar(select(BookPage.PageNumber).where(BookPage.Id == page_id))
 
     async def revision_word_texts(self, revision_id: UUID) -> list[str]:
+        return [text for _, text in await self.revision_words(revision_id)]
+
+    async def revision_words(self, revision_id: UUID) -> list[tuple[UUID, str]]:
         result = await self.db.execute(
-            select(PageRevisionWord.Text)
+            select(PageRevisionWord.Id, PageRevisionWord.Text)
             .where(PageRevisionWord.PageRevisionId == revision_id)
             .order_by(PageRevisionWord.WordIndex, PageRevisionWord.Id)
         )
-        return [text for (text,) in result.all()]
+        return [(word_id, text) for word_id, text in result.all()]
 
     async def page_extractions_by_page_ids(
         self, page_ids: list[UUID]

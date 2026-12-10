@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "読書の記録をまとめています…",
     "pageProgress": "ページ {current} / {total}",
     "start": "読書セッションを開始",
     "pause": "一時停止",
@@ -356,6 +357,7 @@
     "continueReading": "再開"
   },
   "comprehension": {
+    "insufficientSource": "問題を作るための読んだ文章がまだ足りません。内容が同期されたら、もう一度試してね。",
     "heading": "一緒に答えましょう",
     "loadingAria": "質問を読み込み中",
     "loadErrorTitle": "質問の読み込みに失敗しました",

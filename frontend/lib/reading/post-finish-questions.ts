@@ -1,33 +1,46 @@
 import type { ComprehensionService } from "@/lib/api/comprehension-service";
 
-/** Generation calls an AI model, so cap how long the finish button may wait. */
-export const QUESTION_PREPARE_TIMEOUT_MS = 12_000;
+type PostFinishUiState =
+  "question" | "question-empty" | "question-error" | "complete";
 
-/**
- * Decide what the child sees after a reading session is finished.
- *
- * The comprehension step is best effort: if the service is unavailable, times
- * out or produced no question, the child goes straight to the completion screen
- * and the finished session is never affected.
- */
+/** The generation API owns the request deadline and its bounded retry. */
 export async function resolvePostFinishUiState(
   service: Pick<ComprehensionService, "prepareQuestions"> | undefined,
   sessionId: string,
-  timeoutMs: number = QUESTION_PREPARE_TIMEOUT_MS,
-): Promise<"question" | "complete"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  signal?: AbortSignal,
+): Promise<PostFinishUiState> {
+  if (!service?.prepareQuestions) return "complete";
   try {
-    if (typeof service?.prepareQuestions !== "function") return "complete";
-    const total = await Promise.race([
-      service.prepareQuestions(sessionId),
-      new Promise<number>((resolve) => {
-        timer = setTimeout(() => resolve(0), timeoutMs);
-      }),
-    ]);
-    return total > 0 ? "question" : "complete";
+    const result = await service.prepareQuestions(sessionId, signal);
+    if (result.total > 0) return "question";
+    return result.unavailableReason === "DISABLED"
+      ? "question-error"
+      : "question-empty";
   } catch {
-    return "complete";
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    return "question-error";
+  }
+}
+
+/** Resume a review on reload while leaving historical session links alone. */
+export function hasPendingReadingReview(sessionId: string): boolean {
+  try {
+    return (
+      sessionStorage.getItem(`viread:reading-review:${sessionId}`) === "pending"
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function setPendingReadingReview(
+  sessionId: string,
+  pending: boolean,
+): void {
+  try {
+    const key = `viread:reading-review:${sessionId}`;
+    if (pending) sessionStorage.setItem(key, "pending");
+    else sessionStorage.removeItem(key);
+  } catch {
+    // The current tab can complete the review even when storage is unavailable.
   }
 }

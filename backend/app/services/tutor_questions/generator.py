@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 
@@ -30,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 # Roughly one grounded, non-overlapping question per this many words read.
 WORDS_PER_QUESTION = 8
+# Leave room for database work within the client's 45-second request timeout.
+AI_GENERATION_BUDGET_SECONDS = 35
+GROQ_RESERVE_SECONDS = 10
 
 
 class TutorQuestionGenerator:
@@ -141,16 +145,32 @@ class TutorQuestionGenerator:
             if non_cooled:
                 active_providers = non_cooled
 
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + AI_GENERATION_BUDGET_SECONDS
+        gemini_deadline = deadline
+        if any(provider.name.split("-")[0] == "groq" for provider in active_providers):
+            gemini_deadline -= min(GROQ_RESERVE_SECONDS, self.config.timeout_seconds)
+
         for provider in active_providers:
             family = provider.name.split("-")[0]
             model_name = str(getattr(provider, "model", provider.name))
             if family in skip_families:
                 attempts.append(f"{provider.name}:SKIPPED_FAMILY")
                 continue
+            remaining = (gemini_deadline if family == "gemini" else deadline) - clock()
+            if remaining <= 0:
+                attempts.append(f"{provider.name}:BUDGET_EXHAUSTED")
+                continue
             try:
-                payload = await provider.generate(
-                    pages=pages, count=count, max_chars=self.config.max_source_chars
-                )
+                try:
+                    payload = await asyncio.wait_for(
+                        provider.generate(pages=pages, count=count, max_chars=self.config.max_source_chars),
+                        timeout=min(remaining, self.config.timeout_seconds),
+                    )
+                except asyncio.TimeoutError as error:
+                    raise QuestionProviderError(
+                        provider=provider.name, code="PROVIDER_TIMEOUT",
+                    ) from error
             except QuestionProviderError as error:
                 attempts.append(f"{provider.name}:{error.code}")
                 if record_telemetry:

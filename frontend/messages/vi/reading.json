@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "Đang hoàn thành buổi đọc…",
     "pageProgress": "Trang {current} / {total}",
     "start": "Bắt đầu buổi đọc",
     "pause": "Tạm dừng",
@@ -356,6 +357,7 @@
     "continueReading": "Đọc tiếp"
   },
   "comprehension": {
+    "insufficientSource": "Chưa đủ nội dung đã đọc để tạo câu hỏi. Bé hãy thử lại khi nội dung đã đồng bộ nhé.",
     "heading": "Mình cùng trả lời nhé",
     "loadingAria": "Đang tải câu hỏi",
     "loadErrorTitle": "Chưa tải được câu hỏi",

@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "جارٍ إنهاء جلسة القراءة…",
     "pageProgress": "الصفحة {current} من {total}",
     "start": "بدء جلسة القراءة",
     "pause": "إيقاف مؤقت",
@@ -356,6 +357,7 @@
     "continueReading": "استئناف"
   },
   "comprehension": {
+    "insufficientSource": "النص المقروء لا يكفي لإعداد سؤال بعد. حاول مرة أخرى بعد مزامنة المحتوى.",
     "heading": "هيا نجيب معاً",
     "loadingAria": "جارٍ تحميل الأسئلة",
     "loadErrorTitle": "تعذر تحميل الأسئلة",
