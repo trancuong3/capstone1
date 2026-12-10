@@ -331,7 +331,7 @@ describe("M4-B ReadingScreen code-splitting", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders recoverable Retry and Back/Skip UI when ComprehensionQuestion chunk rejects offline", async () => {
+  it("keeps the review retryable when the comprehension chunk fails to load", async () => {
     vi.resetModules();
     vi.doMock("@/components/reading/comprehension-question", () => {
       throw new Error("ChunkLoadError: Loading chunk failed");
@@ -359,12 +359,13 @@ describe("M4-B ReadingScreen code-splitting", () => {
       expect(
         screen.queryByLabelText("Đang chuẩn bị buổi đọc"),
       ).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Thử lại" })).toBeEnabled();
       expect(
-        screen.getByRole("button", { name: "Thử lại" }),
-      ).toBeInTheDocument();
+        screen.queryByRole("button", { name: "Bỏ qua và xem kết quả" }),
+      ).not.toBeInTheDocument();
       expect(
-        screen.getByRole("button", { name: "Bỏ qua và xem kết quả" }),
-      ).toBeInTheDocument();
+        screen.queryByRole("heading", { name: "Buổi đọc đã hoàn thành" }),
+      ).not.toBeInTheDocument();
       expect(screen.getByRole("link", { name: "Về thư viện" })).toHaveAttribute(
         "href",
         "/books",

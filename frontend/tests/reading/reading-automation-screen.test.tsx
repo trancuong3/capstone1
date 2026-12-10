@@ -1036,7 +1036,7 @@ describe("automatic reading flow on the reading screen", () => {
         prepareQuestions: ReturnType<typeof vi.fn>;
         getQuestion: ReturnType<typeof vi.fn>;
       }
-    ).prepareQuestions = vi.fn().mockResolvedValue(1);
+    ).prepareQuestions = vi.fn().mockResolvedValue({ total: 1 });
     (
       services.comprehensionService.getQuestion as ReturnType<typeof vi.fn>
     ).mockResolvedValue({

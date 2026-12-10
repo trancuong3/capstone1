@@ -1,7 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { ids, installApiFixture, readyVoiceStatus } from "./real-data-fixture";
+import {
+  ids,
+  installApiFixture,
+  PLAYWRIGHT_ORIGIN,
+  readyVoiceStatus,
+} from "./real-data-fixture";
 
 const EVIDENCE_DIR = resolve(process.cwd(), "../docs/reading/evidence");
 
@@ -46,6 +51,8 @@ function wav(): Buffer {
 
 interface AutopilotHarness {
   completeCalls: string[];
+  finishCalls: () => number;
+  generationCalls: () => number;
   compareCalls: () => number;
   retryEvents: Array<Record<string, unknown>>;
   presenceSettingsUpdates: boolean[];
@@ -67,6 +74,7 @@ async function installAutopilotSession(
     }>;
     voiceGender?: "female" | "male";
     enableQuiz?: boolean;
+    questionDelayMs?: number;
     disableMediaRecorder?: boolean;
     disableAutoMicPulse?: boolean;
     ttsDelayMs?: number;
@@ -86,6 +94,8 @@ async function installAutopilotSession(
   let failAnswerRemaining = options.failAnswerCount ?? 0;
   let presenceEnabled = false;
   const completeCalls: string[] = [];
+  let finishCalls = 0;
+  let generationCalls = 0;
   let compareCalls = 0;
   const retryEvents: Array<Record<string, unknown>> = [];
   const presenceSettingsUpdates: boolean[] = [];
@@ -133,7 +143,7 @@ async function installAutopilotSession(
   ];
 
   const corsHeaders = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers": "authorization,content-type,accept",
     "access-control-allow-methods": "GET,POST,PUT,OPTIONS",
   };
@@ -380,6 +390,7 @@ async function installAutopilotSession(
       });
     }
     if (path === base + "/finish") {
+      finishCalls += 1;
       return json(route, {
         id: ids.session,
         child_id: ids.child,
@@ -455,11 +466,17 @@ async function installAutopilotSession(
     return json(route, {}, 404);
   });
 
-  await page.route("http://127.0.0.1:8000/tutor/**", (route) => {
+  await page.route("http://127.0.0.1:8000/tutor/**", async (route) => {
     if (route.request().method() === "OPTIONS")
       return route.fulfill({ status: 204, headers: corsHeaders });
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/questions/generate")) {
+      generationCalls += 1;
+      if (options.questionDelayMs) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, options.questionDelayMs),
+        );
+      }
       const shouldQuiz =
         options.enableQuiz || options.initialState === "question";
       return json(route, {
@@ -785,6 +802,8 @@ async function installAutopilotSession(
 
   return {
     completeCalls,
+    finishCalls: () => finishCalls,
+    generationCalls: () => generationCalls,
     compareCalls: () => compareCalls,
     retryEvents,
     presenceSettingsUpdates,
@@ -1547,13 +1566,14 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     expect(await readingContainer.locator("br").count()).toBe(3);
   });
 
-  test("AUTO-READ-01: end-of-last-page auto transitions with 0 clicks to ComprehensionQuestion (fluent) or retryPrompt (misread)", async ({
+  test("AUTO-READ-01: fluent and retried reading both reach the review", async ({
     page,
   }) => {
     // Sub-flow A: fluent 2-page reading with quiz enabled -> transitions straight to ComprehensionQuestion with 0 clicks after Start
     const harnessA = await installAutopilotSession(page, {
       initialState: "ready",
       enableQuiz: true,
+      questionDelayMs: 13_000,
     });
     await page.getByRole("button", { name: "Bắt đầu đọc" }).click();
     await expect
@@ -1589,16 +1609,20 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
         window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
       ).__autopilotSpeech.say("An vui vẻ đọc");
     });
+    await expect(page.getByText("AI đang tạo câu hỏi đọc hiểu…")).toBeVisible();
     await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
-      timeout: 15_000,
+      timeout: 25_000,
     });
     expect(harnessA.completeCalls).toHaveLength(2);
     expect(harnessA.compareCalls()).toBeGreaterThanOrEqual(1);
+    expect(harnessA.finishCalls()).toBe(1);
+    expect(harnessA.generationCalls()).toBe(1);
 
     // Sub-flow B: misread/skipped word on page 1 -> end of page 2 opens retryPrompt with 0 clicks
-    await installAutopilotSession(page, {
+    const harnessB = await installAutopilotSession(page, {
       initialState: "ready",
       disableMediaRecorder: true,
+      enableQuiz: true,
     });
     await page.getByRole("button", { name: "Bắt đầu đọc" }).click();
     await expect
@@ -1635,6 +1659,24 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     await expect(
       page.getByRole("dialog", { name: "Mình đọc lại những từ này nhé?" }),
     ).toBeVisible({ timeout: 15_000 });
+    await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
+    await expect(
+      page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+    ).toBeVisible();
+    await page.evaluate(() => {
+      (
+        window as unknown as {
+          __autopilotSpeech: { say: (text: string) => void };
+        }
+      ).__autopilotSpeech.say("mèo");
+    });
+    await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
+      timeout: 15_000,
+    });
+    expect(harnessB.retryEvents).toHaveLength(1);
+    expect(harnessB.retryEvents[0].Status).toBe("CONFIRMED");
+    expect(harnessB.finishCalls()).toBe(1);
+    expect(harnessB.generationCalls()).toBe(1);
   });
 
   test("AUTO-READ-02: autoAdvance=false + voice 'sang trang', 'dừng lại' (I1 invariant: 0 mic/TTS auto-run), and 'đọc tiếp'", async ({
@@ -1766,9 +1808,10 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
   test("AUTO-RETRY-04: voice wrap-up Có/Không + no-speech recovery, Có preserves word #1 TTS, 'đánh vần'/'bỏ qua từ này', and STT 503 preserves attempts", async ({
     page,
   }) => {
-    // Part A: "Không" skips retry -> SessionComplete
-    await installAutopilotSession(page, {
+    // Part A: "Không" skips word practice and proceeds to the review.
+    const harnessA = await installAutopilotSession(page, {
       initialState: "reading",
+      enableQuiz: true,
     });
     await page
       .getByRole("button", { name: "Bé đọc với nhận diện giọng nói" })
@@ -1828,9 +1871,12 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
         window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
       ).__autopilotSpeech.say("Không");
     });
-    await expect(
-      page.getByRole("heading", { name: /Buổi đọc đã hoàn thành/i }),
-    ).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
+      timeout: 15_000,
+    });
+    expect(harnessA.finishCalls()).toBe(1);
+    expect(harnessA.generationCalls()).toBe(1);
+    expect(harnessA.retryEvents).toHaveLength(0);
 
     // Clear persistent browser TTS IndexedDB cache populated during Part A so
     // Part B exercises a fresh /voice/text-to-speech synthesis for word #1 ("mèo").
@@ -1870,6 +1916,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     // Part B: no-speech recovery + "Có" preserves word #1 TTS + "đánh vần" + STT 503 non-deduction + "bỏ qua từ này"
     const harnessB = await installAutopilotSession(page, {
       initialState: "reading",
+      enableQuiz: true,
       disableAutoMicPulse: true,
       sttResults: [{ status: 503 }],
     });
@@ -1971,8 +2018,10 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       )
       .toBeGreaterThanOrEqual(retryMicCount);
 
-    // Trigger STT 503 via VAD pulse without browser transcript -> does not deduct attempt; then "đánh vần giúp con" -> "bỏ qua từ này"
-    await page.waitForTimeout(1700);
+    // Trigger STT 503 with audible input and no browser transcript.
+    await expect(
+      page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+    ).toBeVisible();
     await page.evaluate(() => {
       (
         window as unknown as { __autopilotSpeech: { pulseVad: () => void } }

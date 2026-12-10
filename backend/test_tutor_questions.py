@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -71,6 +72,11 @@ def run(coro):
 
 
 class ValidatorTests(unittest.TestCase):
+    def test_correct_option_must_be_in_the_evidence_and_hidden_in_the_prompt(self):
+        page = make_page()
+        self.assertIsNone(validate_draft(good_item(correct_index=1), [page], "x"))
+        self.assertIsNone(validate_draft(good_item(prompt="Mèo nằm bên cửa sổ phải không?"), [page], "x"))
+
     def test_accepts_grounded_question_and_maps_word_span(self):
         page = make_page()
         draft = validate_draft(good_item(), [page], "seed")
@@ -140,8 +146,26 @@ class RuleBasedTests(unittest.TestCase):
         b = generate_rule_based([page], count=3, seed="x")
         self.assertEqual([q.prompt for q in a], [q.prompt for q in b])
 
-    def test_too_little_text_gives_no_question(self):
-        self.assertEqual(generate_rule_based([make_page(text="Mèo ngủ.")], count=3, seed="x"), [])
+    def test_short_passages_with_two_choices_still_support_a_cloze(self):
+        for text in ("Mèo ngủ.", "Gió! Mưa?", "Cá bơi."):
+            with self.subTest(text=text):
+                page = make_page(text=text)
+                question, = generate_rule_based([page], count=3, seed="x")
+                self.assertIn("____", question.prompt)
+                self.assertEqual(
+                    {normalize_text(choice) for choice in question.choices},
+                    {normalize_text(word) for word in page.tokens},
+                )
+
+    def test_empty_punctuation_or_one_distinct_word_has_no_safe_choices(self):
+        for text in ("", "… ?!", "Mèo, mèo!"):
+            self.assertEqual(generate_rule_based([make_page(text=text)], count=3, seed="x"), [])
+
+    def test_prioritizes_a_misread_word_in_long_unpunctuated_text(self):
+        page = replace(make_page(text=TEXT.replace(".", "")), review_targets=("cửa",))
+        question, = generate_rule_based([page], count=1, seed="x")
+        self.assertEqual(question.correct_answer.lower(), "cửa")
+
 
 
 def gemini_body(items):
@@ -198,6 +222,42 @@ class ProviderTests(unittest.TestCase):
 
 
 class GeneratorTests(unittest.TestCase):
+    def test_provider_timeouts_and_invalid_responses_still_produce_grounded_questions(self):
+        hosts = set()
+
+        def transport(request):
+            hosts.add(request.url.host)
+            if request.url.host == "generativelanguage.googleapis.com":
+                raise httpx.ReadTimeout("fixture timeout", request=request)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{broken"}}]})
+
+        generator = TutorQuestionGenerator(
+            TutorQuestionConfig(gemini_api_key="test-gemini", groq_api_key="test-groq"),
+            transport=httpx.MockTransport(transport),
+        )
+        page = make_page(text="Mèo ngủ.")
+        result = run(generator.generate([page], seed="timeout"))
+        self.assertEqual(result.source, "RULE_BASED")
+        self.assertEqual(len(result.questions), 1)
+        self.assertEqual(hosts, {"generativelanguage.googleapis.com", "api.groq.com"})
+        self.assertTrue(any("PROVIDER_TIMEOUT" in attempt for attempt in result.attempts))
+        self.assertTrue(any("INVALID_RESPONSE" in attempt for attempt in result.attempts))
+
+    def test_overall_provider_budget_stops_a_slow_model_and_runs_rules(self):
+        async def slow_model(**_kwargs):
+            await asyncio.sleep(1)
+            return {"questions": [good_item()]}
+
+        generator = TutorQuestionGenerator(
+            TutorQuestionConfig(),
+            providers=[SimpleNamespace(name="gemini-primary", generate=slow_model)],
+        )
+        with patch("app.services.tutor_questions.generator.AI_GENERATION_BUDGET_SECONDS", 0.01):
+            result = run(generator.generate([make_page()], seed="budget"))
+        self.assertEqual(result.source, "RULE_BASED")
+        self.assertGreater(len(result.questions), 0)
+        self.assertIn("gemini-primary:PROVIDER_TIMEOUT", result.attempts)
+
     def config(self, **overrides):
         values = dict(gemini_api_key="g", groq_api_key="q")
         values.update(overrides)
@@ -330,7 +390,7 @@ class FakeRepository:
 
     def __init__(self, state="COMPLETED", owner=PARENT_ID):
         self.session = SimpleNamespace(
-            Id=uuid4(), State=state, SelectedPageId=None, SelectedPageRevisionId=None
+            Id=uuid4(), BookId=uuid4(), State=state, SelectedPageId=None, SelectedPageRevisionId=None
         )
         self.owner = owner
         self.page = make_page()
@@ -341,6 +401,8 @@ class FakeRepository:
             )
         ]
         self.question_rows = []
+        self.reports = []
+        self.word_ids = [uuid4() for _ in self.page.tokens]
         self.answer_rows = []
         self.commits = 0
         self.releases = 0
@@ -355,13 +417,24 @@ class FakeRepository:
         return self.rows
 
     async def revision(self, revision_id):
-        return SimpleNamespace(VerifiedText=TEXT)
+        return SimpleNamespace(VerifiedText=self.page.text)
+
+    async def verified_source_revision(self, book_id, page_id, revision_id):
+        if (book_id, page_id, revision_id) == (self.session.BookId, self.page.page_id, self.page.revision_id):
+            return await self.revision(revision_id)
+        return None
+
+    async def comparison_reports(self, session_id):
+        return self.reports
 
     async def page_number(self, page_id):
         return 1
 
     async def revision_word_texts(self, revision_id):
         return list(self.page.tokens)
+
+    async def revision_words(self, revision_id):
+        return list(zip(self.word_ids, self.page.tokens))
 
     async def questions(self, session_id):
         return list(self.question_rows)
@@ -434,7 +507,64 @@ class ServiceTests(unittest.TestCase):
         repo = FakeRepository()
         result = run(make_service(repo, enabled=False).generate_for_session(repo.session.Id, PARENT_ID))
         self.assertEqual((result.total, result.created), (0, False))
+        self.assertEqual(result.unavailable_reason, "DISABLED")
         self.assertEqual(repo.question_rows, [])
+
+    def test_opened_but_unread_page_is_insufficient_and_can_be_retried(self):
+        repo = FakeRepository()
+        repo.rows[0].Status = "IN_PROGRESS"
+        service = make_service(repo)
+        empty = run(service.generate_for_session(repo.session.Id, PARENT_ID))
+        self.assertEqual(empty.unavailable_reason, "INSUFFICIENT_SOURCE")
+        self.assertEqual(repo.commits, 0)
+        repo.rows[0].Status = "COMPLETED"
+        ready = run(service.generate_for_session(repo.session.Id, PARENT_ID))
+        self.assertGreater(ready.total, 0)
+
+    def test_review_uses_saved_partial_page_even_after_retry_navigation(self):
+        repo = FakeRepository()
+        repo.rows[0].Status = "PENDING"
+        touched = [2, 3, 4, 5]
+        repo.reports.append(SimpleNamespace(
+            PageId=repo.page.page_id,
+            PageRevisionId=repo.page.revision_id,
+            Transcript="có một chút mèo",
+            Summary={"initial_assessment": [
+                {"word_id": str(repo.word_ids[index]), "status": "MISPRONUNCIATION" if index == 4 else "CORRECT"}
+                for index in touched
+            ]},
+            Alignment=[],
+        ))
+        repo.rows.append(SimpleNamespace(
+            PageId=uuid4(), PageRevisionId=uuid4(), PageNumber=2, Status="COMPLETED",
+        ))
+        session_id = repo.session.Id
+        result = run(make_service(repo).generate_for_session(session_id, PARENT_ID))
+        self.assertEqual(result.total, 1)
+        question, = repo.question_rows
+        self.assertEqual(question.ExpectedAnswer, "chú")
+        self.assertEqual(question.PageRevisionId, repo.page.revision_id)
+        self.assertEqual(question.SourceSpan["start_word_index"], 2)
+        self.assertEqual(question.SourceSpan["end_word_index_exclusive"], 6)
+
+    def test_idempotency_rechecks_a_committed_set_after_another_request_generates(self):
+        repo = FakeRepository()
+        service = make_service(repo)
+        generate = service.generator.generate
+
+        async def concurrent_generation(pages, *, seed):
+            result = await generate(pages, seed=seed)
+            if not repo.question_rows:
+                service.generator.generate = generate
+                await service.generate_for_session(repo.session.Id, PARENT_ID)
+            return result
+
+        service.generator.generate = concurrent_generation
+        raced = run(service.generate_for_session(repo.session.Id, PARENT_ID))
+        self.assertFalse(raced.created)
+        self.assertGreater(raced.total, 0)
+        self.assertEqual(repo.commits, 1)
+        self.assertEqual(len(repo.question_rows), raced.total)
 
     def test_question_flow_grades_on_the_server_and_never_leaks_the_answer(self):
         repo = FakeRepository()

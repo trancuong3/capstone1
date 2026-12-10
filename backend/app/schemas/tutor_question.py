@@ -41,6 +41,7 @@ class TutorQuestionSetRead(BaseModel):
     total: int = Field(ge=0)
     source: Literal["AI", "RULE_BASED"] | None = None
     created: bool
+    unavailable_reason: Literal["DISABLED", "INSUFFICIENT_SOURCE"] | None = None
 
 
 class TutorNextQuestionRead(BaseModel):

@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "正在完成本次閱讀…",
     "pageProgress": "第 {current} / {total} 頁",
     "start": "開始閱讀",
     "pause": "暫停",
@@ -356,6 +357,7 @@
     "continueReading": "繼續閱讀"
   },
   "comprehension": {
+    "insufficientSource": "已讀內容還不夠出題。等內容同步後再試一次吧。",
     "heading": "我們一起回答吧",
     "loadingAria": "正在載入問題",
     "loadErrorTitle": "無法載入問題",

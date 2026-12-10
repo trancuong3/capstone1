@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "מסיימים את מפגש הקריאה…",
     "pageProgress": "עמוד {current} מתוך {total}",
     "start": "התחל סلسלת קריאה",
     "pause": "השהה",
@@ -356,6 +357,7 @@
     "continueReading": "המשך"
   },
   "comprehension": {
+    "insufficientSource": "אין עדיין מספיק טקסט שנקרא כדי להכין שאלה. כדאי לנסות שוב לאחר סנכרון התוכן.",
     "heading": "בואו נענה יחד",
     "loadingAria": "טוען שאלות",
     "loadErrorTitle": "טעינת השאלות נכשלה",

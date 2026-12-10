@@ -1,10 +1,14 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReadingScreen } from "@/components/reading/reading-screen";
 import type { ReadingServices } from "@/hooks/use-reading-services";
 import { resetBrowserWasmSttForTests } from "@/lib/reading/browser-wasm-stt";
 import { encodeFloat32ToWav16kBlob } from "@/lib/reading/local-segment-speech-recognition";
+import {
+  resetAndroidNativeSpeechBridgeForTests,
+  type ViReadNativeSpeechPort,
+} from "@/lib/reading/native-speech-bridge";
 import {
   resetVoiceEngineStatus,
   setCachedVoiceEngineHealth,
@@ -136,6 +140,62 @@ const tutorAction: TutorAction = {
 
 describe("ReadingScreen short-word 'có' retry state synchronization", () => {
   let services: ReadingServices;
+  const stopMic = { name: "Dừng nhận diện giọng nói" };
+  const silentQuality = {
+    status: "SILENCE",
+    durationMs: 0,
+    speechDurationMs: 0,
+    silenceDurationMs: 0,
+    rms: 0,
+    peak: 0,
+    noiseFloor: 0.002,
+    clipped: false,
+    isSpeaking: false,
+  };
+
+  function renderReading() {
+    return render(
+      <ReadingScreen
+        initialUiState="ready"
+        reconnectMode="recover"
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+  }
+
+  async function acceptRetry() {
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Đồng ý, đọc lại" }));
+  }
+
+  async function tick(ms: number) {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+  }
+
+  async function startTimedRecorder() {
+    vi.stubGlobal("SpeechRecognition", undefined);
+    vi.stubGlobal("webkitSpeechRecognition", undefined);
+    speechRecorderMock.getQuality.mockReturnValue(silentQuality);
+    let recorderReady: () => void = () => {};
+    speechRecorderMock.start.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          recorderReady = resolve;
+        }),
+    );
+    const view = renderReading();
+    await acceptRetry();
+    await waitFor(() =>
+      expect(speechRecorderMock.start).toHaveBeenCalledOnce(),
+    );
+    vi.useFakeTimers();
+    await tick(3_500);
+    expect(screen.queryByRole("button", stopMic)).not.toBeInTheDocument();
+    await act(async () => recorderReady());
+    expect(screen.getByRole("button", stopMic)).toBeInTheDocument();
+    return view;
+  }
 
   beforeEach(() => {
     previousSpeechRecognition = Object.getOwnPropertyDescriptor(
@@ -333,6 +393,9 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    window.sessionStorage.clear();
+    resetAndroidNativeSpeechBridgeForTests();
     resetBrowserWasmSttForTests();
     resetVoiceEngineStatus();
     vi.restoreAllMocks();
@@ -346,6 +409,246 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
     } else {
       Reflect.deleteProperty(window, "SpeechRecognition");
     }
+  });
+
+  it("releases a silent MediaRecorder at 3000 ms and gives the next attempt a fresh timer", async () => {
+    const view = await startTimedRecorder();
+    speechRecorderMock.cancel.mockClear();
+    await tick(2_000);
+    expect(screen.getByRole("button", stopMic)).toBeInTheDocument();
+    await tick(999);
+    expect(speechRecorderMock.cancel).not.toHaveBeenCalled();
+    await tick(1);
+    expect(screen.queryByRole("button", stopMic)).not.toBeInTheDocument();
+    expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
+      retainStream: false,
+    });
+    expect(speechRecorderMock.stop).not.toHaveBeenCalled();
+    expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+    expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+
+    await tick(500);
+    expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+    await tick(2_999);
+    expect(screen.getByRole("button", stopMic)).toBeInTheDocument();
+    view.unmount();
+    expect(speechRecorderMock.cancel).toHaveBeenLastCalledWith();
+    await tick(1_000);
+    expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([1_000, 2_900])(
+    "keeps VAD speech starting at %i ms through the deadline and a short pause",
+    async (startAt) => {
+      await startTimedRecorder();
+      await tick(startAt);
+      speechRecorderMock.getIsSpeaking.mockReturnValue(true);
+      const voicedQuality = {
+        ...silentQuality,
+        status: "SPEECH_DETECTED",
+        speechDurationMs: 450,
+        peak: 0.1,
+        rms: 0.04,
+      };
+      speechRecorderMock.getQuality.mockReturnValue(voicedQuality);
+      await tick(3_300 - startAt);
+      expect(speechRecorderMock.stop).not.toHaveBeenCalled();
+
+      speechRecorderMock.getIsSpeaking.mockReturnValue(false);
+      speechRecorderMock.getQuality.mockReturnValue({
+        ...voicedQuality,
+        rms: 0,
+      });
+      await tick(450);
+      expect(speechRecorderMock.stop).not.toHaveBeenCalled();
+      speechRecorderMock.getIsSpeaking.mockReturnValue(true);
+      await tick(200);
+      speechRecorderMock.getIsSpeaking.mockReturnValue(false);
+      speechServiceMock.transcribe.mockResolvedValueOnce({
+        text: "có",
+        language_code: "vie",
+        words: [{ text: "có", start: 0, end: 0.8, logprob: -0.04 }],
+      });
+      await tick(960);
+      expect(speechRecorderMock.stop).toHaveBeenCalledOnce();
+      expect(
+        services.readingService.createRetryEvent,
+      ).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          wordId: coWord.word_id,
+          status: "CONFIRMED",
+        }),
+      );
+    },
+  );
+
+  it("keeps the browser deadline when SpeechRecognition ends and restarts early", async () => {
+    class EarlyEndingRecognition {
+      static instances: EarlyEndingRecognition[] = [];
+      onaudiostart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      start = vi.fn();
+      stop = vi.fn();
+      abort = vi.fn();
+
+      constructor() {
+        EarlyEndingRecognition.instances.push(this);
+      }
+    }
+    vi.stubGlobal("SpeechRecognition", EarlyEndingRecognition);
+    speechRecorderMock.start.mockRejectedValue(
+      new Error("MediaRecorder unavailable"),
+    );
+    renderReading();
+    await acceptRetry();
+    await waitFor(() =>
+      expect(EarlyEndingRecognition.instances).toHaveLength(1),
+    );
+    const recognition = EarlyEndingRecognition.instances[0];
+    vi.useFakeTimers();
+    await tick(4_000);
+    expect(recognition.abort).not.toHaveBeenCalled();
+    act(() => recognition.onaudiostart?.());
+    await tick(2_000);
+    act(() => {
+      recognition.onend?.();
+      recognition.onend?.();
+    });
+    await tick(999);
+    expect(recognition.start).toHaveBeenCalledTimes(2);
+    expect(recognition.abort).not.toHaveBeenCalled();
+    await tick(1);
+    expect(recognition.abort).toHaveBeenCalledOnce();
+    expect(EarlyEndingRecognition.instances).toHaveLength(1);
+    expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
+    expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+  });
+
+  it("starts Android's clock at stt_ready and keeps listening after a late native onset", async () => {
+    const commands: Array<Record<string, unknown>> = [];
+    const port: ViReadNativeSpeechPort = {
+      onmessage: null,
+      postMessage(raw) {
+        commands.push(JSON.parse(raw) as Record<string, unknown>);
+      },
+    };
+    vi.stubGlobal("ViReadNativeSpeech", port);
+    renderReading();
+    await acceptRetry();
+    await waitFor(() =>
+      expect(commands.some((item) => item.action === "startStt")).toBe(true),
+    );
+    const { requestId } = commands.find((item) => item.action === "startStt")!;
+    const emit = (type: string, fields = {}) =>
+      act(() => {
+        port.onmessage?.({
+          data: JSON.stringify({ type, requestId, ...fields }),
+        });
+      });
+    vi.useFakeTimers();
+    await tick(4_000);
+    expect(screen.queryByRole("button", stopMic)).not.toBeInTheDocument();
+    emit("stt_ready");
+    await tick(2_900);
+    emit("stt_onset");
+    await tick(1_200);
+    expect(screen.getByRole("button", stopMic)).toBeInTheDocument();
+    expect(
+      commands.filter(
+        (item) => item.action === "cancelStt" || item.action === "stopStt",
+      ),
+    ).toHaveLength(0);
+    emit("stt_final", { transcript: "có" });
+    emit("stt_end");
+    await tick(0);
+    expect(
+      services.readingService.createRetryEvent,
+    ).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ wordId: coWord.word_id, status: "CONFIRMED" }),
+    );
+    expect(speechRecorderMock.prepare).not.toHaveBeenCalled();
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+  });
+
+  it("finishes after multiple retries and opens review once preparation can recover", async () => {
+    const secondWord = flowerPage.words[3];
+    const practice = vi.mocked(services.readingService.getPracticeState!);
+    const originalPractice = await practice(TEST_SESSION_ID);
+    practice.mockClear().mockResolvedValue({
+      ...originalPractice,
+      pages: originalPractice.pages.map((saved) => ({
+        ...saved,
+        initial_assessment: saved.initial_assessment.map((word) => ({
+          ...word,
+          status:
+            word.word_id === secondWord.word_id
+              ? "MISPRONUNCIATION"
+              : word.status,
+        })),
+      })),
+    });
+    const prepareQuestions = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Generation unavailable"))
+      .mockResolvedValueOnce({
+        total: 0,
+        unavailableReason: "INSUFFICIENT_SOURCE",
+      })
+      .mockResolvedValueOnce({ total: 1 });
+    services.comprehensionService.prepareQuestions = prepareQuestions;
+    vi.mocked(services.comprehensionService.getQuestion).mockResolvedValue({
+      question: {
+        id: coWord.word_id,
+        type: "CLOZE",
+        prompt: "Bé có một bông ____.",
+        page_revision_id: REV_ID,
+        source_span: {
+          start_word_index: 0,
+          end_word_index_exclusive: 5,
+          sentence_index: null,
+        },
+        difficulty: 1,
+        answered: false,
+      },
+      progress_label: "Câu 1/1",
+      choices: [
+        { id: "A", label: "hoa", value: "hoa" },
+        { id: "B", label: "bông", value: "bông" },
+      ],
+      position: 1,
+      total: 1,
+    });
+    const user = userEvent.setup();
+    renderReading();
+    await acceptRetry();
+    for (const word of [coWord, secondWord]) {
+      speechServiceMock.transcribe.mockResolvedValueOnce({
+        text: word.text,
+        language_code: "vie",
+        words: [{ text: word.text, start: 0, end: 0.4, logprob: -0.04 }],
+      });
+      await user.click(await screen.findByRole("button", stopMic));
+      await waitFor(() =>
+        expect(services.readingService.createRetryEvent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            wordId: word.word_id,
+            status: "CONFIRMED",
+          }),
+        ),
+      );
+    }
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Bé có thể thử lại",
+    );
+    await user.click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(
+      await screen.findByText(/Chưa đủ nội dung đã đọc/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(await screen.findByText("Bé có một bông ____.")).toBeInTheDocument();
+    expect(services.readingService.finish).toHaveBeenCalledOnce();
+    expect(services.readingService.createRetryEvent).toHaveBeenCalledTimes(2);
+    expect(prepareQuestions).toHaveBeenCalledTimes(3);
   });
 
   it("renders 'có' red -> active retry yellow -> speaks 'có' once softly -> persists CONFIRMED -> turns green", async () => {

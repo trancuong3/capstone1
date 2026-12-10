@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "Deine Leseeinheit wird abgeschlossen…",
     "pageProgress": "Seite {current} von {total}",
     "start": "Lesesitzung starten",
     "pause": "Pause",
@@ -356,6 +357,7 @@
     "continueReading": "Fortsetzen"
   },
   "comprehension": {
+    "insufficientSource": "Es gibt noch nicht genug gelesenen Text für eine Frage. Versuche es nach der Synchronisierung erneut.",
     "heading": "Lass uns gemeinsam antworten",
     "loadingAria": "Fragen werden geladen",
     "loadErrorTitle": "Fragen konnten nicht geladen werden",

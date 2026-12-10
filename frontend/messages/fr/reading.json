@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "Fin de ta séance de lecture…",
     "pageProgress": "Page {current} / {total}",
     "start": "Démarrer la session de lecture",
     "pause": "Pause",
@@ -356,6 +357,7 @@
     "continueReading": "Reprendre"
   },
   "comprehension": {
+    "insufficientSource": "Il manque du texte lu pour préparer une question. Réessaie après la synchronisation.",
     "heading": "Répondons ensemble",
     "loadingAria": "Chargement des questions",
     "loadErrorTitle": "Échec du chargement des questions",

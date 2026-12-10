@@ -73,6 +73,8 @@ def validate_draft(raw: Any, pages: list[SourcePage], seed: str) -> DraftQuestio
         return None
     if not isinstance(choices_raw, list) or not 3 <= len(choices_raw) <= 4:
         return None
+    if not all(isinstance(choice, str) for choice in choices_raw):
+        return None
     if isinstance(correct_index, bool) or not isinstance(correct_index, int):
         return None
     if not 0 <= correct_index < len(choices_raw):
@@ -85,7 +87,7 @@ def validate_draft(raw: Any, pages: list[SourcePage], seed: str) -> DraftQuestio
         for choice in choices
     ):
         return None
-    if len(set(normalized)) != len(normalized):
+    if not all(normalized) or len(set(normalized)) != len(normalized):
         return None
     if question_type == "CLOZE" and "____" not in prompt:
         return None
@@ -94,6 +96,11 @@ def validate_draft(raw: Any, pages: list[SourcePage], seed: str) -> DraftQuestio
         evidence, pages, page_number if isinstance(page_number, int) else None
     )
     if located is None:
+        return None
+    answer = tokenize(choices[correct_index])
+    if find_subsequence(tokenize(evidence), answer) is None:
+        return None
+    if find_subsequence(tokenize(prompt), answer) is not None:
         return None
     page, start, end = located
 
@@ -106,8 +113,8 @@ def validate_draft(raw: Any, pages: list[SourcePage], seed: str) -> DraftQuestio
         difficulty=difficulty,
         page_id=page.page_id,
         revision_id=page.revision_id,
-        start_word_index=start,
-        end_word_index_exclusive=end,
+        start_word_index=page.word_offset + start,
+        end_word_index_exclusive=page.word_offset + end,
     )
 
 

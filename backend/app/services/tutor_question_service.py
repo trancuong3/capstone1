@@ -57,6 +57,19 @@ def _stored_choices(question: ComprehensionQuestion) -> list[str] | None:
     return None
 
 
+def _compared_word_indices(tokens: tuple[str, ...], alignment: Any) -> list[int]:
+    """Map alignment indices back to source word positions, including punctuation gaps."""
+    if not isinstance(alignment, list):
+        return []
+    positions = [index for index, token in enumerate(tokens) for _ in tokenize(token)]
+    return [
+        positions[index]
+        for item in alignment
+        if isinstance(item, dict) and item.get("status") in ("MATCH", "SUBSTITUTE")
+        and type(index := item.get("book_index")) is int and 0 <= index < len(positions)
+    ]
+
+
 class TutorQuestionService:
     """Business rules for AI-generated comprehension questions.
 
@@ -85,11 +98,20 @@ class TutorQuestionService:
 
     async def _source_pages(self, session: Any) -> list[SourcePage]:
         rows = await self.repository.session_page_rows(session.Id)
-        chosen = [row for row in rows if row.Status in ("COMPLETED", "IN_PROGRESS")] or rows
+        reports = {
+            (report.PageId, report.PageRevisionId): report
+            for report in reversed(await self.repository.comparison_reports(session.Id))
+            if report.Transcript.strip()
+        }
+        completed = {
+            (row.PageId, row.PageRevisionId) for row in rows if row.Status == "COMPLETED"
+        }
         refs: list[tuple[UUID, UUID, int | None]] = [
-            (row.PageId, row.PageRevisionId, row.PageNumber) for row in chosen
+            (row.PageId, row.PageRevisionId, row.PageNumber)
+            for row in rows
+            if (row.PageId, row.PageRevisionId) in completed or (row.PageId, row.PageRevisionId) in reports
         ]
-        if not refs and session.SelectedPageId and session.SelectedPageRevisionId:
+        if not rows and (session.SelectedPageId, session.SelectedPageRevisionId) in reports:
             refs.append(
                 (
                     session.SelectedPageId,
@@ -107,26 +129,49 @@ class TutorQuestionService:
             except Exception:
                 extractions_by_page = {}
 
-        style_bible: dict[str, Any] | None = None
-        bible_fn = getattr(self.repository, "book_style_bible_context", None)
-        session_book_id = getattr(session, "BookId", None)
-        if callable(bible_fn) and session_book_id is not None:
-            try:
-                style_bible = await bible_fn(session_book_id)
-            except Exception:
-                style_bible = None
-
         pages: list[SourcePage] = []
         for index, (page_id, revision_id, page_number) in enumerate(refs):
-            revision = await self.repository.revision(revision_id)
+            revision = await self.repository.verified_source_revision(
+                session.BookId, page_id, revision_id,
+            )
             if revision is None:
                 continue
-            words = await self.repository.revision_word_texts(revision_id)
-            text = (revision.VerifiedText or " ".join(words)).strip()
-            tokens = tuple(words) if words else tuple(text.split())
-            if not tokens:
+            words = await self.repository.revision_words(revision_id)
+            word_texts = tuple(word for _, word in words)
+            text = (revision.VerifiedText or "").strip() or " ".join(word_texts)
+            verified_tokens = tokenize(text)
+            if not verified_tokens:
                 continue
+            words_match = tokenize(" ".join(word_texts)) == verified_tokens
+            tokens = word_texts if words_match else tuple(text.split())
+
+            report = reports.get((page_id, revision_id))
+            summary = report.Summary if report is not None else None
+            assessment = summary.get("initial_assessment") if isinstance(summary, dict) else None
+            statuses = {
+                str(word.get("word_id")): word.get("status")
+                for word in assessment
+                if isinstance(word, dict)
+            } if isinstance(assessment, list) else {}
+            offset = 0
             page_kind, blocks_list = extractions_by_page.get(page_id, (None, []))
+            if (page_id, revision_id) not in completed:
+                # Retry navigation can send the last read page back to PENDING.
+                # Use its saved evidence, and leave the unread part out of the quiz.
+                read_indices = [
+                    i for i, (word_id, _) in enumerate(words)
+                    if statuses.get(str(word_id)) in ("CORRECT", "MISPRONUNCIATION")
+                ] if words_match else []
+                if not read_indices and report is not None:
+                    read_indices = _compared_word_indices(tokens, report.Alignment)
+                if not read_indices:
+                    continue
+                offset = min(read_indices)
+                tokens = tokens[offset : max(read_indices) + 1]
+                text = " ".join(tokens)
+                blocks_list = []
+
+            source_tokens = {normalize_text(token) for token in tokens}
             pages.append(
                 SourcePage(
                     page_id=page_id,
@@ -135,8 +180,13 @@ class TutorQuestionService:
                     text=text,
                     tokens=tokens,
                     page_kind=page_kind,
-                    blocks=tuple(blocks_list),
-                    style_bible=style_bible,
+                    blocks=tuple(blocks_list) if words_match else (),
+                    review_targets=tuple(
+                        word for word_id, word in words
+                        if statuses.get(str(word_id)) in ("MISPRONUNCIATION", "OMISSION")
+                        and normalize_text(word) in source_tokens
+                    ),
+                    word_offset=offset,
                 )
             )
         return pages
@@ -187,18 +237,13 @@ class TutorQuestionService:
         if not self.config.enabled:
             await self.repository.release()
             return TutorQuestionSetRead(
-                session_id=session_id, total=0, source=None, created=False
+                session_id=session_id, total=0, created=False, unavailable_reason="DISABLED",
             )
 
         pages = await self._source_pages(session)
         # Release the read transaction before the slow network call.
         await self.repository.release()
         result = await self.generator.generate(pages, seed=str(session_id))
-        if not result.questions:
-            return TutorQuestionSetRead(
-                session_id=session_id, total=0, source=None, created=False
-            )
-
         # Re-check under a row lock: a concurrent request may have won the race.
         locked = await self.repository.owned_session_for_update(session_id, actor_id)
         if locked is None:
@@ -218,6 +263,11 @@ class TutorQuestionService:
             )
             await self.repository.release()
             return response
+        if not result.questions:
+            await self.repository.release()
+            return TutorQuestionSetRead(
+                session_id=session_id, total=0, created=False, unavailable_reason="INSUFFICIENT_SOURCE",
+            )
 
         base = datetime.now(timezone.utc)
         rows: list[ComprehensionQuestion] = []

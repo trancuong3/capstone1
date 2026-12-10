@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "읽기 활동을 마무리하고 있어요…",
     "pageProgress": "{current} / {total} 페이지",
     "start": "읽기 세션 시작",
     "pause": "일시 정지",
@@ -356,6 +357,7 @@
     "continueReading": "이어 읽기"
   },
   "comprehension": {
+    "insufficientSource": "문제를 만들 만큼 읽은 내용이 아직 없어요. 내용이 동기화된 뒤 다시 시도해 보세요.",
     "heading": "함께 대답해 봐요",
     "loadingAria": "질문 불러오는 중",
     "loadErrorTitle": "질문을 불러오지 못했습니다",

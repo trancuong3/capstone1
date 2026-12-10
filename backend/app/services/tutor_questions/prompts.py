@@ -64,6 +64,7 @@ def user_prompt(pages: list[SourcePage], *, count: int, max_chars: int) -> str:
     bible_note = _style_bible_hint(pages)
     return (
         f"Hãy tạo đúng {count} câu hỏi đọc hiểu, mỗi câu hỏi một ý khác nhau (nếu văn bản quá ngắn thì tạo ít hơn nhưng tối thiểu 1).\n"
+        "Ưu tiên từ được đánh dấu cần ôn nếu có đủ ngữ cảnh. Đáp án đúng phải xuất hiện nguyên văn trong evidence.\n"
         f"{genre_note}"
         f"{bible_note}"
         "<van_ban>\n"
@@ -82,7 +83,11 @@ def source_text(pages: list[SourcePage], *, max_chars: int) -> str:
             break
         text = page.text.strip()[:budget]
         kind_tag = f" | Loại trang: {page.page_kind}" if page.page_kind else ""
-        parts.append(f"[Trang {page.page_number}{kind_tag}]\n{text}")
+        targets = list(dict.fromkeys(
+            target for target in page.review_targets if target.strip() and target in text
+        ))[:4]
+        review_tag = f" | Từ cần ôn: {', '.join(targets)}" if targets else ""
+        parts.append(f"[Trang {page.page_number}{kind_tag}{review_tag}]\n{text}")
         budget -= len(text)
     return "\n\n".join(parts)
 

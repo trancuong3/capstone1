@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  completeReadingReview,
   installReadingExperience,
   readingWords,
 } from "./reading-experience-fixture";
@@ -48,6 +49,7 @@ test("A new first pass persists the original error before native retry self-corr
   expect(assessment[2].status).toBe("CORRECT");
   const frozen = structuredClone(initial);
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
+  await completeReadingReview(page);
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 25000,
   });

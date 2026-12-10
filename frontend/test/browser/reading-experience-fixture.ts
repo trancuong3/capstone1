@@ -10,6 +10,27 @@ export const readingWords = ["Bé", "mèo", "đọc"].map((text, index) => ({
   line_index: 0,
 }));
 
+const reviewPrompt = "Bé ____ đọc";
+const reviewAnswer = "mèo";
+const reviewChoices = [
+  { id: "A", label: "chó", value: "chó" },
+  { id: "B", label: reviewAnswer, value: reviewAnswer },
+  { id: "C", label: "gà", value: "gà" },
+];
+
+export async function completeReadingReview(page: Page) {
+  await expect(page.getByText(reviewPrompt, { exact: true })).toBeVisible({
+    timeout: 25_000,
+  });
+  await page
+    .getByRole("button", { name: "Tạm dừng nghe", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: `B ${reviewAnswer}`, exact: true })
+    .click();
+  await page.getByRole("button", { name: "Hoàn thành", exact: true }).click();
+}
+
 function wav(): Buffer {
   const audio = Buffer.alloc(44 + 6400);
   audio.write("RIFF");
@@ -45,12 +66,17 @@ export async function installReadingExperience(
 ) {
   const api = await installApiFixture(page);
   let finished = false;
+  let reviewPrepared = false;
+  let reviewAnswered = false;
+  let reviewSolved = false;
   let initial = options.restored ?? false;
   const events: Record<string, unknown>[] = [];
   const receivedEvents: Record<string, unknown>[] = [];
   const comparisons: Record<string, unknown>[] = [];
   const unexpected: string[] = [];
   const base = `/reading/sessions/${ids.session}`;
+  const reviewBase = `/tutor/sessions/${ids.session}/questions`;
+  const reviewQuestionId = "82000000-0000-4000-8000-000000000001";
   const now = "2026-11-11T00:00:00Z";
   let initialAssessment = readingWords.map((word) => ({
     ...word,
@@ -380,18 +406,70 @@ export async function installReadingExperience(
     return respond(route, {}, 404);
   });
   await page.route("http://127.0.0.1:8000/tutor/**", (route) => {
-    const path = new URL(route.request().url()).pathname;
+    const req = route.request();
+    const method = req.method();
+    const path = new URL(req.url()).pathname;
+    if (method === "OPTIONS") return route.fulfill({ status: 204, headers });
     if (
       path.startsWith("/tutor/children/") &&
       path.endsWith("/progress-assessment")
     )
       return route.fallback();
-    return respond(route, {
-      session_id: ids.session,
-      total: 0,
-      source: null,
-      created: false,
-    });
+    if (method === "POST" && path === reviewBase + "/generate" && finished) {
+      const created = !reviewPrepared;
+      reviewPrepared = true;
+      return respond(route, {
+        session_id: ids.session,
+        total: 1,
+        source: "RULE_BASED",
+        created,
+      });
+    }
+    if (method === "GET" && path === reviewBase + "/next" && reviewPrepared) {
+      return respond(route, {
+        question: reviewSolved
+          ? null
+          : {
+              id: reviewQuestionId,
+              type: "CLOZE",
+              prompt: reviewPrompt,
+              page_revision_id: ids.revision,
+              source_span: {
+                start_word_index: 0,
+                end_word_index_exclusive: readingWords.length,
+                sentence_index: 0,
+              },
+              difficulty: 1,
+              answered: reviewAnswered,
+            },
+        choices: reviewSolved ? [] : reviewChoices,
+        progress_label: reviewSolved ? "Hoàn thành 1/1" : "Câu 1/1",
+        position: 1,
+        total: 1,
+        completed: reviewSolved,
+      });
+    }
+    if (
+      method === "POST" &&
+      path === `${reviewBase}/${reviewQuestionId}/answer` &&
+      reviewPrepared
+    ) {
+      const { answer } = req.postDataJSON() as { answer: string };
+      const isCorrect = answer === reviewAnswer;
+      reviewAnswered = true;
+      reviewSolved ||= isCorrect;
+      return respond(route, {
+        answer_id: "82000000-0000-4000-8000-000000000002",
+        question_id: reviewQuestionId,
+        submitted_answer: answer,
+        is_correct: isCorrect,
+        score: isCorrect ? 1 : 0,
+        feedback_code: isCorrect ? "CORRECT" : "TRY_AGAIN",
+        correct_answer: reviewAnswer,
+      });
+    }
+    unexpected.push(`${method} ${path}`);
+    return respond(route, {}, 404);
   });
   await page.addInitScript(
     ({ deny, silent }) => {

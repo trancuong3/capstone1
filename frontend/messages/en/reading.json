@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "Finishing your reading session…",
     "pageProgress": "Page {current} of {total}",
     "start": "Start reading session",
     "pause": "Pause",
@@ -356,6 +357,7 @@
     "continueReading": "Resume"
   },
   "comprehension": {
+    "insufficientSource": "There is not enough reading text to make a question yet. Try again after the content syncs.",
     "heading": "Let's answer together",
     "loadingAria": "Loading questions",
     "loadErrorTitle": "Questions failed to load",

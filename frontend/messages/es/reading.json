@@ -1,5 +1,6 @@
 {
   "session": {
+    "finishing": "Terminando tu sesión de lectura…",
     "pageProgress": "Página {current} de {total}",
     "start": "Iniciar sesión de lectura",
     "pause": "Pausar",
@@ -356,6 +357,7 @@
     "continueReading": "Reanudar"
   },
   "comprehension": {
+    "insufficientSource": "Aún no hay suficiente texto leído para preparar una pregunta. Inténtalo de nuevo después de la sincronización.",
     "heading": "Respondamos juntos",
     "loadingAria": "Cargando preguntas",
     "loadErrorTitle": "No se pudieron cargar las preguntas",

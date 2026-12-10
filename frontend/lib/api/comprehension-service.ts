@@ -2,10 +2,32 @@ import type {
   ComprehensionAnswerResultDTO,
   ComprehensionQuestionViewModelUI,
 } from "@/types/reading";
+import { ServiceError } from "@/lib/api/service-error";
+
+export interface ComprehensionPreparation {
+  total: number;
+  unavailableReason?: "DISABLED" | "INSUFFICIENT_SOURCE" | null;
+}
+
+/** The server confirmed that a persisted review has already been answered. */
+export class ComprehensionCompletedError extends ServiceError {
+  constructor() {
+    super({
+      code: "RESOURCE_NOT_FOUND",
+      message: "Bé đã trả lời hết các câu hỏi.",
+      status: 404,
+      request_id: "",
+      retryable: false,
+    });
+  }
+}
 
 export interface ComprehensionService {
   /** Creates the AI tutor questions for a finished session; resolves to the count. */
-  prepareQuestions?(sessionId: string): Promise<number>;
+  prepareQuestions?(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<ComprehensionPreparation>;
   getQuestion(sessionId: string): Promise<ComprehensionQuestionViewModelUI>;
   submitAnswer(
     sessionId: string,

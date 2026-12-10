@@ -29,7 +29,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -71,7 +74,7 @@ describe("AI tutor question service", () => {
 
     await expect(
       createComprehensionService().prepareQuestions?.(SESSION_ID),
-    ).resolves.toBe(3);
+    ).resolves.toMatchObject({ total: 3 });
 
     expect(fetchMock).toHaveBeenCalledWith(
       `http://127.0.0.1:8000/tutor/sessions/${SESSION_ID}/questions/generate`,
@@ -82,6 +85,43 @@ describe("AI tutor question service", () => {
       string
     >;
     expect(headers.Authorization).toBe("Bearer isolated-test-token");
+  });
+
+  it.each([500, 503])(
+    "retries a transient HTTP %i once and reads the existing set",
+    async (status) => {
+      vi.useFakeTimers();
+      fetchMock
+        .mockResolvedValueOnce(json({ detail: "Temporary failure" }, status))
+        .mockResolvedValueOnce(
+          json({
+            session_id: SESSION_ID,
+            total: 2,
+            source: "RULE_BASED",
+            created: false,
+          }),
+        );
+
+      const result =
+        createComprehensionService().prepareQuestions?.(SESSION_ID);
+      await vi.advanceTimersByTimeAsync(1_199);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject({ total: 2 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(fetchMock.mock.calls[1]?.[0]);
+    },
+  );
+
+  it("does not loop on a persistent failure", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(() => Promise.resolve(json({}, 500)));
+    const result = expect(
+      createComprehensionService().prepareQuestions?.(SESSION_ID),
+    ).rejects.toMatchObject({ status: 500 });
+    await vi.advanceTimersByTimeAsync(1_200);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("maps the next question and progress without any expected answer", async () => {

@@ -86,6 +86,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
     message: string;
   } | null>(null);
   const mountedRef = useRef(true);
+  const bookRequestIdRef = useRef(0);
   const requestIdRef = useRef(0);
   const fetchBookOcrJobs = useCallback(async () => {
     if (typeof pages.listOcrJobs !== "function") return [];
@@ -97,6 +98,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
   }, [bookId, pages]);
   const load = useCallback(
     async (options?: { resetPage?: boolean }) => {
+      const bookRequestId = ++bookRequestIdRef.current;
       const requestId = ++requestIdRef.current;
       if (options?.resetPage) setPageNumber(1);
       setError(null);
@@ -112,7 +114,8 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
         const jobsPromise = fetchBookOcrJobs();
 
         const nextBook = await bookPromise;
-        if (requestId !== requestIdRef.current) return;
+        // The OCR worker can refresh pages while the book request is pending.
+        if (bookRequestId !== bookRequestIdRef.current) return;
         setBook(nextBook);
 
         const [pagesOutcome, nextJobs] = await Promise.all([
@@ -140,7 +143,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
         setPageNumber((current) => Math.min(current, maxPage));
         setItems(nextPages);
       } catch (cause) {
-        if (requestId !== requestIdRef.current) return;
+        if (bookRequestId !== bookRequestIdRef.current) return;
         setError(
           isServiceError(cause) && cause.code === "RESOURCE_NOT_FOUND"
             ? "not-found"
@@ -336,6 +339,7 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
     return () => {
       mountedRef.current = false;
       globalThis.clearTimeout(timeout);
+      bookRequestIdRef.current += 1;
       requestIdRef.current += 1;
     };
   }, [load]);

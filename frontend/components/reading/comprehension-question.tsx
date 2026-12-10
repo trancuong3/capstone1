@@ -28,6 +28,7 @@ import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { invalidateApiReadCacheByPrefix } from "@/lib/api/read-cache";
+import { ComprehensionCompletedError } from "@/lib/api/comprehension-service";
 import { isServiceError } from "@/lib/api/service-error";
 import { createSpeechService } from "@/lib/api/speech-service";
 import {
@@ -1496,8 +1497,13 @@ export function ComprehensionQuestion({
           void readQuestionAloudRef.current(value);
         }
       })
-      .catch(() => {
-        if (active) setLoadState({ status: "error" });
+      .catch((error: unknown) => {
+        if (!active) return;
+        if (error instanceof ComprehensionCompletedError) {
+          onCompleteRef.current();
+        } else {
+          setLoadState({ status: "error" });
+        }
       });
 
     return () => {
@@ -1703,17 +1709,6 @@ export function ComprehensionQuestion({
               >
                 <RefreshCw aria-hidden="true" className="size-5" />
                 {t("comprehension.retry")}
-              </Button>
-              <Button
-                className="w-full sm:w-auto"
-                onClick={onComplete}
-                variant="primary"
-              >
-                <ArrowRight
-                  aria-hidden="true"
-                  className="size-5 viread-rtl-flip"
-                />
-                {t("comprehension.skipToReport")}
               </Button>
             </div>
           </div>

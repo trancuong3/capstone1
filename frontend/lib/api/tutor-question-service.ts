@@ -1,8 +1,12 @@
 import { z } from "zod";
 
-import type { ComprehensionService } from "@/lib/api/comprehension-service";
+import {
+  ComprehensionCompletedError,
+  type ComprehensionService,
+} from "@/lib/api/comprehension-service";
 import { requestApi } from "@/lib/api/api-client";
-import { ServiceError } from "@/lib/api/service-error";
+import { delayWithSignal } from "@/lib/api/cold-start-retry";
+import { isServiceError, ServiceError } from "@/lib/api/service-error";
 import type {
   ComprehensionAnswerResultDTO,
   ComprehensionQuestionViewModelUI,
@@ -33,6 +37,7 @@ const generateSchema = z.object({
   total: z.number().int().nonnegative(),
   source: z.enum(["AI", "RULE_BASED"]).nullable(),
   created: z.boolean(),
+  unavailable_reason: z.enum(["DISABLED", "INSUFFICIENT_SOURCE"]).nullish(),
 });
 
 const nextSchema = z.object({
@@ -64,14 +69,35 @@ function sessionPath(sessionId: string): string {
 export function createComprehensionService(): ComprehensionService {
   return {
     /** Idempotent: returns how many questions exist for the finished session. */
-    async prepareQuestions(sessionId: string): Promise<number> {
-      const result = await requestApi(
-        `${sessionPath(sessionId)}/generate`,
-        generateSchema,
-        undefined,
-        { method: "POST", timeoutMs: 45_000, retryOnColdStart: true },
-      );
-      return result.total;
+    async prepareQuestions(sessionId, signal) {
+      const generate = () =>
+        requestApi(
+          `${sessionPath(sessionId)}/generate`,
+          generateSchema,
+          signal,
+          { method: "POST", timeoutMs: 45_000 },
+        );
+      const result = await generate().catch(async (error: unknown) => {
+        if (
+          signal?.aborted ||
+          !isServiceError(error) ||
+          !(
+            (error.status === 0 && error.retryable) ||
+            (error.status >= 500 && error.status < 600)
+          )
+        )
+          throw error;
+
+        await delayWithSignal(1_200, signal);
+        return generate();
+      });
+      if (result.session_id.toLowerCase() !== sessionId.toLowerCase()) {
+        throw new Error("Review response does not match the reading session.");
+      }
+      return {
+        total: result.total,
+        unavailableReason: result.unavailable_reason,
+      };
     },
 
     async getQuestion(
@@ -80,11 +106,16 @@ export function createComprehensionService(): ComprehensionService {
       const next = await requestApi(
         `${sessionPath(sessionId)}/next`,
         nextSchema,
+        undefined,
+        { bypassCache: true },
       );
+      if (next.completed && next.total > 0 && next.question === null) {
+        throw new ComprehensionCompletedError();
+      }
       if (next.completed || next.question === null) {
         throw new ServiceError({
           code: "RESOURCE_NOT_FOUND",
-          message: "Bé đã trả lời hết các câu hỏi.",
+          message: "Chưa tải được câu hỏi.",
           status: 404,
           request_id: "",
           retryable: false,

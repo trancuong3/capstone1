@@ -43,7 +43,11 @@ import {
   resolveActiveDuetTurn,
 } from "@/lib/reading/duet-reading";
 import { analyzeLucBatPage } from "@/lib/reading/luc-bat-cadence";
-import { resolvePostFinishUiState } from "@/lib/reading/post-finish-questions";
+import {
+  hasPendingReadingReview,
+  resolvePostFinishUiState,
+  setPendingReadingReview,
+} from "@/lib/reading/post-finish-questions";
 import { ReadingLayout } from "@/components/reading/reading-layout";
 import { ReadingReady } from "@/components/reading/reading-ready";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
@@ -68,6 +72,7 @@ import {
 import {
   getAndroidSpeechCapabilities,
   isAndroidNativeSpeechAvailable,
+  AndroidNativeSpeechRecognition,
 } from "@/lib/reading/native-speech-bridge";
 import {
   buildPhonicsLesson,
@@ -141,6 +146,7 @@ import {
 } from "@/lib/reading/audio-quality";
 import {
   PHRASE_CAPTURE_CONFIG,
+  RETRY_WORD_CAPTURE_CONFIG,
   SHORT_WORD_CAPTURE_CONFIG,
   SHORT_WORD_CONTEXT_RETRY_THRESHOLD,
   hasShortWordSpeechActivity,
@@ -261,7 +267,6 @@ type ReadingDynamicPanelKey = "question" | "complete" | "phonics" | "picker";
 
 interface ReadingDynamicFallbackContextValue {
   readonly booksHref: string;
-  readonly onSkipQuestion: () => void;
   readonly onClosePhonics: () => void;
   readonly onClosePicker: () => void;
   readonly consumeRetryOnRemount: (panel: ReadingDynamicPanelKey) => boolean;
@@ -369,17 +374,6 @@ function ReadingSubpanelFallback({
         >
           <RefreshCw aria-hidden="true" className="size-5" />
           {t("session.retry")}
-        </Button>
-      ) : null}
-      {panel === "question" && ctx ? (
-        <Button
-          onClick={() => {
-            ctx.markRetryOnRemount("question");
-            ctx.onSkipQuestion();
-          }}
-          variant="primary"
-        >
-          {t("comprehension.skipToReport")}
         </Button>
       ) : null}
       <ButtonLink href={ctx?.booksHref ?? "/books"} variant="quiet">
@@ -804,6 +798,10 @@ interface BrowserSpeechRecognition {
   onresult: ((event: BrowserSpeechEvent) => void) | null;
   onerror: ((event: BrowserSpeechErrorEvent) => void) | null;
   onend: (() => void) | null;
+  onstart?: (() => void) | null;
+  onaudiostart?: (() => void) | null;
+  onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
   start: (audioTrack?: MediaStreamTrack) => void;
   stop: () => void;
   abort?: () => void;
@@ -924,7 +922,7 @@ function getRetryCaptureTimeMs(): number {
   return performance.now();
 }
 
-function playRetryReadyCue(): void {
+async function playRetryReadyCue(): Promise<void> {
   if (typeof window === "undefined") return;
   const AudioCtx =
     window.AudioContext ||
@@ -943,9 +941,8 @@ function playRetryReadyCue(): void {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.085);
-    window.setTimeout(() => {
-      void ctx.close().catch(() => undefined);
-    }, 150);
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 150));
+    await ctx.close().catch(() => undefined);
   } catch {
     // Visual cue remains active even if WebAudio chime is blocked.
   }
@@ -1033,17 +1030,12 @@ function ReadingSessionScreen({
     picker: false,
   });
   const fallbackActionsRef = useRef({
-    onSkipQuestion: () => {},
     onClosePhonics: () => {},
     onClosePicker: () => {},
   });
 
   useEffect(() => {
     fallbackActionsRef.current = {
-      onSkipQuestion: () => {
-        automationRuntimeRef.current?.dispatch({ type: "QUIZ_END" });
-        setUiState("complete");
-      },
       onClosePhonics: () => {
         stopAssistantAudio();
         dismissPhonicsCard();
@@ -1066,7 +1058,6 @@ function ReadingSessionScreen({
     useMemo<ReadingDynamicFallbackContextValue>(
       () => ({
         booksHref: "/books",
-        onSkipQuestion: () => fallbackActionsRef.current.onSkipQuestion(),
         onClosePhonics: () => fallbackActionsRef.current.onClosePhonics(),
         onClosePicker: () => fallbackActionsRef.current.onClosePicker(),
         consumeRetryOnRemount,
@@ -1270,6 +1261,26 @@ function ReadingSessionScreen({
   /** Words the app encouraged the child past after the allowed attempts. */
   const gaveUpWordIdsRef = useRef<Set<string>>(new Set());
   const automationRuntimeRef = useRef<ReadingAutomationRuntime | null>(null);
+  useEffect(() => {
+    if (uiState !== "preparing-questions") return;
+
+    const controller = new AbortController();
+    void resolvePostFinishUiState(
+      services.comprehensionService,
+      sessionId,
+      controller.signal,
+    ).then((nextState) => {
+      if (controller.signal.aborted) return;
+      if (nextState === "question") {
+        automationRuntimeRef.current?.dispatch({ type: "QUIZ_START" });
+      } else if (nextState === "complete") {
+        automationRuntimeRef.current?.dispatch({ type: "SESSION_END" });
+      }
+      setUiState(nextState);
+    });
+
+    return () => controller.abort();
+  }, [services.comprehensionService, sessionId, uiState]);
   const automationStateRef = useRef<AutomationState | null>(null);
   const lastTrailingMismatchRef = useRef<RealtimeWordMismatch | null>(null);
   const lastGivenUpWordForEncourageRef = useRef<string | null>(null);
@@ -1528,6 +1539,8 @@ function ReadingSessionScreen({
   const listeningGenerationRef = useRef(0);
   const retryRecorderActiveRef = useRef(false);
   const retryCaptureTimeoutRef = useRef<number | null>(null);
+  const retryRecognitionRestartRef = useRef<number | null>(null);
+  const cancelRetryRecognitionStopRef = useRef<(() => void) | null>(null);
   const assistantAudioPendingRef = useRef(false);
   const assistantAudioPlayingRef = useRef(false);
   const assistantAudioGenerationRef = useRef(0);
@@ -1977,6 +1990,11 @@ function ReadingSessionScreen({
       if (retryRecorderActiveRef.current) {
         retryRecorderActiveRef.current = false;
       }
+      if (retryRecognitionRestartRef.current !== null) {
+        window.clearTimeout(retryRecognitionRestartRef.current);
+        retryRecognitionRestartRef.current = null;
+      }
+      cancelRetryRecognitionStopRef.current?.();
       cancelSessionStandbyRecognizer(sessionId);
       try {
         recognitionRef.current?.abort?.();
@@ -2589,7 +2607,13 @@ function ReadingSessionScreen({
         }
         if (session.state === "FINISHED" || session.state === "ABORTED") {
           setSessionSummary(completion);
-          setUiState("complete");
+          setUiState(
+            session.state === "FINISHED" &&
+              initialUiState !== "complete" &&
+              hasPendingReadingReview(sessionId)
+              ? "preparing-questions"
+              : "complete",
+          );
         }
 
         setPage(currentPage);
@@ -6105,7 +6129,10 @@ function ReadingSessionScreen({
     }
   }
 
-  function cancelRetryRecognition(preserveProcessing = false): void {
+  function cancelRetryRecognition({
+    preserveProcessing = false,
+    retainStream = true,
+  } = {}): void {
     // Vô hiệu hóa callback và request thuộc lượt retry cũ.
     retryAttemptIdRef.current += 1;
     retryResumeAfterAssistantAudioRef.current = null;
@@ -6122,21 +6149,28 @@ function ReadingSessionScreen({
     }
 
     clearRetryCaptureTimeout();
+    if (retryRecognitionRestartRef.current !== null) {
+      window.clearTimeout(retryRecognitionRestartRef.current);
+      retryRecognitionRestartRef.current = null;
+    }
 
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
 
-    if (recognition) {
+    if (cancelRetryRecognitionStopRef.current) {
+      cancelRetryRecognitionStopRef.current();
+    } else if (recognition) {
       try {
-        recognition.stop();
+        if (!retainStream && recognition.abort) recognition.abort();
+        else recognition.stop();
       } catch {
         // Recognition có thể đã kết thúc.
       }
     }
 
-    if (retryRecorderActiveRef.current) {
+    if (retryRecorderActiveRef.current || !retainStream) {
       retryRecorderActiveRef.current = false;
-      speechRecorder.cancel({ retainStream: true });
+      speechRecorder.cancel({ retainStream });
     }
 
     if (mountedRef.current) {
@@ -6177,7 +6211,7 @@ function ReadingSessionScreen({
         return;
       }
       cancelRetryRecognition();
-      void playRetryInstructionAndListen(candidate, speechRecorder.prepare());
+      void playRetryInstructionAndListen(candidate, prepareRetryMicrophone());
       return;
     }
     if (isBusy && !speechPlayer.isPlaying) return;
@@ -6507,7 +6541,7 @@ function ReadingSessionScreen({
       else
         await beginRetryWord(
           retryPositionRef.current,
-          speechRecorder.prepare(),
+          prepareRetryMicrophone(),
         );
       return;
     }
@@ -6619,12 +6653,17 @@ function ReadingSessionScreen({
     }
   }
 
+  function prepareRetryMicrophone(): Promise<void> | undefined {
+    if (shouldPreferAndroidNativeStt()) return undefined;
+    const permissionRequest = speechRecorder.prepare();
+    void permissionRequest.catch(() => undefined);
+    return permissionRequest;
+  }
+
   function retryRetryMicrophonePermission(): void {
     const candidate = retryCandidatesRef.current[retryPositionRef.current];
     if (!candidate || isBusy) return;
-    const permissionRequest = speechRecorder.prepare();
-    void permissionRequest.catch(() => undefined);
-    void playRetryInstructionAndListen(candidate, permissionRequest);
+    void playRetryInstructionAndListen(candidate, prepareRetryMicrophone());
   }
 
   function retryCurrentWord(): void {
@@ -6633,7 +6672,7 @@ function ReadingSessionScreen({
     cancelRetryRecognition();
     retryUnclearStreakRef.current = 0;
     retryHelpRoundsRef.current = 0;
-    void playRetryInstructionAndListen(candidate, speechRecorder.prepare());
+    void playRetryInstructionAndListen(candidate, prepareRetryMicrophone());
   }
 
   async function openPagePicker() {
@@ -7498,12 +7537,12 @@ function ReadingSessionScreen({
 
   function scheduleRetryCaptureStop(
     candidate: RetryWordCandidate,
-    useAudioActivityForSpeechOnset = true,
+    attemptId: number,
+    recognizerIsSpeaking?: () => boolean,
   ): void {
-    if (retryCaptureTimeoutRef.current !== null) {
-      return;
-    }
-
+    const config = retryPhraseRef.current
+      ? PHRASE_CAPTURE_CONFIG
+      : RETRY_WORD_CAPTURE_CONFIG;
     retryCaptureStartedAtRef.current = getRetryCaptureTimeMs();
     retrySpeechOnsetRef.current = null;
     retrySpeechObservedRef.current = false;
@@ -7515,6 +7554,7 @@ function ReadingSessionScreen({
       retryCaptureTimeoutRef.current = null;
       if (
         !mountedRef.current ||
+        attemptId !== retryAttemptIdRef.current ||
         !retryModeRef.current ||
         !retryListeningWantedRef.current
       ) {
@@ -7526,22 +7566,26 @@ function ReadingSessionScreen({
       const quality = speechRecorder.getQuality?.();
       const browserPulse = retryBrowserPulseRef.current;
       retryBrowserPulseRef.current = false;
-      const acousticActive = hasShortWordSpeechActivity({
-        isSpeakingNow: speechRecorder.getIsSpeaking(),
-        audioLevel:
-          speechRecorder.getAudioLevel?.() ?? speechRecorder.audioLevel,
-        quality,
-        hasLiveBrowserSpeech: browserPulse,
-        speechObserved: retrySpeechObservedRef.current,
-        previousSpeechDurationMs: prevSpeechDurationMs,
-      });
+      const acousticActive =
+        retryRecorderActiveRef.current &&
+        hasShortWordSpeechActivity({
+          isSpeakingNow: speechRecorder.getIsSpeaking(),
+          audioLevel:
+            speechRecorder.getAudioLevel?.() ?? speechRecorder.audioLevel,
+          quality,
+          hasLiveBrowserSpeech: false,
+          speechObserved: retrySpeechObservedRef.current,
+          previousSpeechDurationMs: prevSpeechDurationMs,
+        });
       prevSpeechDurationMs = quality?.speechDurationMs ?? prevSpeechDurationMs;
-      if (speechRecorder.getIsSpeaking() || acousticActive) {
-        if (useAudioActivityForSpeechOnset || retrySpeechObservedRef.current) {
-          retrySpeechOnsetRef.current ??= now;
-          retrySpeechObservedRef.current = true;
-          retrySilenceStartedAtRef.current = null;
-        }
+      if (
+        acousticActive ||
+        browserPulse ||
+        (!retryRecorderActiveRef.current && recognizerIsSpeaking?.())
+      ) {
+        retrySpeechOnsetRef.current ??= now;
+        retrySpeechObservedRef.current = true;
+        retrySilenceStartedAtRef.current = null;
       } else if (
         retrySpeechObservedRef.current &&
         retrySilenceStartedAtRef.current === null
@@ -7554,11 +7598,20 @@ function ReadingSessionScreen({
           ? 0
           : now - retrySilenceStartedAtRef.current;
       if (
+        !retrySpeechObservedRef.current &&
+        elapsed >= config.noSpeechTimeoutMs
+      ) {
+        cancelRetryRecognition({ retainStream: false });
+        retryUnclearCapture(candidate, "", false);
+        return;
+      }
+
+      if (
         shouldAutoStopShortWordCapture({
           elapsedMs: elapsed,
           speechObserved: retrySpeechObservedRef.current,
           silenceElapsedMs: silenceElapsed,
-          config: retryPhraseRef.current ? PHRASE_CAPTURE_CONFIG : undefined,
+          config,
         })
       ) {
         void stopRetryListeningAndTranscribe(candidate);
@@ -7567,7 +7620,12 @@ function ReadingSessionScreen({
 
       retryCaptureTimeoutRef.current = window.setTimeout(
         checkCapture,
-        RETRY_CAPTURE_POLL_MS,
+        Math.min(
+          RETRY_CAPTURE_POLL_MS,
+          (retrySpeechObservedRef.current
+            ? config.maxCaptureMs
+            : config.noSpeechTimeoutMs) - elapsed,
+        ),
       );
     };
 
@@ -7609,6 +7667,8 @@ function ReadingSessionScreen({
     setRetryRecording(null);
     cancelRetryRecognition();
     if (nextPosition >= retryCandidatesRef.current.length) {
+      retryCandidatesRef.current = [];
+      setRetryCandidates([]);
       retryModeRef.current = false;
       setRetryMode(false);
       speechRecorder.cancel();
@@ -7638,7 +7698,7 @@ function ReadingSessionScreen({
     isListeningActiveRef.current = false;
 
     // Giữ khóa retry cho đến khi chuyển sang từ tiếp theo.
-    cancelRetryRecognition(true);
+    cancelRetryRecognition({ preserveProcessing: true });
     const pending: PendingRetryEvent = {
       candidate,
       status: "CONFIRMED",
@@ -7743,7 +7803,8 @@ function ReadingSessionScreen({
           : t("session.retryNoSpeechAudio", { word: candidate.text }),
       );
       const generation = retryAttemptIdRef.current;
-      window.setTimeout(() => {
+      retryRecognitionRestartRef.current = window.setTimeout(() => {
+        retryRecognitionRestartRef.current = null;
         if (
           isActiveRetryCandidate(candidate) &&
           generation === retryAttemptIdRef.current
@@ -7989,6 +8050,7 @@ function ReadingSessionScreen({
             settled = true;
             window.clearTimeout(timer);
             recognition.onend = null;
+            cancelRetryRecognitionStopRef.current = null;
             if (timedOut) {
               try {
                 recognition.abort?.();
@@ -8001,6 +8063,7 @@ function ReadingSessionScreen({
             resolve();
           };
           const timer = window.setTimeout(() => finish(true), 300);
+          cancelRetryRecognitionStopRef.current = () => finish(true);
           recognition.onend = () => finish(false);
           try {
             recognition.stop();
@@ -8040,7 +8103,8 @@ function ReadingSessionScreen({
           retryUnclearCapture(candidate, browserTranscript ?? "");
         }
       } finally {
-        retryProcessingRef.current = false;
+        if (attemptId === retryAttemptIdRef.current)
+          retryProcessingRef.current = false;
       }
       return;
     }
@@ -8497,23 +8561,21 @@ function ReadingSessionScreen({
   async function startRetryRecognition(
     candidate: RetryWordCandidate,
     prompt?: string,
+    allowNative = true,
   ): Promise<boolean> {
     if (
       typeof window === "undefined" ||
       assistantAudioPendingRef.current ||
       assistantAudioPlayingRef.current ||
-      !retryModeRef.current ||
+      !isActiveRetryCandidate(candidate) ||
+      retryListeningWantedRef.current ||
       retryProcessingRef.current
     ) {
       return false;
     }
 
     retryPlayback.stop();
-    // Nếu đây là lần restart do browser tự kết thúc,
-    // không tạo bản ghi mới.
-    const continuingCapture =
-      retryRecorderActiveRef.current && retryListeningWantedRef.current;
-
+    cancelSessionStandbyRecognizer(sessionId);
     const attemptId = ++retryAttemptIdRef.current;
 
     retryAbortControllerRef.current?.abort();
@@ -8521,109 +8583,86 @@ function ReadingSessionScreen({
 
     retryListeningWantedRef.current = true;
     retryShouldRestartRef.current = true;
-    retryProcessingRef.current = false;
-    isListeningActiveRef.current = true;
+    setRetryRecording(null);
+    retryBrowserFinalRef.current = "";
+    retryBrowserConfidenceRef.current = null;
+    retryBrowserCollectorRef.current = [];
+    setRetryFeedback("preparing-microphone");
+    setLatestTranscript(t("session.preparingMicShort"));
 
-    if (!continuingCapture) {
-      setRetryRecording(null);
-      retryBrowserFinalRef.current = "";
-      retryBrowserConfidenceRef.current = null;
-      retryBrowserCollectorRef.current = [];
+    const isCurrent = () =>
+      isActiveRetryCandidate(candidate) &&
+      attemptId === retryAttemptIdRef.current;
+    let captureReady = false;
+    let recognizerSpeaking = false;
+    const captureStarted = () => {
+      if (captureReady || !isCurrent() || !retryListeningWantedRef.current)
+        return;
+      captureReady = true;
+      clearRetryCaptureTimeout();
+      isListeningActiveRef.current = true;
+      setIsMicRecording(true);
       setRetryFeedback("listening");
-      setLatestTranscript(prompt ?? "");
-    }
+      setLatestTranscript(
+        prompt ??
+          (retryRecorderActiveRef.current
+            ? "Bíp! Bé đọc từ trên màn hình nhé."
+            : t("session.listeningProgressNote")),
+      );
+      scheduleRetryCaptureStop(candidate, attemptId, () => recognizerSpeaking);
+    };
 
     // Bắt đầu ghi âm dự phòng nếu chưa có bản ghi đang chạy
     // (bỏ qua MediaRecorder khi Android Native STT đang hoạt động để tránh tranh chấp micro HAL).
-    const preferAndroidNativeStt = shouldPreferAndroidNativeStt();
-    let startedRecorderNow = false;
-    if (!preferAndroidNativeStt && !retryRecorderActiveRef.current) {
+    const nativeRecognition =
+      allowNative && shouldPreferAndroidNativeStt()
+        ? new AndroidNativeSpeechRecognition()
+        : null;
+    if (nativeRecognition) {
+      speechRecorder.cancel();
+    } else {
+      retryRecorderActiveRef.current = true;
       try {
+        await playRetryReadyCue();
+        if (!isCurrent()) return false;
         await speechRecorder.start({ retainStream: false, mode: "short-word" });
-        retryRecorderActiveRef.current = true;
-        startedRecorderNow = true;
       } catch (error) {
+        if (!isCurrent()) return false;
         console.warn("[RETRY RECORDER ERROR]", error);
-
         retryRecorderActiveRef.current = false;
+        speechRecorder.cancel();
       }
     }
 
     // Kiểm tra lại sau thao tác bất đồng bộ xin microphone.
-    if (
-      !mountedRef.current ||
-      assistantAudioPendingRef.current ||
-      assistantAudioPlayingRef.current ||
-      attemptId !== retryAttemptIdRef.current ||
-      !retryModeRef.current ||
-      !retryListeningWantedRef.current
-    ) {
-      if (speechRecorder.isRecording) {
-        speechRecorder.cancel({ retainStream: false });
-        retryRecorderActiveRef.current = false;
-      }
+    if (!isCurrent()) return false;
+    if (assistantAudioPendingRef.current || assistantAudioPlayingRef.current) {
+      cancelRetryRecognition({ retainStream: false });
       return false;
     }
 
-    if (startedRecorderNow) {
-      playRetryReadyCue();
-      if (!continuingCapture) {
-        setRetryFeedback("listening");
-        setLatestTranscript(prompt ?? "Bíp! Bé đọc từ trên màn hình nhé.");
-      }
+    if (retryRecorderActiveRef.current) {
+      captureStarted();
     }
 
-    const win = window as unknown as WindowWithSpeech & {
-      AudioContext?: typeof AudioContext;
-      webkitAudioContext?: typeof AudioContext;
-    };
-    const injectedCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
-    const allowParallelRecognition =
-      preferAndroidNativeStt || isInjectedTestSpeechRecognition(injectedCtor);
-    const SpeechRec = allowParallelRecognition
-      ? (resolveLocalFirstSpeechRecognitionConstructor(
-          win,
-          speechService,
-          () => ({
-            sessionId,
-            pageId: page?.page_id ?? null,
-            keyterms: [
-              candidate.text,
-              ...(resolveRetrySentenceContext(candidate)?.split(/\s+/) ?? []),
-            ].filter(Boolean),
-          }),
-          () => speechRecorder.getStream?.()?.getAudioTracks()?.[0],
-          {
-            onBeforeExternalMicStart: () => {
-              if (
-                retryRecorderActiveRef.current ||
-                speechRecorder.isRecording
-              ) {
-                retryRecorderActiveRef.current = false;
-                speechRecorder.cancel({ retainStream: false });
-              }
-            },
-          },
-        ) as (new () => BrowserSpeechRecognition) | undefined)
-      : undefined;
+    const win = window as unknown as WindowWithSpeech;
+    const BrowserRecognition =
+      win.SpeechRecognition ?? win.webkitSpeechRecognition;
+    // An external recognizer can open its own mic. Use it as a fallback when
+    // there is no independent recording, or when a test supplies a track-safe recognizer.
+    const recognition: BrowserSpeechRecognition | null =
+      nativeRecognition ??
+      (BrowserRecognition &&
+      (!retryRecorderActiveRef.current ||
+        isInjectedTestSpeechRecognition(BrowserRecognition))
+        ? new BrowserRecognition()
+        : null);
 
     // Không có Browser SpeechRecognition:
     // vẫn có thể sử dụng MediaRecorder + STT backend.
-    if (!SpeechRec) {
+    if (!recognition) {
       if (retryRecorderActiveRef.current) {
         retryShouldRestartRef.current = false;
-        isListeningActiveRef.current = true;
-
-        setIsMicRecording(true);
-        setLatestTranscript(
-          prompt ??
-            (startedRecorderNow
-              ? "Bíp! Bé đọc từ trên màn hình nhé."
-              : t("session.listeningProgressNote")),
-        );
-
-        scheduleRetryCaptureStop(candidate);
-
         return true;
       }
 
@@ -8638,14 +8677,41 @@ function ReadingSessionScreen({
       return false;
     }
 
-    const recognition = new SpeechRec();
-
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = "vi-VN";
     // Alternatives are competing guesses for the same audio, not separate
     // words. Only use the recognizer's best hypothesis for this single word.
     recognition.maxAlternatives = 1;
+    const onSpeechStart = () => {
+      if (
+        !isCurrent() ||
+        !retryListeningWantedRef.current ||
+        recognitionRef.current !== recognition
+      )
+        return;
+      captureStarted();
+      recognizerSpeaking = true;
+      retrySpeechObservedRef.current = true;
+      retrySpeechOnsetRef.current ??= getRetryCaptureTimeMs();
+      retryBrowserPulseRef.current = true;
+    };
+    const awaitsAudioReady =
+      Boolean(nativeRecognition) ||
+      "onaudiostart" in recognition ||
+      "onstart" in recognition;
+    if (nativeRecognition) {
+      nativeRecognition.onready = captureStarted;
+      nativeRecognition.ononset = onSpeechStart;
+    } else {
+      if ("onaudiostart" in recognition)
+        recognition.onaudiostart = captureStarted;
+      else recognition.onstart = captureStarted;
+      recognition.onspeechstart = onSpeechStart;
+      recognition.onspeechend = () => {
+        recognizerSpeaking = false;
+      };
+    }
 
     recognition.onresult = (event: BrowserSpeechEvent) => {
       if (
@@ -8734,8 +8800,10 @@ function ReadingSessionScreen({
 
         // Browser recognition is a better speech-onset signal than raw
         // microphone volume, which can be triggered by room noise.
+        if (!retryProcessingRef.current) captureStarted();
         retrySpeechObservedRef.current = true;
         retryBrowserPulseRef.current = true;
+        recognizerSpeaking = !result.isFinal;
 
         if (result.isFinal) {
           finalTranscripts.push(text);
@@ -8803,7 +8871,6 @@ function ReadingSessionScreen({
       }
 
       if (event.error === "no-speech") {
-        retryShouldRestartRef.current = retryListeningWantedRef.current;
         return;
       }
 
@@ -8814,7 +8881,8 @@ function ReadingSessionScreen({
         event.error === "service-not-allowed" ||
         event.error === "language-not-supported" ||
         event.error === "audio-capture" ||
-        event.error === "network"
+        event.error === "network" ||
+        event.error === "stt-unavailable"
       ) {
         retryShouldRestartRef.current = false;
 
@@ -8823,8 +8891,15 @@ function ReadingSessionScreen({
           return;
         }
 
-        retryListeningWantedRef.current = false;
-        isListeningActiveRef.current = false;
+        cancelRetryRecognition({ retainStream: false });
+        if (
+          nativeRecognition &&
+          event.error !== "not-allowed" &&
+          event.error !== "service-not-allowed"
+        ) {
+          void startRetryRecognition(candidate, prompt, false);
+          return;
+        }
 
         setIsMicRecording(false);
         setRetryFeedback(
@@ -8849,54 +8924,50 @@ function ReadingSessionScreen({
     };
 
     recognition.onend = () => {
-      if (recognitionRef.current === recognition) {
-        recognitionRef.current = null;
-      }
-
+      recognizerSpeaking = false;
       if (
-        !mountedRef.current ||
-        !retryModeRef.current ||
-        attemptId !== retryAttemptIdRef.current
+        !isCurrent() ||
+        recognitionRef.current !== recognition ||
+        !retryListeningWantedRef.current ||
+        !retryShouldRestartRef.current ||
+        retryRecognitionRestartRef.current !== null
       ) {
         return;
       }
 
-      if (retryListeningWantedRef.current && retryShouldRestartRef.current) {
-        // Chrome có thể kết thúc một phiên nhận diện
-        // dù MediaRecorder vẫn đang thu âm.
-        window.setTimeout(() => {
-          if (
-            mountedRef.current &&
-            isActiveRetryCandidate(candidate) &&
-            attemptId === retryAttemptIdRef.current &&
-            retryListeningWantedRef.current &&
-            retryShouldRestartRef.current &&
-            !recognitionRef.current
-          ) {
-            void startRetryRecognition(candidate);
-          }
-        }, 250);
-
-        return;
-      }
-
-      if (!retryListeningWantedRef.current) {
-        isListeningActiveRef.current = false;
-
-        if (mountedRef.current) {
-          setIsMicRecording(false);
+      // Platform endpointing can end recognition early. Keep the original
+      // recording and deadline while restarting the same recognizer.
+      retryRecognitionRestartRef.current = window.setTimeout(() => {
+        retryRecognitionRestartRef.current = null;
+        if (
+          !isCurrent() ||
+          recognitionRef.current !== recognition ||
+          !retryListeningWantedRef.current ||
+          !retryShouldRestartRef.current
+        )
+          return;
+        try {
+          startRecognizer();
+        } catch {
+          recognition.onerror?.({ error: "audio-capture" });
         }
-      }
+      }, 250);
     };
 
-    try {
-      recognitionRef.current = recognition;
+    const startRecognizer = () => {
       const track = speechRecorder.getStream()?.getAudioTracks()[0];
       if (track) recognition.start(track);
       else recognition.start();
-
-      setIsMicRecording(true);
-      scheduleRetryCaptureStop(candidate, true);
+    };
+    try {
+      recognitionRef.current = recognition;
+      if (!captureReady && awaitsAudioReady) {
+        retryCaptureTimeoutRef.current = window.setTimeout(() => {
+          recognition.onerror?.({ error: "stt-unavailable" });
+        }, 8_000);
+      }
+      startRecognizer();
+      if (!awaitsAudioReady) captureStarted();
 
       return true;
     } catch (error) {
@@ -8914,19 +8985,10 @@ function ReadingSessionScreen({
       // tiếp tục thu âm để backend nhận diện.
       if (retryRecorderActiveRef.current) {
         retryShouldRestartRef.current = false;
-        isListeningActiveRef.current = true;
-
-        setIsMicRecording(true);
-        setLatestTranscript(prompt ?? t("session.recPreparingCue"));
-
-        scheduleRetryCaptureStop(candidate);
-
         return true;
       }
 
-      retryListeningWantedRef.current = false;
-      retryShouldRestartRef.current = false;
-      isListeningActiveRef.current = false;
+      cancelRetryRecognition({ retainStream: false });
 
       setIsMicRecording(false);
       setRetryFeedback("microphone-unavailable");
@@ -9228,8 +9290,7 @@ function ReadingSessionScreen({
 
     // Request microphone permission synchronously from the retry button's
     // gesture, before page navigation or any unrelated asynchronous work.
-    const permissionRequest = speechRecorder.prepare();
-    void permissionRequest.catch(() => undefined);
+    const permissionRequest = prepareRetryMicrophone();
 
     // The consent transition invalidates any remaining initial-reading countdown.
     transitioningToRetryRef.current = true;
@@ -9260,9 +9321,11 @@ function ReadingSessionScreen({
     }
 
     finishStartedRef.current = true;
+    const previousUiState = uiStateRef.current;
+    setUiState("finishing");
     setIsBusy(true);
     speechPlayer.stop();
-    speechRecorder.cancel();
+    cancelRetryRecognition({ retainStream: false });
 
     try {
       const offlineCtx = offlineSessionCtxRef.current;
@@ -9284,6 +9347,9 @@ function ReadingSessionScreen({
         : await services.readingService.finish(sessionId);
 
       if (!isOfflineFinish) {
+        if (services.comprehensionService.prepareQuestions) {
+          setPendingReadingReview(sessionId, true);
+        }
         // WebSocket chỉ là thông báo phụ, không ảnh hưởng kết quả REST.
         void services.readingSocketAdapter
           .sendControl(sessionId, "finish")
@@ -9298,17 +9364,6 @@ function ReadingSessionScreen({
         .flatMap((transcript) => transcript.trim().split(/\s+/u))
         .filter(Boolean);
       const durationMinutes = getDurationMinutes(finishedSession.duration_ms);
-
-      const [persistedCompletion, postFinishState] = isOfflineFinish
-        ? [null, "complete" as const]
-        : await Promise.all([
-            services.readingService
-              .getCompletionSummary(sessionId)
-              .catch(() => null),
-            resolvePostFinishUiState(services.comprehensionService, sessionId),
-          ]);
-
-      if (!mountedRef.current) return;
 
       const correctWordIds = Array.from(correctWordIdsRef.current).filter(
         (wordId) =>
@@ -9342,29 +9397,45 @@ function ReadingSessionScreen({
         duration_minutes: durationMinutes,
         mispronounced_words: mispronouncedWordsList,
         skipped_words: skippedWordsList,
-        pages_explored:
-          persistedCompletion?.pages_explored ??
-          (pageProgress?.persisted ? pageProgress.completed_pages : null),
-        selected_range_pages:
-          persistedCompletion?.selected_range_pages ??
-          (pageProgress?.persisted ? pageProgress.total_pages : null),
+        pages_explored: pageProgress?.persisted
+          ? pageProgress.completed_pages
+          : null,
+        selected_range_pages: pageProgress?.persisted
+          ? pageProgress.total_pages
+          : null,
         practiced_words: wordsList.length,
         score,
         spoken_words: wordsList,
         transcripts: [...transcriptsListRef.current],
-        ...(persistedCompletion?.assessment
-          ? {
-              assessment: persistedCompletion.assessment,
-              correct_words: persistedCompletion.correct_words,
-              mispronounced_words: persistedCompletion.mispronounced_words,
-              skipped_words: persistedCompletion.skipped_words,
-              score: persistedCompletion.score,
-              practiced_words: persistedCompletion.practiced_words,
-            }
-          : {}),
       };
 
       setSessionSummary(updatedSummary);
+      if (!isOfflineFinish) {
+        void services.readingService
+          .getCompletionSummary(sessionId)
+          .then((summary) => {
+            if (!mountedRef.current) return;
+            setSessionSummary({
+              ...updatedSummary,
+              pages_explored:
+                summary.pages_explored ?? updatedSummary.pages_explored,
+              selected_range_pages:
+                summary.selected_range_pages ??
+                updatedSummary.selected_range_pages,
+              ...(summary.assessment
+                ? {
+                    assessment: summary.assessment,
+                    correct_words: summary.correct_words,
+                    mispronounced_words: summary.mispronounced_words,
+                    skipped_words: summary.skipped_words,
+                    score: summary.score,
+                    practiced_words: summary.practiced_words,
+                  }
+                : {}),
+            });
+          })
+          .catch(() => undefined);
+      }
       if (isOfflineFinish) {
         const pid = offlineCtx?.parentAccountId ?? activeParentAccountId ?? "";
         const cid = offlineCtx?.childProfileId ?? activeChildProfileId ?? "";
@@ -9394,15 +9465,14 @@ function ReadingSessionScreen({
       retryModeRef.current = false;
       setRetryMode(false);
       speechRecorder.cancel();
-      if (postFinishState === "question") {
-        automationRuntimeRef.current?.dispatch({ type: "QUIZ_START" });
-      } else {
+      if (isOfflineFinish) {
         automationRuntimeRef.current?.dispatch({ type: "SESSION_END" });
       }
-      setUiState(postFinishState);
+      setUiState(isOfflineFinish ? "complete" : "preparing-questions");
     } catch (error) {
       console.error("Lỗi khi kết thúc buổi đọc:", error);
       finishStartedRef.current = false;
+      if (mountedRef.current) setUiState(previousUiState);
     } finally {
       if (mountedRef.current) {
         setIsBusy(false);
@@ -9937,6 +10007,45 @@ function ReadingSessionScreen({
     );
   }
 
+  if (uiState === "finishing" || uiState === "preparing-questions") {
+    return (
+      <section
+        aria-busy="true"
+        className="mx-auto flex min-h-dvh w-full max-w-[720px] flex-col justify-center p-4"
+      >
+        <StatusMessage>
+          {uiState === "finishing"
+            ? t("session.finishing")
+            : tCommon("aiProgress.generatingQuestion")}
+        </StatusMessage>
+      </section>
+    );
+  }
+
+  if (uiState === "question-error" || uiState === "question-empty") {
+    return (
+      <section className="mx-auto flex min-h-dvh w-full max-w-[720px] flex-col justify-center gap-4 p-4">
+        <h1 className="text-heading font-extrabold text-ink">
+          {t("comprehension.loadErrorTitle")}
+        </h1>
+        <StatusMessage tone={uiState === "question-empty" ? "info" : "error"}>
+          {uiState === "question-empty"
+            ? t("comprehension.insufficientSource")
+            : t("comprehension.loadErrorDesc")}
+        </StatusMessage>
+        <Button
+          variant="secondary"
+          onClick={() => setUiState("preparing-questions")}
+        >
+          {t("comprehension.retry")}
+        </Button>
+        <ButtonLink href={booksHref} variant="quiet">
+          {t("session.backToLibrary")}
+        </ButtonLink>
+      </section>
+    );
+  }
+
   if (uiState === "question") {
     return (
       <ReadingDynamicFallbackContext.Provider
@@ -9955,6 +10064,7 @@ function ReadingSessionScreen({
             child={child}
             onComplete={() => {
               automationRuntimeRef.current?.dispatch({ type: "QUIZ_END" });
+              setPendingReadingReview(sessionId, false);
               setUiState("complete");
             }}
             sessionId={sessionId}
