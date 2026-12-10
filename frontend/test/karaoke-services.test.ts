@@ -97,10 +97,26 @@ describe("karaoke real HTTP adapter", () => {
     expect(_revision).toBe(1);
   });
   it("uses authenticated no-store list with encoded filters and pagination", async () => {
+    const coverUrl = "https://media.example.test/cover.webp";
+    const item = {
+      ...songDetail().draft!,
+      song_id: songId,
+      status: "DRAFT",
+      revision: 1,
+      draft_version_id: versionId,
+      published_version_id: null,
+      has_cover: true,
+      cover_url: coverUrl,
+    };
     fetchMock.mockResolvedValue(
-      Response.json({ items: [], total: 0, limit: 12, offset: 12 }),
+      Response.json({ items: [item], total: 13, limit: 12, offset: 12 }),
     );
-    await service.list({ search: "Bé & bạn", status: "DRAFT", offset: 12 });
+    const result = await service.list({
+      search: "Bé & bạn",
+      status: "DRAFT",
+      offset: 12,
+    });
+    expect(result.items[0]).toHaveProperty("cover_url", coverUrl);
     const [url, options] = fetchMock.mock.calls[0];
     expect(new URL(url).searchParams.get("search")).toBe("Bé & bạn");
     expect(new URL(url).searchParams.get("limit")).toBe("12");

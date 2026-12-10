@@ -32,13 +32,6 @@ export const karaokeStatusLabels = {
   HIDDEN: "Đã ẩn",
 };
 
-function resolveCoverUrl(
-  item: AdminKaraokeList["items"][number],
-): string | null {
-  const candidate = (item as { cover_url?: unknown }).cover_url;
-  return typeof candidate === "string" && candidate.trim() ? candidate : null;
-}
-
 /** Danh sách bài cho admin: tìm kiếm, xem trạng thái và mở workspace để sửa hoặc xuất bản. */
 export function KaraokeLibraryScreen() {
   const service = useAdminKaraoke();
@@ -265,7 +258,6 @@ export function KaraokeLibraryScreen() {
             ) : (
               <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
                 {data.items.map((item) => {
-                  const coverUrl = resolveCoverUrl(item);
                   const displayTitle =
                     item.title || t("karaoke.library.untitled");
                   const statusLabel = `${t(`karaoke.library.statuses.${item.status}`)}${
@@ -286,13 +278,13 @@ export function KaraokeLibraryScreen() {
                   return (
                     <Card className="gap-3.5 bg-white p-4" key={item.song_id}>
                       <div className="flex items-start gap-3">
-                        {coverUrl ? (
+                        {item.cover_url ? (
                           // Signed/dynamic remote media URLs are rendered directly without Next image host proxying.
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
                             alt={displayTitle}
                             className="size-14 shrink-0 rounded-xl border border-border object-cover"
-                            src={coverUrl}
+                            src={item.cover_url}
                           />
                         ) : (
                           <div

@@ -107,6 +107,18 @@ export const adminKaraokeDetailSchema = z.object({
   created_at: date,
   updated_at: date,
 });
+const mediaUrl = z
+  .string()
+  .url()
+  .refine((value) => {
+    const url = new URL(value);
+    return (
+      ["https:", "http:"].includes(url.protocol) &&
+      !url.username &&
+      !url.password
+    );
+  }, "Địa chỉ media không hợp lệ.");
+
 export const adminKaraokeListSchema = z.object({
   items: z.array(
     z.object({
@@ -123,6 +135,7 @@ export const adminKaraokeListSchema = z.object({
       processing_summary: processingSummarySchema.nullable().optional(),
       has_audio: z.boolean(),
       has_cover: z.boolean(),
+      cover_url: mediaUrl.nullable().optional(),
       created_at: date,
       updated_at: date,
     }),
@@ -131,17 +144,6 @@ export const adminKaraokeListSchema = z.object({
   limit: z.number().int().positive(),
   offset: z.number().int().nonnegative(),
 });
-const mediaUrl = z
-  .string()
-  .url()
-  .refine((value) => {
-    const url = new URL(value);
-    return (
-      ["https:", "http:"].includes(url.protocol) &&
-      !url.username &&
-      !url.password
-    );
-  }, "Địa chỉ media không hợp lệ.");
 export const melodyNoteSchema = z.object({
   start_ms: milliseconds,
   end_ms: milliseconds,

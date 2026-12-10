@@ -260,13 +260,16 @@ class KaraokeRepository:
             query = query.where(KaraokeSong.status == "PUBLISHED", published.state == "PUBLISHED",
                                 published.min_grade <= grade, published.max_grade >= grade)
             title = published.title
+            author = published.author
         else:
             title = func.coalesce(func.nullif(draft.title, ""), published.title, "")
+            author = func.coalesce(draft.author, published.author)
             if status:
                 query = query.where(KaraokeSong.status == status)
         if search:
             literal = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            query = query.where(title.ilike(f"%{literal}%", escape="\\"))
+            pattern = f"%{literal}%"
+            query = query.where(or_(title.ilike(pattern, escape="\\"), author.ilike(pattern, escape="\\")))
         matching_ids = query.with_only_columns(KaraokeSong.id).subquery()
         total = await self.db.scalar(select(func.count()).select_from(matching_ids))
         rows = (await self.db.execute(query.order_by(
