@@ -342,6 +342,26 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
                 await self.service.save(ADMIN, self.song_id, DraftWrite(**payload.model_dump()))
             self.assertEqual(caught.exception.status_code, 409)
 
+    async def test_catalogs_sign_the_displayed_cover_and_tolerate_a_missing_object(self):
+        published = await self.published()
+        await self.service.draft(ADMIN, self.song_id, RevisionRequest(expected_revision=published.revision))
+        state = await self.repository.state(self.song_id)
+        state.draft.cover_path = "draft.webp"
+        state.published.cover_path = "published.webp"
+        self.storage.objects.update({"draft.webp": b"draft", "published.webp": b"published"})
+        self.repository.list_states = AsyncMock(return_value=([state], 1))
+
+        admin = await self.service.admin_list(ADMIN)
+        child = await self.service.catalog(PARENT, CHILD)
+        self.assertIn("/draft.webp?", admin.items[0].cover_url)
+        self.assertIn("/published.webp?", child.items[0].cover_url)
+        self.storage.objects.clear()
+        admin = await self.service.admin_list(ADMIN)
+        child = await self.service.catalog(PARENT, CHILD)
+        self.assertIsNone(admin.items[0].cover_url)
+        self.assertIsNone(child.items[0].cover_url)
+        self.assertEqual((admin.total, child.total), (1, 1))
+
     async def test_visibility_grade_and_expected_playback_version(self):
         published = await self.published()
         self.repository.children[(PARENT, CHILD)] = 5
@@ -724,6 +744,31 @@ class KaraokeRepositoryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class KaraokeDifficultWordCatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pages_crossing_the_recommendation_window_do_not_repeat_or_omit_songs(self):
+        repository = MemoryRepository()
+        repository.difficult_words = AsyncMock(return_value=["trăng"])
+        states = []
+        for i in range(205):
+            words = lyrics()
+            words["lines"][0]["text"] = "trăng" if i in (198, 201) else "mèo"
+            version = SimpleNamespace(id=uuid4(), title=str(i), author="", min_grade=1, max_grade=5,
+                                      lyrics=words, duration_ms=2000, cover_path=None)
+            states.append(SongState(SimpleNamespace(id=uuid4()), None, version))
+
+        async def list_states(*, limit, offset, **filters):
+            return states[offset:offset + limit], len(states)
+
+        repository.list_states = list_states
+        service = KaraokeService(repository, MemoryStorage(repository))
+        items = []
+        for offset in range(0, len(states), 12):
+            page = await service.catalog(PARENT, CHILD, limit=12, offset=offset)
+            items.extend(page.items)
+        self.assertEqual(len(items), len(states))
+        self.assertEqual({item.song_id for item in items}, {state.song.id for state in states})
+        self.assertEqual(items[0].title, "198")
+        self.assertEqual(next(item for item in items if item.title == "201").matched_difficult_words, ["trăng"])
+
     async def test_catalog_matches_authentic_lyrics_sorts_first_and_never_mutates_lyrics(self):
         class CatalogMemoryRepository(MemoryRepository):
             def __init__(self, target_words):

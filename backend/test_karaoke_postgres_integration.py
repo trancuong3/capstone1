@@ -217,7 +217,7 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
             ) as client:
                 yield client
 
-    async def ready(self, detail=None):
+    async def ready(self, detail=None, *, author=""):
         from fastapi import UploadFile
         from io import BytesIO
         from app.schemas.karaoke import DraftRequest
@@ -227,7 +227,7 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
         ), UploadFile(file=BytesIO(mp3_fixture()), filename="synthetic.mp3"))
         return await self.service.save(self.admin, self.song_id, DraftWrite(
             expected_revision=uploaded.revision, draft_version_id=uploaded.draft.id,
-            title=self.title, source_note="Synthetic parser fixture", usage_note="Tests only",
+            title=self.title, author=author, source_note="Synthetic parser fixture", usage_note="Tests only",
             min_grade=1, max_grade=3, lyrics=lyrics(),
         ))
 
@@ -503,6 +503,26 @@ class KaraokePostgresTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(old.audio_path, self.storage.objects)
         await self.service.visibility(self.admin, self.song_id, VisibilityRequest(expected_revision=second.revision, visible=False))
         self.assertEqual((await self.service.catalog(self.parent, self.child, search=self.title)).total, 0)
+
+    async def test_search_uses_author_from_the_visible_version_and_literal_wildcards(self):
+        suffix = uuid4().hex
+        original = f"Minh_50%{suffix}"
+        revised = f"Lan_{suffix}"
+        published = await self.publish(await self.ready(author=original))
+        draft = await self.service.draft(self.admin, self.song_id, RevisionRequest(expected_revision=published.revision))
+        await self.ready(draft, author=revised)
+
+        for query, admin_total, child_total in (
+            (revised.lower(), 1, 0),
+            (original.lower(), 0, 1),
+            (f"%{suffix}", 0, 1),
+            (f"_{suffix}", 1, 0),
+        ):
+            with self.subTest(query=query):
+                admin = await self.service.admin_list(self.admin, search=query)
+                child = await self.service.catalog(self.parent, self.child, search=query)
+                self.assertEqual((admin.total, len(admin.items)), (admin_total, admin_total))
+                self.assertEqual((child.total, len(child.items)), (child_total, child_total))
 
     async def test_parent_library_and_playback_before_audio_layout_migration(self):
         published = await self.publish(await self.ready())

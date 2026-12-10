@@ -29,6 +29,7 @@ from app.services.karaoke_processing_review import (
 from app.schemas.karaoke_processing_types import ProcessingReviewRead, ProcessingSummary
 
 logger = logging.getLogger(__name__)
+RECOMMENDATION_WINDOW = 200
 META = ("title", "author", "min_grade", "max_grade", "source_note", "usage_note")
 ASSETS = ("audio_path", "cover_path", "audio_sha256", "timed_audio_sha256",
           "audio_size_bytes", "duration_ms", "lyrics", "reference_audio_path",
@@ -309,8 +310,10 @@ class KaraokeService:
                 item = self._summary(state)
                 item.processing_summary = self._processing_summary(summaries.get(state.song.id))
                 items.append(item)
-            return AdminList(items=items,
-                             total=total, limit=limit, offset=offset)
+        for state, item in zip(states, items):
+            version = state.draft or state.published
+            item.cover_url = await self._cover_url(item.song_id, version.cover_path)
+        return AdminList(items=items, total=total, limit=limit, offset=offset)
 
     # Tạo hoặc lấy bản nháp chỉnh sửa, giữ phiên bản đã xuất bản cho người dùng đang hát.
     async def draft(self, actor_id, song_id, payload):
@@ -369,6 +372,19 @@ class KaraokeService:
     async def _verify_guide(self, song_id, version):
         await run_in_threadpool(self.storage.verify, version.reference_audio_path, song_id,
                                 version.reference_audio_size_bytes)
+
+    async def _cover_url(self, song_id, path, *, verify=False):
+        if not path:
+            return None
+        try:
+            if verify:
+                await run_in_threadpool(self.storage.verify, path, song_id)
+            return await run_in_threadpool(self.storage.sign, path, song_id)
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            logger.warning("karaoke_cover_unavailable")
+            return None
 
     # Tổng hợp lỗi nội dung cùng khả năng truy cập media để admin biết mục cần sửa trước khi xuất bản.
     async def validation(self, actor_id, song_id):
@@ -634,15 +650,7 @@ class KaraokeService:
         # Expiry is conservative: start the clock before asking Storage to sign.
         expires = utcnow() + timedelta(seconds=URL_TTL)
         audio_url = await run_in_threadpool(self.storage.sign, version.audio_path, song_id)
-        cover_url = None
-        if version.cover_path:
-            try:
-                await run_in_threadpool(self.storage.verify, version.cover_path, song_id)
-                cover_url = await run_in_threadpool(self.storage.sign, version.cover_path, song_id)
-            except HTTPException as exc:
-                if exc.status_code != 503:
-                    raise
-                logger.warning("karaoke_cover_unavailable")
+        cover_url = await self._cover_url(song_id, version.cover_path, verify=True)
         layout = getattr(version, "audio_layout", None)
         # Các cặp cũ có hai bản giống nhau chỉ được dùng như bản hát mẫu.
         if (layout in ("PAIR", "PAIR_REVIEWED")
@@ -710,35 +718,22 @@ class KaraokeService:
         async with self.repository.read():
             grade = await self._grade(actor_id, child_id)
             difficult_words = await self._load_child_difficult_words(actor_id, child_id)
-            if difficult_words:
-                candidate_limit = max(int(limit) + int(offset), 200)
-                all_states, total = await self.repository.list_states(
-                    search=search, status=None, grade=grade, limit=candidate_limit, offset=0,
-                )
-                scored = [
-                    (
-                        state,
-                        _match_song_difficult_words(
-                            getattr(state.published, "lyrics", None),
-                            difficult_words,
-                        )
-                        if state.published is not None
-                        else [],
-                    )
-                    for state in all_states
-                ]
-                scored.sort(key=lambda pair: -len(pair[1]))
-                sliced = scored[offset : offset + limit]
-            else:
-                states, total = await self.repository.list_states(
-                    search=search, status=None, grade=grade, limit=limit, offset=offset,
-                )
-                sliced = [(state, []) for state in states]
+            rank_window = bool(difficult_words) and offset < RECOMMENDATION_WINDOW
+            states, total = await self.repository.list_states(
+                search=search, status=None, grade=grade,
+                limit=max(RECOMMENDATION_WINDOW, offset + limit) if rank_window else limit,
+                offset=0 if rank_window else offset,
+            )
+        sliced = [(state, _match_song_difficult_words(state.published.lyrics, difficult_words))
+                  for state in states]
+        if rank_window:
+            # Rank a fixed prefix so a song just beyond it cannot displace one already seen.
+            sliced[:RECOMMENDATION_WINDOW] = sorted(sliced[:RECOMMENDATION_WINDOW], key=lambda pair: -len(pair[1]))
+            sliced = sliced[offset:offset + limit]
         items = []
         for state, matched_words in sliced:
             version = state.published
-            cover_url = (await run_in_threadpool(self.storage.sign, version.cover_path, state.song.id)
-                         if version.cover_path else None)
+            cover_url = await self._cover_url(state.song.id, version.cover_path)
             items.append(SongCard(song_id=state.song.id, version_id=version.id,
                                   title=version.title, author=version.author,
                                   min_grade=version.min_grade, max_grade=version.max_grade,

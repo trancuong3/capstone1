@@ -200,6 +200,7 @@ class AdminSongSummary(Contract):
     published_version_id: UUID | None
     has_audio: bool
     has_cover: bool
+    cover_url: str | None = None
     created_at: datetime
     updated_at: datetime
     processing_summary: ProcessingSummary | None = None
