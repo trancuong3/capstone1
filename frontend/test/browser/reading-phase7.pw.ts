@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installReadingExperience } from "./reading-experience-fixture";
+import {
+  completeReadingReview,
+  installReadingExperience,
+} from "./reading-experience-fixture";
 
 // The real recorder consumes only synthesized streams. Provider boundaries are
 // intercepted; these scenarios verify browser behavior, not live ASR accuracy.
@@ -163,6 +166,7 @@ test("Phase 7: a disconnected retry preserves the original error and incorrect-a
       resolution_status: "SELF_CORRECTED",
     },
   });
+  await completeReadingReview(page);
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 20_000,
   });

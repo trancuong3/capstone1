@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  completeReadingReview,
   installReadingExperience,
   readingWords,
 } from "./reading-experience-fixture";
@@ -162,6 +163,7 @@ test("A decoded synthetic retry self-corrects separately from first-pass assessm
       resolution_status: "SELF_CORRECTED",
     },
   });
+  await completeReadingReview(page);
   await expect(
     page.getByRole("region", { name: "Kết quả lượt đầu và luyện lại" }),
   ).toBeVisible({ timeout: 20000 });
@@ -198,6 +200,7 @@ test("The third incorrect retry stays unresolved and stops without a fourth atte
       resolution_status: "UNRESOLVED",
     },
   });
+  await completeReadingReview(page);
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 20000,
   });
@@ -226,6 +229,7 @@ test("A committed retry with a lost response is resubmitted identically and only
     fullPage: true,
   });
   await page.getByRole("button", { name: "Thử lưu lại", exact: true }).click();
+  await completeReadingReview(page);
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 20000,
   });

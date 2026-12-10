@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
+  completeReadingReview,
   installReadingExperience,
   readingWords,
 } from "./reading-experience-fixture";
@@ -182,6 +183,7 @@ test("A repeated correct word remains correct in the saved first pass", async ({
       status: "CORRECT",
     })),
   });
+  await completeReadingReview(page);
   await page.getByRole("link", { name: "Xem báo cáo", exact: true }).click();
   const primary = page.getByTestId("standalone-primary-report");
   const repeated = primary.locator('[data-report-fluency="repeated"]');
