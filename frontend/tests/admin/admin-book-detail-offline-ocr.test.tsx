@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -104,6 +104,61 @@ afterEach(() => {
 });
 
 describe("Admin offline OCR API & UI hardening", () => {
+  it("loads the book and retains refreshed pages when OCR recovers during the initial load", async () => {
+    vi.useFakeTimers();
+    let workerReady = false;
+    apiFetchFixture.mockImplementation(async (input) => {
+      if (new URL(String(input)).pathname === "/health") {
+        return Response.json({
+          ocr: { mode: "remote_worker", ready: workerReady },
+        });
+      }
+      return Response.json({}, { status: 404 });
+    });
+
+    const pendingBook = Promise.withResolvers<AdminBookDTO>();
+    const originalPages =
+      Promise.withResolvers<readonly AdminPageListItemUI[]>();
+    const getBook = vi.fn().mockReturnValue(pendingBook.promise);
+    const listPages = vi
+      .fn()
+      .mockReturnValueOnce(originalPages.promise)
+      .mockResolvedValue([{ ...existingPageFixture, page_number: 2 }]);
+    const services = {
+      books: { get: getBook },
+      pages: {
+        list: listPages,
+        listOcrJobs: vi.fn().mockResolvedValue([]),
+        getImage: vi.fn().mockResolvedValue(null),
+      },
+    } as unknown as AdminServices;
+
+    render(
+      <AdminServicesContext.Provider value={services}>
+        <AdminBookDetailScreen bookId={BOOK_ID} />
+      </AdminServicesContext.Provider>,
+    );
+
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(getBook).toHaveBeenCalledExactlyOnceWith(BOOK_ID);
+    expect(listPages).toHaveBeenCalledOnce();
+    workerReady = true;
+    await act(() => vi.advanceTimersByTimeAsync(12_000));
+    expect(listPages).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      pendingBook.resolve(bookFixture);
+      originalPages.resolve([existingPageFixture]);
+    });
+    expect(
+      screen.getByRole("heading", { name: bookFixture.title }),
+    ).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Trang 2" })).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: "Trang 1" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("emits QUEUED_OFFLINE, early-exits batch polling, and dispatches viread:tasks-changed on enqueue/cancel/retry/reprocess", async () => {
     let batchListCalls = 0;
     const tasksChangedSpy = vi.fn();

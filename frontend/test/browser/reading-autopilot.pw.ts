@@ -1808,9 +1808,10 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
   test("AUTO-RETRY-04: voice wrap-up Có/Không + no-speech recovery, Có preserves word #1 TTS, 'đánh vần'/'bỏ qua từ này', and STT 503 preserves attempts", async ({
     page,
   }) => {
-    // Part A: "Không" skips retry -> SessionComplete
-    await installAutopilotSession(page, {
+    // Part A: "Không" skips word practice and proceeds to the review.
+    const harnessA = await installAutopilotSession(page, {
       initialState: "reading",
+      enableQuiz: true,
     });
     await page
       .getByRole("button", { name: "Bé đọc với nhận diện giọng nói" })
@@ -1870,9 +1871,12 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
         window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
       ).__autopilotSpeech.say("Không");
     });
-    await expect(
-      page.getByRole("heading", { name: /Buổi đọc đã hoàn thành/i }),
-    ).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
+      timeout: 15_000,
+    });
+    expect(harnessA.finishCalls()).toBe(1);
+    expect(harnessA.generationCalls()).toBe(1);
+    expect(harnessA.retryEvents).toHaveLength(0);
 
     // Clear persistent browser TTS IndexedDB cache populated during Part A so
     // Part B exercises a fresh /voice/text-to-speech synthesis for word #1 ("mèo").
@@ -1912,6 +1916,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     // Part B: no-speech recovery + "Có" preserves word #1 TTS + "đánh vần" + STT 503 non-deduction + "bỏ qua từ này"
     const harnessB = await installAutopilotSession(page, {
       initialState: "reading",
+      enableQuiz: true,
       disableAutoMicPulse: true,
       sttResults: [{ status: 503 }],
     });
@@ -2013,8 +2018,10 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       )
       .toBeGreaterThanOrEqual(retryMicCount);
 
-    // Trigger STT 503 via VAD pulse without browser transcript -> does not deduct attempt; then "đánh vần giúp con" -> "bỏ qua từ này"
-    await page.waitForTimeout(1700);
+    // Trigger STT 503 with audible input and no browser transcript.
+    await expect(
+      page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+    ).toBeVisible();
     await page.evaluate(() => {
       (
         window as unknown as { __autopilotSpeech: { pulseVad: () => void } }
