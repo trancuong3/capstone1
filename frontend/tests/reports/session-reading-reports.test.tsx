@@ -156,6 +156,40 @@ describe("SessionReadingReports", () => {
     );
   });
 
+  it("shows a saved immediate self-correction on the exact word", async () => {
+    comparisonApi.getSessionReports.mockResolvedValueOnce({
+      session_id: SESSION_ID,
+      total: 1,
+      reports: [
+        {
+          ...report,
+          summary: {
+            ...report.summary,
+            initial_assessment: [
+              {
+                word_id: historicalPage.words[0].word_id,
+                word_index: 0,
+                text: "Bé",
+                status: "CORRECT",
+                self_corrected: true,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    render(<SessionReadingReports sessionId={SESSION_ID} />);
+
+    expect(await screen.findByText("Bé", { exact: true })).toHaveAttribute(
+      "data-reading-state",
+      "self-corrected",
+    );
+    expect(screen.getByText("khỏe", { exact: true })).toHaveAttribute(
+      "data-reading-state",
+      "incorrect",
+    );
+  });
+
   it("keeps correct words green when the saved report records repetition or hesitation", async () => {
     comparisonApi.getSessionReports.mockResolvedValueOnce({
       session_id: SESSION_ID,

@@ -23,6 +23,7 @@ export interface SegmentResultMeta {
   readonly segmentId?: string;
   readonly onsetAt?: number | null;
   readonly audioEndedAt?: number | null;
+  readonly wordTimingOriginAt?: number;
   readonly speechDurationMs?: number | null;
   readonly audioQuality?: SegmentAudioQualityMeta;
   readonly words?: readonly WordTimestamp[] | null;
@@ -38,6 +39,7 @@ export interface BrowserRecognitionResultLike {
   readonly segmentId?: string;
   readonly onsetAt?: number | null;
   readonly audioEndedAt?: number | null;
+  readonly wordTimingOriginAt?: number;
   readonly speechDurationMs?: number | null;
   readonly audioQuality?: SegmentAudioQualityMeta;
   readonly words?: readonly WordTimestamp[] | null;
@@ -60,6 +62,7 @@ export function extractSegmentResultMeta(
     result.segmentId !== undefined ||
     result.onsetAt !== undefined ||
     result.audioEndedAt !== undefined ||
+    result.wordTimingOriginAt !== undefined ||
     result.speechDurationMs !== undefined ||
     result.audioQuality !== undefined ||
     result.words !== undefined;
@@ -72,6 +75,7 @@ export function extractSegmentResultMeta(
     segmentId: result.segmentId,
     onsetAt: result.onsetAt,
     audioEndedAt: result.audioEndedAt,
+    wordTimingOriginAt: result.wordTimingOriginAt,
     speechDurationMs: result.speechDurationMs,
     audioQuality: result.audioQuality,
     words: result.words,

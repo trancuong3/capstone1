@@ -1,13 +1,18 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
-import type { SpeechService } from "@/lib/api/speech-service";
+import type { SpeechService, WordTimestamp } from "@/lib/api/speech-service";
+import { extractSegmentResultMeta } from "@/lib/reading/browser-transcript-collector";
 import {
+  downsampleTo16k,
   isTechnicalSttUnavailabilityError,
   LocalSegmentSpeechRecognition,
   reconcileSegmentTranscriptWithInterims,
   resetLocalSttEmergencyStateForTests,
   resolveLocalFirstSpeechRecognitionConstructor,
   type SegmentSpeechEvent,
+  type SegmentSpeechResultItem,
   type SegmentSpeechRecognitionLike,
 } from "@/lib/reading/local-segment-speech-recognition";
 import { RealtimeAlignmentEngine } from "@/lib/reading/realtime-alignment";
@@ -756,6 +761,120 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
 });
 
 describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance handling", () => {
+  function captureTimedSegments(
+    ...responses: { text: string; words: WordTimestamp[] }[]
+  ) {
+    const transcribe = vi.fn(async () => responses.shift());
+    const rec = new LocalSegmentSpeechRecognition({
+      transcribe,
+    } as unknown as SpeechService);
+    const results: SegmentSpeechResultItem[] = [];
+    rec.interimResults = false;
+    rec.onresult = (event) => results.push(event.results[event.resultIndex]);
+    const capture = rec as unknown as {
+      active: boolean;
+      consumeSamples16k: (chunk: Float32Array) => void;
+    };
+    capture.active = true;
+    const feedSamples = (samples: Float32Array) => {
+      for (let i = 0; i < samples.length; i += 320) {
+        capture.consumeSamples16k(samples.subarray(i, i + 320));
+      }
+    };
+    return {
+      results,
+      feedSamples,
+      feed: (durationMs: number, amplitude: number) =>
+        feedSamples(new Float32Array(durationMs * 16).fill(amplitude)),
+    };
+  }
+
+  const word = (text: string, start: number, end: number): WordTimestamp => ({
+    text,
+    start,
+    end,
+    logprob: null,
+  });
+
+  it.each([1800, 2500])(
+    "preserves a %d ms pause between capture-relative word timings despite queued STT",
+    async (pauseMs) => {
+      const { results, feed } = captureTimedSegments(
+        { text: "Na", words: [word("Na", 0.25, 0.4)] },
+        { text: "ra", words: [word("ra", 0.45, 0.6)] },
+      );
+      feed(400, 0.05);
+      feed(pauseMs, 0);
+      feed(400, 0.05);
+      feed(400, 0);
+      await vi.waitFor(() => expect(results).toHaveLength(2));
+
+      const first = extractSegmentResultMeta(results[0]);
+      const second = extractSegmentResultMeta(results[1]);
+      expect(first?.wordTimingOriginAt).toEqual(expect.any(Number));
+      expect(second?.wordTimingOriginAt).toEqual(expect.any(Number));
+      const pause =
+        (second!.wordTimingOriginAt! - first!.wordTimingOriginAt!) / 1000 +
+        second!.words![0].start -
+        first!.words![0].end;
+      expect(pause).toBeCloseTo(pauseMs / 1000);
+    },
+  );
+
+  it("preserves injected silence when segmenting PCM from the Vietnamese phonics sample", async () => {
+    const wav = readFileSync(
+      resolve(__dirname, "../../public/audio/word-samples/thuc-sac.wav"),
+    );
+    const sourceRate = wav.readUInt32LE(24);
+    const pcm = wav.subarray(wav.indexOf("data") + 8);
+    // Use the voiced 240–440 ms region of the checked-in 48 kHz PCM fixture.
+    const voiced = Float32Array.from(
+      { length: sourceRate * 0.2 },
+      (_, i) => pcm.readInt16LE((sourceRate * 0.24 + i) * 2) / 32768,
+    );
+    const samples = downsampleTo16k(voiced, sourceRate);
+    const { results, feed, feedSamples } = captureTimedSegments(
+      { text: "thức", words: [word("thức", 0, 0.2)] },
+      { text: "thức", words: [word("thức", 0.45, 0.65)] },
+    );
+    feedSamples(samples);
+    feed(2500, 0);
+    feedSamples(samples);
+    feed(400, 0);
+    await vi.waitFor(() => expect(results).toHaveLength(2));
+    const [first, second] = results;
+    const pauseMs =
+      second.wordTimingOriginAt! +
+      1000 * second.words![0].start -
+      (first.wordTimingOriginAt! + 1000 * first.words![0].end);
+    expect(pauseMs).toBeCloseTo(2500);
+  });
+
+  it.each([
+    { start: 0.12, expected: "ra" },
+    { start: 0.26, expected: "Na ra" },
+    { start: 0.35, expected: "Na ra" },
+  ])(
+    "only strips an overlapping Na when its timing matches the previous occurrence ($start)",
+    async ({ start, expected }) => {
+      const { results, feed } = captureTimedSegments(
+        { text: "Bé Na", words: [word("Bé", 3.1, 3.3), word("Na", 3.4, 3.58)] },
+        {
+          text: "Na ra",
+          words: [word("Na", start, start + 0.18), word("ra", 0.65, 0.82)],
+        },
+      );
+      feed(3600, 0.05);
+      feed(600, 0.05);
+      feed(400, 0);
+      await vi.waitFor(() => expect(results).toHaveLength(2));
+      expect(results[1][0].transcript).toBe(expected);
+      expect(results[1].words?.map(({ text }) => text)).toEqual(
+        expected.split(" "),
+      );
+    },
+  );
+
   it("preserves default 300ms silenceFlushMs for reading mode", async () => {
     const finals: string[] = [];
     const transcribe = vi.fn(async () => ({

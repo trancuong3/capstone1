@@ -51,6 +51,18 @@ class ReadingPracticeStateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.words[0].resolution_status, "UNRESOLVED")
         self.assertEqual(state.words[0].incorrect_retry_count, 3)
 
+    async def test_reload_preserves_quick_correction_without_creating_a_retry(self):
+        service, repo = self.make_service()
+        repo.events_for_session.return_value = []
+        summary = repo.comparison_reports.return_value[0].Summary
+        summary["initial_assessment"][1]["self_corrected"] = True
+
+        state = await service.get_practice_state(SESSION_ID, content_fixture.PARENT_ID)
+        saved = state.model_dump()["pages"][0]["initial_assessment"]
+        self.assertNotIn("self_corrected", saved[0])
+        self.assertIs(saved[1]["self_corrected"], True)
+        self.assertEqual([word.word_id for word in state.words], [WORD_ID])
+
     async def test_legacy_comparison_is_preserved_as_unknown_without_reassessment(self):
         service, repo = self.make_service()
         repo.comparison_reports.return_value[0].Summary = {}

@@ -140,6 +140,57 @@ describe("alignment hardening: self-correction, restart, jumps", () => {
     e.addFinalTranscript("Bé Lan đi học cung mẹ");
     expect(e.finish().statusByWordId.get("w4")?.status).toBe("SUBSTITUTE");
   });
+
+  it.each([
+    "Bé Na ra vườn hái hoa",
+    "này Bé Na ra vườn hái hoa",
+    "Bé Na này ra vườn hái hoa",
+    "Bé Na ừm ra vườn hái hoa",
+  ])("keeps a fluent line neutral after %s", (transcript) => {
+    const engine = engineFor("Bé Na ra vườn hái hoa");
+    expect(engine.addFinalTranscript("").selfCorrectedSlipWordIds?.size).toBe(
+      0,
+    );
+
+    const result = engine.addFinalTranscript(transcript);
+    expect(result.selfCorrectedSlipWordIds?.size).toBe(0);
+    expect([...result.statusByWordId.values()].map((w) => w.status)).toEqual(
+      Array(6).fill("MATCH"),
+    );
+  });
+
+  it("keeps phonetic self-correction distinct from repetition and a wrong word", () => {
+    const engine = engineFor("Bé Na ra vườn hái hoa");
+    const corrected = engine.addFinalTranscript(
+      "Bé Na Na ra trường vườn hái hoa",
+    );
+    expect([...corrected.selfCorrectedSlipWordIds!]).toEqual(["w3"]);
+    expect([...corrected.repeatedWordIds]).toEqual(["w1"]);
+
+    engine.reset();
+    const wrong = engine.addFinalTranscript("Bé Na ra trường hái hoa");
+    expect(wrong.selfCorrectedSlipWordIds?.size).toBe(0);
+    expect(wrong.statusByWordId.get("w3")?.status).toBe("SUBSTITUTE");
+  });
+});
+
+describe("alignment hesitation evidence", () => {
+  it.each([
+    { page: "Bé Na ra vườn", gap: 2.5, wordId: "w2" },
+    { page: "Bé Na ra vườn", gap: 1.8, wordId: null },
+    { page: "Bé đọc. Na nghe.", gap: 2.5, wordId: null },
+  ])("scores a $gap-second pause in $page", ({ page, gap, wordId }) => {
+    const engine = new RealtimeAlignmentEngine(pageWords(page));
+    const words = page.replace(/[.!?]/gu, "").split(" ");
+    engine.addFinalTranscript(words.join(" "));
+    const result = engine.addHesitations(
+      words.map((text, index) => {
+        const start = index + (index >= 2 ? gap - 0.5 : 0);
+        return { text, start, end: start + 0.5 };
+      }),
+    );
+    expect([...result.hesitationWordIds]).toEqual(wordId ? [wordId] : []);
+  });
 });
 
 describe("EchoGuard", () => {

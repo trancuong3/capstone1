@@ -1,4 +1,5 @@
 """Karaoke business rules, authorization and media/transaction coordination."""
+import asyncio
 from copy import deepcopy
 from datetime import timedelta
 import inspect
@@ -30,6 +31,7 @@ from app.schemas.karaoke_processing_types import ProcessingReviewRead, Processin
 
 logger = logging.getLogger(__name__)
 RECOMMENDATION_WINDOW = 200
+ADMIN_COVER_SIGNING_CONCURRENCY = 4
 META = ("title", "author", "min_grade", "max_grade", "source_note", "usage_note")
 ASSETS = ("audio_path", "cover_path", "audio_sha256", "timed_audio_sha256",
           "audio_size_bytes", "duration_ms", "lyrics", "reference_audio_path",
@@ -310,9 +312,15 @@ class KaraokeService:
                 item = self._summary(state)
                 item.processing_summary = self._processing_summary(summaries.get(state.song.id))
                 items.append(item)
-        for state, item in zip(states, items):
+        cover_signing_slots = asyncio.Semaphore(ADMIN_COVER_SIGNING_CONCURRENCY)
+
+        async def sign_cover(state, item):
             version = state.draft or state.published
-            item.cover_url = await self._cover_url(item.song_id, version.cover_path)
+            if version.cover_path:
+                async with cover_signing_slots:
+                    item.cover_url = await self._cover_url(item.song_id, version.cover_path)
+
+        await asyncio.gather(*(sign_cover(state, item) for state, item in zip(states, items)))
         return AdminList(items=items, total=total, limit=limit, offset=offset)
 
     # Tạo hoặc lấy bản nháp chỉnh sửa, giữ phiên bản đã xuất bản cho người dùng đang hát.

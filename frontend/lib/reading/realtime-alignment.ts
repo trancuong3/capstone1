@@ -1,11 +1,14 @@
 import type { ReadingPageWordDTO } from "@/types/reading";
 import type { WordTimestamp } from "@/lib/api/speech-service";
 import {
+  decomposeVietnameseSyllable,
   isLikelyPhonicsCueToken,
   isPhonicsCueForWindow,
   isPhonicsInProgress,
   matchPhonicsSpelling,
+  splitVietnameseRhyme,
 } from "@/lib/reading/phonics-spelling";
+import { classifyReadingMistake } from "@/lib/reading/reading-mistake-classifier";
 import {
   normalizeVietnameseWord,
   tokenizeVietnameseText,
@@ -14,6 +17,7 @@ import {
 export type RealtimeWordStatus = "MATCH" | "SUBSTITUTE" | "DELETE" | "REPEATED";
 
 const FILLER_WORDS = new Set(["ờ", "ừm", "ầm", "hừm", "ưm", "ơ", "à"]);
+const SENTENCE_END_RE = /[.!?…]["”’')\]]*$/u;
 
 export interface RealtimeWordState {
   wordId: string;
@@ -157,6 +161,26 @@ function shouldDeferLookaheadMatch(
   if (matchedIndex >= totalBookWords - 1) return false;
   const skipCount = matchedIndex - currentBookIndex;
   return skipCount >= 2 || HIGH_FREQ_VIETNAMESE_FUNCTION_WORDS.has(token);
+}
+
+function isPlausibleReadingSlip(expected: string, spoken: string): boolean {
+  if (FILLER_WORDS.has(spoken)) return false;
+  if (classifyReadingMistake(expected, spoken) !== "GENERAL") return true;
+
+  const target = decomposeVietnameseSyllable(expected);
+  const attempt = decomposeVietnameseSyllable(spoken);
+  if (!target || !attempt || target.tone !== attempt.tone) return false;
+  const targetRhyme = splitVietnameseRhyme(target.rhyme);
+  const attemptRhyme = splitVietnameseRhyme(attempt.rhyme);
+  // A shared diphthong and tone can still support a slip when the recognizer
+  // hears n/ng and a different onset, as in "trường… vườn".
+  return (
+    targetRhyme.nucleus.length >= 2 &&
+    targetRhyme.nucleus === attemptRhyme.nucleus &&
+    targetRhyme.coda !== attemptRhyme.coda &&
+    /^ng?$/u.test(targetRhyme.coda) &&
+    /^ng?$/u.test(attemptRhyme.coda)
+  );
 }
 
 function canonicalNumberToken(token: string): string {
@@ -1016,9 +1040,12 @@ export class RealtimeAlignmentEngine {
       this.pendingToken = null;
 
       if (token === currentWord.normalizedText) {
-        // Nếu pending lặp lại từ ngay trước con trỏ, xác nhận lần đọc lặp.
-        // Nếu không, bé vừa tự sửa ngay một tiếng đọc nhỡ ở từ hiện tại.
-        if (!this.tryMarkRepeatedWord(pending.token, pending.spokenIndex)) {
+        // A stray recognized token followed by the right word is not evidence
+        // of a slip unless the stray token fits a plausible mispronunciation.
+        if (
+          !this.tryMarkRepeatedWord(pending.token, pending.spokenIndex) &&
+          isPlausibleReadingSlip(currentWord.normalizedText, pending.token)
+        ) {
           this.selfCorrectedSlipWordIds.add(currentWord.wordId);
         }
 
@@ -1455,6 +1482,13 @@ export class RealtimeAlignmentEngine {
 
       const beforeSpokenIndex = spokenIndexOffset + index;
       const bookIndex = this.spokenToBookIndex.get(beforeSpokenIndex);
+      const previousBookWord =
+        bookIndex === undefined ? null : this.bookWords[bookIndex - 1];
+      if (
+        previousBookWord &&
+        SENTENCE_END_RE.test(previousBookWord.text.trim())
+      )
+        continue;
 
       const beforeWordId =
         bookIndex !== undefined

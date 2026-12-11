@@ -398,7 +398,7 @@ describe("Empathetic Grade-1 teacher comfort, mistake classification & phonics m
 
   it("does NOT interrupt when the child quickly self-corrects within the 1.4s breath window", async () => {
     const rec = await startWithFakeClock();
-    act(() => rec.say("Bé ghế"));
+    act(() => rec.say("Bé méo"));
 
     // Child notices slip at 700ms and self-corrects "mèo nhỏ"
     await act(async () => vi.advanceTimersByTimeAsync(700));
@@ -408,7 +408,10 @@ describe("Empathetic Grade-1 teacher comfort, mistake classification & phonics m
     // Teacher did NOT interrupt with wrong-word comfort!
     expect(speechPlayerMock.play).not.toHaveBeenCalled();
     expect(wordEl("Bé")).toHaveClass(SUCCESS);
-    expect(wordEl("mèo")).toHaveClass(SUCCESS);
+    expect(wordEl("mèo")).toHaveAttribute(
+      "data-reading-state",
+      "self-corrected",
+    );
     expect(wordEl("nhỏ")).toHaveClass(SUCCESS);
     expect(screen.getByTestId("reading-companion-bubble")).toHaveAttribute(
       "data-companion-mood",

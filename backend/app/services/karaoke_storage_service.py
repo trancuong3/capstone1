@@ -2,6 +2,7 @@
 from functools import lru_cache
 import logging
 import re
+from threading import Lock
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -16,6 +17,7 @@ BUCKET = "viread-karaoke"
 URL_TTL = 3600
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _PATH = re.compile(rf"songs/({_UUID})/versions/{_UUID}/(?:audio/{_UUID}\.mp3|covers/{_UUID}\.webp)\Z")
+_private_bucket_lock = Lock()
 
 
 @lru_cache(maxsize=1)
@@ -42,7 +44,9 @@ class KaraokeStorage:
     def _bucket():
         if not SUPABASE_URL or not SUPABASE_ADMIN_KEY:
             raise RuntimeError("Storage is not configured")
-        return _private_bucket(SUPABASE_URL, SUPABASE_ADMIN_KEY)
+        # Coalesce concurrent first use so signing shares one connection pool.
+        with _private_bucket_lock:
+            return _private_bucket(SUPABASE_URL, SUPABASE_ADMIN_KEY)
 
     def upload(self, path, song_id, data, content_type):
         self.validate_path(path, song_id)

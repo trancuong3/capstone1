@@ -114,7 +114,7 @@ class ReadingComparisonService:
                 raise HTTPException(status_code=422, detail="A final assessment requires page words")
             if payload.initial_assessment is None:
                 raise HTTPException(status_code=422, detail="A final assessment requires word evidence")
-            supplied = {str(item.word_id): item.status for item in payload.initial_assessment}
+            supplied = {str(item.word_id): item for item in payload.initial_assessment}
             word_ids = {str(word.word_id) for word in page.words}
             if len(supplied) != len(payload.initial_assessment) or set(supplied) != word_ids:
                 raise HTTPException(status_code=422, detail="Assessment words must match the page revision exactly")
@@ -123,7 +123,9 @@ class ReadingComparisonService:
                     "word_id": str(word.word_id),
                     "word_index": word.word_index,
                     "text": unicodedata.normalize("NFC", str(word.text)),
-                    "status": supplied[str(word.word_id)],
+                    **supplied[str(word.word_id)].model_dump(
+                        include={"status", "self_corrected"},
+                    ),
                 }
                 for word in page.words
             ]
@@ -149,7 +151,8 @@ class ReadingComparisonService:
             summarize_alignment,
             result["alignment"],
             words=words,
-            threshold=1.0,
+            threshold=2.0 if payload.finalize else 1.0,
+            reference_text=reference_text if payload.finalize else None,
         )
         if payload.finalize:
             summary = {**summary, "assessment_version": 1,
@@ -192,14 +195,21 @@ class ReadingComparisonService:
                 else None
             )
             if isinstance(existing_initial, list):
-                existing_initial_nfc = [
-                    (
-                        {**item, "text": unicodedata.normalize("NFC", str(item["text"]))}
-                        if isinstance(item, dict) and isinstance(item.get("text"), str)
-                        else item
-                    )
-                    for item in existing_initial
-                ]
+                omitted_corrections = {
+                    str(word.word_id)
+                    for word in payload.initial_assessment or []
+                    if "self_corrected" not in word.model_fields_set
+                }
+                existing_initial_nfc = []
+                for item in existing_initial:
+                    if isinstance(item, dict):
+                        item = dict(item)
+                        if isinstance(item.get("text"), str):
+                            item["text"] = unicodedata.normalize("NFC", item["text"])
+                        # Older clients cannot attest to optional correction evidence.
+                        if str(item.get("word_id")) in omitted_corrections:
+                            item.pop("self_corrected", None)
+                    existing_initial_nfc.append(item)
             else:
                 existing_initial_nfc = existing_initial
             if (

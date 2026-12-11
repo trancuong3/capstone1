@@ -51,7 +51,7 @@ export const wordPresentationClasses: Record<WordPresentationState, string> = {
   repeated:
     "bg-purple-200 text-purple-900 ring-1 ring-purple-500 border-b-transparent",
   hesitation:
-    "bg-purple-200 text-purple-900 ring-1 ring-purple-500 border-b-transparent",
+    "bg-purple-200 text-purple-900 ring-1 ring-purple-500 border-dotted border-b-purple-700",
   "self-corrected":
     "bg-green-200 text-green-900 ring-2 ring-green-600 ring-offset-2 border-b-transparent",
   unresolved:
@@ -112,7 +112,7 @@ export interface PageWordEvidence {
 interface ComparisonWordLookups {
   readonly saved: ReadonlyMap<
     string,
-    "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN"
+    "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN" | "SELF_CORRECTED"
   >;
   readonly aligned: ReadonlyMap<number | null, string>;
   readonly repeats: ReadonlySet<number>;
@@ -140,7 +140,9 @@ function getComparisonLookups(
     saved: new Map(
       comparison.summary.initial_assessment?.map((word) => [
         word.word_id,
-        word.status,
+        word.self_corrected && word.status === "CORRECT"
+          ? "SELF_CORRECTED"
+          : word.status,
       ]),
     ),
     aligned: new Map(
@@ -171,6 +173,7 @@ export function wordStateForPage(props: PageWordEvidence) {
     // The saved first pass wins over transcript re-alignment. Older reports
     // only have alignment entries, whose indices refer to token positions.
     const status = lookups?.saved.get(id) ?? lookups?.aligned.get(index);
+    if (status === "SELF_CORRECTED") return "self-corrected";
     if (
       status === "MISPRONUNCIATION" ||
       status === "SUBSTITUTE" ||

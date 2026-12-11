@@ -307,6 +307,7 @@ export interface ReadingPracticeStateDTO {
       readonly text: string;
       readonly status:
         "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN";
+      readonly self_corrected?: true;
     }[];
   }[];
   readonly words: readonly {

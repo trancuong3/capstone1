@@ -26,6 +26,7 @@ const summarySchema = z.object({
           "OMISSION",
           "UNCERTAIN",
         ]),
+        self_corrected: z.literal(true).optional(),
       }),
     )
     .optional(),
@@ -114,6 +115,7 @@ export interface ComparisonPageReference {
   readonly initial_assessment?: readonly {
     readonly word_id: string;
     readonly status: "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN";
+    readonly self_corrected?: true;
   }[];
 }
 

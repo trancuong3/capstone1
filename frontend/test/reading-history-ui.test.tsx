@@ -1,7 +1,9 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
+import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { SessionHistoryScreen } from "@/components/reports/session-history-screen";
 import { SessionDetailScreen } from "@/components/reports/session-detail-screen";
 import {
@@ -40,6 +42,37 @@ const secondChild = {
   id: TEST_FOREIGN_CHILD_ID,
   alias: "Bé thứ hai",
 };
+
+function historyForValidatedChild(child: typeof childFixture, page = 1) {
+  return (
+    <AuthRuntimeContext.Provider
+      value={{
+        initialUserId: childFixture.parent_id,
+        initializationFailure: null,
+        isPasswordRecovery: false,
+        lastEvent: null,
+        mode: "supabase",
+        session: null,
+        status: "ready",
+      }}
+    >
+      <AppStoreContext.Provider
+        value={{
+          selectedChildId: child.id,
+          validatedSelectedChild: child,
+          selectChild: vi.fn(),
+          clearSelectedChild: vi.fn(),
+          setValidatedSelectedChild: vi.fn(),
+        }}
+      >
+        <AppServicesProvider>
+          <SessionHistoryScreen page={page} />
+        </AppServicesProvider>
+      </AppStoreContext.Provider>
+    </AuthRuntimeContext.Provider>
+  );
+}
+
 let currentDetail = sessionDetailFixture;
 const fetchMock = vi.fn();
 function respond(url: string) {
@@ -71,6 +104,42 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Reading history list", () => {
+  it("starts history for a validated child before the profiles request finishes", async () => {
+    const children = Promise.withResolvers<Response>();
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/profiles/children") return children.promise;
+      if (path === "/reading/history") {
+        return Response.json({
+          sessions: [{ ...sessionSummaryFixture, book: bookFixture }],
+          next_cursor: null,
+        });
+      }
+      return respond(url);
+    });
+    render(historyForValidatedChild(childFixture, 3));
+
+    try {
+      await waitFor(() => {
+        expect(
+          fetchMock.mock.calls.map(([url]) => new URL(url).pathname),
+        ).toEqual(["/profiles/children", "/reading/history"]);
+      });
+      expect(
+        new URL(fetchMock.mock.calls[1][0]).searchParams.get("cursor"),
+      ).toBe("page-3");
+      expect(
+        screen.queryByRole("heading", { name: bookFixture.title }),
+      ).not.toBeInTheDocument();
+    } finally {
+      children.resolve(Response.json([childFixture, secondChild]));
+    }
+    expect(
+      await screen.findByRole("heading", { name: bookFixture.title }),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("uses the server next cursor and preserves child/page on detail links", async () => {
     fetchMock.mockImplementation(async (url: string) =>
       new URL(url).pathname === "/reading/history"
@@ -114,7 +183,7 @@ describe("Reading history list", () => {
       `/sessions?childId=${TEST_FOREIGN_CHILD_ID}`,
     );
   });
-  it("ignores late data from the previously selected child", async () => {
+  it("ignores late prefetched history from the previously selected child", async () => {
     let resolveFirst!: (response: Response) => void;
     const first = new Promise<Response>((resolve) => {
       resolveFirst = resolve;
@@ -125,11 +194,7 @@ describe("Reading history list", () => {
         ? first
         : Response.json({ sessions: [], next_cursor: null });
     });
-    const view = render(
-      <AppServicesProvider>
-        <SessionHistoryScreen page={1} requestedChildId={TEST_CHILD_ID} />
-      </AppServicesProvider>,
-    );
+    const view = render(historyForValidatedChild(childFixture));
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
@@ -138,14 +203,7 @@ describe("Reading history list", () => {
         ),
       ).toBe(true),
     );
-    view.rerender(
-      <AppServicesProvider>
-        <SessionHistoryScreen
-          page={1}
-          requestedChildId={TEST_FOREIGN_CHILD_ID}
-        />
-      </AppServicesProvider>,
-    );
+    view.rerender(historyForValidatedChild(secondChild));
     await screen.findByRole("heading", { name: "Chưa có buổi đọc" });
     await act(async () => {
       resolveFirst(
@@ -156,6 +214,11 @@ describe("Reading history list", () => {
     expect(
       screen.queryByRole("heading", { name: bookFixture.title }),
     ).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        new URL(String(url)).pathname.endsWith("/book"),
+      ),
+    ).toBe(false);
   });
   it("no children means no history request", async () => {
     fetchMock.mockResolvedValue(Response.json([]));

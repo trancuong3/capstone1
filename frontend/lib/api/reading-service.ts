@@ -199,6 +199,7 @@ const practiceStateSchema = z
                 "OMISSION",
                 "UNCERTAIN",
               ]),
+              self_corrected: z.literal(true).optional(),
             }),
           )
           .min(1),

@@ -10,12 +10,15 @@ os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 from contextlib import asynccontextmanager
 from copy import deepcopy
+import asyncio
 from io import BytesIO
+from threading import Event, Lock
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -362,6 +365,73 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(child.items[0].cover_url)
         self.assertEqual((admin.total, child.total), (1, 1))
 
+    async def test_admin_catalog_signs_at_most_four_covers_together_outside_db(self):
+        from app.services import karaoke_storage_service as adapter
+
+        states = []
+        for index in range(8):
+            song = await self.service.create(ADMIN, SongCreate(title=f"Fixture song {index}"))
+            state = await self.repository.state(song.song_id)
+            if index != 3:
+                state.draft.cover_path = f"songs/{song.song_id}/versions/{state.draft.id}/covers/{uuid4()}.webp"
+            states.append(state)
+        self.repository.list_states = AsyncMock(return_value=(states, 25))
+        service = KaraokeService(self.repository, KaraokeStorage())
+        failure_path = states[0].draft.cover_path
+
+        first_wave = Event()
+        release = Event()
+        lock = Lock()
+        requests = []
+        clients = set()
+        active = peak = 0
+
+        def reply(client, request, **kwargs):
+            nonlocal active, peak
+            path = request.url.path.removeprefix("/storage/v1/object/sign/viread-karaoke/")
+            with lock:
+                requests.append((path, self.repository.in_transaction))
+                clients.add(client)
+                active += 1
+                peak = max(peak, active)
+                if active == 4:
+                    first_wave.set()
+            try:
+                release.wait(5)
+                if path == failure_path:
+                    return httpx.Response(503, json={
+                        "statusCode": "503", "error": "Unavailable", "message": "Fixture outage",
+                    }, request=request)
+                return httpx.Response(200, json={
+                    "signedURL": f"/object/sign/viread-karaoke/{path}?token=fixture",
+                }, request=request)
+            finally:
+                with lock:
+                    active -= 1
+
+        with (patch.object(adapter, "SUPABASE_ADMIN_KEY", "sb_secret_fixture_only"),
+              patch.object(adapter, "SUPABASE_URL", "https://karaoke-cover-fixture.test"),
+              patch.object(httpx.Client, "send", reply)):
+            task = asyncio.create_task(service.admin_list(ADMIN, limit=8, offset=8))
+            try:
+                self.assertTrue(await asyncio.to_thread(first_wave.wait, 4))
+            finally:
+                release.set()
+                result = await task
+
+        self.assertEqual(peak, 4)
+        self.assertEqual(len(clients), 1)
+        self.assertCountEqual(requests, [
+            (state.draft.cover_path, False) for state in states if state.draft.cover_path
+        ])
+        self.assertEqual([item.song_id for item in result.items], [state.song.id for state in states])
+        self.assertEqual((result.total, result.limit, result.offset), (25, 8, 8))
+        for index, item in enumerate(result.items):
+            if index in {0, 3}:
+                self.assertIsNone(item.cover_url)
+            else:
+                self.assertIn(states[index].draft.cover_path, item.cover_url)
+
     async def test_visibility_grade_and_expected_playback_version(self):
         published = await self.published()
         self.repository.children[(PARENT, CHILD)] = 5
@@ -538,7 +608,6 @@ class KaraokeServiceTests(unittest.IsolatedAsyncioTestCase):
 
 class KaraokeStorageTests(unittest.TestCase):
     def test_storage_requests_use_headers_for_the_configured_key_family(self):
-        import httpx
         from app.services import karaoke_storage_service as adapter
         song_id = uuid4()
         path = f"songs/{song_id}/versions/{uuid4()}/audio/{uuid4()}.mp3"

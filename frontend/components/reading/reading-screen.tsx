@@ -853,6 +853,7 @@ interface FrozenPageAssessment extends PageTranscriptBucket {
   readonly initial_assessment: readonly {
     readonly word_id: string;
     readonly status: "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN";
+    readonly self_corrected?: true;
   }[];
 }
 type RetryWordItem = RetryWordRecord;
@@ -1285,6 +1286,10 @@ function ReadingSessionScreen({
   const lastTrailingMismatchRef = useRef<RealtimeWordMismatch | null>(null);
   const lastGivenUpWordForEncourageRef = useRef<string | null>(null);
   const selfCorrectedPraiseNotedRef = useRef<Set<string>>(new Set());
+  const inlineSelfCorrectedWordIdsRef = useRef<Set<string>>(new Set());
+  const [inlineSelfCorrectedWordIds, setInlineSelfCorrectedWordIds] = useState<
+    ReadonlySet<string>
+  >(new Set());
   const disambiguationPendingRef = useRef<{
     readonly candidates: readonly [ReadingPageWordDTO, ReadingPageWordDTO];
   } | null>(null);
@@ -1391,7 +1396,7 @@ function ReadingSessionScreen({
     }
 
     lastPreviewWordIndexRef.current = -1;
-    alignmentEngineRef.current = new RealtimeAlignmentEngine(page.words, 3, 1);
+    alignmentEngineRef.current = new RealtimeAlignmentEngine(page.words);
 
     return () => {
       alignmentEngineRef.current = null;
@@ -1579,8 +1584,7 @@ function ReadingSessionScreen({
   useEffect(() => {
     activePhonicsLessonRef.current = activePhonicsLesson;
   }, [activePhonicsLesson]);
-  const liveWordTimingsRef = useRef<WordTimestamp[]>([]);
-  const liveWordOffsetSecRef = useRef(0);
+  const liveWordTimingsRef = useRef<WordTimestamp[] | null>([]);
   const liveWsTranscriptReceivedRef = useRef(false);
   const captureScopeRef = useRef<CaptureScope | null>(null);
   const pendingSentenceReinforcementRef = useRef<{
@@ -2287,34 +2291,19 @@ function ReadingSessionScreen({
       return () => clearTimeout(timer);
     }
     let cancelled = false;
-    const finishDelayMs = getSessionStandbyRecognizer(sessionId) ? 0 : 400;
-    const finishTimer = setTimeout(() => {
-      if (assistantAudioPendingRef.current) {
-        if (mountedRef.current) setCountdown(null);
-        return;
-      }
-      if (!mountedRef.current) return;
-      if (getSessionStandbyRecognizer(sessionId)) {
-        setCountdown(null);
-      }
-      void Promise.race([
-        startListeningRef.current(),
-        new Promise<boolean>((resolve) =>
-          window.setTimeout(() => resolve(true), 450),
-        ),
-      ]).then((ok) => {
-        if (cancelled || !mountedRef.current) return;
-        setCountdown(null);
-        if (ok === true && isListeningActiveRef.current) {
-          setIsMicRecording(true);
-        } else if (ok === false) {
-          setIsMicRecording(false);
-        }
-      });
-    }, finishDelayMs);
+    const settleCountdown = (ok: boolean) => {
+      if (cancelled || !mountedRef.current) return;
+      setCountdown(null);
+      setIsMicRecording(ok && isListeningActiveRef.current);
+    };
+    const startTimer = window.setTimeout(() => {
+      void startListeningRef
+        .current()
+        .then(settleCountdown, () => settleCountdown(false));
+    }, 0);
     return () => {
       cancelled = true;
-      clearTimeout(finishTimer);
+      window.clearTimeout(startTimer);
     };
   }, [countdown, sessionId]);
 
@@ -2513,6 +2502,7 @@ function ReadingSessionScreen({
           skippedWordIdsRef.current.clear();
           retryWordsByIdRef.current.clear();
           retryResolvedKeysRef.current.clear();
+          const inlineCorrections = new Set<string>();
           const selfCorrected = new Set<string>();
           const unresolved = new Set<string>();
           for (const savedPage of practice.pages) {
@@ -2521,8 +2511,10 @@ function ReadingSessionScreen({
             );
             for (const word of savedPage.initial_assessment) {
               wordTextByIdRef.current.set(word.word_id, word.text);
-              if (word.status === "CORRECT")
+              if (word.status === "CORRECT") {
                 correctWordIdsRef.current.add(word.word_id);
+                if (word.self_corrected) inlineCorrections.add(word.word_id);
+              }
               if (word.status === "MISPRONUNCIATION")
                 mispronouncedWordIdsRef.current.add(word.word_id);
               if (word.status === "OMISSION")
@@ -2563,6 +2555,7 @@ function ReadingSessionScreen({
             initial_assessment: saved.initial_assessment.map((word) => ({
               word_id: word.word_id,
               status: word.status,
+              ...(word.self_corrected ? { self_corrected: true as const } : {}),
             })),
           }));
           transcriptsListRef.current = practice.pages.map(
@@ -2573,6 +2566,8 @@ function ReadingSessionScreen({
           setMispronouncedWordIds(new Set(mispronouncedWordIdsRef.current));
           setSkippedWordIds(new Set(skippedWordIdsRef.current));
           setRetryConfirmedWordIds(selfCorrected);
+          inlineSelfCorrectedWordIdsRef.current = inlineCorrections;
+          setInlineSelfCorrectedWordIds(inlineCorrections);
           setUnresolvedRetryWordIds(unresolved);
           // Stored UNCERTAIN includes every unassessed word. Only a live
           // capture with a known cursor can place a word-specific marker.
@@ -2924,6 +2919,22 @@ function ReadingSessionScreen({
     for (const id of snapshot.hesitationWordIds) {
       nextHesitationIds.add(id);
     }
+    const corrections = [
+      ...(snapshot.selfCorrectedSlipWordIds ?? []),
+      ...(snapshot.correctedWordIds ?? []),
+    ].filter(
+      (id) =>
+        nextCorrectIds.has(id) &&
+        !inlineSelfCorrectedWordIdsRef.current.has(id),
+    );
+    if (corrections.length > 0) {
+      const nextCorrections = new Set([
+        ...inlineSelfCorrectedWordIdsRef.current,
+        ...corrections,
+      ]);
+      inlineSelfCorrectedWordIdsRef.current = nextCorrections;
+      setInlineSelfCorrectedWordIds(nextCorrections);
+    }
 
     correctWordIdsRef.current = nextCorrectIds;
     mispronouncedWordIdsRef.current = nextMispronouncedIds;
@@ -3038,6 +3049,10 @@ function ReadingSessionScreen({
               : correctWordIdsRef.current.has(word.word_id)
                 ? "CORRECT"
                 : "UNCERTAIN"),
+        ...(correctWordIdsRef.current.has(word.word_id) &&
+        inlineSelfCorrectedWordIdsRef.current.has(word.word_id)
+          ? { self_corrected: true as const }
+          : {}),
       })),
     };
   }
@@ -4313,7 +4328,12 @@ function ReadingSessionScreen({
     setLatestTranscript(null);
     setComparisonResult(null);
     setComparisonError(null);
+    setCompanionBubble((bubble) =>
+      bubble?.title === t("companion.quickFixTitle") ? null : bubble,
+    );
     browserTranscriptCollectorRef.current.reset();
+    liveWordTimingsRef.current = [];
+    liveWsTranscriptReceivedRef.current = false;
     passageContainsHelpRef.current = false;
     passageContainsSpellRef.current = false;
     const captureEngine = alignmentEngineRef.current;
@@ -4483,6 +4503,12 @@ function ReadingSessionScreen({
             : null;
           captureScopeRef.current = activeScope;
           let lastAcceptedSeq = -1;
+          let captureTimingOriginAt: number | undefined;
+          let previousTimedWord: {
+            word: WordTimestamp;
+            spokenIndex: number;
+            hasSharedClock: boolean;
+          } | null = null;
           const isFencedResult = (meta?: SegmentResultMeta): boolean => {
             if (
               activeScope &&
@@ -4834,22 +4860,6 @@ function ReadingSessionScreen({
                 if (isLocalSegmentRec) {
                   liveWsTranscriptReceivedRef.current = true;
                 }
-                if (meta?.words?.length) {
-                  const baseOffset = liveWordOffsetSecRef.current;
-                  let maxEnd = 0;
-                  for (const w of meta.words) {
-                    liveWordTimingsRef.current.push({
-                      text: w.text,
-                      start: Number((baseOffset + w.start).toFixed(3)),
-                      end: Number((baseOffset + w.end).toFixed(3)),
-                      logprob: null,
-                    });
-                    if (w.end > maxEnd) maxEnd = w.end;
-                  }
-                  liveWordOffsetSecRef.current = Number(
-                    (baseOffset + maxEnd + 0.1).toFixed(3),
-                  );
-                }
                 const helpedWordBefore =
                   pageHelpWordRef.current?.wordId ?? null;
                 if (pageHelpWordRef.current)
@@ -4862,7 +4872,54 @@ function ReadingSessionScreen({
                   prevSnapshot.selfCorrectedSlipWordIds?.size ?? 0;
                 const spelledBeforeSize =
                   prevSnapshot.spelledOutWordIds?.size ?? 0;
-                const scored = engine.addFinalTranscript(part, meta?.segmentId);
+                let scored = engine.addFinalTranscript(part, meta?.segmentId);
+                if ((scored.rejectedSegmentCount ?? 0) === rejectedBefore) {
+                  const spokenIndex = prevSnapshot.spokenWords.length;
+                  const newSpoken = scored.spokenWords.slice(spokenIndex);
+                  const segmentTimings = timingsForTranscript(
+                    newSpoken.join(" "),
+                    meta?.words?.map((word) => ({ ...word, logprob: null })),
+                  );
+                  if (segmentTimings.length > 0) {
+                    const origin = meta?.wordTimingOriginAt;
+                    const hasSharedClock =
+                      origin !== undefined && Number.isFinite(origin);
+                    if (hasSharedClock) captureTimingOriginAt ??= origin;
+                    const offset = hasSharedClock
+                      ? (origin - (captureTimingOriginAt ?? origin)) / 1000
+                      : 0;
+                    const timedWords = segmentTimings.map((word) => ({
+                      ...word,
+                      start: word.start + offset,
+                      end: word.end + offset,
+                    }));
+                    const hasContinuousTiming = Boolean(
+                      hasSharedClock &&
+                      previousTimedWord?.hasSharedClock &&
+                      previousTimedWord.spokenIndex === spokenIndex - 1 &&
+                      timedWords[0].start >= previousTimedWord.word.start,
+                    );
+                    if (hasContinuousTiming && previousTimedWord) {
+                      scored = engine.addHesitations(
+                        [previousTimedWord.word, ...timedWords],
+                        previousTimedWord.spokenIndex,
+                      );
+                    } else {
+                      scored = engine.addHesitations(timedWords, spokenIndex);
+                      if (liveWordTimingsRef.current?.length)
+                        liveWordTimingsRef.current = null;
+                    }
+                    liveWordTimingsRef.current?.push(...timedWords);
+                    previousTimedWord = {
+                      word: timedWords[timedWords.length - 1],
+                      spokenIndex: spokenIndex + timedWords.length - 1,
+                      hasSharedClock,
+                    };
+                  } else if (newSpoken.length > 0) {
+                    liveWordTimingsRef.current = null;
+                    previousTimedWord = null;
+                  }
+                }
                 applyRealtimeSnapshot(scored);
                 if (scored.spellingInProgress) {
                   rt.dispatch({
@@ -4950,7 +5007,13 @@ function ReadingSessionScreen({
                   const slipWord =
                     capturePage?.words.find((w) => w.word_id === slipId)
                       ?.text ?? "";
-                  if (slipWord && slipId) {
+                  if (
+                    slipWord &&
+                    slipId &&
+                    isCurrent() &&
+                    isListeningActiveRef.current &&
+                    !selfCorrectedPraiseNotedRef.current.has(slipId)
+                  ) {
                     selfCorrectedPraiseNotedRef.current.add(slipId);
                     setCompanionBubble({
                       mood: "celebrating",
@@ -5023,6 +5086,8 @@ function ReadingSessionScreen({
                     }
                   } else if (
                     fixedWordText &&
+                    isCurrent() &&
+                    isListeningActiveRef.current &&
                     !selfCorrectedPraiseNotedRef.current.has(resolvedWordId)
                   ) {
                     selfCorrectedPraiseNotedRef.current.add(resolvedWordId);
@@ -5349,8 +5414,8 @@ function ReadingSessionScreen({
           sttNetworkErrorStreakRef.current = 0;
           lastSttTechnicalErrorCodeRef.current = null;
           try {
-            rec.start();
             recognitionRef.current = rec;
+            rec.start();
             browserRecognitionStarted = true;
             if (isLocalSegmentRec) {
               await rec.whenAudioGraphReady(800);
@@ -5367,6 +5432,7 @@ function ReadingSessionScreen({
               }
             }
           } catch {
+            if (recognitionRef.current === rec) recognitionRef.current = null;
             // MediaRecorder remains the primary source when available.
           }
         }
@@ -5696,7 +5762,7 @@ function ReadingSessionScreen({
       sttStatus.tier === "browser_wasm" ||
       (sttStatus.tier === "browser_default" &&
         sttStatus.fallbackReason === "LOCAL_STT_UNAVAILABLE");
-    const collectedLiveWords = liveWordTimingsRef.current.length
+    const collectedLiveWords = liveWordTimingsRef.current?.length
       ? [...liveWordTimingsRef.current]
       : null;
     const hasSufficientLiveWsData =
@@ -5791,7 +5857,6 @@ function ReadingSessionScreen({
           filteredResult?.words ?? collectedLiveWords,
         );
         liveWordTimingsRef.current = [];
-        liveWordOffsetSecRef.current = 0;
         liveWsTranscriptReceivedRef.current = false;
         recordSpokenText(resolvedText, targetPage, timings);
 
@@ -5805,7 +5870,7 @@ function ReadingSessionScreen({
           if (!options.preserveAlignment && options.finishAlignment !== false) {
             snapshot = finishPassageAlignment(targetEngine);
           }
-          if (timings.length) {
+          if (timings.length && !browserText) {
             snapshot = targetEngine.addHesitations(
               timings,
               snapshot.spokenWords.length - timings.length,
@@ -6418,6 +6483,8 @@ function ReadingSessionScreen({
       helpedWordIdsRef.current.clear();
       gaveUpWordIdsRef.current.clear();
       selfCorrectedPraiseNotedRef.current.clear();
+      inlineSelfCorrectedWordIdsRef.current = new Set();
+      setInlineSelfCorrectedWordIds(inlineSelfCorrectedWordIdsRef.current);
       disambiguationPendingRef.current = null;
       lastTrailingMismatchRef.current = null;
       setAssistedWordIds(new Set());
@@ -10806,7 +10873,14 @@ function ReadingSessionScreen({
           bookTitle={book.title}
           previewSnapshot={previewSnapshot}
           controlsDisabled={controlsDisabled}
-          selfCorrectedWordIds={retryConfirmedWordIds}
+          selfCorrectedWordIds={
+            inlineSelfCorrectedWordIds.size > 0
+              ? new Set([
+                  ...retryConfirmedWordIds,
+                  ...inlineSelfCorrectedWordIds,
+                ])
+              : retryConfirmedWordIds
+          }
           unresolvedWordIds={unresolvedRetryWordIds}
           uncertainWordIds={uncertainWordIds}
           progressLabel={
