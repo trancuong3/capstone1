@@ -1,6 +1,14 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { AdminSelect } from "@/components/admin/admin-ui";
 import {
   KaraokeConfirmModal,
@@ -10,9 +18,12 @@ import { Button } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import {
+  detectPastedLyricsFormat,
   importLyrics,
+  LYRICS_IMPORT_FORMATS,
   MAX_LYRICS_BYTES,
   MAX_LYRICS_JSON_BYTES,
+  type LyricsImportFormat,
 } from "@/lib/karaoke/lyrics-import";
 import {
   formatLyricTimestamp,
@@ -45,6 +56,9 @@ type TimingEditorProps = {
   focusTarget?: TimingFocus;
 };
 const LINES_PER_PAGE = 25;
+const LYRICS_FILE_ACCEPT = LYRICS_IMPORT_FORMATS.map(
+  (format) => `.${format}`,
+).join(",");
 
 /** Sửa và nghe thử mốc bắt đầu/kết thúc từng câu dựa trên thời gian audio. */
 export function LyricTimingEditor(props: TimingEditorProps) {
@@ -78,6 +92,7 @@ const TimingEditorForm = memo(function TimingEditorForm({
 }: TimingEditorProps) {
   const t = useTranslations("admin");
   const { formatNumber } = useI18n();
+  const pasteHintId = useId();
   const [page, setPage] = useState(0);
   const [paste, setPaste] = useState("");
   const [error, setError] = useState("");
@@ -105,10 +120,21 @@ const TimingEditorForm = memo(function TimingEditorForm({
     };
   }, []);
 
-  function commitImported(result: ReturnType<typeof importLyrics>) {
+  function commitImported(
+    result: ReturnType<typeof importLyrics>,
+    format: LyricsImportFormat,
+  ) {
     onChange(result.lyrics);
     setPage(0);
     setError("");
+    if (format === "csv" || format === "tsv") {
+      setNotice(
+        t("karaoke.lyricEditor.tableImportedNotice", {
+          count: formatNumber(result.lyrics.lines.length),
+        }),
+      );
+      return;
+    }
     setNotice(
       result.suggestedEnds
         ? t("karaoke.lyricEditor.lrcNotice")
@@ -116,7 +142,8 @@ const TimingEditorForm = memo(function TimingEditorForm({
     );
   }
 
-  function apply(text: string, format: "txt" | "lrc" | "json") {
+  function apply(text: string, format: LyricsImportFormat) {
+    setNotice("");
     try {
       const result = importLyrics(text, format, duration);
       if (lyrics.lines.length) {
@@ -133,11 +160,11 @@ const TimingEditorForm = memo(function TimingEditorForm({
             "Thay thế lời",
           ),
           variant: "destructive",
-          onConfirm: () => commitImported(result),
+          onConfirm: () => commitImported(result, format),
         });
         return;
       }
-      commitImported(result);
+      commitImported(result, format);
     } catch (e) {
       setError(
         e instanceof Error ? e.message : t("karaoke.lyricEditor.readError"),
@@ -148,13 +175,14 @@ const TimingEditorForm = memo(function TimingEditorForm({
     const ticket = ++generation.current;
     const request = ++fileRequest.current;
     setError("");
+    setNotice("");
     setReading(false);
     if (!file || disabled) return;
     const extension = file.name.split(".").pop()?.toLowerCase();
+    const format = LYRICS_IMPORT_FORMATS.find((item) => item === extension);
     if (
-      file.size >
-        (extension === "json" ? MAX_LYRICS_JSON_BYTES : MAX_LYRICS_BYTES) ||
-      !["txt", "lrc", "json"].includes(extension ?? "")
+      !format ||
+      file.size > (format === "json" ? MAX_LYRICS_JSON_BYTES : MAX_LYRICS_BYTES)
     ) {
       setError(t("karaoke.lyricEditor.fileLimitError"));
       return;
@@ -163,8 +191,7 @@ const TimingEditorForm = memo(function TimingEditorForm({
     try {
       const bytes = await file.arrayBuffer();
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      if (ticket === generation.current)
-        apply(text, extension as "txt" | "lrc" | "json");
+      if (ticket === generation.current) apply(text, format);
     } catch {
       if (ticket === generation.current)
         setError(t("karaoke.lyricEditor.utf8Error"));
@@ -240,23 +267,29 @@ const TimingEditorForm = memo(function TimingEditorForm({
         <legend className="mb-2 text-sm font-bold text-ink">
           {t("karaoke.lyricEditor.importLegend")}
         </legend>
-        <label className="grid gap-1.5 text-sm font-semibold text-ink">
-          {t("karaoke.lyricEditor.pasteLabel")}
-          <textarea
-            rows={4}
-            className={`${adminCompactTextareaClass} viread-learning-content`}
-            dir="ltr"
-            lang="vi"
-            value={paste}
-            maxLength={100000}
-            onChange={(e) => setPaste(e.target.value)}
-          />
-        </label>
+        <div className="grid gap-1.5">
+          <label className="grid gap-1.5 text-sm font-semibold text-ink">
+            {t("karaoke.lyricEditor.pasteLabel")}
+            <textarea
+              aria-describedby={pasteHintId}
+              rows={4}
+              className={`${adminCompactTextareaClass} viread-learning-content`}
+              dir="ltr"
+              lang="vi"
+              value={paste}
+              maxLength={MAX_LYRICS_BYTES + 1}
+              onChange={(e) => setPaste(e.target.value)}
+            />
+          </label>
+          <p id={pasteHintId} className="text-xs text-muted">
+            {t("karaoke.lyricEditor.pasteTableHint")}
+          </p>
+        </div>
         <div className="flex flex-wrap items-end gap-3">
           <Button
             disabled={!paste.trim()}
             fullWidth={false}
-            onClick={() => apply(paste, "txt")}
+            onClick={() => apply(paste, detectPastedLyricsFormat(paste))}
             size="admin"
             variant="secondary"
           >
@@ -267,7 +300,7 @@ const TimingEditorForm = memo(function TimingEditorForm({
             <input
               type="file"
               aria-label={t("karaoke.lyricEditor.importFileAria")}
-              accept=".txt,.lrc,.json"
+              accept={LYRICS_FILE_ACCEPT}
               className={adminCompactFileInputClass}
               onChange={(e) => {
                 const file = e.target.files?.[0];

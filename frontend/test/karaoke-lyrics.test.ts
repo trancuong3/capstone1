@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { importLyrics } from "@/lib/karaoke/lyrics-import";
+import {
+  detectPastedLyricsFormat,
+  importLyrics,
+} from "@/lib/karaoke/lyrics-import";
 import {
   activeLyricIndex,
   applyTapStartsToLyrics,
@@ -42,6 +45,51 @@ describe("karaoke lyric import", () => {
       ["Bé hát", 4400, 6000],
     ]);
     expect(result.suggestedEnds).toBe(true);
+  });
+  it("imports quoted Vietnamese CSV lyrics with exact times, repeats and blanks", () => {
+    const input = [
+      "\uFEFFdong,loi,bat_dau_ms,ket_thuc_ms",
+      '1,"Bé hát, bé hát ""la la""",0,1200',
+      "2,Cả nhà vui,15050,",
+      '3,"Bé hát, bé hát ""la la""",19050,22350',
+      "",
+    ].join("\r\n");
+    expect(detectPastedLyricsFormat(input)).toBe("csv");
+    const { lyrics, suggestedEnds } = importLyrics(input, "csv", 25000);
+    expect(lyrics.format_version).toBe(1);
+    expect(
+      lyrics.lines.map(({ text, start_ms, end_ms }) => [
+        text,
+        start_ms,
+        end_ms,
+      ]),
+    ).toEqual([
+      ['Bé hát, bé hát "la la"', 0, 1200],
+      ["Cả nhà vui", 15050, null],
+      ['Bé hát, bé hát "la la"', 19050, 22350],
+    ]);
+    expect(suggestedEnds).toBe(false);
+  });
+  it("maps Excel clipboard cells by header and leaves plain lyrics as text", () => {
+    const input =
+      "ket_thuc_ms\tloi\tdong\tbat_dau_ms\r\n2400\tBé hát, bé cười\t1\t500";
+    const format = detectPastedLyricsFormat(input);
+    expect(format).toBe("tsv");
+    expect(importLyrics(input, format, null).lyrics.lines).toMatchObject([
+      { text: "Bé hát, bé cười", start_ms: 500, end_ms: 2400 },
+    ]);
+    expect(detectPastedLyricsFormat("Bé hát, bé cười\nCả nhà vui")).toBe("txt");
+  });
+  it.each([
+    ['1,"Bé hát,0,1200', /Hàng 2.*ngoặc kép/],
+    ["1,Bé hát,0", /Hàng 2.*số ô/],
+    ["1,,0,1200", /Hàng 2.*thiếu lời/],
+    ["1,Bé hát,1.5,1200", /Hàng 2.*bat_dau_ms/],
+    ["1,Bé hát,0,300001", /Hàng 2.*ket_thuc_ms/],
+  ])("rejects a malformed timing row: %s", (input, error) => {
+    expect(() =>
+      importLyrics(`dong,loi,bat_dau_ms,ket_thuc_ms\n${input}`, "csv", null),
+    ).toThrow(error);
   });
   it("marks manually tapped estimated lines as line-level timing", () => {
     const line = {
