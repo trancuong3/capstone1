@@ -273,6 +273,16 @@ export function BookLibraryScreen() {
     requestKey,
   ]);
 
+  const totalBooksPages = Math.max(
+    1,
+    Math.ceil(filteredBooks.length / BOOKS_PAGE_SIZE),
+  );
+  const safePage = Math.min(Math.max(1, page), totalBooksPages);
+  const visibleBooks = filteredBooks.slice(
+    (safePage - 1) * BOOKS_PAGE_SIZE,
+    safePage * BOOKS_PAGE_SIZE,
+  );
+
   if (childState.status === "loading" || childState.status === "redirecting") {
     return (
       <section
@@ -543,61 +553,46 @@ export function BookLibraryScreen() {
           />
         ) : null}
 
-        {catalogState.status === "ready" && filteredBooks.length > 0
-          ? (() => {
-              const totalBooksPages = Math.max(
-                1,
-                Math.ceil(filteredBooks.length / BOOKS_PAGE_SIZE),
-              );
-              const safePage = Math.min(Math.max(1, page), totalBooksPages);
-              const visibleBooks = filteredBooks.slice(
-                (safePage - 1) * BOOKS_PAGE_SIZE,
-                safePage * BOOKS_PAGE_SIZE,
-              );
-              return (
-                <>
-                  <div
-                    className={cn(
-                      isMobile
-                        ? "flex flex-col gap-3.5"
-                        : "grid gap-6 sm:grid-cols-2 lg:grid-cols-3",
-                    )}
-                  >
-                    {visibleBooks.map((book) => (
-                      <BookCard
-                        book={book}
-                        key={book.id}
-                        savedTypes={visibleSavedCollections
-                          .filter((item) => item.book_id === book.id)
-                          .map((item) => item.collection_type)}
-                        collectionBusy={
-                          savedCollectionOwner !== selectedChildId
-                        }
-                        pendingFavorite={pendingCollections.get(
-                          [selectedChildId, book.id, "FAVORITE"].join(":"),
-                        )}
-                        pendingWantToRead={pendingCollections.get(
-                          [selectedChildId, book.id, "WANT_TO_READ"].join(":"),
-                        )}
-                        onToggleCollection={(type) =>
-                          void toggleSavedCollection(book.id, type)
-                        }
-                      />
-                    ))}
-                  </div>
-                  <PaginationBar
-                    ariaLabel={t("catalog.paginationAria")}
-                    compact
-                    itemLabel={t("catalog.paginationItemLabel")}
-                    onPageChange={setPage}
-                    page={safePage}
-                    pageSize={BOOKS_PAGE_SIZE}
-                    total={filteredBooks.length}
-                  />
-                </>
-              );
-            })()
-          : null}
+        {catalogState.status === "ready" && filteredBooks.length > 0 ? (
+          <>
+            <div
+              className={cn(
+                isMobile
+                  ? "flex flex-col gap-3.5"
+                  : "grid gap-6 sm:grid-cols-2 lg:grid-cols-3",
+              )}
+            >
+              {visibleBooks.map((book) => (
+                <BookCard
+                  book={book}
+                  key={book.id}
+                  savedTypes={visibleSavedCollections
+                    .filter((item) => item.book_id === book.id)
+                    .map((item) => item.collection_type)}
+                  collectionBusy={savedCollectionOwner !== selectedChildId}
+                  pendingFavorite={pendingCollections.get(
+                    [selectedChildId, book.id, "FAVORITE"].join(":"),
+                  )}
+                  pendingWantToRead={pendingCollections.get(
+                    [selectedChildId, book.id, "WANT_TO_READ"].join(":"),
+                  )}
+                  onToggleCollection={(type) =>
+                    void toggleSavedCollection(book.id, type)
+                  }
+                />
+              ))}
+            </div>
+            <PaginationBar
+              ariaLabel={t("catalog.paginationAria")}
+              compact
+              itemLabel={t("catalog.paginationItemLabel")}
+              onPageChange={setPage}
+              page={safePage}
+              pageSize={BOOKS_PAGE_SIZE}
+              total={filteredBooks.length}
+            />
+          </>
+        ) : null}
       </div>
     </section>
   );
