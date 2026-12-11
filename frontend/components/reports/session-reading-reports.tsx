@@ -134,6 +134,7 @@ function ReportCard({
 }) {
   const { formatDateTime } = useI18n();
   const t = useTranslations("reports");
+  const readingT = useTranslations("reading");
   const [comparisonsPageState, setComparisonsPageState] = useState<{
     readonly key: string;
     readonly page: number;
@@ -386,7 +387,9 @@ function ReportCard({
                 className={`rounded-control border px-2 py-0.5 ${legend.swatchClassName}`}
                 key={legend.key}
               >
-                {t(`sessions.readingReports.legend.${legend.key}`)}
+                {legend.key === "repeated" || legend.key === "hesitation"
+                  ? readingT(`wordStates.${legend.key}`)
+                  : t(`sessions.readingReports.legend.${legend.key}`)}
               </li>
             ))}
           </ul>

@@ -853,6 +853,8 @@ interface FrozenPageAssessment extends PageTranscriptBucket {
   readonly initial_assessment: readonly {
     readonly word_id: string;
     readonly status: "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN";
+    readonly repeated?: boolean;
+    readonly hesitated?: boolean;
   }[];
 }
 type RetryWordItem = RetryWordRecord;
@@ -2563,6 +2565,8 @@ function ReadingSessionScreen({
             initial_assessment: saved.initial_assessment.map((word) => ({
               word_id: word.word_id,
               status: word.status,
+              ...(word.repeated && { repeated: true }),
+              ...(word.hesitated && { hesitated: true }),
             })),
           }));
           transcriptsListRef.current = practice.pages.map(
@@ -2840,7 +2844,6 @@ function ReadingSessionScreen({
             nextSkippedIds.add(word.wordId);
             nextCorrectIds.delete(word.wordId);
             nextMispronouncedIds.delete(word.wordId);
-            nextRepeatedIds.delete(word.wordId);
             if (retryContext) {
               retryWordsByIdRef.current.set(word.wordId, {
                 word_id: word.wordId,
@@ -2857,7 +2860,6 @@ function ReadingSessionScreen({
           nextCorrectIds.add(word.wordId);
           nextMispronouncedIds.delete(word.wordId);
           nextSkippedIds.delete(word.wordId);
-          nextRepeatedIds.delete(word.wordId);
 
           // Đọc đúng trong lượt đầu thì không cần retry.
           retryWordsByIdRef.current.delete(word.wordId);
@@ -2867,7 +2869,6 @@ function ReadingSessionScreen({
           nextMispronouncedIds.add(word.wordId);
           nextCorrectIds.delete(word.wordId);
           nextSkippedIds.delete(word.wordId);
-          nextRepeatedIds.delete(word.wordId);
 
           if (retryContext) {
             retryWordsByIdRef.current.set(word.wordId, {
@@ -2891,7 +2892,6 @@ function ReadingSessionScreen({
           nextSkippedIds.add(word.wordId);
           nextCorrectIds.delete(word.wordId);
           nextMispronouncedIds.delete(word.wordId);
-          nextRepeatedIds.delete(word.wordId);
 
           if (retryContext) {
             retryWordsByIdRef.current.set(word.wordId, {
@@ -3029,6 +3029,10 @@ function ReadingSessionScreen({
         ) ?? []
       ).map((word) => ({
         word_id: word.word_id,
+        ...(repeatedWordIdsRef.current.has(word.word_id) && { repeated: true }),
+        ...(hesitationWordIdsRef.current.has(word.word_id) && {
+          hesitated: true,
+        }),
         status:
           retryWordsByIdRef.current.get(word.word_id)?.original_status ??
           (mispronouncedWordIdsRef.current.has(word.word_id)
@@ -4483,6 +4487,7 @@ function ReadingSessionScreen({
             : null;
           captureScopeRef.current = activeScope;
           let lastAcceptedSeq = -1;
+          let previousAudioEnd: { at: number; playback: number } | null = null;
           const isFencedResult = (meta?: SegmentResultMeta): boolean => {
             if (
               activeScope &&
@@ -4862,7 +4867,30 @@ function ReadingSessionScreen({
                   prevSnapshot.selfCorrectedSlipWordIds?.size ?? 0;
                 const spelledBeforeSize =
                   prevSnapshot.spelledOutWordIds?.size ?? 0;
-                const scored = engine.addFinalTranscript(part, meta?.segmentId);
+                let scored = engine.addFinalTranscript(part, meta?.segmentId);
+                if (
+                  scored.spokenWords.length > prevSnapshot.spokenWords.length
+                ) {
+                  if (
+                    previousAudioEnd &&
+                    meta?.onsetAt != null &&
+                    previousAudioEnd.playback ===
+                      assistantPlaybackSeqRef.current
+                  ) {
+                    engine.recordPauseBefore(
+                      prevSnapshot.spokenWords.length,
+                      (meta.onsetAt - previousAudioEnd.at) / 1000,
+                    );
+                    scored = engine.getSnapshot();
+                  }
+                  previousAudioEnd =
+                    meta?.audioEndedAt == null
+                      ? null
+                      : {
+                          at: meta.audioEndedAt,
+                          playback: assistantPlaybackSeqRef.current,
+                        };
+                }
                 applyRealtimeSnapshot(scored);
                 if (scored.spellingInProgress) {
                   rt.dispatch({
@@ -6418,6 +6446,8 @@ function ReadingSessionScreen({
       helpedWordIdsRef.current.clear();
       gaveUpWordIdsRef.current.clear();
       selfCorrectedPraiseNotedRef.current.clear();
+      pageHelpWordRef.current = null;
+      setCompanionBubble(null);
       disambiguationPendingRef.current = null;
       lastTrailingMismatchRef.current = null;
       setAssistedWordIds(new Set());

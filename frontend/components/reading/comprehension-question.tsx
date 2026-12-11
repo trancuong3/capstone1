@@ -434,6 +434,8 @@ export function ComprehensionQuestion({
   const restartTimerRef = useRef<number | null>(null);
   const silenceReminderCountRef = useRef(0);
   const isSubmittingRef = useRef(false);
+  const [skipping, setSkipping] = useState(false);
+  const [skipFailed, setSkipFailed] = useState(false);
   const solvedQuestionIdRef = useRef<string | null>(null);
   const advancingQuestionIdRef = useRef<string | null>(null);
   const wrongCountRef = useRef(0);
@@ -580,6 +582,24 @@ export function ComprehensionQuestion({
     questionPosition !== undefined &&
     questionTotal !== undefined &&
     questionPosition < questionTotal;
+
+  async function skipToReport() {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    stopAllVoice();
+    setSkipping(true);
+    setSkipFailed(false);
+    try {
+      await comprehensionService.skipRemaining?.(sessionId);
+      if (mountedRef.current) onCompleteRef.current();
+    } catch {
+      isSubmittingRef.current = false;
+      if (mountedRef.current) {
+        setSkipping(false);
+        setSkipFailed(true);
+      }
+    }
+  }
 
   const advanceToNextQuestion = useCallback(
     (expectedQuestionId?: string) => {
@@ -1646,6 +1666,22 @@ export function ComprehensionQuestion({
               </div>
             </div>
             {voiceStatusPill}
+            {loadState.status === "ready" && (
+              <Button
+                type="button"
+                variant="secondary"
+                fullWidth={false}
+                disabled={isSubmitting || skipping}
+                onClick={() => void skipToReport()}
+              >
+                {t("comprehension.skipToReport")}
+              </Button>
+            )}
+            {skipFailed && (
+              <StatusMessage tone="error">
+                {tCommon("states.error")}
+              </StatusMessage>
+            )}
           </div>
           <div
             aria-hidden="true"

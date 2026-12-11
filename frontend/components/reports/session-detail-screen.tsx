@@ -397,7 +397,9 @@ export function SessionDetailScreen({
                     ? t("sessions.detail.answerCorrect")
                     : answer.is_correct === false
                       ? t("sessions.detail.answerIncorrect")
-                      : t("sessions.detail.answerPending")
+                      : answer.submitted_answer === "Đã bỏ qua"
+                        ? answer.submitted_answer
+                        : t("sessions.detail.answerPending")
                   : null;
                 const answerBadgeClass =
                   answer?.is_correct === true
@@ -426,14 +428,17 @@ export function SessionDetailScreen({
                     </div>
                     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
                       <p className="break-words text-xs text-ink sm:text-sm">
-                        {answer
-                          ? t("sessions.detail.answerDisplay", {
-                              answer: answer.submitted_answer,
-                              status: answerStatusLabel ?? "",
-                            })
-                          : question.answered
-                            ? t("sessions.detail.answerUnsupported")
-                            : t("sessions.detail.noAnswer")}
+                        {answer?.is_correct === null &&
+                        answer.submitted_answer === "Đã bỏ qua"
+                          ? null
+                          : answer
+                            ? t("sessions.detail.answerDisplay", {
+                                answer: answer.submitted_answer,
+                                status: answerStatusLabel ?? "",
+                              })
+                            : question.answered
+                              ? t("sessions.detail.answerUnsupported")
+                              : t("sessions.detail.noAnswer")}
                       </p>
                       <p className="text-xs font-semibold text-muted">
                         {t("sessions.detail.difficultyLabel", {

@@ -302,6 +302,8 @@ export interface ReadingPracticeStateDTO {
     readonly page_number: number;
     readonly transcript: string;
     readonly initial_assessment: readonly {
+      readonly repeated?: boolean;
+      readonly hesitated?: boolean;
       readonly word_id: string;
       readonly word_index: number;
       readonly text: string;

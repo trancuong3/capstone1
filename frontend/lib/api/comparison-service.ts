@@ -18,6 +18,8 @@ const summarySchema = z.object({
     .array(
       z.object({
         word_id: z.uuid(),
+        repeated: z.boolean().optional(),
+        hesitated: z.boolean().optional(),
         word_index: z.number().int().nonnegative(),
         text: z.string(),
         status: z.enum([
@@ -113,6 +115,8 @@ export interface ComparisonPageReference {
   readonly page_revision_id: string;
   readonly initial_assessment?: readonly {
     readonly word_id: string;
+    readonly repeated?: boolean;
+    readonly hesitated?: boolean;
     readonly status: "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN";
   }[];
 }

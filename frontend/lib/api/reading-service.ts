@@ -191,6 +191,8 @@ const practiceStateSchema = z
           .array(
             z.object({
               word_id: z.uuid(),
+              repeated: z.boolean().optional(),
+              hesitated: z.boolean().optional(),
               word_index: z.number().int().nonnegative(),
               text: z.string().min(1),
               status: z.enum([

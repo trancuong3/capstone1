@@ -60,6 +60,7 @@ export async function installReadingExperience(
     silentMicrophone?: boolean;
     stt?: string;
     sttTexts?: string[];
+    pauseBeforeToken?: number;
     sttUnavailable?: boolean;
     loseEventResponse?: boolean;
   } = {},
@@ -176,16 +177,26 @@ export async function installReadingExperience(
   const assessment = () =>
     initial
       ? {
-          first_pass_correct: 2,
-          first_pass_incorrect: 1,
+          first_pass_correct: initialAssessment.filter(
+            (w) => w.status === "CORRECT",
+          ).length,
+          first_pass_incorrect: initialAssessment.filter((w) =>
+            ["MISPRONUNCIATION", "OMISSION"].includes(w.status),
+          ).length,
           self_corrected_words: corrected() ? 1 : 0,
-          unresolved_words: corrected() ? 0 : 1,
+          unresolved_words: corrected()
+            ? 0
+            : initialAssessment.filter((w) =>
+                ["MISPRONUNCIATION", "OMISSION"].includes(w.status),
+              ).length,
           retry_attempts: failedBefore + events.length,
           skipped_after_retry_limit:
             !corrected() && (failed() >= 3 || options.terminal === "unresolved")
               ? 1
               : 0,
-          recognition_uncertain: 0,
+          recognition_uncertain: initialAssessment.filter(
+            (w) => w.status === "UNCERTAIN",
+          ).length,
         }
       : null;
   await page.route("http://127.0.0.1:8000/reading-source.svg", (route) =>
@@ -315,6 +326,7 @@ export async function installReadingExperience(
       }[];
       initialAssessment = readingWords.map((word) => ({
         ...word,
+        ...submitted.find((item) => item.word_id === word.word_id),
         status:
           submitted.find((item) => item.word_id === word.word_id)?.status ??
           "UNCERTAIN",
@@ -394,8 +406,16 @@ export async function installReadingExperience(
                   .split(" ")
                   .map((text, index) => ({
                     text,
-                    start: index * 0.2,
-                    end: (index + 1) * 0.2,
+                    start:
+                      index * 0.2 +
+                      (index >= (options.pauseBeforeToken ?? Infinity)
+                        ? 1.5
+                        : 0),
+                    end:
+                      (index + 1) * 0.2 +
+                      (index >= (options.pauseBeforeToken ?? Infinity)
+                        ? 1.5
+                        : 0),
                     type: "word",
                     logprob: -0.02,
                   }))
@@ -424,6 +444,10 @@ export async function installReadingExperience(
         source: "RULE_BASED",
         created,
       });
+    }
+    if (method === "POST" && path === reviewBase + "/skip" && reviewPrepared) {
+      reviewSolved = true;
+      return route.fulfill({ status: 204, headers });
     }
     if (method === "GET" && path === reviewBase + "/next" && reviewPrepared) {
       return respond(route, {

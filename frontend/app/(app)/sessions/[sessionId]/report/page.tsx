@@ -388,8 +388,6 @@ export default function ReadingReportPage() {
         </StatusMessage>
       ) : null}
 
-      <ReadingAssessmentSummary assessment={assessment} />
-
       {pageGroups.length > 1 ? (
         <nav
           aria-label={t("sessions.readingReports.pageNavAria")}
@@ -519,6 +517,8 @@ export default function ReadingReportPage() {
 
         <ReadingReport result={primaryReport} sessionId={sessionId} />
       </section>
+
+      <ReadingAssessmentSummary assessment={assessment} />
 
       {additionalReports.length > 0 ? (
         <details className="group rounded-card border border-border bg-white p-3.5 sm:p-4">

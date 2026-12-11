@@ -114,7 +114,7 @@ class ReadingComparisonService:
                 raise HTTPException(status_code=422, detail="A final assessment requires page words")
             if payload.initial_assessment is None:
                 raise HTTPException(status_code=422, detail="A final assessment requires word evidence")
-            supplied = {str(item.word_id): item.status for item in payload.initial_assessment}
+            supplied = {str(item.word_id): item for item in payload.initial_assessment}
             word_ids = {str(word.word_id) for word in page.words}
             if len(supplied) != len(payload.initial_assessment) or set(supplied) != word_ids:
                 raise HTTPException(status_code=422, detail="Assessment words must match the page revision exactly")
@@ -123,7 +123,9 @@ class ReadingComparisonService:
                     "word_id": str(word.word_id),
                     "word_index": word.word_index,
                     "text": unicodedata.normalize("NFC", str(word.text)),
-                    "status": supplied[str(word.word_id)],
+                    "status": supplied[str(word.word_id)].status,
+                    **({"repeated": True} if supplied[str(word.word_id)].repeated else {}),
+                    **({"hesitated": True} if supplied[str(word.word_id)].hesitated else {}),
                 }
                 for word in page.words
             ]

@@ -2409,9 +2409,14 @@ export function AdminOcrReviewScreen({
           "info",
         );
       }
-    } catch {
+    } catch (cause) {
       if (mountedRef.current) {
-        setNotice(t("ocrReview.notices.reprocessError"), "error");
+        setNotice(
+          isServiceError(cause)
+            ? cause.message
+            : t("ocrReview.notices.reprocessError"),
+          "error",
+        );
       }
     } finally {
       if (mountedRef.current) setBusyQueuedJobAction(null);
@@ -2579,7 +2584,15 @@ export function AdminOcrReviewScreen({
         setNotice(cause.message, "info");
         return;
       }
-      setNotice(t("ocrReview.notices.reprocessError"), "error");
+      setNotice(
+        [
+          t("ocrReview.notices.reprocessError"),
+          isServiceError(cause) && cause.message,
+        ]
+          .filter(Boolean)
+          .join(" "),
+        "error",
+      );
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -2657,7 +2670,12 @@ export function AdminOcrReviewScreen({
         setNotice(cause.message, "info");
         return;
       }
-      setNotice(t("ocrReview.notices.reuploadError"), "error");
+      setNotice(
+        isServiceError(cause)
+          ? cause.message
+          : t("ocrReview.notices.reuploadError"),
+        "error",
+      );
     } finally {
       if (mountedRef.current) setBusy(null);
     }

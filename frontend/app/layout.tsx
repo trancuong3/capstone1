@@ -6,7 +6,6 @@ import type { ReactNode } from "react";
 // chatbot
 import { ViReadAssistantWidget } from "@/components/assistant/viread-assistant-widget";
 
-import { NavigationFeedbackBar } from "@/components/common/navigation-feedback";
 import { PreconnectResources } from "@/components/common/preconnect-resources";
 // cấp full loại ngôn ngữ
 import { I18nProvider } from "@/components/i18n/i18n-provider";
@@ -77,7 +76,6 @@ export default async function RootLayout({
       <body>
         <PreconnectResources origins={preconnectOrigins} />
         <I18nProvider initialLocale={locale} initialMessages={initialMessages}>
-          <NavigationFeedbackBar />
           {children}
           <ViReadAssistantWidget />
         </I18nProvider>

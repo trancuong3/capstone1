@@ -23,6 +23,7 @@ import {
   wordPresentationClasses,
   type PageWordEvidence,
   type WordPresentationState,
+  type WordFluency,
   wordStateForPage,
 } from "@/lib/reading/word-presentation";
 import type {
@@ -57,7 +58,7 @@ interface WordTokenProps {
   readonly titleText?: string;
   readonly isCurrent: boolean;
   readonly readOnly: boolean;
-  readonly reportFluency?: "repeated" | "hesitation";
+  readonly reportFluency?: WordFluency;
   readonly lucBatRole?: LucBatWordRole;
   readonly lucBatCaesura?: boolean;
   readonly onSelectWord: (word: ReadingPageWordDTO) => void;
@@ -156,7 +157,7 @@ const MemoWordToken = memo(function WordToken({
         onClick={readOnly ? undefined : handleClick}
         role={readOnly ? undefined : "button"}
         tabIndex={readOnly ? undefined : 0}
-        title={readOnly ? undefined : titleText}
+        title={titleText}
         onKeyDown={readOnly ? undefined : handleKeyDown}
       >
         {word.text}
@@ -311,8 +312,15 @@ export function BookPageContent(props: BookPageContentProps) {
               pState === "assisted" && isMalePersona
                 ? t("wordStates.assistedMale")
                 : t(`wordStates.${pState}`);
+            const fluency = reportFluencyFor(entry.index, entry.word.word_id);
             const titleText = readOnly
-              ? undefined
+              ? [
+                  stateLabel,
+                  fluency?.includes("repeated") && t("wordStates.repeated"),
+                  fluency?.includes("hesitation") && t("wordStates.hesitation"),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
               : isCurr && pState === "incorrect"
                 ? t("pageContent.incorrectWordAria", { word: entry.word.text })
                 : t("pageContent.tapToListenAria", { word: entry.word.text });
@@ -330,11 +338,7 @@ export function BookPageContent(props: BookPageContentProps) {
                 titleText={titleText}
                 isCurrent={isCurr}
                 readOnly={readOnly}
-                reportFluency={
-                  pState === "correct"
-                    ? reportFluencyFor(entry.index)
-                    : undefined
-                }
+                reportFluency={fluency}
                 lucBatRole={lb?.role}
                 lucBatCaesura={lb?.caesuraAfter}
                 onSelectWord={handleSelectWord}

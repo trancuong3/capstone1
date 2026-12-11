@@ -21,6 +21,21 @@ function statuses(e: RealtimeAlignmentEngine) {
 }
 
 describe("sequential capture alignment", () => {
+  it("anchors a pause before a repeated word without marking the next word", () => {
+    const e = engine("Bé mang sách đến lớp");
+    e.addFinalTranscript("Bé mang mang sách đến lớp");
+    e.recordPauseBefore(2, 1.99);
+    expect(e.getSnapshot().hesitationWordIds.size).toBe(0);
+    e.recordPauseBefore(2, 2);
+    expect([...e.getSnapshot().hesitationWordIds]).toEqual(["word-1"]);
+    expect([...e.getSnapshot().repeatedWordIds]).toEqual(["word-1"]);
+  });
+  it("keeps both book positions in a written repetition", () => {
+    const e = engine("Bé đi từ từ.");
+    e.addFinalTranscript("Bé đi từ từ");
+    expect(e.finish().repeatedWordIds.size).toBe(0);
+    expect(statuses(e)).toHaveLength(4);
+  });
   it("keeps a confirmed match when the same word is repeated", () => {
     const e = engine("Bé mèo đọc");
     e.addFinalTranscript("Bé mèo mèo đọc");

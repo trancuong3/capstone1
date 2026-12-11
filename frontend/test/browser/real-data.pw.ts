@@ -133,6 +133,30 @@ test("Parent search, no result, keyboard clear and API retry", async ({
   expect(api.unexpected).toEqual([]);
 });
 
+test("Returning to the library clears the navigation progress indicator", async ({
+  page,
+}) => {
+  await installApiFixture(page);
+  await selectChildAndOpenBooks(page);
+  const link = page.getByRole("link", { name: `Đọc sách ${book.title}` });
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(page).toHaveURL(new RegExp("/books/" + ids.book));
+  const returnStarted = Date.now();
+  await page.goBack();
+  await expect(link).toBeVisible();
+  const libraryReady = Date.now();
+  await expect(page.locator(".viread-nav-progress-bar")).toHaveCount(0, {
+    timeout: 1500,
+  });
+  test
+    .info()
+    .annotations.push({
+      type: "navigation",
+      description: `back-to-library ${libraryReady - returnStarted} ms, indicator cleared within ${Date.now() - libraryReady} ms of content`,
+    });
+});
+
 test("Parent empty catalog and detail route require a selected child", async ({
   page,
 }) => {

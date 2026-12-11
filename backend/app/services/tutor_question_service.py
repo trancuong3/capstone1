@@ -70,6 +70,13 @@ def _compared_word_indices(tokens: tuple[str, ...], alignment: Any) -> list[int]
     ]
 
 
+SKIPPED_ANSWER = "Đã bỏ qua"
+
+
+def _skipped(answer: ComprehensionAnswer) -> bool:
+    return answer.IsCorrect is None and answer.Answer == SKIPPED_ANSWER
+
+
 class TutorQuestionService:
     """Business rules for AI-generated comprehension questions.
 
@@ -313,12 +320,12 @@ class TutorQuestionService:
 
         questions = await self._tutor_questions(session_id)
         answers = await self.repository.answers([q.Id for q in questions])
-        correct_ids = {answer.QuestionId for answer in answers if answer.IsCorrect}
+        completed_ids = {answer.QuestionId for answer in answers if answer.IsCorrect or _skipped(answer)}
         answered_ids = {answer.QuestionId for answer in answers}
         total = len(questions)
 
         for index, question in enumerate(questions):
-            if question.Id in correct_ids:
+            if question.Id in completed_ids:
                 continue
             choices = _stored_choices(question) or []
             return TutorNextQuestionRead(
@@ -448,6 +455,22 @@ class TutorQuestionService:
             return None
         return f"Con nhớ lại chi tiết trong bài đọc: “{excerpt}” rồi chọn lại nhé!"
 
+    async def skip_remaining(self, session_id: UUID, actor_id: UUID) -> None:
+        session = await self.repository.owned_session_for_update(session_id, actor_id)
+        if session is None:
+            raise self._not_found()
+        questions = await self._tutor_questions(session_id)
+        for question in questions:
+            await self.repository.question_for_update(session_id, question.Id)
+        answers = await self.repository.answers([q.Id for q in questions])
+        completed = {a.QuestionId for a in answers if a.IsCorrect or _skipped(a)}
+        for question in questions:
+            if question.Id not in completed:
+                self.repository.add_answer(ComprehensionAnswer(
+                    QuestionId=question.Id, Answer=SKIPPED_ANSWER, IsCorrect=None, Score=None,
+                ))
+        await self.repository.commit()
+
     async def submit_answer(
         self, session_id: UUID, question_id: UUID, actor_id: UUID, answer: str
     ) -> TutorAnswerResultRead:
@@ -467,6 +490,9 @@ class TutorQuestionService:
         )
 
         previous = await self.repository.answers([question.Id])
+        if any(_skipped(item) for item in previous):
+            await self.repository.release()
+            raise HTTPException(status.HTTP_409_CONFLICT, "Question already skipped")
         already_correct = next((item for item in previous if item.IsCorrect), None)
         if already_correct is not None:
             # Re-submitting or concurrent tap+STT after success must not create contradictory history.
