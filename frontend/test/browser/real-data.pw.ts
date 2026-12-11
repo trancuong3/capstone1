@@ -133,6 +133,45 @@ test("Parent search, no result, keyboard clear and API retry", async ({
   expect(api.unexpected).toEqual([]);
 });
 
+test("The library acknowledges a collection change while the request is pending", async ({
+  page,
+}) => {
+  await installApiFixture(page);
+  await selectChildAndOpenBooks(page);
+  const favorite = page.getByRole("button", {
+    name: new RegExp(book.title + " yêu thích"),
+  });
+  await expect(favorite).toBeEnabled();
+  let release!: () => void;
+  const response = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/reading-management/collections/" + ids.book,
+    async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      await response;
+      await route.fulfill({
+        status: 409,
+        headers: { "access-control-allow-origin": "*" },
+        json: { detail: "Conflict" },
+      });
+    },
+  );
+  try {
+    const start = Date.now();
+    await favorite.click();
+    await expect(favorite).toHaveAttribute("aria-pressed", "true");
+    await expect(favorite).toHaveAttribute("aria-busy", "true");
+    const description = String(Date.now() - start) + " ms";
+    test.info().annotations.push({ type: "collection-feedback", description });
+  } finally {
+    release();
+  }
+  await expect(favorite).toHaveAttribute("aria-pressed", "false");
+  await expect(favorite).toBeEnabled();
+});
+
 test("Returning to the library clears the navigation progress indicator", async ({
   page,
 }) => {

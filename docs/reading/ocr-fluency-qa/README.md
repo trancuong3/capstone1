@@ -31,5 +31,7 @@ Ngày 11/12/2026. Đã đăng nhập bằng hai vai trò trên https://viread-fr
 
 - Lịch sử và PDF trên bản sửa dùng phiên lưu qua API kiểm thử. Chưa đối chiếu cùng phiên lưu thật qua đăng xuất rồi đăng nhập lại. Phiên cũ chỉ có số đếm hiển thị tổng. Khi có chỉ số vị trí, báo cáo khôi phục dấu theo vị trí.
 - Đã chạy thêm ca kiểm thử giao diện với mốc từ trong kết quả nhận dạng trực tiếp và sự kiện gửi lặp. Dấu ngập ngừng xuất hiện ngay trước khi dừng mic và được lưu cùng từ.
+- Trên commit `7db95dfd`, 12 ca Playwright đạt trên desktop/mobile, gồm từ chối mic không sinh lỗi, tải lại không tự bật mic và luyện lại đúng không đổi kết quả ban đầu.
 - Các ca âm thanh sử dụng giọng tổng hợp. Chưa xác nhận bằng giọng trẻ hoặc nghe trực tiếp chất giọng thầy/cô. Không thể suy ra khoảng nghỉ khi nguồn chỉ có transcript và không gửi thời gian âm thanh.
-- Chưa có số đo so sánh cho tất cả các thao tác yêu thích, muốn đọc và tải ngoại tuyến, hoặc mọi tổ hợp hủy mạng/chuyển trang. Các số đo trong bảng chỉ áp dụng cho thao tác và môi trường đã nêu.
+- Trên Vercel, đổi nhanh bốn bộ lọc hoàn tất với bộ lọc cuối được chọn. Một lượt thử cho kết quả 3.449 ms để thay đổi yêu thích, 12.543 ms cho muốn đọc và 7.457 ms tới khi lưu xong gói ngoại tuyến hai trang. Giao diện cũ đợi API xác nhận mới phản hồi thao tác bộ sưu tập. Bản sửa phản hồi ngay trên từng nút, cho phép nút khác hoạt động, khôi phục trạng thái khi API báo lỗi và bỏ một lần truy vấn sách trên đường lưu thành công. Bộ kiểm thử cố tình giữ phản hồi API để xác nhận hành vi chờ và phục hồi.
+- Chưa đo trên mọi tổ hợp hủy mạng, chuyển trang và tải ngoại tuyến. Các số đo chỉ áp dụng cho thao tác và môi trường đã nêu.
