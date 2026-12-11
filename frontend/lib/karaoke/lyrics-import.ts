@@ -6,32 +6,141 @@ import {
 
 export const MAX_LYRICS_BYTES = 256 * 1024;
 export const MAX_LYRICS_JSON_BYTES = 2 * 1024 * 1024;
+export const LYRICS_IMPORT_FORMATS = [
+  "txt",
+  "lrc",
+  "json",
+  "csv",
+  "tsv",
+] as const;
+export type LyricsImportFormat = (typeof LYRICS_IMPORT_FORMATS)[number];
+
+const timingColumns = ["loi", "bat_dau_ms", "ket_thuc_ms"] as const;
 const clean = (s: string) =>
   s
     .replace(/^\uFEFF/, "")
     .replace(/\r\n?/g, "\n")
     .normalize("NFC");
-const line = (text: string, start_ms: number | null = null): KaraokeLine => ({
+const line = (
+  text: string,
+  start_ms: number | null = null,
+  end_ms: number | null = null,
+): KaraokeLine => ({
   id: crypto.randomUUID(),
   text: text.trim(),
   start_ms,
-  end_ms: null,
+  end_ms,
 });
 
+/** Excel copies cells as TSV. Pasted CSV uses the same named columns. */
+export function detectPastedLyricsFormat(input: string): "csv" | "tsv" | "txt" {
+  const header = input.trimStart().split(/\r\n?|\n/, 1)[0];
+  for (const [format, delimiter] of [
+    ["tsv", "\t"],
+    ["csv", ","],
+  ] as const) {
+    const cells = header
+      .split(delimiter)
+      .map((cell) => cell.trim().replace(/^"|"$/g, "").toLowerCase());
+    if (
+      cells.length > 1 &&
+      timingColumns.slice(1).some((key) => cells.includes(key))
+    )
+      return format;
+  }
+  return "txt";
+}
+
+function* timingTableRows(text: string, format: "csv" | "tsv") {
+  const delimiter = format === "csv" ? "," : "\t";
+  // A quoted cell can contain a delimiter and uses doubled quotes for literal quotes.
+  const cellPattern =
+    format === "csv"
+      ? /"((?:[^"]|"")*)"|([^",\n]*)/y
+      : /"((?:[^"]|"")*)"|([^"\t\n]*)/y;
+  let offset = 0;
+  let rowNumber = 1;
+  let cells: string[] = [];
+  while (true) {
+    cellPattern.lastIndex = offset;
+    const match = cellPattern.exec(text);
+    const next = text[cellPattern.lastIndex];
+    if (!match || (next !== delimiter && next !== "\n" && next !== undefined))
+      throw new Error(
+        `Hàng ${rowNumber}: dấu ngoặc kép trong bảng không hợp lệ.`,
+      );
+
+    cells.push((match[1]?.replaceAll('""', '"') ?? match[2]).trim());
+    offset = cellPattern.lastIndex + 1;
+    if (next === delimiter) continue;
+    if (cells.some(Boolean)) yield { cells, rowNumber };
+    if (next === undefined) return;
+
+    cells = [];
+    rowNumber++;
+  }
+}
+
+function readTimingCell(value: string, column: string, row: number) {
+  if (!value) return null;
+  const ms = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(ms) || ms > 300000)
+    throw new Error(
+      `Hàng ${row}: ${column} cần số nguyên từ 0 đến 300.000 ms hoặc để trống.`,
+    );
+  return ms;
+}
+
+function readTimingTable(text: string, format: "csv" | "tsv") {
+  const rows = timingTableRows(text, format);
+  const first = rows.next();
+  const header = first.done
+    ? []
+    : first.value.cells.map((cell) => cell.toLowerCase());
+  const [lyricIndex, startIndex, endIndex] = timingColumns.map((name) =>
+    header.indexOf(name),
+  );
+  if (
+    [lyricIndex, startIndex, endIndex].includes(-1) ||
+    new Set(header).size !== header.length
+  )
+    throw new Error(
+      "Bảng cần một hàng tiêu đề có các cột loi, bat_dau_ms và ket_thuc_ms, mỗi cột một lần.",
+    );
+
+  const lines: KaraokeLine[] = [];
+  for (const { cells, rowNumber } of rows) {
+    if (cells.length !== header.length)
+      throw new Error(`Hàng ${rowNumber}: số ô cần khớp với hàng tiêu đề.`);
+    if (!cells[lyricIndex])
+      throw new Error(`Hàng ${rowNumber}: thiếu lời ở cột loi.`);
+    lines.push(
+      line(
+        cells[lyricIndex],
+        readTimingCell(cells[startIndex], "bat_dau_ms", rowNumber),
+        readTimingCell(cells[endIndex], "ket_thuc_ms", rowNumber),
+      ),
+    );
+  }
+  return lines;
+}
+
 /**
- * Đọc lời dạng JSON, TXT hoặc LRC rồi kiểm tra bằng schema chung.
+ * Đọc lời từ tệp hoặc bảng dán rồi kiểm tra bằng schema chung.
  * Mốc kết thúc suy từ câu kế tiếp/thời lượng chỉ là gợi ý; nhập lời không thay thế bước nghe duyệt.
  */
 export function importLyrics(
   input: string,
-  format: "txt" | "lrc" | "json",
+  format: LyricsImportFormat,
   duration: number | null,
 ): { lyrics: KaraokeLyrics; suggestedEnds: boolean } {
   if (
     new TextEncoder().encode(input).byteLength >
     (format === "json" ? MAX_LYRICS_JSON_BYTES : MAX_LYRICS_BYTES)
   )
-    throw new Error("File lời vượt giới hạn: TXT/LRC 256 KiB, JSON 2 MiB.");
+    throw new Error(
+      "File lời vượt giới hạn: TXT/LRC/CSV/TSV 256 KiB, JSON 2 MiB.",
+    );
   const text = clean(input);
   let lines: KaraokeLine[];
   if (format === "json") {
@@ -48,6 +157,8 @@ export function importLyrics(
       );
     if (!result.data.lines.length) throw new Error("Cần ít nhất một dòng lời.");
     return { lyrics: result.data, suggestedEnds: false };
+  } else if (format === "csv" || format === "tsv") {
+    lines = readTimingTable(text, format);
   } else if (format === "txt") {
     lines = text
       .split("\n")

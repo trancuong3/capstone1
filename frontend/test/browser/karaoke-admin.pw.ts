@@ -666,6 +666,58 @@ test("imports UTF-8 LRC as editable suggested timing and saves it", async ({
   ]);
   await assertNoHorizontalOverflow(page);
 });
+test("imports exact lyric timing from a CSV file and pasted Excel cells", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  await page.goto(`/admin/karaoke/${songId}/edit`);
+  await page.getByLabel("File lời bài hát").setInputFiles({
+    name: "timing.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      '\uFEFFdong,loi,bat_dau_ms,ket_thuc_ms\r\n1,"Bé hát, bé cười",0,1200\r\n2,Cả nhà vui,2000,3300',
+      "utf8",
+    ),
+  });
+  const replace = page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Thay thế lời", exact: true });
+  await replace.click();
+  await expect(page.getByLabel("Lời dòng 1", { exact: true })).toHaveValue(
+    "Bé hát, bé cười",
+  );
+  await expect(page.getByLabel("Bắt đầu dòng 1 (ms)")).toHaveValue("0");
+  await expect(page.getByLabel("Kết thúc dòng 1 (ms)")).toHaveValue("1200");
+  await expect(
+    page.getByText("Đã nhập lời và mốc thời gian cho 2 dòng."),
+  ).toBeVisible();
+
+  await page
+    .getByLabel("Dán lời hoặc bảng Excel/CSV")
+    .fill(
+      "dong\tloi\tbat_dau_ms\tket_thuc_ms\n1\tBé hát tiếp\t400\t1700\n2\tCả nhà vui\t2300\t4000",
+    );
+  await page
+    .getByRole("button", { name: "Nhập lời đã dán", exact: true })
+    .click();
+  await expect(replace).toBeVisible();
+  await expect(page.getByLabel("Lời dòng 1", { exact: true })).toHaveValue(
+    "Bé hát, bé cười",
+  );
+  await replace.click();
+  await expect(page.getByLabel("Kết thúc dòng 2 (ms)")).toHaveValue("4000");
+  await page
+    .getByRole("button", { name: "Lưu lời và thời gian", exact: true })
+    .click();
+  await expect(
+    page.getByText("Trạng thái: Đã đồng bộ", { exact: true }),
+  ).toBeVisible();
+  expect(state.data.draft!.lyrics.lines).toMatchObject([
+    { text: "Bé hát tiếp", start_ms: 400, end_ms: 1700 },
+    { text: "Cả nhà vui", start_ms: 2300, end_ms: 4000 },
+  ]);
+  await assertNoHorizontalOverflow(page);
+});
 test("admin library/editor is navigable on desktop and mobile without writing on GET", async ({
   page,
 }) => {

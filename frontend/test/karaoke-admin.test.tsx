@@ -691,7 +691,7 @@ describe("timing editor", () => {
         onChange={onChange}
       />,
     );
-    fireEvent.change(screen.getByLabelText("Dán lời thuần văn bản"), {
+    fireEvent.change(screen.getByLabelText("Dán lời hoặc bảng Excel/CSV"), {
       target: { value: "a".repeat(301) },
     });
     fireEvent.click(screen.getByRole("button", { name: "Nhập lời đã dán" }));
