@@ -540,13 +540,13 @@ describe("Offline WASM Vietnamese TTS, sticky unconfigured latch & countdown sta
     };
     internal.consumeSamples16k(new Float32Array(320).fill(0.08));
     expect(internal.inSpeech).toBe(false);
-    expect(internal.preRoll.length).toBe(320);
+    expect(internal.preRoll.length).toBe(0);
     expect(onResult).not.toHaveBeenCalled();
 
     // Countdown hits 0 -> promotes instantaneously
     rec.start(mockTrack);
     expect(await rec.whenAudioGraphReady(0)).toBe(true);
-    expect(internal.preRoll.length).toBe(320);
+    expect(internal.preRoll.length).toBe(0);
 
     await vi.waitFor(() => {
       expect(sockets.length).toBeGreaterThan(0);
@@ -771,7 +771,7 @@ describe("Offline WASM Vietnamese TTS, sticky unconfigured latch & countdown sta
     }
   });
 
-  it("protects standby noiseFloor during loud speech and promotes >= 3 voiced frames into active inSpeech on start()", async () => {
+  it("retains the first post-zero samples and trims queued pre-zero worklet PCM", async () => {
     vi.stubGlobal(
       "MediaStream",
       class MockMediaStream2 {
@@ -790,23 +790,41 @@ describe("Offline WASM Vietnamese TTS, sticky unconfigured latch & countdown sta
       removeEventListener: vi.fn(),
     } as unknown as MediaStreamTrack;
     const mockGain = { gain: { value: 0 }, connect: vi.fn() };
-    const mockProcessor = {
-      onaudioprocess: null as ((e: unknown) => void) | null,
-      connect: vi.fn(),
-      disconnect: vi.fn(),
+    const port = {
+      onmessage: null as
+        | ((event: {
+            data: { samples: Float32Array; firstFrame: number };
+          }) => void)
+        | null,
     };
+    vi.stubGlobal(
+      "AudioWorkletNode",
+      class FakeStandbyWorklet {
+        port = port;
+        connect = vi.fn();
+        disconnect = vi.fn();
+      },
+    );
+    vi.stubGlobal(
+      "URL",
+      class StandbyURL extends URL {
+        static createObjectURL = () => "blob:standby";
+        static revokeObjectURL = () => undefined;
+      },
+    );
     vi.stubGlobal(
       "AudioContext",
       class StandbyAudioCtx2 {
         state = "running";
         sampleRate = 16_000;
+        currentTime = 1;
+        audioWorklet = { addModule: vi.fn(async () => undefined) };
         destination = {};
         createMediaStreamSource = () => ({
           connect: vi.fn(),
           disconnect: vi.fn(),
         });
         createGain = () => mockGain;
-        createScriptProcessor = () => mockProcessor;
         resume = vi.fn(async () => undefined);
         close = vi.fn(async () => undefined);
       },
@@ -834,31 +852,40 @@ describe("Offline WASM Vietnamese TTS, sticky unconfigured latch & countdown sta
     await rec.armStandby(mockTrack);
 
     const internal = rec as unknown as {
-      consumeSamples16k: (chunk: Float32Array) => void;
       noiseFloor: number;
       inSpeech: boolean;
       speechChunks: Float32Array[];
       speechSamples: number;
     };
+    const feed = (firstFrame: number, samples: Float32Array) =>
+      port.onmessage?.({ data: { firstFrame, samples } });
 
     // Quiet baseline (~0.002) establishes low noiseFloor
-    internal.consumeSamples16k(new Float32Array(320).fill(0.002));
+    feed(14_000, new Float32Array(320).fill(0.002));
     const quietFloor = internal.noiseFloor;
     expect(quietFloor).toBeLessThan(0.006);
 
     // 4 voiced 20ms frames at 0.08 RMS during countdown end must NOT inflate noiseFloor
-    for (let i = 0; i < 4; i += 1) {
-      internal.consumeSamples16k(new Float32Array(320).fill(0.08));
+    for (let frame = 14_320; frame < 15_600; frame += 320) {
+      feed(frame, new Float32Array(320).fill(0.08));
     }
     expect(internal.noiseFloor).toBe(quietFloor);
     expect(internal.inSpeech).toBe(false);
 
-    // Clicking / countdown reaching 0 promotes sustained voiced pre-roll directly into active speech
+    // Pre-zero room or teacher audio is never scored. Capture the first frame at zero.
     rec.start(mockTrack);
     expect(await rec.whenAudioGraphReady(0)).toBe(true);
+    expect(internal.inSpeech).toBe(false);
+    expect(internal.speechSamples).toBe(0);
+    feed(15_520, new Float32Array(320).fill(0.08));
+    expect(internal.inSpeech).toBe(false);
+    const crossingZero = new Float32Array(320).fill(0.08);
+    crossingZero.fill(0.04, 160);
+    feed(15_840, crossingZero);
     expect(internal.inSpeech).toBe(true);
-    expect(internal.speechChunks.length).toBeGreaterThanOrEqual(1);
-    expect(internal.speechSamples).toBeGreaterThanOrEqual(320 * 4);
+    expect(internal.speechChunks).toHaveLength(1);
+    expect(internal.speechSamples).toBe(160);
+    expect(internal.speechChunks[0]).toEqual(new Float32Array(160).fill(0.04));
     rec.abort();
   });
 });

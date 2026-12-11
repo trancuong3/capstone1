@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.schemas.reading import CompareReadingRequest
 from app.services.reading_assessment import aggregate_assessment, aggregate_period_assessment
@@ -264,3 +265,92 @@ class FinalAssessmentTests(unittest.IsolatedAsyncioTestCase):
         result = await service.compare(SESSION_ID, ACTOR_ID, self.payload())
         self.assertEqual(result.summary["initial_assessment"], final_report().Summary["initial_assessment"])
         service.repository.lock_session.assert_awaited_once_with(SESSION_ID, actor_id=ACTOR_ID)
+
+    async def test_final_assessment_preserves_quick_correction_and_retries_idempotently(self):
+        service = self.service()
+
+        async def persist(row):
+            row.Id = saved_report().Id
+            row.CreatedAt = saved_report().CreatedAt
+            return row
+
+        service.repository.create.side_effect = persist
+        payload = self.payload(initial_assessment=[
+            {"word_id": WORD_ID, "status": "MISPRONUNCIATION", "self_corrected": False},
+            {"word_id": OTHER_WORD_ID, "status": "CORRECT", "self_corrected": True},
+        ])
+        saved = await service.compare(SESSION_ID, ACTOR_ID, payload)
+        initial = saved.summary["initial_assessment"]
+        self.assertNotIn("self_corrected", initial[0])
+        self.assertIs(initial[1]["self_corrected"], True)
+        self.assertEqual(initial[1]["status"], "CORRECT")
+
+        row = service.repository.create.await_args.args[0]
+        service.repository.finalized_for_page.return_value = row
+        repeated = await service.compare(SESSION_ID, ACTOR_ID, payload)
+        self.assertEqual(repeated.report_id, saved.report_id)
+        service.repository.create.assert_awaited_once()
+
+    def test_rejects_quick_correction_without_correct_status(self):
+        with self.assertRaises(ValidationError):
+            self.payload(initial_assessment=[
+                {"word_id": WORD_ID, "status": "MISPRONUNCIATION", "self_corrected": True},
+            ])
+
+    async def test_legacy_replay_preserves_unprovided_correction_and_rejects_conflicts(self):
+        service = self.service()
+        row = final_report()
+        row.Summary["initial_assessment"][1]["self_corrected"] = True
+        service.repository.finalized_for_page.return_value = row
+
+        replay = await service.compare(SESSION_ID, ACTOR_ID, self.payload())
+        self.assertEqual(replay.report_id, row.Id)
+        self.assertIs(replay.summary["initial_assessment"][1]["self_corrected"], True)
+
+        for conflicting_word in (
+            {"word_id": OTHER_WORD_ID, "status": "CORRECT", "self_corrected": False},
+            {"word_id": OTHER_WORD_ID, "status": "OMISSION"},
+        ):
+            with self.subTest(conflicting_word=conflicting_word):
+                with self.assertRaises(HTTPException) as caught:
+                    await service.compare(SESSION_ID, ACTOR_ID, self.payload(initial_assessment=[
+                        {"word_id": WORD_ID, "status": "MISPRONUNCIATION"},
+                        conflicting_word,
+                    ]))
+                self.assertEqual(caught.exception.status_code, 409)
+        service.repository.create.assert_not_awaited()
+
+    async def test_final_report_counts_only_long_pauses_inside_a_sentence(self):
+        service = self.service()
+        page = service.content.get_page.return_value
+        page.text = "Bé Na ra. Na hái hoa"
+        page.words = [
+            SimpleNamespace(word_id=UUID(int=index + 1), word_index=index, text=text)
+            for index, text in enumerate(page.text.split())
+        ]
+
+        async def persist(row):
+            row.Id = saved_report().Id
+            row.CreatedAt = saved_report().CreatedAt
+            return row
+
+        service.repository.create.side_effect = persist
+        payload = self.payload(
+            transcript="Bé Na ra Na hái hoa",
+            words=[
+                {"text": text, "start": start, "end": end}
+                for text, start, end in [
+                    ("Bé", 0.1, 0.5), ("Na", 2.3, 2.8), ("ra", 5.3, 5.5),
+                    ("Na", 8.0, 8.4), ("hái", 8.5, 8.8), ("hoa", 8.9, 9.1),
+                ]
+            ],
+            initial_assessment=[
+                {"word_id": word.word_id, "status": "CORRECT"} for word in page.words
+            ],
+        )
+        report = await service.compare(SESSION_ID, ACTOR_ID, payload)
+        self.assertEqual(
+            [(item["before_book_index"], item["pause"]) for item in report.summary["hesitations"]],
+            [(2, 2.5)],
+        )
+        self.assertEqual(report.summary["hesitation_seconds"], 2.5)

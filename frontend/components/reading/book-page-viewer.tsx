@@ -60,7 +60,8 @@ const OVERLAY_COLORS: Record<WordPresentationState, string> = {
     "bg-green-300/25 ring-1 ring-green-600 border-b-2 border-solid border-emerald-700",
   incorrect: "bg-red-300/25 ring-1 ring-red-600",
   repeated: "bg-purple-300/25 ring-1 ring-purple-600",
-  hesitation: "bg-purple-300/25 ring-1 ring-purple-600",
+  hesitation:
+    "bg-purple-300/25 ring-1 ring-purple-600 border-b-2 border-dotted border-purple-700",
   omission: "bg-red-300/25 ring-1 ring-red-600",
   "self-corrected": "bg-green-300/25 ring-2 ring-green-700 ring-offset-1",
   unresolved: "bg-red-300/25 ring-2 ring-red-700",

@@ -224,7 +224,20 @@ def summarize_hesitations(hesitations):
     )
 
 
-def summarize_alignment(alignment, words=None, threshold=2.0):
+def _sentence_start_indices(reference_text: str) -> set[int]:
+    text = unicodedata.normalize("NFC", reference_text).lower()
+    # Follow normalize_text's word boundaries while retaining terminal punctuation.
+    tokens = list(re.finditer(r"[^\W_]+", text))
+    return {
+        index
+        for index, (previous, current) in enumerate(zip(tokens, tokens[1:]), start=1)
+        if re.search(r"[.!?…][\"”’')\]]*\s*$", text[previous.end():current.start()])
+    }
+
+
+def summarize_alignment(
+    alignment, words=None, threshold=2.0, *, reference_text: str | None = None,
+):
     missing_words = []
     extra_words = []
     substitutions = []
@@ -263,6 +276,13 @@ def summarize_alignment(alignment, words=None, threshold=2.0):
         item["before_book_index"] = spoken_to_book.get(
             item["before_spoken_index"]
         )
+
+    if hesitations and reference_text:
+        sentence_starts = _sentence_start_indices(reference_text)
+        hesitations = [
+            item for item in hesitations
+            if item["before_book_index"] not in sentence_starts
+        ]
 
     return {
         "missing_words": missing_words,

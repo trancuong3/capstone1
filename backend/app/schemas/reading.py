@@ -368,6 +368,15 @@ class WordTimestamp(BaseModel):
 class InitialWordAssessment(BaseModel):
     word_id: UUID
     status: Literal["CORRECT", "MISPRONUNCIATION", "OMISSION", "UNCERTAIN"]
+    self_corrected: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: not value,
+    )
+
+    @model_validator(mode="after")
+    def validate_self_correction(self) -> "InitialWordAssessment":
+        if self.self_corrected and self.status != "CORRECT":
+            raise ValueError("A self-corrected word must have CORRECT status")
+        return self
 
 
 class StoredInitialWordAssessment(InitialWordAssessment):

@@ -234,6 +234,8 @@ class AutoRecognition {
     isFinal: boolean;
     length: number;
     0: { transcript: string; confidence: number };
+    words?: { text: string; start: number; end: number }[];
+    wordTimingOriginAt?: number;
   }[] = [];
   constructor() {
     AutoRecognition.instances.push(this);
@@ -243,11 +245,19 @@ class AutoRecognition {
   stop() {
     this.onend?.();
   }
-  say(transcript: string, confidence = 0.95) {
+  say(
+    transcript: string,
+    confidence = 0.95,
+    timing?: {
+      words: { text: string; start: number; end: number }[];
+      wordTimingOriginAt?: number;
+    },
+  ) {
     this.results.push({
       isFinal: true,
       length: 1,
       0: { transcript, confidence },
+      ...timing,
     });
     this.onresult?.({
       resultIndex: this.results.length - 1,
@@ -352,6 +362,99 @@ const word = (name: string) => screen.getByRole("button", { name });
 const SUCCESS = "bg-success-surface";
 
 describe("automatic reading flow on the reading screen", () => {
+  it.each([
+    { pauseMs: 1_800, withClock: true, state: "correct" },
+    { pauseMs: 2_500, withClock: true, state: "hesitation" },
+    { pauseMs: 2_500, withClock: false, state: "correct" },
+  ])(
+    "shows $state with a $pauseMs ms pause (shared clock: $withClock) while listening",
+    async ({ pauseMs, withClock, state }) => {
+      const recognition = await startWithFakeClock();
+      await act(async () => {
+        recognition.say("Bé mèo", 0.95, {
+          words: [
+            { text: "Bé", start: 0, end: 0.2 },
+            { text: "mèo", start: 0.2, end: 0.5 },
+          ],
+          wordTimingOriginAt: withClock ? 1_000 : undefined,
+        });
+        recognition.say("nhỏ", 0.95, {
+          words: [{ text: "nhỏ", start: 0, end: 0.25 }],
+          wordTimingOriginAt: withClock ? 1_500 + pauseMs : undefined,
+        });
+      });
+      expect(word("nhỏ")).toHaveAttribute("data-reading-state", state);
+      expect(
+        screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it("starts capture at countdown zero and stays pending until the microphone opens", async () => {
+    let openMic!: () => void;
+    speechRecorderMock.start.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          openMic = resolve;
+        }),
+    );
+    renderReading("ready");
+    const start = await screen.findByRole("button", { name: "Bắt đầu đọc" });
+    vi.useFakeTimers();
+    await act(async () => fireEvent.click(start));
+    for (let remaining = 3; remaining > 0; remaining -= 1) {
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    await act(async () => vi.advanceTimersByTimeAsync(900));
+    expect(screen.getByText("✓")).toBeInTheDocument();
+    expect(screen.queryByText(/Tự sửa rất nhanh/)).not.toBeInTheDocument();
+    await act(async () => openMic());
+    expect(screen.queryByText("✓")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+    ).toBeInTheDocument();
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+  });
+
+  it.each(["này Bé mèo", "Bé này mèo"])(
+    "ignores an unrelated word in %s without showing or playing praise",
+    async (transcript) => {
+      const recognition = await startWithFakeClock();
+      await act(async () => recognition.say(transcript));
+      expect(word("Bé")).toHaveAttribute("data-reading-state", "correct");
+      expect(word("mèo")).toHaveAttribute("data-reading-state", "correct");
+      expect(screen.queryByText(/Tự sửa rất nhanh/)).not.toBeInTheDocument();
+      expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    },
+  );
+
+  it("marks real self-correction and clears its notice on a new capture", async () => {
+    const recognition = await startWithFakeClock();
+    await act(async () => recognition.say("Bé méo mèo"));
+    expect(word("mèo")).toHaveAttribute("data-reading-state", "self-corrected");
+    expect(screen.getByText(/Tự sửa rất nhanh/)).toBeInTheDocument();
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+      );
+    });
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", MIC_BUTTON)),
+    );
+    await act(async () => recognition.say("nhõ nhỏ"));
+    expect(screen.queryByText(/Tự sửa rất nhanh/)).not.toBeInTheDocument();
+    expect(word("mèo")).toHaveAttribute("data-reading-state", "self-corrected");
+    expect(word("nhỏ")).not.toHaveAttribute(
+      "data-reading-state",
+      "self-corrected",
+    );
+  });
+
   it("needs no click after Start: the mic opens by itself, a fluent page saves once, the next page keeps listening (G5)", async () => {
     const user = userEvent.setup();
     renderReading("ready");
@@ -604,74 +707,88 @@ describe("automatic reading flow on the reading screen", () => {
     );
   });
 
-  it("AUTO-READ-01: completes the final page in range cleanly, saves once, runs prepareInitialReading, and keeps the microphone closed", async () => {
-    const finalProgress: ReadingSessionPageProgressDTO = {
-      ...pageProgressFixture,
-      current_page_id: pageFive.page_id,
-      current_page_number: pageFive.page_number,
-      current_index: 1,
-      completed_pages: 1,
-      pages: [
-        {
-          ...pageProgressFixture.pages[0],
-          status: "COMPLETED",
-          completed_at: "2026-10-21T07:00:00Z",
-        },
-        {
-          ...pageProgressFixture.pages[1],
-          status: "IN_PROGRESS",
-        },
-      ],
-    };
-    (
-      services.readingService.getCurrentPage as ReturnType<typeof vi.fn>
-    ).mockResolvedValue(pageFive);
-    (
-      services.readingService.getPageProgress as ReturnType<typeof vi.fn>
-    ).mockResolvedValue(finalProgress);
-    services.readingService.completeCurrentPage.mockResolvedValue({
-      ...finalProgress,
-      completed_pages: 2,
-      pages: [
-        finalProgress.pages[0],
-        {
-          ...finalProgress.pages[1],
-          status: "COMPLETED",
-          completed_at: "2026-10-21T07:01:00Z",
-        },
-      ],
-    });
+  it.each([
+    { transcript: "Bé mèo nhỏ đang", selfCorrected: false },
+    { transcript: "Bé méo mèo nhỏ đang", selfCorrected: true },
+  ])(
+    "AUTO-READ-01: finishes and saves $transcript with the mic closed",
+    async ({ transcript, selfCorrected }) => {
+      const finalProgress: ReadingSessionPageProgressDTO = {
+        ...pageProgressFixture,
+        current_page_id: pageFive.page_id,
+        current_page_number: pageFive.page_number,
+        current_index: 1,
+        completed_pages: 1,
+        pages: [
+          {
+            ...pageProgressFixture.pages[0],
+            status: "COMPLETED",
+            completed_at: "2026-10-21T07:00:00Z",
+          },
+          {
+            ...pageProgressFixture.pages[1],
+            status: "IN_PROGRESS",
+          },
+        ],
+      };
+      (
+        services.readingService.getCurrentPage as ReturnType<typeof vi.fn>
+      ).mockResolvedValue(pageFive);
+      (
+        services.readingService.getPageProgress as ReturnType<typeof vi.fn>
+      ).mockResolvedValue(finalProgress);
+      services.readingService.completeCurrentPage.mockResolvedValue({
+        ...finalProgress,
+        completed_pages: 2,
+        pages: [
+          finalProgress.pages[0],
+          {
+            ...finalProgress.pages[1],
+            status: "COMPLETED",
+            completed_at: "2026-10-21T07:01:00Z",
+          },
+        ],
+      });
 
-    const user = userEvent.setup();
-    renderReading("reading");
-    await user.click(await screen.findByRole("button", MIC_BUTTON));
-    const startsBeforeFinish = speechRecorderMock.start.mock.calls.length;
-    act(() => lastRecognition().say("Bé mèo nhỏ đang"));
+      const user = userEvent.setup();
+      renderReading("reading");
+      await user.click(await screen.findByRole("button", MIC_BUTTON));
+      const startsBeforeFinish = speechRecorderMock.start.mock.calls.length;
+      act(() => lastRecognition().say(transcript));
 
-    await waitFor(() =>
-      expect(services.readingService.completeCurrentPage).toHaveBeenCalledWith(
-        TEST_SESSION_ID,
-        pageFive.page_id,
-      ),
-    );
-    // Auto-runs prepareInitialReading() -> finish() -> transitions to SessionComplete with 0 extra clicks
-    await waitFor(() =>
-      expect(services.readingService.finish).toHaveBeenCalledWith(
-        TEST_SESSION_ID,
-      ),
-    );
-    expect(
-      await screen.findByRole(
-        "heading",
-        { name: /Buổi đọc đã hoàn thành/i },
-        { timeout: 5000 },
-      ),
-    ).toBeInTheDocument();
-    expect(services.readingService.completeCurrentPage).toHaveBeenCalledTimes(
-      1,
-    );
-    expect(speechRecorderMock.start.mock.calls.length).toBe(startsBeforeFinish);
-  });
+      await waitFor(() =>
+        expect(
+          services.readingService.completeCurrentPage,
+        ).toHaveBeenCalledWith(TEST_SESSION_ID, pageFive.page_id),
+      );
+      // Auto-runs prepareInitialReading() -> finish() -> transitions to SessionComplete with 0 extra clicks
+      await waitFor(() =>
+        expect(services.readingService.finish).toHaveBeenCalledWith(
+          TEST_SESSION_ID,
+        ),
+      );
+      expect(
+        await screen.findByRole(
+          "heading",
+          { name: /Buổi đọc đã hoàn thành/i },
+          { timeout: 5000 },
+        ),
+      ).toBeInTheDocument();
+      expect(services.readingService.completeCurrentPage).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(
+        compareTranscriptMock.mock.calls[0]?.[3]?.initial_assessment[1],
+      ).toEqual({
+        word_id: pageFive.words[1].word_id,
+        status: "CORRECT",
+        ...(selfCorrected ? { self_corrected: true } : {}),
+      });
+      expect(speechRecorderMock.start.mock.calls.length).toBe(
+        startsBeforeFinish,
+      );
+    },
+  );
 
   it("does not trigger false scoring or automatic help on an image-only page with no OCR words", async () => {
     const imageOnlyPage: ReadingPageDTO = {

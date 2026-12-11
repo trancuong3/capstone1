@@ -73,6 +73,8 @@ export interface SegmentSpeechResultItem {
   readonly onsetAt?: number | null;
   /** Monotonic `performance.now()` timestamp when audio slice ended. */
   readonly audioEndedAt?: number | null;
+  /** Monotonic timestamp in milliseconds corresponding to zero in `words`. */
+  readonly wordTimingOriginAt?: number;
   /** Total voiced speech duration in milliseconds for this segment. */
   readonly speechDurationMs?: number | null;
   /** Acoustic quality telemetry from captured 16kHz mono PCM. */
@@ -149,13 +151,13 @@ const MIN_NEW_VOICED_INTERIM_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.08);
 const WS_PCM_CHUNK_SAMPLES = 1024; // 64ms @ 16kHz mono Int16 LE (2048 bytes)
 const WS_FLUSH_FALLBACK_TIMEOUT_MS = 1_800;
 const PRE_ROLL_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.45);
-const STANDBY_PRE_ROLL_SAMPLES = Math.round(TARGET_SAMPLE_RATE * 1.5);
 const STANDBY_QUIET_RMS_CAP = Math.max(INITIAL_NOISE_FLOOR * 1.8, 0.006);
 const QUIET_TAIL_CARRY_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.35);
 const MAX_FLUSH_TRAILING_SILENCE_SAMPLES = Math.floor(
   TARGET_SAMPLE_RATE * 0.16,
 );
 const OVERLAP_CARRY_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.32);
+const OVERLAP_WORD_TIMING_TOLERANCE_MS = 80;
 const INTERIM_MIN_SAMPLES = Math.floor(
   (TARGET_SAMPLE_RATE * INTERIM_MIN_SPEECH_MS) / 1000,
 );
@@ -675,6 +677,16 @@ interface ResolvedSegmentResult {
   readonly audioQuality?: SegmentAudioQuality;
 }
 
+interface CarriedOverlapWord {
+  readonly token: string;
+  readonly startAt?: number;
+}
+
+interface CapturedWorkletChunk {
+  readonly samples: Float32Array;
+  readonly firstFrame: number;
+}
+
 function normalizeWordTimings(
   rawWords:
     | readonly {
@@ -767,6 +779,9 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private abortController: AbortController | null = null;
   private interimAbortController: AbortController | null = null;
   private resultsHistory: SegmentSpeechResultItem[] = [];
+  private captureOriginAt: number | null = null;
+  private capturedSamples = 0;
+  private captureCutoffFrame: number | null = null;
   private preRoll: Float32Array = new Float32Array(0);
   private speechChunks: Float32Array[] = [];
   private speechSamples = 0;
@@ -791,8 +806,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private interimInFlight = false;
   private interimGeneration = 0;
   private segmentInterims: string[] = [];
-  private carriedOverlapTailTokens: string[] = [];
-  private segmentStartsWithOverlapCarry = false;
+  private carriedOverlapTail: CarriedOverlapWord[] = [];
+  private overlapEndSample: number | null = null;
   private browserStopWatchdog: ReturnType<typeof setTimeout> | null = null;
   private pendingUploads: Set<Promise<void>> = new Set();
   private uploadChain: Promise<void> = Promise.resolve();
@@ -847,7 +862,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
   /**
    * Resolves once the local capture audio graph (`AudioContext` + `AudioWorklet` /
-   * `ScriptProcessor`) is connected and actively filling `preRoll` (or immediately
+   * `ScriptProcessor`) is connected (or immediately
    * when using Android Native / Browser fallback). Bounded by `timeoutMs` so callers
    * never hang while preventing first-word blindness during cold AudioWorklet load.
    */
@@ -884,8 +899,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
   /**
    * Arms the AudioContext + AudioWorklet pipeline during the 3s countdown so
-   * `noiseFloor` and `preRoll` are already calibrated BEFORE `start()` is called
-   * at `0`, eliminating first-word startup latency without emitting speech events.
+   * the noise floor is calibrated before `start()` is called at zero.
+   * Standby samples are not part of the active capture.
    */
   armStandby(audioTrack?: MediaStreamTrack): Promise<boolean> {
     if (this.active || this.stopping) {
@@ -940,6 +955,12 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     if (this.active) return;
     const wasStandby = this.standbyMode;
     this.standbyMode = false;
+    this.captureOriginAt = null;
+    this.capturedSamples = 0;
+    this.captureCutoffFrame =
+      wasStandby && this.audioCtx && Number.isFinite(this.audioCtx.currentTime)
+        ? Math.round(this.audioCtx.currentTime * this.audioCtx.sampleRate)
+        : null;
     this.epoch += 1;
     this.active = true;
     this.stopping = false;
@@ -953,8 +974,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.browserSpeechOnsetAt = null;
     this.browserNetworkErrorCount = 0;
     this.browserFatalError = false;
-    this.carriedOverlapTailTokens = [];
-    this.segmentStartsWithOverlapCarry = false;
+    this.carriedOverlapTail = [];
+    this.overlapEndSample = null;
     this.clearBrowserRestartTimer();
     this.clearBrowserStopWatchdog();
     if (
@@ -977,80 +998,10 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     if (!wasStandby) {
       this.audioGraphReady = false;
       this.audioGraphReadyPromise = null;
-      this.resetSegmentState();
     } else {
-      // Preserve calibrated `noiseFloor` and rolling `preRoll` collected during standby,
-      // and immediately promote to active speech if the child already started talking right
-      // as countdown hit 0 so Sentence 1 is never missed.
-      const preservedPreRoll = this.preRoll;
-      const preservedFloor = this.noiseFloor;
-      this.resetSegmentState();
-      this.noiseFloor = preservedFloor;
-      const onsetThreshold = Math.max(
-        MIN_SPEECH_RMS_ONSET,
-        preservedFloor * 2.0,
-      );
-      const recentStart = Math.max(
-        0,
-        preservedPreRoll.length - TARGET_SAMPLE_RATE,
-      );
-      let foundOnset = false;
-      let onsetOffset = recentStart;
-      let voicedFrames = 0;
-      let maxRms = 0;
-      let peakVal = 0;
-      let sumSqTotal = 0;
-      const frameLen = 320;
-      for (
-        let off = recentStart;
-        off + frameLen <= preservedPreRoll.length;
-        off += frameLen
-      ) {
-        let fSumSq = 0;
-        let fPeak = 0;
-        for (let j = 0; j < frameLen; j += 1) {
-          const s = preservedPreRoll[off + j];
-          fSumSq += s * s;
-          const a = Math.abs(s);
-          if (a > fPeak) fPeak = a;
-        }
-        const fRms = Math.sqrt(fSumSq / frameLen);
-        const frameActive =
-          fRms >= onsetThreshold || fPeak >= onsetThreshold * 3.0;
-        if (frameActive) {
-          voicedFrames += 1;
-          if (!foundOnset) {
-            foundOnset = true;
-            onsetOffset = Math.max(0, off - PRE_ROLL_SAMPLES);
-          }
-        }
-        if (foundOnset) {
-          sumSqTotal += fSumSq;
-          if (fRms > maxRms) maxRms = fRms;
-          if (fPeak > peakVal) peakVal = fPeak;
-        }
-      }
-      // Require sustained speech (>= 60ms = 3 frames) before eager promotion so a single
-      // 20ms ambient bump remains in `preRoll` instead of false-triggering speech onset.
-      if (foundOnset && voicedFrames >= 3 && maxRms >= onsetThreshold) {
-        const speechSlice = preservedPreRoll.slice(onsetOffset);
-        this.inSpeech = true;
-        this.preRoll = new Float32Array(0);
-        this.speechChunks = [speechSlice];
-        this.speechSamples = speechSlice.length;
-        this.voicedSamples = Math.max(0, preservedPreRoll.length - onsetOffset);
-        this.segmentPreRollSamples = Math.min(PRE_ROLL_SAMPLES, onsetOffset);
-        this.segmentOnsetAt =
-          typeof performance !== "undefined" ? performance.now() : Date.now();
-        this.segmentSumSq = sumSqTotal;
-        this.segmentPeak = peakVal;
-      } else {
-        this.preRoll =
-          preservedPreRoll.length > PRE_ROLL_SAMPLES
-            ? preservedPreRoll.slice(preservedPreRoll.length - PRE_ROLL_SAMPLES)
-            : preservedPreRoll;
-      }
+      this.resampler?.reset();
     }
+    this.resetSegmentState();
     this.attachLifecycleListeners();
 
     const policy = getVoicePolicyPreferences();
@@ -1203,6 +1154,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     }
     if (wasStandby) {
       this.teardownAudioGraph();
+      this.captureCutoffFrame = null;
     }
     this.audioGraphReadyPromise = this.openAudioGraph(audioTrack);
   }
@@ -1295,8 +1247,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.stopping = false;
     this.clearBrowserRestartTimer();
     this.clearBrowserStopWatchdog();
-    this.carriedOverlapTailTokens = [];
-    this.segmentStartsWithOverlapCarry = false;
+    this.carriedOverlapTail = [];
+    this.overlapEndSample = null;
     this.interimAbortController?.abort();
     this.interimAbortController = null;
     this.abortController?.abort();
@@ -1600,6 +1552,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           segmentId: string;
           onsetAt: number | null;
           audioEndedAt: number;
+          wordTimingOriginAt?: number;
           speechDurationMs: number | null;
           audioQuality?: SegmentAudioQuality;
           words?: readonly WordTimestamp[] | null;
@@ -1613,6 +1566,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           segmentId: rawItem.segmentId ?? fallbackTurnId,
           onsetAt: effectiveOnset,
           audioEndedAt: rawItem.audioEndedAt ?? now,
+          wordTimingOriginAt: rawItem.wordTimingOriginAt,
           speechDurationMs: rawItem.speechDurationMs ?? null,
           audioQuality: rawItem.audioQuality,
           words: rawItem.words,
@@ -2083,6 +2037,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           segmentId,
           onsetAt: this.segmentOnsetAt,
           audioEndedAt: now,
+          wordTimingOriginAt: this.getWordTimingOrigin(),
           speechDurationMs: qualitySnapshot.speechDurationMs,
           audioQuality: qualitySnapshot,
           words: mappedWords,
@@ -2161,6 +2116,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         segmentId,
         onsetAt: this.segmentOnsetAt,
         audioEndedAt: now,
+        wordTimingOriginAt: this.getWordTimingOrigin(),
         speechDurationMs: qualitySnapshot.speechDurationMs,
         audioQuality: qualitySnapshot,
         ...(mappedWords ? { words: mappedWords } : {}),
@@ -2506,11 +2462,13 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
                 super();
                 this._buf = [];
                 this._len = 0;
+                this._firstFrame = 0;
                 this._targetChunk = Math.max(256, Math.round(sampleRate * 0.02));
               }
               process(inputs) {
                 const input = inputs[0]?.[0];
                 if (!input) return true;
+                if (this._len === 0) this._firstFrame = currentFrame;
                 this._buf.push(new Float32Array(input));
                 this._len += input.length;
                 if (this._len >= this._targetChunk) {
@@ -2522,7 +2480,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
                   }
                   this._buf = [];
                   this._len = 0;
-                  this.port.postMessage(out, [out.buffer]);
+                  this.port.postMessage({ samples: out, firstFrame: this._firstFrame }, [out.buffer]);
                 }
                 return true;
               }
@@ -2545,9 +2503,16 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
             return false;
           }
           const worklet = new AudioWorkletNode(ctx, "viread-capture-processor");
-          worklet.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+          worklet.port.onmessage = (ev: MessageEvent<CapturedWorkletChunk>) => {
             if (isStale()) return;
-            const raw = ev.data;
+            const { samples, firstFrame } = ev.data;
+            const cutoff = this.captureCutoffFrame;
+            // A queued worklet message may still contain pre-countdown audio.
+            // Trim in capture frames so the first sample at zero is preserved.
+            const raw =
+              cutoff !== null && firstFrame < cutoff
+                ? samples.subarray(cutoff - firstFrame)
+                : samples;
             if (!raw?.length) return;
             const mono16 = resampler.process(raw);
             if (mono16.length > 0) {
@@ -2640,24 +2605,22 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     const isVoicedFrame = rms >= holdThreshold || peak >= holdThreshold * 3.0;
 
     if (!this.active && this.standbyMode) {
-      // Standby countdown calibration: only adapt noiseFloor on genuinely quiet frames
-      // so speech beginning before `0` never inflates onsetThreshold, while buffering
-      // up to 1.5s of preRoll for seamless first-word capture.
+      // Calibrate against quiet room sound without retaining pre-countdown speech.
       if (rms < STANDBY_QUIET_RMS_CAP) {
         this.noiseFloor = Math.min(
           MAX_NOISE_FLOOR,
           Math.max(MIN_NOISE_FLOOR, this.noiseFloor * 0.95 + rms * 0.05),
         );
       }
-      const merged = new Float32Array(this.preRoll.length + chunk.length);
-      merged.set(this.preRoll, 0);
-      merged.set(chunk, this.preRoll.length);
-      this.preRoll =
-        merged.length > STANDBY_PRE_ROLL_SAMPLES
-          ? merged.slice(merged.length - STANDBY_PRE_ROLL_SAMPLES)
-          : merged;
       return;
     }
+
+    if (this.captureOriginAt === null) {
+      const now =
+        typeof performance !== "undefined" ? performance.now() : Date.now();
+      this.captureOriginAt = now - (chunk.length * 1000) / TARGET_SAMPLE_RATE;
+    }
+    this.capturedSamples += chunk.length;
 
     if (!this.inSpeech) {
       if (isOnsetFrame) {
@@ -2804,6 +2767,16 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     ) {
       this.dispatchRollingInterim();
     }
+  }
+
+  private getWordTimingOrigin(): number | undefined {
+    if (this.captureOriginAt === null || this.speechSamples === 0) {
+      return undefined;
+    }
+    return (
+      this.captureOriginAt +
+      ((this.capturedSamples - this.speechSamples) * 1000) / TARGET_SAMPLE_RATE
+    );
   }
 
   private computeAudioQuality(speechDurationMs: number): SegmentAudioQuality {
@@ -3066,6 +3039,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     const capturedInterims = this.segmentInterims;
     const capturedEpoch = this.epoch;
     const onsetAt = this.segmentOnsetAt;
+    const wordTimingOriginAt = this.getWordTimingOrigin();
     const audioEndedAt =
       typeof performance !== "undefined" ? performance.now() : Date.now();
     const activeSpeechMs =
@@ -3094,10 +3068,14 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     const preservedPreRoll =
       carryCount > 0 ? combined.slice(combined.length - carryCount) : null;
     const wasStreamingViaWs = this.wsStreamingCurrentSegment;
-    const startsWithOverlapCarry = this.segmentStartsWithOverlapCarry;
+    const sliceStart = this.capturedSamples - total;
+    const leadingOverlapSec =
+      this.overlapEndSample === null
+        ? 0
+        : Math.max(0, this.overlapEndSample - sliceStart) / TARGET_SAMPLE_RATE;
     const emitsWithOverlapCarry = Boolean(carryOverlap && preservedPreRoll);
     this.resetSegmentState();
-    this.segmentStartsWithOverlapCarry = emitsWithOverlapCarry;
+    this.overlapEndSample = emitsWithOverlapCarry ? this.capturedSamples : null;
     this.quietFrameStreak = 0;
     if (preservedPreRoll) {
       this.preRoll = preservedPreRoll;
@@ -3145,21 +3123,32 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         (!this.active && !this.stopping)
       ) {
         if (!emitsWithOverlapCarry) {
-          this.carriedOverlapTailTokens = [];
+          this.carriedOverlapTail = [];
         }
         return;
       }
       let normalizedText = rawDeliveredText.normalize("NFC").trim();
       const rawSurfaceWords = normalizedText.split(/\s+/).filter(Boolean);
       const rawNormalizedTokens = tokenizeVietnameseText(normalizedText);
-      const prevTail = this.carriedOverlapTailTokens;
+      let words = result?.words;
+      const timedTokens = words?.map(({ text }) =>
+        tokenizeVietnameseText(text),
+      );
+      const hasMatchingTimings =
+        wordTimingOriginAt !== undefined &&
+        timedTokens?.length === rawNormalizedTokens.length &&
+        timedTokens.every(
+          (tokens, index) =>
+            tokens.length === 1 && tokens[0] === rawNormalizedTokens[index],
+        );
+      const prevTail = this.carriedOverlapTail;
+      let stripCount = 0;
       if (
-        startsWithOverlapCarry &&
+        leadingOverlapSec > 0 &&
         prevTail.length > 0 &&
         rawNormalizedTokens.length > 0 &&
         rawNormalizedTokens.length === rawSurfaceWords.length
       ) {
-        let stripCount = 0;
         const maxOverlap = Math.min(
           2,
           prevTail.length,
@@ -3167,8 +3156,19 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         );
         for (let k = maxOverlap; k >= 1; k -= 1) {
           const tailSlice = prevTail.slice(prevTail.length - k);
-          const headSlice = rawNormalizedTokens.slice(0, k);
-          if (tailSlice.every((tok, idx) => tok === headSlice[idx])) {
+          const sameAudio = tailSlice.every((previous, index) => {
+            if (previous.token !== rawNormalizedTokens[index]) return false;
+            const timing = hasMatchingTimings ? words?.[index] : undefined;
+            if (!timing || wordTimingOriginAt === undefined) return true;
+            if (timing.start >= leadingOverlapSec) return false;
+            return (
+              previous.startAt === undefined ||
+              Math.abs(
+                previous.startAt - (wordTimingOriginAt + timing.start * 1000),
+              ) <= OVERLAP_WORD_TIMING_TOLERANCE_MS
+            );
+          });
+          if (sameAudio) {
             stripCount = k;
             break;
           }
@@ -3177,16 +3177,28 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           const remainingWords = rawSurfaceWords.slice(stripCount);
           if (remainingWords.length === 0) {
             if (!emitsWithOverlapCarry) {
-              this.carriedOverlapTailTokens = [];
+              this.carriedOverlapTail = [];
             }
             return;
           }
           normalizedText = remainingWords.join(" ");
+          words = hasMatchingTimings ? words?.slice(stripCount) : undefined;
         }
       }
-      const nextTokens = tokenizeVietnameseText(normalizedText);
-      this.carriedOverlapTailTokens = emitsWithOverlapCarry
-        ? nextTokens.slice(-2)
+      const nextTokens = rawNormalizedTokens.slice(stripCount);
+      this.carriedOverlapTail = emitsWithOverlapCarry
+        ? nextTokens
+            .map((token, index) => {
+              const timing = hasMatchingTimings ? words?.[index] : undefined;
+              return {
+                token,
+                startAt:
+                  timing && wordTimingOriginAt !== undefined
+                    ? wordTimingOriginAt + timing.start * 1000
+                    : undefined,
+              };
+            })
+            .slice(-2)
         : [];
       const text = normalizedText;
       const resultIndex = this.resultsHistory.length;
@@ -3206,9 +3218,10 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         segmentId: turnId,
         onsetAt,
         audioEndedAt,
+        wordTimingOriginAt,
         speechDurationMs: effectiveQuality.speechDurationMs,
         audioQuality: effectiveQuality,
-        ...(result?.words ? { words: result.words } : {}),
+        ...(words ? { words } : {}),
       };
       this.resultsHistory.push(item);
       const resultsObj: Record<number, SegmentSpeechResultItem> & {
