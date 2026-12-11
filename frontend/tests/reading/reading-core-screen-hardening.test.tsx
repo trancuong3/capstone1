@@ -433,8 +433,9 @@ describe("ReadingScreen fencing, EchoGuard onsetAt, audioQuality, self-correctio
       /tự sửa/i,
     );
     expect(screen.queryByText(/Cô giáo/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "bạn" })).toHaveClass(
-      "bg-success-surface",
+    expect(screen.getByRole("button", { name: "bạn" })).toHaveAttribute(
+      "data-reading-state",
+      "self-corrected",
     );
   });
 

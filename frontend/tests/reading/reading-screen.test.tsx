@@ -910,72 +910,63 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         }),
       );
       await waitFor(() => expect(Recognition.instances).toHaveLength(1));
-      // Hold automatic next-page capture only; page completion still runs.
-      const realSetTimeout = globalThis.setTimeout.bind(globalThis);
-      const timer = vi
-        .spyOn(globalThis, "setTimeout")
-        .mockImplementation((handler, delay, ...args) =>
-          realSetTimeout(handler, delay === 400 ? 60_000 : delay, ...args),
-        );
-      try {
-        act(() =>
-          Recognition.instances[0].onresult?.({
-            resultIndex: 0,
-            results: [{ isFinal: true, 0: { transcript: browserText } }],
-          }),
-        );
-        if (autoPage) {
-          await screen.findByLabelText("Trang sách 5");
-          expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
-        }
-        await waitFor(() =>
-          expect(
-            screen.getByRole("button", { name: "Kết thúc buổi đọc" }),
-          ).toBeEnabled(),
-        );
-        await user.click(
-          screen.getByRole("button", { name: "Kết thúc buổi đọc" }),
-        );
-        await user.click(
-          await screen.findByRole("button", { name: "Lưu và dừng" }),
-        );
-        await waitFor(() =>
-          expect(compareTranscriptMock).toHaveBeenCalledWith(
-            TEST_SESSION_ID,
-            browserText,
-            [],
-            {
-              page_id: pageFour.page_id,
-              page_revision_id: pageFour.page_revision_id,
-              initial_assessment: assessmentFor(pageFour, [
-                "CORRECT",
-                needsRetry ? "MISPRONUNCIATION" : "CORRECT",
-                "CORRECT",
-                "CORRECT",
-              ]),
-            },
-          ),
-        );
-        if (needsRetry) {
-          expect(
-            await screen.findByRole("button", { name: "Đồng ý, đọc lại" }),
-          ).toBeInTheDocument();
-          expect(
-            screen.getByText(/Bé còn 1 từ cần đọc lại/),
-          ).toBeInTheDocument();
-          expect(services.readingService.finish).not.toHaveBeenCalled();
-        } else {
-          await waitFor(() =>
-            expect(services.readingService.finish).toHaveBeenCalledOnce(),
-          );
-          expect(
-            screen.queryByRole("button", { name: "Đồng ý, đọc lại" }),
-          ).not.toBeInTheDocument();
-        }
-        expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
-      } finally {
-        timer.mockRestore();
+      act(() =>
+        Recognition.instances[0].onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal: true, 0: { transcript: browserText } }],
+        }),
+      );
+      if (autoPage) {
+        await screen.findByLabelText("Trang sách 5");
+        // The next page opens a fresh mic, but the child finishes without
+        // speaking there. Only the confirmed first-page words were read.
+        await waitFor(() => expect(Recognition.instances).toHaveLength(2));
+        speechRecorderMock.stop.mockResolvedValueOnce(null);
+        expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
       }
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Kết thúc buổi đọc" }),
+        ).toBeEnabled(),
+      );
+      await user.click(
+        screen.getByRole("button", { name: "Kết thúc buổi đọc" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Lưu và dừng" }),
+      );
+      await waitFor(() =>
+        expect(compareTranscriptMock).toHaveBeenCalledWith(
+          TEST_SESSION_ID,
+          browserText,
+          [],
+          {
+            page_id: pageFour.page_id,
+            page_revision_id: pageFour.page_revision_id,
+            initial_assessment: assessmentFor(pageFour, [
+              "CORRECT",
+              needsRetry ? "MISPRONUNCIATION" : "CORRECT",
+              "CORRECT",
+              "CORRECT",
+            ]),
+          },
+        ),
+      );
+      if (needsRetry) {
+        expect(
+          await screen.findByRole("button", { name: "Đồng ý, đọc lại" }),
+        ).toBeInTheDocument();
+        expect(screen.getByText(/Bé còn 1 từ cần đọc lại/)).toBeInTheDocument();
+        expect(services.readingService.finish).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() =>
+          expect(services.readingService.finish).toHaveBeenCalledOnce(),
+        );
+        expect(
+          screen.queryByRole("button", { name: "Đồng ý, đọc lại" }),
+        ).not.toBeInTheDocument();
+      }
+      expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
     },
   );
 
@@ -1289,7 +1280,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         stop() {
           if (
             outcome === "late-browser-final" &&
-            this === FakeSpeechRecognition.instances[1]
+            this === FakeSpeechRecognition.instances[2]
           ) {
             this.onresult?.({
               resultIndex: 0,
@@ -1330,14 +1321,6 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         expect(speechRecorderMock.start).toHaveBeenCalledOnce();
       });
 
-      // Hold only the page-turn resume window: this scenario finishes before
-      // next-page capture. Automatic resume itself has a separate regression.
-      const realSetTimeout = globalThis.setTimeout.bind(globalThis);
-      const pageResumeTimer = vi
-        .spyOn(globalThis, "setTimeout")
-        .mockImplementation((handler, delay, ...args) =>
-          realSetTimeout(handler, delay === 400 ? 60_000 : delay, ...args),
-        );
       act(() => {
         FakeSpeechRecognition.instances[0].onresult?.({
           resultIndex: 0,
@@ -1355,6 +1338,12 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       });
 
       await screen.findByLabelText("Trang sách 5");
+      await waitFor(() =>
+        expect(FakeSpeechRecognition.instances).toHaveLength(2),
+      );
+      // The child stops without speaking on page 5. Retry uploads must start
+      // with the first word on page 4, not a fake recording from page 5.
+      speechRecorderMock.stop.mockResolvedValueOnce(null);
       await waitFor(() => {
         expect(
           screen.getByRole("button", { name: "Kết thúc buổi đọc" }),
@@ -1373,7 +1362,12 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       const retryConsent = await screen.findByRole("button", {
         name: "Đồng ý, đọc lại",
       });
-      pageResumeTimer.mockRestore();
+      expect(speechServiceMock.transcribe).not.toHaveBeenCalled();
+      const startsBeforeRetry = speechRecorderMock.start.mock.calls.length;
+      const expectRetryCaptureStarts = (count: number) =>
+        expect(speechRecorderMock.start).toHaveBeenCalledTimes(
+          startsBeforeRetry + count,
+        );
       await waitFor(() => expect(retryConsent).toBeEnabled());
       expect(
         screen.getByText(
@@ -1400,7 +1394,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       });
       await waitFor(() => {
         expect(speechRecorderMock.prepare).toHaveBeenCalledTimes(2);
-        expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+        expectRetryCaptureStarts(1);
         expect(speechPlayerMock.play).toHaveBeenNthCalledWith(
           1,
           "Con nghe từ này nhé.",
@@ -1418,9 +1412,10 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       expect(screen.queryByText(/Chuẩn bị đọc:/)).not.toBeInTheDocument();
 
       await waitFor(() => {
-        expect(FakeSpeechRecognition.instances).toHaveLength(2);
-        expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+        expect(FakeSpeechRecognition.instances).toHaveLength(3);
+        expectRetryCaptureStarts(1);
       });
+      const firstRetryRecognition = FakeSpeechRecognition.instances[2];
 
       if (
         outcome === "browser-error-keeps-recording" ||
@@ -1434,9 +1429,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         });
         if (outcome === "browser-error-keeps-recording") {
           speechRecorderMock.stop.mockClear();
-          act(() =>
-            FakeSpeechRecognition.instances[1].onerror?.({ error: "network" }),
-          );
+          act(() => firstRetryRecognition.onerror?.({ error: "network" }));
           expect(speechRecorderMock.stop).not.toHaveBeenCalled();
         }
         await user.click(
@@ -1503,17 +1496,13 @@ describe("ReadingScreen presentation with typed test-local service responses", (
           );
         if (outcome === "silent-help-limit") {
           await finishSilentCapture();
-          await waitFor(() =>
-            expect(speechRecorderMock.start).toHaveBeenCalledTimes(3),
-          );
+          await waitFor(() => expectRetryCaptureStarts(2));
           await finishSilentCapture();
         } else {
           askForHelp();
         }
         await waitFor(() =>
-          expect(speechRecorderMock.start).toHaveBeenCalledTimes(
-            outcome === "silent-help-limit" ? 4 : 3,
-          ),
+          expectRetryCaptureStarts(outcome === "silent-help-limit" ? 3 : 2),
         );
         expect(speechPlayerMock.play.mock.calls.slice(-3)).toEqual([
           ["Cô đọc mẫu cho con nhé.", { coaching: true }],
@@ -1553,9 +1542,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
           await screen.findByRole("button", { name: "Dừng nghe thử" }),
         );
 
-        await waitFor(() =>
-          expect(speechRecorderMock.start).toHaveBeenCalledTimes(3),
-        );
+        await waitFor(() => expectRetryCaptureStarts(2));
         expect(screen.getByText("Đang nghe bé")).toBeInTheDocument();
         return;
       }
@@ -1568,11 +1555,9 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
         expect(speechRecorderMock.cancel).toHaveBeenCalled();
         expect(speechPlayerMock.stop).toHaveBeenCalled();
-        expect(speechRecorderMock.start).toHaveBeenCalledTimes(2);
+        expectRetryCaptureStarts(1);
         await user.click(screen.getByRole("button", { name: "Đọc tiếp" }));
-        await waitFor(() =>
-          expect(speechRecorderMock.start).toHaveBeenCalledTimes(3),
-        );
+        await waitFor(() => expectRetryCaptureStarts(2));
         expect(
           screen.getByText(
             (_, element) =>
@@ -1616,7 +1601,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
           });
         if (outcome === "browser-corroborated-keyterm") {
           act(() =>
-            FakeSpeechRecognition.instances[1].onresult?.({
+            firstRetryRecognition.onresult?.({
               resultIndex: 0,
               results: [
                 {
@@ -1648,9 +1633,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
             screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
           );
           // An unclear capture resumes listening without saving a scored retry.
-          await waitFor(() =>
-            expect(speechRecorderMock.start).toHaveBeenCalledTimes(3),
-          );
+          await waitFor(() => expectRetryCaptureStarts(2));
           expect(
             services.readingService.createRetryEvent,
           ).not.toHaveBeenCalled();
@@ -1687,9 +1670,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
             ).toHaveBeenCalledTimes(count),
           );
           if (count < 3) {
-            await waitFor(() =>
-              expect(speechRecorderMock.start).toHaveBeenCalledTimes(count + 2),
-            );
+            await waitFor(() => expectRetryCaptureStarts(count + 1));
           }
         }
         await screen.findByText(
@@ -1697,9 +1678,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
             element?.tagName === "P" &&
             element.textContent === "Từ cần luyện nhỏ",
         );
-        await waitFor(() =>
-          expect(speechRecorderMock.start).toHaveBeenCalledTimes(5),
-        );
+        await waitFor(() => expectRetryCaptureStarts(4));
         expect(services.readingService.finish).not.toHaveBeenCalled();
         expect(
           services.readingService.createRetryEvent,
@@ -1715,7 +1694,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         );
         // A callback retained by the browser for the previous word is obsolete.
         act(() =>
-          FakeSpeechRecognition.instances[1].onresult?.({
+          firstRetryRecognition.onresult?.({
             resultIndex: 0,
             results: [{ isFinal: true, length: 1, 0: { transcript: "mèo" } }],
           }),
@@ -1777,30 +1756,28 @@ describe("ReadingScreen presentation with typed test-local service responses", (
             }),
         );
         try {
-          act(() => FakeSpeechRecognition.instances[1].onend?.());
+          act(() => firstRetryRecognition.onend?.());
           expect(restartCallbacks).toHaveLength(1);
           await user.click(
             screen.getByRole("button", { name: "Nghe mẫu từ cần đọc lại" }),
           );
-          await waitFor(() =>
-            expect(speechRecorderMock.start).toHaveBeenCalledTimes(3),
-          );
+          await waitFor(() => expectRetryCaptureStarts(2));
           act(() => restartCallbacks[0]());
-          expect(speechRecorderMock.start).toHaveBeenCalledTimes(3);
-          expect(FakeSpeechRecognition.instances).toHaveLength(2);
+          expectRetryCaptureStarts(2);
+          expect(FakeSpeechRecognition.instances).toHaveLength(3);
         } finally {
           timeoutSpy.mockRestore();
           await act(async () => finishCaptureStart());
         }
         await waitFor(() =>
-          expect(FakeSpeechRecognition.instances).toHaveLength(3),
+          expect(FakeSpeechRecognition.instances).toHaveLength(4),
         );
         expect(services.readingService.createRetryEvent).not.toHaveBeenCalled();
         return;
       }
 
       act(() => {
-        FakeSpeechRecognition.instances[1].onresult?.({
+        firstRetryRecognition.onresult?.({
           resultIndex: 0,
           results: [
             {
@@ -1824,9 +1801,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         await user.click(
           screen.getByRole("button", { name: "Nghe lại và thử" }),
         );
-        await waitFor(() =>
-          expect(speechRecorderMock.start).toHaveBeenCalledTimes(3),
-        );
+        await waitFor(() => expectRetryCaptureStarts(2));
       }
       if (outcome === "save-recovery") {
         services.readingService.createRetryEvent.mockRejectedValueOnce(
@@ -1903,9 +1878,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
           );
           if (incorrectCount === 3) break;
           await waitFor(() => {
-            expect(speechRecorderMock.start).toHaveBeenCalledTimes(
-              incorrectCount + 2,
-            );
+            expectRetryCaptureStarts(incorrectCount + 1);
           });
           if (incorrectCount === 2) {
             expect(
@@ -2998,7 +2971,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         { text: "Bé", start: 0, end: 0.2 },
         { text: "Bé", start: 0.2, end: 0.4 },
         { text: "mèo", start: 0.4, end: 0.6 },
-        { text: "nhỏ", start: 2.4, end: 2.8 },
+        { text: "nhỏ", start: 3.1, end: 3.5 },
       ],
     });
     const user = userEvent.setup();
@@ -3024,6 +2997,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     );
     expect(screen.getByRole("button", { name: "nhỏ" })).toHaveClass(
       "bg-purple-200",
+      "border-dotted",
     );
     expect(screen.getByRole("button", { name: "mèo" })).toHaveAttribute(
       "data-reading-state",
