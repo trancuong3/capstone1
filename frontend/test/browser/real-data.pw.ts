@@ -149,12 +149,9 @@ test("Returning to the library clears the navigation progress indicator", async 
   await expect(page.locator(".viread-nav-progress-bar")).toHaveCount(0, {
     timeout: 1500,
   });
-  test
-    .info()
-    .annotations.push({
-      type: "navigation",
-      description: `back-to-library ${libraryReady - returnStarted} ms, indicator cleared within ${Date.now() - libraryReady} ms of content`,
-    });
+  const elapsed = Date.now() - libraryReady;
+  const description = `back-to-library ${libraryReady - returnStarted} ms, indicator cleared within ${elapsed} ms of content`;
+  test.info().annotations.push({ type: "navigation", description });
 });
 
 test("Parent empty catalog and detail route require a selected child", async ({

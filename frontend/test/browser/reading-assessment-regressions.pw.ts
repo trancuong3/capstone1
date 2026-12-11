@@ -1,6 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
-  completeReadingReview,
   installReadingExperience,
   readingWords,
 } from "./reading-experience-fixture";
