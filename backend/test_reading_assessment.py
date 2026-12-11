@@ -247,6 +247,28 @@ class FinalAssessmentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(caught.exception.status_code, 422)
         service.repository.create.assert_not_awaited()
 
+    async def test_clean_transcript_preserves_fluency_on_the_observed_word(self):
+        service = self.service()
+
+        async def persist(row):
+            row.Id = saved_report().Id
+            row.CreatedAt = saved_report().CreatedAt
+            return row
+
+        service.repository.create.side_effect = persist
+        result = await service.compare(SESSION_ID, ACTOR_ID, self.payload(
+            transcript="đỏ đỏ", initial_assessment=[
+                {"word_id": WORD_ID, "status": "CORRECT"},
+                {"word_id": OTHER_WORD_ID, "status": "CORRECT", "repeated": True, "hesitated": True},
+            ],
+        ))
+        first, second = result.summary["initial_assessment"]
+        self.assertNotIn("repeated", first)
+        self.assertNotIn("hesitated", first)
+        self.assertEqual(second["word_id"], str(OTHER_WORD_ID))
+        self.assertTrue(second["repeated"] and second["hesitated"])
+        self.assertEqual(second["status"], "CORRECT")
+
     async def test_final_report_cannot_be_deleted(self):
         service = self.service()
         service.repository.get.return_value = final_report()
@@ -300,15 +322,20 @@ class FinalAssessmentTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_replay_preserves_unprovided_correction_and_rejects_conflicts(self):
         service = self.service()
         row = final_report()
-        row.Summary["initial_assessment"][1]["self_corrected"] = True
+        row.Summary["initial_assessment"][1].update(
+            self_corrected=True, repeated=True, hesitated=True,
+        )
         service.repository.finalized_for_page.return_value = row
 
         replay = await service.compare(SESSION_ID, ACTOR_ID, self.payload())
         self.assertEqual(replay.report_id, row.Id)
-        self.assertIs(replay.summary["initial_assessment"][1]["self_corrected"], True)
+        for field in ("self_corrected", "repeated", "hesitated"):
+            self.assertIs(replay.summary["initial_assessment"][1][field], True)
 
         for conflicting_word in (
             {"word_id": OTHER_WORD_ID, "status": "CORRECT", "self_corrected": False},
+            {"word_id": OTHER_WORD_ID, "status": "CORRECT", "repeated": False},
+            {"word_id": OTHER_WORD_ID, "status": "CORRECT", "hesitated": False},
             {"word_id": OTHER_WORD_ID, "status": "OMISSION"},
         ):
             with self.subTest(conflicting_word=conflicting_word):

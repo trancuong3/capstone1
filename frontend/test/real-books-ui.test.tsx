@@ -163,6 +163,39 @@ describe("Books UI with real service HTTP test doubles", () => {
     ).toBe(false);
   });
 
+  it("shows a collection change immediately and restores the previous state on failure", async () => {
+    const user = userEvent.setup();
+    let finish!: (reply: Response) => void;
+    const delayed = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path === "/reading-management/collections") return Response.json([]);
+      if (
+        path === "/reading-management/collections/" + bookId &&
+        init?.method === "PUT"
+      )
+        return delayed;
+      return defaultResponse(url);
+    });
+    renderWithChild(<BookLibraryScreen />);
+    const favorite = await screen.findByRole("button", {
+      name: `Thêm ${book.title} yêu thích`,
+    });
+    await waitFor(() => expect(favorite).toBeEnabled());
+    await user.click(favorite);
+    expect(favorite).toHaveAttribute("aria-pressed", "true");
+    expect(favorite).toHaveAttribute("aria-busy", "true");
+    expect(favorite).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /vào danh sách muốn đọc/ }),
+    ).toBeEnabled();
+    finish(Response.json({ detail: "Conflict" }, { status: 409 }));
+    await waitFor(() => expect(favorite).toBeEnabled());
+    expect(favorite).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("uses API book fields, not runtime catalog fixtures", async () => {
     renderWithChild(<BookLibraryScreen />);
     expect(

@@ -1921,6 +1921,9 @@ class OcrInferenceJobService:
                         detail={"code": "STALE_TARGET_MODIFIED", "reason": job.CancelledReason},
                     )
                 job.RevisionId = applied.get("revision_id")
+                # This UPDATE follows an INSERT flush. An implicit SQL onupdate
+                # expires UpdatedAt, which serialize_job reads synchronously.
+                job.UpdatedAt = datetime.now(timezone.utc)
                 setattr(job, "should_schedule_post_ocr", False)
             elif job_kind == JOB_KIND_PARENT_SUBMISSION:
                 sub_id = await self._apply_parent_submission_ocr_result(

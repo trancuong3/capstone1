@@ -131,6 +131,30 @@ function getPageComparisonLookups({
     : null;
 }
 
+export function hesitationBookIndices(
+  comparison: Pick<ComparisonResult, "alignment" | "summary">,
+) {
+  const spokenToBook = new Map(
+    comparison.alignment.flatMap((entry) =>
+      entry.spoken_index !== null && entry.book_index !== null
+        ? [[entry.spoken_index, entry.book_index] as const]
+        : [],
+    ),
+  );
+  for (const item of comparison.summary.repeated_items ?? []) {
+    spokenToBook.set(item.spoken_index, item.book_index);
+  }
+  return new Set(
+    comparison.summary.hesitations.map(
+      (pause) =>
+        pause.before_book_index ??
+        (pause.before_spoken_index === undefined
+          ? undefined
+          : spokenToBook.get(pause.before_spoken_index)),
+    ),
+  );
+}
+
 function getComparisonLookups(
   comparison: NonNullable<PageWordEvidence["comparisonResult"]>,
 ): ComparisonWordLookups {
@@ -148,10 +172,13 @@ function getComparisonLookups(
     aligned: new Map(
       comparison.alignment.map((item) => [item.book_index, item.status]),
     ),
-    repeats: new Set(comparison.summary.repeated_book_indices),
-    pauses: new Set(
-      comparison.summary.hesitations.map((pause) => pause.before_book_index),
-    ),
+    repeats: new Set([
+      ...(comparison.summary.repeated_book_indices ?? []),
+      ...(comparison.summary.repeated_items ?? []).map(
+        (item) => item.book_index,
+      ),
+    ]),
+    pauses: hesitationBookIndices(comparison),
   };
   comparisonLookupCache.set(comparison, lookups);
   return lookups;
@@ -210,10 +237,30 @@ export function wordStateForPage(props: PageWordEvidence) {
   };
 }
 
+export type WordFluency = "repeated" | "hesitation" | "repeated hesitation";
+
 export function reportWordFluencyForPage(props: PageWordEvidence) {
-  const lookups = props.readOnly ? getPageComparisonLookups(props) : null;
-  return (index: number): "repeated" | "hesitation" | undefined => {
-    if (lookups?.repeats.has(index)) return "repeated";
-    if (lookups?.pauses.has(index)) return "hesitation";
+  const lookups = getPageComparisonLookups(props);
+  const flags = new Map(
+    props.comparisonResult && lookups
+      ? props.comparisonResult.summary.initial_assessment?.map((w) => [
+          w.word_id,
+          w,
+        ])
+      : [],
+  );
+  return (index: number, wordId: string): WordFluency | undefined => {
+    const evidence = flags.get(wordId);
+    const repeated =
+      evidence?.repeated ||
+      props.repeatedWordIds?.has(wordId) ||
+      lookups?.repeats.has(index);
+    const hesitated =
+      evidence?.hesitated ||
+      props.hesitationWordIds?.has(wordId) ||
+      lookups?.pauses.has(index);
+    if (repeated && hesitated) return "repeated hesitation";
+    if (repeated) return "repeated";
+    if (hesitated) return "hesitation";
   };
 }

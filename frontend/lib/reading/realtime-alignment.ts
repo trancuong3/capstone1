@@ -1431,6 +1431,7 @@ export class RealtimeAlignmentEngine {
       return true;
     }
 
+    this.spokenToBookIndex.set(spokenIndex, previousIndex);
     this.repeatedWordIds.add(previousWord.wordId);
     // Repetition is additional fluency evidence. Keep the confirmed first
     // reading status instead of replacing a match/error with a presentation state.
@@ -1466,6 +1467,37 @@ export class RealtimeAlignmentEngine {
    * theo đúng thứ tự từ được nói.
    */
 
+  recordPauseBefore(beforeSpokenIndex: number, pause: number): void {
+    if (
+      beforeSpokenIndex <= 0 ||
+      !Number.isFinite(pause) ||
+      pause < this.hesitationThreshold
+    )
+      return;
+    const bookIndex = this.spokenToBookIndex.get(beforeSpokenIndex);
+    const previousBookWord =
+      bookIndex === undefined ? null : this.bookWords[bookIndex - 1];
+    if (previousBookWord && SENTENCE_END_RE.test(previousBookWord.text.trim()))
+      return;
+    const beforeWordId =
+      bookIndex === undefined
+        ? null
+        : (this.bookWords[bookIndex]?.wordId ?? null);
+    if (beforeWordId) this.hesitationWordIds.add(beforeWordId);
+    if (
+      !this.hesitations.some(
+        (item) => item.beforeSpokenIndex === beforeSpokenIndex,
+      )
+    ) {
+      this.hesitations.push({
+        afterSpokenIndex: beforeSpokenIndex - 1,
+        beforeSpokenIndex,
+        pause: Number(pause.toFixed(2)),
+        beforeWordId,
+      });
+    }
+  }
+
   addHesitations(
     words: RealtimeSpokenWord[],
     spokenIndexOffset = 0,
@@ -1478,35 +1510,8 @@ export class RealtimeAlignmentEngine {
 
       const pause = current.start - previous.end;
 
-      if (pause < this.hesitationThreshold) continue;
-
-      const beforeSpokenIndex = spokenIndexOffset + index;
-      const bookIndex = this.spokenToBookIndex.get(beforeSpokenIndex);
-      const previousBookWord =
-        bookIndex === undefined ? null : this.bookWords[bookIndex - 1];
-      if (
-        previousBookWord &&
-        SENTENCE_END_RE.test(previousBookWord.text.trim())
-      )
-        continue;
-
-      const beforeWordId =
-        bookIndex !== undefined
-          ? (this.bookWords[bookIndex]?.wordId ?? null)
-          : null;
-
-      if (beforeWordId) {
-        this.hesitationWordIds.add(beforeWordId);
-      }
-
-      this.hesitations.push({
-        afterSpokenIndex: beforeSpokenIndex - 1,
-        beforeSpokenIndex,
-        pause: Number(pause.toFixed(2)),
-        beforeWordId,
-      });
+      this.recordPauseBefore(spokenIndexOffset + index, pause);
     }
-
     return this.getSnapshot();
   }
 

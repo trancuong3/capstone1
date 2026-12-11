@@ -605,6 +605,21 @@ class ServiceTests(unittest.TestCase):
         correct_rows = [a for a in repo.answer_rows if a.IsCorrect]
         self.assertEqual(len(correct_rows), total)
 
+    def test_skipping_remaining_questions_is_ungraded_and_idempotent(self):
+        repo = FakeRepository()
+        service = make_service(repo)
+        run(service.generate_for_session(repo.session.Id, PARENT_ID))
+        first = repo.question_rows[0]
+        run(service.submit_answer(repo.session.Id, first.Id, PARENT_ID, first.ExpectedAnswer))
+        for _ in range(2):
+            run(service.skip_remaining(repo.session.Id, PARENT_ID))
+        self.assertTrue(run(service.next_question(repo.session.Id, PARENT_ID)).completed)
+        self.assertEqual(len(repo.answer_rows), len(repo.question_rows))
+        self.assertTrue(repo.answer_rows[0].IsCorrect)
+        for answer in repo.answer_rows[1:]:
+            self.assertIsNone(answer.IsCorrect)
+            self.assertIsNone(answer.Score)
+
     def test_submit_answer_uses_row_lock_deduplicates_retries_and_returns_safe_story_hint(self):
         repo = FakeRepository()
         lock_calls = []

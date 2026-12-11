@@ -1,3 +1,4 @@
+import { NavigationFeedbackBar } from "@/components/common/navigation-feedback";
 import { Skeleton } from "@/components/common/skeleton";
 import { translateMessage } from "@/lib/i18n/formatter";
 import { getServerAdminI18n } from "@/lib/i18n/server";
@@ -15,6 +16,7 @@ export default async function ProtectedAdminLoading() {
       )}
       className="mx-auto flex w-full max-w-[1360px] flex-col gap-5"
     >
+      <NavigationFeedbackBar />
       <span className="sr-only" role="status">
         {translateMessage(
           messages,

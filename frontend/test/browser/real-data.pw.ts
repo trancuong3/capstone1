@@ -133,6 +133,66 @@ test("Parent search, no result, keyboard clear and API retry", async ({
   expect(api.unexpected).toEqual([]);
 });
 
+test("The library acknowledges a collection change while the request is pending", async ({
+  page,
+}) => {
+  await installApiFixture(page);
+  await selectChildAndOpenBooks(page);
+  const favorite = page.getByRole("button", {
+    name: new RegExp(book.title + " yêu thích"),
+  });
+  await expect(favorite).toBeEnabled();
+  let release!: () => void;
+  const response = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/reading-management/collections/" + ids.book,
+    async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      await response;
+      await route.fulfill({
+        status: 409,
+        headers: { "access-control-allow-origin": "*" },
+        json: { detail: "Conflict" },
+      });
+    },
+  );
+  try {
+    const start = Date.now();
+    await favorite.click();
+    await expect(favorite).toHaveAttribute("aria-pressed", "true");
+    await expect(favorite).toHaveAttribute("aria-busy", "true");
+    const description = String(Date.now() - start) + " ms";
+    test.info().annotations.push({ type: "collection-feedback", description });
+  } finally {
+    release();
+  }
+  await expect(favorite).toHaveAttribute("aria-pressed", "false");
+  await expect(favorite).toBeEnabled();
+});
+
+test("Returning to the library clears the navigation progress indicator", async ({
+  page,
+}) => {
+  await installApiFixture(page);
+  await selectChildAndOpenBooks(page);
+  const link = page.getByRole("link", { name: `Đọc sách ${book.title}` });
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(page).toHaveURL(new RegExp("/books/" + ids.book));
+  const returnStarted = Date.now();
+  await page.goBack();
+  await expect(link).toBeVisible();
+  const libraryReady = Date.now();
+  await expect(page.locator(".viread-nav-progress-bar")).toHaveCount(0, {
+    timeout: 1500,
+  });
+  const elapsed = Date.now() - libraryReady;
+  const description = `back-to-library ${libraryReady - returnStarted} ms, indicator cleared within ${elapsed} ms of content`;
+  test.info().annotations.push({ type: "navigation", description });
+});
+
 test("Parent empty catalog and detail route require a selected child", async ({
   page,
 }) => {

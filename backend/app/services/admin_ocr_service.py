@@ -4693,13 +4693,13 @@ class AdminOcrService:
             if page.LifecycleStatus != "ACTIVE":
                 await self._rollback_if_possible()
                 raise HTTPException(status_code=409, detail="Cannot reprocess an inactive or retired page")
-            book_id = page.BookId
-            page_image_path = page.ImagePath
-            page_width = page.Width
-            page_height = page.Height
-            expected_verified_revision_id = page.CurrentVerifiedRevisionId
             revisions = await self.repo.revisions(page.Id)
-            expected_latest_revision_id = revisions[0].Id if revisions else None
+            latest_id = revisions[0].Id if revisions else None
+            if (page.ImagePath != page_image_path
+                    or page.CurrentVerifiedRevisionId != expected_verified_revision_id
+                    or latest_id != expected_latest_revision_id):
+                await self._rollback_if_possible()
+                raise HTTPException(status_code=409, detail="Page changed while loading its image; reload and retry")
         job_service = OcrInferenceJobService(self.db)
         await job_service.cancel_for_page(page_id, reason="SUPERSEDED_BY_ADMIN_REPROCESS")
         job = await job_service.enqueue_job(
@@ -4714,7 +4714,7 @@ class AdminOcrService:
             priority=PRIORITY_ADMIN_OCR,
             expected_verified_revision_id=expected_verified_revision_id,
             expected_latest_revision_id=expected_latest_revision_id,
-            processing_meta={"expected_page_image_path": page_image_path},
+            processing_meta={"expected_page_image_path": page_image_path, "bypass_ocr_cache": True},
         )
         await self.db.commit()
         payload = job_service.serialize_job(job)

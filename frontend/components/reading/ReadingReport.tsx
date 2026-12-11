@@ -98,16 +98,21 @@ export function ReadingReport({ result, sessionId }: Props) {
   const uncertainCount =
     snapshot?.filter((word) => word.status === "UNCERTAIN").length ?? 0;
 
-  const repeatedWordCounts = result.summary.repeated_words.reduce<
-    Record<string, number>
-  >((counts, word) => {
+  const repeatedWordCounts = (
+    metrics.find((metric) => metric.key === "repeated")?.words ?? []
+  ).reduce<Record<string, number>>((counts, word) => {
     counts[word] = (counts[word] ?? 0) + 1;
     return counts;
   }, {});
   const repeatedWords = Object.entries(repeatedWordCounts);
-  const repeatedCount = result.summary.repeated_words.length;
+  const repeatedCount =
+    metrics.find((metric) => metric.key === "repeated")?.count ?? 0;
 
   const hesitations = result.summary.hesitations.filter(isHesitation);
+  const pauseWords =
+    metrics
+      .find((metric) => metric.key === "hesitation")
+      ?.words.slice(hesitations.length) ?? [];
   const hesitationSeconds = result.summary.hesitation_seconds;
   const selfCorrectedWordIds = useMemo(
     () => new Set(result.self_corrected_word_ids ?? []),
@@ -169,7 +174,9 @@ export function ReadingReport({ result, sessionId }: Props) {
                 className={`rounded-control border px-2 py-0.5 ${legend.swatchClassName}`}
                 key={legend.key}
               >
-                {tp(`sessions.readingReports.legend.${legend.key}`)}
+                {legend.key === "repeated" || legend.key === "hesitation"
+                  ? t(`wordStates.${legend.key}`)
+                  : tp(`sessions.readingReports.legend.${legend.key}`)}
               </li>
             ))}
           </ul>
@@ -217,7 +224,9 @@ export function ReadingReport({ result, sessionId }: Props) {
         </div>
       </div>
 
-      {repeatedWords.length > 0 || hesitations.length > 0 ? (
+      {repeatedWords.length > 0 ||
+      hesitations.length > 0 ||
+      pauseWords.length > 0 ? (
         <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
           <div className="space-y-1.5 text-sm">
             <h3 className="font-extrabold text-ink">
@@ -248,7 +257,7 @@ export function ReadingReport({ result, sessionId }: Props) {
           <div className="space-y-1.5 text-sm">
             <h3 className="font-extrabold text-ink">
               {t("report.hesitationsTitle", {
-                count: formatNumber(hesitations.length),
+                count: formatNumber(hesitations.length + pauseWords.length),
               })}
             </h3>
             {hesitationSeconds != null ? (
@@ -258,8 +267,11 @@ export function ReadingReport({ result, sessionId }: Props) {
                 })}
               </p>
             ) : null}
-            {hesitations.length > 0 ? (
+            {hesitations.length > 0 || pauseWords.length > 0 ? (
               <ul className="list-disc space-y-1 ps-5 text-muted">
+                {pauseWords.map((word, i) => (
+                  <li key={i}>{word}</li>
+                ))}
                 {hesitations.map((item, index) => (
                   <li key={`${item.after_word}-${item.before_word}-${index}`}>
                     <span

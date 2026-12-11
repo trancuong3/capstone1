@@ -3,6 +3,8 @@ import type {
   SavedReadingReport,
 } from "@/lib/api/comparison-service";
 
+import { hesitationBookIndices } from "@/lib/reading/word-presentation";
+
 export type ReportWordMetricKey =
   "correct" | "missing" | "substitution" | "extra" | "repeated" | "hesitation";
 
@@ -40,9 +42,16 @@ export const REPORT_WORD_LEGEND = [
     swatchClassName: "border-red-400 bg-red-200 text-red-900",
   },
   {
-    key: "fluency",
-    label: "Lặp từ / Ngập ngừng",
-    swatchClassName: "border-purple-400 bg-purple-200 text-purple-900",
+    key: "repeated",
+    label: "Đọc lặp",
+    swatchClassName:
+      "border-purple-400 text-purple-900 border-b-4 border-double",
+  },
+  {
+    key: "hesitation",
+    label: "Ngập ngừng",
+    swatchClassName:
+      "border-amber-400 text-amber-900 underline decoration-wavy underline-offset-2",
   },
   {
     key: "uncertain",
@@ -154,7 +163,23 @@ export function buildReportWordMetrics(
         (item) => `${item.book_word} → ${item.spoken_word}`,
       );
   const extra = report.summary.extra_words;
-  const repeated = report.summary.repeated_words;
+  const indexedRepeats = new Set([
+    ...(report.summary.repeated_book_indices ?? []),
+    ...(report.summary.repeated_items ?? []).map((item) => item.book_index),
+  ]);
+  const observedRepeats =
+    snapshot?.filter(
+      (word) => word.repeated && !indexedRepeats.has(word.word_index),
+    ) ?? [];
+  const repeated = [
+    ...report.summary.repeated_words,
+    ...observedRepeats.map((w) => w.text),
+  ];
+  const indexedPauses = hesitationBookIndices(report);
+  const observedPauses =
+    snapshot?.filter(
+      (word) => word.hesitated && !indexedPauses.has(word.word_index),
+    ) ?? [];
   const hesitation = report.summary.hesitations.map(
     (item) =>
       `${item.after_word} → ${item.before_word} · ${item.pause.toFixed(1)} giây`,
@@ -192,15 +217,15 @@ export function buildReportWordMetrics(
     {
       key: "repeated",
       label: "Lặp từ",
-      count: report.summary.repeated_count,
+      count: report.summary.repeated_count + observedRepeats.length,
       words: repeated,
       accentClassName: "text-purple-ink",
     },
     {
       key: "hesitation",
       label: "Ngập ngừng",
-      count: report.summary.hesitations.length,
-      words: hesitation,
+      count: hesitation.length + observedPauses.length,
+      words: [...hesitation, ...observedPauses.map((w) => w.text)],
       accentClassName: "text-purple-ink",
     },
   ];

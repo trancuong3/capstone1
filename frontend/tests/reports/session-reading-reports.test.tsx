@@ -103,6 +103,32 @@ beforeEach(() => {
   comparisonApi.deleteReadingReport.mockReset().mockResolvedValue(undefined);
 });
 
+it("shows both fluency events on the same word even when the final transcript is clean", async () => {
+  comparisonApi.getSessionReports.mockResolvedValue({
+    session_id: SESSION_ID,
+    total: 1,
+    reports: [
+      {
+        ...report,
+        summary: {
+          ...report.summary,
+          initial_assessment: historicalPage.words.map((word, index) => ({
+            ...word,
+            status: "CORRECT",
+            repeated: index === 1,
+            hesitated: index === 1,
+          })),
+        },
+      },
+    ],
+  });
+  render(<SessionReadingReports sessionId={SESSION_ID} />);
+  expect(await screen.findByText("khỏe", { exact: true })).toHaveAttribute(
+    "data-report-fluency",
+    "repeated hesitation",
+  );
+});
+
 describe("SessionReadingReports", () => {
   it("loads every saved report and the exact page revision that was read", async () => {
     render(<SessionReadingReports sessionId={SESSION_ID} />);
