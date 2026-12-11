@@ -1582,7 +1582,6 @@ function ReadingSessionScreen({
     activePhonicsLessonRef.current = activePhonicsLesson;
   }, [activePhonicsLesson]);
   const liveWordTimingsRef = useRef<WordTimestamp[]>([]);
-  const liveWordOffsetSecRef = useRef(0);
   const liveWsTranscriptReceivedRef = useRef(false);
   const captureScopeRef = useRef<CaptureScope | null>(null);
   const pendingSentenceReinforcementRef = useRef<{
@@ -4320,6 +4319,8 @@ function ReadingSessionScreen({
     browserTranscriptCollectorRef.current.reset();
     passageContainsHelpRef.current = false;
     passageContainsSpellRef.current = false;
+    liveWordTimingsRef.current = [];
+    liveWsTranscriptReceivedRef.current = false;
     const captureEngine = alignmentEngineRef.current;
     const capturePage = page;
     const runtime = ensureAutomationRuntime();
@@ -4839,22 +4840,6 @@ function ReadingSessionScreen({
                 if (isLocalSegmentRec) {
                   liveWsTranscriptReceivedRef.current = true;
                 }
-                if (meta?.words?.length) {
-                  const baseOffset = liveWordOffsetSecRef.current;
-                  let maxEnd = 0;
-                  for (const w of meta.words) {
-                    liveWordTimingsRef.current.push({
-                      text: w.text,
-                      start: Number((baseOffset + w.start).toFixed(3)),
-                      end: Number((baseOffset + w.end).toFixed(3)),
-                      logprob: null,
-                    });
-                    if (w.end > maxEnd) maxEnd = w.end;
-                  }
-                  liveWordOffsetSecRef.current = Number(
-                    (baseOffset + maxEnd + 0.1).toFixed(3),
-                  );
-                }
                 const helpedWordBefore =
                   pageHelpWordRef.current?.wordId ?? null;
                 if (pageHelpWordRef.current)
@@ -4871,18 +4856,36 @@ function ReadingSessionScreen({
                 if (
                   scored.spokenWords.length > prevSnapshot.spokenWords.length
                 ) {
-                  if (
+                  const firstSpoken = prevSnapshot.spokenWords.length;
+                  const pause =
                     previousAudioEnd &&
                     meta?.onsetAt != null &&
                     previousAudioEnd.playback ===
                       assistantPlaybackSeqRef.current
+                      ? Math.max(0, (meta.onsetAt - previousAudioEnd.at) / 1000)
+                      : 0;
+                  engine.recordPauseBefore(firstSpoken, pause);
+
+                  const timings = timingsForTranscript(part, meta?.words);
+                  if (
+                    timings.length ===
+                    scored.spokenWords.length - firstSpoken
                   ) {
-                    engine.recordPauseBefore(
-                      prevSnapshot.spokenWords.length,
-                      (meta.onsetAt - previousAudioEnd.at) / 1000,
-                    );
-                    scored = engine.getSnapshot();
+                    // Provider word times start over for each audio segment.
+                    const lastWord = liveWordTimingsRef.current.at(-1);
+                    const offset = lastWord
+                      ? lastWord.end + pause - timings[0].start
+                      : 0;
+                    for (const word of timings) {
+                      liveWordTimingsRef.current.push({
+                        ...word,
+                        start: Number((offset + word.start).toFixed(3)),
+                        end: Number((offset + word.end).toFixed(3)),
+                      });
+                    }
+                    engine.addHesitations(timings, firstSpoken);
                   }
+                  scored = engine.getSnapshot();
                   previousAudioEnd =
                     meta?.audioEndedAt == null
                       ? null
@@ -5818,9 +5821,6 @@ function ReadingSessionScreen({
           resolvedText,
           filteredResult?.words ?? collectedLiveWords,
         );
-        liveWordTimingsRef.current = [];
-        liveWordOffsetSecRef.current = 0;
-        liveWsTranscriptReceivedRef.current = false;
         recordSpokenText(resolvedText, targetPage, timings);
 
         if (targetEngine && alignmentEngineRef.current === targetEngine) {

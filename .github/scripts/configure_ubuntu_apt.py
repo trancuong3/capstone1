@@ -119,6 +119,12 @@ def install_packages(
 ) -> None:
     env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
     apt = ["timeout", "--kill-after=15s", "4m", "apt-get"]
+    # Hosted Ubuntu 24.04 also configures unrelated vendor feeds. Only the
+    # Ubuntu archive is needed for these packages. Keep this override local
+    # to these apt-get invocations and preserve the runner's keyring settings.
+    ubuntu_sources = apt_directory / "sources.list.d" / "ubuntu.sources"
+    if ubuntu_sources.is_file() and SOURCE_URI.search(ubuntu_sources.read_text(encoding="utf-8")):
+        apt.extend(["-o", f"Dir::Etc::sourcelist={ubuntu_sources}", "-o", "Dir::Etc::sourceparts=-"])
     for archive in available_archives(codename, start_index=start_index):
         print(f"Installing Ubuntu packages from {archive}", flush=True)
         configure(apt_directory, archive)

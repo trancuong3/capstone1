@@ -14,6 +14,7 @@ Ngày 11/12/2026. Đã đăng nhập bằng hai vai trò trên https://viread-fr
 ## Dữ liệu dịch vụ thật
 
 - Tệp 0 byte bị từ chối trong khoảng 143 ms. Ảnh trắng và ảnh chỉ có hình cho kết quả không tìm được chữ. Trong lô hỗn hợp, ảnh trắng lỗi còn ảnh có chữ đạt 100% và chờ duyệt. OCR ảnh A trả đúng “Bé mang sách đến lớp.” Ảnh thứ hai cho “Trời xanh và nắng c g đẹp.” Tệp lỗi vẫn chiếm số trang trong sách thử đầu tiên.
+- Với sách thử thứ hai, hai ảnh hợp lệ tạo đúng trang 1 và 2. Đã đối chiếu trực tiếp ảnh A, văn bản “Bé mang sách đến lớp.”, kiểm tra chính tả và an toàn trước khi xác minh R1. Chạy lại tạo R2 chờ duyệt. Thay ảnh trắng giữ lịch sử R1/R2. Thay ảnh B tạo R3 chờ duyệt. Sau tải lại, R1 vẫn là bản hiện hành đã xác minh. Khi chuyển sang trang 2 trong lúc xử lý, trang này vẫn là “Trời xanh.”.
 - Trên Vercel trước sửa, một lượt mở chi tiết sách mất khoảng 4.730 ms. Khi quay lại, nội dung xuất hiện sau 86 ms và vẫn còn thanh xanh. Chưa có phép đo cùng điều kiện để kết luận thời gian mở chi tiết trên Vercel đã giảm.
 - Trong phiên demo Chromium trên Vercel, dùng TTS tiếng Việt tạo hai phần âm thanh và đưa vào luồng microphone Web Audio, cách nhau 1,5 giây. Trước khi phát, màn hình ghi nhận 0/213 từ. Sau khi phát “1. Đọc Đọc … Đơn xin vào”, màn hình đạt 5/213 từ, đánh dấu “Đọc” lặp và chuyển con trỏ đến “Đội”. Giao diện bản đang chạy chưa thể hiện ngập ngừng tại “Đơn”.
 - Đã đưa bảy mẫu WAV qua bộ nhận dạng tiếng Việt cục bộ, có trả mốc đầu/cuối từng từ. Câu chuẩn và câu lặp “mang” được chép đúng. Với 450 ms và 1.500 ms im lặng chèn thêm, STT đo khoảng nghỉ trước “sách” lần lượt 0,85 s và 1,89 s, hai phía của ngưỡng 1 s. Với ca kết hợp, STT thêm tiếng “tính” trước khoảng nghỉ 1,50 s. Ca tự sửa ra “bé mang cặp sách đến lớp”. Ca “Bé đi từ từ” thành “mẹ đi từ từ”, giữ được hai tiếng “từ”. Đây là kết quả nhận dạng WAV riêng, chưa chứng minh lời phản hồi của giáo viên trong bảy ca.
@@ -29,5 +30,6 @@ Ngày 11/12/2026. Đã đăng nhập bằng hai vai trò trên https://viread-fr
 ## Giới hạn đối chiếu
 
 - Lịch sử và PDF trên bản sửa dùng phiên lưu qua API kiểm thử. Chưa đối chiếu cùng phiên lưu thật qua đăng xuất rồi đăng nhập lại. Phiên cũ chỉ có số đếm hiển thị tổng. Khi có chỉ số vị trí, báo cáo khôi phục dấu theo vị trí.
+- Đã chạy thêm ca kiểm thử giao diện với mốc từ trong kết quả nhận dạng trực tiếp và sự kiện gửi lặp. Dấu ngập ngừng xuất hiện ngay trước khi dừng mic và được lưu cùng từ.
 - Các ca âm thanh sử dụng giọng tổng hợp. Chưa xác nhận bằng giọng trẻ hoặc nghe trực tiếp chất giọng thầy/cô. Không thể suy ra khoảng nghỉ khi nguồn chỉ có transcript và không gửi thời gian âm thanh.
 - Chưa có số đo so sánh cho tất cả các thao tác yêu thích, muốn đọc và tải ngoại tuyến, hoặc mọi tổ hợp hủy mạng/chuyển trang. Các số đo trong bảng chỉ áp dụng cho thao tác và môi trường đã nêu.
