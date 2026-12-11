@@ -4,6 +4,7 @@ import { createAdminPageService } from "@/lib/api/admin-page-service";
 import { createRevisionService } from "@/lib/api/revision-service";
 import { createOcrReviewService } from "@/lib/api/ocr-review-service";
 import { createAuditService } from "@/lib/api/audit-service";
+import { setApiReadCacheActorScope } from "@/lib/api/read-cache";
 import { createHealthService } from "@/lib/api/health-service";
 import { createVireadTrainingService } from "@/lib/api/viread-training-service";
 
@@ -477,6 +478,29 @@ describe("real Admin adapters", () => {
     expect(await createHealthService().get()).toEqual(result);
     expect(fetchMock.mock.calls[0][0]).toContain("/system/admin/health");
   });
+  it("keeps the initial admin health read through session hydration and cancels it on account switch", async () => {
+    const snapshot = {
+      overall_status: "HEALTHY",
+      checked_at: timestamp,
+      services: [],
+    };
+    setApiReadCacheActorScope(null);
+    const health = createHealthService();
+    fetchMock.mockResolvedValue(Response.json(snapshot));
+    try {
+      const initial = health.get();
+      setApiReadCacheActorScope("first-admin");
+      await expect(initial).resolves.toEqual(snapshot);
+
+      const previous = health.get();
+      setApiReadCacheActorScope("next-admin");
+      await expect(previous).rejects.toMatchObject({ name: "AbortError" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      setApiReadCacheActorScope(null);
+    }
+  });
+
   it("validates explicit low-cost OCR diagnostic states", async () => {
     const result = {
       overall_status: "DEGRADED",

@@ -42,6 +42,8 @@ interface BookCardProps {
   savedTypes?: readonly BookCollectionType[];
   onToggleCollection?: (type: BookCollectionType) => void;
   collectionBusy?: boolean;
+  pendingFavorite?: boolean;
+  pendingWantToRead?: boolean;
 }
 
 // Trình bày ảnh bìa, metadata và lối mở chi tiết từ danh sách sách.
@@ -50,6 +52,8 @@ export function BookCard({
   savedTypes = [],
   onToggleCollection,
   collectionBusy = false,
+  pendingFavorite,
+  pendingWantToRead,
 }: BookCardProps) {
   const t = useTranslations("books");
   const isMobile = useIsMobileViewport();
@@ -102,7 +106,9 @@ export function BookCard({
           {onToggleCollection ? (
             <div className="flex shrink-0 items-center gap-2">
               {(["FAVORITE", "WANT_TO_READ"] as const).map((type) => {
-                const saved = savedTypes.includes(type);
+                const pending =
+                  type === "FAVORITE" ? pendingFavorite : pendingWantToRead;
+                const saved = pending ?? savedTypes.includes(type);
                 const label =
                   type === "FAVORITE"
                     ? t("card.favorite")
@@ -119,6 +125,7 @@ export function BookCard({
                 return (
                   <button
                     aria-label={ariaLabel}
+                    aria-busy={pending !== undefined}
                     aria-pressed={saved}
                     className={cn(
                       "flex size-11 shrink-0 items-center justify-center rounded-control transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
@@ -126,7 +133,7 @@ export function BookCard({
                         ? "bg-sky text-primary"
                         : "border border-border bg-white text-ink hover:bg-canvas",
                     )}
-                    disabled={collectionBusy}
+                    disabled={collectionBusy || pending !== undefined}
                     key={type}
                     onClick={() => onToggleCollection(type)}
                     type="button"
@@ -191,7 +198,9 @@ export function BookCard({
           {onToggleCollection ? (
             <div className="flex shrink-0 items-center gap-1.5 sm:w-full sm:flex-row sm:flex-wrap sm:gap-2">
               {(["FAVORITE", "WANT_TO_READ"] as const).map((type) => {
-                const saved = savedTypes.includes(type);
+                const pending =
+                  type === "FAVORITE" ? pendingFavorite : pendingWantToRead;
+                const saved = pending ?? savedTypes.includes(type);
                 const label =
                   type === "FAVORITE"
                     ? t("card.favorite")
@@ -208,6 +217,7 @@ export function BookCard({
                 return (
                   <button
                     aria-label={ariaLabel}
+                    aria-busy={pending !== undefined}
                     aria-pressed={saved}
                     className={cn(
                       "flex size-11 shrink-0 items-center justify-center gap-1 rounded-control px-2 text-label font-semibold sm:h-auto sm:min-h-11 sm:w-auto sm:flex-1",
@@ -215,7 +225,7 @@ export function BookCard({
                         ? "bg-sky text-primary"
                         : "border border-border text-ink hover:bg-canvas",
                     )}
-                    disabled={collectionBusy}
+                    disabled={collectionBusy || pending !== undefined}
                     key={type}
                     onClick={() => onToggleCollection(type)}
                     type="button"

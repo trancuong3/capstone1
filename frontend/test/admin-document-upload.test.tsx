@@ -343,6 +343,7 @@ describe("Admin multi-format document upload service and UI", () => {
       ),
     ).toBeInTheDocument();
 
+    expect(screen.queryByText("Đang xử lý bằng AI…")).not.toBeInTheDocument();
     const retryButton = await screen.findByRole("button", {
       name: "Thử lại các file thất bại",
     });

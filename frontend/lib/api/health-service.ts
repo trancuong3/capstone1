@@ -4,7 +4,10 @@ import type {
 } from "@/types/admin";
 import { z } from "zod";
 import { requestApi } from "@/lib/api/api-client";
-import { registerCacheResetListener } from "@/lib/api/read-cache";
+import {
+  getApiActorGeneration,
+  registerCacheResetListener,
+} from "@/lib/api/read-cache";
 
 export interface HealthGetOptions {
   forceFresh?: boolean;
@@ -117,6 +120,7 @@ const ocrWorkerWakeupSchema = z.object({
 });
 
 interface InflightHealthEntry {
+  readonly actorGeneration: number;
   readonly promise: Promise<HealthSnapshotUI>;
   readonly controller: AbortController;
   readonly waiters: Set<AbortController>;
@@ -137,7 +141,13 @@ function ensureResetListener(): void {
   if (resetListenerRegistered) return;
   resetListenerRegistered = true;
   registerCacheResetListener(() => {
-    clearInflightHealthGet(true);
+    // Initial session hydration binds the first actor without changing generation.
+    if (
+      inflightHealthGet &&
+      inflightHealthGet.actorGeneration !== getApiActorGeneration()
+    ) {
+      clearInflightHealthGet(true);
+    }
   });
 }
 
@@ -210,6 +220,7 @@ export function createHealthService(): HealthService {
 
       const controller = new AbortController();
       const entry: InflightHealthEntry = {
+        actorGeneration: getApiActorGeneration(),
         promise: requestApi(
           "/system/admin/health",
           healthSnapshotSchema,

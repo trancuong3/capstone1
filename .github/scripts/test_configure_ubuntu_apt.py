@@ -143,6 +143,28 @@ class ConfigureUbuntuAptTests(unittest.TestCase):
                 (fallback, "update"), (fallback, "install"),
             ])
 
+    def test_runner_installs_ocr_packages_using_its_signed_ubuntu_sources(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            parts = root / "sources.list.d"
+            parts.mkdir()
+            ubuntu = parts / "ubuntu.sources"
+            ubuntu.write_text(f"Types: deb\nURIs: {ARCHIVE}\nSuites: noble\n", encoding="utf-8")
+            vendor = parts / "microsoft-prod.list"
+            vendor_text = "deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n"
+            vendor.write_text(vendor_text, encoding="utf-8")
+            with (
+                patch("configure_ubuntu_apt.available_archives", return_value=iter([ARCHIVE])),
+                patch("configure_ubuntu_apt.subprocess.run") as run,
+            ):
+                install_packages(root, "noble", ["tesseract-ocr-vie"])
+            self.assertEqual(run.call_count, 2)
+            for call in run.call_args_list:
+                command = call.args[0]
+                self.assertIn(f"Dir::Etc::sourcelist={ubuntu}", command)
+                self.assertIn("Dir::Etc::sourceparts=-", command)
+            self.assertEqual(vendor.read_text(encoding="utf-8"), vendor_text)
+
     def test_install_fails_closed_if_each_mirror_update_fails(self):
         with (
             patch("configure_ubuntu_apt.available_archives", return_value=iter(ARCHIVE_MIRRORS)),

@@ -1009,9 +1009,13 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     },
   );
 
-  it.each([false, true])(
-    "keeps browser final speech page-scoped without duplicate alignment: %s",
-    async (duplicate) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [true, true],
+  ])(
+    "keeps browser final speech page-scoped without duplicate alignment (duplicate %s, timed %s)",
+    async (duplicate, timed) => {
       class FakeSpeechRecognition {
         static instances: FakeSpeechRecognition[] = [];
         onresult:
@@ -1071,9 +1075,15 @@ describe("ReadingScreen presentation with typed test-local service responses", (
           results: [{ isFinal: false, 0: { transcript: "Bé mèo" } }],
         });
       });
+      const words = timed
+        ? [
+            { text: "Bé", start: 0, end: 0.2 },
+            { text: "mèo", start: 2.7, end: 3 },
+          ]
+        : [];
       const finalEvent = {
         resultIndex: 0,
-        results: [{ isFinal: true, 0: { transcript: "Bé mèo" } }],
+        results: [{ isFinal: true, 0: { transcript: "Bé mèo" }, words }],
       };
       expect(screen.getByRole("button", { name: "Bé" })).toHaveAttribute(
         "data-reading-state",
@@ -1087,8 +1097,9 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       expect(screen.getByRole("button", { name: "Bé" })).toHaveClass(
         "bg-success-surface",
       );
-      expect(screen.getByRole("button", { name: "mèo" })).toHaveClass(
-        "bg-success-surface",
+      expect(screen.getByRole("button", { name: "mèo" })).toHaveAttribute(
+        "data-reading-state",
+        timed ? "hesitation" : "correct",
       );
       expect(screen.getByRole("button", { name: "nhỏ" })).not.toHaveClass(
         "bg-orange-200",
@@ -1102,7 +1113,9 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       );
       await user.click(await screen.findByRole("button", { name: "Bỏ qua" }));
       await waitFor(() => {
-        expect(speechServiceMock.transcribe).toHaveBeenCalledOnce();
+        expect(speechServiceMock.transcribe).toHaveBeenCalledTimes(
+          timed ? 0 : 1,
+        );
         expect(compareTranscriptMock).toHaveBeenCalledOnce();
         expect(services.readingService.finish).toHaveBeenCalledOnce();
       });
@@ -1110,7 +1123,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       expect(compareTranscriptMock).toHaveBeenCalledWith(
         TEST_SESSION_ID,
         "Bé mèo",
-        [],
+        words,
         {
           page_id: pageFour.page_id,
           page_revision_id: pageFour.page_revision_id,
@@ -1119,7 +1132,9 @@ describe("ReadingScreen presentation with typed test-local service responses", (
             "CORRECT",
             "OMISSION",
             "OMISSION",
-          ]),
+          ]).map((word, index) =>
+            timed && index === 1 ? { ...word, hesitated: true } : word,
+          ),
         },
       );
       expect(
@@ -3150,7 +3165,9 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         {
           page_id: pageFour.page_id,
           page_revision_id: pageFour.page_revision_id,
-          initial_assessment: assessmentFor(pageFour),
+          initial_assessment: assessmentFor(pageFour).map((word, index) =>
+            index === 1 ? { ...word, repeated: true } : word,
+          ),
         },
       ),
     );

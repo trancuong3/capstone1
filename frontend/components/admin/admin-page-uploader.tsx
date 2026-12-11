@@ -236,16 +236,14 @@ function UploadFileProgressItem({
       : isCompleted
         ? "success"
         : "primary";
-  const barLabel = isFailed
-    ? tCommon("aiProgress.processing")
-    : isQueuedOffline
-      ? tCommon("aiProgress.waitingWorker")
-      : isCompleted
-        ? tCommon("aiProgress.completed")
-        : (progress.stageLabel ??
-          (item.status === "UPLOADING"
-            ? tCommon("aiProgress.uploading")
-            : tCommon("aiProgress.preparing")));
+  const barLabel = isQueuedOffline
+    ? tCommon("aiProgress.waitingWorker")
+    : isCompleted
+      ? tCommon("aiProgress.completed")
+      : (progress.stageLabel ??
+        (item.status === "UPLOADING"
+          ? tCommon("aiProgress.uploading")
+          : tCommon("aiProgress.preparing")));
 
   return (
     <div className="space-y-2 rounded-lg border border-border bg-surface-subtle/50 px-3 py-2.5">
@@ -287,7 +285,7 @@ function UploadFileProgressItem({
                     t("books.uploader.statusSavedFallback"))}
         </AdminBadge>
       </div>
-      {!isQueuedOffline ? (
+      {!isQueuedOffline && !isFailed ? (
         <AiProgressBar
           active={isActive}
           elapsedSeconds={isActive ? progress.elapsedSeconds : undefined}

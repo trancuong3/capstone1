@@ -366,6 +366,8 @@ class WordTimestamp(BaseModel):
 
 
 class InitialWordAssessment(BaseModel):
+    repeated: bool = False
+    hesitated: bool = False
     word_id: UUID
     status: Literal["CORRECT", "MISPRONUNCIATION", "OMISSION", "UNCERTAIN"]
     self_corrected: bool = Field(

@@ -252,6 +252,9 @@ def summarize_alignment(
         and item["book_index"] is not None
     }
 
+    spoken_to_book.update({
+        item["spoken_index"]: item["book_index"] for item in repeated_result["repeated_items"]
+    })
     for item in alignment:
         if item["status"] == "DELETE":
             missing_words.append(item["book_word"])

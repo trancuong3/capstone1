@@ -627,9 +627,9 @@ class ReadingManagementService:
     async def add_collection(self, actor_id: UUID, book_id: UUID, payload: ChildBookCollectionCreate):
         await self.require_parent(actor_id)
         await self.owned_child(actor_id, payload.child_id)
-        if await self._repo_book(book_id, actor_id) is None:
-            raise ManagementNotFound()
         if await self._repo_eligible_book(book_id, actor_id) is None:
+            if await self._repo_book(book_id, actor_id) is None:
+                raise ManagementNotFound()
             raise ManagementConflict()
         return await self.repository.add_collection_idempotent(payload.child_id, book_id, payload.collection_type)
 

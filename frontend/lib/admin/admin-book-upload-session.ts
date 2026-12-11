@@ -213,7 +213,8 @@ export async function runAdminBookUpload(
 
   try {
     await pages.upload(bookId, entries, (item) => {
-      if (item.status === "PROCESSING") fileEntries.delete(item.client_id);
+      if (item.status === "PROCESSING" && item.progress_percent >= 100)
+        fileEntries.delete(item.client_id);
       if (item.status === "PROCESSING" || item.status === "FAILED") {
         emitStudioTasksChanged({
           portal: "admin",
@@ -249,14 +250,22 @@ export async function runAdminBookUpload(
     );
     emitStudioTasksChanged({ portal: "admin", actorId: actorId ?? undefined });
   } catch (cause) {
+    const message = isServiceError(cause)
+      ? cause.message
+      : translateRuntime("admin.pageUploadRuntime.reloadAfterUploadFailed");
     updateSession(
       bookId,
       (session) => ({
         ...session,
         busy: false,
-        error: isServiceError(cause)
-          ? cause.message
-          : translateRuntime("admin.pageUploadRuntime.reloadAfterUploadFailed"),
+        error: message,
+        progress: session.progress.map((item) =>
+          item.status === "UPLOADING" ||
+          item.status === "QUEUED" ||
+          (item.status === "PROCESSING" && item.progress_percent < 100)
+            ? { ...item, status: "FAILED", error_message: message }
+            : item,
+        ),
         completedRunId: nextRunId,
       }),
       actorId,

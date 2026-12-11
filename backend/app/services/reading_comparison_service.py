@@ -126,6 +126,8 @@ class ReadingComparisonService:
                     **supplied[str(word.word_id)].model_dump(
                         include={"status", "self_corrected"},
                     ),
+                    **({"repeated": True} if supplied[str(word.word_id)].repeated else {}),
+                    **({"hesitated": True} if supplied[str(word.word_id)].hesitated else {}),
                 }
                 for word in page.words
             ]
@@ -195,10 +197,9 @@ class ReadingComparisonService:
                 else None
             )
             if isinstance(existing_initial, list):
-                omitted_corrections = {
-                    str(word.word_id)
+                omitted_evidence = {
+                    str(word.word_id): {"self_corrected", "repeated", "hesitated"} - word.model_fields_set
                     for word in payload.initial_assessment or []
-                    if "self_corrected" not in word.model_fields_set
                 }
                 existing_initial_nfc = []
                 for item in existing_initial:
@@ -206,9 +207,9 @@ class ReadingComparisonService:
                         item = dict(item)
                         if isinstance(item.get("text"), str):
                             item["text"] = unicodedata.normalize("NFC", item["text"])
-                        # Older clients cannot attest to optional correction evidence.
-                        if str(item.get("word_id")) in omitted_corrections:
-                            item.pop("self_corrected", None)
+                        # Older clients may replay a report without its optional word evidence.
+                        for field in omitted_evidence.get(str(item.get("word_id")), ()):
+                            item.pop(field, None)
                     existing_initial_nfc.append(item)
             else:
                 existing_initial_nfc = existing_initial

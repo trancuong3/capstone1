@@ -310,6 +310,12 @@ export function SessionComplete({
           ) : null}
         </div>
 
+        <SessionReadingReports
+          collapseTranscript
+          sessionId={sessionId}
+          showAssessment={!summary.assessment}
+        />
+
         <div
           className={cn(
             "grid grid-cols-2 items-stretch gap-3",
@@ -445,18 +451,12 @@ export function SessionComplete({
 
         <ReadingAssessmentSummary assessment={summary.assessment} />
 
-        <SessionReadingReports
-          collapseTranscript
-          sessionId={sessionId}
-          showAssessment={!summary.assessment}
-        />
-
         {showWordList && (
-          <div
+          <details
             className="rounded-card border border-border bg-white p-4 sm:p-5"
             data-testid="spoken-words-container"
           >
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+            <summary className="mb-3 flex cursor-pointer flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
               <div className="flex items-center gap-2">
                 <Mic aria-hidden="true" className="size-5 text-purple-ink" />
                 <h2 className="text-base font-extrabold text-ink sm:text-lg">
@@ -468,7 +468,7 @@ export function SessionComplete({
                   count: formatNumber(spokenWords.length),
                 })}
               </span>
-            </div>
+            </summary>
 
             {spokenWords.length > 0 ||
             correctWords.length > 0 ||
@@ -758,7 +758,7 @@ export function SessionComplete({
                 </p>
               </div>
             )}
-          </div>
+          </details>
         )}
 
         {prosodyData ? (
