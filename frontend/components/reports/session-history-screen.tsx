@@ -1,7 +1,13 @@
 "use client";
 
 import { History, RefreshCw, Search, X } from "lucide-react";
-import { useContext, useEffect, useMemo, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useState,
+} from "react";
 
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
@@ -80,6 +86,12 @@ export function SessionHistoryScreen({
     authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? null;
   const preferredChildId =
     requestedChildId ?? appStore?.selectedChildId ?? undefined;
+  const readValidatedChildId = useEffectEvent(() => {
+    const child = appStore?.validatedSelectedChild;
+    return child?.parent_id === userId && child?.id === preferredChildId
+      ? child?.id
+      : undefined;
+  });
   const { childService, sessionService } = useReportServices();
   const currentPage =
     Number.isSafeInteger(page) && page >= 1 && page <= 100000 ? page : 1;
@@ -101,6 +113,7 @@ export function SessionHistoryScreen({
     // Dùng cache theo tài khoản, bé và trang để hiển thị sớm, sau đó làm mới dữ liệu từ API.
     async function load(): Promise<void> {
       let hydratedFromCache = false;
+      let knownChildId = readValidatedChildId();
       if (canUseSwrCache && userId) {
         const cachedChildren = readUserCacheWithStale<ChildProfileDTO[]>(
           userId,
@@ -116,6 +129,8 @@ export function SessionHistoryScreen({
           : undefined;
 
         if (cachedChildren && cachedChild) {
+          if (cachedChild.id === preferredChildId)
+            knownChildId = cachedChild.id;
           const cachedHistory =
             readUserCacheWithStale<CachedSessionHistoryPayload>(
               userId,
@@ -141,9 +156,22 @@ export function SessionHistoryScreen({
       }
 
       try {
-        const children = await childService.list();
+        const historyQuery = {
+          cursor: currentPage > 1 ? `page-${currentPage}` : undefined,
+          limit: 10,
+        };
+        const childrenRequest = childService.list();
+        // A profile already known for this account can load history alongside the profile refresh.
+        const prefetchedHistory = knownChildId
+          ? sessionService.list(knownChildId, historyQuery)
+          : undefined;
+        // The matching selection still receives this rejection when it awaits the request below.
+        void prefetchedHistory?.catch(() => {});
+
+        const children = await childrenRequest;
+        if (!active) return;
         if (children.length === 0) {
-          if (active) setState({ status: "no-children" });
+          setState({ status: "no-children" });
           return;
         }
         const matchedChild = preferredChildId
@@ -154,10 +182,11 @@ export function SessionHistoryScreen({
           : requestedChildId
             ? await childService.get(requestedChildId)
             : children[0];
-        const history = await sessionService.list(child.id, {
-          cursor: currentPage > 1 ? `page-${currentPage}` : undefined,
-          limit: 10,
-        });
+        if (!active) return;
+        const history = await (child.id === knownChildId && prefetchedHistory
+          ? prefetchedHistory
+          : sessionService.list(child.id, historyQuery));
+        if (!active) return;
 
         // Ưu tiên metadata sách đi kèm phiên. Khi cần tải riêng, dùng chung yêu cầu cho các phiên
         // tham chiếu cùng sách.
