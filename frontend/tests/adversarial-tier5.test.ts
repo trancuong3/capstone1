@@ -293,6 +293,7 @@ function createReadingServices(
       removeAvatar: vi.fn(),
     },
     comprehensionService: {
+      skipQuestion: vi.fn().mockResolvedValue(undefined),
       getQuestion: vi.fn(),
       submitAnswer: vi.fn(),
     },
@@ -557,10 +558,10 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
     ).toBeInTheDocument();
   });
 
-  it("Gap 3: comprehension-question preserves story_hint characters ('Cô Tấm', 'cô tiên') verbatim under male teacher persona in both touch and voice mistake paths", async () => {
+  it("Gap 3: comprehension-question preserves character names verbatim when revealing the answer after touch or voice input", async () => {
     let now = 1_000;
     vi.spyOn(performance, "now").mockImplementation(() => now);
-    const storyHint = "Cô Tấm bước ra từ quả thị và gặp cô tiên.";
+    const correctAnswer = "Cô Tấm và cô tiên";
     lockSessionVoice(TEST_SESSION_ID, { voiceId: "local_north_thien_minh" });
 
     const spokenTexts: string[] = [];
@@ -584,7 +585,7 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
       },
       progress_label: "Câu 1/1",
       choices: [
-        { id: "A", label: "Cô Tấm", value: "Cô Tấm" },
+        { id: "A", label: correctAnswer, value: correctAnswer },
         { id: "B", label: "Chú Cuội", value: "Chú Cuội" },
       ],
       position: 1,
@@ -598,12 +599,13 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
       is_correct: false,
       score: 0,
       feedback_code: "TRY_AGAIN",
-      story_hint: storyHint,
+      correct_answer: correctAnswer,
     });
 
     servicesHook.mockReturnValue(
       createReadingServices({
         comprehensionService: {
+          skipQuestion: vi.fn().mockResolvedValue(undefined),
           getQuestion: vi.fn().mockResolvedValue(question),
           submitAnswer,
         },
@@ -611,82 +613,42 @@ describe("Tier-5 Adversarial Unit & Integration Probes", () => {
     );
 
     const user = userEvent.setup();
-    const firstRender = render(
-      React.createElement(ComprehensionQuestion, {
-        child: childFixture,
-        onComplete: vi.fn(),
-        sessionId: TEST_SESSION_ID,
-      }),
-    );
-
-    // 1. Voice mistake #1 path (wait for speech recognition to start after question TTS)
-    await waitFor(() =>
-      expect(Tier5QuizRecognition.instances.length).toBeGreaterThan(0),
-    );
-    const rec = Tier5QuizRecognition.instances.at(-1)!;
-    spokenTexts.length = 0;
-    now += 2_000;
-    await act(async () => {
-      rec.say("Chú Cuội");
-    });
-    await waitFor(() => {
+    for (const input of ["voice", "touch"]) {
+      const before = Tier5QuizRecognition.instances.length;
+      const quiz = render(
+        React.createElement(ComprehensionQuestion, {
+          child: childFixture,
+          onComplete: vi.fn(),
+          sessionId: TEST_SESSION_ID,
+        }),
+      );
+      await waitFor(() =>
+        expect(Tier5QuizRecognition.instances.length).toBeGreaterThan(before),
+      );
+      spokenTexts.length = 0;
+      now += 2_000;
+      if (input === "voice") {
+        act(() => Tier5QuizRecognition.instances.at(-1)!.say("Chú Cuội"));
+      } else {
+        await user.click(screen.getByRole("button", { name: /Chú Cuội/ }));
+      }
+      await waitFor(
+        () => {
+          expect(spokenTexts.some((text) => text.includes(correctAnswer))).toBe(
+            true,
+          );
+        },
+        { timeout: 4_000 },
+      );
       expect(
-        screen.getByText(
-          /Con vừa chọn Chú Cuội\. Cô Tấm bước ra từ quả thị và gặp cô tiên\./,
-        ),
-      ).toBeInTheDocument();
-      expect(
-        spokenTexts.some(
-          (txt) => txt.includes("Cô Tấm") && txt.includes("cô tiên"),
-        ),
-      ).toBe(true);
-    });
-    expect(screen.queryByText(/Thầy Tấm|thầy tiên/)).toBeNull();
-    expect(spokenTexts.some((txt) => /Thầy Tấm|thầy tiên/.test(txt))).toBe(
-      false,
-    );
-
-    // 2. Touch mistake #2 path (progressive scaffold preserves storyHint verbatim)
-    spokenTexts.length = 0;
-    await user.click(await screen.findByRole("button", { name: /Chú Cuội/ }));
-    await waitFor(() => {
-      expect(
-        screen.getByText(/Cô Tấm bước ra từ quả thị và gặp cô tiên\./),
-      ).toBeInTheDocument();
-      expect(
-        spokenTexts.some(
-          (txt) => txt.includes("Cô Tấm") && txt.includes("cô tiên"),
-        ),
-      ).toBe(true);
-    });
-    expect(screen.queryByText(/Thầy Tấm|thầy tiên/)).toBeNull();
-    expect(spokenTexts.some((txt) => /Thầy Tấm|thầy tiên/.test(txt))).toBe(
-      false,
-    );
-    firstRender.unmount();
-
-    // 3. Touch mistake #1 on fresh question renders exact storyHint verbatim
-    render(
-      React.createElement(ComprehensionQuestion, {
-        child: childFixture,
-        onComplete: vi.fn(),
-        sessionId: TEST_SESSION_ID,
-      }),
-    );
-    spokenTexts.length = 0;
-    await user.click(await screen.findByRole("button", { name: /Chú Cuội/ }));
-    await waitFor(() => {
-      expect(screen.getByText(storyHint)).toBeInTheDocument();
-      expect(
-        spokenTexts.some(
-          (txt) => txt.includes("Cô Tấm") && txt.includes("cô tiên"),
-        ),
-      ).toBe(true);
-    });
-    expect(screen.queryByText(/Thầy Tấm|thầy tiên/)).toBeNull();
-    expect(spokenTexts.some((txt) => /Thầy Tấm|thầy tiên/.test(txt))).toBe(
-      false,
-    );
+        screen.getByRole("button", { name: /Cô Tấm và cô tiên/ }),
+      ).toHaveAttribute("data-choice-state", "correct");
+      expect(screen.queryByText(/Thầy Tấm|thầy tiên/)).toBeNull();
+      expect(spokenTexts.some((text) => /Thầy Tấm|thầy tiên/.test(text))).toBe(
+        false,
+      );
+      quiz.unmount();
+    }
 
     // Sanity check: coach framing alone adapts cleanly
     expect(adaptTextToTeacherPersona("Cô gợi ý nhé:", "male")).toBe(

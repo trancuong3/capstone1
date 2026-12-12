@@ -1,12 +1,12 @@
 "use client";
 
 import {
-  ArrowRight,
   CheckCircle2,
   LoaderCircle,
   Mic,
   MicOff,
   RefreshCw,
+  SkipForward,
   Sparkles,
   Volume2,
   XCircle,
@@ -27,6 +27,7 @@ import { useReadingServices } from "@/hooks/use-reading-services";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
+import { delayWithSignal } from "@/lib/api/cold-start-retry";
 import { invalidateApiReadCacheByPrefix } from "@/lib/api/read-cache";
 import { ComprehensionCompletedError } from "@/lib/api/comprehension-service";
 import { isServiceError } from "@/lib/api/service-error";
@@ -331,6 +332,9 @@ const REMIND_SILENCE_MS = 10_000;
 const SECOND_REMIND_SILENCE_MS = 12_000;
 const MAX_SILENCE_REMINDERS = 2;
 const BARE_LETTER_SETTLE_MS = 850;
+const CHECKING_MS = 2_000;
+const REVEAL_MS = 2_000;
+const MAX_REVEAL_MS = 6_000;
 
 function hasQuizVoiceCapabilities(): boolean {
   if (typeof window === "undefined") return false;
@@ -416,13 +420,8 @@ export function ComprehensionQuestion({
   const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
   const [voicePausedByUser, setVoicePausedByUser] = useState(false);
   const [feedbackNote, setFeedbackNote] = useState<string | null>(null);
-  const [wrongCount, setWrongCount] = useState(0);
-  const [eliminatedValues, setEliminatedValues] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const [revealedHint, setRevealedHint] = useState<string | null>(null);
-  const [feedbackPreserveVerbatim, setFeedbackPreserveVerbatim] =
-    useState(false);
+  const [skipping, setSkipping] = useState(false);
+  const turnLocked = isSubmitting || result !== null || skipping;
 
   const mountedRef = useRef(false);
   const flowGenRef = useRef(0);
@@ -433,21 +432,15 @@ export function ComprehensionQuestion({
   const voiceSettleTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const silenceReminderCountRef = useRef(0);
-  const isSubmittingRef = useRef(false);
-  const [skipping, setSkipping] = useState(false);
+  const turnLockedRef = useRef(false);
   const [skipFailed, setSkipFailed] = useState(false);
-  const solvedQuestionIdRef = useRef<string | null>(null);
-  const advancingQuestionIdRef = useRef<string | null>(null);
-  const wrongCountRef = useRef(0);
-  const eliminatedValuesRef = useRef<Set<string>>(new Set());
+  const answerTimerRef = useRef<AbortController | null>(null);
   const choiceButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const feedbackRef = useRef<HTMLDivElement | null>(null);
   const voicePausedRef = useRef(false);
   const pausedByVisibilityRef = useRef(false);
   const activeQuestionRef = useRef<ComprehensionQuestionViewModelUI | null>(
     null,
   );
-  const hasNextQuestionRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
   const speechPlayerRef = useRef(speechPlayer);
 
@@ -541,6 +534,7 @@ export function ComprehensionQuestion({
     window.addEventListener("pagehide", handlePageHide);
     return () => {
       mountedRef.current = false;
+      answerTimerRef.current?.abort();
       window.removeEventListener("pagehide", handlePageHide);
       setActiveVoiceSession(null);
       cleanupVoice();
@@ -578,58 +572,27 @@ export function ComprehensionQuestion({
   // Remembered across reloads so the progress bar does not jump while loading.
   const questionPosition = progress.position;
   const questionTotal = progress.total;
-  const hasNextQuestion =
-    questionPosition !== undefined &&
-    questionTotal !== undefined &&
-    questionPosition < questionTotal;
-
-  async function skipToReport() {
-    if (isSubmittingRef.current) return;
-    isSubmittingRef.current = true;
-    stopAllVoice();
-    setSkipping(true);
-    setSkipFailed(false);
-    try {
-      await comprehensionService.skipRemaining?.(sessionId);
-      if (mountedRef.current) onCompleteRef.current();
-    } catch {
-      isSubmittingRef.current = false;
-      if (mountedRef.current) {
-        setSkipping(false);
-        setSkipFailed(true);
-      }
-    }
-  }
-
   const advanceToNextQuestion = useCallback(
-    (expectedQuestionId?: string) => {
-      if (
-        expectedQuestionId &&
-        advancingQuestionIdRef.current === expectedQuestionId
-      ) {
-        return;
-      }
-      if (expectedQuestionId) {
-        advancingQuestionIdRef.current = expectedQuestionId;
-      }
+    (questionId: string) => {
+      const active = activeQuestionRef.current;
+      if (!active || active.question.id !== questionId) return;
+      activeQuestionRef.current = null;
       stopAllVoice();
-      if (!hasNextQuestionRef.current) {
+      if (
+        active.position === undefined ||
+        active.total === undefined ||
+        active.position >= active.total
+      ) {
         onCompleteRef.current();
         return;
       }
-      solvedQuestionIdRef.current = null;
-      wrongCountRef.current = 0;
-      eliminatedValuesRef.current = new Set();
       silenceReminderCountRef.current = 0;
-      setWrongCount(0);
-      setEliminatedValues(new Set());
-      setRevealedHint(null);
       setSelectedAnswer(null);
-      setSettlingChoiceId(null);
       setLastHeardTranscript(null);
       setResult(null);
       setFeedbackNote(null);
-      setFeedbackPreserveVerbatim(false);
+      setSkipping(false);
+      setVoicePhase(voicePausedRef.current ? "paused" : "idle");
       invalidateApiReadCacheByPrefix(
         `/tutor/sessions/${encodeURIComponent(sessionId)}/questions`,
       );
@@ -646,280 +609,143 @@ export function ComprehensionQuestion({
     (value: ComprehensionQuestionViewModelUI) => Promise<void>
   >(async () => undefined);
 
-  const submitAnswer = useCallback(
-    async (answer: string, source: "click" | "voice" = "click") => {
-      const activeValue = activeQuestionRef.current;
-      if (!activeValue || isSubmittingRef.current) return;
-      if (
-        result?.is_correct ||
-        solvedQuestionIdRef.current === activeValue.question.id
-      ) {
+  const skipQuestions = useCallback(
+    async (scope: "current" | "remaining") => {
+      const active = activeQuestionRef.current;
+      if (!active || turnLockedRef.current) return;
+      turnLockedRef.current = true;
+      stopAllVoice();
+      setVoicePhase(voicePausedRef.current ? "paused" : "idle");
+      setSkipping(true);
+      setSkipFailed(false);
+      setFeedbackNote(null);
+      try {
+        if (scope === "current") {
+          await comprehensionService.skipQuestion(
+            sessionId,
+            active.question.id,
+          );
+        } else {
+          await comprehensionService.skipRemaining?.(sessionId);
+        }
+      } catch {
+        if (!mountedRef.current || activeQuestionRef.current !== active) return;
+        turnLockedRef.current = false;
+        setSkipping(false);
+        setSkipFailed(true);
+        if (
+          !voicePausedRef.current &&
+          !document.hidden &&
+          hasQuizVoiceCapabilities()
+        ) {
+          startVoiceListenRef.current(active, flowGenRef.current);
+        }
         return;
       }
+      if (!mountedRef.current || activeQuestionRef.current !== active) return;
+      if (scope === "current") advanceToNextQuestion(active.question.id);
+      else onCompleteRef.current();
+    },
+    [advanceToNextQuestion, comprehensionService, sessionId, stopAllVoice],
+  );
 
-      const submittedQuestionId = activeValue.question.id;
-      // Lock synchronously and cancel any active settle timer, STT, and TTS
-      // so simultaneous touch + STT cannot double-submit.
-      isSubmittingRef.current = true;
-      clearVoiceSettleTimer();
+  const submitAnswer = useCallback(
+    async (answer: string) => {
+      const active = activeQuestionRef.current;
+      if (!active || turnLockedRef.current) return;
+      // One synchronous lock covers touch, speech, grading and the entire reveal.
+      turnLockedRef.current = true;
       stopAllVoice();
       const gen = flowGenRef.current;
-
+      const timer = new AbortController();
+      answerTimerRef.current = timer;
+      const { signal } = timer;
+      setVoicePhase(voicePausedRef.current ? "paused" : "idle");
       setSelectedAnswer(answer);
       setIsSubmitting(true);
-      setResult(null);
+      setSkipFailed(false);
       setFeedbackNote(null);
-      setFeedbackPreserveVerbatim(false);
 
-      let nextResult: ComprehensionAnswerResultDTO | null = null;
+      let graded: ComprehensionAnswerResultDTO;
       try {
-        nextResult = await comprehensionService.submitAnswer(
-          sessionId,
-          submittedQuestionId,
-          answer,
+        [graded] = await Promise.all([
+          comprehensionService.submitAnswer(
+            sessionId,
+            active.question.id,
+            answer,
+          ),
+          delayWithSignal(CHECKING_MS, signal),
+        ]);
+      } catch (error) {
+        if (signal.aborted || activeQuestionRef.current !== active) return;
+        timer.abort();
+        turnLockedRef.current = false;
+        setIsSubmitting(false);
+        setSelectedAnswer(null);
+        setFeedbackNote(
+          isServiceError(error)
+            ? error.message
+            : adaptTextToTeacherPersona(
+                "Cô chưa lưu được câu trả lời. Con chọn hoặc nói lại giúp cô nhé!",
+                getEffectiveTeacherPersona().gender,
+              ),
         );
         if (
-          mountedRef.current &&
-          activeQuestionRef.current?.question.id === submittedQuestionId
+          hasQuizVoiceCapabilities() &&
+          !voicePausedRef.current &&
+          !document.hidden
         ) {
-          if (nextResult.is_correct) {
-            solvedQuestionIdRef.current = submittedQuestionId;
-          }
-          setResult(nextResult);
+          startVoiceListenRef.current(active, flowGenRef.current);
         }
-      } catch (error) {
-        if (
-          mountedRef.current &&
-          activeQuestionRef.current?.question.id === submittedQuestionId
-        ) {
-          setSelectedAnswer(null);
-          setResult(null);
-          setFeedbackNote(
-            isServiceError(error)
-              ? error.message
-              : adaptTextToTeacherPersona(
-                  "Cô chưa lưu được câu trả lời. Con chọn hoặc nói lại giúp cô nhé!",
-                  getEffectiveTeacherPersona().gender,
-                ),
-          );
-          if (
-            hasQuizVoiceCapabilities() &&
-            gen === flowGenRef.current &&
-            !voicePausedRef.current
-          ) {
-            startVoiceListenRef.current(activeValue, gen);
-          }
-        }
-      } finally {
-        isSubmittingRef.current = false;
-        if (mountedRef.current) setIsSubmitting(false);
-      }
-
-      if (
-        !mountedRef.current ||
-        !nextResult ||
-        activeQuestionRef.current?.question.id !== submittedQuestionId
-      ) {
         return;
       }
+      if (signal.aborted || activeQuestionRef.current !== active) return;
 
-      const storyHint = nextResult.story_hint?.trim() || null;
-      const canUseVoice =
+      // The server can replay the original choice after a lost response.
+      const recorded = active.choices.find(
+        (choice) => choice.value === graded.submitted_answer,
+      );
+      setSelectedAnswer(recorded?.value ?? answer);
+      setIsSubmitting(false);
+      setResult(graded);
+      const correct = active.choices.find((choice) =>
+        matchesCorrectChoice(choice, graded.correct_answer),
+      );
+      const correctLabel = correct?.label ?? graded.correct_answer?.trim();
+      const canSpeak =
         hasQuizVoiceCapabilities() &&
         gen === flowGenRef.current &&
-        !voicePausedRef.current;
-
-      if (nextResult.is_correct) {
-        setFeedbackPreserveVerbatim(false);
-        if (source === "voice" || canUseVoice) {
-          const praise = prompts.next("quizCorrect");
-          setFeedbackNote(praise);
-          setFeedbackPreserveVerbatim(false);
-          setVoicePhase("reading");
-          const stillCurrent = await speakGuarded(praise, gen);
-          if (stillCurrent && mountedRef.current && !voicePausedRef.current) {
-            advanceToNextQuestion(submittedQuestionId);
-          }
-        }
-        return;
-      }
-
-      // Wrong answer: 3-step anti-stuck ladder
-      const nextWrongCount = wrongCountRef.current + 1;
-      wrongCountRef.current = nextWrongCount;
-      setWrongCount(nextWrongCount);
-      const nextEliminated = new Set(eliminatedValuesRef.current);
-      nextEliminated.add(answer);
-      eliminatedValuesRef.current = nextEliminated;
-      setEliminatedValues(nextEliminated);
-
-      const remainingChoices = activeValue.choices.filter(
-        (c) => !nextEliminated.has(c.value),
-      );
-      const activeTeacherGender = getEffectiveTeacherPersona().gender;
-
-      if (nextWrongCount >= 3) {
-        solvedQuestionIdRef.current = submittedQuestionId;
-        const framingLead = adaptTextToTeacherPersona(
-          "Không sao đâu con!",
-          activeTeacherGender,
-        );
-        const explainText =
-          remainingChoices.length === 1
-            ? `${framingLead} Đáp án đúng là ${remainingChoices[0].id}: “${remainingChoices[0].label}”.${storyHint ? ` ${storyHint}` : ""} Mình sang câu tiếp theo nhé!`
-            : storyHint
-              ? `${framingLead} Gợi ý từ bài đọc: ${storyHint} Mình sang câu tiếp theo nhé!`
-              : `${framingLead} Mình cùng sang câu tiếp theo nhé!`;
-        setFeedbackNote(explainText);
-        setFeedbackPreserveVerbatim(true);
-        setRevealedHint(explainText);
-        if (source === "voice" || canUseVoice) {
-          setVoicePhase("reading");
-          const stillCurrent = await speakGuarded(explainText, gen, {
-            adaptPersona: false,
-          });
-          if (stillCurrent && mountedRef.current && !voicePausedRef.current) {
-            advanceToNextQuestion(submittedQuestionId);
-          }
-        } else {
-          advanceToNextQuestion(submittedQuestionId);
-        }
-        return;
-      }
-
-      if (nextWrongCount === 2) {
-        const adaptedNarrowLead = adaptTextToTeacherPersona(
-          remainingChoices.length === 1
-            ? "Mình loại bớt đáp án chưa đúng nhé. Chỉ còn đáp án __VIREAD_CHOICE_ID__: “__VIREAD_CHOICE_LABEL__” thôi!"
-            : `Mình loại bớt đáp án chưa đúng nhé. Con xem ${remainingChoices.length} lựa chọn còn lại nha!`,
-          activeTeacherGender,
-        );
-        const narrowPrefix =
-          remainingChoices.length === 1
-            ? adaptedNarrowLead
-                .replace("__VIREAD_CHOICE_ID__", remainingChoices[0].id)
-                .replace("__VIREAD_CHOICE_LABEL__", remainingChoices[0].label)
-            : adaptedNarrowLead;
-        const step2Text = storyHint
-          ? `${narrowPrefix} ${storyHint}`
-          : narrowPrefix;
-        setFeedbackNote(step2Text);
-        setFeedbackPreserveVerbatim(true);
-        setRevealedHint(step2Text);
-        if (source === "voice" || canUseVoice) {
-          setVoicePhase("reading");
-          const stillCurrent = await speakGuarded(step2Text, gen, {
-            adaptPersona: false,
-          });
-          if (
-            stillCurrent &&
-            mountedRef.current &&
-            !voicePausedRef.current &&
-            activeQuestionRef.current?.question.id === submittedQuestionId
-          ) {
-            startVoiceListenRef.current(activeValue, gen);
-          }
-        }
-        return;
-      }
-
-      // Wrong #1 -> story_hint
-      if (source !== "voice") {
-        if (storyHint) {
-          // Keep story_hint verbatim so book characters ("Cô Tấm", "cô tiên") are never altered.
-          setFeedbackNote(storyHint);
-          setRevealedHint(storyHint);
-          setFeedbackPreserveVerbatim(true);
-          // Read story_hint aloud even on touch mistakes so Grade-1 readers hear
-          // the clue immediately; tapping any other choice barges in via stopAllVoice().
-          if (canUseVoice) {
-            lockSessionVoice(sessionId);
-            setVoicePhase("reading");
-            const stillCurrent = await speakGuarded(storyHint, gen, {
-              adaptPersona: false,
-            });
-            if (
-              stillCurrent &&
-              mountedRef.current &&
-              !voicePausedRef.current &&
-              activeQuestionRef.current?.question.id === submittedQuestionId
-            ) {
-              startVoiceListenRef.current(activeValue, gen);
-            }
-          }
-        } else if (canUseVoice) {
-          startVoiceListenRef.current(activeValue, gen);
-        }
-        return;
-      }
-
-      if (gen !== flowGenRef.current || voicePausedRef.current) {
-        return;
-      }
-
-      const chosen = activeValue.choices.find((c) => c.value === answer);
-      const activeGender = getEffectiveTeacherPersona().gender;
-      let encourage: string;
-      let preserveVerbatim = false;
-      if (storyHint) {
-        setRevealedHint(storyHint);
-        preserveVerbatim = true;
-        if (chosen) {
-          // Adapt ONLY the framing template BEFORE interpolating story text
-          // so book characters ("Cô Tấm", "cô tiên") in label or storyHint are NEVER rewritten.
-          const adaptedFrame = adaptTextToTeacherPersona(
-            t("comprehension.chosenCorrectFeedback", {
-              label: "__VIREAD_CHOICE_LABEL__",
-              hint: "__VIREAD_STORY_HINT__",
-            }),
-            activeGender,
-          );
-          encourage = adaptedFrame
-            .replace("__VIREAD_CHOICE_LABEL__", chosen.label)
-            .replace("__VIREAD_STORY_HINT__", storyHint);
-        } else {
-          encourage = storyHint;
-        }
-      } else if (chosen) {
-        preserveVerbatim = true;
-        const adaptedFrame = adaptTextToTeacherPersona(
-          t("comprehension.chosenWrongFeedback", {
-            label: "__VIREAD_CHOICE_LABEL__",
-          }),
-          activeGender,
-        );
-        encourage = adaptedFrame.replace(
-          "__VIREAD_CHOICE_LABEL__",
-          chosen.label,
-        );
-      } else {
-        encourage = prompts.next("quizTryAgain");
-      }
-      setFeedbackNote(encourage);
-      setFeedbackPreserveVerbatim(preserveVerbatim);
-      setVoicePhase("reading");
-      const stillCurrent = await speakGuarded(encourage, gen, {
-        adaptPersona: !preserveVerbatim,
-      });
-      if (
-        stillCurrent &&
-        mountedRef.current &&
         !voicePausedRef.current &&
-        activeQuestionRef.current?.question.id === submittedQuestionId
-      ) {
-        if (source === "voice") {
-          startVoiceListenRef.current(activeValue, gen);
-        } else {
-          setVoicePhase("idle");
-        }
+        !document.hidden;
+      const feedback = graded.is_correct
+        ? canSpeak
+          ? prompts.next("quizCorrect")
+          : t("comprehension.correctPraise")
+        : correctLabel
+          ? t("comprehension.correctAnswerFeedback", { answer: correctLabel })
+          : t("comprehension.choiceStateWrong");
+      setFeedbackNote(feedback);
+      // Let a short spoken explanation finish, but never strand a child if
+      // playback stalls. The reveal has its own clock even with voice off.
+      const speech = canSpeak
+        ? speakGuarded(feedback, gen, { adaptPersona: false })
+        : undefined;
+      try {
+        await Promise.race([
+          Promise.all([delayWithSignal(REVEAL_MS, signal), speech]),
+          delayWithSignal(MAX_REVEAL_MS, signal),
+        ]);
+        if (!signal.aborted) advanceToNextQuestion(active.question.id);
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      } finally {
+        timer.abort();
       }
     },
     [
       advanceToNextQuestion,
-      clearVoiceSettleTimer,
       comprehensionService,
       prompts,
-      result?.is_correct,
       sessionId,
       speakGuarded,
       stopAllVoice,
@@ -1041,8 +867,7 @@ export function ComprehensionQuestion({
               !mountedRef.current ||
               gen !== flowGenRef.current ||
               voicePausedRef.current ||
-              isSubmittingRef.current ||
-              solvedQuestionIdRef.current === boundQuestionId ||
+              turnLockedRef.current ||
               activeQuestionRef.current?.question.id !== boundQuestionId
             ) {
               return;
@@ -1070,8 +895,7 @@ export function ComprehensionQuestion({
             !mountedRef.current ||
             gen !== flowGenRef.current ||
             recognitionRef.current !== rec ||
-            isSubmittingRef.current ||
-            solvedQuestionIdRef.current === boundQuestionId ||
+            turnLockedRef.current ||
             activeQuestionRef.current?.question.id !== boundQuestionId
           ) {
             return;
@@ -1128,24 +952,7 @@ export function ComprehensionQuestion({
             setLastHeardTranscript(transcript);
 
             if (resolved.kind === "skip") {
-              setPreviewChoiceId(null);
-              stopVoiceRecognition();
-              solvedQuestionIdRef.current = boundQuestionId;
-              const remainingChoices = value.choices.filter(
-                (c) => !eliminatedValuesRef.current.has(c.value),
-              );
-              const skipExplain =
-                remainingChoices.length === 1
-                  ? `Được rồi con nhé! Đáp án là ${remainingChoices[0].id}: “${remainingChoices[0].label}”. Mình sang câu tiếp theo nhé!`
-                  : "Được rồi con nhé! Mình cùng sang câu tiếp theo nhé!";
-              setFeedbackNote(skipExplain);
-              setFeedbackPreserveVerbatim(false);
-              setVoicePhase("reading");
-              void speakGuarded(skipExplain, gen).then((ok) => {
-                if (ok && mountedRef.current && !voicePausedRef.current) {
-                  advanceToNextQuestion(boundQuestionId);
-                }
-              });
+              void skipQuestions("current");
               return;
             }
 
@@ -1181,7 +988,6 @@ export function ComprehensionQuestion({
                 getEffectiveTeacherPersona().gender,
               );
               setFeedbackNote(promptMsg);
-              setFeedbackPreserveVerbatim(false);
               stopVoiceRecognition();
               setVoicePhase("reading");
               void speakGuarded(promptMsg, gen).then((ok) => {
@@ -1218,17 +1024,16 @@ export function ComprehensionQuestion({
                   if (
                     !mountedRef.current ||
                     gen !== flowGenRef.current ||
-                    isSubmittingRef.current ||
-                    solvedQuestionIdRef.current === boundQuestionId ||
+                    turnLockedRef.current ||
                     activeQuestionRef.current?.question.id !== boundQuestionId
                   ) {
                     return;
                   }
-                  void submitAnswer(targetVal, "voice");
+                  void submitAnswer(targetVal);
                 }, settleMs);
               } else {
                 setSettlingChoiceId(null);
-                void submitAnswer(analysis.choice.value, "voice");
+                void submitAnswer(analysis.choice.value);
               }
               return;
             }
@@ -1270,8 +1075,7 @@ export function ComprehensionQuestion({
             mountedRef.current &&
             gen === flowGenRef.current &&
             !voicePausedRef.current &&
-            !isSubmittingRef.current &&
-            solvedQuestionIdRef.current !== boundQuestionId
+            !turnLockedRef.current
           ) {
             // Reset index cursor for the new recognition cycle so results starting
             // at resultIndex=0 after restart are never skipped.
@@ -1286,8 +1090,7 @@ export function ComprehensionQuestion({
                 !mountedRef.current ||
                 gen !== flowGenRef.current ||
                 voicePausedRef.current ||
-                isSubmittingRef.current ||
-                solvedQuestionIdRef.current === boundQuestionId
+                turnLockedRef.current
               ) {
                 return;
               }
@@ -1333,7 +1136,7 @@ export function ComprehensionQuestion({
       beginRecognition();
     },
     [
-      advanceToNextQuestion,
+      skipQuestions,
       clearRemindTimer,
       clearRestartTimer,
       clearVoiceSettleTimer,
@@ -1491,26 +1294,20 @@ export function ComprehensionQuestion({
   useEffect(() => {
     onCompleteRef.current = onComplete;
     speechPlayerRef.current = speechPlayer;
-    hasNextQuestionRef.current = hasNextQuestion;
     startVoiceListenRef.current = startVoiceListen;
     readQuestionAloudRef.current = readQuestionAloud;
   });
 
   useEffect(() => {
     let active = true;
-    solvedQuestionIdRef.current = null;
-    advancingQuestionIdRef.current = null;
-    wrongCountRef.current = 0;
-    eliminatedValuesRef.current = new Set();
+    activeQuestionRef.current = null;
     silenceReminderCountRef.current = 0;
     void comprehensionService
       .getQuestion(sessionId)
       .then((value) => {
         if (!active) return;
         activeQuestionRef.current = value;
-        setWrongCount(0);
-        setEliminatedValues(new Set());
-        setRevealedHint(null);
+        turnLockedRef.current = false;
         setProgress({ position: value.position, total: value.total });
         setLoadState({ status: "ready", value });
         if (!voicePausedRef.current) {
@@ -1528,6 +1325,8 @@ export function ComprehensionQuestion({
 
     return () => {
       active = false;
+      activeQuestionRef.current = null;
+      answerTimerRef.current?.abort();
     };
   }, [comprehensionService, loadKey, sessionId]);
 
@@ -1546,9 +1345,8 @@ export function ComprehensionQuestion({
         if (
           mountedRef.current &&
           !voicePausedRef.current &&
-          !isSubmittingRef.current &&
+          !turnLockedRef.current &&
           activeValue &&
-          solvedQuestionIdRef.current !== activeValue.question.id &&
           hasQuizVoiceCapabilities()
         ) {
           startVoiceListenRef.current(activeValue, flowGenRef.current);
@@ -1588,25 +1386,26 @@ export function ComprehensionQuestion({
   }, [readingChoiceId]);
 
   useEffect(() => {
-    if (!result || result.is_correct) return;
-    const node = feedbackRef.current;
-    if (node && typeof node.scrollIntoView === "function") {
-      node.scrollIntoView({
+    if (!result || loadState.status !== "ready") return;
+    const correct = loadState.value.choices.find((choice) =>
+      result.is_correct
+        ? choice.value === selectedAnswer
+        : matchesCorrectChoice(choice, result.correct_answer),
+    );
+    if (correct) {
+      choiceButtonRefs.current.get(correct.id)?.scrollIntoView?.({
         block: "nearest",
         behavior: prefersReducedMotion() ? "auto" : "smooth",
       });
     }
-  }, [result, feedbackNote, revealedHint]);
+  }, [loadState, result, selectedAnswer]);
 
   const handleToggleVoicePause = () => {
     if (voicePausedByUser) {
       voicePausedRef.current = false;
       pausedByVisibilityRef.current = false;
       setVoicePausedByUser(false);
-      if (
-        loadState.status === "ready" &&
-        solvedQuestionIdRef.current !== loadState.value.question.id
-      ) {
+      if (loadState.status === "ready" && !turnLockedRef.current) {
         startVoiceListen(loadState.value, flowGenRef.current);
       }
     } else {
@@ -1671,8 +1470,8 @@ export function ComprehensionQuestion({
                 type="button"
                 variant="secondary"
                 fullWidth={false}
-                disabled={isSubmitting || skipping}
-                onClick={() => void skipToReport()}
+                disabled={turnLocked}
+                onClick={() => void skipQuestions("remaining")}
               >
                 {t("comprehension.skipToReport")}
               </Button>
@@ -1746,6 +1545,9 @@ export function ComprehensionQuestion({
                 <RefreshCw aria-hidden="true" className="size-5" />
                 {t("comprehension.retry")}
               </Button>
+              <Button className="w-full sm:w-auto" onClick={onComplete}>
+                {t("comprehension.skipToReport")}
+              </Button>
             </div>
           </div>
         ) : (
@@ -1764,7 +1566,7 @@ export function ComprehensionQuestion({
                 >
                   <ReadingVoiceSettings
                     childId={child.id}
-                    disabled={voicePhase === "listening"}
+                    disabled={turnLocked || voicePhase === "listening"}
                     fallbackNotice={speechPlayer.fallbackNotice}
                     isPreviewing={
                       speechPlayer.isPlaying && !speechPlayer.isPaused
@@ -1786,6 +1588,7 @@ export function ComprehensionQuestion({
                   />
                   <button
                     type="button"
+                    disabled={turnLocked}
                     onClick={() => {
                       voicePausedRef.current = false;
                       pausedByVisibilityRef.current = false;
@@ -1800,6 +1603,7 @@ export function ComprehensionQuestion({
                   </button>
                   <button
                     type="button"
+                    disabled={turnLocked}
                     onClick={handleToggleVoicePause}
                     aria-pressed={voicePausedByUser}
                     className={cn(
@@ -1837,13 +1641,38 @@ export function ComprehensionQuestion({
                 {loadState.value.question.prompt}
               </p>
               <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted sm:text-sm">
+                <span
+                  className={cn(
+                    "inline-flex min-w-0 flex-1 items-center gap-1.5 text-sm font-semibold",
+                    result ? "text-emerald-950" : "text-muted",
+                  )}
+                  role="status"
+                >
                   <Sparkles
                     aria-hidden="true"
                     className="size-4 shrink-0 text-primary"
                   />
-                  {t("comprehension.voiceHintChip")}
+                  {isSubmitting
+                    ? t("comprehension.choiceStateChecking")
+                    : result
+                      ? feedbackNote
+                      : t("comprehension.voiceHintChip")}
                 </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="compact"
+                  fullWidth={false}
+                  className="min-h-11 rounded-full px-4 text-sm"
+                  disabled={turnLocked}
+                  onClick={() => void skipQuestions("current")}
+                >
+                  {t("comprehension.skipQuestion")}
+                  <SkipForward
+                    aria-hidden="true"
+                    className="viread-rtl-flip size-4"
+                  />
+                </Button>
                 {lastHeardTranscript && voicePhase !== "paused" ? (
                   <span
                     className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary/25 bg-sky/55 px-3 py-1 text-xs font-bold text-ink"
@@ -1880,10 +1709,6 @@ export function ComprehensionQuestion({
                   !result;
                 const beingRead =
                   choiceState === "default" && readingChoiceId === choice.id;
-                const isEliminated =
-                  wrongCount >= 2 && eliminatedValues.has(choice.value);
-                const choiceDisabled =
-                  isSubmitting || result?.is_correct === true || isEliminated;
                 return (
                   <button
                     ref={(node) => {
@@ -1894,7 +1719,6 @@ export function ComprehensionQuestion({
                     data-choice-state={choiceState}
                     data-reading-choice={beingRead ? "true" : undefined}
                     data-preview-choice={previewing ? "true" : undefined}
-                    data-eliminated-choice={isEliminated ? "true" : undefined}
                     className={cn(
                       "group flex min-h-[68px] w-full items-center gap-3.5 rounded-2xl border-2 px-4 py-3.5 text-start text-body font-semibold transition-[transform,box-shadow] duration-150 ease-out focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary sm:min-h-[76px] sm:gap-4 sm:px-5 sm:py-4",
                       // Hover only applies to answers that can still be chosen.
@@ -1902,11 +1726,7 @@ export function ComprehensionQuestion({
                       choiceState === "default" &&
                         !beingRead &&
                         !previewing &&
-                        !isEliminated &&
                         "border-border bg-white text-ink shadow-2xs enabled:hover:bg-cream",
-                      choiceState === "default" &&
-                        isEliminated &&
-                        "border-border bg-slate-100 text-muted line-through opacity-55",
                       choiceState === "default" &&
                         beingRead &&
                         "border-primary bg-sky/55 text-ink ring-2 ring-primary/35 shadow-sm",
@@ -1920,9 +1740,9 @@ export function ComprehensionQuestion({
                       choiceState === "correct" &&
                         "border-emerald-600 bg-success-surface font-semibold text-emerald-950 ring-2 ring-emerald-500/35 shadow-sm",
                     )}
-                    disabled={choiceDisabled}
+                    disabled={turnLocked}
                     key={choice.id}
-                    onClick={() => void submitAnswer(choice.value, "click")}
+                    onClick={() => void submitAnswer(choice.value)}
                     style={{ transitionProperty: "transform, box-shadow" }}
                     type="button"
                   >
@@ -1935,11 +1755,9 @@ export function ComprehensionQuestion({
                             ? "bg-emerald-600 text-white shadow-2xs"
                             : choiceState === "wrong"
                               ? "bg-rose-600 text-white shadow-2xs"
-                              : isEliminated
-                                ? "bg-slate-200 text-slate-500"
-                                : beingRead
-                                  ? "bg-primary text-white shadow-2xs"
-                                  : "bg-purple text-purple-ink group-enabled:group-hover:bg-primary group-enabled:group-hover:text-white",
+                              : beingRead
+                                ? "bg-primary text-white shadow-2xs"
+                                : "bg-purple text-purple-ink group-enabled:group-hover:bg-primary group-enabled:group-hover:text-white",
                       )}
                     >
                       {choice.id}
@@ -1951,9 +1769,7 @@ export function ComprehensionQuestion({
                           ? "text-emerald-950"
                           : choiceState === "wrong"
                             ? "text-rose-950"
-                            : isEliminated
-                              ? "text-muted"
-                              : "text-ink",
+                            : "text-ink",
                       )}
                       dir="ltr"
                       lang="vi"
@@ -2017,40 +1833,7 @@ export function ComprehensionQuestion({
               </div>
             ) : null}
 
-            {result ? (
-              <div ref={feedbackRef}>
-                <StatusMessage
-                  className={cn(
-                    "rounded-2xl border shadow-2xs",
-                    result.is_correct
-                      ? "border-emerald-500/35"
-                      : "border-amber-400/45",
-                  )}
-                  tone={result.is_correct ? "success" : "warning"}
-                >
-                  <p>
-                    {feedbackNote !== null
-                      ? feedbackPreserveVerbatim
-                        ? feedbackNote
-                        : adaptTextToTeacherPersona(
-                            feedbackNote,
-                            teacherPersona.gender,
-                          )
-                      : adaptTextToTeacherPersona(
-                          result.is_correct
-                            ? t("comprehension.correctPraise")
-                            : t("comprehension.tryAgainHint"),
-                          teacherPersona.gender,
-                        )}
-                  </p>
-                  {result.is_correct === false && result.correct_answer ? (
-                    <p className="mt-1.5 text-sm font-bold text-emerald-950">
-                      {t("comprehension.tapCorrectToContinue")}
-                    </p>
-                  ) : null}
-                </StatusMessage>
-              </div>
-            ) : (
+            {!turnLocked ? (
               <div
                 role="status"
                 aria-live="polite"
@@ -2085,23 +1868,6 @@ export function ComprehensionQuestion({
                           ))}
                 </span>
               </div>
-            )}
-
-            {result?.is_correct ? (
-              <Button
-                className="mx-auto max-w-[360px] rounded-2xl shadow-sm"
-                onClick={() =>
-                  advanceToNextQuestion(loadState.value.question.id)
-                }
-              >
-                {questionTotal !== undefined && !hasNextQuestion
-                  ? t("comprehension.finish")
-                  : t("comprehension.nextQuestion")}
-                <ArrowRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-5"
-                />
-              </Button>
             ) : null}
           </>
         )}

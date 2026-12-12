@@ -367,14 +367,11 @@
     "enableVoice": "Bật nghe giọng nói",
     "pauseVoice": "Tạm dừng nghe",
     "correctPraise": "Đúng rồi. Bé nhớ rất tốt.",
-    "tryAgainHint": "Gần đúng rồi, thử lại nhé.",
     "readingOptionsStatus": "Cô đang đọc câu hỏi và các đáp án cho bé nghe…",
     "voicePromptStatus": "Bé nói đáp án A, B, C hoặc chạm vào lựa chọn bé thích nhé.",
     "noRushHint": "Không cần vội. Bé cứ nghĩ một chút nhé.",
     "finish": "Hoàn thành",
     "nextQuestion": "Câu tiếp theo",
-    "chosenCorrectFeedback": "Con vừa chọn {label}. {hint}",
-    "chosenWrongFeedback": "Con vừa chọn {label}. Chưa đúng rồi, mình nhớ lại chi tiết trong bài đọc rồi chọn lại nhé!",
     "skipToReport": "Bỏ qua và xem kết quả",
     "listeningBadge": "Đang nghe bé nói",
     "readingBadge": "Đang đọc câu hỏi",
@@ -384,7 +381,8 @@
     "choiceStateWrong": "Chưa đúng",
     "heardTranscript": "Bé vừa nói: “{transcript}”",
     "voiceHintChip": "Chạm đáp án hoặc nói A, B, C hay đọc nội dung",
-    "tapCorrectToContinue": "Đáp án đúng được tô màu xanh lá. Bé chạm hoặc nói đáp án đúng để đi tiếp nhé!"
+    "skipQuestion": "Bỏ qua câu này",
+    "correctAnswerFeedback": "Đáp án đúng là {answer}."
   },
   "automation": {
     "sectionTitle": "Tự động khi đọc",

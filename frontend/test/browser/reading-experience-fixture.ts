@@ -1,6 +1,6 @@
 import { expect, type Page, type Route } from "@playwright/test";
 import { fulfillPhonicsFixture } from "./phonics-fixture";
-import { ids, installApiFixture } from "./real-data-fixture";
+import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
 export const readingWords = ["Bé", "mèo", "đọc"].map((text, index) => ({
   word_id: `90000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
@@ -28,7 +28,8 @@ export async function completeReadingReview(page: Page) {
   await page
     .getByRole("button", { name: `B ${reviewAnswer}`, exact: true })
     .click();
-  await page.getByRole("button", { name: "Hoàn thành", exact: true }).click();
+  await expect(page.locator('[data-choice-state="correct"]')).toHaveText(/mèo/);
+  await expect(page.getByText(reviewPrompt, { exact: true })).toBeHidden();
 }
 
 function wav(): Buffer {
@@ -87,8 +88,9 @@ export async function installReadingExperience(
   let lostResponse = false;
   let sttCalls = 0;
   const headers = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
-    "access-control-allow-headers": "authorization,content-type,accept",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+    "access-control-allow-headers":
+      "authorization,content-type,accept,x-voice-policy-mode,x-allow-google-stt-fallback,x-allow-google-tts-fallback,x-voice-region,x-voice-session-id,x-voice-page-id,x-voice-turn-id,x-voice-lock-update",
     "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
   };
   const respond = (route: Route, body: unknown, status = 200) =>
@@ -445,7 +447,12 @@ export async function installReadingExperience(
         created,
       });
     }
-    if (method === "POST" && path === reviewBase + "/skip" && reviewPrepared) {
+    if (
+      method === "POST" &&
+      (path === reviewBase + "/skip" ||
+        path === `${reviewBase}/${reviewQuestionId}/skip`) &&
+      reviewPrepared
+    ) {
       reviewSolved = true;
       return route.fulfill({ status: 204, headers });
     }
@@ -481,7 +488,7 @@ export async function installReadingExperience(
       const { answer } = req.postDataJSON() as { answer: string };
       const isCorrect = answer === reviewAnswer;
       reviewAnswered = true;
-      reviewSolved ||= isCorrect;
+      reviewSolved = true;
       return respond(route, {
         answer_id: "82000000-0000-4000-8000-000000000002",
         question_id: reviewQuestionId,

@@ -367,14 +367,11 @@
     "enableVoice": "Sprachwiedergabe aktivieren",
     "pauseVoice": "Wiedergabe pausieren",
     "correctPraise": "Richtig. Du hast ein tolles Gedächtnis.",
-    "tryAgainHint": "Fast geschafft, versuch es noch einmal.",
     "readingOptionsStatus": "Ich lese die Frage und die Antwortmöglichkeiten für dich vor...",
     "voicePromptStatus": "Sag A, B oder C oder tippe auf die Antwort, die du möchtest.",
     "noRushHint": "Keine Eile. Nimm dir einen Moment Zeit zum Nachdenken.",
     "finish": "Abgeschlossen",
     "nextQuestion": "Nächste Frage",
-    "chosenCorrectFeedback": "Du hast {label} gewählt. {hint}",
-    "chosenWrongFeedback": "Du hast {label} gewählt. Das ist nicht ganz richtig. Lass uns die Details aus dem Text noch einmal durchgehen und es erneut versuchen!",
     "skipToReport": "Überspringen und Ergebnisse ansehen",
     "listeningBadge": "Hört zu",
     "readingBadge": "Liest vor",
@@ -384,7 +381,8 @@
     "choiceStateWrong": "Noch nicht ganz",
     "heardTranscript": "Du hast gesagt: „{transcript}“",
     "voiceHintChip": "Tippe auf eine Antwort, sag A, B, C oder lies die Option vor",
-    "tapCorrectToContinue": "Die richtige Antwort ist grün markiert. Tippe darauf oder sag sie, um weiterzumachen!"
+    "skipQuestion": "Diese Frage überspringen",
+    "correctAnswerFeedback": "Die richtige Antwort ist {answer}."
   },
   "automation": {
     "sectionTitle": "Automatisch beim Lesen",

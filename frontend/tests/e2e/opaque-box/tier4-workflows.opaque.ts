@@ -321,9 +321,7 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
       await parent.page
         .getByRole("button", { name: "Một giỏ dâu rừng đỏ mọng" })
         .click();
-      await parent.page.getByRole("button", { name: "Câu tiếp theo" }).click();
       await parent.page.getByRole("button", { name: "lấp lánh" }).click();
-      await parent.page.getByRole("button", { name: "Hoàn thành" }).click();
 
       await expect(
         parent.page.getByRole("heading", {
