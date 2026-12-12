@@ -85,10 +85,11 @@ test.describe("Tier 1 — Comprehension Feature Coverage (Touch, Voice, Highligh
       harness.releasePendingAnswer();
       await assertChoiceStateAndColor(choiceB, "correct");
       await assertReadableContrast(choiceB);
-      await expect(
-        page.getByRole("button", { name: /Câu tiếp theo/i }),
-      ).toBeVisible();
+      await expect(choiceB).toBeDisabled();
+      harness.setHoldTts(false);
       harness.releasePendingTts();
+      await expect(page.getByText("Câu 2/3")).toBeVisible();
+      expect(harness.answerRequests).toHaveLength(1);
     });
   });
 
@@ -119,122 +120,62 @@ test.describe("Tier 1 — Comprehension Feature Coverage (Touch, Voice, Highligh
     await expect(choiceC).toHaveAttribute("data-choice-state", "default");
   });
 
-  test("T1.3: Spoken letter & Vietnamese phonics choices ('A', 'B', 'C', 'đáp án A', 'bờ', 'cờ', 'đáp án á') select matching options", async ({
+  test("T1.3: voice answers reveal exactly once before advancing, including a missed last question", async ({
     page,
   }) => {
     const harness = await installComprehensionHarness(page, {
       holdAnswers: true,
     });
-
-    let listeningCount = 1;
-    await harness.waitForListening({ minInstances: listeningCount });
-    expect(await harness.speech.activeMaxAlternatives()).toBe(3);
-
-    // Q1: "đáp án á" -> A (wrong), then "bờ" -> B (correct)
-    await test.step("Q1: 'đáp án á' selects A (wrong) and 'bờ' selects B (correct)", async () => {
-      await harness.speech.say("đáp án á");
-      expect((await harness.waitForPendingAnswer()).answer).toBe(
-        "Một chú chim nhỏ",
-      );
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "A"),
-        "checking",
-      );
+    const turns = [
+      { say: "đáp án á", letter: "A", answer: "Một chú chim nhỏ", right: "B" },
+      { say: "cờ", letter: "C", answer: "Bác gấu nâu", right: "A" },
+      { say: "B", letter: "B", answer: "Chiếc lá vàng", right: "C" },
+    ] as const;
+    for (const [index, turn] of turns.entries()) {
+      await expect(page.getByText(`Câu ${index + 1}/3`)).toBeVisible();
+      await harness.waitForListening({ minInstances: index + 1 });
+      expect(await harness.speech.activeMaxAlternatives()).toBe(3);
+      await harness.speech.say(turn.say);
+      expect((await harness.waitForPendingAnswer()).answer).toBe(turn.answer);
+      const chosen = choiceButtonByLetter(page, turn.letter);
+      const right = choiceButtonByLetter(page, turn.right);
+      await assertChoiceStateAndColor(chosen, "checking");
       harness.releasePendingAnswer();
-      await assertChoiceStateAndColor(choiceButtonByLetter(page, "A"), "wrong");
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "B"),
-        "correct",
-      );
+      await assertChoiceStateAndColor(chosen, "wrong");
+      await assertChoiceStateAndColor(right, "correct");
+      await expect(right).toBeDisabled();
+    }
+    await expect(
+      page.getByRole("heading", {
+        name: /Buổi đọc đã hoàn thành|Đã lưu tiến độ đọc/i,
+      }),
+    ).toBeVisible();
+    expect(harness.answerRequests).toHaveLength(3);
+  });
 
-      listeningCount += 1;
-      await harness.waitForListening({ minInstances: listeningCount });
-      await harness.speech.say("bờ");
-      expect((await harness.waitForPendingAnswer()).answer).toBe(
-        "Ông mặt trời to tròn",
-      );
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "B"),
-        "checking",
-      );
-      harness.releasePendingAnswer();
-      await expect(page.getByText("Câu 2/3")).toBeVisible();
+  test("T1.5: the skip button and spoken skip each advance one question without grading", async ({
+    page,
+  }) => {
+    const harness = await installComprehensionHarness(page);
+    const skip = page.getByRole("button", {
+      name: "Bỏ qua câu này",
+      exact: true,
     });
-
-    // Q2: "cờ" -> C (wrong), then "đáp án A" -> A (correct)
-    await test.step("Q2: 'cờ' selects C (wrong) and 'đáp án A' selects A (correct)", async () => {
-      listeningCount += 1;
-      await harness.waitForListening({ minInstances: listeningCount });
-      await harness.speech.say("cờ");
-      expect((await harness.waitForPendingAnswer()).answer).toBe("Bác gấu nâu");
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "C"),
-        "checking",
-      );
-      harness.releasePendingAnswer();
-      await assertChoiceStateAndColor(choiceButtonByLetter(page, "C"), "wrong");
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "A"),
-        "correct",
-      );
-
-      listeningCount += 1;
-      await harness.waitForListening({ minInstances: listeningCount });
-      await harness.speech.say("đáp án A");
-      expect((await harness.waitForPendingAnswer()).answer).toBe(
-        "Một chú chim nhỏ",
-      );
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "A"),
-        "checking",
-      );
-      harness.releasePendingAnswer();
-      await expect(page.getByText("Câu 3/3")).toBeVisible();
-    });
-
-    // Q3: "B" (wrong) -> "A" (wrong) -> "C" (correct)
-    await test.step("Q3: bare spoken 'B', 'A', and 'C' select matching options", async () => {
-      listeningCount += 1;
-      await harness.waitForListening({ minInstances: listeningCount });
-      await harness.speech.say("B");
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "B"),
-        "checking",
-      );
-      expect((await harness.waitForPendingAnswer()).answer).toBe(
-        "Chiếc lá vàng",
-      );
-      harness.releasePendingAnswer();
-      await assertChoiceStateAndColor(choiceButtonByLetter(page, "B"), "wrong");
-
-      listeningCount += 1;
-      await harness.waitForListening({ minInstances: listeningCount });
-      await harness.speech.say("A");
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "A"),
-        "checking",
-      );
-      expect((await harness.waitForPendingAnswer()).answer).toBe("Quả táo đỏ");
-      harness.releasePendingAnswer();
-
-      listeningCount += 1;
-      await harness.waitForListening({ minInstances: listeningCount });
-      await harness.speech.say("C");
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "C"),
-        "checking",
-      );
-      expect((await harness.waitForPendingAnswer()).answer).toBe(
-        "Những bông hoa hồng",
-      );
-      harness.setHoldTts(true);
-      harness.releasePendingAnswer();
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "C"),
-        "correct",
-      );
-      harness.releasePendingTts();
-    });
+    await expect(skip).toBeVisible();
+    await assertMinTouchTarget(skip, 44, "skip-question");
+    await skip.click();
+    await expect(page.getByText("Câu 2/3")).toBeVisible();
+    await harness.waitForListening();
+    await harness.speech.say("bỏ qua câu này");
+    await expect(page.getByText("Câu 3/3")).toBeVisible();
+    await skip.click();
+    await expect(
+      page.getByRole("heading", {
+        name: /Buổi đọc đã hoàn thành|Đã lưu tiến độ đọc/i,
+      }),
+    ).toBeVisible();
+    expect(harness.answerRequests).toHaveLength(0);
+    expect(harness.apiState.unexpected).toEqual([]);
   });
 
   test("T1.4: Spoken full option text & natural partial phrases ('chim nhỏ', 'mặt trời', 'hoa hồng') select matching options", async ({
@@ -259,7 +200,7 @@ test.describe("Tier 1 — Comprehension Feature Coverage (Touch, Voice, Highligh
     let listeningCount = 1;
     await harness.waitForListening({ minInstances: listeningCount });
 
-    // Q1: partial "chim nhỏ" -> A (wrong), then partial "mặt trời" -> B (correct)
+    // Q1: partial "chim nhỏ" -> A (wrong), B is revealed automatically.
     await harness.speech.say("chim nhỏ");
     expect((await harness.waitForPendingAnswer()).answer).toBe(
       "Một chú chim nhỏ",
@@ -274,17 +215,10 @@ test.describe("Tier 1 — Comprehension Feature Coverage (Touch, Voice, Highligh
       "wrong",
     );
 
-    listeningCount += 1;
-    await harness.waitForListening({ minInstances: listeningCount });
-    await harness.speech.say("mặt trời");
-    expect((await harness.waitForPendingAnswer()).answer).toBe(
-      "Ông mặt trời to tròn",
-    );
     await assertChoiceStateAndColor(
       choiceButtonByLabel(page, "Ông mặt trời to tròn"),
-      "checking",
+      "correct",
     );
-    harness.releasePendingAnswer();
     await expect(page.getByText("Câu 2/4")).toBeVisible();
 
     // Q2: full text "Một chú chim nhỏ" -> A (correct)
@@ -297,13 +231,7 @@ test.describe("Tier 1 — Comprehension Feature Coverage (Touch, Voice, Highligh
     harness.releasePendingAnswer();
     await expect(page.getByText("Câu 3/4")).toBeVisible();
 
-    // Q3: full text "Quả táo đỏ" (wrong) -> partial "hoa hồng" -> C (correct)
-    listeningCount += 1;
-    await harness.waitForListening({ minInstances: listeningCount });
-    await harness.speech.say("Quả táo đỏ");
-    expect((await harness.waitForPendingAnswer()).answer).toBe("Quả táo đỏ");
-    harness.releasePendingAnswer();
-
+    // Q3: partial "hoa hồng" -> C (correct)
     listeningCount += 1;
     await harness.waitForListening({ minInstances: listeningCount });
     await harness.speech.say("hoa hồng");
@@ -313,10 +241,10 @@ test.describe("Tier 1 — Comprehension Feature Coverage (Touch, Voice, Highligh
     harness.releasePendingAnswer();
     await expect(page.getByText("Câu 4/4")).toBeVisible();
 
-    // Q4: full text "Ông mặt trời to tròn" -> B (correct)
+    // Q4: partial "mặt trời" -> B (correct)
     listeningCount += 1;
     await harness.waitForListening({ minInstances: listeningCount });
-    await harness.speech.say("Ông mặt trời to tròn");
+    await harness.speech.say("mặt trời");
     expect((await harness.waitForPendingAnswer()).answer).toBe(
       "Ông mặt trời to tròn",
     );
@@ -367,58 +295,38 @@ test.describe("Tier 2 — Boundary & Corner Cases (Guards, Double-Tap, Recovery 
     });
   });
 
-  test("T2.2: Double-tap and rapid spoken repeat during checking do not double-submit; tapping green correct_answer completes question", async ({
+  test("T2.2: rapid taps and late speech cannot change the first answer during checking or reveal", async ({
     page,
   }) => {
     const harness = await installComprehensionHarness(page, {
       holdAnswers: true,
     });
-
-    // Wait for initial SpeechRecognition instance so rapid spoken repeat below exercises the active bridge
     await harness.waitForListening({ minInstances: 1, waitAfterTtsMs: 0 });
-
     const choiceA = choiceButtonByLetter(page, "A");
     const choiceB = choiceButtonByLetter(page, "B");
-
-    // Step 1: Wrong selection A -> A red, B green
     await choiceA.click();
     await harness.waitForPendingAnswer();
+    await assertChoiceStateAndColor(choiceA, "checking");
+    await expect(choiceB).toBeDisabled();
+    await choiceB.click({ force: true });
+    await harness.speech.say("B");
+    expect(harness.pendingAnswerCount()).toBe(1);
     harness.releasePendingAnswer();
-
     await assertChoiceStateAndColor(choiceA, "wrong");
     await assertChoiceStateAndColor(choiceB, "correct");
-    await expect(choiceB).toBeEnabled();
-
-    // Step 2: Tap green-highlighted choice B, then attempt double-tap + spoken repeat while in-flight
-    await choiceB.click();
-    await harness.waitForPendingAnswer();
-    await assertChoiceStateAndColor(choiceB, "checking");
-
+    await expect(choiceB).toBeDisabled();
     await choiceB.click({ force: true });
-    await page.evaluate(() => {
-      const bridge = (
-        window as unknown as {
-          __quizSpeech?: { say: (t: string) => void };
-        }
-      ).__quizSpeech;
-      bridge?.say("B");
-    });
-    await page.waitForTimeout(200);
-
-    // Only 1 request for A (completed) -> total recorded answerRequests is 1; B is the single pending request
-    expect(harness.answerRequests).toHaveLength(1);
-    expect(harness.pendingAnswerCount()).toBe(1);
-
-    harness.releasePendingAnswer();
+    await harness.speech.say("đáp án B");
     await expect(page.getByText("Câu 2/3")).toBeVisible();
-    expect(harness.answerRequests).toHaveLength(2);
-    expect(harness.answerRequests[1]).toMatchObject({
-      answer: "Ông mặt trời to tròn",
-      isCorrect: true,
+    expect(harness.pendingAnswerCount()).toBe(0);
+    expect(harness.answerRequests).toHaveLength(1);
+    expect(harness.answerRequests[0]).toMatchObject({
+      answer: "Một chú chim nhỏ",
+      isCorrect: false,
     });
   });
 
-  test("T2.3: Mic lifecycle recovers across pause/resume, onerror('no-speech'), >=6 onend() cycles, visibilitychange, and wrong-touch retry", async ({
+  test("T2.3: Mic lifecycle recovers across pause/resume, onerror('no-speech'), >=6 onend() cycles, visibilitychange, and stops after a wrong touch", async ({
     page,
   }) => {
     const harness = await installComprehensionHarness(page);
@@ -518,7 +426,7 @@ test.describe("Tier 2 — Boundary & Corner Cases (Guards, Double-Tap, Recovery 
       await expect(page.getByText("Câu 3/3")).toBeVisible();
     });
 
-    await test.step("Q3: Wrong touch attempt + story_hint preserves/restores voice listening for spoken retry", async () => {
+    await test.step("Q3: a wrong tap reveals the answer and completes the quiz", async () => {
       await harness.waitForListening({ minInstances: countBeforeQ3 + 1 });
 
       const countBeforeTouchWrong = await harness.speech.count();
@@ -529,10 +437,8 @@ test.describe("Tier 2 — Boundary & Corner Cases (Guards, Double-Tap, Recovery 
         "correct",
       );
 
-      await harness.waitForListening({
-        minInstances: countBeforeTouchWrong + 1,
-      });
-      await harness.speech.say("Những bông hoa hồng");
+      expect(await harness.speech.count()).toBe(countBeforeTouchWrong);
+      await expect(choiceButtonByLetter(page, "C")).toBeDisabled();
       await expect(
         page.getByRole("heading", {
           name: /Buổi đọc đã hoàn thành|Đã lưu tiến độ đọc/i,
@@ -623,7 +529,7 @@ test.describe("Tier 2 — Boundary & Corner Cases (Guards, Double-Tap, Recovery 
 });
 
 test.describe("Tier 3 — Cross-Feature Combinations (Voice Settings, Replay, Multi-Alternative & Self-Correction)", () => {
-  test("T3.1: Voice settings dialog + audio replay + yellow checking + red/green feedback + spoken retry to advance", async ({
+  test("T3.1: Voice settings dialog + audio replay + yellow checking + red/green feedback + automatic advance", async ({
     page,
   }) => {
     const harness = await installComprehensionHarness(page, {
@@ -666,7 +572,7 @@ test.describe("Tier 3 — Cross-Feature Combinations (Voice Settings, Replay, Mu
       await harness.waitForListening({ minInstances: countBeforeReplay + 1 });
     });
 
-    await test.step("Spoken wrong letter -> yellow -> red/green -> spoken retry 'mặt trời' -> green -> Q2", async () => {
+    await test.step("Spoken wrong letter -> yellow -> red/green -> Q2", async () => {
       const countBeforeWrong = await harness.speech.count();
       await harness.speech.say("đáp án A");
       await assertChoiceStateAndColor(
@@ -681,15 +587,8 @@ test.describe("Tier 3 — Cross-Feature Combinations (Voice Settings, Replay, Mu
         "correct",
       );
 
-      await harness.waitForListening({ minInstances: countBeforeWrong + 1 });
-      await harness.speech.say("mặt trời");
-      await assertChoiceStateAndColor(
-        choiceButtonByLetter(page, "B"),
-        "checking",
-      );
-      await harness.waitForPendingAnswer();
-      harness.releasePendingAnswer();
-
+      expect(await harness.speech.count()).toBe(countBeforeWrong);
+      await expect(choiceButtonByLetter(page, "B")).toBeDisabled();
       await expect(page.getByText("Câu 2/3")).toBeVisible();
     });
   });
@@ -778,7 +677,7 @@ test.describe("Tier 4 — Real-World End-to-End Session & Visual Evidence Captur
     });
 
     let countBeforeQ2 = 0;
-    await test.step("Q1 wrong tap -> yellow checking -> red+green wrong screenshots -> tap green to advance", async () => {
+    await test.step("Q1 wrong tap -> yellow checking -> red+green wrong screenshots -> auto-advance", async () => {
       const choiceA = choiceButtonByLetter(page, "A");
       const choiceB = choiceButtonByLetter(page, "B");
 
@@ -793,16 +692,8 @@ test.describe("Tier 4 — Real-World End-to-End Session & Visual Evidence Captur
       await assertNoHorizontalOverflow(page);
       await saveEvidenceScreenshot(page, testInfo, "03-red-green-wrong");
 
-      harness.setHoldTts(true);
-      await choiceB.click();
-      await harness.waitForPendingAnswer();
-      harness.releasePendingAnswer();
-      await assertChoiceStateAndColor(choiceB, "correct");
-      await saveEvidenceScreenshot(page, testInfo, "04-green-correct");
-
+      await expect(choiceB).toBeDisabled();
       countBeforeQ2 = await harness.speech.count();
-      harness.setHoldTts(false);
-      harness.releasePendingTts();
       await expect(page.getByText("Câu 2/3")).toBeVisible();
     });
 
@@ -813,6 +704,11 @@ test.describe("Tier 4 — Real-World End-to-End Session & Visual Evidence Captur
       await harness.waitForPendingAnswer();
       countBeforeQ3 = await harness.speech.count();
       harness.releasePendingAnswer();
+      await assertChoiceStateAndColor(
+        choiceButtonByLetter(page, "A"),
+        "correct",
+      );
+      await saveEvidenceScreenshot(page, testInfo, "04-green-correct");
       await expect(page.getByText("Câu 3/3")).toBeVisible();
     });
 
@@ -828,10 +724,6 @@ test.describe("Tier 4 — Real-World End-to-End Session & Visual Evidence Captur
         "correct",
       );
 
-      const finishBtn = page.getByRole("button", { name: /Hoàn thành/i });
-      if (await finishBtn.isVisible()) {
-        await finishBtn.click();
-      }
       harness.setHoldTts(false);
       harness.releasePendingTts();
 
@@ -842,6 +734,9 @@ test.describe("Tier 4 — Real-World End-to-End Session & Visual Evidence Captur
       ).toBeVisible({ timeout: 15_000 });
       await assertNoHorizontalOverflow(page);
       await saveEvidenceScreenshot(page, testInfo, "05-completed");
+      expect(
+        harness.answerRequests.map((request) => request.isCorrect),
+      ).toEqual([false, true, true]);
 
       expect(harness.apiState.unexpected).toEqual([]);
       expect(harness.pageErrors).toEqual([]);

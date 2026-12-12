@@ -148,6 +148,12 @@ class QuizRecognition {
 const lastRec = () =>
   QuizRecognition.instances[QuizRecognition.instances.length - 1];
 
+async function tick(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
 let previousRecognition: PropertyDescriptor | undefined;
 
 beforeEach(() => {
@@ -250,6 +256,7 @@ describe("comprehension voice matcher (G24)", () => {
 
 describe("hands-free voice comprehension quiz flow (G24)", () => {
   it("completes 3 questions with 0 clicks: reads question & A/B/C, blocks echo, accepts voice A/B/C & content, auto-advances", async () => {
+    vi.useFakeTimers();
     let now = 1_000;
     vi.spyOn(performance, "now").mockImplementation(() => now);
 
@@ -300,8 +307,9 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       />,
     );
 
-    // Q1: Reads question + A, B, C + asks "Bé chọn đáp án nào?", then opens mic
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(1));
+    // Wait for the question and all three choices before answering.
+    await tick(0);
+    expect(QuizRecognition.instances).toHaveLength(1);
     expect(speechPlayerMock.play.mock.calls.map(([t]) => t)).toEqual([
       "Bạn nào thích ăn cá?",
       "Đáp án A: Con mèo",
@@ -318,9 +326,14 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     now += 2_000;
     act(() => lastRec().say("đáp án A"));
 
-    // Auto-advances to Q2 and opens mic #2 without any button click
-    await screen.findByText("Bé đi đâu buổi sáng?");
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(2));
+    await tick(2_000);
+    expect(screen.getByRole("button", { name: /Con mèo/ })).toHaveAttribute(
+      "data-choice-state",
+      "correct",
+    );
+    await tick(2_000);
+    expect(screen.getByText("Bé đi đâu buổi sáng?")).toBeInTheDocument();
+    expect(QuizRecognition.instances).toHaveLength(2);
     expect(submitAnswer).toHaveBeenCalledWith(
       TEST_SESSION_ID,
       q1.question.id,
@@ -331,9 +344,9 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     now += 2_000;
     act(() => lastRec().say("con chọn bê"));
 
-    // Auto-advances to Q3 and opens mic #3 with 0 clicks
-    await screen.findByText("Ai nấu cơm cho bé?");
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(3));
+    await tick(4_000);
+    expect(screen.getByText("Ai nấu cơm cho bé?")).toBeInTheDocument();
+    expect(QuizRecognition.instances).toHaveLength(3);
     expect(submitAnswer).toHaveBeenCalledWith(
       TEST_SESSION_ID,
       q2.question.id,
@@ -343,8 +356,8 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     // Q3: Child answers by speaking the choice content "Mẹ của bé"
     now += 2_000;
     act(() => lastRec().say("Mẹ của bé"));
-
-    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+    await tick(4_000);
+    expect(onComplete).toHaveBeenCalledOnce();
     expect(submitAnswer).toHaveBeenCalledTimes(3);
   });
 
@@ -481,7 +494,8 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     );
   });
 
-  it("fences late Q1 STT results out of Q2, adapts Thầy persona, speaks story_hint on wrong choice, and prevents double-submit", async () => {
+  it("reveals a spoken miss once and fences late Q1 speech out of Q2", async () => {
+    vi.useFakeTimers();
     let now = 1_000;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     lockSessionVoice(TEST_SESSION_ID, {
@@ -504,25 +518,15 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       .mockResolvedValueOnce(q1)
       .mockResolvedValueOnce(q2);
 
-    let resolveManual!: (val: unknown) => void;
-    const submitAnswer = vi
-      .fn()
-      .mockResolvedValueOnce({
-        answer_id: "ans-wrong",
-        question_id: q1.question.id,
-        submitted_answer: "Bạn Lan",
-        is_correct: false,
-        score: 0,
-        feedback_code: "TRY_AGAIN",
-        story_hint:
-          "Con nhớ lại chi tiết: “Tan học, trời đổ mưa. Mi che ô cho…” nhé!",
-      })
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveManual = resolve;
-          }),
-      );
+    const submitAnswer = vi.fn().mockResolvedValue({
+      answer_id: "ans-wrong",
+      question_id: q1.question.id,
+      submitted_answer: "Bạn Lan",
+      is_correct: false,
+      score: 0,
+      feedback_code: "TRY_AGAIN",
+      correct_answer: "Bạn An",
+    });
     servicesHook.mockReturnValue({
       comprehensionService: { getQuestion, submitAnswer },
     } as unknown as ReadingServices);
@@ -535,7 +539,8 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       />,
     );
 
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(1));
+    await tick(0);
+    expect(QuizRecognition.instances).toHaveLength(1);
     const q1Rec = lastRec();
     // Male voice selected: story choices ("Đáp án C: Cô giáo") MUST stay verbatim
     // (P1-10: never rewrite story characters into "Thầy"), while teacher prompts have zero "Cô".
@@ -550,39 +555,32 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       /(^|[^\p{L}])Cô(?=$|[^\p{L}])/u,
     );
 
-    // Wrong voice choice records exact choice first, speaks story_hint, and re-opens mic
     now += 2_000;
     act(() => q1Rec.say("Bạn Lan"));
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(2));
-    expect(submitAnswer).toHaveBeenCalledWith(
+    await tick(1_999);
+    expect(screen.getByRole("button", { name: /Bạn Lan/ })).toHaveAttribute(
+      "data-choice-state",
+      "checking",
+    );
+    expect(q1Rec.stopped).toBe(true);
+    await tick(1);
+    const btnB = screen.getByRole("button", { name: /Bạn An/ });
+    expect(btnB).toHaveAttribute("data-choice-state", "correct");
+    expect(btnB).toBeDisabled();
+    expect(speechPlayerMock.play).toHaveBeenLastCalledWith(
+      expect.stringContaining("Bạn An"),
+      { coaching: true },
+    );
+    fireEvent.click(btnB);
+    act(() => q1Rec.say("con chọn B"));
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
       TEST_SESSION_ID,
       q1.question.id,
       "Bạn Lan",
     );
-    expect(
-      screen.getByText(/Tan học, trời đổ mưa\. Mi che ô cho/),
-    ).toBeInTheDocument();
-
-    // Simultaneous click + STT does not double-submit
-    const btnB = screen.getByRole("button", { name: /Bạn An/ });
-    fireEvent.click(btnB);
-    act(() => lastRec().say("con chọn B"));
-    expect(submitAnswer).toHaveBeenCalledTimes(2);
-
-    await act(async () => {
-      resolveManual({
-        answer_id: "ans-right",
-        question_id: q1.question.id,
-        submitted_answer: "Bạn An",
-        is_correct: true,
-        score: 1,
-        feedback_code: "CORRECT",
-      });
-    });
-
-    // Auto-praises and advances to Q2 cleanly
-    await screen.findByText("Trời hôm đó thế nào?");
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(3));
+    await tick(2_000);
+    expect(screen.getByText("Trời hôm đó thế nào?")).toBeInTheDocument();
+    expect(QuizRecognition.instances).toHaveLength(2);
 
     // Late result carrying Q1's pageId or stale epoch must NOT affect Q2
     now += 2_000;
@@ -592,7 +590,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
         sessionId: TEST_SESSION_ID,
       }),
     );
-    expect(submitAnswer).toHaveBeenCalledTimes(2);
+    expect(submitAnswer).toHaveBeenCalledTimes(1);
   });
 
   it("guarantees single submit on rapid clicks and duplicate STT final results", async () => {
@@ -661,79 +659,54 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     expect(submitAnswer).toHaveBeenCalledTimes(1);
   });
 
-  it("speaks story_hint aloud on manual wrong tap and supports barge-in when tapping another choice (Mũi D P1)", async () => {
+  it("finishes after a wrong tap even if spoken feedback never finishes", async () => {
+    vi.useFakeTimers();
     const q1 = makeQuizQuestion(1, 1, "Mi cầm gì che mưa?", [
       "Chiếc ô",
       "Quả táo",
       "Quyển sách",
     ]);
-    let resolveHintPlay: () => void = () => undefined;
-    const submitAnswer = vi
-      .fn()
-      .mockResolvedValueOnce({
-        answer_id: "ans-wrong-tap",
-        question_id: q1.question.id,
-        submitted_answer: "Quả táo",
-        is_correct: false,
-        score: 0,
-        feedback_code: "TRY_AGAIN",
-        story_hint: "Trong bài có câu: Mi cầm … che mưa cho bạn.",
-      })
-      .mockResolvedValueOnce({
-        answer_id: "ans-right-tap",
-        question_id: q1.question.id,
-        submitted_answer: "Chiếc ô",
-        is_correct: true,
-        score: 1,
-        feedback_code: "CORRECT",
-      });
-
+    const submitAnswer = vi.fn().mockResolvedValue({
+      answer_id: "ans-wrong-tap",
+      question_id: q1.question.id,
+      submitted_answer: "Quả táo",
+      is_correct: false,
+      score: 0,
+      feedback_code: "TRY_AGAIN",
+      correct_answer: "Chiếc ô",
+    });
     servicesHook.mockReturnValue({
       comprehensionService: {
-        getQuestion: vi.fn().mockResolvedValueOnce(q1),
+        getQuestion: vi.fn().mockResolvedValue(q1),
         submitAnswer,
       },
     } as unknown as ReadingServices);
-
+    const onComplete = vi.fn();
     render(
       <ComprehensionQuestion
         child={childFixture}
-        onComplete={vi.fn()}
+        onComplete={onComplete}
         sessionId={TEST_SESSION_ID}
       />,
     );
-
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(1));
-    speechPlayerMock.play.mockClear();
-    speechPlayerMock.stop.mockClear();
+    await tick(0);
     speechPlayerMock.play.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveHintPlay = resolve;
-        }),
+      () => new Promise<void>(() => {}),
     );
-
-    // Manual tap on wrong choice "Quả táo" -> must read story_hint aloud
     fireEvent.click(screen.getByRole("button", { name: /Quả táo/ }));
-    await waitFor(() =>
-      expect(speechPlayerMock.play).toHaveBeenCalledWith(
-        expect.stringContaining("Mi cầm … che mưa cho bạn"),
-        { coaching: true },
-      ),
+    await tick(2_000);
+    expect(speechPlayerMock.play).toHaveBeenLastCalledWith(
+      expect.stringContaining("Chiếc ô"),
+      { coaching: true },
     );
-
-    // Barge-in: child taps correct choice "Chiếc ô" while hint audio is still playing
-    fireEvent.click(screen.getByRole("button", { name: /Chiếc ô/ }));
-    expect(speechPlayerMock.stop).toHaveBeenCalled();
-    act(() => resolveHintPlay());
-
-    await waitFor(() =>
-      expect(submitAnswer).toHaveBeenCalledWith(
-        TEST_SESSION_ID,
-        q1.question.id,
-        "Chiếc ô",
-      ),
-    );
+    const correct = screen.getByRole("button", { name: /Chiếc ô/ });
+    expect(correct).toBeDisabled();
+    fireEvent.click(correct);
+    await tick(2_000);
+    expect(onComplete).not.toHaveBeenCalled();
+    await tick(4_000);
+    expect(submitAnswer).toHaveBeenCalledOnce();
+    expect(onComplete).toHaveBeenCalledOnce();
   });
 
   it("dispatches question prompt before prefetching choices B/C and aborts in-flight prefetch on barge-in", async () => {
@@ -866,7 +839,8 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     }
   });
 
-  it("AUTO-QUIZ-03: walks 3-step anti-stuck ladder (hint -> eliminate -> explain & auto-advance), supports 'bỏ qua câu này', and recovers from API 500 without duplicate submits", async () => {
+  it("recovers from load and grading errors, then saves a voice skip for just the last question", async () => {
+    vi.useFakeTimers();
     let now = 1_000;
     vi.spyOn(performance, "now").mockImplementation(() => now);
 
@@ -888,7 +862,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       .mockResolvedValueOnce(q2);
     const submitAnswer = vi
       .fn()
-      // Q1 wrong #1 -> story_hint
+      .mockRejectedValueOnce(new Error("HTTP 500"))
       .mockResolvedValueOnce({
         answer_id: "w1",
         question_id: q1.question.id,
@@ -896,31 +870,11 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
         is_correct: false,
         score: 0,
         feedback_code: "TRY_AGAIN",
-        story_hint: "Con mèo thích ăn cá rán.",
-      })
-      // Q1 wrong #2 -> eliminates wrong choices
-      .mockResolvedValueOnce({
-        answer_id: "w2",
-        question_id: q1.question.id,
-        submitted_answer: "Con gà",
-        is_correct: false,
-        score: 0,
-        feedback_code: "TRY_AGAIN",
-        story_hint: "Con mèo thích ăn cá rán.",
-      })
-      // Q1 wrong #3 -> explains answer and auto-advances to Q2
-      .mockResolvedValueOnce({
-        answer_id: "w3",
-        question_id: q1.question.id,
-        submitted_answer: "Con vịt",
-        is_correct: false,
-        score: 0,
-        feedback_code: "TRY_AGAIN",
-        story_hint: "Con mèo thích ăn cá rán.",
+        correct_answer: "Con mèo",
       });
-
+    const skipQuestion = vi.fn().mockResolvedValue(undefined);
     servicesHook.mockReturnValue({
-      comprehensionService: { getQuestion, submitAnswer },
+      comprehensionService: { getQuestion, submitAnswer, skipQuestion },
     } as unknown as ReadingServices);
 
     const onComplete = vi.fn();
@@ -932,43 +886,30 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       />,
     );
 
-    // API 500 on getQuestion -> shows retry button -> recovers cleanly
-    const retryBtn = await screen.findByRole("button", { name: /Thử lại/ });
-    fireEvent.click(retryBtn);
-
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(1));
-
-    // Wrong #1 -> story_hint
+    await tick(0);
+    fireEvent.click(screen.getByRole("button", { name: /Thử lại/ }));
+    await tick(0);
+    expect(QuizRecognition.instances).toHaveLength(1);
     now += 2_000;
     act(() => lastRec().say("Con vịt"));
-    await waitFor(() => expect(submitAnswer).toHaveBeenCalledTimes(1));
-    expect(screen.getByText(/Con mèo thích ăn cá rán/)).toBeInTheDocument();
-
-    // Wrong #2 -> eliminates wrong choices ("Con vịt" and "Con gà" marked data-eliminated-choice)
+    await tick(0);
+    expect(screen.getByRole("button", { name: /Con vịt/ })).toBeEnabled();
+    expect(screen.getByText(/chưa lưu được/)).toBeInTheDocument();
+    expect(QuizRecognition.instances).toHaveLength(2);
     now += 2_000;
-    act(() => lastRec().say("Con gà"));
-    await waitFor(() => expect(submitAnswer).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole("button", { name: /Con vịt/ })).toHaveAttribute(
-      "data-eliminated-choice",
-      "true",
-    );
-    expect(screen.getByRole("button", { name: /Con gà/ })).toHaveAttribute(
-      "data-eliminated-choice",
-      "true",
-    );
-
-    // Wrong #3 -> step 3 explains & auto-advances to Q2
-    now += 2_000;
-    act(() => lastRec().say("đáp án B"));
-    await waitFor(() => expect(submitAnswer).toHaveBeenCalledTimes(3));
-    await screen.findByText("Bé đi đâu buổi sáng?");
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(4));
-
-    // On Q2: child says "bỏ qua câu này" -> advances & completes quiz without calling submitAnswer
+    act(() => lastRec().say("Con vịt"));
+    await tick(4_000);
+    expect(screen.getByText("Bé đi đâu buổi sáng?")).toBeInTheDocument();
+    expect(QuizRecognition.instances).toHaveLength(3);
     now += 2_000;
     act(() => lastRec().say("bỏ qua câu này"));
-    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
-    expect(submitAnswer).toHaveBeenCalledTimes(3);
+    await tick(0);
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(skipQuestion).toHaveBeenCalledExactlyOnceWith(
+      TEST_SESSION_ID,
+      q2.question.id,
+    );
+    expect(submitAnswer).toHaveBeenCalledTimes(2);
   });
 
   it("configures maxAlternatives=3, rescues noisy alt[0] via alt[1], and shows yellow checking preview during 850ms bare-letter settle", async () => {
@@ -1045,6 +986,7 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       q1.question.id,
       "Ông mặt trời to tròn",
     );
+    await tick(4_000);
     expect(QuizRecognition.instances).toHaveLength(2);
 
     // Bare "B" shows immediate yellow checking preview with 0 submissions, then retracts cleanly on "à không, con chọn A"
@@ -1073,36 +1015,24 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     );
   });
 
-  it("recovers mic across >=6 no-speech/onend cycles, visibilitychange hidden->visible, and wrong-touch story_hint retry", async () => {
-    let now = 1_000;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
+  it("recovers the mic after silence and backgrounding, then keeps it off after a miss", async () => {
+    vi.useFakeTimers();
 
     const q1 = makeQuizQuestion(1, 1, "Bé Thỏ hái gì tặng mẹ?", [
       "Quả táo đỏ",
       "Chiếc lá vàng",
       "Những bông hoa hồng",
     ]);
-    const submitAnswer = vi
-      .fn()
-      .mockResolvedValueOnce({
-        answer_id: "ans-wrong-touch",
-        question_id: q1.question.id,
-        submitted_answer: "Quả táo đỏ",
-        is_correct: false,
-        score: 0,
-        feedback_code: "TRY_AGAIN",
-        story_hint: "Ở góc vườn đầy nắng có những bông hoa hồng thơm ngát.",
-        correct_answer: "Những bông hoa hồng",
-      })
-      .mockResolvedValueOnce({
-        answer_id: "ans-right-voice",
-        question_id: q1.question.id,
-        submitted_answer: "Những bông hoa hồng",
-        is_correct: true,
-        score: 1,
-        feedback_code: "CORRECT",
-        correct_answer: "Những bông hoa hồng",
-      });
+    const submitAnswer = vi.fn().mockResolvedValueOnce({
+      answer_id: "ans-wrong-touch",
+      question_id: q1.question.id,
+      submitted_answer: "Quả táo đỏ",
+      is_correct: false,
+      score: 0,
+      feedback_code: "TRY_AGAIN",
+      story_hint: "Ở góc vườn đầy nắng có những bông hoa hồng thơm ngát.",
+      correct_answer: "Những bông hoa hồng",
+    });
     servicesHook.mockReturnValue({
       comprehensionService: {
         getQuestion: vi.fn().mockResolvedValueOnce(q1),
@@ -1119,7 +1049,8 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
       />,
     );
 
-    await waitFor(() => expect(QuizRecognition.instances).toHaveLength(1));
+    await tick(0);
+    expect(QuizRecognition.instances).toHaveLength(1);
     const pauseBtn = screen.getByRole("button", { name: /Tạm dừng nghe/i });
     expect(pauseBtn).toHaveAttribute("aria-pressed", "false");
 
@@ -1152,32 +1083,28 @@ describe("hands-free voice comprehension quiz flow (G24)", () => {
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await waitFor(() =>
-      expect(QuizRecognition.instances.length).toBe(countBeforeHide + 1),
-    );
+    await tick(0);
+    expect(QuizRecognition.instances.length).toBe(countBeforeHide + 1);
 
-    // Wrong touch + story_hint restores voice listening so spoken retry completes question
     const countBeforeTouch = QuizRecognition.instances.length;
     fireEvent.click(screen.getByRole("button", { name: /Quả táo đỏ/ }));
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: /Quả táo đỏ/ }),
-      ).toHaveAttribute("data-choice-state", "wrong"),
+    await tick(2_000);
+    expect(screen.getByRole("button", { name: /Quả táo đỏ/ })).toHaveAttribute(
+      "data-choice-state",
+      "wrong",
     );
     expect(
       screen.getByRole("button", { name: /Những bông hoa hồng/ }),
     ).toHaveAttribute("data-choice-state", "correct");
-    await waitFor(() =>
-      expect(QuizRecognition.instances.length).toBe(countBeforeTouch + 1),
-    );
-
-    now += 2_000;
+    expect(lastRec().stopped).toBe(true);
     act(() => lastRec().say("hoa hồng"));
-    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
-    expect(submitAnswer).toHaveBeenLastCalledWith(
+    await tick(2_000);
+    expect(QuizRecognition.instances).toHaveLength(countBeforeTouch);
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith(
       TEST_SESSION_ID,
       q1.question.id,
-      "Những bông hoa hồng",
+      "Quả táo đỏ",
     );
   });
 });

@@ -120,18 +120,21 @@ test.describe("Group 4 responsive reading session mock", () => {
     ).toBeVisible();
   });
 
-  test("question withholds expected answer and supports retry then correct", async ({
+  test("question withholds the answer until submission and advances after a miss", async ({
     page,
   }) => {
     await page.goto(`${sessionRoute}?state=question`);
     await expect(
-      page.getByRole("heading", { name: "Mình cùng trả lời nhé!" }),
+      page.getByRole("heading", { name: "Mình cùng trả lời nhé" }),
     ).toBeVisible();
     await expect(page.locator("body")).not.toContainText("expected_answer");
     await page.getByRole("button", { name: /A Trên bàn/ }).click();
-    await expect(page.getByText("Gần đúng rồi, thử lại nhé.")).toBeVisible();
-    await page.getByRole("button", { name: /B Bên cửa sổ/ }).click();
-    await expect(page.getByText("Đúng rồi! Bé nhớ rất tốt.")).toBeVisible();
+    const right = page.getByRole("button", { name: /B Bên cửa sổ/ });
+    await expect(right).toHaveAttribute("data-choice-state", "correct");
+    await expect(right).toBeDisabled();
+    await expect(
+      page.getByRole("heading", { name: "Mình cùng trả lời nhé" }),
+    ).toBeHidden();
   });
 
   test("finish is guarded and complete returns to the catalog", async ({

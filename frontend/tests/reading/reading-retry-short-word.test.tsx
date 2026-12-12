@@ -226,6 +226,7 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
         removeAvatar: vi.fn(),
       },
       comprehensionService: {
+        skipQuestion: vi.fn().mockResolvedValue(undefined),
         getQuestion: vi.fn().mockRejectedValue(new Error("none")),
         submitAnswer: vi.fn(),
       },
@@ -640,10 +641,16 @@ describe("ReadingScreen short-word 'có' retry state synchronization", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Bé có thể thử lại",
     );
+    expect(
+      screen.getByRole("button", { name: "Bỏ qua và xem kết quả" }),
+    ).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Thử lại" }));
     expect(
       await screen.findByText(/Chưa đủ nội dung đã đọc/),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Bỏ qua và xem kết quả" }),
+    ).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Thử lại" }));
     expect(await screen.findByText("Bé có một bông ____.")).toBeInTheDocument();
     expect(services.readingService.finish).toHaveBeenCalledOnce();

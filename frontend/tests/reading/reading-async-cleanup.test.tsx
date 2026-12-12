@@ -203,6 +203,7 @@ function createReadingFixtures() {
         .mockRejectedValue(new Error("Unused test write")),
     },
     comprehensionService: {
+      skipQuestion: vi.fn().mockResolvedValue(undefined),
       getQuestion: vi
         .fn<ReadingServices["comprehensionService"]["getQuestion"]>()
         .mockResolvedValue({

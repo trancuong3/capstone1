@@ -77,6 +77,10 @@ def _skipped(answer: ComprehensionAnswer) -> bool:
     return answer.IsCorrect is None and answer.Answer == SKIPPED_ANSWER
 
 
+def _completed(answer: ComprehensionAnswer) -> bool:
+    return answer.IsCorrect is not None or _skipped(answer)
+
+
 class TutorQuestionService:
     """Business rules for AI-generated comprehension questions.
 
@@ -320,8 +324,7 @@ class TutorQuestionService:
 
         questions = await self._tutor_questions(session_id)
         answers = await self.repository.answers([q.Id for q in questions])
-        completed_ids = {answer.QuestionId for answer in answers if answer.IsCorrect or _skipped(answer)}
-        answered_ids = {answer.QuestionId for answer in answers}
+        completed_ids = {answer.QuestionId for answer in answers if _completed(answer)}
         total = len(questions)
 
         for index, question in enumerate(questions):
@@ -329,7 +332,7 @@ class TutorQuestionService:
                 continue
             choices = _stored_choices(question) or []
             return TutorNextQuestionRead(
-                question=self._to_read(question, question.Id in answered_ids),
+                question=self._to_read(question, answered=False),
                 choices=[
                     TutorChoiceRead(id=_CHOICE_IDS[i], label=text, value=text)
                     for i, text in enumerate(choices)
@@ -462,14 +465,31 @@ class TutorQuestionService:
         questions = await self._tutor_questions(session_id)
         for question in questions:
             await self.repository.question_for_update(session_id, question.Id)
-        answers = await self.repository.answers([q.Id for q in questions])
-        completed = {a.QuestionId for a in answers if a.IsCorrect or _skipped(a)}
-        for question in questions:
-            if question.Id not in completed:
+        await self._skip_unanswered([q.Id for q in questions])
+
+    async def _skip_unanswered(self, question_ids: list[UUID]) -> None:
+        # The caller holds the same question locks as submit_answer.
+        answers = await self.repository.answers(question_ids)
+        completed = {a.QuestionId for a in answers if _completed(a)}
+        for question_id in question_ids:
+            if question_id not in completed:
                 self.repository.add_answer(ComprehensionAnswer(
-                    QuestionId=question.Id, Answer=SKIPPED_ANSWER, IsCorrect=None, Score=None,
+                    QuestionId=question_id, Answer=SKIPPED_ANSWER, IsCorrect=None, Score=None,
                 ))
         await self.repository.commit()
+
+    async def _locked_question(self, session_id: UUID, question_id: UUID) -> ComprehensionQuestion:
+        question = await self.repository.question_for_update(session_id, question_id)
+        if question is None or _stored_choices(question) is None:
+            await self.repository.release()
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Question not found")
+        return question
+
+    async def skip_question(self, session_id: UUID, question_id: UUID, actor_id: UUID) -> None:
+        if await self.repository.owned_session(session_id, actor_id) is None:
+            raise self._not_found()
+        question = await self._locked_question(session_id, question_id)
+        await self._skip_unanswered([question.Id])
 
     async def submit_answer(
         self, session_id: UUID, question_id: UUID, actor_id: UUID, answer: str
@@ -477,10 +497,7 @@ class TutorQuestionService:
         session = await self.repository.owned_session(session_id, actor_id)
         if session is None:
             raise self._not_found()
-        question = await self.repository.question_for_update(session_id, question_id)
-        if question is None or _stored_choices(question) is None:
-            await self.repository.release()
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Question not found")
+        question = await self._locked_question(session_id, question_id)
 
         raw_expected = getattr(question, "ExpectedAnswer", None)
         expected_answer_val = (
@@ -493,41 +510,25 @@ class TutorQuestionService:
         if any(_skipped(item) for item in previous):
             await self.repository.release()
             raise HTTPException(status.HTTP_409_CONFLICT, "Question already skipped")
-        already_correct = next((item for item in previous if item.IsCorrect), None)
-        if already_correct is not None:
-            # Re-submitting or concurrent tap+STT after success must not create contradictory history.
-            # Build response before release() expires ORM attributes on AsyncSession.
+        # Revealing the answer closes the question. Replay the stored result
+        # on network retries or a second submission, even if the choice changed.
+        graded = next((item for item in reversed(previous) if item.IsCorrect is not None), None)
+        if graded is not None:
+            hint = None if graded.IsCorrect else await self._build_story_hint(question)
             response = TutorAnswerResultRead(
-                answer_id=already_correct.Id,
+                answer_id=graded.Id,
                 question_id=question.Id,
-                submitted_answer=already_correct.Answer,
-                is_correct=True,
-                score=1.0,
-                feedback_code="CORRECT",
-                story_hint=None,
-                correct_answer=expected_answer_val,
-            )
-            await self.repository.release()
-            return response
-
-        normalized_answer = normalize_text(answer)
-        if previous and normalize_text(previous[-1].Answer) == normalized_answer:
-            # Deduplicate concurrent tap+STT or network retries of the exact same attempt.
-            latest = previous[-1]
-            hint = None if latest.IsCorrect else await self._build_story_hint(question)
-            response = TutorAnswerResultRead(
-                answer_id=latest.Id,
-                question_id=question.Id,
-                submitted_answer=latest.Answer,
-                is_correct=bool(latest.IsCorrect),
-                score=float(latest.Score or 0.0),
-                feedback_code="CORRECT" if latest.IsCorrect else "TRY_AGAIN",
+                submitted_answer=graded.Answer,
+                is_correct=graded.IsCorrect,
+                score=float(graded.Score or 0.0),
+                feedback_code="CORRECT" if graded.IsCorrect else "TRY_AGAIN",
                 story_hint=hint,
                 correct_answer=expected_answer_val,
             )
             await self.repository.release()
             return response
 
+        normalized_answer = normalize_text(answer)
         accepted: set[str] = set()
         if expected_answer_val:
             accepted.add(normalize_text(expected_answer_val))

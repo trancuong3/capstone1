@@ -367,14 +367,11 @@
     "enableVoice": "啟用語音聆聽",
     "pauseVoice": "暫停聆聽",
     "correctPraise": "答對了！寶寶記憶力真好。",
-    "tryAgainHint": "差不多囉，再試一次吧。",
     "readingOptionsStatus": "老師正在為寶寶朗讀題目和選項…",
     "voicePromptStatus": "請寶寶說出答案 A、B、C，或點擊喜歡的選項。",
     "noRushHint": "不用急，讓寶寶想一下。",
     "finish": "已完成",
     "nextQuestion": "下一題",
-    "chosenCorrectFeedback": "你選擇了 {label}。{hint}",
-    "chosenWrongFeedback": "你選擇了 {label}。還不太對，回想一下文章中的細節再選一次吧！",
     "skipToReport": "略過並查看結果",
     "listeningBadge": "正在聆聽",
     "readingBadge": "正在朗讀",
@@ -384,7 +381,8 @@
     "choiceStateWrong": "還不太對",
     "heardTranscript": "你剛才說：「{transcript}」",
     "voiceHintChip": "點擊答案、說出 A、B、C，或朗讀選項內容",
-    "tapCorrectToContinue": "正確答案已用綠色標出。點擊或說出正確答案即可繼續！"
+    "skipQuestion": "略過這一題",
+    "correctAnswerFeedback": "正確答案是{answer}。"
   },
   "automation": {
     "sectionTitle": "閱讀時自動進行",

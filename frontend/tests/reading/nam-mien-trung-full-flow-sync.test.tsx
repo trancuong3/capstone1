@@ -295,7 +295,7 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
     expect(getEffectiveTeacherPersona().title).toBe("Cô giáo AI");
   });
 
-  it("syncs Nam Miền Trung @ 0.85x in ComprehensionQuestion and NEVER rewrites 'Cô Tấm' in choice label or story_hint", async () => {
+  it("syncs Nam Miền Trung @ 0.85x in ComprehensionQuestion and NEVER rewrites 'Cô Tấm' in choices or the revealed answer", async () => {
     vi.stubGlobal("SpeechRecognition", FakeQuizRecognition);
     let now = 2_000;
     vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -330,7 +330,7 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
       is_correct: false,
       score: 0,
       feedback_code: "TRY_AGAIN",
-      story_hint: "Trong truyện, Cô Tấm mới là người đánh rơi chiếc hài nhé!",
+      correct_answer: "Cô Tấm",
     });
 
     readingServicesHook.mockReturnValue({
@@ -357,25 +357,22 @@ describe("Nam Miền Trung (Thầy Quang Sơn, 0.85x) full-flow voice, speed & p
     expect(playCalls.map((c) => c.text)).toContain("Đáp án A: Cô Tấm");
     expect(playCalls.map((c) => c.text)).toContain("Đáp án B: Cô Cám");
 
-    // Voice wrong answer "Cô Cám" -> story_hint and label MUST preserve "Cô Cám" & "Cô Tấm" verbatim
     playCalls.length = 0;
     now += 2_000;
     act(() => FakeQuizRecognition.instances[0]!.say("Cô Cám"));
-
     await waitFor(() => expect(submitAnswer).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(playCalls.length).toBeGreaterThanOrEqual(1));
-    const spokenHint = playCalls[0]!.text;
-    expect(spokenHint).toContain("Cô Cám");
-    expect(spokenHint).toContain("Cô Tấm");
-    expect(spokenHint).not.toContain("Thầy Tấm");
-    expect(spokenHint).not.toContain("Thầy Cám");
-    expect(screen.getByText(/Cô Tấm mới là người/)).toBeInTheDocument();
-    expect(screen.queryByText(/Thầy Tấm/)).not.toBeInTheDocument();
-
-    // Click wrong answer -> StatusMessage must ALSO keep "Cô Tấm" verbatim
-    fireEvent.click(screen.getByRole("button", { name: /Cô Cám/ }));
-    await waitFor(() => expect(submitAnswer).toHaveBeenCalledTimes(2));
-    expect(screen.getByText(/Cô Tấm mới là người/)).toBeInTheDocument();
+    await waitFor(() => expect(playCalls.length).toBeGreaterThanOrEqual(1), {
+      timeout: 4_000,
+    });
+    expect(playCalls[0]!.text).toContain("Cô Tấm");
+    expect(playCalls[0]!.text).not.toContain("Thầy Tấm");
+    expect(playCalls[0]!.lockedVoiceId).toBe(NAM_MIEN_TRUNG_VOICE_ID);
+    expect(playCalls[0]!.lockedSpeed).toBe(NAM_MIEN_TRUNG_SPEED);
+    const right = screen.getByRole("button", { name: /Cô Tấm/ });
+    expect(right).toHaveAttribute("data-choice-state", "correct");
+    expect(right).toBeDisabled();
+    fireEvent.click(right);
+    expect(submitAnswer).toHaveBeenCalledOnce();
     expect(screen.queryByText(/Thầy Tấm/)).not.toBeInTheDocument();
   });
 

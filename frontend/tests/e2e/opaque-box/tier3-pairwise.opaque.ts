@@ -1392,7 +1392,7 @@ test.describe("Tier 3: Cross-Feature Pairwise Interactions (26 Pairs)", () => {
     }
   });
 
-  test("[T3-P17] F-07 x F-11: Finishing reading generates tutor questions (no ExpectedAnswer) & grades TRY_AGAIN -> CORRECT -> SessionComplete", async ({
+  test("[T3-P17] F-07 x F-11: Finishing reading generates tutor questions (no ExpectedAnswer) & advances after both wrong and right answers", async ({
     browser,
   }) => {
     const parent = await createRoleContext(browser, "parent", {
@@ -1437,25 +1437,19 @@ test.describe("Tier 3: Cross-Feature Pairwise Interactions (26 Pairs)", () => {
       ).toBeVisible();
       expect(leakedExpectedAnswer).toBe(false);
 
-      // Submit wrong answer first -> TRY_AGAIN hint
       await parent.page
         .getByRole("button", { name: "Một chiếc lá vàng" })
         .click();
-      await expect(
-        parent.page.getByText(/Gần đúng rồi|Bé đọc lại đoạn đầu/),
-      ).toBeVisible();
-
-      // Submit right answer -> CORRECT, advance & finish
-      await parent.page
-        .getByRole("button", { name: "Một giỏ dâu rừng đỏ mọng" })
-        .click();
-      await parent.page.getByRole("button", { name: "Câu tiếp theo" }).click();
+      const right = parent.page.getByRole("button", {
+        name: "Một giỏ dâu rừng đỏ mọng",
+      });
+      await expect(right).toHaveAttribute("data-choice-state", "correct");
+      await expect(right).toBeDisabled();
 
       await expect(
         parent.page.getByText("Từ nào chỉ ánh sáng dịu nhẹ?"),
       ).toBeVisible();
       await parent.page.getByRole("button", { name: "lấp lánh" }).click();
-      await parent.page.getByRole("button", { name: "Hoàn thành" }).click();
 
       await expect(
         parent.page.getByRole("heading", {

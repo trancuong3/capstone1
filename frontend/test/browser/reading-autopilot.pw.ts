@@ -103,9 +103,6 @@ async function installAutopilotSession(
   const quizSubmissions: Array<{ questionId: string; answer: string }> = [];
   const sttQueue = [...(options.sttResults ?? [])];
   let quizIndex = 0;
-  let wrongStreakForQ = 0;
-  let lastQuestionServedAt = 0;
-  let advancedForCurrentQ = false;
   const quizQuestions = [
     {
       id: "81000000-0000-4000-8000-000000000001",
@@ -486,17 +483,11 @@ async function installAutopilotSession(
         created: shouldQuiz,
       });
     }
+    if (path.endsWith(`/questions/${quizQuestions[quizIndex]?.id}/skip`)) {
+      quizIndex += 1;
+      return route.fulfill({ status: 204, headers: corsHeaders });
+    }
     if (path.endsWith("/questions/next")) {
-      if (
-        lastQuestionServedAt > 0 &&
-        !advancedForCurrentQ &&
-        Date.now() - lastQuestionServedAt > 800
-      ) {
-        quizIndex += 1;
-        wrongStreakForQ = 0;
-      }
-      advancedForCurrentQ = false;
-      lastQuestionServedAt = Date.now();
       const q = quizQuestions[quizIndex];
       if (!q) {
         return json(route, {
@@ -539,18 +530,7 @@ async function installAutopilotSession(
       const q = quizQuestions[quizIndex] ?? quizQuestions[0];
       const isCorrect = answer === q.correct;
       quizSubmissions.push({ questionId: q.id, answer });
-      if (isCorrect) {
-        quizIndex += 1;
-        wrongStreakForQ = 0;
-        advancedForCurrentQ = true;
-      } else {
-        wrongStreakForQ += 1;
-        if (wrongStreakForQ >= 3) {
-          quizIndex += 1;
-          wrongStreakForQ = 0;
-          advancedForCurrentQ = true;
-        }
-      }
+      quizIndex += 1;
       return json(route, {
         answer_id: "82000000-0000-4000-8000-000000000001",
         question_id: q.id,
@@ -558,6 +538,7 @@ async function installAutopilotSession(
         is_correct: isCorrect,
         score: isCorrect ? 1 : 0,
         feedback_code: isCorrect ? "CORRECT" : "TRY_AGAIN",
+        correct_answer: q.correct,
         story_hint: isCorrect ? null : q.story_hint,
       });
     }
@@ -2084,7 +2065,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     expect(harnessB.retryEvents[0].Status).toBe("UNCERTAIN");
   });
 
-  test("AUTO-QUIZ-01: wrong answer -> story_hint -> echo guard -> 850ms self-correction ('A' -> 'à không, B')", async ({
+  test("AUTO-QUIZ-01: wrong answer -> reveal -> echo guard -> 850ms self-correction ('A' -> 'à không, B')", async ({
     page,
   }) => {
     const harness = await installAutopilotSession(page, {
@@ -2103,16 +2084,17 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       )
       .toBeGreaterThanOrEqual(1);
 
-    // Wrong answer -> story_hint spoken & displayed
+    // A wrong answer reveals the right choice and closes the microphone.
     await page.waitForTimeout(1700);
     await page.evaluate(() => {
       (
         window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
       ).__autopilotSpeech.say("Con vịt");
     });
-    await expect(
-      page.getByText(/bạn mèo nhỏ rất thích ăn cá rán/i),
-    ).toBeVisible({ timeout: 10_000 });
+    const right = page.getByRole("button", { name: /Con mèo/ });
+    await expect(right).toHaveAttribute("data-choice-state", "correct");
+    await expect(right).toBeDisabled();
+    await expect(page.getByText("Bé đi đâu buổi sáng?")).toBeVisible();
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -2123,33 +2105,13 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       )
       .toBeGreaterThanOrEqual(2);
 
-    // Echo guard blocks immediate echo right after story_hint
+    // Echo from Q2's options must not submit a second answer.
     await page.evaluate(() => {
       (
         window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
-      ).__autopilotSpeech.say("Đáp án A: Con mèo");
+      ).__autopilotSpeech.say("Đáp án B: Đi học");
     });
     expect(harness.quizSubmissions).toHaveLength(1);
-
-    // Answer Q1 correctly after echo guard -> advances to Q2
-    await page.waitForTimeout(1700);
-    await page.evaluate(() => {
-      (
-        window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
-      ).__autopilotSpeech.say("đáp án A");
-    });
-    await expect(page.getByText("Bé đi đâu buổi sáng?")).toBeVisible({
-      timeout: 15_000,
-    });
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (
-            window as unknown as { __autopilotSpeech: { count: () => number } }
-          ).__autopilotSpeech.count(),
-        ),
-      )
-      .toBeGreaterThanOrEqual(3);
 
     // Q2: Bare "A" waits 850ms (must NOT submit at 400ms!), interim "à không" cancels, then "à không, B" submits "Đi học"
     await page.waitForTimeout(1700);
@@ -2159,7 +2121,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       ).__autopilotSpeech.say("A");
     });
     await page.waitForTimeout(400);
-    expect(harness.quizSubmissions).toHaveLength(2);
+    expect(harness.quizSubmissions).toHaveLength(1);
     await page.evaluate(() => {
       (
         window as unknown as {
@@ -2168,7 +2130,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       ).__autopilotSpeech.sayInterim("à không");
     });
     await page.waitForTimeout(550);
-    expect(harness.quizSubmissions).toHaveLength(2);
+    expect(harness.quizSubmissions).toHaveLength(1);
     await page.evaluate(() => {
       (
         window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
@@ -2235,7 +2197,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     });
   });
 
-  test("AUTO-QUIZ-03: 3-step anti-stuck ladder + 'bỏ qua câu này' + API 500 recovery without duplicate submits", async ({
+  test("AUTO-QUIZ-03: single attempt + 'bỏ qua câu này' + API 500 recovery without duplicate submits", async ({
     page,
   }) => {
     const harness = await installAutopilotSession(page, {
@@ -2261,55 +2223,23 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     await page.waitForTimeout(200);
     expect(harness.quizSubmissions).toHaveLength(0);
 
-    // Wrong #1 -> story_hint
-    await page.getByRole("button", { name: /Con vịt/ }).click();
-    await expect(
-      page.getByText(/bạn mèo nhỏ rất thích ăn cá rán/i),
-    ).toBeVisible({ timeout: 10_000 });
-
-    // Wrong #2 -> eliminates wrong choices
-    await page.getByRole("button", { name: /Con gà/ }).click();
-    await expect(page.getByRole("button", { name: /Con vịt/ })).toHaveAttribute(
-      "data-eliminated-choice",
-      "true",
-    );
-    await expect(page.getByRole("button", { name: /Con gà/ })).toHaveAttribute(
-      "data-eliminated-choice",
-      "true",
-    );
-
-    // Wrong #3 (tap replay, then voice wrong "Con vịt" for step 3!)
-    const replayCountBefore = await page.evaluate(() =>
-      (
-        window as unknown as { __autopilotSpeech: { count: () => number } }
-      ).__autopilotSpeech.count(),
-    );
-    await page.getByRole("button", { name: "Nghe lại", exact: true }).click();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (
-            window as unknown as { __autopilotSpeech: { count: () => number } }
-          ).__autopilotSpeech.count(),
-        ),
-      )
-      .toBeGreaterThan(replayCountBefore);
-    await page.waitForTimeout(1700);
     const q2CountBefore = await page.evaluate(() =>
       (
         window as unknown as { __autopilotSpeech: { count: () => number } }
       ).__autopilotSpeech.count(),
     );
-    await page.evaluate(() => {
-      (
-        window as unknown as { __autopilotSpeech: { say: (t: string) => void } }
-      ).__autopilotSpeech.say("Con vịt");
-    });
-
-    // Explains answer & auto-advances to Q2
-    await expect(page.getByText("Bé đi đâu buổi sáng?")).toBeVisible({
-      timeout: 15_000,
-    });
+    await page.getByRole("button", { name: /Con vịt/ }).click();
+    await expect(page.getByRole("button", { name: /Con vịt/ })).toHaveAttribute(
+      "data-choice-state",
+      "checking",
+    );
+    await expect(page.getByRole("button", { name: /Con mèo/ })).toHaveAttribute(
+      "data-choice-state",
+      "correct",
+    );
+    await expect(page.getByRole("button", { name: /Con mèo/ })).toBeDisabled();
+    await expect(page.getByText("Bé đi đâu buổi sáng?")).toBeVisible();
+    expect(harness.quizSubmissions).toHaveLength(1);
 
     // Q2: Voice "bỏ qua câu này" advances to Q3 without extra submission
     await expect

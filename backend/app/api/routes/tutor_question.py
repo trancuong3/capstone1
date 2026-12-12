@@ -51,7 +51,7 @@ async def next_question(
     ),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return the next question the child has not answered correctly."""
+    """Return the next question the child has not answered or skipped."""
     return await _service(db).next_question(session_id, actor_id)
 
 
@@ -65,6 +65,20 @@ async def skip_questions(
     db: AsyncSession = Depends(get_db),
 ):
     await _service(db).skip_remaining(session_id, actor_id)
+
+
+@router.post("/sessions/{session_id}/questions/{question_id}/skip", status_code=204)
+async def skip_question(
+    session_id: UUID,
+    question_id: UUID,
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("tutor_questions", default_max=120, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Skip one question without grading it or revealing its answer."""
+    await _service(db).skip_question(session_id, question_id, actor_id)
 
 
 @router.post(

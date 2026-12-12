@@ -209,6 +209,7 @@ function createReadingServices(
       removeAvatar: vi.fn(),
     },
     comprehensionService: {
+      skipQuestion: vi.fn().mockResolvedValue(undefined),
       getQuestion: vi.fn().mockResolvedValue({
         question: {
           id: "80000000-0000-4000-8000-000000000001",
@@ -410,15 +411,21 @@ describe("M2 Mobile Reading UI & E2E Regressions (F6-F9)", () => {
     });
     await user.click(wrongChoice);
 
-    await waitFor(() => {
-      expect(wrongChoice).toHaveAttribute("data-choice-state", "wrong");
-      expect(wrongChoice.className.split(" ")).toContain("border-rose-500");
-      expect(wrongChoice.className.split(" ")).not.toContain("border-primary");
-    });
+    await waitFor(
+      () => {
+        expect(wrongChoice).toHaveAttribute("data-choice-state", "wrong");
+        expect(wrongChoice.className.split(" ")).toContain("border-rose-500");
+        expect(wrongChoice.className.split(" ")).not.toContain(
+          "border-primary",
+        );
+      },
+      { timeout: 4_000 },
+    );
 
     servicesHook.mockReturnValue(
       createReadingServices({
         comprehensionService: {
+          skipQuestion: vi.fn().mockResolvedValue(undefined),
           getQuestion: vi.fn().mockRejectedValue(new Error("offline")),
           submitAnswer: vi.fn(),
         },
