@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
-import { BookPageContent } from "@/components/reading/book-page-content";
+import {
+  hasSavedWordPassage,
+  ReportPassage,
+} from "@/components/reports/report-passage";
 import { Skeleton } from "@/components/common/skeleton";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import {
@@ -44,7 +47,17 @@ function isHesitation(value: unknown): value is Hesitation {
   );
 }
 
-export function ReadingReport({ result, sessionId }: Props) {
+export function ReadingReport(props: Props) {
+  const { sessionId, result } = props;
+  return (
+    <ReadingReportContent
+      key={`${sessionId}:${result.page_id}:${result.page_revision_id}`}
+      {...props}
+    />
+  );
+}
+
+function ReadingReportContent({ result, sessionId }: Props) {
   const { formatNumber } = useI18n();
   const t = useTranslations("reading");
   const tp = useTranslations("reports");
@@ -73,11 +86,9 @@ export function ReadingReport({ result, sessionId }: Props) {
           }
           setPage(data);
         }
-      } catch (error) {
+      } catch {
         if (!cancelled) {
-          setPageError(
-            error instanceof Error ? error.message : t("report.pageLoadError"),
-          );
+          setPageError(t("report.pageLoadError"));
         }
       }
     }
@@ -114,17 +125,15 @@ export function ReadingReport({ result, sessionId }: Props) {
       .find((metric) => metric.key === "hesitation")
       ?.words.slice(hesitations.length) ?? [];
   const hesitationSeconds = result.summary.hesitation_seconds;
-  const selfCorrectedWordIds = useMemo(
-    () => new Set(result.self_corrected_word_ids ?? []),
-    [result.self_corrected_word_ids],
-  );
 
   return (
     <div className="space-y-3.5 rounded-card border border-border bg-white p-3.5 sm:p-4">
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,1fr)]">
         <div className="space-y-2.5">
           <div className="rounded-card border border-border bg-cream p-2.5 sm:p-3.5">
-            {pageError ? (
+            {pageError && hasSavedWordPassage(result) ? (
+              <ReportPassage result={result} />
+            ) : pageError ? (
               <p className="rounded-control bg-white/80 p-3.5 text-sm text-danger">
                 {pageError}
               </p>
@@ -155,12 +164,7 @@ export function ReadingReport({ result, sessionId }: Props) {
                   </span>
                 </header>
 
-                <BookPageContent
-                  comparisonResult={result}
-                  page={page}
-                  readOnly
-                  selfCorrectedWordIds={selfCorrectedWordIds}
-                />
+                <ReportPassage result={result} page={page} />
               </article>
             )}
           </div>

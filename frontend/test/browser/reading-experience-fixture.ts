@@ -212,13 +212,19 @@ export async function installReadingExperience(
     if (route.request().method() === "OPTIONS")
       return route.fulfill({ status: 204, headers });
     const path = new URL(route.request().url()).pathname;
+    const isReportPage =
+      path === `/reading/history/${ids.session}/pages/${ids.page}`;
     if (
-      path.startsWith("/reading/history") ||
+      (path.startsWith("/reading/history") && !isReportPage) ||
       path === "/reading/scan-page-ocr/jobs"
     )
       return route.fallback();
     if (path === base) return respond(route, session());
-    if (path === base + "/page" || path === `/reading/pages/${ids.page}`)
+    if (
+      isReportPage ||
+      path === base + "/page" ||
+      path === `/reading/pages/${ids.page}`
+    )
       return respond(route, {
         page_id: ids.page,
         page_revision_id: ids.revision,
@@ -228,7 +234,7 @@ export async function installReadingExperience(
         height: 800,
         image_overlay_safe: options.image !== "untrusted-boxes",
         image_url:
-          options.image === "missing"
+          isReportPage || options.image === "missing"
             ? null
             : "http://127.0.0.1:8000/reading-source.svg",
         text: "Bé mèo đọc",

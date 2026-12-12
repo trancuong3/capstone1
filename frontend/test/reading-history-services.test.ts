@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionService } from "@/lib/api/session-service";
+import { getSessionReports } from "@/lib/api/comparison-service";
 import {
   formatDuration,
   formatHistoryDuration,
@@ -38,6 +39,41 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("History-only read contract", () => {
+  it("keeps legacy PostgreSQL IDs from archived books and revisions intact", async () => {
+    const bookId = "13000000-0000-0000-0000-000000000001";
+    const revisionId = "14000000-0000-0000-0000-000000000001";
+    const summary = {
+      ...sessionSummaryFixture,
+      book_id: bookId,
+      book: { ...bookFixture, id: bookId, lifecycle_status: "RETIRED" },
+    };
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ sessions: [summary], next_cursor: null }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        ...sessionDetailFixture,
+        ...summary,
+        selected_page_revision_ids: [revisionId],
+        reference_page_revision_ids: [revisionId],
+      }),
+    );
+    const sessions = createSessionService();
+    expect((await sessions.list(TEST_CHILD_ID)).sessions).toEqual([summary]);
+    expect(
+      (await sessions.get(TEST_SESSION_ID)).selected_page_revision_ids,
+    ).toEqual([revisionId]);
+  });
+
+  it("rejects the wrong session in a report response", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ session_id: TEST_CHILD_ID, total: 0, reports: [] }),
+    );
+    await expect(getSessionReports(TEST_SESSION_ID)).rejects.toMatchObject({
+      code: "NETWORK_ERROR",
+    });
+  });
+
   it.each([
     "IN_PROGRESS",
     "PAUSED",

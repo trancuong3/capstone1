@@ -30,6 +30,7 @@ export function SessionHistoryItem({
 }: SessionHistoryItemProps) {
   const { formatDateTime, formatTime } = useI18n();
   const t = useTranslations("reports");
+  const bookTitle = item.book?.title ?? t("sessions.detail.savedSessionTitle");
   const stateStyle = getHistoryStatePresentation(item.session.state);
   const stateLabel = t(`sessions.states.${item.session.state}`);
   const timeLabel = formatTime(item.session.started_at, {
@@ -98,9 +99,9 @@ export function SessionHistoryItem({
                 className="viread-learning-content min-w-0 break-words text-sm font-bold leading-snug text-ink sm:truncate"
                 dir="ltr"
                 lang="vi"
-                title={item.book.title}
+                title={bookTitle}
               >
-                {item.book.title}
+                {bookTitle}
               </h3>
               <span
                 className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-bold leading-tight ${stateStyle.badgeClassName}`}

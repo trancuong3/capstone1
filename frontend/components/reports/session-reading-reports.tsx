@@ -15,7 +15,10 @@ import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
-import { BookPageContent } from "@/components/reading/book-page-content";
+import {
+  hasSavedWordPassage,
+  ReportPassage,
+} from "@/components/reports/report-passage";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import {
@@ -354,14 +357,7 @@ function ReportCard({
                     })}
                   </span>
                 </header>
-                <BookPageContent
-                  comparisonResult={activeReport}
-                  page={resolvedPage}
-                  selfCorrectedWordIds={
-                    new Set(activeReport.self_corrected_word_ids ?? [])
-                  }
-                  readOnly
-                />
+                <ReportPassage result={activeReport} page={resolvedPage} />
                 {(activeReport.self_corrected_word_ids?.length ?? 0) > 0 ? (
                   <p className="mt-2.5 inline-flex items-center gap-1.5 self-start rounded-control border border-green-600/30 bg-green-100 px-2.5 py-0.5 text-xs font-bold text-green-900">
                     <span aria-hidden="true">↺</span>
@@ -371,6 +367,8 @@ function ReportCard({
                   </p>
                 ) : null}
               </article>
+            ) : hasSavedWordPassage(activeReport) ? (
+              <ReportPassage result={activeReport} />
             ) : (
               <div className="flex min-h-36 items-center justify-center rounded-control bg-white/80 p-4 text-center text-sm text-muted">
                 {t("sessions.readingReports.pageMissingContentNote")}
@@ -795,16 +793,20 @@ export function SessionReadingReports({
     ? (pageCache.get(activeGroup.key) ?? { status: "loading" })
     : { status: "loading" };
 
-  const hasPartialWarning =
-    state.status === "ready" &&
-    (state.totalFromServer > state.rawReports.length ||
-      Array.from(pageCache.values()).some((entry) => entry.status === "error"));
-
   const activeReport = activeGroup
     ? (activeGroup.allReports.find(
         (item) => item.report_id === selectedReportIdByGroup[activeGroup.key],
       ) ?? activeGroup.primaryReport)
     : null;
+
+  // SessionComplete already shows the saved assessment outside this panel.
+  if (state.status === "empty" && !showAssessment) return null;
+
+  const hasPartialWarning =
+    state.status === "ready" &&
+    (state.totalFromServer > state.rawReports.length ||
+      (activePageEntry.status === "error" &&
+        !(activeReport && hasSavedWordPassage(activeReport))));
 
   return (
     <section
@@ -858,7 +860,7 @@ export function SessionReadingReports({
         <ReadingAssessmentSummary assessment={state.assessment} embedded />
       ) : null}
 
-      {state.status === "empty" ? (
+      {state.status === "empty" && !state.assessment ? (
         <p className="rounded-control border border-border bg-canvas px-4 py-5 text-sm text-muted">
           {t("sessions.readingReports.noComparisonSaved")}
         </p>

@@ -74,6 +74,7 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
                 )
             ),
             session=AsyncMock(),
+            report_session=AsyncMock(return_value=None),
             session_for_update=AsyncMock(),
             session_page_rows=AsyncMock(return_value=[]),
             session_page=AsyncMock(),
@@ -135,13 +136,12 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
             StartedAt=datetime(2026, 10, 15, 1, 0, tzinfo=timezone.utc),
             EndedAt=None,
         )
-        repo.session.return_value = session
-        repo.child_belongs_to_parent.return_value = False
-
         with self.assertRaises(HTTPException) as raised:
             await service.get_completion_summary(session.Id, PARENT_ID)
 
         self.assertEqual(raised.exception.status_code, 404)
+        repo.report_session.assert_awaited_once_with(session.Id, PARENT_ID)
+        repo.comparison_reports.assert_not_awaited()
 
     async def test_completion_summary_uses_null_for_metrics_not_persisted(self):
         service, repo = self.make_service()
@@ -153,7 +153,7 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
             StartedAt=datetime(2026, 10, 15, 1, 0, tzinfo=timezone.utc),
             EndedAt=None,
         )
-        repo.session.return_value = session
+        repo.report_session.return_value = session
 
         result = await service.get_completion_summary(session.Id, PARENT_ID)
 

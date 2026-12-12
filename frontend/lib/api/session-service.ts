@@ -1,4 +1,5 @@
 import type {
+  HistorySessionSummaryDTO,
   ReadingSessionDetailDTO,
   SessionHistoryResponseDTO,
 } from "@/types/reading";
@@ -6,6 +7,7 @@ import { z } from "zod";
 import { readingAssessmentSchema } from "@/lib/api/reading-assessment-schema";
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 import { bookDtoSchema } from "@/lib/api/book-service";
+import { isServiceError } from "@/lib/api/service-error";
 import { historyPageFromCursor } from "@/lib/utils/report-mappers";
 import type { BookDetailDTO } from "@/types/book";
 
@@ -23,10 +25,28 @@ export interface SessionService {
   getBook(sessionId: string): Promise<BookDetailDTO>;
 }
 
+// Only metadata is optional. The session and its reports are authorized separately.
+export async function resolveHistoryBook(
+  service: SessionService,
+  session: HistorySessionSummaryDTO,
+): Promise<BookDetailDTO | null> {
+  if (session.book?.id === session.book_id) return session.book;
+  try {
+    const book = await service.getBook(session.id);
+    return book.id === session.book_id ? book : null;
+  } catch (error) {
+    if (isServiceError(error) && [404, 410, 501, 503].includes(error.status)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+// History includes canonical PostgreSQL IDs from older books without RFC version bits.
 const summarySchema = z.object({
-  id: z.uuid(),
-  child_id: z.uuid(),
-  book_id: z.uuid(),
+  id: z.guid(),
+  child_id: z.guid(),
+  book_id: z.guid(),
   state: z.enum([
     "CREATED",
     "PAGE_READY",
@@ -48,15 +68,15 @@ const detailSchema = summarySchema.extend({
   assessment: readingAssessmentSchema.nullable().optional(),
   selected_range_pages: z.number().int().nonnegative().nullable().optional(),
   pages_completed: z.number().int().nonnegative().nullable().optional(),
-  selected_page_revision_ids: z.array(z.uuid()),
-  reference_page_revision_ids: z.array(z.uuid()),
+  selected_page_revision_ids: z.array(z.guid()),
+  reference_page_revision_ids: z.array(z.guid()),
   events: z.array(
     z.object({
-      id: z.uuid(),
-      session_id: z.uuid(),
-      page_id: z.uuid(),
-      page_revision_id: z.uuid(),
-      page_revision_word_id: z.uuid().nullable(),
+      id: z.guid(),
+      session_id: z.guid(),
+      page_id: z.guid(),
+      page_revision_id: z.guid(),
+      page_revision_word_id: z.guid().nullable(),
       type: z.enum([
         "OMISSION",
         "REPETITION",
@@ -106,10 +126,10 @@ const detailSchema = summarySchema.extend({
   comprehension: z.array(
     z.object({
       question: z.object({
-        id: z.uuid(),
+        id: z.guid(),
         type: z.enum(["FACTUAL", "CLOZE", "VOCABULARY"]),
         prompt: z.string(),
-        page_revision_id: z.uuid(),
+        page_revision_id: z.guid(),
         source_span: z
           .object({
             start_word_index: z.number().int().nonnegative(),
@@ -124,8 +144,8 @@ const detailSchema = summarySchema.extend({
       }),
       answer: z
         .object({
-          answer_id: z.uuid(),
-          question_id: z.uuid(),
+          answer_id: z.guid(),
+          question_id: z.guid(),
           submitted_answer: z.string(),
           is_correct: z.boolean().nullable(),
           score: z.number().nullable(),
@@ -134,7 +154,7 @@ const detailSchema = summarySchema.extend({
         .nullable(),
     }),
   ),
-  report_id: z.uuid().nullable(),
+  report_id: z.guid().nullable(),
   availability: z.object({
     events: z.enum(["absent", "available", "partial", "unsupported"]),
     fluency: z.enum(["absent", "available", "partial", "unsupported"]),

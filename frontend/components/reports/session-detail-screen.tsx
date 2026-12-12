@@ -15,6 +15,7 @@ import { SessionReadingReports } from "@/components/reports/session-reading-repo
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
 import { isServiceError } from "@/lib/api/service-error";
+import { resolveHistoryBook } from "@/lib/api/session-service";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import {
   formatPercent,
@@ -31,7 +32,7 @@ type DetailState =
       readonly status: "ready";
       readonly detail: ReadingSessionDetailDTO;
       readonly child: ChildProfileDTO;
-      readonly book: BookDetailDTO;
+      readonly book: BookDetailDTO | null;
     }
   | { readonly status: "not-found" }
   | { readonly status: "unavailable" }
@@ -96,10 +97,10 @@ export function SessionDetailScreen({
         // liệu khi đồng bộ.
         const [child, book] = await Promise.all([
           childService.get(detail.child_id),
-          sessionService.getBook(sessionId),
+          resolveHistoryBook(sessionService, detail),
         ]);
-        if (book.id !== detail.book_id || child.id !== detail.child_id)
-          throw new Error("Invalid historical book response");
+        if (child.id !== detail.child_id)
+          throw new Error("Invalid historical child response");
         if (active) {
           if (
             !activeSelectedChildId ||
@@ -219,6 +220,7 @@ export function SessionDetailScreen({
     );
 
   const { detail } = state;
+  const bookTitle = state.book?.title ?? t("sessions.detail.savedSessionTitle");
   const totalEventPages = Math.max(
     1,
     Math.ceil(detail.events.length / EVENTS_PAGE_SIZE),
@@ -499,7 +501,7 @@ export function SessionDetailScreen({
     >
       {isMobile ? (
         <MobileSessionDetail
-          bookTitle={state.book.title}
+          bookTitle={bookTitle}
           childAlias={state.child.alias}
           endedAtIsNull={detail.ended_at === null}
           endedAtLabel={
@@ -545,7 +547,7 @@ export function SessionDetailScreen({
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted">
                 <p className="text-sm font-bold text-ink">
                   <span className="viread-learning-content" dir="ltr" lang="vi">
-                    {state.book.title}
+                    {bookTitle}
                   </span>
                   <span className="font-semibold text-muted">
                     {" "}

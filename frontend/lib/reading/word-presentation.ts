@@ -63,6 +63,9 @@ export const wordPresentationClasses: Record<WordPresentationState, string> = {
     "bg-slate-100 text-slate-700 ring-1 ring-slate-400 border-b-transparent",
 };
 
+export const reportFluencyClasses =
+  "underline decoration-dotted decoration-purple-700 underline-offset-4";
+
 export function getWordPresentationLabel(state: WordPresentationState): string {
   const base = wordPresentationLabels[state];
   if (state === "assisted") {
@@ -87,8 +90,9 @@ export function getWordHighlightTier(
   return undefined;
 }
 
-export interface PageWordEvidence {
-  page: ReadingPageDTO;
+// Saved assessments retain the revision and word identities even without OCR geometry.
+interface WordEvidence {
+  page: Pick<ReadingPageDTO, "page_id" | "page_revision_id">;
   readOnly?: boolean;
   currentWordId?: string | null;
   previewSnapshot?: RealtimeAlignmentSnapshot | null;
@@ -109,6 +113,10 @@ export interface PageWordEvidence {
   > | null;
 }
 
+export interface PageWordEvidence extends WordEvidence {
+  page: ReadingPageDTO;
+}
+
 interface ComparisonWordLookups {
   readonly saved: ReadonlyMap<
     string,
@@ -124,7 +132,7 @@ const comparisonLookupCache = new WeakMap<object, ComparisonWordLookups>();
 function getPageComparisonLookups({
   page,
   comparisonResult,
-}: PageWordEvidence): ComparisonWordLookups | null {
+}: WordEvidence): ComparisonWordLookups | null {
   return comparisonResult?.page_id === page.page_id &&
     comparisonResult.page_revision_id === page.page_revision_id
     ? getComparisonLookups(comparisonResult)
@@ -184,14 +192,17 @@ function getComparisonLookups(
   return lookups;
 }
 
-export function wordStateForPage(props: PageWordEvidence) {
+export function wordStateForPage(props: WordEvidence) {
   const { previewSnapshot } = props;
   const lookups = getPageComparisonLookups(props);
   const activeId = previewSnapshot
     ? previewSnapshot.currentWordId
     : props.currentWordId;
 
-  return (word: ReadingPageWordDTO, index: number): WordPresentationState => {
+  return (
+    word: Pick<ReadingPageWordDTO, "word_id">,
+    index: number,
+  ): WordPresentationState => {
     const id = word.word_id;
     if (props.selfCorrectedWordIds?.has(id)) return "self-corrected";
     if (id === props.activeRetryWordId) return "current";
@@ -239,7 +250,7 @@ export function wordStateForPage(props: PageWordEvidence) {
 
 export type WordFluency = "repeated" | "hesitation" | "repeated hesitation";
 
-export function reportWordFluencyForPage(props: PageWordEvidence) {
+export function reportWordFluencyForPage(props: WordEvidence) {
   const lookups = getPageComparisonLookups(props);
   const flags = new Map(
     props.comparisonResult && lookups

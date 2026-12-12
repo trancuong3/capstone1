@@ -1,20 +1,15 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import {
   ArrowRight,
   BookHeart,
-  BookOpen,
-  Brain,
+  ChevronDown,
   Coffee,
   HelpCircle,
-  Mic,
-  Music2,
   Play,
-  Sparkles,
   Volume2,
-  VolumeX,
-  Wind,
 } from "lucide-react";
 import {
   useCallback,
@@ -24,21 +19,18 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 
 import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
-import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
-import { ToyCannon } from "@/components/entertainment/sentence-shooter/toy-cannon";
+import { ActivityIllustration } from "@/components/entertainment/activity-illustration";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
 import {
   AppStoreContext,
   areEquivalentChildProfiles,
 } from "@/components/providers/app-store-provider";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useEntertainmentPreferences } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
@@ -65,114 +57,9 @@ import type {
 } from "@/types/adaptive-learning";
 import type { ChildProfileDTO } from "@/types/child";
 
-const ONBOARDING_STORAGE_KEY = "viread:entertainment-v4-onboarding-done";
-
 interface Props {
   readonly initialRecommendations?: EntertainmentRecommendationsDTO | null;
   readonly vocabularyService?: VocabularyNotebookService;
-}
-
-function ViReadMascot({ reducedMotion }: { readonly reducedMotion: boolean }) {
-  return (
-    <div
-      aria-hidden="true"
-      className={cn(
-        "relative grid size-20 shrink-0 place-items-center rounded-3xl border-2 border-amber-200 bg-gradient-to-br from-amber-50 via-yellow-50 to-sky-100 shadow-sm",
-        !reducedMotion && "transition-transform duration-300 hover:scale-105",
-      )}
-    >
-      <svg className="size-16" viewBox="0 0 80 80" fill="none">
-        <circle cx="40" cy="44" r="24" fill="#F59E0B" />
-        <ellipse cx="40" cy="52" rx="15" ry="14" fill="#FEF3C7" />
-        <polygon points="22,26 30,14 34,27" fill="#D97706" />
-        <polygon points="58,26 50,14 46,27" fill="#D97706" />
-        <circle cx="31" cy="39" r="7.5" fill="#FFFFFF" />
-        <circle cx="49" cy="39" r="7.5" fill="#FFFFFF" />
-        <circle cx="32" cy="39" r="3.8" fill="#1E293B" />
-        <circle cx="48" cy="39" r="3.8" fill="#1E293B" />
-        <circle cx="33.5" cy="37.5" r="1.3" fill="#FFFFFF" />
-        <circle cx="49.5" cy="37.5" r="1.3" fill="#FFFFFF" />
-        <polygon points="40,43 36,48 44,48" fill="#EA580C" />
-        <path
-          d="M28 57 Q40 65 52 57"
-          stroke="#B45309"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-        />
-        <circle cx="62" cy="18" r="5" fill="#FDE047" />
-      </svg>
-    </div>
-  );
-}
-
-function MemoryPreviewIllustration({
-  chips,
-}: {
-  readonly chips: readonly string[];
-}) {
-  return (
-    <div
-      aria-hidden="true"
-      className="flex min-h-52 flex-col items-center justify-center gap-4 rounded-card bg-gradient-to-br from-emerald-50 via-teal-50 to-amber-50 p-6"
-    >
-      <svg
-        className="h-32 w-full max-w-[260px]"
-        viewBox="0 0 260 128"
-        fill="none"
-      >
-        <rect
-          x="8"
-          y="8"
-          width="244"
-          height="112"
-          rx="18"
-          fill="#FFFFFF"
-          stroke="#A7F3D0"
-          strokeWidth="2"
-        />
-        <circle cx="52" cy="40" r="16" fill="#FCD34D" />
-        <rect x="18" y="84" width="224" height="26" rx="10" fill="#D1FAE5" />
-        <circle cx="105" cy="72" r="16" fill="#FB923C" />
-        <polygon points="94,59 98,48 104,58" fill="#FB923C" />
-        <polygon points="116,59 112,48 106,58" fill="#FB923C" />
-        <circle cx="100" cy="70" r="2.2" fill="#1E293B" />
-        <circle cx="110" cy="70" r="2.2" fill="#1E293B" />
-        <path
-          d="M168 44 L176 62 L195 62 L180 73 L185 91 L168 80 L151 91 L156 73 L141 62 L160 62 Z"
-          fill="#F43F5E"
-        />
-        <rect x="202" y="56" width="24" height="30" rx="5" fill="#3B82F6" />
-        <line
-          x1="208"
-          y1="65"
-          x2="220"
-          y2="65"
-          stroke="#FFFFFF"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-        />
-        <line
-          x1="208"
-          y1="73"
-          x2="220"
-          y2="73"
-          stroke="#FFFFFF"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-        />
-      </svg>
-      <div className="flex flex-wrap justify-center gap-2 text-xs font-bold text-emerald-900">
-        {chips.map((label) => (
-          <span
-            className="rounded-full bg-white/90 px-3 py-1 shadow-xs"
-            key={label}
-          >
-            {label}
-          </span>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 const ONBOARDING_STEP_KEYS = [
@@ -189,16 +76,6 @@ const ONBOARDING_STEP_KEYS = [
     bodyKey: "hub.onboardingStep3Body",
   },
 ] as const;
-
-const emptySubscribe = () => () => {};
-
-function readBrowserPref(reader: () => boolean): boolean {
-  try {
-    return reader();
-  } catch {
-    return false;
-  }
-}
 
 function HubSelectedChildSync({
   onChildReady,
@@ -221,7 +98,6 @@ export function EntertainmentScreen({
   initialRecommendations = null,
   vocabularyService,
 }: Props = {}) {
-  const isMobile = useIsMobileViewport();
   const tRaw = useTranslations("entertainment");
   const tGlossary = useWordGlossaryTranslations();
   const resolvedVocabService = useMemo(
@@ -253,15 +129,8 @@ export function EntertainmentScreen({
   }, [appStore]);
   const speechPlayer = useSpeechPlayer();
   const speechPlayerRef = useRef(speechPlayer);
-  const {
-    reducedMotion,
-    calmSound,
-    autoPlayFlow,
-    autopilotEnabled,
-    toggleReducedMotion,
-    toggleCalmSound,
-    toggleAutoPlayFlow,
-  } = useEntertainmentPreferences();
+  const { reducedMotion, calmSound, autoPlayFlow, autopilotEnabled } =
+    useEntertainmentPreferences();
 
   useEffect(() => {
     speechPlayerRef.current = speechPlayer;
@@ -301,21 +170,8 @@ export function EntertainmentScreen({
     useState<VocabularyNotebookListDTO | null>(null);
   const [notebookDrawerOpen, setNotebookDrawerOpen] = useState(false);
 
-  const storedShowOnboarding = useSyncExternalStore(
-    emptySubscribe,
-    () =>
-      readBrowserPref(
-        () => !window.localStorage.getItem(ONBOARDING_STORAGE_KEY),
-      ),
-    () => false,
-  );
-
-  const [onboardingOverride, setOnboardingOverride] = useState<boolean | null>(
-    null,
-  );
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState(0);
-
-  const showOnboarding = onboardingOverride ?? storedShowOnboarding;
   const activeChildId =
     appStore?.selectedChildId ??
     validatedChild?.id ??
@@ -514,13 +370,8 @@ export function EntertainmentScreen({
   }
 
   function finishOnboarding() {
-    setOnboardingOverride(false);
+    setShowOnboarding(false);
     setOnboardingStep(0);
-    try {
-      window.localStorage.setItem(ONBOARDING_STORAGE_KEY, "1");
-    } catch {
-      // Ignore restricted storage.
-    }
   }
 
   const recommendationByGame = new Map<GameKey, CrossGameRecommendationDTO>(
@@ -637,6 +488,49 @@ export function EntertainmentScreen({
     }
     return `${baseHref}${sep}${params.join("&")}`;
   })();
+  const activities = [
+    {
+      game: "PICTURE_DESCRIPTION",
+      slug: "picture-description",
+      title: t("hub.pictureTitle"),
+      description: t("hub.pictureDesc"),
+      action: t("hub.pictureCta"),
+      href: pictureCardHref,
+      art: "bg-[#fff0d1] text-[#db8123]",
+    },
+    {
+      game: "SENTENCE_SHOOTER",
+      slug: "sentence-shooter",
+      title: t("hub.shooterTitle"),
+      description: t("hub.shooterDesc"),
+      action: t("hub.shooterCta"),
+      href: shooterCardHref,
+      art: "bg-[#e4f1ff] text-[#397ac1]",
+    },
+    {
+      game: "KARAOKE",
+      slug: "karaoke",
+      title: t("hub.karaokeTitle"),
+      description: t("hub.karaokeDesc"),
+      action: t("hub.karaokeCta"),
+      href: karaokeCardHref,
+      art: "bg-[#ffe7ed] text-[#d96687]",
+    },
+    {
+      game: "MEMORY_GAME",
+      slug: "memory-game",
+      title: t("hub.memoryTitle"),
+      description: t("hub.memoryDesc"),
+      action: t("hub.memoryCta"),
+      href: memoryCardHref,
+      art: "bg-[#dcf5e8] text-[#22967f]",
+    },
+  ] as const;
+  const suggestedHref =
+    primaryRec?.quick_play_href ??
+    (autopilotEnabled ? autopilotHref : primaryRec?.href);
+  const guideId = useId();
+  const cardsId = useId();
   const activeStep = ONBOARDING_STEP_KEYS[onboardingStep];
   const displayChild =
     childrenList.find((item) => item.id === activeChildId) ??
@@ -649,7 +543,7 @@ export function EntertainmentScreen({
   return (
     <section
       className={cn(
-        "activity-library mx-auto flex w-full max-w-[1140px] flex-col gap-3.5 pb-4 sm:gap-5 sm:pb-8",
+        "activity-library @container mx-auto flex w-full min-w-0 max-w-[1140px] flex-col gap-3.5 pb-4 sm:gap-4 sm:pb-8",
         reducedMotion && "motion-reduce",
       )}
       data-auto-play-flow={autoPlayFlow ? "true" : "false"}
@@ -662,28 +556,17 @@ export function EntertainmentScreen({
         <HubSelectedChildSync onChildReady={handleValidatedChildReady} />
       ) : null}
 
-      <header className="flex flex-col gap-3 border-b border-border pb-5 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="book-title text-heading text-ink">
-            {t("hub.heading")}
-          </h1>
-        </div>
-        <div
-          className={
-            isMobile
-              ? "flex flex-col gap-2.5"
-              : "flex flex-wrap items-center gap-2"
-          }
-        >
-          <VoiceEngineBadge compact />
+      <header className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h1 className="book-title text-heading text-ink">{t("hub.heading")}</h1>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {childrenList.length > 1 ? (
-            <div className={isMobile ? "w-full" : "min-w-0 sm:min-w-52"}>
+            <div className="min-w-0 w-full @[570px]:w-auto @[570px]:max-w-60">
               <label className="sr-only" htmlFor={childSelectId}>
                 {t("hub.selectChildLabel")}
               </label>
               <select
                 aria-label={t("hub.selectChildAria")}
-                className="min-h-12 w-full cursor-pointer rounded-control border border-border bg-white px-3.5 text-sm font-bold text-ink outline-none focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                className="min-h-12 w-full cursor-pointer truncate rounded-xl border border-border bg-white px-3.5 text-sm font-bold text-ink outline-none focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 data-testid="hub-child-selector"
                 id={childSelectId}
                 onChange={(event) => handleSelectChild(event.target.value)}
@@ -700,886 +583,51 @@ export function EntertainmentScreen({
               </select>
             </div>
           ) : null}
-
-          <div className="flex flex-wrap items-center gap-2">
+          {activeChildId ? (
             <Button
-              aria-pressed={autoPlayFlow}
-              className="min-h-11 sm:min-h-12 sm:px-4"
-              data-testid="hub-autopilot-toggle"
+              className="min-h-11 min-w-0 rounded-xl px-3 py-2"
+              data-testid="hub-open-vocabulary-notebook-btn"
               fullWidth={false}
-              onClick={toggleAutoPlayFlow}
-              size={isMobile ? "touch" : "compact"}
+              onClick={() => setNotebookDrawerOpen(true)}
+              size="touch"
               type="button"
-              variant={autoPlayFlow ? "secondary" : "quiet"}
+              variant="outline"
             >
-              <Mic aria-hidden="true" className="size-4" />
-              {autoPlayFlow
-                ? t("hub.autoPlayFlowOn")
-                : t("hub.autoPlayFlowOff")}
+              <BookHeart
+                aria-hidden="true"
+                className="size-[18px] shrink-0 text-primary"
+              />
+              {activeChildNotebook && activeChildNotebook.total > 0
+                ? tGlossary("hubNotebookButton", {
+                    count: activeChildNotebook.total,
+                  })
+                : tGlossary("hubNotebookButtonEmpty")}
             </Button>
-            <Button
-              aria-pressed={!calmSound}
-              className="min-h-11 sm:min-h-12 sm:px-4"
-              fullWidth={false}
-              onClick={toggleCalmSound}
-              size={isMobile ? "touch" : "compact"}
-              type="button"
-              variant="quiet"
-            >
-              {calmSound ? (
-                <Volume2 aria-hidden="true" className="size-4" />
-              ) : (
-                <VolumeX aria-hidden="true" className="size-4" />
-              )}
-              {calmSound ? t("hub.calmSound") : t("hub.soundMuted")}
-            </Button>
-            <Button
-              aria-pressed={reducedMotion}
-              className="min-h-11 sm:min-h-12 sm:px-4"
-              fullWidth={false}
-              onClick={toggleReducedMotion}
-              size={isMobile ? "touch" : "compact"}
-              type="button"
-              variant="quiet"
-            >
-              <Wind aria-hidden="true" className="size-4" />
-              {reducedMotion
-                ? t("hub.reducedMotionActive")
-                : t("hub.reduceMotion")}
-            </Button>
-            {activeChildId ? (
-              <Button
-                className="min-h-11 sm:min-h-12 sm:px-4"
-                data-testid="hub-open-vocabulary-notebook-btn"
-                fullWidth={false}
-                onClick={() => setNotebookDrawerOpen(true)}
-                size={isMobile ? "touch" : "compact"}
-                type="button"
-                variant="secondary"
-              >
-                <BookHeart
-                  aria-hidden="true"
-                  className="size-4 text-amber-700"
-                />
-                {activeChildNotebook && activeChildNotebook.total > 0
-                  ? tGlossary("hubNotebookButton", {
-                      count: activeChildNotebook.total,
-                    })
-                  : tGlossary("hubNotebookButtonEmpty")}
-              </Button>
-            ) : null}
-            <Button
-              className="min-h-11 sm:min-h-12 sm:px-4"
-              fullWidth={false}
-              onClick={() => {
-                setOnboardingStep(0);
-                setOnboardingOverride(!showOnboarding);
-              }}
-              size={isMobile ? "touch" : "compact"}
-              type="button"
-              variant="secondary"
-            >
-              <HelpCircle aria-hidden="true" className="size-4" />
-              {t("hub.onboardingGuideButton")}
-            </Button>
-          </div>
+          ) : null}
+          <button
+            aria-controls={showOnboarding ? guideId : undefined}
+            aria-expanded={showOnboarding}
+            className="inline-flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-sm font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            onClick={() => {
+              setOnboardingStep(0);
+              setShowOnboarding(!showOnboarding);
+            }}
+            type="button"
+          >
+            <HelpCircle aria-hidden="true" className="size-[18px] shrink-0" />
+            {t("hub.onboardingGuideButton")}
+          </button>
         </div>
       </header>
 
-      {/* Mascot Guide & Gentle Adaptive Recommendation */}
-      <div className="flex flex-col gap-3.5 rounded-card border border-amber-200 bg-gradient-to-r from-amber-50/90 via-cream to-sky/60 p-4 sm:gap-4 sm:p-6">
-        <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:gap-4">
-          <ViReadMascot reducedMotion={reducedMotion} />
-          <div className="min-w-0 flex-1 space-y-1.5 sm:space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-extrabold text-amber-800 shadow-xs">
-                <Sparkles aria-hidden="true" className="size-3.5" />
-                {t("hub.mascotBadge")}
-              </span>
-              {profileBadgeAlias && profileBadgeGrade !== null ? (
-                <span
-                  className="rounded-full bg-white/80 px-3 py-1 text-xs font-semibold text-muted"
-                  data-testid="hub-active-child-badge"
-                >
-                  {t("hub.childProfileBadge", {
-                    alias: profileBadgeAlias,
-                    grade: profileBadgeGrade,
-                  })}
-                </span>
-              ) : null}
-            </div>
-            <p className="text-lg font-extrabold text-ink">
-              {recommendations?.mascot_greeting_vi ? (
-                <span className="viread-learning-content" dir="ltr" lang="vi">
-                  {adaptTextToTeacherPersona(
-                    recommendations.mascot_greeting_vi,
-                    teacherPersona.gender,
-                  )}
-                </span>
-              ) : (
-                t("hub.defaultGreeting")
-              )}
-            </p>
-            <p className="text-sm leading-6 text-muted">
-              {primaryRec?.reason_vi ? (
-                <span className="viread-learning-content" dir="ltr" lang="vi">
-                  {adaptTextToTeacherPersona(
-                    primaryRec.reason_vi,
-                    teacherPersona.gender,
-                  )}
-                </span>
-              ) : (
-                t("hub.defaultRecommendationReason")
-              )}
-            </p>
-            {isLoadingRecommendations ? (
-              <div className="pt-1">
-                <AiProgressBar
-                  active
-                  label={
-                    recommendationsProgress.stageLabel ??
-                    tCommon("aiProgress.loadingRecommendations")
-                  }
-                  percent={recommendationsProgress.percent}
-                  size="compact"
-                  testId="entertainment-recommendations-progress"
-                />
-              </div>
-            ) : null}
-          </div>
-        </div>
-        {(recommendations?.focus_difficult_words.length ?? 0) > 0 ||
-        notebookBonusWords.length > 0 ||
-        primaryRec ||
-        dueFocusWords.length > 0 ? (
-          <div className="flex flex-col gap-3 border-t border-amber-200/70 pt-3">
-            {recommendations?.focus_difficult_words.length ? (
-              <div
-                className="flex flex-wrap items-center gap-2"
-                data-testid="hub-misread-word-chips"
-              >
-                <span className="text-xs font-bold text-ink">
-                  {t("hub.misreadWordsChipTitle")}
-                </span>
-                {recommendations.focus_difficult_words.map((word) => (
-                  <button
-                    aria-label={`Nghe mẫu từ ${word}`}
-                    className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-amber-900 shadow-2xs transition hover:border-amber-500 hover:bg-amber-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                    data-testid={`hub-focus-word-${word}`}
-                    key={word}
-                    onClick={() => handleSpeakFocusWord(word)}
-                    type="button"
-                  >
-                    <Volume2
-                      aria-hidden="true"
-                      className="size-3.5 text-amber-700"
-                    />
-                    <span
-                      className="viread-learning-content"
-                      dir="ltr"
-                      lang="vi"
-                    >
-                      {word}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            {notebookBonusWords.length > 0 ? (
-              <div
-                className="flex flex-wrap items-center gap-2"
-                data-testid="hub-notebook-bonus-words"
-              >
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-900">
-                  <BookHeart aria-hidden="true" className="size-3.5" />
-                  {tGlossary("bonusStoryWordsLabel")}
-                </span>
-                {notebookBonusWords.map((word) => (
-                  <button
-                    aria-label={`Nghe từ yêu thích ${word}`}
-                    className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50/90 px-3 py-1 text-xs font-bold text-emerald-950 transition hover:border-emerald-500 hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                    data-testid={`hub-notebook-word-${word}`}
-                    key={word}
-                    onClick={() => handleSpeakFocusWord(word)}
-                    type="button"
-                  >
-                    <Volume2
-                      aria-hidden="true"
-                      className="size-3.5 text-emerald-700"
-                    />
-                    <span
-                      className="viread-learning-content"
-                      dir="ltr"
-                      lang="vi"
-                    >
-                      {word}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            {primaryRec || dueFocusWords.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-2">
-                {dueFocusWords.length > 0 ? (
-                  <ButtonLink
-                    className="min-h-12 w-full sm:w-auto"
-                    data-testid="hub-magic-quest-cta"
-                    href={magicQuestHref}
-                    size={isMobile ? "touch" : "compact"}
-                    variant={primaryRec ? "secondary" : "primary"}
-                  >
-                    {t("hub.magicQuestCta")}{" "}
-                    <ArrowRight
-                      aria-hidden="true"
-                      className="viread-rtl-flip size-4"
-                    />
-                  </ButtonLink>
-                ) : null}
-                {primaryRec ? (
-                  <ButtonLink
-                    className="min-h-12 w-full sm:w-auto"
-                    data-testid="hub-owl-quick-play"
-                    href={
-                      primaryRec.quick_play_href ??
-                      appendAutoplayParam(primaryRec.href)
-                    }
-                    size={isMobile ? "touch" : "compact"}
-                  >
-                    {t("hub.playSuggestedCta")}{" "}
-                    <ArrowRight
-                      aria-hidden="true"
-                      className="viread-rtl-flip size-4"
-                    />
-                  </ButtonLink>
-                ) : null}
-                {autopilotEnabled && autopilotHref ? (
-                  <ButtonLink
-                    className="min-h-12 w-full sm:w-auto"
-                    data-testid="hub-autopilot-cta"
-                    href={autopilotHref}
-                    size={isMobile ? "touch" : "compact"}
-                    variant="secondary"
-                  >
-                    {t("hub.autopilotLaunchCta", undefined, "Vào học vui ngay")}{" "}
-                    <ArrowRight
-                      aria-hidden="true"
-                      className="viread-rtl-flip size-4"
-                    />
-                  </ButtonLink>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-
-      <FiveMinuteTrainCtaCard
-        childAlias={profileBadgeAlias}
-        childId={activeChildId}
-        focusWords={recommendations?.focus_difficult_words?.slice(0, 3)}
-        sourceSurface="entertainment"
-      />
-
-      {/* 4 Child-First Play & Learn Zones */}
-      {isMobile ? (
-        <ul className="m-0 flex list-none flex-col gap-4 p-0">
-          {/* Zone 1: Storytelling */}
-          <li className="flex flex-col gap-3.5 rounded-2xl border border-border bg-white p-4 shadow-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900">
-                <BookOpen aria-hidden="true" className="size-3.5" />
-                {t("hub.pictureZoneBadge")}
-              </span>
-              {primaryRec?.game_key === "PICTURE_DESCRIPTION" ? (
-                <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">
-                  {t("hub.todaySuggestionBadge")}
-                </span>
-              ) : null}
-            </div>
-            <div className="relative min-h-36 overflow-hidden rounded-card bg-cream">
-              <Image
-                alt={t("hub.pictureImageAlt")}
-                className="object-cover"
-                fill
-                sizes="100vw"
-                src="/images/picture-description/sunny-garden.jpg"
-              />
-            </div>
-            <h2>
-              <span className="block text-xl font-extrabold leading-snug text-ink">
-                {t("hub.pictureTitle")}
-              </span>
-            </h2>
-            <p className="text-sm leading-5 text-muted">
-              {t("hub.pictureDesc")}
-            </p>
-            {recommendationByGame.get("PICTURE_DESCRIPTION")?.target_words
-              .length ? (
-              <p className="text-xs font-semibold text-primary">
-                {t("hub.suggestedWordsLabel")}{" "}
-                <span className="viread-learning-content" dir="ltr" lang="vi">
-                  {recommendationByGame
-                    .get("PICTURE_DESCRIPTION")
-                    ?.target_words.join(", ")}
-                </span>
-              </p>
-            ) : null}
-            <div className="mt-auto flex flex-col gap-2">
-              <ButtonLink
-                aria-label={t("hub.quickPlayCardAria", {
-                  title: t("hub.pictureTitle"),
-                })}
-                className="min-h-12"
-                data-testid="quick-play-picture-description"
-                fullWidth
-                href={
-                  recommendationByGame.get("PICTURE_DESCRIPTION")
-                    ?.quick_play_href ??
-                  "/entertainment/picture-description?autoplay=1"
-                }
-                size="touch"
-              >
-                <Play aria-hidden="true" className="size-4" />
-                {t("hub.quickPlayCta")}
-              </ButtonLink>
-              <ButtonLink
-                className="min-h-12"
-                fullWidth
-                href={pictureCardHref}
-                size="touch"
-                variant="secondary"
-              >
-                {t("hub.pictureCta")}{" "}
-                <ArrowRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4"
-                />
-              </ButtonLink>
-            </div>
-          </li>
-
-          {/* Zone 2: Word Adventure */}
-          <li className="flex flex-col gap-3.5 rounded-2xl border border-border bg-white p-4 shadow-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-sky px-3 py-1 text-xs font-extrabold text-primary-hover">
-                <Sparkles aria-hidden="true" className="size-3.5" />
-                {t("hub.shooterZoneBadge")}
-              </span>
-              {primaryRec?.game_key === "SENTENCE_SHOOTER" ? (
-                <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">
-                  {t("hub.todaySuggestionBadge")}
-                </span>
-              ) : null}
-            </div>
-            <div
-              aria-hidden="true"
-              className="flex min-h-36 flex-col items-center justify-center gap-3 rounded-card bg-sky p-4"
-            >
-              <div
-                className="viread-learning-content flex flex-wrap justify-center gap-1.5"
-                dir="ltr"
-                lang="vi"
-              >
-                {["Bé", "đang", "đọc", "sách."].map((word) => (
-                  <span
-                    className="rounded-control bg-white px-2.5 py-1 text-sm font-extrabold text-ink shadow-xs"
-                    key={word}
-                  >
-                    {word}
-                  </span>
-                ))}
-              </div>
-              <ToyCannon className="size-14" />
-            </div>
-            <h2>
-              <span className="block text-xl font-extrabold leading-snug text-ink">
-                {t("hub.shooterTitle")}
-              </span>
-            </h2>
-            <p className="text-sm leading-5 text-muted">
-              {t("hub.shooterDesc")}
-            </p>
-            <div className="mt-auto flex flex-col gap-2">
-              <ButtonLink
-                aria-label={t("hub.quickPlayCardAria", {
-                  title: t("hub.shooterTitle"),
-                })}
-                className="min-h-12"
-                data-testid="quick-play-sentence-shooter"
-                fullWidth
-                href={
-                  recommendationByGame.get("SENTENCE_SHOOTER")
-                    ?.quick_play_href ??
-                  "/entertainment/sentence-shooter?autoplay=1"
-                }
-                size="touch"
-              >
-                <Play aria-hidden="true" className="size-4" />
-                {t("hub.quickPlayCta")}
-              </ButtonLink>
-              <ButtonLink
-                className="min-h-12"
-                fullWidth
-                href={shooterCardHref}
-                size="touch"
-                variant="secondary"
-              >
-                {t("hub.shooterCta")}{" "}
-                <ArrowRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4"
-                />
-              </ButtonLink>
-            </div>
-          </li>
-
-          {/* Zone 3: Music Stage */}
-          <li className="flex flex-col gap-3.5 rounded-2xl border border-border bg-cream p-4 shadow-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-3 py-1 text-xs font-extrabold text-rose-900">
-                <Music2 aria-hidden="true" className="size-3.5" />
-                {t("hub.karaokeZoneBadge")}
-              </span>
-              {primaryRec?.game_key === "KARAOKE" ? (
-                <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">
-                  {t("hub.todaySuggestionBadge")}
-                </span>
-              ) : null}
-            </div>
-            <div
-              aria-hidden="true"
-              className="flex min-h-36 flex-col items-center justify-center gap-2.5 rounded-card bg-white/90 p-4"
-            >
-              <div className="grid size-14 place-items-center rounded-2xl bg-rose-50 text-primary shadow-xs">
-                <Music2 className="size-7" />
-              </div>
-              <div className="flex flex-wrap justify-center gap-1.5 text-xs font-bold text-rose-900">
-                <span className="rounded-full bg-rose-50 px-2.5 py-0.5">
-                  {t("hub.karaokeChipRhythm")}
-                </span>
-                <span className="rounded-full bg-rose-50 px-2.5 py-0.5">
-                  {t("hub.karaokeChipTap")}
-                </span>
-                <span className="rounded-full bg-rose-50 px-2.5 py-0.5">
-                  {t("hub.karaokeChipSlowPractice")}
-                </span>
-              </div>
-            </div>
-            <h2>
-              <span className="block text-xl font-extrabold leading-snug text-ink">
-                {t("hub.karaokeTitle")}
-              </span>
-            </h2>
-            <p className="text-sm leading-5 text-muted">
-              {t("hub.karaokeDesc")}
-            </p>
-            <div className="mt-auto flex flex-col gap-2">
-              {dueFocusWords.length > 0 ? (
-                <ButtonLink
-                  className="min-h-12"
-                  data-testid="hub-karaoke-magic-chant-cta"
-                  fullWidth
-                  href={karaokeMagicChantHref}
-                  size="touch"
-                  variant="secondary"
-                >
-                  {t("hub.karaokeMagicChantCta")}{" "}
-                  <ArrowRight
-                    aria-hidden="true"
-                    className="viread-rtl-flip size-4"
-                  />
-                </ButtonLink>
-              ) : null}
-              <ButtonLink
-                aria-label={t("hub.quickPlayCardAria", {
-                  title: t("hub.karaokeTitle"),
-                })}
-                className="min-h-12"
-                data-testid="quick-play-karaoke"
-                fullWidth
-                href={
-                  recommendationByGame.get("KARAOKE")?.quick_play_href ??
-                  "/karaoke?autoplay=1"
-                }
-                size="touch"
-              >
-                <Play aria-hidden="true" className="size-4" />
-                {t("hub.quickPlayCta")}
-              </ButtonLink>
-              <ButtonLink
-                className="min-h-12"
-                fullWidth
-                href={karaokeCardHref}
-                size="touch"
-                variant="secondary"
-              >
-                {t("hub.karaokeCta")}{" "}
-                <ArrowRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4"
-                />
-              </ButtonLink>
-            </div>
-          </li>
-
-          {/* Zone 4: Memory Explorer */}
-          <li className="flex flex-col gap-3.5 rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-900">
-                <Brain aria-hidden="true" className="size-3.5" />
-                {t("hub.memoryZoneBadge")}
-              </span>
-              <span className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white">
-                {t("hub.newBadge")}
-              </span>
-            </div>
-            <MemoryPreviewIllustration
-              chips={[
-                t("hub.memoryChipObserve"),
-                t("hub.memoryChipRemember"),
-                t("hub.memoryChipStory"),
-              ]}
-            />
-            <h2>
-              <span className="block text-xl font-extrabold leading-snug text-ink">
-                {t("hub.memoryTitle")}
-              </span>
-            </h2>
-            <p className="text-sm leading-5 text-muted">
-              {t("hub.memoryDesc")}
-            </p>
-            <div className="mt-auto flex flex-col gap-2">
-              <ButtonLink
-                aria-label={t("hub.quickPlayCardAria", {
-                  title: t("hub.memoryTitle"),
-                })}
-                className="min-h-12"
-                data-testid="quick-play-memory-game"
-                fullWidth
-                href={
-                  recommendationByGame.get("MEMORY_GAME")?.quick_play_href ??
-                  "/entertainment/memory-game?autoplay=1"
-                }
-                size="touch"
-              >
-                <Play aria-hidden="true" className="size-4" />
-                {t("hub.quickPlayCta")}
-              </ButtonLink>
-              <ButtonLink
-                className="min-h-12"
-                fullWidth
-                href={memoryCardHref}
-                size="touch"
-                variant="secondary"
-              >
-                {t("hub.memoryCta")}{" "}
-                <ArrowRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4"
-                />
-              </ButtonLink>
-            </div>
-          </li>
-        </ul>
-      ) : (
-        <div className="grid items-stretch gap-5 md:grid-cols-2">
-          {/* Zone 1: Storytelling */}
-          <article className="flex flex-col gap-4 rounded-card border border-border bg-white p-6 shadow-xs sm:p-7">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900">
-                <BookOpen aria-hidden="true" className="size-3.5" />
-                {t("hub.pictureZoneBadge")}
-              </span>
-              {primaryRec?.game_key === "PICTURE_DESCRIPTION" ? (
-                <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">
-                  {t("hub.todaySuggestionBadge")}
-                </span>
-              ) : null}
-            </div>
-            <div className="relative min-h-52 overflow-hidden rounded-card bg-cream">
-              <Image
-                alt={t("hub.pictureImageAlt")}
-                className="object-cover"
-                fill
-                sizes="(max-width: 767px) 100vw, 480px"
-                src="/images/picture-description/sunny-garden.jpg"
-              />
-            </div>
-            <h2 className="text-2xl font-extrabold text-ink">
-              {t("hub.pictureTitle")}
-            </h2>
-            <p className="text-body leading-6 text-muted">
-              {t("hub.pictureDesc")}
-            </p>
-            {recommendationByGame.get("PICTURE_DESCRIPTION")?.target_words
-              .length ? (
-              <p className="text-xs font-semibold text-primary">
-                {t("hub.suggestedWordsLabel")}{" "}
-                <span className="viread-learning-content" dir="ltr" lang="vi">
-                  {recommendationByGame
-                    .get("PICTURE_DESCRIPTION")
-                    ?.target_words.join(", ")}
-                </span>
-              </p>
-            ) : null}
-            <div className="mt-auto flex flex-wrap gap-2">
-              <ButtonLink
-                aria-label={t("hub.quickPlayCardAria", {
-                  title: t("hub.pictureTitle"),
-                })}
-                className="min-h-12 shrink-0"
-                data-testid="quick-play-picture-description"
-                fullWidth={false}
-                href={
-                  recommendationByGame.get("PICTURE_DESCRIPTION")
-                    ?.quick_play_href ??
-                  "/entertainment/picture-description?autoplay=1"
-                }
-                size="compact"
-              >
-                <Play aria-hidden="true" className="size-4" />
-                {t("hub.quickPlayCta")}
-              </ButtonLink>
-              <ButtonLink
-                className="min-h-12 flex-1"
-                href={pictureCardHref}
-                size="compact"
-                variant="secondary"
-              >
-                {t("hub.pictureCta")}{" "}
-                <ArrowRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4"
-                />
-              </ButtonLink>
-            </div>
-          </article>
-
-          {/* Zone 2: Word Adventure */}
-          <article className="flex flex-col gap-4 rounded-card border border-border bg-white p-6 shadow-xs sm:p-7">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-sky px-3 py-1 text-xs font-extrabold text-primary-hover">
-                <Sparkles aria-hidden="true" className="size-3.5" />
-                {t("hub.shooterZoneBadge")}
-              </span>
-              {primaryRec?.game_key === "SENTENCE_SHOOTER" ? (
-                <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">
-                  {t("hub.todaySuggestionBadge")}
-                </span>
-              ) : null}
-            </div>
-            <div
-              aria-hidden="true"
-              className="flex min-h-52 flex-col items-center justify-center gap-5 rounded-card bg-sky p-6"
-            >
-              <div
-                className="viread-learning-content flex flex-wrap justify-center gap-2"
-                dir="ltr"
-                lang="vi"
-              >
-                {["Bé", "đang", "đọc", "sách."].map((word) => (
-                  <span
-                    className="rounded-control bg-white px-4 py-2 text-xl font-extrabold text-ink shadow-xs"
-                    key={word}
-                  >
-                    {word}
-                  </span>
-                ))}
-              </div>
-              <ToyCannon className="size-24" />
-            </div>
-            <h2 className="text-2xl font-extrabold text-ink">
-              {t("hub.shooterTitle")}
-            </h2>
-            <p className="text-body leading-6 text-muted">
-              {t("hub.shooterDesc")}
-            </p>
-            <div className="mt-auto flex flex-wrap gap-2">
-              <ButtonLink
-                aria-label={t("hub.quickPlayCardAria", {
-                  title: t("hub.shooterTitle"),
-                })}
-                className="min-h-12 shrink-0"
-                data-testid="quick-play-sentence-shooter"
-                fullWidth={false}
-                href={
-                  recommendationByGame.get("SENTENCE_SHOOTER")
-                    ?.quick_play_href ??
-                  "/entertainment/sentence-shooter?autoplay=1"
-                }
-                size="compact"
-              >
-                <Play aria-hidden="true" className="size-4" />
-                {t("hub.quickPlayCta")}
-              </ButtonLink>
-              <ButtonLink
-                className="min-h-12 flex-1"
-                href={shooterCardHref}
-                size="compact"
-                variant="secondary"
-              >
-                {t("hub.shooterCta")}{" "}
-                <ArrowRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4"
-                />
-              </ButtonLink>
-            </div>
-          </article>
-
-          {/* Zone 3: Music Stage */}
-          <article className="flex flex-col gap-4 rounded-card border border-border bg-cream p-6 shadow-xs sm:p-7">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-3 py-1 text-xs font-extrabold text-rose-900">
-                <Music2 aria-hidden="true" className="size-3.5" />
-                {t("hub.karaokeZoneBadge")}
-              </span>
-              {primaryRec?.game_key === "KARAOKE" ? (
-                <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-bold text-primary">
-                  {t("hub.todaySuggestionBadge")}
-                </span>
-              ) : null}
-            </div>
-            <div
-              aria-hidden="true"
-              className="flex min-h-52 flex-col items-center justify-center gap-4 rounded-card bg-white/90 p-6"
-            >
-              <div className="grid size-20 place-items-center rounded-3xl bg-rose-50 text-primary shadow-xs">
-                <Music2 className="size-10" />
-              </div>
-              <div className="flex flex-wrap justify-center gap-2 text-xs font-bold text-rose-900">
-                <span className="rounded-full bg-rose-50 px-3 py-1">
-                  {t("hub.karaokeChipRhythm")}
-                </span>
-                <span className="rounded-full bg-rose-50 px-3 py-1">
-                  {t("hub.karaokeChipTap")}
-                </span>
-                <span className="rounded-full bg-rose-50 px-3 py-1">
-                  {t("hub.karaokeChipSlowPractice")}
-                </span>
-              </div>
-            </div>
-            <h2 className="text-2xl font-extrabold text-ink">
-              {t("hub.karaokeTitle")}
-            </h2>
-            <p className="text-body leading-6 text-muted">
-              {t("hub.karaokeDesc")}
-            </p>
-            <div className="mt-auto flex flex-col gap-2">
-              {dueFocusWords.length > 0 ? (
-                <ButtonLink
-                  className="min-h-11"
-                  data-testid="hub-karaoke-magic-chant-cta"
-                  href={karaokeMagicChantHref}
-                  size="compact"
-                  variant="secondary"
-                >
-                  {t("hub.karaokeMagicChantCta")}{" "}
-                  <ArrowRight
-                    aria-hidden="true"
-                    className="viread-rtl-flip size-4"
-                  />
-                </ButtonLink>
-              ) : null}
-              <div className="flex flex-wrap gap-2">
-                <ButtonLink
-                  aria-label={t("hub.quickPlayCardAria", {
-                    title: t("hub.karaokeTitle"),
-                  })}
-                  className="min-h-12 shrink-0"
-                  data-testid="quick-play-karaoke"
-                  fullWidth={false}
-                  href={
-                    recommendationByGame.get("KARAOKE")?.quick_play_href ??
-                    "/karaoke?autoplay=1"
-                  }
-                  size="compact"
-                >
-                  <Play aria-hidden="true" className="size-4" />
-                  {t("hub.quickPlayCta")}
-                </ButtonLink>
-                <ButtonLink
-                  className="min-h-12 flex-1"
-                  href={karaokeCardHref}
-                  size="compact"
-                  variant="secondary"
-                >
-                  {t("hub.karaokeCta")}{" "}
-                  <ArrowRight
-                    aria-hidden="true"
-                    className="viread-rtl-flip size-4"
-                  />
-                </ButtonLink>
-              </div>
-            </div>
-          </article>
-
-          {/* Zone 4: Memory Explorer */}
-          <article className="flex flex-col gap-4 rounded-card border border-emerald-200 bg-white p-6 shadow-xs sm:p-7">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-900">
-                <Brain aria-hidden="true" className="size-3.5" />
-                {t("hub.memoryZoneBadge")}
-              </span>
-              <span className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white">
-                {t("hub.newBadge")}
-              </span>
-            </div>
-            <MemoryPreviewIllustration
-              chips={[
-                t("hub.memoryChipObserve"),
-                t("hub.memoryChipRemember"),
-                t("hub.memoryChipStory"),
-              ]}
-            />
-            <h2 className="text-2xl font-extrabold text-ink">
-              {t("hub.memoryTitle")}
-            </h2>
-            <p className="text-body leading-6 text-muted">
-              {t("hub.memoryDesc")}
-            </p>
-            <div className="mt-auto flex flex-wrap gap-2">
-              <ButtonLink
-                aria-label={t("hub.quickPlayCardAria", {
-                  title: t("hub.memoryTitle"),
-                })}
-                className="min-h-12 shrink-0"
-                data-testid="quick-play-memory-game"
-                fullWidth={false}
-                href={
-                  recommendationByGame.get("MEMORY_GAME")?.quick_play_href ??
-                  "/entertainment/memory-game?autoplay=1"
-                }
-                size="compact"
-              >
-                <Play aria-hidden="true" className="size-4" />
-                {t("hub.quickPlayCta")}
-              </ButtonLink>
-              <ButtonLink
-                className="min-h-12 flex-1"
-                href={memoryCardHref}
-                size="compact"
-                variant="secondary"
-              >
-                {t("hub.memoryCta")}{" "}
-                <ArrowRight
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4"
-                />
-              </ButtonLink>
-            </div>
-          </article>
-        </div>
-      )}
-
-      {/* Non-blocking Dismissible Onboarding Strip (never blocks quick-play) */}
       {showOnboarding ? (
         <aside
+          id={guideId}
           aria-label={t("hub.onboardingRegionAria")}
           className="rounded-card border border-primary/25 bg-white px-4 py-3.5 shadow-xs sm:px-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-[1_1_18rem]">
               <p className="text-xs font-extrabold tracking-wide text-primary uppercase">
                 {t("hub.onboardingCounter", {
                   current: onboardingStep + 1,
@@ -1596,7 +644,7 @@ export function EntertainmentScreen({
                 )}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {onboardingStep < ONBOARDING_STEP_KEYS.length - 1 ? (
                 <Button
                   className="min-h-11"
@@ -1633,6 +681,237 @@ export function EntertainmentScreen({
         </aside>
       ) : null}
 
+      <div className="flex min-w-0 flex-wrap items-center gap-3 rounded-2xl border border-[#badfd7] bg-[#e7f7ef] px-4 py-3.5 @[680px]:gap-4 @[680px]:px-5 @[680px]:py-4">
+        <div className="flex min-w-0 flex-[1_1_23rem] items-center gap-3 @[680px]:gap-4">
+          <div className="grid size-14 shrink-0 place-items-center rounded-full bg-white/85 @[680px]:size-[72px]">
+            <Image
+              alt=""
+              className="size-full p-1"
+              height={72}
+              src="/images/figma/owl-mascot.svg"
+              width={72}
+            />
+          </div>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="text-xs font-extrabold text-primary">
+                {t("hub.mascotBadge")}
+              </span>
+              {profileBadgeAlias && profileBadgeGrade !== null ? (
+                <span
+                  data-testid="hub-active-child-badge"
+                  className="text-xs font-semibold text-muted [overflow-wrap:anywhere]"
+                >
+                  {t("hub.childProfileBadge", {
+                    alias: profileBadgeAlias,
+                    grade: profileBadgeGrade,
+                  })}
+                </span>
+              ) : null}
+            </div>
+            <p className="text-sm font-bold leading-snug text-ink [overflow-wrap:anywhere] @[680px]:text-base">
+              {recommendations?.mascot_greeting_vi ? (
+                <span className="viread-learning-content" dir="ltr" lang="vi">
+                  {adaptTextToTeacherPersona(
+                    recommendations.mascot_greeting_vi,
+                    teacherPersona.gender,
+                  )}
+                </span>
+              ) : (
+                t("hub.defaultGreeting")
+              )}
+            </p>
+            {isLoadingRecommendations ? (
+              <AiProgressBar
+                active
+                label={
+                  recommendationsProgress.stageLabel ??
+                  tCommon("aiProgress.loadingRecommendations")
+                }
+                percent={recommendationsProgress.percent}
+                size="compact"
+                testId="entertainment-recommendations-progress"
+              />
+            ) : null}
+          </div>
+        </div>
+        {suggestedHref ? (
+          <ButtonLink
+            className="min-h-12 w-full rounded-xl px-4 py-2.5 @[610px]:w-auto"
+            data-testid="hub-owl-quick-play"
+            href={suggestedHref}
+            size="compact"
+          >
+            <Play aria-hidden="true" className="size-4 shrink-0 fill-current" />
+            {t("hub.playSuggestedCta")}
+          </ButtonLink>
+        ) : null}
+      </div>
+
+      <div className="grid min-w-0 grid-cols-1 gap-3 @[670px]:grid-cols-2 @[670px]:gap-4">
+        {activities.map((activity) => (
+          <article
+            className={cn(
+              "group relative grid min-w-0 grid-cols-[30%_minmax(0,1fr)] items-stretch gap-3 rounded-[20px] border border-border bg-white p-3 shadow-[0_3px_0_#1e554009] hover:border-primary/60 focus-within:border-primary @[420px]:gap-4 @[900px]:p-4",
+              !reducedMotion && "motion-safe:transition-colors",
+            )}
+            data-activity={activity.game}
+            key={activity.game}
+          >
+            <div
+              className={cn(
+                "grid min-w-0 place-items-center rounded-2xl",
+                activity.art,
+              )}
+            >
+              <ActivityIllustration game={activity.game} />
+            </div>
+            <div className="flex min-w-0 flex-col items-start pt-1 [overflow-wrap:anywhere]">
+              <h2
+                id={cardsId + activity.slug}
+                className="text-[1.125rem] font-extrabold leading-tight tracking-[-0.015em] text-ink @[820px]:text-[1.375rem]"
+              >
+                {activity.title}
+              </h2>
+              <p className="mt-1.5 mb-2 text-[0.9375rem] leading-snug text-muted @[900px]:text-sm">
+                {activity.description}
+              </p>
+              <Link
+                aria-describedby={cardsId + activity.slug}
+                className="mt-auto inline-flex min-h-11 items-center gap-2 rounded-lg py-1 text-[0.9375rem] font-extrabold text-primary after:absolute after:inset-0 after:rounded-[20px] group-hover:text-primary-hover focus-visible:outline-none focus-visible:after:outline-3 focus-visible:after:outline-offset-2 focus-visible:after:outline-primary @[900px]:text-sm"
+                href={activity.href}
+              >
+                {activity.action}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-[18px] shrink-0"
+                />
+              </Link>
+            </div>
+          </article>
+        ))}
+      </div>
+
+      {dueFocusWords.length > 0 || notebookBonusWords.length > 0 ? (
+        <section className="flex flex-col gap-2 rounded-2xl border border-border bg-white/80 px-4 py-3">
+          {[
+            {
+              words: dueFocusWords,
+              label: t("hub.misreadWordsChipTitle"),
+              group: "hub-misread-word-chips",
+              prefix: "hub-focus-word-",
+              listenLabel: "Nghe mẫu từ ",
+              theme: "bg-[#fff0d1] text-amber-950 enabled:hover:bg-amber-200",
+            },
+            {
+              words: notebookBonusWords,
+              label: tGlossary("bonusStoryWordsLabel"),
+              group: "hub-notebook-bonus-words",
+              prefix: "hub-notebook-word-",
+              listenLabel: "Nghe từ yêu thích ",
+              theme: "bg-sky text-primary-hover enabled:hover:bg-emerald-100",
+            },
+          ].map(({ words, label, group, prefix, listenLabel, theme }) =>
+            words.length ? (
+              <div
+                key={group}
+                className="flex min-w-0 flex-wrap items-center gap-2"
+                data-testid={group}
+              >
+                <span className="me-1 text-sm font-bold text-ink">{label}</span>
+                {Array.from(new Set(words)).map((word) => (
+                  <button
+                    aria-label={calmSound ? listenLabel + word : word}
+                    className={cn(
+                      "inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full px-3.5 py-1 text-sm font-bold enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                      theme,
+                    )}
+                    data-testid={prefix + word}
+                    disabled={!calmSound}
+                    key={word}
+                    onClick={() => handleSpeakFocusWord(word)}
+                    type="button"
+                  >
+                    {calmSound ? (
+                      <Volume2 aria-hidden="true" className="size-4 shrink-0" />
+                    ) : null}
+                    <span
+                      className="viread-learning-content [overflow-wrap:anywhere]"
+                      dir="ltr"
+                      lang="vi"
+                    >
+                      {word}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : null,
+          )}
+        </section>
+      ) : null}
+
+      <details className="group rounded-2xl border border-border bg-white/80">
+        <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 rounded-2xl px-4 py-2 text-sm font-extrabold text-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+          <Play aria-hidden="true" className="size-4" />
+          {t("hub.quickPlayCta")}
+          <ChevronDown
+            aria-hidden="true"
+            className="ms-auto size-5 group-open:rotate-180"
+          />
+        </summary>
+        <div className="grid gap-2 px-3 pb-3 @[550px]:grid-cols-2">
+          {activities.map((activity) => (
+            <ButtonLink
+              aria-label={t("hub.quickPlayCardAria", { title: activity.title })}
+              className="min-h-11 min-w-0 rounded-xl"
+              data-testid={"quick-play-" + activity.slug}
+              href={
+                recommendationByGame.get(activity.game)?.quick_play_href ??
+                appendAutoplayParam(activity.href.split("?")[0])
+              }
+              key={activity.game}
+              size="touch"
+              variant="secondary"
+            >
+              {activity.title}
+              <ArrowRight
+                aria-hidden="true"
+                className="viread-rtl-flip size-4 shrink-0"
+              />
+            </ButtonLink>
+          ))}
+          {dueFocusWords.length > 0 ? (
+            <>
+              <ButtonLink
+                className="min-h-11 min-w-0 rounded-xl"
+                data-testid="hub-magic-quest-cta"
+                href={magicQuestHref}
+                size="touch"
+                variant="outline"
+              >
+                {t("hub.magicQuestCta")}
+              </ButtonLink>
+              <ButtonLink
+                className="min-h-11 min-w-0 rounded-xl"
+                data-testid="hub-karaoke-magic-chant-cta"
+                href={karaokeMagicChantHref}
+                size="touch"
+                variant="outline"
+              >
+                {t("hub.karaokeMagicChantCta")}
+              </ButtonLink>
+            </>
+          ) : null}
+        </div>
+      </details>
+
+      <FiveMinuteTrainCtaCard
+        childAlias={profileBadgeAlias}
+        childId={activeChildId}
+        sourceSurface="entertainment"
+        compact
+      />
+
       {activeChildId ? (
         <VocabularyNotebookDrawer
           childAlias={profileBadgeAlias}
@@ -1647,7 +926,7 @@ export function EntertainmentScreen({
       ) : null}
 
       {/* Healthy Natural Break Cue (Anti-Addiction, Zero Dark Patterns) */}
-      <footer className="flex items-center gap-3 rounded-card border border-border bg-white/80 px-5 py-4 text-sm text-muted">
+      <footer className="flex items-center justify-center gap-2 px-1 py-1 text-xs text-muted">
         <Coffee aria-hidden="true" className="size-5 shrink-0 text-primary" />
         <p>
           <strong className="font-bold text-ink">

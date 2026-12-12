@@ -338,7 +338,7 @@
       "loadReportFailedFallback": "Không thể tải báo cáo đọc.",
       "standalonePagePrefix": "Trang",
       "emptySavedNote": "Đã lưu buổi đọc. Cần ghi nhận lời bé đọc để có báo cáo.",
-      "noComparisonSaved": "Chưa có báo cáo cho buổi đọc này.",
+      "noComparisonSaved": "Buổi này chưa có kết quả từng từ.",
       "unavailableTitle": "Chưa tải được báo cáo",
       "unavailableDesc": "Chưa có dữ liệu báo cáo. Vui lòng thử lại.",
       "loadErrorTitle": "Có lỗi khi tải báo cáo",

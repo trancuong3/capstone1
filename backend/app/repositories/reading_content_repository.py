@@ -15,7 +15,9 @@ from app.repositories.book_repository import CatalogRepository
 from app.models.reading_comparison_report import ReadingComparisonReport
 from app.policies.book_access import (
     _private_page_has_incomplete_multipage_batch,
+    is_catalog_book,
     is_private_book,
+    is_private_book_readable_by,
     is_private_page_readable,
 )
 
@@ -434,6 +436,47 @@ class ReadingContentRepository:
                 CatalogRepository.readable_book(actor_id),
             )
         )
+
+    async def report_session(self, session_id: UUID, actor_id: UUID) -> ReadingSession | None:
+        """Saved catalog results outlive publication. Private moderation still applies."""
+        return await self.db.scalar(
+            select(ReadingSession)
+            .join(ChildProfile, ChildProfile.Id == ReadingSession.ChildId)
+            .join(Book, Book.Id == ReadingSession.BookId)
+            .where(
+                ReadingSession.Id == session_id,
+                ChildProfile.ParentId == actor_id,
+                or_(is_catalog_book(), is_private_book_readable_by(actor_id)),
+            )
+        )
+
+    async def report_page(
+        self, session: ReadingSession, page_id: UUID, revision_id: UUID,
+    ) -> tuple[BookPage, PageRevision, int | None] | None:
+        """Only a page/revision actually assessed in the authorized session is reportable."""
+        row = (await self.db.execute(
+            select(BookPage, PageRevision, ReadingSessionPage.PageNumber)
+            .select_from(ReadingComparisonReport)
+            .join(BookPage, BookPage.Id == ReadingComparisonReport.PageId)
+            .join(PageRevision, and_(
+                PageRevision.Id == ReadingComparisonReport.PageRevisionId,
+                PageRevision.PageId == BookPage.Id,
+            ))
+            # Legacy single-page comparisons predate ReadingSessionPage.
+            .outerjoin(ReadingSessionPage, and_(
+                ReadingSessionPage.SessionId == ReadingComparisonReport.SessionId,
+                ReadingSessionPage.PageId == BookPage.Id,
+                ReadingSessionPage.PageRevisionId == PageRevision.Id,
+            ))
+            .where(
+                ReadingComparisonReport.SessionId == session.Id,
+                BookPage.BookId == session.BookId,
+                BookPage.Id == page_id,
+                PageRevision.Id == revision_id,
+            )
+            .limit(1)
+        )).first()
+        return (row[0], row[1], row[2]) if row is not None else None
 
     async def session_with_ownership_and_book(
         self, session_id: UUID, actor_id: UUID

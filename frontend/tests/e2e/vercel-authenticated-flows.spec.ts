@@ -385,6 +385,7 @@ async function installAuthenticatedMockApi(
 
     if (
       p === `/reading/sessions/${SESSION_ID}/page` ||
+      p === `/reading/history/${SESSION_ID}/pages/${PAGE_1_ID}` ||
       p === `/reading/pages/${PAGE_1_ID}`
     ) {
       await finish(
