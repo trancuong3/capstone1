@@ -9,6 +9,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, case, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.database.config import APP_ENVIRONMENT
 from app.models import OcrInferenceJob, OcrWorkerHeartbeat
@@ -213,6 +214,10 @@ class OcrInferenceJobRepository:
     async def list_for_book(self, book_id: UUID, *, limit: int = 200) -> list[OcrInferenceJob]:
         query = (
             select(OcrInferenceJob)
+            .options(
+                defer(OcrInferenceJob.ResultPayload, raiseload=True),
+                defer(OcrInferenceJob.EngineDiagnostics, raiseload=True),
+            )
             .where(OcrInferenceJob.BookId == book_id)
             .order_by(OcrInferenceJob.CreatedAt.desc(), OcrInferenceJob.Id.desc())
             .limit(max(1, min(limit, 500)))

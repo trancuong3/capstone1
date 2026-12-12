@@ -13,6 +13,16 @@ describe("speed metrics", () => {
     });
   });
 
+  it("measures public entry pages without tracking callbacks or redirects", () => {
+    for (const route of ["/login", "/register"]) {
+      const url = "https://example.test" + route;
+      expect(sectionMetric({ url })).toEqual({ url, route });
+      expect(sectionMetric({ url: url + "?next=/books" })).toBeNull();
+      expect(sectionMetric({ url: url + "#callback" })).toBeNull();
+      expect(sectionMetric({ url: url + "/callback" })).toBeNull();
+    }
+  });
+
   it("drops authentication, unknown and malformed paths", () => {
     const auth = { url: "https://example.test/auth/callback" };
     const unknown = { url: "https://example.test/private-name" };
