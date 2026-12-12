@@ -590,7 +590,7 @@ describe("Child Autopilot UX V4.1", () => {
     vi.unstubAllGlobals();
   });
 
-  it("Hub renders autoPlayFlow toggle, 1-tap Cú Mèo quick_play_href, misread-word chips, 4 quick links, and non-blocking onboarding", async () => {
+  it("keeps one suggested launch, focus words and optional quick play without an autoplay toggle", async () => {
     render(
       <EntertainmentScreen initialRecommendations={makeRecommendations()} />,
     );
@@ -606,8 +606,11 @@ describe("Child Autopilot UX V4.1", () => {
     expect(misreadChips).toHaveTextContent("con mèo");
     expect(misreadChips).toHaveTextContent("khủng long");
 
-    const quickPlayLinks = screen.getAllByText("Vào nhanh");
-    expect(quickPlayLinks).toHaveLength(4);
+    expect(screen.getAllByRole("article")).toHaveLength(4);
+    for (const card of screen.getAllByRole("article")) {
+      expect(card.querySelectorAll("a")).toHaveLength(1);
+    }
+    fireEvent.click(screen.getByText("Vào nhanh", { exact: true }));
     expect(
       screen.getByTestId("quick-play-picture-description"),
     ).toHaveAttribute("href", "/entertainment/picture-description?autoplay=1");
@@ -624,11 +627,11 @@ describe("Child Autopilot UX V4.1", () => {
       "/entertainment/memory-game?autoplay=1",
     );
 
-    const autoPlayToggle = screen.getByTestId("hub-autopilot-toggle");
-    expect(autoPlayToggle).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(autoPlayToggle);
-    expect(autoPlayToggle).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.queryByTestId("hub-autopilot-toggle"),
+    ).not.toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn chơi" }));
     const onboardingStrip = screen.getByRole("complementary", {
       name: "Hướng dẫn làm quen khu vực Giải trí",
     });

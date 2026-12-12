@@ -287,7 +287,7 @@ class ReadingComparisonService:
     async def list_for_session(
         self, session_id: UUID, actor_id: UUID
     ) -> ReadingSessionReportsRead:
-        await self.content.get_session_summary(session_id, actor_id)
+        await self.content.require_report_session(session_id, actor_id)
         reports = await self.repository.list_for_session(session_id)
         events = await self.content.repository.events_for_session(session_id)
         from app.services.reading_assessment import aggregate_assessment
