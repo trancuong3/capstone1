@@ -92,6 +92,16 @@ class _FakeFeedDB:
 
 
 class ChildDifficultWordFeedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reader_without_savepoints_resets_failed_read_and_continues(self):
+        class LegacyDB(_FakeFeedDB):
+            begin_nested = None
+
+        db = LegacyDB(raise_on={"difficult_word_practice_attempts"})
+        await ChildDifficultWordFeed(db).list_targets(uuid4(), uuid4())
+        self.assertEqual(db.outer_rollbacks, 1)
+        self.assertEqual(len(db.queries_seen), 4)
+        self.assertEqual(db.nested_entries, 0)
+
     async def test_healthy_sources_share_one_savepoint(self):
         db = _FakeFeedDB()
         self.assertEqual(await ChildDifficultWordFeed(db).list_targets(uuid4(), uuid4()), [])
