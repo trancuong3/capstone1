@@ -34,9 +34,9 @@ from app.services.book_quality_analyzer import (
 from app.services.duet_reading import build_duet_segments_for_page
 from app.services.family_storyweaver_service import (
     FamilyStoryweaverService,
-    _build_deterministic_story_pages,
     _render_storyweaver_page_webp,
 )
+from app.services.storyweaver_content import StoryBrief, validate_story
 from app.services.games.sentence_extraction import extract_verified_sentences
 from app.services.games.sentence_shooter_service import SentenceShooterService
 from app.services.tutor_questions.prompts import user_prompt
@@ -198,18 +198,22 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(chosen), 1)
         self.assertEqual(chosen[0][0].page.Id, page_2_id)
 
-    async def test_storyweaver_templates_webp_and_unsafe_prompt_guard(self) -> None:
+    async def test_storyweaver_duet_webp_and_unsafe_prompt_guard(self) -> None:
         webp_bytes = _render_storyweaver_page_webp(1, 3)
         with Image.open(BytesIO(webp_bytes)) as img:
             self.assertEqual(img.format, "WEBP")
             self.assertEqual(img.size, (1200, 1600))
 
-        title, pages = _build_deterministic_story_pages(
-            theme="cánh đồng lúa",
-            grade=1,
-            page_count=3,
-            style_mode="DUET_DIALOGUE",
-            target_words=["hương lúa", "rộn ràng"],
+        title, pages = validate_story(
+            {
+                "title": "Tiếng hát trên cánh đồng lúa",
+                "pages": [
+                    "Na hít hà hương lúa.\n— Ai hát thế mẹ?\n— Con thử nghe xem.",
+                    "Gió lùa qua đồng lúa.\n— Lúa hát rộn ràng quá!\n— Lúa hát nhờ ai nhỉ?",
+                    "Na giơ tay đón gió.\n— Gió hát cùng lúa ạ!\n— Mình cùng hát nhé!",
+                ],
+            },
+            StoryBrief("cánh đồng lúa", None, 1, 3, "DUET_DIALOGUE", ("hương lúa", "rộn ràng")),
         )
         self.assertIn("cánh đồng lúa", title)
         self.assertEqual(len(pages), 3)
@@ -248,10 +252,12 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
 
             async def scalar(self, query: Any) -> Any:
                 sql_str = str(query)
-                if "profiles" in sql_str.lower():
-                    return "parent"
                 if "childprofiles" in sql_str.lower():
                     return SimpleNamespace(Id=child_id, ParentId=actor_id, Grade=2)
+                if "profiles" in sql_str.lower():
+                    return "parent"
+                if "books" in sql_str.lower():
+                    return next((row for row in added_rows if isinstance(row, Book)), None)
                 return None
 
             def add(self, obj: Any) -> None:
@@ -307,15 +313,15 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
             "submissions": [],
         }
 
+        pages = [
+            "Nắng sớm tràn vào khu vườn.\n— Bông hoa của con đâu rồi?\n— Con nhìn dưới lá xem.",
+            "Na cúi sát luống hoa.\n— Có nụ hoa màu hồng!\n— Con tưới cho cây nhé.",
+            "Hôm sau nụ hoa đã nở.\n— Mẹ ơi, hoa đây rồi!\n— Hoa chào con đấy!",
+        ]
         with (
-            patch(
-                "app.services.family_storyweaver_service.FamilyStoryweaverService._collect_due_words",
-                new=AsyncMock(return_value=["nắng sớm"]),
-            ),
-            patch(
-                "app.services.family_storyweaver_service.FamilyStoryweaverService._try_generate_cloud_story",
-                new=AsyncMock(return_value=None),
-            ),
+            patch.dict(os.environ, {"VIREAD_STORYWEAVER_SIGNING_SECRET": "isolated-test-signing-secret"}),
+            patch("app.services.family_storyweaver_service.generate_story",
+                  new=AsyncMock(return_value=("Nụ hoa của Na", pages))) as generate,
             patch(
                 "app.services.family_storyweaver_service.ParentPrivateBookService.get_book",
                 new=AsyncMock(return_value=fake_detail),
@@ -330,7 +336,20 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
                 style_mode="DUET_DIALOGUE",
                 custom_words=["bông hoa"],
             )
+            preview = await svc.preview_storyweaver_book(actor_id, req)
+            self.assertFalse(uploaded)
+            self.assertFalse(added_rows)
+            req = req.model_copy(update={"draft": preview.draft})
+            fake_detail["book"]["id"] = str(preview.draft.draft_id)
+            fake_detail["book"]["title"] = preview.draft.title
             res = await svc.create_storyweaver_book(actor_id, req, base_url="http://testserver")
+            # Simulate a retry after a lost HTTP response. The same reviewed
+            # version must not run generation, upload or commit a second time.
+            retry = await svc.create_storyweaver_book(actor_id, req, base_url="http://testserver")
+            self.assertEqual(retry, res)
+            generate.assert_awaited_once()
+            self.assertEqual([row.VerifiedText for row in added_rows if isinstance(row, PageRevision)], pages)
+            self.assertEqual(next(row.Id for row in added_rows if isinstance(row, Book)), preview.draft.draft_id)
 
         self.assertEqual(len(uploaded), 3)
         self.assertTrue(all(mime == "image/webp" for _, _, mime, _ in uploaded))
@@ -341,7 +360,16 @@ class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(len([r for r in added_rows if isinstance(r, PageRevisionWord)]), 10)
         self.assertEqual(len([r for r in added_rows if isinstance(r, BookStyleBible)]), 1)
         self.assertEqual(len([r for r in added_rows if isinstance(r, PageOcrExtraction)]), 3)
-        self.assertEqual(res.generation_source, "DETERMINISTIC_TEMPLATE")
+        for extraction in (row for row in added_rows if isinstance(row, PageOcrExtraction)):
+            self.assertEqual(
+                [block["block_type"] for block in extraction.BlocksJson],
+                ["STORY_BODY", "DIALOGUE", "DIALOGUE"],
+            )
+            self.assertEqual(
+                "\n".join(block["display_text"] for block in extraction.BlocksJson),
+                extraction.CanonicalText,
+            )
+        self.assertEqual(res.generation_source, "AI")
         self.assertIn("bông hoa", res.target_words_used)
 
     async def test_direct_call_picture_catalog_unwraps_query_defaults(self) -> None:
