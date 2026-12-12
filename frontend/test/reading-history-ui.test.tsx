@@ -544,7 +544,7 @@ describe("Reading history detail", () => {
         const path = new URL(String(url)).pathname;
         return (
           path.endsWith("/book") ||
-            path === `/profiles/children/${TEST_CHILD_ID}`
+          path === `/profiles/children/${TEST_CHILD_ID}`
         );
       }),
     ).toBe(false);
