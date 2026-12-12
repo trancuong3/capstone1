@@ -8,12 +8,10 @@ and `LearningSkillEvidence` (7-day spaced interleaving rotation).
 
 from __future__ import annotations
 
-import inspect
-import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Coroutine
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import and_, desc, or_, select
@@ -29,6 +27,7 @@ from app.models import (
     ReadingEvent,
     ReadingSession,
 )
+from app.repositories.optional_reads import RowReader, read_optional_sources
 from app.services.child_progress.metrics import (
     ReportRow,
     analyze_alignment,
@@ -43,7 +42,6 @@ from app.services.difficult_words_service import (
 )
 from app.services.reading_assessment import initial_snapshot
 
-logger = logging.getLogger(__name__)
 
 DEFAULT_WINDOW_DAYS = 90
 REINFORCEMENT_WINDOW_DAYS = 7
@@ -157,48 +155,12 @@ class ChildDifficultWordFeed:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
-    async def _run_optional_query(
-        self,
-        fn: Callable[[], Coroutine[Any, Any, list[Any]]],
-    ) -> list[Any]:
-        if not callable(getattr(self.db, "execute", None)):
-            return []
-        begin_nested = getattr(self.db, "begin_nested", None)
-        use_nested = False
-        cm = None
-        if callable(begin_nested):
-            candidate = begin_nested()
-            aenter = getattr(candidate, "__aenter__", None)
-            if inspect.iscoroutinefunction(aenter):
-                cm = candidate
-                use_nested = True
-        try:
-            if use_nested and cm is not None:
-                async with cm:
-                    return await fn()
-            return await fn()
-        except SQLAlchemyError:
-            logger.debug("Optional difficult-word query failed safely", exc_info=True)
-            return []
-        except Exception as exc:
-            if _is_missing_relation_runtime_error(exc):
-                rollback = getattr(self.db, "rollback", None)
-                if callable(rollback):
-                    try:
-                        res = rollback()
-                        if inspect.isawaitable(res):
-                            await res
-                    except Exception:
-                        pass
-                return []
-            raise
-
-    async def _fetch_comparison_reports(
+    def _read_comparison_reports(
         self,
         child_id: UUID,
         parent_id: UUID | None,
         since: datetime,
-    ) -> list[Any]:
+    ) -> RowReader:
         async def _query() -> list[Any]:
             stmt = (
                 select(
@@ -232,14 +194,14 @@ class ChildDifficultWordFeed:
             result = await self.db.execute(stmt)
             return list(result.all())
 
-        return await self._run_optional_query(_query)
+        return _query
 
-    async def _fetch_reading_events(
+    def _read_reading_events(
         self,
         child_id: UUID,
         parent_id: UUID | None,
         since: datetime,
-    ) -> list[Any]:
+    ) -> RowReader:
         async def _query() -> list[Any]:
             stmt = (
                 select(
@@ -280,14 +242,14 @@ class ChildDifficultWordFeed:
             result = await self.db.execute(stmt)
             return list(result.all())
 
-        return await self._run_optional_query(_query)
+        return _query
 
-    async def _fetch_practice_attempts(
+    def _read_practice_attempts(
         self,
         child_id: UUID,
         parent_id: UUID | None,
         since: datetime,
-    ) -> list[Any]:
+    ) -> RowReader:
         async def _query() -> list[Any]:
             stmt = select(
                 DifficultWordPracticeAttempt.NormalizedWord,
@@ -315,14 +277,14 @@ class ChildDifficultWordFeed:
             result = await self.db.execute(stmt)
             return list(result.all())
 
-        return await self._run_optional_query(_query)
+        return _query
 
-    async def _fetch_skill_evidence(
+    def _read_skill_evidence(
         self,
         child_id: UUID,
         parent_id: UUID | None,
         since: datetime,
-    ) -> list[Any]:
+    ) -> RowReader:
         async def _query() -> list[Any]:
             stmt = select(
                 LearningSkillEvidence.PracticeWords,
@@ -339,7 +301,7 @@ class ChildDifficultWordFeed:
             result = await self.db.execute(stmt)
             return list(result.all())
 
-        return await self._run_optional_query(_query)
+        return _query
 
     async def list_targets(
         self,
@@ -357,10 +319,19 @@ class ChildDifficultWordFeed:
         since_90d = ref_now - timedelta(days=max(1, int(window_days)))
         since_7d = ref_now - timedelta(days=REINFORCEMENT_WINDOW_DAYS)
 
-        report_rows = await self._fetch_comparison_reports(child_id, parent_id, since_90d)
-        event_rows = await self._fetch_reading_events(child_id, parent_id, since_90d)
-        practice_rows = await self._fetch_practice_attempts(child_id, parent_id, since_90d)
-        evidence_rows = await self._fetch_skill_evidence(child_id, parent_id, since_7d)
+        if not callable(getattr(self.db, "execute", None)):
+            return []
+        report_rows, event_rows, practice_rows, evidence_rows = await read_optional_sources(
+            self.db,
+            (
+                self._read_comparison_reports(child_id, parent_id, since_90d),
+                self._read_reading_events(child_id, parent_id, since_90d),
+                self._read_practice_attempts(child_id, parent_id, since_90d),
+                self._read_skill_evidence(child_id, parent_id, since_7d),
+            ),
+            optional_error=lambda exc: isinstance(exc, SQLAlchemyError)
+            or _is_missing_relation_runtime_error(exc),
+        )
 
         accumulators: dict[str, _TargetAccumulator] = {}
 
