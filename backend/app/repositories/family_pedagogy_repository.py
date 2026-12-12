@@ -77,8 +77,7 @@ class FamilyPedagogyRepository:
         )
 
     async def get_pin_record(self, parent_id: UUID) -> ParentSecurityPin | None:
-        if not await self.is_pin_storage_ready():
-            return None
+        # The savepoint below also handles a missing table; avoid a second catalog lookup.
         try:
             async with self.db.begin_nested():
                 return await self.db.scalar(
@@ -273,6 +272,9 @@ class FamilyPedagogyRepository:
                     .limit(50)
                 )
                 goals = list(goals_res.scalars().all())
+                # These read-only snapshots are consumed after release() rolls back.
+                for goal in goals:
+                    self.db.expunge(goal)
         except SQLAlchemyError:
             goals = []
 
