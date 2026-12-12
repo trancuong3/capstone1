@@ -1802,6 +1802,8 @@ function ReadingSessionScreen({
       : undefined;
   const activeCachePageId = page?.page_id ?? null;
   const activeCachePageRevisionId = page?.page_revision_id ?? null;
+  const pageCueController = useRef<AbortController | null>(null);
+  const readingPaused = uiState === "paused";
 
   useEffect(() => {
     setSpeechCacheContext?.({
@@ -1810,15 +1812,6 @@ function ReadingSessionScreen({
       pageRevisionId: activeCachePageRevisionId,
       isPrivateBook: activeCacheIsPrivate,
     });
-    if (activeCachePageId && page?.words?.length) {
-      void preloadReadingVoiceEngines({
-        bookId: activeCacheBookId,
-        pageId: activeCachePageId,
-        pageRevisionId: activeCachePageRevisionId,
-        isPrivateBook: activeCacheIsPrivate,
-        previewWords: page.words.slice(0, 3).map((w) => w.text),
-      });
-    }
     return () => {
       setSpeechCacheContext?.(null);
     };
@@ -1828,6 +1821,30 @@ function ReadingSessionScreen({
     activeCacheIsPrivate,
     activeCachePageId,
     activeCachePageRevisionId,
+  ]);
+
+  useEffect(() => {
+    if (readingPaused || !activeCachePageId || !page?.words?.length) return;
+    const controller = new AbortController();
+    pageCueController.current = controller;
+    void preloadReadingVoiceEngines({
+      bookId: activeCacheBookId,
+      pageId: activeCachePageId,
+      pageRevisionId: activeCachePageRevisionId,
+      isPrivateBook: activeCacheIsPrivate,
+      previewWords: page.words.slice(0, 3).map((w) => w.text),
+      ttsCueSignal: controller.signal,
+    });
+    return () => {
+      controller.abort();
+      pageCueController.current = null;
+    };
+  }, [
+    activeCacheBookId,
+    activeCacheIsPrivate,
+    activeCachePageId,
+    activeCachePageRevisionId,
+    readingPaused,
     page?.words,
   ]);
 
@@ -1837,6 +1854,7 @@ function ReadingSessionScreen({
   const speechPlayerState = speechPlayer.state;
   useEffect(() => {
     if (
+      readingPaused ||
       typeof prefetchSpeech !== "function" ||
       !page?.words?.length ||
       speechPlayerIsPlaying ||
@@ -1865,6 +1883,7 @@ function ReadingSessionScreen({
     page?.text,
     page?.words,
     prefetchSpeech,
+    readingPaused,
     voicePreloadState.ttsStatus,
     speechPlayerIsPlaying,
     speechPlayerState,
@@ -1872,6 +1891,7 @@ function ReadingSessionScreen({
 
   useEffect(() => {
     if (
+      readingPaused ||
       typeof prefetchPhonics !== "function" ||
       !page?.words?.length ||
       speechPlayerIsPlaying ||
@@ -1929,6 +1949,7 @@ function ReadingSessionScreen({
     page?.page_revision_id,
     page?.words,
     prefetchPhonics,
+    readingPaused,
     speechPlayerIsPlaying,
     speechPlayerState,
   ]);
@@ -6684,6 +6705,9 @@ function ReadingSessionScreen({
 
   async function pauseReading() {
     automationRuntimeRef.current?.dispatch({ type: "PAUSE", by: "child" });
+    if (!retryModeRef.current && isBusy && !speechPlayer.isPlaying) return;
+    // Cancel the queue before awaiting microphone shutdown, even on a fast page turn.
+    pageCueController.current?.abort();
     if (retryModeRef.current) {
       retryPausedRef.current = true;
       cancelRetryRecognition();
@@ -6697,7 +6721,6 @@ function ReadingSessionScreen({
       setIsBusy(false);
       return;
     }
-    if (isBusy && !speechPlayer.isPlaying) return;
     setIsBusy(true);
     setCountdown(null);
     cancelSessionStandbyRecognizer(sessionId);

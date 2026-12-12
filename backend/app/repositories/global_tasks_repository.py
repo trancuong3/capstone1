@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer, load_only
 
 from app.models import (
     AdminAiWorkflow,
@@ -108,7 +109,8 @@ class GlobalTasksRepository:
     async def get_book_titles(self, book_ids: set[UUID]) -> dict[UUID, str]:
         if not book_ids:
             return {}
-        rows = list((await self.db.scalars(select(Book).where(Book.Id.in_(list(book_ids))))).all())
+        query = select(Book).options(load_only(Book.Id, Book.Title, Book.Name)).where(Book.Id.in_(book_ids))
+        rows = (await self.db.scalars(query)).all()
         return {
             row.Id: str(row.Title or row.Name or "")
             for row in rows
@@ -118,7 +120,12 @@ class GlobalTasksRepository:
     async def get_page_numbers(self, page_ids: set[UUID]) -> dict[UUID, int]:
         if not page_ids:
             return {}
-        rows = list((await self.db.scalars(select(BookPage).where(BookPage.Id.in_(list(page_ids))))).all())
+        query = (
+            select(BookPage)
+            .options(load_only(BookPage.Id, BookPage.PageNumber))
+            .where(BookPage.Id.in_(page_ids))
+        )
+        rows = (await self.db.scalars(query)).all()
         return {
             row.Id: int(row.PageNumber)
             for row in rows
@@ -467,6 +474,10 @@ class GlobalTasksRepository:
                 return []
             query = (
                 select(OcrInferenceJob)
+                .options(
+                    defer(OcrInferenceJob.ResultPayload, raiseload=True),
+                    defer(OcrInferenceJob.EngineDiagnostics, raiseload=True),
+                )
                 .where(pred)
                 .order_by(OcrInferenceJob.UpdatedAt.desc(), OcrInferenceJob.CreatedAt.desc())
                 .limit(max(1, min(limit, 100)))
@@ -523,7 +534,12 @@ class GlobalTasksRepository:
             criteria = [OcrInferenceJob.Id.in_(list(job_ids))]
             if actor_id is not None:
                 criteria.append(OcrInferenceJob.OwnerUserId == actor_id)
-            query = select(OcrInferenceJob).where(*criteria)
+            # Batch progress uses only identity and state, even for large imports.
+            query = (
+                select(OcrInferenceJob)
+                .options(load_only(OcrInferenceJob.Id, OcrInferenceJob.Status, raiseload=True))
+                .where(*criteria)
+            )
             return list((await self.db.scalars(query)).all())
 
         return await self._with_savepoint_fallback(
@@ -562,6 +578,25 @@ class GlobalTasksRepository:
         async def _op() -> list[AdminAiWorkflow]:
             query = (
                 select(AdminAiWorkflow)
+                .options(
+                    load_only(
+                        AdminAiWorkflow.Id,
+                        AdminAiWorkflow.ActorId,
+                        AdminAiWorkflow.Status,
+                        AdminAiWorkflow.TotalChunks,
+                        AdminAiWorkflow.CompletedChunks,
+                        AdminAiWorkflow.Stage,
+                        AdminAiWorkflow.CreatedAt,
+                        AdminAiWorkflow.UpdatedAt,
+                        AdminAiWorkflow.BookId,
+                        AdminAiWorkflow.PageId,
+                        AdminAiWorkflow.PageRevisionId,
+                        AdminAiWorkflow.Attempts,
+                        AdminAiWorkflow.ErrorCode,
+                        AdminAiWorkflow.OcrApprovedAt,
+                        raiseload=True,
+                    )
+                )
                 .where(AdminAiWorkflow.ActorId == actor_id)
                 .order_by(AdminAiWorkflow.UpdatedAt.desc(), AdminAiWorkflow.CreatedAt.desc())
                 .limit(max(1, min(limit, 100)))
@@ -605,6 +640,31 @@ class GlobalTasksRepository:
         async def _op() -> list[ParentBookPageSubmission]:
             query = (
                 select(ParentBookPageSubmission)
+                .options(
+                    load_only(
+                        ParentBookPageSubmission.Id,
+                        ParentBookPageSubmission.OwnerParentId,
+                        ParentBookPageSubmission.WorkflowStatus,
+                        ParentBookPageSubmission.OcrStatus,
+                        ParentBookPageSubmission.ProofreadStatus,
+                        ParentBookPageSubmission.ToolCheckStatus,
+                        ParentBookPageSubmission.IsImageOnly,
+                        ParentBookPageSubmission.CreatedAt,
+                        ParentBookPageSubmission.UpdatedAt,
+                        ParentBookPageSubmission.ToolCheckErrorCode,
+                        ParentBookPageSubmission.ProofreadErrorCode,
+                        ParentBookPageSubmission.OcrErrorCode,
+                        ParentBookPageSubmission.BookId,
+                        ParentBookPageSubmission.CommittedPageId,
+                        ParentBookPageSubmission.TargetPageNumber,
+                        ParentBookPageSubmission.SourcePageNumber,
+                        ParentBookPageSubmission.CommittedRevisionId,
+                        ParentBookPageSubmission.Attempts,
+                        ParentBookPageSubmission.CommittedAt,
+                        ParentBookPageSubmission.ToolCheckCompletedAt,
+                        raiseload=True,
+                    )
+                )
                 .where(ParentBookPageSubmission.OwnerParentId == actor_id)
                 .order_by(
                     ParentBookPageSubmission.UpdatedAt.desc(),

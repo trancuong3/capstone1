@@ -4447,6 +4447,9 @@ class AdminOcrService:
                     **({"file_name": upload_file_name} if upload_file_name else {}),
                 },
             )
+            # Snapshot before commit can expire server-generated ORM attributes.
+            payload = job_service.serialize_job(job)
+            assigned_page_id = job.PageId
             await self.db.commit()
         except Exception:
             await self.db.rollback()
@@ -4455,8 +4458,7 @@ class AdminOcrService:
             )
             raise
 
-        payload = job_service.serialize_job(job)
-        if job.PageId is not None and job.PageId != page_id:
+        if assigned_page_id is not None and assigned_page_id != page_id:
             await self._abort_page_upload(
                 page_id,
                 object_path,
@@ -4598,6 +4600,9 @@ class AdminOcrService:
                                         **({"file_name": doc_file_name} if doc_file_name else {}),
                                     },
                                 )
+                                payload = job_service.serialize_job(job)
+                                assigned_page_id = job.PageId
+                                assigned_job_id = str(job.Id)
                                 await self.db.commit()
                             except Exception:
                                 await self.db.rollback()
@@ -4610,11 +4615,11 @@ class AdminOcrService:
                                 )
                                 raise
 
-                            job_ids.append(str(job.Id))
-                            if job.PageId is not None:
-                                created_page_ids.append(str(job.PageId))
-                            serialized_jobs.append(job_service.serialize_job(job))
-                            if job.PageId is not None and job.PageId != page_id:
+                            job_ids.append(assigned_job_id)
+                            if assigned_page_id is not None:
+                                created_page_ids.append(str(assigned_page_id))
+                            serialized_jobs.append(payload)
+                            if assigned_page_id is not None and assigned_page_id != page_id:
                                 await self._abort_page_upload(
                                     page_id,
                                     object_path,
@@ -4716,8 +4721,8 @@ class AdminOcrService:
             expected_latest_revision_id=expected_latest_revision_id,
             processing_meta={"expected_page_image_path": page_image_path, "bypass_ocr_cache": True},
         )
-        await self.db.commit()
         payload = job_service.serialize_job(job)
+        await self.db.commit()
         await job_service.populate_queue_status([payload])
         return payload
 
@@ -4797,6 +4802,8 @@ class AdminOcrService:
                     **({"file_name": upload_file_name} if upload_file_name else {}),
                 },
             )
+            payload = job_service.serialize_job(job)
+            assigned_path = job.ImagePath
             await self.db.commit()
         except Exception:
             await self._rollback_if_possible()
@@ -4809,8 +4816,7 @@ class AdminOcrService:
             )
             raise
 
-        payload = job_service.serialize_job(job)
-        if job.ImagePath != object_path:
+        if assigned_path != object_path:
             await self._cleanup_uploaded_object(
                 object_path,
                 object_may_exist=True,
