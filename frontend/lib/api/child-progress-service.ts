@@ -14,7 +14,7 @@ const componentSchema = z.object({
 });
 
 const assessmentSchema = z.object({
-  child_id: z.string().uuid(),
+  child_id: z.guid(),
   period_start: z.iso.date(),
   period_end: z.iso.date(),
   days: z.number().int().min(7).max(90),

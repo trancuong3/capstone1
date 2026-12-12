@@ -41,6 +41,7 @@ from app.repositories.book_repository import CatalogRepository
 from app.services.reading_content_service import ReadingContentService
 from app.services.reading_comparison_service import ReadingComparisonService
 from app.services.reading_presence_service import ReadingPresenceService
+from app.services.reading_progress_snapshot import update_saved_progress
 from app.services.local_ocr_scan_service import MAX_SCAN_IMAGE_BYTES
 from app.services.rate_limiter import rate_limit
 from app.schemas.reading import (
@@ -238,6 +239,7 @@ async def finish_session(
             await _release_db(db)
         except Exception:
             pass
+    await update_saved_progress(db, summary.child_id, actor_id)
     return summary
 
 
@@ -386,8 +388,18 @@ class HistoryRepository:
         return result.scalars().all()
 
     async def questions(self, session_id: UUID):
-        result = await self.db.execute(select(ComprehensionQuestion).where(ComprehensionQuestion.SessionId == session_id).order_by(ComprehensionQuestion.CreatedAt, ComprehensionQuestion.Id))
-        return result.scalars().all()
+        # History only needs the displayed question. Older records do not
+        # require the tutor's page link or answer key to render a past session.
+        result = await self.db.execute(
+            select(
+                ComprehensionQuestion.Id, ComprehensionQuestion.PageRevisionId,
+                ComprehensionQuestion.Type, ComprehensionQuestion.Prompt,
+                ComprehensionQuestion.SourceSpan, ComprehensionQuestion.Difficulty,
+            )
+            .where(ComprehensionQuestion.SessionId == session_id)
+            .order_by(ComprehensionQuestion.CreatedAt, ComprehensionQuestion.Id)
+        )
+        return result.all()
 
     async def answer(self, question_id: UUID):
         return await self.db.scalar(select(ComprehensionAnswer).where(ComprehensionAnswer.QuestionId == question_id).order_by(ComprehensionAnswer.CreatedAt.desc(), ComprehensionAnswer.Id.desc()).limit(1))
@@ -1356,7 +1368,9 @@ async def sync_offline_reading_session(
 ):
     """Idempotently synchronize a deferred offline reading session via deterministic uuid5 PK."""
     response.headers["Cache-Control"] = "private, no-store, max-age=0"
-    return await OfflineReadingService(db).sync_offline_session(actor_id, payload)
+    result = await OfflineReadingService(db).sync_offline_session(actor_id, payload)
+    await update_saved_progress(db, payload.child_id, actor_id)
+    return result
 
 
 from fastapi import Form, Header, Request

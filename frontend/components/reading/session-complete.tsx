@@ -57,9 +57,7 @@ interface SessionCompleteProps {
   referenceText?: string | null;
   wordTimings?: readonly WordTiming[] | null;
   autoAnalyzeProsody?: boolean;
-  reportError?: string | null;
-  onRetryReports?: () => void;
-  isRetryingReports?: boolean;
+  reportState?: "saved" | "no-speech";
 }
 
 export function SessionComplete({
@@ -75,13 +73,12 @@ export function SessionComplete({
   referenceText = null,
   wordTimings = null,
   autoAnalyzeProsody = false,
-  reportError = null,
-  onRetryReports,
-  isRetryingReports = false,
+  reportState = "saved",
 }: SessionCompleteProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("reading");
   const tb = useTranslations("books");
+  const tr = useTranslations("reports");
   const tw = useTranslations("difficultWords");
   const tp = useProsodyCoachTranslations();
   const speechPlayer = useSpeechPlayer();
@@ -240,7 +237,7 @@ export function SessionComplete({
                   : t("complete.completedTitle")}
               </h1>
               {rangeWasPartial ? (
-                <p className="mt-1 text-sm text-muted">
+                <p className="mt-1 text-base text-muted">
                   {t("complete.partialSubtitle")}
                 </p>
               ) : null}
@@ -310,11 +307,18 @@ export function SessionComplete({
           ) : null}
         </div>
 
-        <SessionReadingReports
-          collapseTranscript
-          sessionId={sessionId}
-          showAssessment={!summary.assessment}
-        />
+        {reportState === "saved" ? (
+          <SessionReadingReports
+            allowDelete={false}
+            collapseTranscript
+            sessionId={sessionId}
+            showAssessment={!summary.assessment}
+          />
+        ) : (
+          <StatusMessage tone="info">
+            {tr("sessions.readingReports.emptySavedNote")}
+          </StatusMessage>
+        )}
 
         <div
           className={cn(
@@ -425,38 +429,14 @@ export function SessionComplete({
           </div>
         ) : null}
 
-        {reportError ? (
-          <div className="flex flex-col gap-3">
-            <StatusMessage
-              title={t("complete.reportPendingTitle")}
-              tone="warning"
-            >
-              {t("complete.reportPendingDesc", { error: reportError })}
-            </StatusMessage>
-            {onRetryReports ? (
-              <Button
-                className="sm:w-auto sm:self-start"
-                disabled={isRetryingReports}
-                onClick={onRetryReports}
-                size="compact"
-                variant="secondary"
-              >
-                {isRetryingReports
-                  ? t("complete.retryingReports")
-                  : t("complete.retryReports")}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-
-        <ReadingAssessmentSummary assessment={summary.assessment} />
+        <ReadingAssessmentSummary assessment={summary.assessment} collapsible />
 
         {showWordList && (
-          <details
+          <section
             className="rounded-card border border-border bg-white p-4 sm:p-5"
             data-testid="spoken-words-container"
           >
-            <summary className="mb-3 flex cursor-pointer flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
+            <header className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
               <div className="flex items-center gap-2">
                 <Mic aria-hidden="true" className="size-5 text-purple-ink" />
                 <h2 className="text-base font-extrabold text-ink sm:text-lg">
@@ -468,7 +448,7 @@ export function SessionComplete({
                   count: formatNumber(spokenWords.length),
                 })}
               </span>
-            </summary>
+            </header>
 
             {spokenWords.length > 0 ||
             correctWords.length > 0 ||
@@ -557,7 +537,7 @@ export function SessionComplete({
                           {visibleCorrect.map((word, idx) => (
                             <span
                               key={`${word}-${correctStart + idx}`}
-                              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-white px-3 py-1 text-sm font-semibold text-ink shadow-2xs transition-colors hover:bg-emerald-50/50"
+                              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-white px-3 py-1 text-lg font-bold text-ink shadow-2xs transition-colors hover:bg-emerald-50/50"
                             >
                               <CheckCircle2
                                 aria-hidden="true"
@@ -618,7 +598,7 @@ export function SessionComplete({
                           {visibleMispronounced.map((word, idx) => (
                             <span
                               key={`${word}-${mispronouncedStart + idx}`}
-                              className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-white px-3 py-1 text-sm font-semibold text-rose-800 shadow-2xs"
+                              className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-white px-3 py-1 text-lg font-bold text-rose-800 shadow-2xs"
                             >
                               <XCircle
                                 aria-hidden="true"
@@ -677,7 +657,7 @@ export function SessionComplete({
                           {visibleSkipped.map((word, idx) => (
                             <span
                               key={`${word}-${skippedStart + idx}`}
-                              className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-white px-3 py-1 text-sm font-semibold text-amber-900 shadow-2xs"
+                              className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-white px-3 py-1 text-lg font-bold text-amber-900 shadow-2xs"
                             >
                               <AlertCircle
                                 aria-hidden="true"
@@ -727,7 +707,7 @@ export function SessionComplete({
                           {visibleTranscripts.map((transcriptItem, idx) => (
                             <div
                               key={transcriptsStart + idx}
-                              className="viread-learning-content rounded-lg border border-border bg-white/80 px-3 py-1.5 text-sm italic text-ink"
+                              className="viread-learning-content rounded-lg border border-border bg-white/80 px-3 py-1.5 text-lg leading-relaxed text-ink"
                               dir="ltr"
                               lang="vi"
                             >
@@ -758,7 +738,7 @@ export function SessionComplete({
                 </p>
               </div>
             )}
-          </details>
+          </section>
         )}
 
         {prosodyData ? (
@@ -776,7 +756,7 @@ export function SessionComplete({
                 />
                 <span>{tp("sessionCardHeading")}</span>
               </p>
-              <p className="mt-1 text-sm text-muted">
+              <p className="mt-1 text-base text-muted">
                 {prosodyError ?? tp("sessionCardPrompt")}
               </p>
             </div>
@@ -886,15 +866,17 @@ export function SessionComplete({
             <Users aria-hidden="true" className="size-4 shrink-0" />
             {t("complete.viewWithParentAction")}
           </ButtonLink>
-          <ButtonLink
-            className="min-h-11 px-3 py-2"
-            href={`/sessions/${sessionId}/report`}
-            size="compact"
-            variant="outline"
-          >
-            <FileText aria-hidden="true" className="size-4 shrink-0" />
-            {t("complete.viewReportAction")}
-          </ButtonLink>
+          {reportState === "saved" ? (
+            <ButtonLink
+              className="min-h-11 px-3 py-2"
+              href={`/sessions/${sessionId}/report`}
+              size="compact"
+              variant="outline"
+            >
+              <FileText aria-hidden="true" className="size-4 shrink-0" />
+              {t("complete.viewReportAction")}
+            </ButtonLink>
+          ) : null}
           <ButtonLink
             className="min-h-11 px-3 py-2"
             href="/dashboard"

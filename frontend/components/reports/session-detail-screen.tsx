@@ -16,10 +16,7 @@ import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
 import { isServiceError } from "@/lib/api/service-error";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
-import {
-  formatPercent,
-  getHistoryStatePresentation,
-} from "@/lib/utils/report-mappers";
+import { formatPercent } from "@/lib/utils/report-mappers";
 import { REPORT_TIMEZONE } from "@/lib/utils/report-state";
 import type { BookDetailDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
@@ -31,7 +28,7 @@ type DetailState =
       readonly status: "ready";
       readonly detail: ReadingSessionDetailDTO;
       readonly child: ChildProfileDTO;
-      readonly book: BookDetailDTO;
+      readonly book: BookDetailDTO | null;
     }
   | { readonly status: "not-found" }
   | { readonly status: "unavailable" }
@@ -96,10 +93,19 @@ export function SessionDetailScreen({
         // liệu khi đồng bộ.
         const [child, book] = await Promise.all([
           childService.get(detail.child_id),
-          sessionService.getBook(sessionId),
+          detail.book?.id === detail.book_id
+            ? detail.book
+            : sessionService.getBook(sessionId).catch((error: unknown) => {
+                if (
+                  isServiceError(error) &&
+                  (error.status === 401 || error.status === 403)
+                )
+                  throw error;
+                return null;
+              }),
         ]);
-        if (book.id !== detail.book_id || child.id !== detail.child_id)
-          throw new Error("Invalid historical book response");
+        if (child.id !== detail.child_id)
+          throw new Error("Invalid historical child response");
         if (active) {
           if (
             !activeSelectedChildId ||
@@ -107,7 +113,12 @@ export function SessionDetailScreen({
           ) {
             hydrateTeacherVoiceFromChildProfile(child);
           }
-          setState({ status: "ready", detail, child, book });
+          setState({
+            status: "ready",
+            detail,
+            child,
+            book: book?.id === detail.book_id ? book : null,
+          });
         }
       } catch (error) {
         if (active)
@@ -139,8 +150,8 @@ export function SessionDetailScreen({
   if (
     state.status === "loading" ||
     (state.status === "ready" &&
-      selectedChildId &&
-      state.detail.child_id !== selectedChildId)
+      (state.detail.id !== sessionId ||
+        (selectedChildId && state.detail.child_id !== selectedChildId)))
   )
     return (
       <section
@@ -246,7 +257,6 @@ export function SessionDetailScreen({
       : null;
   const returnHref = `/sessions?childId=${encodeURIComponent(detail.child_id)}${returnPage === null ? "" : `&page=${returnPage}`}`;
   const availability = detail.availability;
-  const statePresentation = getHistoryStatePresentation(detail.state);
   const stateLabel = t(`sessions.states.${detail.state}`);
 
   const durationLabel = (() => {
@@ -487,8 +497,6 @@ export function SessionDetailScreen({
     </section>
   );
 
-  const readingReportsSlot = <SessionReadingReports sessionId={sessionId} />;
-
   return (
     <section
       className={
@@ -499,28 +507,17 @@ export function SessionDetailScreen({
     >
       {isMobile ? (
         <MobileSessionDetail
-          bookTitle={state.book.title}
+          bookTitle={
+            state.book?.title ?? t("sessions.detail.savedSessionTitle")
+          }
           childAlias={state.child.alias}
           endedAtIsNull={detail.ended_at === null}
-          endedAtLabel={
-            detail.ended_at === null
-              ? t("sessions.detail.endedMissing")
-              : formatSessionDateTime(detail.ended_at)
-          }
-          fluencyPartialOrUnsupported={
-            availability.fluency === "unsupported" ||
-            availability.fluency === "partial"
-          }
           pageTitle={pageTitle}
           pagesCompleted={detail.pages_completed}
           rangeIsPartial={rangeIsPartial}
           returnHref={returnHref}
           selectedRangePages={detail.selected_range_pages}
           sessionState={detail.state}
-          startedAtLabel={formatSessionDateTime(detail.started_at)}
-          stateBadgeClassName={statePresentation.badgeClassName}
-          stateLabel={stateLabel}
-          summaryItems={summaryItems}
         />
       ) : (
         <>
@@ -530,11 +527,6 @@ export function SessionDetailScreen({
                 <h1 className="book-title text-xl tracking-[-0.02em] text-ink sm:text-2xl">
                   {pageTitle}
                 </h1>
-                <span
-                  className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${statePresentation.badgeClassName}`}
-                >
-                  {stateLabel}
-                </span>
                 {rangeIsPartial ? (
                   <span className="inline-flex shrink-0 items-center rounded-full border border-warning/25 bg-warning-surface px-2.5 py-0.5 text-xs font-bold text-warning">
                     {t("sessions.detail.partialCompleteBadge")}
@@ -543,31 +535,16 @@ export function SessionDetailScreen({
               </div>
 
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted">
-                <p className="text-sm font-bold text-ink">
+                <p className="text-lg font-bold text-ink">
                   <span className="viread-learning-content" dir="ltr" lang="vi">
-                    {state.book.title}
+                    {state.book?.title ??
+                      t("sessions.detail.savedSessionTitle")}
                   </span>
                   <span className="font-semibold text-muted">
                     {" "}
                     · {state.child.alias}
                   </span>
                 </p>
-                <dl className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 font-semibold text-muted">
-                  <div className="flex items-center gap-1">
-                    <dt>{t("sessions.detail.startedLabel")}</dt>
-                    <dd className="tabular-nums text-ink">
-                      {formatSessionDateTime(detail.started_at)}
-                    </dd>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <dt>{t("sessions.detail.endedLabel")}</dt>
-                    <dd className="tabular-nums text-ink">
-                      {detail.ended_at === null
-                        ? t("sessions.detail.endedMissing")
-                        : formatSessionDateTime(detail.ended_at)}
-                    </dd>
-                  </div>
-                </dl>
               </div>
             </div>
 
@@ -612,76 +589,15 @@ export function SessionDetailScreen({
               {t("sessions.detail.missingEndTimeDesc")}
             </StatusMessage>
           ) : null}
-
-          <section
-            aria-labelledby="session-overview-heading"
-            className="overflow-hidden rounded-card border border-border bg-white"
-          >
-            <div className="border-b border-border/80 bg-canvas/50 px-3.5 py-2">
-              <h2
-                className="text-sm font-extrabold text-ink sm:text-base"
-                id="session-overview-heading"
-              >
-                {t("sessions.detail.summaryTitle")}
-              </h2>
-            </div>
-
-            {availability.fluency === "unsupported" ||
-            availability.fluency === "partial" ? (
-              <div className="px-3.5 pt-2.5">
-                <StatusMessage tone="info">
-                  {t("sessions.detail.summaryPartialDesc")}
-                </StatusMessage>
-              </div>
-            ) : null}
-
-            <dl
-              className={
-                summaryItems.length === 4
-                  ? "grid grid-cols-2 sm:grid-cols-4"
-                  : "grid grid-cols-2 sm:grid-cols-3"
-              }
-            >
-              {summaryItems.map(({ label, value, isMissing }, index) => {
-                const isFourGrid = summaryItems.length === 4;
-                const cellBorders = [
-                  "flex flex-col justify-between border-border/80 px-3 py-2 sm:px-3.5 sm:py-2.5",
-                  index % 2 === 0 ? "border-e sm:border-e-0" : "",
-                  index >= 2 ? "border-t" : "",
-                  isFourGrid
-                    ? [
-                        index >= 2 ? "sm:border-t-0" : "",
-                        index < 3 ? "sm:border-e" : "sm:border-e-0",
-                      ].join(" ")
-                    : [
-                        index === 2 ? "sm:border-t-0" : "",
-                        index >= 3 ? "sm:border-t" : "",
-                        index % 3 !== 2 ? "sm:border-e" : "sm:border-e-0",
-                      ].join(" "),
-                ]
-                  .filter(Boolean)
-                  .join(" ");
-                return (
-                  <div className={cellBorders} key={label}>
-                    <dt className="text-xs font-bold text-muted">{label}</dt>
-                    <dd
-                      className={
-                        isMissing
-                          ? "mt-0.5 text-xs font-semibold text-muted sm:text-sm"
-                          : "mt-0.5 text-base font-extrabold leading-snug tabular-nums text-primary sm:text-lg"
-                      }
-                    >
-                      {value}
-                    </dd>
-                  </div>
-                );
-              })}
-            </dl>
-          </section>
         </>
       )}
 
-      {readingReportsSlot}
+      <SessionReadingReports
+        key={sessionId}
+        sessionId={sessionId}
+        fallbackAssessment={detail.assessment}
+        collapseTranscript
+      />
 
       {showComprehensionSectionDirectly
         ? renderComprehensionSection(false)
@@ -698,7 +614,7 @@ export function SessionDetailScreen({
           className={
             isMobile
               ? "flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 font-extrabold text-primary [&::-webkit-details-marker]:hidden"
-              : "flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 text-sm font-extrabold text-primary [&::-webkit-details-marker]:hidden"
+              : "flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-lg font-extrabold text-primary [&::-webkit-details-marker]:hidden"
           }
         >
           <span>{t("sessions.detail.otherInfoTitle")}</span>
@@ -714,6 +630,60 @@ export function SessionDetailScreen({
               : "mt-2.5 flex flex-col gap-3.5 border-t border-border pt-3"
           }
         >
+          <section
+            aria-labelledby="session-overview-heading"
+            className="space-y-3"
+          >
+            <h2
+              className="text-lg font-extrabold text-ink"
+              id="session-overview-heading"
+            >
+              {t("sessions.detail.summaryTitle")}
+            </h2>
+            <dl className="flex flex-wrap items-center gap-x-5 gap-y-2 text-base font-semibold text-muted">
+              <div className="flex items-center gap-1">
+                <dt>{t("sessions.detail.startedLabel")}</dt>
+                <dd className="tabular-nums text-ink">
+                  {formatSessionDateTime(detail.started_at)}
+                </dd>
+              </div>
+              <div className="flex items-center gap-1">
+                <dt>{t("sessions.detail.endedLabel")}</dt>
+                <dd className="tabular-nums text-ink">
+                  {detail.ended_at === null
+                    ? t("sessions.detail.endedMissing")
+                    : formatSessionDateTime(detail.ended_at)}
+                </dd>
+              </div>
+            </dl>
+            {availability.fluency === "unsupported" ||
+            availability.fluency === "partial" ? (
+              <StatusMessage compact tone="info">
+                {t("sessions.detail.summaryPartialDesc")}
+              </StatusMessage>
+            ) : null}
+            <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {summaryItems.map(({ label, value, isMissing }) => (
+                <div
+                  className="min-w-0 rounded-control bg-canvas p-3"
+                  key={label}
+                >
+                  <dt className="break-words text-base font-semibold text-muted">
+                    {label}
+                  </dt>
+                  <dd
+                    className={
+                      isMissing
+                        ? "mt-1 break-words text-base text-muted"
+                        : "mt-1 break-words text-xl font-extrabold tabular-nums text-primary"
+                    }
+                  >
+                    {value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </section>
           <section className="flex flex-col gap-2.5">
             <h2 className="text-sm font-extrabold text-ink sm:text-base">
               {t("sessions.detail.eventsTitle")}

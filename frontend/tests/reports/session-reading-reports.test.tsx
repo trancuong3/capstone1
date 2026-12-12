@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ReadingReport } from "@/components/reading/ReadingReport";
 import { SessionReadingReports } from "@/components/reports/session-reading-reports";
 import type {
   ReadingPage,
@@ -103,6 +104,46 @@ beforeEach(() => {
   comparisonApi.deleteReadingReport.mockReset().mockResolvedValue(undefined);
 });
 
+it("standalone report keeps the saved words on screen and discloses the transcript on demand", async () => {
+  comparisonApi.getReadingPage.mockRejectedValueOnce(
+    new Error("provider error"),
+  );
+  render(
+    <ReadingReport
+      sessionId={SESSION_ID}
+      result={{
+        ...report,
+        summary: {
+          ...report.summary,
+          assessment_version: 1,
+          initial_assessment: historicalPage.words.map((word) => ({
+            ...word,
+            status: "CORRECT" as const,
+          })),
+        },
+      }}
+    />,
+  );
+  expect(await screen.findByText("khỏe", { exact: true })).toBeVisible();
+  expect(screen.queryByText("provider error")).not.toBeInTheDocument();
+  expect(screen.getByText("Bé đọc khóe đọc")).not.toBeVisible();
+  fireEvent.click(screen.getByText("Lời bé đọc"));
+  expect(screen.getByText("Bé đọc khóe đọc")).toBeVisible();
+});
+
+it("does not show a previous passage while another revision is loading", async () => {
+  const view = render(<ReadingReport sessionId={SESSION_ID} result={report} />);
+  expect(await screen.findByText("khỏe", { exact: true })).toBeVisible();
+  comparisonApi.getReadingPage.mockReturnValueOnce(new Promise(() => {}));
+  view.rerender(
+    <ReadingReport
+      sessionId={SESSION_ID}
+      result={{ ...report, page_revision_id: "a-different-revision" }}
+    />,
+  );
+  expect(screen.queryByText("khỏe", { exact: true })).not.toBeInTheDocument();
+});
+
 it("shows both fluency events on the same word even when the final transcript is clean", async () => {
   comparisonApi.getSessionReports.mockResolvedValue({
     session_id: SESSION_ID,
@@ -158,6 +199,68 @@ describe("SessionReadingReports", () => {
       SESSION_ID,
       REVISION_ID,
     );
+  });
+
+  it("keeps the child's passage visible and hides secondary counts and the transcript until requested", async () => {
+    render(
+      <SessionReadingReports
+        sessionId={SESSION_ID}
+        collapseTranscript
+        allowDelete={false}
+      />,
+    );
+    expect(await screen.findByText("khỏe", { exact: true })).toBeVisible();
+    expect(screen.getByText("Bé đọc khóe đọc")).not.toBeVisible();
+    expect(screen.getByText("Đọc nhầm")).not.toBeVisible();
+    fireEvent.click(screen.getByText("Kết quả từng nhóm từ"));
+    expect(screen.getByRole("button", { name: /Đọc nhầm/ })).toBeVisible();
+    fireEvent.click(screen.getByText("Lời bé đọc"));
+    expect(screen.getByText("Bé đọc khóe đọc")).toBeVisible();
+  });
+
+  it("offers the saved words when the historical page is unavailable without marking a load failure as a failed save", async () => {
+    comparisonApi.getSessionReports.mockResolvedValueOnce({
+      session_id: SESSION_ID,
+      total: 1,
+      reports: [
+        {
+          ...report,
+          summary: {
+            ...report.summary,
+            assessment_version: 1,
+            initial_assessment: [
+              {
+                word_id: historicalPage.words[0].word_id,
+                word_index: 0,
+                text: "Ngôi",
+                status: "CORRECT",
+              },
+              {
+                word_id: historicalPage.words[1].word_id,
+                word_index: 1,
+                text: "nhà",
+                status: "OMISSION",
+              },
+            ],
+          },
+        },
+      ],
+    });
+    comparisonApi.getReadingPage.mockRejectedValueOnce(
+      new Error("revision unavailable"),
+    );
+    render(<SessionReadingReports sessionId={SESSION_ID} />);
+    expect(await screen.findByText("Ngôi", { exact: true })).toHaveAttribute(
+      "data-reading-state",
+      "correct",
+    );
+    expect(screen.getByText("nhà", { exact: true })).toHaveAttribute(
+      "data-reading-state",
+      "omission",
+    );
+    expect(
+      screen.queryByText("Buổi này chưa có kết quả từng từ."),
+    ).not.toBeInTheDocument();
   });
 
   it("does not substitute a different revision returned for a historical report", async () => {
@@ -274,8 +377,34 @@ describe("SessionReadingReports", () => {
     });
     render(<SessionReadingReports sessionId={SESSION_ID} />);
     expect(
-      await screen.findByText("Chưa có báo cáo cho buổi đọc này."),
+      await screen.findByText("Buổi này chưa có kết quả từng từ."),
     ).toBeInTheDocument();
+  });
+
+  it("keeps the session's own assessment visible when its detailed pages are unavailable", async () => {
+    comparisonApi.getSessionReports.mockResolvedValueOnce({
+      session_id: SESSION_ID,
+      reports: [],
+      total: 0,
+    });
+    render(
+      <SessionReadingReports
+        sessionId={SESSION_ID}
+        fallbackAssessment={{
+          first_pass_correct: 3,
+          first_pass_incorrect: 1,
+          retry_attempts: 0,
+          unresolved_words: 1,
+          skipped_after_retry_limit: 0,
+          recognition_uncertain: 0,
+          self_corrected_words: 0,
+        }}
+      />,
+    );
+    expect(await screen.findByText("75% (3/4 từ)")).toBeVisible();
+    expect(
+      screen.queryByText("Buổi này chưa có kết quả từng từ."),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps reports visible when historical page text is only partially available", async () => {

@@ -156,6 +156,7 @@ class ProgressPeriodOptionRead(BaseModel):
 
 
 class ProgressPeriodsRead(BaseModel):
+    needs_sync: bool = False
     items: list[ProgressPeriodOptionRead]
     next_cursor: str | None
 
@@ -170,6 +171,7 @@ class AssessmentCoverage(BaseModel):
 
 # Gom chỉ số của kỳ, so sánh kỳ trước và mức đầy đủ dữ liệu để giao diện chọn cách hiển thị.
 class ProgressRead(SavedProgressPeriodRead, ProgressPeriodOptionRead):
+    automatic: bool = False
     # Derived read-only from finalized session evidence within this saved period.
     assessment: ReadingAssessmentMetrics | None = None
     assessment_coverage: AssessmentCoverage | None = None
