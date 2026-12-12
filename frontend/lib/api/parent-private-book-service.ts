@@ -15,6 +15,7 @@ import {
   parentPrivateBookDetailSchema,
   parentPrivateBookPageSchema,
   parentPrivateBookSummarySchema,
+  parentStoryweaverPreviewSchema,
   parentStoryweaverResponseSchema,
   parentSubmitPagesResponseSchema,
   saveScanToMyBooksResponseSchema,
@@ -36,6 +37,7 @@ import {
   type ParentPrivateBookPageDTO,
   type ParentPrivateBookSummaryDTO,
   type ParentStoryweaverInput,
+  type ParentStoryweaverPreviewDTO,
   type ParentStoryweaverResponseDTO,
   type ParentSubmitPagesResponseDTO,
   type SaveScanToMyBooksResponseDTO,
@@ -229,6 +231,10 @@ export interface ParentPrivateBookService {
     input: SaveScanToMyBooksInput,
     signal?: AbortSignal,
   ): Promise<SaveScanToMyBooksResponseDTO>;
+  previewStoryweaverBook?(
+    input: ParentStoryweaverInput,
+    signal?: AbortSignal,
+  ): Promise<ParentStoryweaverPreviewDTO>;
   createStoryweaverBook?(
     input: ParentStoryweaverInput,
     signal?: AbortSignal,
@@ -257,6 +263,19 @@ const suspendResponseSchema = z.object({
   reason: z.string(),
   audit_log_id: z.string(),
 });
+
+function storyweaverBody(input: ParentStoryweaverInput) {
+  return {
+    child_id: input.child_id ?? null,
+    title: input.title?.trim() || null,
+    theme: input.theme.trim(),
+    page_count: input.page_count,
+    target_grade: input.target_grade ?? null,
+    style_mode: input.style_mode,
+    custom_words: input.custom_words ?? [],
+    ...(input.draft ? { draft: input.draft } : {}),
+  };
+}
 
 // Gom các thao tác sách riêng và trang nhập vào một service để giao diện dùng cùng xác thực và
 // schema phản hồi.
@@ -300,6 +319,13 @@ export function createParentPrivateBookService(): ParentPrivateBookService {
           source_note: input.source_note?.trim() || null,
         },
       }),
+    previewStoryweaverBook: (input, signal) =>
+      requestApi(
+        "/books/my-books/storyweaver/preview",
+        parentStoryweaverPreviewSchema,
+        signal,
+        { method: "POST", timeoutMs: 60_000, body: storyweaverBody(input) },
+      ),
     createStoryweaverBook: (input, signal) =>
       requestApi(
         "/books/my-books/storyweaver",
@@ -308,15 +334,7 @@ export function createParentPrivateBookService(): ParentPrivateBookService {
         {
           method: "POST",
           timeoutMs: 60_000,
-          body: {
-            child_id: input.child_id ?? null,
-            title: input.title?.trim() || null,
-            theme: input.theme.trim(),
-            page_count: input.page_count,
-            target_grade: input.target_grade ?? null,
-            style_mode: input.style_mode,
-            custom_words: input.custom_words ? [...input.custom_words] : [],
-          },
+          body: storyweaverBody(input),
         },
       ),
     update: (bookId, input) => {

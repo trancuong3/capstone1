@@ -440,6 +440,22 @@ export type ParentPrivateBookDetailDTO = z.infer<
 
 export type StoryweaverStyleMode = "PROSE" | "DUET_DIALOGUE" | "POEM";
 
+export const parentStoryweaverPreviewSchema = z.object({
+  draft: z.object({
+    draft_id: z.guid(),
+    title: z.string().min(1).max(180),
+    pages: z.array(z.string().min(1).max(650)).min(3).max(4),
+    target_words_used: z.array(z.string()).max(6),
+    expires_at: z.number().int().positive(),
+    signature: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+  readability: vietnameseReadabilitySchema,
+});
+
+export type ParentStoryweaverPreviewDTO = z.infer<
+  typeof parentStoryweaverPreviewSchema
+>;
+
 export interface ParentStoryweaverInput {
   readonly child_id?: string | null;
   readonly title?: string | null;
@@ -448,6 +464,7 @@ export interface ParentStoryweaverInput {
   readonly target_grade?: number | null;
   readonly style_mode: StoryweaverStyleMode;
   readonly custom_words?: readonly string[];
+  readonly draft?: ParentStoryweaverPreviewDTO["draft"];
 }
 
 export const parentStoryweaverResponseSchema = z.object({
