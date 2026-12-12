@@ -30,6 +30,8 @@ export const filterSpeedInsight: BeforeSendMiddleware = (event) => {
     url.origin !== VIREAD_CANONICAL_VERCEL_ORIGIN ||
     url.search ||
     url.hash ||
+    // The collector may retain the original route across a soft navigation.
+    (event.route !== undefined && event.route !== url.pathname) ||
     !measuredScreens.has(url.pathname)
   ) {
     return null;

@@ -12,11 +12,31 @@ describe("production speed measurements", () => {
         filterSpeedInsight({
           type: "vital",
           url: origin + path,
-          route: "/children/private-id",
+          route: path,
         }),
       ).toEqual({ type: "vital", route: path, url: origin + path });
     },
   );
+
+  it("drops mismatched route metadata during navigation", () => {
+    expect(
+      filterSpeedInsight({
+        type: "vital",
+        url: origin + "/books",
+        route: "/children/private-id",
+      }),
+    ).toBeNull();
+  });
+
+  it("handles a known URL without optional route metadata", () => {
+    expect(
+      filterSpeedInsight({ type: "vital", url: origin + "/login" }),
+    ).toEqual({
+      type: "vital",
+      route: "/login",
+      url: origin + "/login",
+    });
+  });
 
   it.each([
     "/login?code=private",
