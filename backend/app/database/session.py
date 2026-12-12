@@ -2,10 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import socket
 import ssl
+import sys
+import threading
+import time
 from typing import Any
 
+from sqlalchemy import event, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DisconnectionError, IllegalStateChangeError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.pool import NullPool
@@ -13,10 +20,14 @@ from sqlalchemy.pool import NullPool
 from app.diagnostic_logging import log_diagnostic
 
 from .config import (
+    APP_ENVIRONMENT,
     DATABASE_COMMAND_TIMEOUT,
     DATABASE_CONCURRENCY_LIMIT,
     DATABASE_CONCURRENCY_WAIT_TIMEOUT,
     DATABASE_CONNECT_TIMEOUT,
+    DATABASE_POOL_PRE_PING,
+    DATABASE_POOL_RECYCLE_SECONDS,
+    DATABASE_POOLER_MODE,
     DATABASE_SSL_REQUIRED,
     DATABASE_SSL_ROOT_CERT,
     DATABASE_URL,
@@ -172,6 +183,10 @@ class ConcurrencyLimitedAsyncSession(AsyncSession):
     async def close(self) -> None:
         try:
             await super().close()
+        except IllegalStateChangeError:
+            # Happens if the request task is cancelled/closed mid-checkout
+            # (e.g. client disconnect or reload while `_connection_for_bind` is in flight).
+            logger.debug("Ignored IllegalStateChangeError during interrupted session close")
         finally:
             await self._release_database_permit()
 
@@ -202,12 +217,86 @@ if DATABASE_SSL_REQUIRED:
         raise RuntimeError("Database SSL context must verify CA and hostname")
     asyncpg_connect_args["ssl"] = ssl_context
 
-engine = create_async_engine(
-    sqlalchemy_database_url,
-    echo=False,
-    poolclass=NullPool,
-    connect_args=asyncpg_connect_args,
+_running_test_cli = any(
+    runner in (sys.argv[0] if sys.argv else "")
+    for runner in ("unittest", "pytest")
 )
+_force_null_pool = (
+    (os.getenv("DATABASE_FORCE_NULL_POOL") or "").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+_use_null_pool = (
+    _force_null_pool
+    or APP_ENVIRONMENT == "test"
+    or _running_test_cli
+    or (
+        DATABASE_POOLER_MODE == "local"
+        and (sqlalchemy_database_url.host or "") in {"127.0.0.1", "localhost", "::1"}
+    )
+)
+
+if _use_null_pool:
+    engine = create_async_engine(
+        sqlalchemy_database_url,
+        echo=False,
+        poolclass=NullPool,
+        connect_args=asyncpg_connect_args,
+    )
+elif DATABASE_POOLER_MODE == "transaction":
+    # Bounded pool sized to match DATABASE_CONCURRENCY_LIMIT avoids QueuePool
+    # exhaustion under concurrent health/API probes across Supavisor transaction
+    # pooler (port 6543) while prepared statements remain disabled.
+    # pool_pre_ping defaults False here (DATABASE_POOL_PRE_PING=true overrides)
+    # so warm checkouts avoid a synchronous extra cross-region SELECT 1 RTT;
+    # pool_recycle=180 + asyncpg connection lifecycle guard staleness.
+    _tx_pool_size = max(2, min(DATABASE_CONCURRENCY_LIMIT, 4))
+    _tx_max_overflow = max(2, DATABASE_CONCURRENCY_LIMIT - _tx_pool_size)
+    _tx_pool_timeout = max(10.0, float(DATABASE_CONCURRENCY_WAIT_TIMEOUT))
+    engine = create_async_engine(
+        sqlalchemy_database_url,
+        echo=False,
+        pool_size=_tx_pool_size,
+        max_overflow=_tx_max_overflow,
+        pool_timeout=_tx_pool_timeout,
+        pool_recycle=DATABASE_POOL_RECYCLE_SECONDS,
+        pool_pre_ping=DATABASE_POOL_PRE_PING,
+        pool_use_lifo=True,
+        connect_args=asyncpg_connect_args,
+    )
+else:
+    _base_pool_size = max(2, min(DATABASE_CONCURRENCY_LIMIT, 4))
+    _max_overflow = max(2, DATABASE_CONCURRENCY_LIMIT - _base_pool_size)
+    engine = create_async_engine(
+        sqlalchemy_database_url,
+        echo=False,
+        pool_size=_base_pool_size,
+        max_overflow=_max_overflow,
+        pool_timeout=DATABASE_CONCURRENCY_WAIT_TIMEOUT,
+        pool_recycle=DATABASE_POOL_RECYCLE_SECONDS,
+        pool_pre_ping=DATABASE_POOL_PRE_PING,
+        pool_use_lifo=True,
+        connect_args=asyncpg_connect_args,
+    )
+
+def _evict_closed_asyncpg_connection(
+    dbapi_connection: Any,
+    _connection_record: Any,
+    _connection_proxy: Any,
+) -> None:
+    """0-RTT checkout guard: evict already-closed asyncpg sockets before query execution.
+
+    When `DATABASE_POOL_PRE_PING=False` (default on Supavisor transaction pooler),
+    this avoids a cross-region SELECT 1 round-trip on healthy connections while
+    still forcing transparent reconnect if Supavisor closed an idle socket.
+    """
+    raw_conn = getattr(dbapi_connection, "_connection", None)
+    is_closed = getattr(raw_conn, "is_closed", None)
+    if callable(is_closed) and is_closed():
+        raise DisconnectionError("asyncpg connection already closed before checkout")
+
+
+if not _use_null_pool:
+    event.listen(engine.sync_engine, "checkout", _evict_closed_asyncpg_connection)
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
@@ -222,3 +311,85 @@ async def get_db():
     """Yield one request-scoped session; permits are held only during DB transactions."""
     async with AsyncSessionLocal() as session:
         yield session
+
+
+_DNS_CACHE_TTL_SECONDS = 300.0
+_dns_cache_lock = threading.Lock()
+_dns_cache: dict[tuple[str, int], float] = {}
+
+
+def clear_database_dns_cache() -> None:
+    """Clear the short-lived DNS probe cache (intended for tests or failover)."""
+    with _dns_cache_lock:
+        _dns_cache.clear()
+
+
+async def probe_database_connection(*, timeout: float | None = None) -> dict[str, Any]:
+    """Verify DNS resolution (briefly cached) and read-only SELECT 1 connectivity without exposing secrets."""
+    effective_timeout = (
+        DATABASE_CONNECT_TIMEOUT if timeout is None else max(0.5, float(timeout))
+    )
+    started_at = time.perf_counter()
+    host = sqlalchemy_database_url.host
+    port = sqlalchemy_database_url.port or 5432
+    dns_resolved = False
+
+    try:
+        if host:
+            cache_key = (host, port)
+            now = time.monotonic()
+            with _dns_cache_lock:
+                expires_at = _dns_cache.get(cache_key)
+                dns_cached = expires_at is not None and now < expires_at
+            if not dns_cached:
+                loop = asyncio.get_running_loop()
+                await asyncio.wait_for(
+                    loop.getaddrinfo(host, port, type=socket.SOCK_STREAM),
+                    timeout=effective_timeout,
+                )
+                with _dns_cache_lock:
+                    _dns_cache[cache_key] = time.monotonic() + _DNS_CACHE_TTL_SECONDS
+        dns_resolved = True
+
+        async def _select_one() -> bool:
+            async with AsyncSessionLocal() as session:
+                if isinstance(session, AsyncSession):
+                    # AUTOCOMMIT avoids BEGIN + ROLLBACK around read-only SELECT 1
+                    # (cuts 3 cross-region round-trips down to 1 single RTT).
+                    await session.connection(
+                        execution_options={"isolation_level": "AUTOCOMMIT"}
+                    )
+                return (await session.scalar(text("SELECT 1"))) == 1
+
+        async def _select_one_with_stale_retry() -> bool:
+            try:
+                return await _select_one()
+            except (DisconnectionError, InterfaceError, OperationalError, ConnectionError, OSError):
+                # Recover seamlessly if a pooled idle connection was dropped mid-flight
+                # when DATABASE_POOL_PRE_PING=False.
+                return await _select_one()
+
+        ok = await asyncio.wait_for(_select_one_with_stale_retry(), timeout=effective_timeout)
+        return {
+            "ok": bool(ok),
+            "dns_resolved": dns_resolved,
+            "ssl_enabled": "ssl" in asyncpg_connect_args,
+            "pool_class": type(engine.pool).__name__,
+            "pooler_mode": DATABASE_POOLER_MODE,
+            "port": port,
+            "latency_ms": int((time.perf_counter() - started_at) * 1000),
+            "error_type": None if ok else "UnexpectedProbeResult",
+        }
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        return {
+            "ok": False,
+            "dns_resolved": dns_resolved,
+            "ssl_enabled": "ssl" in asyncpg_connect_args,
+            "pool_class": type(engine.pool).__name__,
+            "pooler_mode": DATABASE_POOLER_MODE,
+            "port": port,
+            "latency_ms": int((time.perf_counter() - started_at) * 1000),
+            "error_type": type(exc).__name__,
+        }

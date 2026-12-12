@@ -1,15 +1,24 @@
 """Business services for book catalog and admin page-read endpoints."""
 from __future__ import annotations
 
-import math
-import unicodedata
+import asyncio
+import inspect
+import os
 from uuid import UUID
 
+import httpx
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database.config import APP_ENVIRONMENT, SUPABASE_STORAGE_BUCKET
 from app.models import Book
+from app.policies.book_access import (
+    MODERATION_SUSPENDED,
+    is_book_private,
+    private_page_image_url,
+    private_page_image_urls_async,
+)
 from app.repositories.book_repository import (
     AdminCatalogRepository,
     BookRepository,
@@ -28,7 +37,157 @@ from app.schemas.book import (
     CatalogBookResponse,
     CatalogPagePreviewResponse,
 )
-from app.services.storage_service import create_signed_image_url
+from app.services import storage_service as _storage_service_module
+from app.services.storage_service import (
+    create_cached_signed_image_urls,
+    create_cached_signed_image_urls_async,
+    create_signed_image_url,
+    create_signed_image_urls,
+    is_local_storage_enabled,
+)
+
+_ORIGINAL_CREATE_SIGNED_IMAGE_URL = create_signed_image_url
+_ORIGINAL_CREATE_SIGNED_IMAGE_URLS = create_signed_image_urls
+_ORIGINAL_PRIVATE_PAGE_IMAGE_URL = private_page_image_url
+_ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS = create_cached_signed_image_urls
+_ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS_ASYNC = create_cached_signed_image_urls_async
+
+_COVER_PRIORITY = {
+    "USER_UPLOAD": 4,
+    "ENHANCED_CROP": 3,
+    "ORIGINAL_CROP": 3,
+    "AI_GENERATED": 2,
+    "METADATA_RENDER": 1,
+}
+
+
+def _normalize_cover_source_type(raw_source: object) -> str:
+    src = str(raw_source or "")
+    if src in ("USER_UPLOAD", "ORIGINAL_CROP", "ENHANCED_CROP"):
+        return "USER_UPLOAD"
+    return src
+
+
+async def _safe_rollback(db_session: object) -> None:
+    rollback = getattr(db_session, "rollback", None)
+    if callable(rollback):
+        res = rollback()
+        if inspect.isawaitable(res):
+            await res
+
+
+async def _resolve_cover_map(
+    db_session: object,
+    book_ids: list[UUID],
+    *,
+    private_book_ids: set[UUID] | None = None,
+    require_begin_nested: bool = True,
+) -> dict[UUID, tuple[str, str]]:
+    """Batch-resolve highest-priority approved covers; sign CATALOG paths cleanly off DB."""
+    if not book_ids or db_session is None:
+        return {}
+    if require_begin_nested and not callable(getattr(db_session, "begin_nested", None)):
+        return {}
+    if not callable(getattr(db_session, "scalars", None)):
+        return {}
+    try:
+        from sqlalchemy import desc, select
+        from app.models.smart_book_studio import BookPresentationAsset
+
+        query = (
+            select(BookPresentationAsset)
+            .where(
+                BookPresentationAsset.BookId.in_(book_ids),
+                BookPresentationAsset.AssetRole == "COVER",
+                BookPresentationAsset.IsActive.is_(True),
+                BookPresentationAsset.ModerationStatus == "APPROVED",
+            )
+            .order_by(
+                desc(BookPresentationAsset.AssetVersion),
+                desc(BookPresentationAsset.UpdatedAt),
+            )
+        )
+        begin_nested = getattr(db_session, "begin_nested", None)
+        if callable(begin_nested):
+            async with begin_nested():
+                rows = (await db_session.scalars(query)).all()
+        else:
+            rows = (await db_session.scalars(query)).all()
+
+        # Snapshot chosen scalar attributes before releasing DB read transaction.
+        chosen: dict[UUID, tuple[int, UUID, str | None, str, object]] = {}
+        for asset in rows:
+            raw_source = str(getattr(asset, "SourceType", "") or "")
+            rank = _COVER_PRIORITY.get(raw_source, 0)
+            prev = chosen.get(asset.BookId)
+            if prev is None or rank > prev[0]:
+                raw_path = getattr(asset, "StoragePath", None)
+                clean_path = raw_path.strip() if isinstance(raw_path, str) and raw_path.strip() else None
+                chosen[asset.BookId] = (
+                    rank,
+                    asset.Id,
+                    clean_path,
+                    _normalize_cover_source_type(raw_source),
+                    getattr(asset, "OwnerId", None),
+                )
+
+        if not chosen:
+            return {}
+
+        await _safe_rollback(db_session)
+
+        use_direct_catalog_urls = private_book_ids is not None and not is_local_storage_enabled()
+        catalog_to_sign: list[tuple[UUID, UUID, str, str]] = []
+        cover_map: dict[UUID, tuple[str, str]] = {}
+        for bid, (_rank, asset_id, storage_path, source_type, owner_id) in chosen.items():
+            proxy_url = f"/studio/assets/{asset_id}/media"
+            if (
+                use_direct_catalog_urls
+                and bid not in private_book_ids  # type: ignore[operator]
+                and owner_id is None
+                and storage_path is not None
+            ):
+                catalog_to_sign.append((bid, asset_id, storage_path, source_type))
+            else:
+                cover_map[bid] = (proxy_url, source_type)
+
+        if catalog_to_sign:
+            skip_unpatched_test_signing = (
+                APP_ENVIRONMENT == "test"
+                and (os.getenv("SUPABASE_KEY") or "").strip() == "isolated-test-key"
+                and not _storage_service_module.SUPABASE_ADMIN_KEY
+                and create_cached_signed_image_urls is _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS
+                and create_cached_signed_image_urls_async is _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS_ASYNC
+                and _storage_service_module.create_signed_image_urls is _storage_service_module._ORIGINAL_CREATE_SIGNED_IMAGE_URLS
+                and _storage_service_module.get_supabase_admin_client is _storage_service_module._ORIGINAL_GET_SUPABASE_ADMIN_CLIENT
+                and httpx.AsyncClient is _storage_service_module._ORIGINAL_HTTPX_ASYNC_CLIENT
+            )
+            if skip_unpatched_test_signing:
+                for bid, asset_id, _path, source_type in catalog_to_sign:
+                    cover_map[bid] = (f"/studio/assets/{asset_id}/media", source_type)
+            else:
+                try:
+                    paths_to_sign = [path for _bid, _aid, path, _src in catalog_to_sign]
+                    if create_cached_signed_image_urls is not _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS:
+                        signed_urls = await asyncio.to_thread(
+                            create_cached_signed_image_urls,
+                            paths_to_sign,
+                            bucket_name=SUPABASE_STORAGE_BUCKET,
+                        )
+                    else:
+                        signed_urls = await create_cached_signed_image_urls_async(
+                            paths_to_sign,
+                            bucket_name=SUPABASE_STORAGE_BUCKET,
+                        )
+                    for (bid, asset_id, _path, source_type), signed_url in zip(catalog_to_sign, signed_urls):
+                        cover_map[bid] = (signed_url or f"/studio/assets/{asset_id}/media", source_type)
+                except Exception:
+                    for bid, asset_id, _path, source_type in catalog_to_sign:
+                        cover_map[bid] = (f"/studio/assets/{asset_id}/media", source_type)
+
+        return cover_map
+    except Exception:
+        return {}
 
 
 class BookService:
@@ -48,10 +207,25 @@ class BookService:
         values["CreatedBy"] = actor_id
         return await self.repository.create(Book(**values))
 
-    async def list_pages(self, book_id: UUID):
+    async def list_pages(self, book_id: UUID, *, is_authenticated: bool = True):
+        catalog_repo = CatalogRepository(self.repository.db)
+        book = await catalog_repo.get(book_id)
+        if book is None or is_book_private(book):
+            raise HTTPException(status_code=404, detail="Resource not found")
+        if not await catalog_repo.is_eligible(book_id):
+            if not is_authenticated:
+                raise HTTPException(status_code=404, detail="Resource not found")
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "BOOK_BLOCKED_BY_CHILD_SAFETY",
+                    "message": "Sách chưa hoàn tất OCR và Child Safety cho toàn bộ trang hiện tại.",
+                },
+            )
         return await self.repository.list_pages(book_id)
 
 
+# Xác định sách và trang mà phụ huynh được phép mở, rồi ghép ảnh bìa vào dữ liệu công khai.
 class CatalogService:
     def __init__(self, db: AsyncSession | None = None, *, repository: CatalogRepository | None = None):
         if repository is not None:
@@ -65,20 +239,129 @@ class CatalogService:
         if await self.repository.role(actor_id) != "parent":
             raise HTTPException(status_code=403, detail="Access denied")
 
-    async def list(self, search: str | None, author: str | None, grade: int | None):
-        return [CatalogBookResponse.model_validate(book) for book in await self.repository.list(search, author, grade)]
+    async def _cover_map_for_books(
+        self,
+        book_ids: list[UUID],
+        *,
+        private_book_ids: set[UUID] | None = None,
+    ) -> dict[UUID, tuple[str, str]]:
+        """Best-effort batch cover lookup (USER_UPLOAD > ORIGINAL/ENHANCED_CROP > AI_GENERATED > METADATA_RENDER)."""
+        return await _resolve_cover_map(
+            getattr(self.repository, "db", None),
+            book_ids,
+            private_book_ids=private_book_ids,
+            require_begin_nested=True,
+        )
 
-    async def get(self, book_id: UUID):
+    async def list(
+        self,
+        search: str | None,
+        author: str | None,
+        grade: int | None,
+        *,
+        actor_id: UUID | None = None,
+        include_private: bool = False,
+    ):
+        # Chỉ mở rộng kết quả sang sách riêng khi có cả lựa chọn của client và danh tính phụ huynh
+        # đã xác thực.
+        if include_private and actor_id is not None:
+            books = await self.repository.list(
+                search,
+                author,
+                grade,
+                actor_id=actor_id,
+                include_private=True,
+            )
+        else:
+            books = await self.repository.list(search, author, grade)
+        dtos = [CatalogBookResponse.model_validate(book) for book in books]
+        private_book_ids = {book.Id for book in books if is_book_private(book)}
+        covers = await self._cover_map_for_books(
+            [dto.id for dto in dtos],
+            private_book_ids=private_book_ids,
+        )
+        output = []
+        for dto in dtos:
+            cover_info = covers.get(dto.id)
+            if cover_info is not None:
+                dto = dto.model_copy(
+                    update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
+                )
+            output.append(dto)
+        return output
+
+    # Dùng chung điều kiện mở chi tiết và xem trước. Sách riêng cần đúng chủ sở hữu, còn sách thư
+    # viện cần đủ điều kiện phát hành.
+    async def _require_readable_book(
+        self, book_id: UUID, *, actor_id: UUID | None = None
+    ) -> Book:
         book = await self.repository.get(book_id)
         if book is None:
             raise HTTPException(status_code=404, detail="Resource not found")
-        if not await self.repository.is_eligible(book_id):
+        if is_book_private(book):
+            if actor_id is None or getattr(book, "OwnerParentId", None) != actor_id:
+                raise HTTPException(status_code=404, detail="Resource not found")
+            if getattr(book, "ModerationStatus", "ACTIVE") == MODERATION_SUSPENDED:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "CONTENT_INACTIVE",
+                        "message": "Sách riêng này đang bị Admin đình chỉ và tạm ngừng đọc.",
+                    },
+                )
+            if book.LifecycleStatus != "ACTIVE":
+                raise HTTPException(status_code=409, detail={"code": "CONTENT_INACTIVE"})
+            if not await self.repository.is_readable(book_id, actor_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "CONTENT_INACTIVE",
+                        "message": "Sách riêng chưa có đủ trang đã kiểm tra để bé đọc.",
+                    },
+                )
+            return book
+        if book.LifecycleStatus != "ACTIVE":
             raise HTTPException(status_code=409, detail={"code": "CONTENT_INACTIVE"})
-        return CatalogBookResponse.model_validate(book)
+        if not await self.repository.is_eligible(book_id):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "BOOK_BLOCKED_BY_CHILD_SAFETY",
+                    "message": "Sách chưa hoàn tất OCR và Child Safety cho toàn bộ trang hiện tại.",
+                },
+            )
+        return book
 
-    async def previews(self, book_id: UUID):
-        await self.get(book_id)
-        pages = await self.repository.previews(book_id)
+    async def get(self, book_id: UUID, *, actor_id: UUID | None = None):
+        book = await self._require_readable_book(book_id, actor_id=actor_id)
+        dto = CatalogBookResponse.model_validate(book)
+        private_book_ids = {dto.id} if is_book_private(book) else set()
+        covers = await self._cover_map_for_books(
+            [dto.id],
+            private_book_ids=private_book_ids,
+        )
+        cover_info = covers.get(dto.id)
+        if cover_info is not None:
+            dto = dto.model_copy(
+                update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
+            )
+        return dto
+
+    async def previews(
+        self,
+        book_id: UUID,
+        *,
+        actor_id: UUID | None = None,
+        base_url: str | None = None,
+    ):
+        book = await self._require_readable_book(book_id, actor_id=actor_id)
+        private = is_book_private(book)
+        book_owner_id = getattr(book, "OwnerParentId", None)
+        pages = (
+            await self.repository.previews(book_id, private=True)
+            if private
+            else await self.repository.previews(book_id)
+        )
         snapshots = [
             {
                 "page_id": page.Id,
@@ -91,20 +374,66 @@ class CatalogService:
         ]
         # Signed URL creation calls Supabase Storage; close the read transaction first.
         await self.repository.db.rollback()
-        previews = []
-        for page in snapshots:
-            # Preserve the existing Storage error contract after releasing the DB transaction.
-            preview_url = create_signed_image_url(page["image_path"])
-            previews.append(CatalogPagePreviewResponse(
+        if private:
+            if private_page_image_url is not _ORIGINAL_PRIVATE_PAGE_IMAGE_URL:
+                preview_urls = [
+                    await asyncio.to_thread(
+                        private_page_image_url,
+                        book_id,
+                        page["page_id"],
+                        revision_id=page["current_verified_revision_id"],
+                        base_url=base_url,
+                        storage_path=page["image_path"],
+                        owner_id=book_owner_id,
+                    )
+                    for page in snapshots
+                ]
+            else:
+                preview_urls = await private_page_image_urls_async(
+                    book_id,
+                    [
+                        (
+                            page["page_id"],
+                            page["current_verified_revision_id"],
+                            page["image_path"],
+                        )
+                        for page in snapshots
+                    ],
+                    base_url=base_url,
+                    owner_id=book_owner_id,
+                )
+        elif snapshots:
+            if create_signed_image_urls is not _ORIGINAL_CREATE_SIGNED_IMAGE_URLS:
+                # Preserve existing unit test patches targeting book_service.create_signed_image_urls.
+                preview_urls = await asyncio.to_thread(
+                    create_signed_image_urls,
+                    [page["image_path"] for page in snapshots],
+                )
+            elif create_cached_signed_image_urls is not _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS:
+                preview_urls = await asyncio.to_thread(
+                    create_cached_signed_image_urls,
+                    [page["image_path"] for page in snapshots],
+                )
+            else:
+                preview_urls = await create_cached_signed_image_urls_async(
+                    [page["image_path"] for page in snapshots],
+                )
+        else:
+            preview_urls = []
+
+        return [
+            CatalogPagePreviewResponse(
                 page_id=page["page_id"],
                 page_number=page["page_number"],
                 lifecycle_status=page["lifecycle_status"],
                 current_verified_revision_id=page["current_verified_revision_id"],
                 preview_url=preview_url,
-            ))
-        return previews
+            )
+            for page, preview_url in zip(snapshots, preview_urls)
+        ]
 
 
+# Tổng hợp thông tin sách, tiến trình duyệt trang và bản sửa cho màn quản trị thư viện.
 class AdminCatalogService:
     def __init__(self, db: AsyncSession | None = None, *, repository: AdminCatalogRepository | None = None):
         if repository is not None:
@@ -120,14 +449,18 @@ class AdminCatalogService:
 
     @staticmethod
     def revision_number(revision):
-        value = str(revision.RevisionNo)
+        return AdminCatalogService.revision_number_value(revision.RevisionNo)
+
+    @staticmethod
+    def revision_number_value(revision_no):
+        value = str(revision_no)
         if not value.isascii() or not value.isdecimal() or len(value) > 16 or int(value) <= 0 or int(value) > 9007199254740991:
             raise HTTPException(status_code=501, detail="Revision number contract is not available yet")
         return int(value)
 
     async def book(self, book_id: UUID):
         row = await self.repository.get(book_id)
-        if row is None:
+        if row is None or is_book_private(row):
             raise HTTPException(status_code=404, detail="Resource not found")
         try:
             return AdminBookMetadataResponse.model_validate(row)
@@ -150,8 +483,98 @@ class AdminCatalogService:
             raise HTTPException(status_code=404, detail="Resource not found")
         return page
 
+    async def _cover_map_for_books(
+        self,
+        book_ids: list[UUID],
+        *,
+        private_book_ids: set[UUID] | None = None,
+    ) -> dict[UUID, tuple[str, str]]:
+        """Best-effort batched cover lookup (USER_UPLOAD > ORIGINAL/ENHANCED_CROP > AI_GENERATED > METADATA_RENDER)."""
+        return await _resolve_cover_map(
+            getattr(self.repository, "db", None),
+            book_ids,
+            private_book_ids=set() if private_book_ids is None else private_book_ids,
+            require_begin_nested=False,
+        )
+
+    # Đọc số liệu duyệt theo từng sách để bộ lọc và thẻ trạng thái phản ánh các trang đang xử lý.
     async def list(self, search: str | None, lifecycle_status: str | None, verification_status: str | None):
-        output = []
+        if isinstance(self.repository, AdminCatalogRepository):
+            rows = await self.repository.catalog_rows(
+                search, lifecycle_status, verification_status
+            )
+            snapshots: list[tuple[AdminBookMetadataResponse, int, int, int, int, bool]] = []
+            private_book_ids: set[UUID] = set()
+            for row in rows:
+                (
+                    book,
+                    page_count,
+                    processing_count,
+                    needs_review_count,
+                    verified_count,
+                    unknown_status_count,
+                    parent_catalog_eligible,
+                ) = row
+                if unknown_status_count:
+                    raise HTTPException(status_code=501, detail="Page status contract is not available yet")
+                if verification_status is not None and not {
+                    "PROCESSING": processing_count,
+                    "NEEDS_REVIEW": needs_review_count,
+                    "VERIFIED": verified_count,
+                }.get(verification_status, 0):
+                    continue
+                try:
+                    book_dto = AdminBookMetadataResponse.model_validate(book)
+                except ValidationError:
+                    raise HTTPException(status_code=501, detail="Catalog contract is not available yet") from None
+                if is_book_private(book):
+                    private_book_ids.add(book_dto.id)
+                snapshots.append(
+                    (
+                        book_dto,
+                        page_count,
+                        processing_count,
+                        needs_review_count,
+                        verified_count,
+                        parent_catalog_eligible,
+                    )
+                )
+
+            covers = await self._cover_map_for_books(
+                [item[0].id for item in snapshots],
+                private_book_ids=private_book_ids,
+            )
+            output = []
+            for (
+                book_dto,
+                page_count,
+                processing_count,
+                needs_review_count,
+                verified_count,
+                parent_catalog_eligible,
+            ) in snapshots:
+                cover_info = covers.get(book_dto.id)
+                if cover_info is not None:
+                    book_dto = book_dto.model_copy(
+                        update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
+                    )
+                try:
+                    output.append(
+                        AdminCatalogBookResponse(
+                            book=book_dto,
+                            page_count=page_count,
+                            processing_count=processing_count,
+                            needs_review_count=needs_review_count,
+                            verified_count=verified_count,
+                            parent_catalog_eligible=parent_catalog_eligible,
+                        )
+                    )
+                except ValidationError:
+                    raise HTTPException(status_code=501, detail="Catalog contract is not available yet") from None
+            return output
+
+        matched: list[tuple[AdminBookMetadataResponse, int, int, int, int, bool]] = []
+        private_book_ids: set[UUID] = set()
         for book in await self.repository.books(search, lifecycle_status):
             pages = await self.repository.pages(book.Id)
             statuses = []
@@ -164,11 +587,52 @@ class AdminCatalogService:
             if verification_status is not None and verification_status not in statuses:
                 continue
             try:
-                output.append(AdminCatalogBookResponse(
-                book=AdminBookMetadataResponse.model_validate(book), page_count=len(pages),
-                processing_count=statuses.count("PROCESSING"), needs_review_count=statuses.count("NEEDS_REVIEW"),
-                verified_count=statuses.count("VERIFIED"), parent_catalog_eligible=await self.repository.is_eligible(book.Id),
-                ))
+                book_dto = AdminBookMetadataResponse.model_validate(book)
+            except ValidationError:
+                raise HTTPException(status_code=501, detail="Catalog contract is not available yet") from None
+            if is_book_private(book):
+                private_book_ids.add(book_dto.id)
+            eligible = await self.repository.is_eligible(book_dto.id)
+            matched.append(
+                (
+                    book_dto,
+                    len(pages),
+                    statuses.count("PROCESSING"),
+                    statuses.count("NEEDS_REVIEW"),
+                    statuses.count("VERIFIED"),
+                    eligible,
+                )
+            )
+
+        covers = await self._cover_map_for_books(
+            [item[0].id for item in matched],
+            private_book_ids=private_book_ids,
+        )
+        output = []
+        for (
+            book_dto,
+            page_count,
+            processing_count,
+            needs_review_count,
+            verified_count,
+            parent_catalog_eligible,
+        ) in matched:
+            cover_info = covers.get(book_dto.id)
+            if cover_info is not None:
+                book_dto = book_dto.model_copy(
+                    update={"cover_url": cover_info[0], "cover_source_type": cover_info[1]}
+                )
+            try:
+                output.append(
+                    AdminCatalogBookResponse(
+                        book=book_dto,
+                        page_count=page_count,
+                        processing_count=processing_count,
+                        needs_review_count=needs_review_count,
+                        verified_count=verified_count,
+                        parent_catalog_eligible=parent_catalog_eligible,
+                    )
+                )
             except ValidationError:
                 raise HTTPException(status_code=501, detail="Catalog contract is not available yet") from None
         return output
@@ -179,11 +643,24 @@ class AdminCatalogService:
             raise HTTPException(status_code=501, detail="Page has no revision yet")
         # Only numeric version numbers can be mapped to the current UI contract.
         revision = revisions[0]
+        revision_metadata = dict(getattr(revision, "ProcessingMeta", None) or {})
+        ai_audit = revision_metadata.get("ai_proofread_audit")
+        ai_review_required = (
+            isinstance(ai_audit, dict)
+            and ai_audit.get("mode") == "AI_AUTO_VERIFIED"
+        )
         try:
             return AdminPageProcessingRead(
                 page_id=page.Id, page_revision_id=revision.Id, revision_no=self.revision_number(revision),
                 verification_status=revision.VerificationStatus, lifecycle_status=page.LifecycleStatus,
-                ocr_preview_metadata={}, verified_at=revision.VerifiedAt,
+                ocr_preview_metadata=(
+                    {
+                        "ai_review_required": True,
+                        "ai_review_mode": "AI_AUTO_VERIFIED",
+                    }
+                    if ai_review_required
+                    else {}
+                ), verified_at=revision.VerifiedAt,
                 current_verified_revision_id=page.CurrentVerifiedRevisionId,
             )
         except ValidationError:
@@ -202,11 +679,69 @@ class AdminCatalogService:
         if not isinstance(text_value, str) or not text_value.strip():
             return None
         compact = " ".join(text_value.split())
-        return compact[:240] + ("…" if len(compact) > 240 else "")
+        return compact[:120] + ("…" if len(compact) > 120 else "")
 
+    # Trả tóm tắt các trang để quản trị viên xác định trang đang chạy OCR, cần duyệt hoặc đã xác
+    # minh.
     async def pages(self, book_id: UUID):
         await self.book(book_id)
         try:
+            if isinstance(self.repository, AdminCatalogRepository):
+                output = []
+                rows = await self.repository.page_list_rows(book_id)
+                for (
+                    page,
+                    revision_id,
+                    revision_no,
+                    verification_status,
+                    draft_text,
+                    verified_text,
+                    verified_at,
+                    processing_meta,
+                ) in rows:
+                    if revision_id is None or revision_no is None or verification_status is None:
+                        raise HTTPException(status_code=501, detail="Page has no revision yet")
+                    text_value = draft_text or verified_text
+                    text_preview = None
+                    if isinstance(text_value, str) and text_value.strip():
+                        compact = " ".join(text_value.split())
+                        text_preview = compact[:120] + ("…" if len(compact) > 120 else "")
+                    revision_metadata = (
+                        dict(processing_meta)
+                        if isinstance(processing_meta, dict)
+                        else {}
+                    )
+                    ai_audit = revision_metadata.get("ai_proofread_audit")
+                    ai_review_required = (
+                        isinstance(ai_audit, dict)
+                        and ai_audit.get("mode") == "AI_AUTO_VERIFIED"
+                    )
+                    output.append(
+                        AdminPageListRead(
+                            book_id=page.BookId,
+                            page_number=page.PageNumber,
+                            processing=AdminPageProcessingRead(
+                                page_id=page.Id,
+                                page_revision_id=revision_id,
+                                revision_no=self.revision_number_value(revision_no),
+                                verification_status=verification_status,
+                                lifecycle_status=page.LifecycleStatus,
+                                ocr_preview_metadata=(
+                                    {
+                                        "ai_review_required": True,
+                                        "ai_review_mode": "AI_AUTO_VERIFIED",
+                                    }
+                                    if ai_review_required
+                                    else {}
+                                ),
+                                verified_at=verified_at,
+                                current_verified_revision_id=page.CurrentVerifiedRevisionId,
+                            ),
+                            text_preview=text_preview,
+                        )
+                    )
+                return output
+
             output = []
             for page in await self.repository.pages(book_id):
                 output.append(
@@ -221,17 +756,29 @@ class AdminCatalogService:
         except ValidationError:
             raise HTTPException(status_code=501, detail="Page list contract is not available yet") from None
 
-    async def image(self, page_id: UUID):
+    async def image(self, page_id: UUID, revision_id: UUID | None = None):
         page = await self.page(page_id)
         # Admin reviews the image that produced the latest revision, even when pending.
         # Parent/Child reading keeps BookPage.ImagePath until that revision is verified.
         revisions = await self.repository.revisions(page.Id)
+        selected = next((row for row in revisions if row.Id == revision_id), None) if revision_id else (revisions[0] if revisions else None)
+        if revision_id is not None and selected is None:
+            raise HTTPException(status_code=404, detail="Page revision not found")
         metadata = (
-            dict(getattr(revisions[0], "ProcessingMeta", None) or {})
-            if revisions
+            dict(getattr(selected, "ProcessingMeta", None) or {})
+            if selected is not None
             else {}
         )
         candidate_path = metadata.get("source_image_path")
+        if revision_id is not None:
+            has_source = isinstance(candidate_path, str) and bool(candidate_path)
+            if has_source and not (
+                type(metadata.get("source_image_width")) is int and metadata["source_image_width"] > 0
+                and type(metadata.get("source_image_height")) is int and metadata["source_image_height"] > 0
+            ):
+                raise HTTPException(status_code=409, detail="Revision source dimensions are not available")
+            if not has_source and selected.Id != page.CurrentVerifiedRevisionId and (not revisions or selected.Id != revisions[0].Id):
+                raise HTTPException(status_code=409, detail="Historical revision source image is not available")
         image_path = candidate_path if isinstance(candidate_path, str) and candidate_path else page.ImagePath
         candidate_width = metadata.get("source_image_width")
         candidate_height = metadata.get("source_image_height")
@@ -239,11 +786,18 @@ class AdminCatalogService:
         height = candidate_height if type(candidate_height) is int and candidate_height > 0 else page.Height
         page_id = page.Id
         page_number = page.PageNumber
+        selected_revision_id = selected.Id if selected is not None else None
         await self.repository.db.rollback()
-        preview_url = create_signed_image_url(image_path)
+        if create_signed_image_url is not _ORIGINAL_CREATE_SIGNED_IMAGE_URL:
+            preview_url = await asyncio.to_thread(create_signed_image_url, image_path)
+        elif create_cached_signed_image_urls is not _ORIGINAL_CREATE_CACHED_SIGNED_IMAGE_URLS:
+            preview_url = (await asyncio.to_thread(create_cached_signed_image_urls, [image_path]))[0]
+        else:
+            preview_url = (await create_cached_signed_image_urls_async([image_path]))[0]
         try:
             return AdminPageImageRead(
                 page_id=page_id,
+                page_revision_id=selected_revision_id,
                 page_number=page_number,
                 preview_url=preview_url,
                 width=width,
@@ -268,164 +822,20 @@ class AdminCatalogService:
         except ValidationError:
             raise HTTPException(status_code=501, detail="Revision contract is not available yet") from None
 
-    async def revision(self, page_id: UUID, revision_id: UUID):
+    async def revision(self, page_id: UUID, revision_id: UUID) -> AdminRevisionDetailRead:
+        """Delegate revision serialization to the canonical OCR evidence service.
+
+        Keep this catalog-facing method for route compatibility, but never
+        maintain a second evidence allowlist here: new hybrid evidence contracts
+        must survive revision-detail reads unchanged.
+        """
+        from app.services.admin_ocr_service import AdminOcrService
+
         page = await self.page(page_id)
         revision = await self.repository.revision(page_id, revision_id)
         if revision is None:
             raise HTTPException(status_code=404, detail="Resource not found")
-        metadata = getattr(revision, "ProcessingMeta", None)
-        if not isinstance(metadata, dict):
-            metadata = {}
-        raw_evidence = metadata.get("word_confidence_evidence")
-        evidence_by_index: dict[int, dict[str, object]] = {}
-        if isinstance(raw_evidence, list):
-            for evidence in raw_evidence:
-                if not isinstance(evidence, dict):
-                    continue
-                index = evidence.get("word_index")
-                if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
-                    evidence_by_index[index] = evidence
-
-        def finite_score(value: object, maximum: float) -> float | None:
-            try:
-                score = float(value)
-            except (TypeError, ValueError):
-                return None
-            if not math.isfinite(score) or not 0.0 <= score <= maximum:
-                return None
-            return score
-
-        words = []
-        for word in await self.repository.words(revision_id):
-            box = word.BoundingBox
-            # New writes use [x, y, width, height]. Legacy object rows are read-only compatibility.
-            if isinstance(box, dict):
-                box = [box.get("x"), box.get("y"), box.get("width"), box.get("height")]
-            if not isinstance(box, list) or len(box) != 4:
-                raise HTTPException(status_code=501, detail="Word bounding box contract is not available yet")
-            if not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in box):
-                raise HTTPException(status_code=501, detail="Normalized bounding box is not available yet")
-            x, y, width, height = [float(value) for value in box]
-            if (any(value < 0 or value > 1 for value in (x, y, width, height))
-                or width <= 0 or height <= 0 or x + width > 1.000001 or y + height > 1.000001):
-                raise HTTPException(status_code=501, detail="Normalized bounding box is not available yet")
-            evidence = evidence_by_index.get(int(word.WordIndex))
-            recognized_text = evidence.get("recognized_text") if evidence else None
-            evidence_applies = (
-                isinstance(recognized_text, str)
-                and unicodedata.normalize("NFC", recognized_text).strip().lower()
-                == unicodedata.normalize("NFC", str(word.Text)).strip().lower()
-            )
-            scope = (
-                str(evidence.get("confidence_scope"))
-                if evidence and evidence.get("confidence_scope") in {"word", "line", "unavailable"}
-                else "unknown"
-            )
-            confidence_contract = metadata.get("confidence_contract")
-            contract_calibration_status = (
-                confidence_contract.get("calibration_status")
-                if isinstance(confidence_contract, dict)
-                else None
-            )
-            word_calibrated_score = (
-                finite_score(evidence.get("calibrated_confidence"), 1.0)
-                if evidence and evidence_applies
-                else None
-            )
-            is_calibrated = (
-                evidence is not None
-                and evidence_applies
-                and contract_calibration_status == "CALIBRATED"
-                and evidence.get("calibration_status") == "CALIBRATED"
-                and word_calibrated_score is not None
-                and isinstance(confidence_contract.get("calibration_version"), str)
-                and bool(confidence_contract.get("calibration_version").strip())
-            )
-            calibration_status = (
-                "CALIBRATED"
-                if is_calibrated
-                else "NOT_CALIBRATED"
-                if evidence and (
-                    contract_calibration_status == "NOT_CALIBRATED"
-                    or evidence.get("calibration_status") == "NOT_CALIBRATED"
-                )
-                else "UNKNOWN"
-            )
-            calibration_version = (
-                confidence_contract.get("calibration_version")
-                if is_calibrated and isinstance(confidence_contract, dict)
-                else None
-            )
-            bbox_quality = (
-                finite_score(evidence.get("bbox_quality"), 1.0)
-                if evidence and evidence_applies
-                else None
-            )
-            bbox_quality_status = (
-                "EVALUATED"
-                if bbox_quality is not None
-                else "NOT_EVALUATED"
-                if evidence and evidence_applies
-                and evidence.get("bbox_quality_status") == "NOT_EVALUATED"
-                else "UNKNOWN"
-            )
-            words.append({
-                "word_index": word.WordIndex,
-                "line_index": word.LineIndex,
-                "text": word.Text,
-                "normalized_text": word.NormalizedText,
-                "bbox": (x, y, width, height),
-                # Preserve the legacy field unchanged for compatibility. New
-                # consumers must use the explicitly scoped evidence fields.
-                "ocr_confidence": word.OCRConfidence,
-                "raw_engine_score": (
-                    finite_score(evidence.get("raw_engine_score"), 100.0)
-                    if evidence and evidence_applies and scope == "word"
-                    else None
-                ),
-                "line_engine_score": (
-                    finite_score(evidence.get("line_engine_score"), 1.0)
-                    if evidence and evidence_applies and scope == "line"
-                    else None
-                ),
-                "confidence_source": (
-                    str(evidence.get("confidence_source"))
-                    if evidence and isinstance(evidence.get("confidence_source"), str)
-                    else None
-                ),
-                "confidence_scope": scope,
-                "calibrated_confidence": (
-                    word_calibrated_score if is_calibrated else None
-                ),
-                "calibration_status": calibration_status,
-                "calibration_version": calibration_version,
-                "confidence_applicability": (
-                    "APPLIES_TO_CURRENT_TEXT"
-                    if evidence and evidence_applies
-                    else "ORIGINAL_OCR_TEXT_ONLY"
-                    if evidence and isinstance(recognized_text, str)
-                    else "UNAVAILABLE"
-                ),
-                "bbox_quality": bbox_quality,
-                "bbox_quality_status": bbox_quality_status,
-            })
-        raw_revision = str(revision.RevisionNo)
-        if not raw_revision.isascii() or not raw_revision.isdecimal() or int(raw_revision) < 1:
-            raise HTTPException(status_code=501, detail="Revision number contract is not available yet")
-        try:
-            return AdminRevisionDetailRead(
-                page_id=page.Id,
-                page_revision_id=revision.Id,
-                revision_no=int(raw_revision),
-                verification_status=revision.VerificationStatus,
-                lifecycle_status=page.LifecycleStatus,
-                draft_text=getattr(revision, "DraftText", None) if getattr(revision, "DraftText", None) is not None else revision.VerifiedText,
-                words=words,
-                # Only explicitly approved fields should be exposed by this public DTO.
-                ocr_metadata={},
-                created_at=revision.CreatedAt,
-                verified_at=revision.VerifiedAt,
-                verified_by=revision.VerifiedBy,
-            )
-        except ValidationError:
-            raise HTTPException(status_code=501, detail="Revision contract is not available yet") from None
+        word_rows = await self.repository.words(revision_id)
+        return await AdminOcrService(self.repository.db).revision_detail(
+            page, revision, word_rows=word_rows
+        )

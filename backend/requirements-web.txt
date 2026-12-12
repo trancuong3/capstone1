@@ -1,0 +1,5 @@
+# Lightweight web API dependencies for Render and local staging.
+-r requirements-web-common.txt
+
+# Secondary PDF renderer. PDFium is the primary renderer and ships in the common manifest.
+pymupdf==2.0

@@ -6,16 +6,21 @@ import { useState } from "react";
 import { AuthLoadingState, AuthShell } from "@/components/auth/auth-shell";
 import { ResetPasswordForm } from "@/components/auth/reset-password-form";
 import { ButtonLink } from "@/components/common/button";
-import { Card } from "@/components/common/card";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
+import { useTranslations } from "@/hooks/use-i18n";
 import type { AuthMockScenario } from "@/types/auth";
 
 interface ResetPasswordScreenProps {
   scenario: AuthMockScenario;
 }
 
+/**
+ * Chờ khôi phục phiên rồi phân biệt liên kết hợp lệ, hết hạn, không hợp lệ và đổi mật khẩu thành công.
+ * Không mở biểu mẫu đặt lại chỉ vì URL dẫn tới trang này.
+ */
 export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
+  const tAuth = useTranslations("auth");
   const authRuntime = useAuthRuntime();
   const [isSuccessful, setIsSuccessful] = useState(scenario === "success");
   const [recoveryFailure, setRecoveryFailure] = useState<
@@ -37,6 +42,7 @@ export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
     return <AuthLoadingState />;
   }
 
+  // Phiên đăng nhập thông thường không thay thế được ngữ cảnh PASSWORD_RECOVERY.
   const runtimeRecoveryFailure =
     authRuntime.mode === "supabase" &&
     (authRuntime.status === "error" ||
@@ -50,27 +56,23 @@ export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
   if (isSuccessful) {
     return (
       <AuthShell>
-        <Card
-          className="mx-auto max-w-[560px] border border-border shadow-sm"
-          tone="success"
-        >
+        <div className="flex w-full flex-col gap-4 rounded-card border border-border bg-success-surface p-5 sm:rounded-none sm:border-0 sm:px-8 sm:py-6">
           <div>
-            <p className="text-sm font-extrabold uppercase tracking-[0.12em] text-success-ink">
-              Tài khoản ViRead
+            <p className="inline-flex w-fit items-center rounded-full bg-white/80 px-3 py-1 text-xs font-bold text-success-ink sm:rounded-none sm:bg-transparent sm:px-0 sm:py-0 sm:text-sm sm:font-semibold">
+              {tAuth("accountEyebrow")}
             </p>
-            <h1 className="mt-2 text-heading font-extrabold text-success-ink">
-              Đã đổi mật khẩu
+            <h1 className="mt-2.5 text-heading font-extrabold text-success-ink sm:mt-2">
+              {tAuth("resetPassword.successTitle")}
             </h1>
             <p className="mt-3 text-body leading-relaxed text-muted">
-              Mật khẩu mới đã được lưu. Ba mẹ đăng nhập để tiếp tục cùng bé đọc
-              sách.
+              {tAuth("resetPassword.successBody")}
             </p>
           </div>
           <ButtonLink href="/login">
-            Đăng nhập
-            <ArrowRight aria-hidden="true" className="size-5" />
+            {tAuth("login.submit")}
+            <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
           </ButtonLink>
-        </Card>
+        </div>
       </AuthShell>
     );
   }
@@ -80,47 +82,49 @@ export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
 
     return (
       <AuthShell>
-        <Card className="mx-auto max-w-[560px] border border-border bg-white shadow-lg">
+        <div className="flex w-full flex-col gap-5 sm:gap-4 sm:px-8 sm:py-6">
           <div>
-            <p className="text-sm font-extrabold uppercase tracking-[0.12em] text-primary">
-              Bảo mật tài khoản ViRead
+            <p className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-bold text-primary-hover sm:rounded-none sm:bg-transparent sm:px-0 sm:py-0 sm:text-sm sm:font-semibold sm:text-primary">
+              {tAuth("securityEyebrow")}
             </p>
-            <h1 className="mt-2 text-heading font-extrabold text-ink">
-              {isExpired ? "Liên kết đã hết hạn" : "Liên kết không hợp lệ"}
+            <h1 className="mt-2.5 text-heading font-extrabold text-ink sm:mt-2">
+              {isExpired
+                ? tAuth("resetPassword.expiredTitle")
+                : tAuth("resetPassword.invalidTitle")}
             </h1>
             <p className="mt-3 text-body leading-relaxed text-muted">
               {isExpired
-                ? "Ba mẹ hãy yêu cầu một hướng dẫn đặt lại mật khẩu mới."
-                : "Ba mẹ vui lòng kiểm tra lại email hoặc yêu cầu một liên kết mới."}
+                ? tAuth("resetPassword.expiredBody")
+                : tAuth("resetPassword.invalidBody")}
             </p>
           </div>
           <StatusMessage tone="warning">
-            Liên kết khôi phục không thể được sử dụng để đổi mật khẩu.
+            {tAuth("resetPassword.unusableWarning")}
           </StatusMessage>
           <ButtonLink href="/forgot-password" variant="secondary">
-            Yêu cầu hướng dẫn mới
-            <ArrowRight aria-hidden="true" className="size-5" />
+            {tAuth("resetPassword.requestNewLink")}
+            <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
           </ButtonLink>
           <ButtonLink href="/login" variant="quiet">
-            Về đăng nhập
+            {tAuth("forgotPassword.backToLogin")}
           </ButtonLink>
-        </Card>
+        </div>
       </AuthShell>
     );
   }
 
   return (
     <AuthShell>
-      <Card className="mx-auto max-w-[560px] border border-border bg-white shadow-lg">
+      <div className="flex w-full flex-col gap-5 sm:gap-4 sm:px-8 sm:py-6">
         <div>
-          <p className="text-sm font-extrabold uppercase tracking-[0.12em] text-primary">
-            Bảo mật tài khoản ViRead
+          <p className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-bold text-primary-hover sm:rounded-none sm:bg-transparent sm:px-0 sm:py-0 sm:text-sm sm:font-semibold sm:text-primary">
+            {tAuth("securityEyebrow")}
           </p>
-          <h1 className="mt-2 text-heading font-extrabold text-ink">
-            Đặt mật khẩu mới
+          <h1 className="mt-2.5 text-heading font-extrabold text-ink sm:mt-2">
+            {tAuth("resetPassword.heading")}
           </h1>
           <p className="mt-3 text-body leading-relaxed text-muted">
-            Dùng ít nhất 8 ký tự. Nhập lại mật khẩu mới để xác nhận.
+            {tAuth("resetPassword.instructions")}
           </p>
         </div>
         <ResetPasswordForm
@@ -128,7 +132,7 @@ export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
           onSuccess={() => setIsSuccessful(true)}
           scenario={scenario}
         />
-      </Card>
+      </div>
     </AuthShell>
   );
 }

@@ -7,22 +7,23 @@ import {
   Trash2,
   UserRoundX,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { ChildProfileForm } from "@/components/children/child-profile-form";
 import { Button, ButtonLink } from "@/components/common/button";
-import { Card } from "@/components/common/card";
 import { EmptyState } from "@/components/common/empty-state";
 import { Modal } from "@/components/common/modal";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
+import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { RegionalPhoneticProfileCard } from "@/components/profiles/regional-phonetic-profile-card";
 import { useChildService } from "@/hooks/use-child-service";
+import { useI18n } from "@/hooks/use-i18n";
 import { ServiceError } from "@/lib/api/service-error";
-import type {
-  ChildProfileCreateDTO,
-  ChildProfileDTO,
-} from "@/types/child";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
+import type { ChildProfileCreateDTO, ChildProfileDTO } from "@/types/child";
 
 type ChildLoadState =
   | {
@@ -46,6 +47,7 @@ interface ChildProfileScreenProps {
   childId?: string;
   fromRegistration?: boolean;
   hasCreatedNotice?: boolean;
+  hasAvatarError?: boolean;
   mode: "create" | "edit";
 }
 
@@ -53,40 +55,39 @@ export function ChildProfileScreen({
   childId,
   fromRegistration = false,
   hasCreatedNotice = false,
+  hasAvatarError = false,
   mode,
 }: ChildProfileScreenProps) {
+  const { t } = useI18n();
   const childService = useChildService();
   const router = useRouter();
+  const isMobile = useIsMobileViewport();
 
   const [requestKey, setRequestKey] = useState(0);
 
-  const [loadState, setLoadState] =
-    useState<ChildLoadState>(
-      mode === "create"
-        ? {
-            status: "create-ready",
-          }
-        : {
-            status: "loading",
-          },
-    );
-
-  const [saveNotice, setSaveNotice] = useState<
-    "created" | "updated" | "error" | null
-  >(
-    hasCreatedNotice
-      ? "created"
-      : null,
+  const [loadState, setLoadState] = useState<ChildLoadState>(
+    mode === "create"
+      ? {
+          status: "create-ready",
+        }
+      : {
+          status: "loading",
+        },
   );
 
-  const [isDeleteModalOpen, setIsDeleteModalOpen] =
-    useState(false);
+  const [saveNotice, setSaveNotice] = useState<
+    "created" | "updated" | "error" | "avatar-error" | null
+  >(hasAvatarError ? "avatar-error" : hasCreatedNotice ? "created" : null);
+  const [selectedAvatarFile, setSelectedAvatarFile] = useState<File | null>(
+    null,
+  );
+  const [isAvatarRemoved, setIsAvatarRemoved] = useState(false);
 
-  const [isDeleting, setIsDeleting] =
-    useState(false);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
 
-  const [deleteError, setDeleteError] =
-    useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const [deleteError, setDeleteError] = useState(false);
 
   useEffect(() => {
     if (mode === "create" || !childId) {
@@ -103,13 +104,13 @@ export function ChildProfileScreen({
       });
 
       try {
-        const child =
-          await childService.get(requestedChildId);
+        const child = await childService.get(requestedChildId);
 
         if (!isActive) {
           return;
         }
 
+        hydrateTeacherVoiceFromChildProfile(child);
         setLoadState({
           status: "ready",
           child,
@@ -141,36 +142,34 @@ export function ChildProfileScreen({
     return () => {
       isActive = false;
     };
-  }, [
-    childId,
-    childService,
-    mode,
-    requestKey,
-  ]);
+  }, [childId, childService, mode, requestKey]);
 
-  async function handleSubmit(
-    values: ChildProfileCreateDTO,
-  ) {
+  async function handleSubmit(values: ChildProfileCreateDTO) {
     setSaveNotice(null);
     setDeleteError(false);
 
     try {
       if (mode === "create") {
-        const child =
-          await childService.create(values);
+        let child = await childService.create(values);
+
+        if (selectedAvatarFile) {
+          try {
+            child = await childService.uploadAvatar(
+              child.id,
+              selectedAvatarFile,
+            );
+          } catch {
+            router.push(
+              `/children/${encodeURIComponent(child.id)}?created=1&avatarError=1`,
+            );
+            return;
+          }
+        }
 
         if (fromRegistration) {
-          router.push(
-            `/books?childId=${encodeURIComponent(
-              child.id,
-            )}`,
-          );
+          router.push(`/books?childId=${encodeURIComponent(child.id)}`);
         } else {
-          router.push(
-            `/children/${encodeURIComponent(
-              child.id,
-            )}?created=1`,
-          );
+          router.push(`/children/${encodeURIComponent(child.id)}?created=1`);
         }
 
         return;
@@ -181,19 +180,35 @@ export function ChildProfileScreen({
         return;
       }
 
-      const child =
-        await childService.update(
-          childId,
-          {
-            alias: values.alias,
-            grade: values.grade,
-          },
-        );
+      let child = await childService.update(childId, {
+        alias: values.alias,
+        grade: values.grade,
+      });
+
+      if (selectedAvatarFile) {
+        try {
+          child = await childService.uploadAvatar(childId, selectedAvatarFile);
+        } catch {
+          setLoadState({ status: "ready", child });
+          setSaveNotice("avatar-error");
+          return;
+        }
+      } else if (isAvatarRemoved && child.avatar_url) {
+        try {
+          child = await childService.removeAvatar(childId);
+        } catch {
+          setLoadState({ status: "ready", child });
+          setSaveNotice("avatar-error");
+          return;
+        }
+      }
 
       setLoadState({
         status: "ready",
         child,
       });
+      setSelectedAvatarFile(null);
+      setIsAvatarRemoved(false);
 
       setSaveNotice("updated");
     } catch (error) {
@@ -213,10 +228,7 @@ export function ChildProfileScreen({
   }
 
   async function handleDelete() {
-    if (
-      !childId ||
-      loadState.status !== "ready"
-    ) {
+    if (!childId || loadState.status !== "ready") {
       return;
     }
 
@@ -251,16 +263,14 @@ export function ChildProfileScreen({
 
   if (loadState.status === "loading") {
     return (
-      <section className="mx-auto w-full max-w-[640px]">
-        <Card
+      <section className="mx-auto w-full max-w-[744px]">
+        <div
           aria-busy="true"
-          aria-label="Đang tải hồ sơ bé"
+          aria-label={t("parent.children.loadingAria")}
+          className="flex w-full flex-col gap-4 rounded-3xl border border-border bg-white p-4 sm:rounded-card sm:p-8"
         >
-          <span
-            className="sr-only"
-            role="status"
-          >
-            Đang tải…
+          <span className="sr-only" role="status">
+            {t("common.states.loading")}
           </span>
 
           <Skeleton className="h-11 w-3/5" />
@@ -268,14 +278,14 @@ export function ChildProfileScreen({
           <Skeleton className="h-24 w-full" />
           <Skeleton className="h-24 w-full" />
           <Skeleton className="h-16 w-full" />
-        </Card>
+        </div>
       </section>
     );
   }
 
   if (loadState.status === "not-found") {
     return (
-      <section className="mx-auto w-full max-w-[720px]">
+      <section className="mx-auto w-full max-w-[744px]">
         <EmptyState
           headingLevel={1}
           action={
@@ -286,19 +296,16 @@ export function ChildProfileScreen({
             >
               <ArrowLeft
                 aria-hidden="true"
-                className="size-5"
+                className="size-5 viread-rtl-flip"
               />
-              Về danh sách hồ sơ
+              {t("parent.children.backToList")}
             </ButtonLink>
           }
-          description="Hồ sơ này không tồn tại hoặc không thuộc tài khoản hiện tại."
+          description={t("parent.children.notFoundDescription")}
           icon={
-            <UserRoundX
-              aria-hidden="true"
-              className="size-10 text-primary"
-            />
+            <UserRoundX aria-hidden="true" className="size-10 text-primary" />
           }
-          title="Không tìm thấy hồ sơ bé"
+          title={t("parent.children.notFoundTitle")}
         />
       </section>
     );
@@ -306,91 +313,97 @@ export function ChildProfileScreen({
 
   if (loadState.status === "error") {
     return (
-      <section className="mx-auto flex w-full max-w-[640px] flex-col gap-4">
-        <StatusMessage
-          title="Chưa tải được hồ sơ bé"
-          tone="error"
-        >
-          Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.
+      <section className="mx-auto flex w-full max-w-[744px] flex-col gap-4">
+        <StatusMessage title={t("parent.children.loadErrorTitle")} tone="error">
+          {t("auth.errors.generic")}
         </StatusMessage>
 
         <Button
           className="sm:w-auto sm:self-start sm:px-8"
-          onClick={() =>
-            setRequestKey(
-              (key) => key + 1,
-            )
-          }
+          onClick={() => setRequestKey((key) => key + 1)}
           variant="secondary"
         >
-          <RefreshCw
-            aria-hidden="true"
-            className="size-5"
-          />
-          Thử lại
+          <RefreshCw aria-hidden="true" className="size-5" />
+          {t("common.actions.retry")}
         </Button>
       </section>
     );
   }
 
-  const child =
-    loadState.status === "ready"
-      ? loadState.child
-      : null;
+  const child = loadState.status === "ready" ? loadState.child : null;
 
-  const title =
-    fromRegistration
-      ? "Tài khoản đã sẵn sàng"
-      : mode === "create"
-        ? "Tạo hồ sơ bé"
-        : `Hồ sơ của ${child?.alias ?? "bé"}`;
+  const title = fromRegistration
+    ? t("parent.children.onboardingTitle")
+    : mode === "create"
+      ? t("parent.children.createTitle")
+      : t("parent.children.editTitle", {
+          alias: child?.alias ?? t("parent.children.childFallback"),
+        });
 
-  const description =
-    fromRegistration
-      ? "Ba mẹ tạo hồ sơ đầu tiên để bé bắt đầu đọc nhé."
-      : mode === "create"
-        ? "Thêm một bạn nhỏ vào tài khoản của ba mẹ."
-        : "Ba mẹ có thể sửa tên gọi và lớp của bé.";
+  const description = fromRegistration
+    ? t("parent.children.onboardingDescription")
+    : mode === "create"
+      ? t("parent.children.createDescription")
+      : t("parent.children.editDescription");
 
   return (
     <>
-      <section className="mx-auto w-full max-w-[640px]">
-        <Card>
-          <div>
-            <h1 className="text-heading font-extrabold text-ink">
-              {title}
-            </h1>
+      <section className="mx-auto flex w-full max-w-[744px] flex-col gap-5 pb-2 sm:gap-4 sm:pb-0">
+        {isMobile && !fromRegistration ? (
+          <Link
+            className="inline-flex min-h-11 w-fit items-center gap-1.5 rounded-full border border-border bg-white px-3.5 text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary"
+            href="/children"
+          >
+            <ArrowLeft aria-hidden="true" className="size-4 viread-rtl-flip" />
+            {t("common.actions.back")}
+          </Link>
+        ) : null}
+        <div>
+          <h1 className="book-title text-heading leading-tight text-ink">
+            {title}
+          </h1>
 
-            <p className="mt-4 text-body text-muted sm:mt-6">
-              {description}
-            </p>
-          </div>
-
+          <p className="mt-1.5 text-sm leading-relaxed text-muted sm:mt-2 sm:text-body">
+            {description}
+          </p>
+        </div>
+        <div className="flex w-full flex-col gap-5 rounded-3xl border border-border bg-white p-4 sm:gap-4 sm:rounded-card sm:p-8">
+          <h2 className="text-lg font-extrabold text-ink sm:text-2xl">
+            {t("parent.children.cardHeading")}
+          </h2>
           {saveNotice === "created" ? (
-            <StatusMessage tone="success">
-              Hồ sơ bé đã được tạo.
+            <StatusMessage compact={isMobile} tone="success">
+              {t("parent.children.createdSuccess")}
             </StatusMessage>
           ) : null}
 
           {saveNotice === "updated" ? (
-            <StatusMessage tone="success">
-              Thay đổi của hồ sơ bé đã được lưu.
+            <StatusMessage compact={isMobile} tone="success">
+              {t("parent.children.updatedSuccess")}
             </StatusMessage>
           ) : null}
 
           {saveNotice === "error" ? (
-            <StatusMessage tone="error">
-              Chưa thể lưu hồ sơ. Ba mẹ vui lòng thử lại sau.
+            <StatusMessage compact={isMobile} tone="error">
+              {t("parent.children.saveError")}
+            </StatusMessage>
+          ) : null}
+
+          {saveNotice === "avatar-error" ? (
+            <StatusMessage compact={isMobile} tone="error">
+              {t("parent.children.avatarSaveError")}
             </StatusMessage>
           ) : null}
 
           {deleteError ? (
-            <StatusMessage tone="error">
-              Chưa thể xóa hồ sơ. Ba mẹ vui lòng thử lại sau.
+            <StatusMessage compact={isMobile} tone="error">
+              {t("parent.children.deleteError")}
             </StatusMessage>
           ) : null}
 
           <ChildProfileForm
+            avatarUrl={mode === "edit" ? child?.avatar_url : null}
+            showOptionalAvatarNote={mode === "create"}
             defaultValues={
               mode === "edit" && child
                 ? {
@@ -400,10 +413,27 @@ export function ChildProfileScreen({
                 : undefined
             }
             mode={mode}
+            isAvatarRemoved={isAvatarRemoved}
             onSubmit={handleSubmit}
+            onAvatarFileChange={(file) => {
+              setSelectedAvatarFile(file);
+              if (file) setIsAvatarRemoved(false);
+            }}
+            onAvatarRemove={() => {
+              if (isAvatarRemoved) {
+                setIsAvatarRemoved(false);
+                return;
+              }
+              setSelectedAvatarFile(null);
+              setIsAvatarRemoved(
+                loadState.status === "ready" &&
+                  Boolean(loadState.child.avatar_url),
+              );
+            }}
+            selectedAvatarFile={selectedAvatarFile}
             submitLabel={
               fromRegistration
-                ? "Lưu và chọn sách"
+                ? t("parent.children.saveAndChooseBook")
                 : undefined
             }
           />
@@ -411,94 +441,88 @@ export function ChildProfileScreen({
           {mode === "edit" && child ? (
             <>
               <ButtonLink
-                href={`/books?childId=${encodeURIComponent(
-                  child.id,
-                )}`}
+                href={`/books?childId=${encodeURIComponent(child.id)}`}
                 variant="secondary"
               >
-                <BookOpenText
-                  aria-hidden="true"
-                  className="size-5"
-                />
-                Chọn sách cho {child.alias}
+                <BookOpenText aria-hidden="true" className="size-5" />
+                {t("parent.children.chooseBooksFor", { alias: child.alias })}
               </ButtonLink>
 
-              <Button
-                onClick={() => {
-                  setDeleteError(false);
-                  setIsDeleteModalOpen(true);
-                }}
-                variant="quiet"
-              >
-                <Trash2
-                  aria-hidden="true"
-                  className="size-5"
-                />
-                Xóa hồ sơ bé
-              </Button>
+              <div className="mt-1 border-t border-border pt-4 sm:mt-0 sm:border-0 sm:pt-0">
+                <Button
+                  onClick={() => {
+                    setDeleteError(false);
+                    setIsDeleteModalOpen(true);
+                  }}
+                  variant="destructive-outline"
+                >
+                  <Trash2 aria-hidden="true" className="size-5" />
+                  {t("parent.children.deleteAction")}
+                </Button>
+              </div>
             </>
           ) : null}
+        </div>
 
-          {!fromRegistration ? (
-            <ButtonLink
-              href="/children"
-              variant="quiet"
-            >
-              <ArrowLeft
-                aria-hidden="true"
-                className="size-5"
-              />
-              Về danh sách hồ sơ
-            </ButtonLink>
-          ) : null}
-        </Card>
+        {mode === "edit" && child ? (
+          <RegionalPhoneticProfileCard
+            childAlias={child.alias}
+            childId={child.id}
+          />
+        ) : null}
+
+        {!isMobile && !fromRegistration ? (
+          <ButtonLink className="min-h-16" href="/children" variant="quiet">
+            {t("common.actions.back")}
+          </ButtonLink>
+        ) : null}
       </section>
 
       {child ? (
         <Modal
+          footer={
+            <div className="flex w-full flex-col-reverse gap-2.5 sm:flex-row sm:gap-3">
+              <Button
+                disabled={isDeleting}
+                onClick={() => setIsDeleteModalOpen(false)}
+                variant="secondary"
+              >
+                {t("common.actions.cancel")}
+              </Button>
+
+              <Button
+                isLoading={isDeleting}
+                onClick={() => void handleDelete()}
+                variant="destructive"
+              >
+                {t("parent.children.deleteConfirmAction")}
+              </Button>
+            </div>
+          }
           isOpen={isDeleteModalOpen}
+          maxWidth="sm"
           onClose={() => {
             if (!isDeleting) {
               setIsDeleteModalOpen(false);
             }
           }}
-          title="Xóa hồ sơ bé?"
+          role="alertdialog"
+          title={t("parent.children.deleteModalTitle")}
         >
-          <div className="flex flex-col gap-6">
+          <div className="flex flex-col gap-4">
             <p className="text-body text-ink">
-              Bạn có chắc muốn xóa hồ sơ của{" "}
-              <strong>{child.alias}</strong>?
+              {t("parent.children.deleteConfirmPrefix")}
+              <strong>{child.alias}</strong>
+              {t("parent.children.deleteConfirmQuestion")}
               <br />
-              Thao tác này không thể hoàn tác.
+              {t("parent.children.deleteIrreversible")}
             </p>
 
             {deleteError ? (
               <StatusMessage tone="error">
-                Chưa thể xóa hồ sơ. Ba mẹ vui lòng thử lại sau.
+                {t("parent.children.deleteError")}
               </StatusMessage>
             ) : null}
-
-            <div className="flex flex-col gap-3 sm:flex-row">
-              <Button
-                disabled={isDeleting}
-                onClick={() =>
-                  setIsDeleteModalOpen(false)
-                }
-                variant="secondary"
-              >
-                Hủy
-              </Button>
-
-              <Button
-                isLoading={isDeleting}
-                onClick={() =>
-                  void handleDelete()
-                }
-                variant="primary"
-              >
-                Xóa hồ sơ
-              </Button>
-            </div>
           </div>
         </Modal>
       ) : null}

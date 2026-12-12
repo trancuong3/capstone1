@@ -47,6 +47,7 @@ class ParentProfileApiTests(unittest.TestCase):
             Id=PARENT_ID,
             DisplayName="Ba mẹ An",
             Role="parent",
+            Active=1,
             CreatedAt=CREATED_AT,
             ContactPhone="+84900000000",
             children=[child],
@@ -89,6 +90,7 @@ class ParentProfileApiTests(unittest.TestCase):
             Id=PARENT_ID,
             DisplayName="Ba mẹ An",
             Role="parent",
+            Active=1,
             CreatedAt=CREATED_AT,
             ContactPhone=None,
             children=[],
@@ -126,6 +128,7 @@ class ParentProfileApiTests(unittest.TestCase):
             Id=PARENT_ID,
             DisplayName="Ba mẹ An",
             Role="parent",
+            Active=1,
             CreatedAt=CREATED_AT,
             ContactPhone="+84912345678",
             children=[],
@@ -204,6 +207,26 @@ class ParentProfileApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
 
+    def test_retired_creation_guides_admin_to_invite_without_writing(self):
+        repository = MagicMock()
+        repository.get_role = AsyncMock(return_value="admin")
+        with patch.object(profile_routes, "ProfileRepository", return_value=repository):
+            with make_client() as client:
+                response = client.post("/profiles/", json={"Role": "parent", "DisplayName": "Test"})
+
+        self.assertEqual(response.status_code, 410)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["code"], "PROFILE_CREATION_RETIRED")
+        self.assertIn("POST /profiles/admin/parents", detail["message"])
+        self.assertEqual([call[0] for call in repository.mock_calls], ["get_role"])
+
+    def test_retired_creation_requires_authentication(self):
+        with make_client() as client:
+            del client.app.dependency_overrides[get_current_parent_id]
+            response = client.post("/profiles/", json={"Role": "parent"})
+
+        self.assertEqual(response.status_code, 401)
+
     def test_generic_profile_deletion_is_admin_only(self):
         repository = MagicMock()
         repository.get_role = AsyncMock(return_value="parent")
@@ -226,6 +249,34 @@ class ParentProfileApiTests(unittest.TestCase):
                 json={"Role": "parent", "displayname": "Someone Else"},
             )
         self.assertEqual(response.status_code, 403)
+
+    def test_suspended_profile_get_me_returns_403(self):
+        suspended_profile = SimpleNamespace(
+            Id=PARENT_ID,
+            DisplayName="Ba mẹ An",
+            Role="parent",
+            Active=0,
+            CreatedAt=CREATED_AT,
+            ContactPhone=None,
+            children=[],
+        )
+        repository = MagicMock()
+        repository.get_by_id = AsyncMock(return_value=suspended_profile)
+        repository.update_contact_phone = AsyncMock(return_value=suspended_profile)
+
+        with patch.object(profile_routes, "ProfileRepository", return_value=repository):
+            with make_client() as client:
+                get_resp = client.get("/profiles/me")
+                patch_resp = client.patch(
+                    "/profiles/me/contact-phone",
+                    json={"contact_phone": "+84912345678"},
+                )
+
+        self.assertEqual(get_resp.status_code, 403)
+        self.assertEqual(get_resp.json()["detail"]["code"], "ACCESS_DENIED")
+        self.assertEqual(patch_resp.status_code, 403)
+        self.assertEqual(patch_resp.json()["detail"]["code"], "ACCESS_DENIED")
+        repository.update_contact_phone.assert_not_awaited()
 
 
 if __name__ == "__main__":

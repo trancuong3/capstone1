@@ -1,5 +1,6 @@
 import type { Group5DemoState, ReportDateWindow } from "@/types/reports";
 
+// Dùng múi giờ Việt Nam khi xác định kỳ báo cáo và nhóm phiên theo ngày.
 export const REPORT_TIMEZONE = "Asia/Ho_Chi_Minh" as const;
 export const REPORT_DEFAULT_DAYS = 30;
 export const DIFFICULT_WORD_DEFAULT_DAYS = 90;
@@ -48,6 +49,7 @@ export function parseHistoryPage(value: string | string[] | undefined): number {
   return Number.isSafeInteger(candidate) && candidate > 0 ? candidate : 1;
 }
 
+// Tính khoảng ngày theo lịch thay vì lấy số mili giây của từng ngày trên thiết bị.
 export function createCalendarWindow(
   periodEnd: string,
   days: number,

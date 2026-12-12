@@ -1,0 +1,46 @@
+import type { ComprehensionService } from "@/lib/api/comprehension-service";
+
+type PostFinishUiState =
+  "question" | "question-empty" | "question-error" | "complete";
+
+/** The generation API owns the request deadline and its bounded retry. */
+export async function resolvePostFinishUiState(
+  service: Pick<ComprehensionService, "prepareQuestions"> | undefined,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<PostFinishUiState> {
+  if (!service?.prepareQuestions) return "complete";
+  try {
+    const result = await service.prepareQuestions(sessionId, signal);
+    if (result.total > 0) return "question";
+    return result.unavailableReason === "DISABLED"
+      ? "question-error"
+      : "question-empty";
+  } catch {
+    return "question-error";
+  }
+}
+
+/** Resume a review on reload while leaving historical session links alone. */
+export function hasPendingReadingReview(sessionId: string): boolean {
+  try {
+    return (
+      sessionStorage.getItem(`viread:reading-review:${sessionId}`) === "pending"
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function setPendingReadingReview(
+  sessionId: string,
+  pending: boolean,
+): void {
+  try {
+    const key = `viread:reading-review:${sessionId}`;
+    if (pending) sessionStorage.setItem(key, "pending");
+    else sessionStorage.removeItem(key);
+  } catch {
+    // The current tab can complete the review even when storage is unavailable.
+  }
+}

@@ -1,25 +1,76 @@
 "use client";
 
-import { History, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  ArrowRight,
+  Award,
+  ChevronDown,
+  Printer,
+  RefreshCw,
+} from "lucide-react";
+import dynamic from "next/dynamic";
+import { useContext, useEffect, useRef, useState } from "react";
+import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
+import { AppStoreContext } from "@/components/providers/app-store-provider";
+import { PaginationBar } from "@/components/common/pagination-bar";
+import { SegmentedFilterBar } from "@/components/common/segmented-filter-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
-import { MetricCard } from "@/components/reports/metric-card";
-import { ProgressChart } from "@/components/reports/progress-chart";
+import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { EntertainmentLearningSummary } from "@/components/reports/entertainment-learning-summary";
+import {
+  MetricCard,
+  type MetricCardDelta,
+} from "@/components/reports/metric-card";
+import { MobileProgressReport } from "@/components/reports/mobile-progress-report";
 import { ProgressReportFilters } from "@/components/reports/progress-report-filters";
-import { ReportPageHeader } from "@/components/reports/report-page-header";
+import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
+import { ReadingHubSubNav } from "@/components/reports/reading-hub-subnav";
+import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
 import { isServiceError } from "@/lib/api/service-error";
-import { mapReportMetrics } from "@/lib/utils/report-mappers";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import {
-  formatProgressGeneratedAt,
+  downloadMilestoneCertificatePng,
+  triggerPrintA4Report,
+} from "@/lib/reports/milestone-certificate-canvas";
+import { formatPercent, mapReportMetrics } from "@/lib/utils/report-mappers";
+import {
   parseProgressPeriod,
   progressHref,
 } from "@/lib/utils/progress-report-state";
+import { REPORT_TIMEZONE } from "@/lib/utils/report-state";
 import type { ChildProfileDTO } from "@/types/child";
-import type { ProgressPeriodsDTO, ProgressReportDTO } from "@/types/reports";
+import type {
+  DifficultWordPracticeStatus,
+  ProgressPeriodsDTO,
+  ProgressReportDTO,
+} from "@/types/reports";
+
+const ChildProgressAssessmentCard = dynamic(
+  () =>
+    import("@/components/reports/child-progress-assessment").then(
+      (mod) => mod.ChildProgressAssessmentCard,
+    ),
+  {
+    loading: () => <Skeleton className="h-44 w-full rounded-card" />,
+  },
+);
+
+const ProgressChart = dynamic(
+  () =>
+    import("@/components/reports/progress-chart").then(
+      (mod) => mod.ProgressChart,
+    ),
+  {
+    loading: () => <Skeleton className="h-44 w-full rounded-card" />,
+  },
+);
+
+type TranslateFn = ReturnType<typeof useTranslations>;
+
+type ReportFocus = "ALL" | "ASSESSMENT" | "SIGNALS" | "WORDS" | "ENTERTAINMENT";
 
 interface Props {
   readonly requestedChildId?: string;
@@ -38,20 +89,124 @@ type State =
   | { status: "loading" | "no-children" | "not-found" | "error" }
   | ({ status: "loaded" } & Loaded);
 
+const PRACTICE_STATUS_KEYS: Record<
+  DifficultWordPracticeStatus,
+  { readonly key: string; readonly className: string }
+> = {
+  NOT_PRACTICED: {
+    key: "difficultWords:item.notPracticed",
+    className: "bg-white text-muted",
+  },
+  IN_PROGRESS: {
+    key: "difficultWords:item.inProgress",
+    className: "bg-sky text-primary-hover",
+  },
+  NEEDS_MORE_PRACTICE: {
+    key: "difficultWords:item.needsMorePractice",
+    className: "bg-warning-surface text-warning",
+  },
+  COMPLETED: {
+    key: "difficultWords:item.completed",
+    className: "bg-success-surface text-success-ink",
+  },
+};
+
+function formatDeltaNumber(value: number): string {
+  const rounded = Number(value.toFixed(1));
+  return `${rounded > 0 ? "+" : ""}${rounded}`;
+}
+
+function metricDeltaFor(
+  report: ProgressReportDTO,
+  metricId: string,
+  t: TranslateFn,
+): MetricCardDelta | null {
+  if (
+    report.availability.comparison !== "available" ||
+    !report.previous_period ||
+    !report.trend_deltas
+  ) {
+    return null;
+  }
+
+  const deltas = report.trend_deltas;
+  if (
+    metricId === "sessions" &&
+    typeof deltas.completed_sessions === "number"
+  ) {
+    const val = deltas.completed_sessions;
+    return {
+      label: t("overview.deltaSessions", { value: formatDeltaNumber(val) }),
+      tone: val > 0 ? "positive" : val < 0 ? "negative" : "neutral",
+    };
+  }
+  if (
+    metricId === "duration" &&
+    typeof deltas.reading_duration_ms === "number"
+  ) {
+    const minutes = deltas.reading_duration_ms / 60_000;
+    return {
+      label: t("overview.deltaMinutes", { value: formatDeltaNumber(minutes) }),
+      tone: minutes > 0 ? "positive" : minutes < 0 ? "negative" : "neutral",
+    };
+  }
+  if (
+    metricId === "comprehension" &&
+    typeof deltas.comprehension_accuracy === "number"
+  ) {
+    const val = deltas.comprehension_accuracy;
+    return {
+      label: t("overview.deltaPoints", { value: formatDeltaNumber(val) }),
+      tone: val > 0 ? "positive" : val < 0 ? "negative" : "neutral",
+    };
+  }
+  if (metricId === "omission" && typeof deltas.omission_rate === "number") {
+    const val = deltas.omission_rate;
+    // Lower omission rate is positive.
+    return {
+      label: t("overview.deltaPoints", { value: formatDeltaNumber(val) }),
+      tone: val < 0 ? "positive" : val > 0 ? "negative" : "neutral",
+    };
+  }
+  return null;
+}
+
 // Reset immediately on URL changes; an old child's report must not flash under new filters.
+// Tạo lại trạng thái màn hình khi hồ sơ hoặc kỳ trên URL đổi để dữ liệu phân trang cũ không theo
+// sang kỳ mới.
 export function ProgressReportScreen(props: Props) {
   return <ProgressReportContent key={JSON.stringify(props)} {...props} />;
 }
 
+// Tải các kỳ đã lưu và báo cáo của một hồ sơ. Giữ kết quả rỗng, dữ liệu chưa sẵn có và lỗi tải
+// thành các trạng thái riêng.
 function ProgressReportContent({
   requestedChildId,
   requestedPeriodStart,
   requestedPeriodEnd,
 }: Props) {
+  const { formatDateTime } = useI18n();
+  const t = useTranslations("reports");
+  const isMobile = useIsMobileViewport();
+  const tCommon = useTranslations("common");
+  const tNav = useTranslations("navigation");
+  const appStore = useContext(AppStoreContext);
+  const preferredChildId =
+    requestedChildId ?? appStore?.selectedChildId ?? undefined;
   const { childService, reportService } = useReportServices();
   const [state, setState] = useState<State>({ status: "loading" });
+  const loadedChild = state.status === "loaded" ? state.child : null;
+  useEffect(() => {
+    if (loadedChild) {
+      hydrateTeacherVoiceFromChildProfile(loadedChild);
+    }
+  }, [loadedChild]);
   const [retry, setRetry] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [difficultWordsPage, setDifficultWordsPage] = useState(1);
+  const [showAllDifficultWords, setShowAllDifficultWords] = useState(false);
+  const [focus, setFocus] = useState<ReportFocus>("ALL");
+  const DIFFICULT_WORDS_PAGE_SIZE = 6;
   const alive = useRef(true);
   const paging = useRef(false);
   const selected = parseProgressPeriod(
@@ -70,51 +225,149 @@ function ProgressReportContent({
     async function load() {
       setState({ status: "loading" });
       try {
-        const children = await childService.list();
-        if (!children.length) {
-          if (active) setState({ status: "no-children" });
-          return;
-        }
-        const child = requestedChildId
-          ? await childService.get(requestedChildId)
-          : children[0];
-        if (!children.some((item) => item.id === child.id)) {
-          if (active) setState({ status: "not-found" });
-          return;
-        }
         const window = parseProgressPeriod(
           requestedPeriodStart,
           requestedPeriodEnd,
         );
         if (window === "invalid") return;
-        const [reportResult, periodsResult] = await Promise.allSettled([
+
+        type ReportFetchOutcome =
+          | { ok: true; value: ProgressReportDTO }
+          | { ok: false; failure: unknown };
+
+        const toReportOutcome = (
+          promise: Promise<ProgressReportDTO>,
+        ): Promise<ReportFetchOutcome> =>
+          promise.then(
+            (value) => ({ ok: true as const, value }),
+            (failure: unknown) => ({ ok: false as const, failure }),
+          );
+
+        // Diễn giải 404 thành chưa có báo cáo của kỳ đang chọn để giao diện có thông báo phù hợp.
+        const resolveReportStatus = (
+          outcome: ReportFetchOutcome,
+        ): {
+          report: ProgressReportDTO | null;
+          reportStatus: "ready" | "empty" | "unavailable" | "error";
+        } => {
+          if (outcome.ok) {
+            return { report: outcome.value, reportStatus: "ready" };
+          }
+          const failure = outcome.failure;
+          return {
+            report: null,
+            reportStatus:
+              isServiceError(failure) && failure.status === 404
+                ? "empty"
+                : isServiceError(failure) &&
+                    (failure.status === 501 || failure.status === 503)
+                  ? "unavailable"
+                  : "error",
+          };
+        };
+
+        // Tải song song khi URL đã xác định bé và chỉ hiển thị sau khi đối chiếu với danh sách hồ
+        // sơ của phụ huynh.
+        if (requestedChildId) {
+          const childrenPromise = childService.list();
+          const periodsPromise = reportService
+            .listPeriods(requestedChildId)
+            .catch(() => null);
+          const reportPromise = toReportOutcome(
+            reportService.get(requestedChildId, window ?? undefined),
+          );
+
+          const children = await childrenPromise;
+          if (!children.length) {
+            if (active) setState({ status: "no-children" });
+            return;
+          }
+          const matchedChild = children.find(
+            (item) => item.id === requestedChildId,
+          );
+          const child = matchedChild
+            ? matchedChild
+            : await childService.get(requestedChildId);
+          if (!children.some((item) => item.id === child.id)) {
+            if (active) setState({ status: "not-found" });
+            return;
+          }
+
+          const periods = await periodsPromise;
+          if (!active) return;
+
+          const periodsValue = periods ?? { items: [], next_cursor: null };
+          const periodsError = periods === null;
+          if (!window && periods !== null && periods.items.length === 0) {
+            setState({
+              status: "loaded",
+              children,
+              child,
+              report: null,
+              reportStatus: "empty",
+              periods: periodsValue,
+              periodsError: false,
+            });
+            return;
+          }
+
+          const finalOutcome = await reportPromise;
+          if (!active) return;
+          const { report, reportStatus } = resolveReportStatus(finalOutcome);
+          setState({
+            status: "loaded",
+            children,
+            child,
+            report,
+            reportStatus,
+            periods: periodsValue,
+            periodsError,
+          });
+          return;
+        }
+
+        const children = await childService.list();
+        if (!children.length) {
+          if (active) setState({ status: "no-children" });
+          return;
+        }
+        const child =
+          (preferredChildId
+            ? children.find((item) => item.id === preferredChildId)
+            : undefined) ?? children[0];
+        const periodsPromise = reportService
+          .listPeriods(child.id)
+          .catch(() => null);
+        const reportPromise = toReportOutcome(
           reportService.get(child.id, window ?? undefined),
-          reportService.listPeriods(child.id),
-        ]);
+        );
+        const periods = await periodsPromise;
         if (!active) return;
-        const failure =
-          reportResult.status === "rejected" ? reportResult.reason : null;
-        const reportStatus =
-          reportResult.status === "fulfilled"
-            ? "ready"
-            : isServiceError(failure) && failure.status === 404
-              ? "empty"
-              : isServiceError(failure) &&
-                  (failure.status === 501 || failure.status === 503)
-                ? "unavailable"
-                : "error";
+        const periodsValue = periods ?? { items: [], next_cursor: null };
+        const periodsError = periods === null;
+        if (!window && periods !== null && periods.items.length === 0) {
+          setState({
+            status: "loaded",
+            children,
+            child,
+            report: null,
+            reportStatus: "empty",
+            periods: periodsValue,
+            periodsError: false,
+          });
+          return;
+        }
+        const finalOutcome = await reportPromise;
+        if (!active) return;
+        const { report, reportStatus } = resolveReportStatus(finalOutcome);
         setState({
           status: "loaded",
           children,
           child,
-          report:
-            reportResult.status === "fulfilled" ? reportResult.value : null,
+          report,
           reportStatus,
-          periods:
-            periodsResult.status === "fulfilled"
-              ? periodsResult.value
-              : { items: [], next_cursor: null },
-          periodsError: periodsResult.status === "rejected",
+          periods: periodsValue,
+          periodsError,
         });
       } catch (error) {
         if (active)
@@ -133,6 +386,7 @@ function ProgressReportContent({
     };
   }, [
     childService,
+    preferredChildId,
     reportService,
     requestedChildId,
     requestedPeriodStart,
@@ -140,6 +394,7 @@ function ProgressReportContent({
     retry,
   ]);
 
+  // Nạp trang kỳ tiếp theo theo con trỏ và khóa thao tác đến khi yêu cầu hiện tại hoàn tất.
   async function loadMore() {
     if (
       state.status !== "loaded" ||
@@ -196,274 +451,718 @@ function ProgressReportContent({
       variant="secondary"
       onClick={() => setRetry((value) => value + 1)}
     >
-      <RefreshCw aria-hidden="true" className="size-5" />
-      Thử lại
+      <RefreshCw aria-hidden="true" className="size-4" />
+      {t("overview.retry")}
     </Button>
   );
+
   if (selected === "invalid")
     return (
       <section className="mx-auto flex max-w-[1120px] flex-col gap-4">
-        <StatusMessage title="Kỳ báo cáo không hợp lệ" tone="error">
-          Cần đủ ngày bắt đầu và kết thúc hợp lệ, ngày kết thúc không trước ngày
-          bắt đầu.
+        <StatusMessage title={t("overview.invalidPeriodTitle")} tone="error">
+          {t("overview.invalidPeriodDesc")}
         </StatusMessage>
         <ButtonLink
+          className="sm:w-auto sm:self-start"
           href={requestedChildId ? progressHref(requestedChildId) : "/reports"}
         >
-          Xem báo cáo mới nhất
+          {t("overview.viewLatestReport")}
         </ButtonLink>
       </section>
     );
+
   if (state.status === "loading")
     return (
       <section
         aria-busy="true"
-        aria-label="Đang tải báo cáo tiến bộ"
-        className="mx-auto flex max-w-[1120px] flex-col gap-6"
+        aria-label={t("overview.loadingAria")}
+        className="mx-auto flex w-full max-w-[1120px] flex-col gap-3"
       >
-        <Skeleton className="h-32 rounded-card" />
-        <Skeleton className="h-80 rounded-card" />
+        <Skeleton className="h-14 rounded-card" />
+        <Skeleton className="h-10 rounded-card" />
+        <Skeleton className="h-28 rounded-card" />
+        <Skeleton className="h-56 rounded-card" />
+        <div className="grid gap-2.5 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+          <Skeleton className="h-44 rounded-card" />
+          <Skeleton className="h-44 rounded-card" />
+        </div>
       </section>
     );
+
   if (state.status === "no-children")
     return (
       <EmptyState
         headingLevel={1}
-        title="Chưa có dữ liệu báo cáo"
-        description="Tạo hồ sơ bé để xem các báo cáo đã lưu."
-        action={<ButtonLink href="/children/new">Tạo hồ sơ bé</ButtonLink>}
+        title={t("overview.noChildTitle")}
+        description={t("overview.noChildDescription")}
+        action={
+          <ButtonLink href="/children/new">
+            {t("overview.createChildAction")}
+          </ButtonLink>
+        }
       />
     );
+
   if (state.status !== "loaded")
     return (
       <section className="mx-auto flex max-w-[1120px] flex-col gap-4">
         <StatusMessage
           title={
             state.status === "not-found"
-              ? "Không tìm thấy báo cáo"
-              : "Chưa tải được báo cáo"
+              ? t("overview.notFoundTitle")
+              : t("overview.loadErrorTitle")
           }
           tone="error"
         >
-          Dữ liệu không tồn tại, không thuộc tài khoản hiện tại hoặc chưa tải
-          được.
+          {state.status === "not-found"
+            ? t("overview.notFoundDescription")
+            : t("overview.loadErrorDescription")}
         </StatusMessage>
         {retryButton}
       </section>
     );
+
   const { child, children, report, periods } = state;
-  return (
-    <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-6 sm:gap-8">
-      <ReportPageHeader
-        eyebrow="Tiến bộ của bé"
-        title={`Cùng nhìn lại hành trình của ${child.alias}`}
-        description="Hiển thị báo cáo đã lưu trong database, không tự tính lại sau mỗi buổi đọc. Mặc định mở kỳ báo cáo gần nhất."
-        action={
-          <ButtonLink
-            className="sm:w-auto"
-            href={`/sessions?childId=${encodeURIComponent(child.id)}`}
-            variant="secondary"
-          >
-            <History aria-hidden="true" className="size-5" />
-            Lịch sử đọc
-          </ButtonLink>
+  const allDifficultWords = report?.difficult_words ?? [];
+  const totalDifficultWordPages = Math.max(
+    1,
+    Math.ceil(allDifficultWords.length / DIFFICULT_WORDS_PAGE_SIZE),
+  );
+  const safeDifficultWordsPage = Math.min(
+    Math.max(1, difficultWordsPage),
+    totalDifficultWordPages,
+  );
+  const difficultWordsStart =
+    (safeDifficultWordsPage - 1) * DIFFICULT_WORDS_PAGE_SIZE;
+  const visibleDifficultWords = allDifficultWords.slice(
+    difficultWordsStart,
+    difficultWordsStart + DIFFICULT_WORDS_PAGE_SIZE,
+  );
+  const mobileVisibleDifficultWords = showAllDifficultWords
+    ? allDifficultWords
+    : allDifficultWords.slice(0, 8);
+  const localizedMetrics = report
+    ? mapReportMetrics(report).map((metric) => {
+        if (metric.id === "sessions") {
+          return {
+            ...metric,
+            label: t("overview.metrics.sessions"),
+            value:
+              report.completed_sessions === null
+                ? t("overview.chart.noData")
+                : t("overview.metricCards.sessionsValue", {
+                    count: report.completed_sessions,
+                  }),
+            hint: "",
+          };
         }
-      />
-      <ProgressReportFilters
-        childrenProfiles={children}
-        childId={child.id}
-        periods={periods.items}
-        selectedPeriod={selected}
-        hasMore={periods.next_cursor !== null}
-        loadingMore={loadingMore}
-        onLoadMore={() => void loadMore()}
-      />
-      {state.periodsError ? (
-        <StatusMessage tone="error" title="Chưa tải được danh sách kỳ">
-          Báo cáo tải thành công vẫn được hiển thị. Hãy thử lại để tải danh sách
-          kỳ.
-        </StatusMessage>
-      ) : null}
-      {state.reportStatus === "empty" ? (
-        <EmptyState
-          title={
-            selected
-              ? "Chưa có báo cáo cho kỳ đã chọn"
-              : "Chưa có báo cáo đã lưu"
-          }
-          description="Không có báo cáo cho lựa chọn này. Có thể chọn bé khác hoặc kỳ khác; không có dữ liệu mẫu thay thế."
+        if (metric.id === "duration") {
+          const durationValue = (() => {
+            const ms = report.reading_duration_ms;
+            if (ms === null) return t("overview.chart.noData");
+            const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+            if (totalSeconds < 60) {
+              return t("sessions.durationSeconds", { seconds: totalSeconds });
+            }
+            const mins = Math.floor(totalSeconds / 60);
+            const secs = totalSeconds % 60;
+            return secs === 0
+              ? t("sessions.durationMinutes", { minutes: mins })
+              : t("sessions.durationMinutesSeconds", {
+                  minutes: mins,
+                  seconds: secs,
+                });
+          })();
+          return {
+            ...metric,
+            label: t("overview.metrics.reading_minutes"),
+            value: durationValue,
+            hint: "",
+          };
+        }
+        if (metric.id === "comprehension") {
+          return {
+            ...metric,
+            label: t("overview.metricCards.comprehensionLabel"),
+            value:
+              report.comprehension_accuracy === null
+                ? t("overview.notEnoughData")
+                : formatPercent(report.comprehension_accuracy),
+            hint: t("overview.metricCards.comprehensionHint"),
+          };
+        }
+        if (metric.id === "omission") {
+          return {
+            ...metric,
+            label: t("overview.metricCards.omissionLabel"),
+            value:
+              report.omission_rate === null
+                ? t("overview.notEnoughData")
+                : formatPercent(report.omission_rate),
+            hint:
+              report.omission_count === null
+                ? t("overview.metricCards.omissionNoDataHint")
+                : t("overview.metricCards.omissionCountHint", {
+                    count: report.omission_count,
+                  }),
+          };
+        }
+        return metric;
+      })
+    : [];
+
+  const focusOptions = [
+    {
+      value: "ALL" as const,
+      label: tCommon("taskCenter.filters.all"),
+    },
+    {
+      value: "ASSESSMENT" as const,
+      label: t("overview.focusAssessment"),
+    },
+    {
+      value: "SIGNALS" as const,
+      label: t("overview.focusSignals"),
+    },
+    {
+      value: "WORDS" as const,
+      label: tNav("parent.difficultWords"),
+      count: report?.difficult_words ? allDifficultWords.length : undefined,
+    },
+    {
+      value: "ENTERTAINMENT" as const,
+      label: t("overview.focusEntertainment"),
+    },
+  ] as const;
+
+  const showSignals = Boolean(
+    report && (focus === "ALL" || focus === "SIGNALS"),
+  );
+  const showAssessment = focus === "ALL" || focus === "ASSESSMENT";
+  const showWords = Boolean(report && (focus === "ALL" || focus === "WORDS"));
+  const showEntertainment = focus === "ALL" || focus === "ENTERTAINMENT";
+
+  const legacySection = report?.legacy ? (
+    <section className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border bg-cream/70 px-3 py-2">
+      <h2 className="text-xs font-extrabold text-ink sm:text-sm">
+        {t("overview.legacyMetricsTitle")}
+      </h2>
+      <dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        {report.legacy.total_books !== null ? (
+          <div className="flex items-baseline gap-1.5">
+            <dt className="font-semibold text-muted">
+              {t("overview.legacyTotalBooks")}
+            </dt>
+            <dd className="font-extrabold tabular-nums text-ink">
+              {report.legacy.total_books}
+            </dd>
+          </div>
+        ) : null}
+        {report.legacy.avg_fluency !== null ? (
+          <div className="flex items-baseline gap-1.5">
+            <dt className="font-semibold text-muted">
+              {t("overview.legacyAvgFluency")}
+            </dt>
+            <dd className="font-extrabold tabular-nums text-ink">
+              {report.legacy.avg_fluency}
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+    </section>
+  ) : null;
+
+  const signalsSection = report ? (
+    report.assessment ? (
+      <div className="grid gap-2.5 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:items-stretch">
+        <div className="flex min-w-0 flex-col gap-2.5">
+          <ProgressChart className="flex-1" report={report} />
+          {legacySection}
+        </div>
+        <ReadingAssessmentSummary
+          assessment={report.assessment}
+          compact
+          scopeLabel={`${report.period_start} → ${report.period_end}`}
         />
-      ) : null}
-      {state.reportStatus === "unavailable" ? (
-        <section className="flex flex-col gap-4">
-          <h2 className="text-2xl font-extrabold text-ink">
-            Dữ liệu đang chờ bổ sung
-          </h2>
-          <StatusMessage>
-            Dữ liệu của báo cáo chưa sẵn sàng theo định dạng hiện tại. Không có
-            dữ liệu mẫu thay thế.
-          </StatusMessage>
-        </section>
-      ) : null}
-      {state.reportStatus === "error" ? (
-        <StatusMessage tone="error" title="Chưa tải được báo cáo">
-          Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.
-        </StatusMessage>
-      ) : null}
-      {state.periodsError ||
-      state.reportStatus === "error" ||
-      state.reportStatus === "unavailable"
-        ? retryButton
-        : null}
-      {report ? (
-        <>
-          <p className="text-label text-muted">
-            Kỳ: {report.period_start} → {report.period_end} · Tạo lúc:{" "}
-            {formatProgressGeneratedAt(report.generated_at)} (giờ Việt Nam).
+      </div>
+    ) : (
+      <div className="flex w-full min-w-0 flex-col gap-2.5 self-start">
+        <ProgressChart horizontal report={report} />
+        {legacySection}
+      </div>
+    )
+  ) : null;
+
+  return (
+    <section
+      className={
+        isMobile
+          ? "viread-print-sheet flex w-full flex-col gap-4 pb-2"
+          : "viread-print-sheet mx-auto flex w-full max-w-[1120px] flex-col gap-2.5 pb-2"
+      }
+    >
+      <div className="hidden border-b-2 border-primary pb-3 print:flex print:items-center print:justify-between">
+        <div>
+          <p className="text-xs font-extrabold uppercase tracking-wider text-primary">
+            ViRead · {t("printCertificate.brandTagline")}
           </p>
-          {report.data_status !== "complete" ? (
+          <p className="text-2xl font-extrabold text-ink">
+            {t("overview.childTitle", { alias: child.alias })} (Lớp{" "}
+            {child.grade})
+          </p>
+        </div>
+        <p className="text-xs font-semibold text-muted">
+          {new Intl.DateTimeFormat("vi-VN").format(new Date())}
+        </p>
+      </div>
+
+      {isMobile ? (
+        <>
+          <MobileProgressReport
+            child={child}
+            childrenProfiles={children}
+            loadingMore={loadingMore}
+            metricItems={
+              report
+                ? localizedMetrics.map((metric) => ({
+                    metric,
+                    delta: metricDeltaFor(report, metric.id, t),
+                  }))
+                : []
+            }
+            onLoadMore={() => void loadMore()}
+            onToggleAllDifficultWords={() =>
+              setShowAllDifficultWords((current) => !current)
+            }
+            periods={periods}
+            periodsError={state.periodsError}
+            practiceStatusStyles={PRACTICE_STATUS_KEYS}
+            report={report}
+            reportStatus={state.reportStatus}
+            retryButton={retryButton}
+            selectedPeriod={selected}
+            showAllDifficultWords={showAllDifficultWords}
+            visibleDifficultWords={mobileVisibleDifficultWords}
+          />
+          <FiveMinuteTrainCtaCard
+            childAlias={child.alias}
+            childId={child.id}
+            compact
+            focusWords={allDifficultWords
+              .slice(0, 3)
+              .map((w) => w.display_text)}
+            sourceSurface="reports"
+          />
+        </>
+      ) : (
+        <>
+          <header className="flex flex-col gap-2 border-b border-border pb-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+              <h1 className="book-title text-heading text-ink">
+                {t("overview.childTitle", { alias: child.alias })}
+              </h1>
+              <ReadingHubSubNav active="reports" childId={child.id} />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="viread-no-print flex flex-wrap items-center gap-2">
+                <Button
+                  className="w-auto"
+                  data-testid="print-progress-report-btn"
+                  fullWidth={false}
+                  onClick={() => triggerPrintA4Report()}
+                  size="compact"
+                  type="button"
+                  variant="secondary"
+                >
+                  <Printer aria-hidden="true" className="size-4" />
+                  {t("printCertificate.printA4Action")}
+                </Button>
+                <Button
+                  className="w-auto"
+                  data-testid="download-progress-certificate-btn"
+                  fullWidth={false}
+                  onClick={() => {
+                    const reportData = state.report;
+                    const sessionsCount = reportData?.completed_sessions ?? 0;
+                    const firstPassCorrect =
+                      reportData?.assessment?.first_pass_correct ?? 0;
+                    const firstPassIncorrect =
+                      reportData?.assessment?.first_pass_incorrect ?? 0;
+                    const wordsRead = firstPassCorrect + firstPassIncorrect;
+                    const accuracyText =
+                      wordsRead > 0
+                        ? `${Math.round((firstPassCorrect / wordsRead) * 100)}%`
+                        : reportData?.comprehension_accuracy != null
+                          ? `${Math.round(reportData.comprehension_accuracy * 100)}%`
+                          : "—";
+                    void downloadMilestoneCertificatePng({
+                      brandLabel: "VIREAD · HỘ CHIẾU ĐỌC SÁCH",
+                      heading: t("printCertificate.certificateHeading"),
+                      subtitle: t("printCertificate.certificateSubtitle"),
+                      awardedToLabel: t("printCertificate.awardedTo"),
+                      childName: child.alias,
+                      gradeLabel: `Lớp ${child.grade}`,
+                      achievementLine: t(
+                        "printCertificate.progressAchievement",
+                        {
+                          alias: child.alias,
+                        },
+                      ),
+                      statsLine: t("printCertificate.progressStatsLine", {
+                        sessions: sessionsCount,
+                        words: wordsRead,
+                        accuracy: accuracyText,
+                      }),
+                      issuedDateLabel: t("printCertificate.issuedOn", {
+                        date: new Intl.DateTimeFormat("vi-VN").format(
+                          new Date(),
+                        ),
+                      }),
+                      encouragementFooter: t(
+                        "printCertificate.encouragementFooter",
+                      ),
+                      fileNameSlug: child.alias,
+                    });
+                  }}
+                  size="compact"
+                  type="button"
+                  variant="secondary"
+                >
+                  <Award aria-hidden="true" className="size-4" />
+                  {t("printCertificate.downloadCertificateAction")}
+                </Button>
+              </div>
+
+              <ProgressReportFilters
+                childrenProfiles={children}
+                childId={child.id}
+                hasMore={periods.next_cursor !== null}
+                loadingMore={loadingMore}
+                onLoadMore={() => void loadMore()}
+                periods={periods.items}
+                selectedPeriod={selected}
+              />
+            </div>
+          </header>
+
+          <FiveMinuteTrainCtaCard
+            childAlias={child.alias}
+            childId={child.id}
+            compact
+            focusWords={allDifficultWords
+              .slice(0, 3)
+              .map((w) => w.display_text)}
+            sourceSurface="reports"
+          />
+
+          {state.periodsError ? (
+            <StatusMessage
+              title={t("overview.periodListErrorTitle")}
+              tone="error"
+            >
+              {t("overview.periodListErrorDesc")}
+            </StatusMessage>
+          ) : null}
+
+          {state.reportStatus === "empty" ? (
+            <EmptyState
+              description={t("overview.noReportDescription")}
+              title={
+                selected
+                  ? t("overview.noPeriodReportTitle")
+                  : t("overview.noSavedReportTitle")
+              }
+            />
+          ) : null}
+
+          {state.reportStatus === "unavailable" ? (
+            <section className="flex flex-col gap-3">
+              <h2 className="text-base font-extrabold text-ink sm:text-lg">
+                {t("overview.pendingReportTitle")}
+              </h2>
+              <StatusMessage>{t("overview.pendingReportDesc")}</StatusMessage>
+            </section>
+          ) : null}
+
+          {state.reportStatus === "error" ? (
+            <StatusMessage title={t("overview.loadErrorTitle")} tone="error">
+              {t("overview.loadErrorDescription")}
+            </StatusMessage>
+          ) : null}
+
+          {state.periodsError ||
+          state.reportStatus === "error" ||
+          state.reportStatus === "unavailable"
+            ? retryButton
+            : null}
+
+          {report ? (
+            <div className="flex flex-col gap-1.5 lg:flex-row lg:items-center lg:justify-between">
+              <SegmentedFilterBar
+                ariaLabel={t("overview.focusAria")}
+                onChange={setFocus}
+                options={focusOptions}
+                value={focus}
+              />
+              <p className="text-xs leading-snug text-muted tabular-nums lg:text-end">
+                <span className="font-bold text-ink">
+                  {t("overview.periodBannerRange", {
+                    start: report.period_start,
+                    end: report.period_end,
+                  })}
+                </span>
+                {" · "}
+                <span>
+                  {t("overview.periodGeneratedAt", {
+                    dateTime: formatDateTime(report.generated_at, {
+                      dateStyle: "short",
+                      timeStyle: "short",
+                      timeZone: REPORT_TIMEZONE,
+                    }),
+                  })}
+                </span>
+              </p>
+            </div>
+          ) : null}
+
+          {report && report.data_status !== "complete" ? (
             <StatusMessage
               title={
                 report.data_status === "unsupported"
-                  ? "Định dạng báo cáo chưa được hỗ trợ"
-                  : "Báo cáo có dữ liệu chưa đầy đủ"
+                  ? t("overview.unsupportedFormatTitle")
+                  : t("overview.partialDataTitle")
               }
             >
-              Chỉ hiển thị giá trị hợp lệ đã lưu. Phần thiếu hoặc chưa hỗ trợ
-              không được coi là số 0.
+              {t("overview.partialDataDesc")}
             </StatusMessage>
           ) : null}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {mapReportMetrics(report).map((metric) => (
-              <MetricCard key={metric.id} metric={metric} />
-            ))}
-          </div>
-          <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
-            <ProgressChart report={report} />
-            <section
-              className="rounded-card bg-cream p-5 sm:p-8"
-              aria-labelledby="comparison-title"
-            >
-              <h2
-                id="comparison-title"
-                className="text-2xl font-extrabold text-ink"
-              >
-                So sánh trong báo cáo đã lưu
-              </h2>
-              {report.availability.comparison === "available" &&
-              report.previous_period &&
-              report.trend_deltas ? (
-                <>
-                  <p className="mt-3 text-label text-muted">
-                    Chênh lệch với kỳ trước theo dữ liệu đã lưu; không tự suy ra
-                    kỳ 30 ngày.
-                  </p>
-                  <dl className="mt-5 flex flex-col gap-4">
-                    {[
-                      [
-                        "Buổi hoàn thành",
-                        report.trend_deltas.completed_sessions,
-                        " buổi",
-                      ],
-                      [
-                        "Thời gian đọc",
-                        report.trend_deltas.reading_duration_ms === null
-                          ? null
-                          : report.trend_deltas.reading_duration_ms / 60000,
-                        " phút",
-                      ],
-                      [
-                        "Đọc hiểu",
-                        report.trend_deltas.comprehension_accuracy,
-                        " điểm phần trăm",
-                      ],
-                    ].map(([label, value, suffix]) => (
-                      <div key={String(label)}>
-                        <dt className="font-bold text-muted">{label}</dt>
-                        <dd className="text-xl font-extrabold text-ink">
-                          {typeof value !== "number"
-                            ? "Chưa đủ dữ liệu"
-                            : `${value > 0 ? "+" : ""}${Number(value.toFixed(2))}${suffix}`}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                </>
-              ) : (
-                <StatusMessage className="mt-5" title="Chưa đủ kỳ so sánh">
-                  Không có dữ liệu so sánh hợp lệ đã lưu nên không đưa ra nhận
-                  định tăng hoặc giảm.
-                </StatusMessage>
-              )}
-            </section>
-          </div>
-          {report.legacy ? (
-            <section className="rounded-card bg-white p-5 sm:p-8">
-              <h2 className="text-2xl font-extrabold text-ink">
-                Chỉ số định dạng cũ
-              </h2>
-              <p className="mt-2 text-label text-muted">
-                Giữ nguyên tên trường; chưa quy đổi sang số buổi đọc hoặc phần
-                trăm chính xác.
-              </p>
-              <dl className="mt-4 flex flex-col gap-3">
-                {report.legacy.total_books !== null ? (
-                  <div>
-                    <dt>Tổng sách đã lưu (total_books)</dt>
-                    <dd className="font-bold">{report.legacy.total_books}</dd>
-                  </div>
-                ) : null}
-                {report.legacy.avg_fluency !== null ? (
-                  <div>
-                    <dt>Giá trị avg_fluency đã lưu (chưa xác định đơn vị)</dt>
-                    <dd className="font-bold">{report.legacy.avg_fluency}</dd>
-                  </div>
-                ) : null}
-              </dl>
-            </section>
+
+          {report?.assessment_coverage &&
+          report.assessment_coverage.assessed_sessions <
+            report.assessment_coverage.total_sessions ? (
+            <StatusMessage tone="info">
+              {t("overview.assessmentCoverageNote", {
+                covered: report.assessment_coverage.assessed_sessions,
+                total: report.assessment_coverage.total_sessions,
+              })}
+            </StatusMessage>
           ) : null}
-          <section className="rounded-card bg-white p-5 sm:p-8">
-            <h2 className="text-2xl font-extrabold text-ink">
-              Từ cần luyện nổi bật
-            </h2>
-            <p className="mt-2 text-label text-muted">
-              Dữ liệu của kỳ báo cáo đang hiển thị.
-            </p>
-            {report.availability.difficult_words !== "available" ? (
-              <StatusMessage className="mt-4">
-                Phần từ cần luyện của báo cáo thiếu hoặc chỉ đọc được một phần;
-                không kết luận là không có từ cần luyện.
-              </StatusMessage>
-            ) : null}
-            {report.difficult_words?.length ? (
-              <ul className="mt-5 flex flex-wrap gap-3">
-                {report.difficult_words.map((word, index) => (
-                  <li
-                    key={`${word.normalized_word}-${index}`}
-                    className="rounded-full bg-warning-surface px-4 py-2 font-bold text-warning"
+
+          {report && showSignals ? (
+            <div className="overflow-hidden rounded-card border border-border bg-white">
+              <div className="report-metrics grid grid-cols-2 lg:grid-cols-4">
+                {localizedMetrics.map((metric, index) => (
+                  <div
+                    className={[
+                      "min-w-0 border-border",
+                      index % 2 === 0 ? "border-e" : "",
+                      index >= 2 ? "border-t lg:border-t-0" : "",
+                      index < 3 ? "lg:border-e" : "lg:border-e-0",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    key={metric.id}
                   >
-                    {word.display_text} · {word.difficulty_score}
-                  </li>
+                    <MetricCard
+                      delta={metricDeltaFor(report, metric.id, t)}
+                      metric={metric}
+                    />
+                  </div>
                 ))}
-              </ul>
-            ) : report.availability.difficult_words === "available" ? (
-              <p className="mt-5 text-body text-muted">
-                Báo cáo này chưa ghi nhận từ cần luyện.
-              </p>
-            ) : null}
+              </div>
+
+              <section
+                aria-labelledby="comparison-title"
+                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border bg-canvas/55 px-3 py-1.5 text-xs"
+              >
+                <h2
+                  className="shrink-0 text-xs font-extrabold text-ink"
+                  id="comparison-title"
+                >
+                  {t("overview.comparisonTitle")}
+                </h2>
+                {report.availability.comparison === "available" &&
+                report.previous_period &&
+                report.trend_deltas ? (
+                  <p className="text-muted">
+                    {t("overview.comparisonSubtitle")}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted">
+                    <span className="font-bold text-ink">
+                      {t("overview.comparisonUnavailableTitle")}
+                    </span>
+                    {" · "}
+                    <span>{t("overview.comparisonUnavailableDesc")}</span>
+                  </p>
+                )}
+              </section>
+            </div>
+          ) : null}
+        </>
+      )}
+
+      {showAssessment ? (
+        <ChildProgressAssessmentCard
+          childId={child.id}
+          childName={child.alias}
+          showReadingAssessment={!report?.assessment}
+        />
+      ) : null}
+      {!isMobile && showSignals ? signalsSection : null}
+
+      {!isMobile && report && showWords ? (
+        <section className="rounded-card border border-border bg-white p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <h2 className="text-sm font-extrabold text-ink sm:text-base">
+                {t("overview.difficultWordsTitle")}
+              </h2>
+              {report.difficult_words?.length ? (
+                <span className="text-xs font-semibold tabular-nums text-muted">
+                  {t("overview.difficultWordsTotalSummary", {
+                    count: report.difficult_words.length,
+                  })}
+                </span>
+              ) : null}
+            </div>
             <ButtonLink
-              className="mt-5 sm:w-auto"
+              className="h-8 min-h-8! shrink-0 px-2.5! py-0! text-xs! sm:w-auto"
               href={`/reports/difficult-words?childId=${encodeURIComponent(child.id)}`}
+              size="admin"
               variant="secondary"
             >
-              Mở mục Từ cần luyện
+              {t("overview.openDifficultWordsAction")}
+              <ArrowRight
+                aria-hidden="true"
+                className="viread-rtl-flip size-3.5"
+              />
             </ButtonLink>
-            <p className="mt-2 text-label text-muted">
-              Mục Từ cần luyện riêng giữ kỳ mặc định 90 ngày, không tự theo kỳ
-              đang chọn ở đây.
+          </div>
+
+          {report.availability.difficult_words !== "available" ? (
+            <StatusMessage className="mt-2">
+              {t("overview.difficultWordsPartialNotice")}
+            </StatusMessage>
+          ) : null}
+
+          {report.difficult_words?.length ? (
+            <>
+              <ul className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                {visibleDifficultWords.map((word, index) => {
+                  const statusStyle = word.practice_status
+                    ? PRACTICE_STATUS_KEYS[word.practice_status]
+                    : null;
+                  const noteParts: string[] = [];
+                  if (word.session_count > 0) {
+                    noteParts.push(
+                      t("overview.difficultWordSessions", {
+                        count: word.session_count,
+                      }),
+                    );
+                  }
+                  if ((word.mispronunciation_count ?? 0) > 0) {
+                    noteParts.push(
+                      t("overview.difficultWordMispronounced", {
+                        count: word.mispronunciation_count ?? 0,
+                      }),
+                    );
+                  }
+                  if (word.omission_count > 0) {
+                    noteParts.push(
+                      t("overview.difficultWordOmitted", {
+                        count: word.omission_count,
+                      }),
+                    );
+                  }
+                  if (word.repetition_count > 0) {
+                    noteParts.push(
+                      t("overview.difficultWordRepeated", {
+                        count: word.repetition_count,
+                      }),
+                    );
+                  }
+
+                  return (
+                    <li
+                      className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 rounded-control bg-canvas/65 px-2.5 py-1.5"
+                      key={`${word.normalized_word}-${difficultWordsStart + index}`}
+                    >
+                      <div className="min-w-0">
+                        <span
+                          className="viread-learning-content text-sm font-extrabold text-ink"
+                          dir="ltr"
+                          lang="vi"
+                        >
+                          {word.display_text}
+                        </span>
+                        {noteParts.length > 0 ? (
+                          <span className="ms-1.5 text-xs text-muted">
+                            {noteParts.join(" · ")}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span className="text-xs font-bold tabular-nums text-muted">
+                          {t("overview.difficultWordScore", {
+                            score: word.difficulty_score,
+                          })}
+                        </span>
+                        {statusStyle ? (
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-xs font-bold ${statusStyle.className}`}
+                          >
+                            {t(statusStyle.key)}
+                          </span>
+                        ) : null}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              <PaginationBar
+                ariaLabel={t("overview.difficultWordsTitle")}
+                className="mt-2"
+                compact
+                onPageChange={setDifficultWordsPage}
+                page={safeDifficultWordsPage}
+                pageSize={DIFFICULT_WORDS_PAGE_SIZE}
+                total={allDifficultWords.length}
+              />
+            </>
+          ) : report.availability.difficult_words === "available" ? (
+            <p className="mt-2 text-xs text-muted sm:text-sm">
+              {t("overview.noDifficultWordsInPeriod")}
             </p>
-          </section>
-        </>
+          ) : null}
+
+          <p className="mt-1.5 text-xs leading-snug text-muted">
+            {t("overview.difficultWordsWindowNote")}
+          </p>
+        </section>
+      ) : null}
+
+      {showEntertainment ? (
+        <details
+          className="group rounded-card border border-border bg-white px-3 py-2.5"
+          key={focus === "ENTERTAINMENT" ? "ent-open" : "ent-default"}
+          open={focus === "ENTERTAINMENT" ? true : undefined}
+        >
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm font-extrabold text-primary sm:min-h-8 [&::-webkit-details-marker]:hidden">
+            <span>{t("overview.entertainmentSummaryHeading")}</span>
+            <ChevronDown
+              aria-hidden="true"
+              className="size-4 shrink-0 transition-transform group-open:rotate-180"
+            />
+          </summary>
+          <div className="mt-3 border-t border-border pt-3">
+            <EntertainmentLearningSummary
+              childId={child.id}
+              childName={child.alias}
+            />
+          </div>
+        </details>
       ) : null}
     </section>
   );

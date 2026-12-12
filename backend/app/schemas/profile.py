@@ -10,6 +10,7 @@ from uuid import UUID
 # 1. SCHEMAS CHO HỒ SƠ BÉ (CHILD PROFILE)
 # ==========================================
 
+# Dữ liệu tạo hồ sơ trẻ; ParentId lấy từ phiên đã xác thực ở server, không nhận quyền sở hữu do client gán.
 class ChildProfileCreate(BaseModel):
     alias: str
     grade: int = Field(..., ge=1, le=5)
@@ -57,7 +58,12 @@ class ChildProfileResponse(BaseModel):
         serialization_alias="created_at",
     )
 
-    model_config = ConfigDict(from_attributes=True)
+    avatar_url: Optional[str] = None
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        populate_by_name=True,
+    )
 
 
 class ChildProfileUpdate(BaseModel):
@@ -75,6 +81,54 @@ class ChildProfileUpdate(BaseModel):
         return value
 
 
+_KNOWN_MALE_VOICE_MARKERS = (
+    "thien_minh",
+    "quang_son",
+    "thai_son",
+    "neural2_d",
+    "wavenet_b",
+    "_male",
+)
+_KNOWN_FEMALE_VOICE_MARKERS = (
+    "truc_ly",
+    "ngoc_linh",
+    "ngoc_tran",
+    "thuc_doan",
+    "my_duyen",
+    "neural2_a",
+    "wavenet_c",
+    "_female",
+)
+
+
+class ChildVoicePreferencesUpdate(BaseModel):
+    """Strict validated AI teacher voice preferences persisted in childprofiles.settings."""
+
+    voice_id: str = Field(..., min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]{1,100}$")
+    gender: Literal["female", "male"]
+    region: Literal["north", "central", "south"]
+    speed: float = Field(default=0.9, ge=0.7, le=1.2)
+    updated_at: Optional[int] = Field(default=None, ge=0)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("speed")
+    @classmethod
+    def normalize_speed(cls, value: float) -> float:
+        return round(float(value), 2)
+
+    @model_validator(mode="after")
+    def validate_voice_gender_consistency(self):
+        lower = self.voice_id.lower()
+        is_known_male = any(marker in lower for marker in _KNOWN_MALE_VOICE_MARKERS)
+        is_known_female = any(marker in lower for marker in _KNOWN_FEMALE_VOICE_MARKERS)
+        if is_known_male and self.gender != "male":
+            raise ValueError("voice_id gender conflicts with gender='female'")
+        if is_known_female and self.gender != "female":
+            raise ValueError("voice_id gender conflicts with gender='male'")
+        return self
+
+
 # ==========================================
 # 2. SCHEMAS CHO PHỤ HUYNH (PROFILE)
 # ==========================================
@@ -89,6 +143,8 @@ class ProfileCreate(ProfileBase):
 
 
 # Dùng cho PUT (Cập nhật toàn bộ hồ sơ)
+# Hợp đồng cũ còn chứa Role kế thừa; luồng cập nhật hiện tại chỉ sử dụng displayname.
+# Service cập nhật hồ sơ của chủ tài khoản không thay đổi quyền truy cập.
 class ProfileUpdate(ProfileBase):
     displayname: str
 
@@ -104,6 +160,7 @@ class ParentProfileChildResponse(BaseModel):
     alias: str
     grade: int = Field(ge=1, le=5)
     created_at: datetime
+    avatar_url: Optional[str] = None
 
     model_config = ConfigDict(extra="forbid")
 
@@ -111,11 +168,13 @@ class ParentProfileChildResponse(BaseModel):
 class ContactPhoneUpdateRequest(BaseModel):
     """Request to change only the current user's unverified contact phone."""
 
-    contact_phone: str = Field(min_length=9, max_length=16)
+    contact_phone: Optional[str] = Field(default=..., min_length=9, max_length=16)
 
     @field_validator("contact_phone")
     @classmethod
-    def validate_contact_phone(cls, value: str) -> str:
+    def validate_contact_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = value.strip()
         if not re.fullmatch(r"\+[1-9]\d{7,14}", normalized):
             raise ValueError(
@@ -157,6 +216,7 @@ class ParentProfileResponse(BaseModel):
     contact_info_status: Literal[
         "available", "not_configured", "user_not_found", "lookup_failed"
     ] = "lookup_failed"
+    avatar_url: Optional[str] = None
     children: List[ParentProfileChildResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(
@@ -177,10 +237,56 @@ class ProfileResponse(ProfileBase):
     model_config = ConfigDict(from_attributes=True)
 
 
+# ==========================================
+# 4. RESPONSE CHO DASHBOARD SUMMARY (CONSOLIDATED)
+# ==========================================
+
+class DashboardProfileSummary(BaseModel):
+    """Lightweight parent summary without external Supabase Auth contact lookup."""
+
+    id: UUID
+    display_name: Optional[str] = None
+    role: str
+    created_at: datetime
+    contact_phone: Optional[str] = None
+    avatar_url: Optional[str] = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class DashboardLatestSessionSummary(BaseModel):
+    """Latest reading session + book title per child for instant FamilyReadingDesk hydration."""
+
+    session_id: UUID
+    child_id: UUID
+    book_id: UUID
+    book_title: str
+    state: str
+    started_at: datetime
+    ended_at: Optional[datetime] = None
+    duration_ms: Optional[int] = Field(default=None, ge=0)
+    resumable: bool
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class DashboardSummaryResponse(BaseModel):
+    """Consolidated dashboard payload eliminating N+1 avatar signing and serial session/book calls."""
+
+    profile: DashboardProfileSummary
+    children: List[ChildProfileResponse] = Field(default_factory=list)
+    latest_sessions_by_child: Dict[str, DashboardLatestSessionSummary] = Field(
+        default_factory=dict
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+
 # =========================================================
 # ADMIN: PARENT CRUD REQUEST SCHEMAS
 # =========================================================
 
+# Thông tin mời phụ huynh được chuẩn hóa trước khi service xác nhận quyền admin và gọi Auth.
 class AdminParentCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -213,6 +319,7 @@ class AdminParentCreateRequest(BaseModel):
         return value
 
 
+# Bản cập nhật có giới hạn trường cho luồng quản trị phụ huynh.
 class AdminParentUpdateRequest(BaseModel):
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     email: Optional[EmailStr] = None

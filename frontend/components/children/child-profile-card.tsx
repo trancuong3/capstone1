@@ -1,56 +1,83 @@
-import { Pencil } from "lucide-react";
+"use client";
+
+import { Check, Pencil } from "lucide-react";
 import Link from "next/link";
 
+import { ProfileAvatar } from "@/components/common/profile-avatar";
+import { useTranslations } from "@/hooks/use-i18n";
 import type { ChildProfileDTO } from "@/types/child";
 
 interface ChildProfileCardProps {
-  child: ChildProfileDTO;
+  child: Pick<ChildProfileDTO, "id" | "alias" | "grade" | "avatar_url">;
   href?: string;
   showEditAction?: boolean;
-}
-
-function childInitial(alias: string): string {
-  const normalized = alias.trim().replace(/^bé\s+/i, "");
-  return normalized.slice(0, 4) || "Bé";
+  onSelect?: () => void;
+  selected?: boolean;
 }
 
 export function ChildProfileCard({
   child,
   href,
   showEditAction = false,
+  onSelect,
+  selected = false,
 }: ChildProfileCardProps) {
+  const tParent = useTranslations("parent");
+  const cardAria = tParent("children.cardAria", {
+    alias: child.alias,
+    grade: child.grade,
+  });
+
   const content = (
     <>
-      <span className="flex size-[104px] items-center justify-center rounded-card bg-purple px-4 text-[44px] font-extrabold leading-[1.4] text-purple-ink">
-        {childInitial(child.alias)}
+      <ProfileAvatar
+        ariaLabel={tParent("children.avatarAria", { alias: child.alias })}
+        displayName={child.alias}
+        imageUrl={child.avatar_url}
+        size="md"
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block break-words text-xl font-bold leading-tight text-ink">
+          {child.alias}
+        </span>
+        <span className="text-sm text-muted">
+          {tParent("children.gradeLabel", { grade: child.grade })}
+        </span>
       </span>
-      <span className="text-[26px] font-bold leading-[1.4] text-ink">
-        {child.alias}
-      </span>
-      <span className="text-label font-bold text-muted">Lớp {child.grade}</span>
-      <span className="text-label font-bold text-primary">
-        {showEditAction ? (
-          <span className="inline-flex items-center gap-2">
-            <Pencil aria-hidden="true" className="size-4" />
-            Xem và chỉnh sửa
-          </span>
-        ) : (
-          "Sẵn sàng cùng đọc"
-        )}
-      </span>
+      {selected ? (
+        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-sm font-semibold text-primary">
+          <Check aria-hidden="true" className="size-4" />{" "}
+          {tParent("children.selectedBadge")}
+        </span>
+      ) : showEditAction ? (
+        <Pencil aria-hidden="true" className="size-4 shrink-0 text-muted" />
+      ) : null}
     </>
   );
 
   const className =
-    "flex min-h-[280px] w-full flex-col items-center justify-center gap-3 rounded-card border border-border bg-white p-6 text-center transition-colors hover:border-primary focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary";
+    "group relative flex min-h-20 w-full items-center gap-4 rounded-control border px-4 py-3 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary " +
+    (selected
+      ? "border-primary bg-sky"
+      : "border-border bg-white hover:border-primary/60");
+
+  if (onSelect) {
+    return (
+      <button
+        aria-label={cardAria}
+        aria-pressed={selected}
+        className={className}
+        onClick={onSelect}
+        type="button"
+      >
+        {content}
+      </button>
+    );
+  }
 
   if (href) {
     return (
-      <Link
-        aria-label={`${child.alias}, lớp ${child.grade}`}
-        className={className}
-        href={href}
-      >
+      <Link aria-label={cardAria} className={className} href={href}>
         {content}
       </Link>
     );

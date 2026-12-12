@@ -73,7 +73,8 @@ test.describe("Group 1 authentication UI", () => {
     await page.goto("/register?state=default");
     await page.getByLabel("Họ và tên ba mẹ").fill("Nguyễn Minh Anh");
     await page.getByLabel("Email của ba mẹ").fill("minhanh@example.com");
-    await page.getByLabel("Mật khẩu").fill("matkhau123");
+    await page.getByLabel("Mật khẩu", { exact: true }).fill("matkhau123");
+    await page.getByLabel("Nhập lại mật khẩu mới").fill("matkhau123");
     await page.getByRole("button", { name: "Tạo tài khoản" }).click();
 
     await expect(page).toHaveURL(/\/children\/new\?from=register$/);

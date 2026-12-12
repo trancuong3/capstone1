@@ -61,14 +61,9 @@ describe("AdminParentDetailScreen", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("parent@example.com")).toBeInTheDocument();
     expect(screen.getByText("0900000000")).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "Be An" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("2")).toBeInTheDocument();
-    expect(getById).toHaveBeenCalledWith(
-      PARENT_ID,
-      expect.any(AbortSignal),
-    );
+    expect(screen.getByRole("heading", { name: "Be An" })).toBeInTheDocument();
+    expect(screen.getByText(/Lớp 2/)).toBeInTheDocument();
+    expect(getById).toHaveBeenCalledWith(PARENT_ID, expect.any(AbortSignal));
   });
 
   it("shows missing contact fields without breaking the detail screen", async () => {
@@ -81,9 +76,7 @@ describe("AdminParentDetailScreen", () => {
     renderScreen();
 
     expect(await screen.findAllByText("Chưa cung cấp")).toHaveLength(2);
-    expect(
-      screen.getByRole("heading", { name: "Be An" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Be An" })).toBeInTheDocument();
   });
 
   it("explains when server-side Auth contact lookup is not configured", async () => {
@@ -98,7 +91,7 @@ describe("AdminParentDetailScreen", () => {
 
     expect(
       await screen.findByText(
-        /backend chưa được cấu hình quyền truy xuất Supabase Auth/i,
+        /do hệ thống xác thực chưa được cấp quyền truy xuất/i,
       ),
     ).toBeInTheDocument();
     expect(await screen.findAllByText("Chưa khả dụng")).toHaveLength(2);
@@ -132,7 +125,7 @@ describe("AdminParentDetailScreen", () => {
       await screen.findByText("Không tìm thấy phụ huynh"),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: /Quay lại danh sách/i }),
+      screen.getByRole("link", { name: /Danh sách phụ huynh/i }),
     ).toHaveAttribute("href", "/admin/parents");
   });
 
@@ -154,6 +147,36 @@ describe("AdminParentDetailScreen", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps the edit dialog open and preserves entered values when the API fails", async () => {
+    getById.mockResolvedValueOnce(parentDetail);
+    update.mockRejectedValueOnce(
+      new ServiceError({
+        code: "NETWORK_ERROR",
+        message: "safe",
+        status: 503,
+        request_id: "req-admin-edit",
+        retryable: true,
+      }),
+    );
+
+    renderScreen();
+    fireEvent.click(await screen.findByRole("button", { name: /Sửa hồ sơ/i }));
+    fireEvent.change(screen.getByLabelText("Tên hiển thị"), {
+      target: { value: "Changed Name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+    expect(
+      await screen.findByText(
+        /Dịch vụ quản trị hoặc hệ thống xác thực đang tạm thời không khả dụng/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/req-admin-edit/i)).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue("Changed Name")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
   it("updates a Parent from the detail screen through the typed service", async () => {
     getById.mockResolvedValueOnce(parentDetail);
     update.mockResolvedValueOnce({
@@ -163,7 +186,7 @@ describe("AdminParentDetailScreen", () => {
 
     renderScreen();
 
-    fireEvent.click(await screen.findByRole("button", { name: /Sửa Parent/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Sửa hồ sơ/i }));
     fireEvent.change(screen.getByLabelText("Tên hiển thị"), {
       target: { value: "Nguyen Van Updated" },
     });
@@ -174,7 +197,8 @@ describe("AdminParentDetailScreen", () => {
         display_name: "Nguyen Van Updated",
       });
     });
-    expect(await screen.findByText("Đã cập nhật hồ sơ Parent.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Đã cập nhật hồ sơ Parent."),
+    ).toBeInTheDocument();
   });
-
 });

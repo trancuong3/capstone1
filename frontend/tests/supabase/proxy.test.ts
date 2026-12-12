@@ -16,6 +16,7 @@ import {
   preserveSupabaseAuthResponse,
   refreshSupabaseAuth,
 } from "@/lib/supabase/proxy";
+import { proxy } from "@/proxy";
 
 interface TestedCookieAdapter {
   setAll(
@@ -113,5 +114,56 @@ describe("Supabase proxy auth refresh", () => {
     await expect(
       refreshSupabaseAuth(new NextRequest("https://app.example.com/dashboard")),
     ).resolves.toMatchObject({ userId: null });
+  });
+
+  it("redirects authenticated root / requests directly to /dashboard so app relaunches keep session", async () => {
+    getClaimsMock.mockResolvedValue({
+      data: { claims: { sub: "parent-user-1" } },
+      error: null,
+    });
+
+    const response = await proxy(new NextRequest("https://app.example.com/"));
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(
+      "https://app.example.com/dashboard",
+    );
+  });
+
+  it("redirects unauthenticated root / requests directly to /login while preserving cleared role cache cookies", async () => {
+    getClaimsMock.mockImplementation(async () => {
+      return { data: null, error: null };
+    });
+
+    for (const userAgent of ["Mozilla/5.0", "Mozilla/5.0 ViReadAndroid/1.0"]) {
+      const response = await proxy(
+        new NextRequest("https://app.example.com/?utm=app", {
+          headers: {
+            "user-agent": userAgent,
+            cookie: "viread_role_cache=stale-role-cookie",
+          },
+        }),
+      );
+      expect(response.status).toBe(307);
+      expect(response.headers.get("location")).toBe(
+        "https://app.example.com/login",
+      );
+      expect(response.cookies.get("viread_role_cache")?.value).toBe("");
+      expect(response.cookies.get("viread_role_cache")?.maxAge).toBe(0);
+    }
+  });
+
+  it("redirects authenticated /admin requests immediately to /admin/parents", async () => {
+    getClaimsMock.mockResolvedValue({
+      data: { claims: { sub: "admin-user-1" } },
+      error: null,
+    });
+
+    const response = await proxy(
+      new NextRequest("https://app.example.com/admin"),
+    );
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toBe(
+      "https://app.example.com/admin/parents",
+    );
   });
 });

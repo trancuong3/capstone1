@@ -1,0 +1,135 @@
+{
+  "recorder": {
+    "permissionRequired": "需要麥克風權限以錄製孩子的聲音。",
+    "recording": "正在聆聽孩子朗讀...",
+    "processing": "正在分析發音...",
+    "playback": "聆聽錄音"
+  },
+  "preferences": {
+    "title": "語音選項",
+    "voiceSpeed": "範讀速度",
+    "autoRead": "開啟頁面時自動播放範讀",
+    "slow": "慢",
+    "normal": "中",
+    "fast": "快"
+  },
+  "status": {
+    "micReady": "麥克風已就緒",
+    "micMuted": "麥克風已關閉",
+    "ttsReady": "範讀語音已就緒"
+  },
+  "settings": {
+    "buttonLabel": "語音",
+    "modalTitle": "範讀語音",
+    "savedVoice": "已儲存語音",
+    "defaultVoice": "預設語音",
+    "localOnlyMode": "本機裝置",
+    "localWithGoogleMode": "自動",
+    "speedLabel": "閱讀速度",
+    "regionAndVoiceTitle": "選擇地區與語音",
+    "regionAria": "選擇地區",
+    "filterAria": "篩選語音",
+    "allVoices": "所有語音",
+    "maleVoice": "男聲",
+    "femaleVoice": "女聲",
+    "youngVoice": "年輕語音",
+    "childVoice": "兒童語音",
+    "loadingVoices": "正在載入語音清單…",
+    "loadErrorFallback": "無法載入語音清單。預設語音仍可使用。",
+    "retry": "重試",
+    "emptyVoices": "清單中沒有語音。寶寶可以使用本機的預設語音。",
+    "emptyFiltered": "沒有符合篩選條件的語音。",
+    "parentModeTitle": "語音偏好",
+    "localAvailable": "就緒",
+    "localUnavailable": "暫停",
+    "googleConfigured": "就緒",
+    "googleUnconfigured": "未開啟",
+    "localOnlyTitle": "優先本機處理",
+    "localOnlyDesc": "直接、穩定且隱私的處理方式",
+    "localWithGoogleTitle": "靈活自動",
+    "localWithGoogleDesc": "必要時自動切換為線上模式",
+    "googleSttFallback": "線上語音辨識支援",
+    "googleTtsFallback": "線上示範語音支援",
+    "missingGoogleKeyHint": "線上模式未開啟時，ViRead 會自動選擇裝置上最合適的聲音。",
+    "useDefaultVoice": "使用預設語音",
+    "preview": "試聽",
+    "stopPreview": "停止試聽",
+    "previewFailed": "無法播放語音。請重試或選擇其他語音。",
+    "savedVoiceResetNotice": "先前儲存的語音已無法使用，ViRead 已切換回預設語音，請家長重新檢查。",
+    "regions": {
+      "all": "所有地區",
+      "north": "北部",
+      "central": "中部",
+      "south": "南部"
+    },
+    "genders": {
+      "female": "女",
+      "male": "男"
+    },
+    "ageGroups": {
+      "young": "年輕",
+      "child": "兒童語音",
+      "middle_aged": "中年",
+      "old": "年長"
+    },
+    "accents": {
+      "northern": "北方口音",
+      "southern": "南方口音",
+      "central": "中部口音",
+      "american": "美式口音",
+      "british": "英式口音"
+    },
+    "googleProviderLabel": "線上",
+    "wifiReadyBadge": "離線可用",
+    "offlineCacheMultiple": "本地語音服務目前離線。獨立 Wi-Fi 模式已為以下語音備妥預生成音訊：{voices}；若使用其他語音，請啟動本地語音服務或開啟下方備援模式。",
+    "offlineCacheSingle": "本地語音服務目前離線。獨立 Wi-Fi 模式已為 {voice} 備妥預生成音訊；若要即時試聽其他地區語音，請啟動本地語音服務或開啟下方備援模式。",
+    "offlineCacheEmpty": "本地語音服務目前離線，且裝置上尚無預生成音訊。請啟動本地語音服務或開啟下方備援模式以播放示範朗讀。",
+    "localWorkerLabel": "本地服務:",
+    "sessionLockedBadge": "已鎖定用於本次閱讀",
+    "offlineBrowserBadge": "瀏覽器目前離線",
+    "teacherPersonaAria": "快速切換 AI 女老師或男老師",
+    "femaleTeacherQuickBtn": "AI 女老師（女聲）",
+    "maleTeacherQuickBtn": "AI 男老師（男聲）",
+    "volumeLabel": "朗讀音量",
+    "offlineWasmVoiceNote": "本機離線模式（WASM）採用依性別區分的 2 種標準音色（女聲 / 男聲）並搭配地區發音微調，試聽與正文朗讀皆使用同一離線音色。"
+  },
+  "engineBadge": {
+    "ariaLabel": "語音狀態：聽讀 {stt}，朗讀 {tts}",
+    "fallbackDetail": "{base}（備用：{reason}）",
+    "androidDetail": "{base}（裝置語音）",
+    "catalogCacheDetail": "{base}（預置語音）",
+    "googleCloudDetail": "{base}（線上語音）",
+    "browserDefaultDetail": "{base}（瀏覽器語音）",
+    "wasmDetail": "{base}（本機裝置辨識）",
+    "localDetail": "{base}（直接在裝置上執行）",
+    "shortLabels": {
+      "local_offline": "ViRead",
+      "browser_wasm": "裝置",
+      "catalog_cache": "標準",
+      "android_native": "裝置",
+      "google_cloud": "線上",
+      "browser_default": "瀏覽器",
+      "idle": "檢測中…"
+    },
+    "listenPrefix": "聽讀",
+    "speakPrefix": "朗讀",
+    "idleDetail": "{base} (正在檢測語音引擎狀態)"
+  },
+  "playback": {
+    "unavailable": "裝置端語音尚未就緒。請家長和寶貝查看螢幕上的文字，然後點擊「重試」。",
+    "preparingDevice": "正在此裝置上準備越南語語音…",
+    "lockedVoiceUnavailableNotice": "選定的語音暫時忙碌。ViRead 會保留文字指引，避免自動切換其他語音——請寶貝點擊「重試」。",
+    "serverFallbackNotice": "所選語音目前不可用，系統正使用備用語音朗讀。",
+    "androidNativeFallbackNotice": "線上語音暫停中，ViRead 正在使用裝置內建的越南語語音。",
+    "browserFallbackNotice": "裝置端語音未啟用——ViRead 正在使用瀏覽器的線上語音。",
+    "autoplayBlocked": "瀏覽器正在等待點擊「再次聆聽」以啟用音訊。",
+    "partialPlayback": "音訊中斷。寶貝可以從頭開始重新聆聽。",
+    "deviceVoiceGenderMismatchNotice": "目前裝置離線僅安裝了不同性別的越南語語音包。請開啟本機語音服務或 Google 備用語音以收聽所選性別聲音。"
+  },
+  "wasm": {
+    "workerUnavailable": "Web Worker 不可用",
+    "wasmUnavailable": "WebAssembly 不可用",
+    "cryptoUnavailable": "Web Crypto API 不可用",
+    "deviceUnsupported": "此裝置不支援本機語音辨識。"
+  }
+}

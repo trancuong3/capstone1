@@ -14,6 +14,7 @@ export interface BookService {
   listPages(bookId: string): Promise<BookPagePreviewDTO[]>;
 }
 
+// Kiểm dữ liệu hiển thị của sách, gồm thông tin lớp, phạm vi truy cập và ảnh bìa tùy chọn.
 export const bookDtoSchema = z.object({
   // PostgreSQL/Pydantic UUIDs do not require RFC version/variant bits.
   // Keep the canonical hex format and the stored ID without rewriting it.
@@ -23,6 +24,12 @@ export const bookDtoSchema = z.object({
   min_grade: z.number().int().min(1).max(5),
   max_grade: z.number().int().min(1).max(5),
   lifecycle_status: z.enum(["ACTIVE", "RETIRED"]),
+  visibility_scope: z.enum(["CATALOG", "PARENT_PRIVATE"]).optional(),
+  cover_url: z.string().nullable().optional(),
+  cover_source_type: z
+    .enum(["USER_UPLOAD", "AI_GENERATED", "METADATA_RENDER"])
+    .nullable()
+    .optional(),
 });
 
 const parentBookSchema = bookDtoSchema.refine(
@@ -48,12 +55,20 @@ const previewSchema = z.object({
   }),
 });
 
+// Đóng gói tìm kiếm, lấy chi tiết và tải trang xem trước qua API thư viện.
 export function createBookService(): BookService {
   return {
     list: (query) =>
       requestApi(
-        `/books/catalog${apiQuery({ search: query?.search, author: query?.author, grade: query?.grade })}`,
+        `/books/catalog${apiQuery({
+          search: query?.search,
+          author: query?.author,
+          grade: query?.grade,
+          include_private: query?.include_private ? "true" : undefined,
+        })}`,
         z.array(parentBookSchema),
+        undefined,
+        { cacheTtlMs: 60_000 },
       ),
     get: (bookId) =>
       requestApi(

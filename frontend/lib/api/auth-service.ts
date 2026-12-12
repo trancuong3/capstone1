@@ -6,6 +6,7 @@ import type {
   LoginRequest,
   ParentRegistrationInput,
   ParentRegistrationResult,
+  PasswordChangeRequest,
   PasswordRecoveryRequest,
   PasswordResetRequest,
 } from "@/types/auth";
@@ -29,6 +30,7 @@ export class AuthServiceError extends Error {
 
 export type OAuthProvider = "google" | "facebook";
 
+/** Hợp đồng xác thực cho frontend, giúp biểu mẫu làm việc qua một API dùng chung. */
 export interface AuthService {
   initialize(): Promise<void>;
   registerParent(
@@ -38,6 +40,7 @@ export interface AuthService {
   signInWithOAuth(provider: OAuthProvider): Promise<void>;
   requestPasswordReset(request: PasswordRecoveryRequest): Promise<void>;
   resetPassword(request: PasswordResetRequest): Promise<void>;
+  changePassword(request: PasswordChangeRequest): Promise<void>;
   getSession(): Promise<AuthSessionSnapshot | null>;
   getCurrentUser(): Promise<AuthUserSnapshot | null>;
   getCurrentRole(): Promise<CurrentUserRole>;

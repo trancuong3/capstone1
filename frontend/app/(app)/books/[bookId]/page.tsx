@@ -1,35 +1,29 @@
 import type { Metadata } from "next";
 
 import { BookDetailScreen } from "@/components/books/book-detail-screen";
-import { AppServicesProvider } from "@/components/providers/app-services-provider";
+import { translateMessage } from "@/lib/i18n/formatter";
+import { getServerI18n } from "@/lib/i18n/server";
+import { viMessages } from "@/messages/vi";
 
-export const metadata: Metadata = {
-  title: "Chi tiết sách",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { locale, messages } = await getServerI18n();
+  return {
+    title: translateMessage(
+      messages,
+      viMessages,
+      locale,
+      "books.detail.pageTitle",
+    ),
+  };
+}
 
 interface BookDetailPageProps {
   params: Promise<{ bookId: string }>;
-  searchParams: Promise<{
-    childId?: string | string[];
-  }>;
 }
 
-function firstValue(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
-}
+// Đưa mã sách từ URL vào trình xem trước của thư viện và bước chọn phạm vi đọc.
+export default async function BookDetailPage({ params }: BookDetailPageProps) {
+  const { bookId } = await params;
 
-export default async function BookDetailPage({
-  params,
-  searchParams,
-}: BookDetailPageProps) {
-  const [{ bookId }, query] = await Promise.all([params, searchParams]);
-
-  return (
-    <AppServicesProvider>
-      <BookDetailScreen
-        bookId={bookId}
-        requestedChildId={firstValue(query.childId)}
-      />
-    </AppServicesProvider>
-  );
+  return <BookDetailScreen bookId={bookId} />;
 }

@@ -3,7 +3,7 @@ import os
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@127.0.0.1:1/test"
@@ -38,8 +38,12 @@ def page_row(**overrides):
 
 
 def revision_row(**overrides):
-    values = dict(Id=REVISION, PageId=PAGE, RevisionNo="2", VerificationStatus="VERIFIED", CreatedAt=NOW,
-                  VerifiedAt=NOW, VerifiedBy=ACTOR, VerifiedText="Stored verified text", OCRMetadata={"token": "private"})
+    values = dict(
+        Id=REVISION, PageId=PAGE, RevisionNo="2", VerificationStatus="VERIFIED",
+        CreatedAt=NOW, VerifiedAt=NOW, VerifiedBy=ACTOR,
+        DraftText=None, VerifiedText="Stored verified text",
+        ProcessingMeta={}, OCRMetadata={"token": "private"},
+    )
     return SimpleNamespace(**(values | overrides))
 
 
@@ -171,97 +175,16 @@ class AdminCatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.words[0].bbox, (.1, .2, .3, .1))
         self.assertEqual(result.ocr_metadata, {})
 
-    async def test_legacy_revision_route_exposes_word_confidence_provenance(self):
-        repo = catalog_repo()
-        repo.revision.return_value = revision_row(
-            ProcessingMeta={
-                "engine": "tesseract",
-                "confidence_contract": {"calibration_status": "NOT_CALIBRATED"},
-                "word_confidence_evidence": [
-                    {
-                        "word_index": 0,
-                        "recognized_text": "Mèo",
-                        "confidence_source": "tesseract",
-                        "confidence_scope": "word",
-                        "raw_engine_score": 88.5,
-                        "line_engine_score": None,
-                        "calibrated_confidence": None,
-                        "calibration_status": "NOT_CALIBRATED",
-                        "bbox_quality": None,
-                        "bbox_quality_status": "NOT_EVALUATED",
-                    }
-                ],
-            }
-        )
-        repo.words.return_value = [
-            SimpleNamespace(
-                WordIndex=0,
-                LineIndex=0,
-                Text="Mèo",
-                NormalizedText="mèo",
-                BoundingBox={"x": .1, "y": .2, "width": .3, "height": .1},
-                OCRConfidence=.885,
-            )
-        ]
-
-        result = await AdminCatalogService(repository=repo).revision(PAGE, REVISION)
-
-        word = result.words[0]
-        self.assertEqual(word.raw_engine_score, 88.5)
-        self.assertEqual(word.confidence_source, "tesseract")
-        self.assertEqual(word.confidence_scope, "word")
-        self.assertEqual(word.calibration_status, "NOT_CALIBRATED")
-        self.assertIsNone(word.calibrated_confidence)
-        self.assertEqual(word.confidence_applicability, "APPLIES_TO_CURRENT_TEXT")
-        self.assertIsNone(word.bbox_quality)
-        self.assertEqual(word.bbox_quality_status, "NOT_EVALUATED")
-
-    async def test_legacy_revision_route_only_exposes_versioned_calibrated_scores(self):
-        repo = catalog_repo()
-        repo.revision.return_value = revision_row(
-            ProcessingMeta={
-                "confidence_contract": {
-                    "calibration_status": "CALIBRATED",
-                    "calibration_version": "viword-platt-v1",
-                },
-                "word_confidence_evidence": [
-                    {
-                        "word_index": 0,
-                        "recognized_text": "Mèo",
-                        "confidence_source": "tesseract",
-                        "confidence_scope": "word",
-                        "raw_engine_score": 88.0,
-                        "calibrated_confidence": 0.91,
-                        "calibration_status": "CALIBRATED",
-                        "bbox_quality": None,
-                        "bbox_quality_status": "NOT_EVALUATED",
-                    }
-                ],
-            }
-        )
-        repo.words.return_value = [
-            SimpleNamespace(
-                WordIndex=0,
-                LineIndex=0,
-                Text="Mèo",
-                NormalizedText="mèo",
-                BoundingBox={"x": .1, "y": .2, "width": .3, "height": .1},
-                OCRConfidence=.885,
-            )
-        ]
-
-        result = await AdminCatalogService(repository=repo).revision(PAGE, REVISION)
-
-        self.assertEqual(result.words[0].calibrated_confidence, 0.91)
-        self.assertEqual(result.words[0].calibration_status, "CALIBRATED")
-        self.assertEqual(result.words[0].calibration_version, "viword-platt-v1")
-
     async def test_pixel_bbox_is_not_guessed_as_normalized(self):
         repo = catalog_repo()
-        repo.words.return_value = [SimpleNamespace(BoundingBox={"x": 120, "y": 20, "width": 40, "height": 20})]
+        repo.words.return_value = [SimpleNamespace(
+            WordIndex=0, LineIndex=0, Text="pixel", NormalizedText="pixel",
+            BoundingBox={"x": 120, "y": 20, "width": 40, "height": 20},
+            OCRConfidence=None,
+        )]
         with self.assertRaises(HTTPException) as caught:
             await AdminCatalogService(repository=repo).revision(PAGE, REVISION)
-        self.assertEqual(caught.exception.status_code, 501)
+        self.assertEqual(caught.exception.status_code, 409)
 
     async def test_revision_sql_scopes_both_page_and_revision(self):
         db = MagicMock(scalar=AsyncMock(return_value=None))
@@ -272,6 +195,17 @@ class AdminCatalogTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AdminSystemTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # Isolate Admin Health from real Supabase in unit tests.
+        storage_probe = AsyncMock(return_value={
+            "id": "storage", "label": "Supabase Storage",
+            "status": "HEALTHY", "detail_status": "healthy",
+            "safe_message": "Test bucket responded.",
+        })
+        patcher = patch("app.api.routes.system.probe_storage_health", new=storage_probe)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     async def test_non_admin_profiles_are_denied(self):
         for role in ("parent", None, "ADMIN"):
             repo = MagicMock(role=AsyncMock(return_value=role))
@@ -318,9 +252,59 @@ class AdminSystemTests(unittest.IsolatedAsyncioTestCase):
             probe_tts=AsyncMock(return_value=("HEALTHY", "ElevenLabs TTS kết nối bình thường")),
             probe_stt=AsyncMock(return_value=("HEALTHY", "ElevenLabs STT kết nối bình thường")),
         )
-        result = await AdminSystemService(repo, voice).health()
+        healthy_ocr = [
+            {
+                "id": name, "label": label, "status": "HEALTHY",
+                "detail_status": "healthy", "safe_message": "Đã xác minh.",
+            }
+            for name, label in (
+                ("paddleocr", "PaddleOCR"),
+                ("vietocr", "VietOCR"),
+                ("tesseract", "Tesseract"),
+                ("tesseract_vie", "Tesseract tiếng Việt"),
+            )
+        ]
+        with (
+            patch(
+                "app.api.routes.system.LocalOcrConfig.from_environment",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "app.api.routes.system.LocalOcrCorrector.probe",
+                new=AsyncMock(return_value=("HEALTHY", "Ollama cục bộ sẵn sàng")),
+            ) as local_probe,
+            patch(
+                "app.api.routes.system.collect_ocr_health",
+                return_value=healthy_ocr,
+            ) as ocr_probe,
+            patch("app.api.routes.system.is_tts_cache_enabled", return_value=True),
+            patch(
+                "app.api.routes.system.TtsAudioCacheService.get_summary",
+                new=AsyncMock(return_value={
+                        "entry_count": 2,
+                        "storage_used_bytes": 2048,
+                        "storage_quota_bytes": 150 * 1024 * 1024,
+                        "daily_egress_bytes": 0,
+                        "daily_egress_limit_bytes": 300 * 1024 * 1024,
+                        "cache_hit_ratio": None,
+                        "quota_exhausted": False,
+                    }),
+            ) as cache_probe,
+        ):
+            result = await AdminSystemService(repo, voice).health()
         self.assertEqual(result.overall_status, "HEALTHY")
-        self.assertEqual([item.id for item in result.services], ["api", "database", "tts", "stt"])
+        self.assertEqual(
+            [item.id for item in result.services],
+            [
+                "api", "database", "local_ocr", "tts", "stt",
+                "tts_audio_cache", "storage", "paddleocr", "vietocr", "tesseract", "tesseract_vie",
+            ],
+        )
+        self.assertEqual(result.services[5].status, "HEALTHY")
+        self.assertEqual(result.audio_cache.entry_count, 2)
+        cache_probe.assert_awaited_once()
+        local_probe.assert_awaited_once()
+        ocr_probe.assert_called_once()
         repo.probe_database.assert_awaited_once()
         voice.probe_tts.assert_awaited_once()
         voice.probe_stt.assert_awaited_once()
@@ -340,7 +324,7 @@ class AdminSystemTests(unittest.IsolatedAsyncioTestCase):
                 probe_stt=AsyncMock(return_value=("HEALTHY", "ok")),
             )
             result = await AdminSystemService(repo, voice).health()
-            self.assertEqual(result.overall_status, "DEGRADED")
+            self.assertEqual(result.overall_status, "UNAVAILABLE")
             self.assertEqual(result.services[1].status, "UNAVAILABLE")
             self.assertNotIn("private", result.model_dump_json())
 
@@ -352,10 +336,11 @@ class AdminSystemTests(unittest.IsolatedAsyncioTestCase):
         )
         result = await AdminSystemService(repo, voice).health()
         self.assertEqual(result.overall_status, "DEGRADED")
-        self.assertEqual(result.services[2].id, "tts")
-        self.assertEqual(result.services[2].status, "UNAVAILABLE")
-        self.assertEqual(result.services[3].id, "stt")
-        self.assertEqual(result.services[3].status, "HEALTHY")
+        self.assertEqual(result.services[2].id, "local_ocr")
+        self.assertEqual(result.services[3].id, "tts")
+        self.assertEqual(result.services[3].status, "UNAVAILABLE")
+        self.assertEqual(result.services[4].id, "stt")
+        self.assertEqual(result.services[4].status, "HEALTHY")
 
 
 

@@ -1,24 +1,28 @@
 "use client";
 
-import { useEffect, useState } from "react";
-
-import {
-  getReadingPage,
-  type ReadingPage,
-  type ComparisonResult,
-} from "@/lib/api/comparison-service";
+import { useEffect, useMemo, useState } from "react";
 
 import { BookPageContent } from "@/components/reading/book-page-content";
+import { Skeleton } from "@/components/common/skeleton";
+import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import {
-  normalizeRealtimeForAmbiguity,
-  normalizeRealtimeWord,
-} from "@/lib/reading/realtime-alignment";
+  getReadingPage,
+  type ComparisonResult,
+  type ReadingPage,
+} from "@/lib/api/comparison-service";
+import {
+  buildReportWordMetrics,
+  REPORT_WORD_LEGEND,
+} from "@/lib/utils/session-report-grouping";
 
 type Props = {
   result: Pick<
     ComparisonResult,
     "alignment" | "summary" | "page_id" | "page_revision_id"
-  >;
+  > & {
+    self_corrected_word_ids?: readonly string[];
+    transcript?: string;
+  };
   sessionId: string;
 };
 
@@ -26,15 +30,6 @@ type Hesitation = {
   after_word: string;
   before_word: string;
   pause: number;
-};
-
-const COLORS = {
-  correct: "border-green-500 bg-green-100",
-  missing: "border-red-500 bg-red-100",
-  wrong: "border-orange-500 bg-orange-100",
-  hesitation: "border-blue-500 bg-blue-100",
-  repeated: "border-purple-500 bg-purple-100",
-  ambiguous: "border-slate-500 bg-slate-100",
 };
 
 function isHesitation(value: unknown): value is Hesitation {
@@ -50,6 +45,9 @@ function isHesitation(value: unknown): value is Hesitation {
 }
 
 export function ReadingReport({ result, sessionId }: Props) {
+  const { formatNumber } = useI18n();
+  const t = useTranslations("reading");
+  const tp = useTranslations("reports");
   const [page, setPage] = useState<ReadingPage | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
 
@@ -59,248 +57,258 @@ export function ReadingReport({ result, sessionId }: Props) {
     async function loadPage() {
       try {
         setPageError(null);
-
         const data = await getReadingPage(
           result.page_id,
           sessionId,
           result.page_revision_id,
         );
-
         if (!cancelled) {
+          if (
+            data.page_id !== result.page_id ||
+            data.page_revision_id !== result.page_revision_id
+          ) {
+            setPageError(t("report.versionLoadError"));
+            setPage(null);
+            return;
+          }
           setPage(data);
         }
       } catch (error) {
         if (!cancelled) {
           setPageError(
-            error instanceof Error
-              ? error.message
-              : "Không thể tải nội dung trang sách.",
+            error instanceof Error ? error.message : t("report.pageLoadError"),
           );
         }
       }
     }
 
-    loadPage();
+    void loadPage();
 
     return () => {
       cancelled = true;
     };
-  }, [result.page_id, result.page_revision_id, sessionId]);
+  }, [result.page_id, result.page_revision_id, sessionId, t]);
 
-  // Thống kê kết quả đọc
-  const correctCount = result.alignment.filter(
-    (item) => item.status === "MATCH",
-  ).length;
+  const metrics = buildReportWordMetrics(result);
+  const snapshot = result.summary.initial_assessment;
+  const missingCount =
+    metrics.find((metric) => metric.key === "missing")?.count ?? 0;
+  const wrongCount =
+    metrics.find((metric) => metric.key === "substitution")?.count ?? 0;
+  const uncertainCount =
+    snapshot?.filter((word) => word.status === "UNCERTAIN").length ?? 0;
 
-  const missingCount = result.summary.missing_words.length;
-  const extraCount = result.summary.extra_words.length;
-
-  // Older saved reports may still store orthographic-only differences as
-  // SUBSTITUTE. Reinterpret only these narrow Vietnamese STT ambiguities;
-  // keep every other substitution as a candidate reading error.
-  const isOrthographicAmbiguity = (item: (typeof result.alignment)[number]) =>
-    item.status === "AMBIGUOUS" ||
-    (item.status === "SUBSTITUTE" &&
-      typeof item.book_word === "string" &&
-      typeof item.spoken_word === "string" &&
-      normalizeRealtimeWord(item.book_word) !==
-        normalizeRealtimeWord(item.spoken_word) &&
-      normalizeRealtimeForAmbiguity(item.book_word) ===
-        normalizeRealtimeForAmbiguity(item.spoken_word));
-
-  const ambiguousAlignment = result.alignment.filter(isOrthographicAmbiguity);
-  const ambiguousPairs = new Set(
-    ambiguousAlignment.map((item) =>
-      JSON.stringify([
-        item.book_index,
-        item.book_word ?? "",
-        item.spoken_word ?? "",
-      ]),
-    ),
-  );
-  const wrongCount = result.summary.substitutions.filter(
-    (item) =>
-      !ambiguousPairs.has(
-        JSON.stringify([
-          item.book_index ?? null,
-          item.book_word,
-          item.spoken_word,
-        ]),
-      ),
-  ).length;
-  const ambiguousCount = ambiguousAlignment.length;
-
-  const repeatedWordCounts = result.summary.repeated_words.reduce<
-    Record<string, number>
-  >((counts, word) => {
+  const repeatedWordCounts = (
+    metrics.find((metric) => metric.key === "repeated")?.words ?? []
+  ).reduce<Record<string, number>>((counts, word) => {
     counts[word] = (counts[word] ?? 0) + 1;
     return counts;
   }, {});
-
   const repeatedWords = Object.entries(repeatedWordCounts);
-  const repeatedCount = result.summary.repeated_words.length;
+  const repeatedCount =
+    metrics.find((metric) => metric.key === "repeated")?.count ?? 0;
 
   const hesitations = result.summary.hesitations.filter(isHesitation);
+  const pauseWords =
+    metrics
+      .find((metric) => metric.key === "hesitation")
+      ?.words.slice(hesitations.length) ?? [];
   const hesitationSeconds = result.summary.hesitation_seconds;
+  const selfCorrectedWordIds = useMemo(
+    () => new Set(result.self_corrected_word_ids ?? []),
+    [result.self_corrected_word_ids],
+  );
 
   return (
-    <div className="space-y-5 rounded-xl border p-4">
-      <h2 className="text-xl font-bold">Báo cáo đọc</h2>
+    <div className="space-y-3.5 rounded-card border border-border bg-white p-3.5 sm:p-4">
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,1fr)]">
+        <div className="space-y-2.5">
+          <div className="rounded-card border border-border bg-cream p-2.5 sm:p-3.5">
+            {pageError ? (
+              <p className="rounded-control bg-white/80 p-3.5 text-sm text-danger">
+                {pageError}
+              </p>
+            ) : !page ? (
+              <div
+                aria-busy="true"
+                aria-label={t("report.loadingAria")}
+                className="space-y-2.5 p-2"
+              >
+                <Skeleton className="h-4 w-40" />
+                <Skeleton className="h-28 rounded-control" />
+              </div>
+            ) : (
+              <article
+                className="relative flex min-h-[140px] w-full flex-col rounded-control bg-[#fffdfa] p-3 sm:min-h-[175px] sm:p-4"
+                data-page-id={page.page_id}
+                data-page-revision-id={page.page_revision_id}
+              >
+                <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-control bg-success-surface px-2 py-0.5 text-xs font-bold text-success-ink">
+                    <span className="size-1.5 rounded-full bg-success-ink" />
+                    {t("report.verifiedContentTitle")}
+                  </span>
+                  <span className="text-xs font-bold tabular-nums text-muted">
+                    {t("progress.pageLabel", {
+                      page: formatNumber(page.page_number),
+                    })}
+                  </span>
+                </header>
 
-      {/* Nội dung bài đọc */}
-      <div className="space-y-3 border-t pt-3">
-        <h3 className="font-semibold">Nội dung bài đọc</h3>
+                <BookPageContent
+                  comparisonResult={result}
+                  page={page}
+                  readOnly
+                  selfCorrectedWordIds={selfCorrectedWordIds}
+                />
+              </article>
+            )}
+          </div>
 
-        {pageError ? (
-          <p className="text-sm text-red-600">{pageError}</p>
-        ) : !page ? (
-          <p className="text-sm text-muted">Đang tải nội dung bài đọc...</p>
-        ) : (
-          <article
-            className="relative min-h-[552px] w-full overflow-hidden rounded-[8px] bg-cream p-4 shadow-[0_8px_24px_rgba(33,61,66,0.06)] sm:aspect-[3/2] sm:min-h-0 sm:max-w-[1008px] sm:p-8"
-            data-page-id={page.page_id}
-            data-page-revision-id={page.page_revision_id}
+          <ul
+            aria-label={t("report.legendAria")}
+            className="flex flex-wrap gap-1.5 text-sm font-semibold"
           >
-            <div className="relative z-10 flex h-full flex-col">
-              <header className="mb-2 flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">
-                  <span className="size-2 rounded-full bg-emerald-500" />
-                  Nội dung OCR đã xác minh
-                </span>
+            {REPORT_WORD_LEGEND.map((legend) => (
+              <li
+                className={`rounded-control border px-2 py-0.5 ${legend.swatchClassName}`}
+                key={legend.key}
+              >
+                {legend.key === "repeated" || legend.key === "hesitation"
+                  ? t(`wordStates.${legend.key}`)
+                  : tp(`sessions.readingReports.legend.${legend.key}`)}
+              </li>
+            ))}
+          </ul>
+        </div>
 
-                <span className="text-label text-muted">
-                  Trang {page.page_number}
-                </span>
-              </header>
+        <div className="space-y-3">
+          <dl className="grid grid-cols-2 gap-2">
+            {metrics.map((metric) => (
+              <div
+                className="flex flex-col justify-between rounded-control border border-border bg-canvas/50 p-2.5"
+                key={metric.key}
+              >
+                <dt
+                  className={`text-sm font-bold leading-snug ${metric.accentClassName}`}
+                >
+                  {metric.key === "correct"
+                    ? t("report.correctLabel")
+                    : metric.key === "substitution"
+                      ? t("report.substitutionLabel")
+                      : tp(`sessions.readingReports.wordMetrics.${metric.key}`)}
+                </dt>
+                <dd className="mt-1 text-xl font-extrabold tabular-nums text-ink">
+                  {formatNumber(metric.count)}
+                </dd>
+              </div>
+            ))}
+          </dl>
 
-              <BookPageContent page={page} comparisonResult={result} readOnly />
-
-              <p className="mt-2 text-right text-label text-muted">
-                {page.page_number}
+          {typeof result.transcript === "string" ? (
+            <div className="rounded-control border border-border bg-canvas/70 p-3">
+              <p className="text-sm font-bold text-muted">
+                {t("report.recordedTranscriptLabel")}
+              </p>
+              <p className="mt-1 text-base break-words text-ink">
+                {result.transcript.trim() ? (
+                  <span className="viread-learning-content" dir="ltr" lang="vi">
+                    {result.transcript.trim()}
+                  </span>
+                ) : (
+                  t("report.notRecorded")
+                )}
               </p>
             </div>
-          </article>
-        )}
-      </div>
-
-      {/* Thống kê */}
-      <div
-        aria-label="Thống kê kết quả đọc"
-        className="grid grid-cols-2 gap-4"
-        role="group"
-      >
-        <div>
-          <p className="text-green-700">Từ đọc đúng</p>
-          <p className="text-2xl font-bold">{correctCount}</p>
-        </div>
-
-        <div>
-          <p className="text-red-600">Từ bỏ</p>
-          <p className="text-2xl font-bold">{missingCount}</p>
-        </div>
-
-        <div>
-          <p className="text-orange-600">Từ đọc nhầm</p>
-          <p className="text-2xl font-bold">{wrongCount}</p>
-        </div>
-
-        <div>
-          <p className="text-slate-700">Chưa đủ bằng chứng</p>
-          <p className="text-2xl font-bold">{ambiguousCount}</p>
-        </div>
-
-        <div>
-          <p className="text-purple-700">Từ đọc thêm</p>
-          <p className="text-2xl font-bold">{extraCount}</p>
-        </div>
-
-        <div>
-          <p className="text-purple-700">Lặp từ</p>
-          <p className="text-2xl font-bold">{repeatedCount}</p>
-        </div>
-
-        <div>
-          <p className="text-blue-700">Khoảng ngập ngừng</p>
-          <p className="text-2xl font-bold">{hesitations.length}</p>
+          ) : null}
         </div>
       </div>
 
-      {/* Chú giải màu */}
-      <div className="flex flex-wrap gap-2 border-t pt-3 text-sm">
-        {[
-          ["Đọc đúng", COLORS.correct],
-          ["Bỏ từ", COLORS.missing],
-          ["Đọc nhầm", COLORS.wrong],
-          ["Ngập ngừng", COLORS.hesitation],
-          ["Lặp từ", COLORS.repeated],
-          ["Chưa đủ bằng chứng", COLORS.ambiguous],
-        ].map(([label, color]) => (
-          <span key={label} className={`rounded border px-2 py-1 ${color}`}>
-            {label}
-          </span>
-        ))}
-      </div>
+      {repeatedWords.length > 0 ||
+      hesitations.length > 0 ||
+      pauseWords.length > 0 ? (
+        <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
+          <div className="space-y-1.5 text-sm">
+            <h3 className="font-extrabold text-ink">
+              {t("report.repetitionsTitle", {
+                count: formatNumber(repeatedCount),
+              })}
+            </h3>
+            {repeatedWords.length > 0 ? (
+              <ul className="list-disc space-y-1 ps-5 text-muted">
+                {repeatedWords.map(([word, count]) => (
+                  <li key={word}>
+                    <span
+                      className="viread-learning-content font-bold text-ink"
+                      dir="ltr"
+                      lang="vi"
+                    >
+                      {word}
+                    </span>{" "}
+                    — {formatNumber(count)} {t("report.timesUnit")}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-muted">{t("report.noRepetitions")}</p>
+            )}
+          </div>
 
-      {/* Chi tiết lặp từ */}
-      <div className="space-y-2 border-t pt-3">
-        <h3 className="font-semibold">Tình trạng lặp từ</h3>
+          <div className="space-y-1.5 text-sm">
+            <h3 className="font-extrabold text-ink">
+              {t("report.hesitationsTitle", {
+                count: formatNumber(hesitations.length + pauseWords.length),
+              })}
+            </h3>
+            {hesitationSeconds != null ? (
+              <p className="text-xs font-semibold text-muted tabular-nums">
+                {t("report.totalPauseSummary", {
+                  seconds: hesitationSeconds.toFixed(1),
+                })}
+              </p>
+            ) : null}
+            {hesitations.length > 0 || pauseWords.length > 0 ? (
+              <ul className="list-disc space-y-1 ps-5 text-muted">
+                {pauseWords.map((word, i) => (
+                  <li key={i}>{word}</li>
+                ))}
+                {hesitations.map((item, index) => (
+                  <li key={`${item.after_word}-${item.before_word}-${index}`}>
+                    <span
+                      className="viread-learning-content"
+                      dir="ltr"
+                      lang="vi"
+                    >
+                      {item.after_word}
+                    </span>{" "}
+                    →{" "}
+                    <span
+                      className="viread-learning-content font-bold text-ink"
+                      dir="ltr"
+                      lang="vi"
+                    >
+                      {item.before_word}
+                    </span>
+                    :{" "}
+                    {t("report.pauseDetail", {
+                      seconds: item.pause.toFixed(1),
+                    })}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-muted">{t("report.noHesitations")}</p>
+            )}
+          </div>
+        </div>
+      ) : null}
 
-        <p>
-          Tổng số lần lặp từ: <strong>{repeatedCount}</strong>
-        </p>
-
-        {repeatedWords.length > 0 ? (
-          <ul className="list-disc pl-5">
-            {repeatedWords.map(([word, count]) => (
-              <li key={word}>
-                <span className="rounded border border-purple-500 bg-purple-100 px-1">
-                  {word}
-                </span>{" "}
-                được ghi nhận {count} lần trong danh sách lặp.
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p>Không phát hiện từ bị lặp.</p>
-        )}
-      </div>
-
-      {/* Chi tiết ngập ngừng */}
-      <div className="space-y-2 border-t pt-3">
-        <h3 className="font-semibold">Tình trạng ngập ngừng</h3>
-
-        <p>
-          Tổng thời gian ngập ngừng:{" "}
-          <strong>
-            {hesitationSeconds == null
-              ? "Chưa có dữ liệu"
-              : `${hesitationSeconds.toFixed(2)} giây`}
-          </strong>
-        </p>
-
-        {hesitations.length > 0 ? (
-          <ul className="list-disc space-y-1 pl-5">
-            {hesitations.map((item, index) => (
-              <li key={`${item.after_word}-${item.before_word}-${index}`}>
-                <span className="rounded border border-blue-500 bg-blue-100 px-1">
-                  {item.after_word}
-                </span>
-                {" → "}
-                {item.before_word}: dừng {item.pause.toFixed(2)} giây
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p>Chưa phát hiện khoảng ngập ngừng.</p>
-        )}
-      </div>
-
-      <p>
-        {ambiguousCount > 0 && missingCount === 0 && wrongCount === 0
-          ? "Một số từ chưa đủ bằng chứng do khác biệt nhận dạng tiếng Việt. Hệ thống không tự kết luận bé đọc sai."
-          : missingCount === 0 && wrongCount === 0 && ambiguousCount === 0
-            ? "Bé đã đọc đúng nội dung bài."
-            : "Bé đã đọc một phần bài. Hãy tiếp tục luyện đọc những từ còn thiếu nhé."}
+      <p className="border-t border-border pt-3 text-sm font-semibold text-muted">
+        {uncertainCount > 0
+          ? t("report.uncertainSummary")
+          : missingCount === 0 && wrongCount === 0
+            ? t("report.allCorrectSummary")
+            : t("report.partialSummary")}
       </p>
     </div>
   );

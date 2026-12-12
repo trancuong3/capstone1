@@ -3,40 +3,36 @@
 import {
   ArrowLeft,
   CalendarDays,
-  GraduationCap,
   Mail,
   Pencil,
   Phone,
   RefreshCw,
-  UserRound,
-  UsersRound,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AdminLoading, AdminPageHeader } from "@/components/admin/admin-ui";
+import {
+  AdminBadge,
+  AdminLoading,
+  AdminPageHeader,
+} from "@/components/admin/admin-ui";
+import {
+  AdminParentFormModal,
+  type AdminParentFormValues,
+  type AdminParentFormSubmission,
+} from "@/components/admin/admin-parent-form-modal";
 import { Button, ButtonLink } from "@/components/common/button";
 import { Card } from "@/components/common/card";
-import { Modal } from "@/components/common/modal";
-import { TextField } from "@/components/common/text-field";
 import { EmptyState } from "@/components/common/empty-state";
+import { PaginationBar } from "@/components/common/pagination-bar";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAdminServices } from "@/hooks/use-admin-services";
+import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { isServiceError } from "@/lib/api/service-error";
+import type { TranslateFn } from "@/lib/i18n/types";
 import type { AdminParentDetailDTO } from "@/types/admin";
 
 type LoadError = "auth" | "forbidden" | "not-found" | "unavailable";
-
-function formatDate(value: string) {
-  const date = new Date(value);
-
-  return Number.isNaN(date.getTime())
-    ? "Không rõ"
-    : new Intl.DateTimeFormat("vi-VN", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(date);
-}
+const CHILDREN_PAGE_SIZE = 6;
 
 function getLoadError(error: unknown): LoadError {
   if (!isServiceError(error)) return "unavailable";
@@ -51,30 +47,40 @@ function getLoadError(error: unknown): LoadError {
   return "unavailable";
 }
 
-function contactMessage(status: AdminParentDetailDTO["contact_info_status"]) {
+function contactMessage(
+  status: AdminParentDetailDTO["contact_info_status"],
+  t: TranslateFn,
+) {
   switch (status) {
     case "not_configured":
-      return "Chưa thể tải email và số điện thoại vì backend chưa được cấu hình quyền truy xuất Supabase Auth.";
+      return t("parents.detail.authNotConfigured");
     case "user_not_found":
-      return "Không tìm thấy tài khoản Supabase Auth liên kết với hồ sơ này. Thông tin hồ sơ và trẻ em vẫn được hiển thị.";
+      return t("parents.detail.authNotFound");
     case "lookup_failed":
-      return "Không thể tải thông tin liên hệ từ Supabase Auth lúc này. Hãy kiểm tra cấu hình hoặc thử tải lại.";
+      return t("parents.detail.authUnavailable");
     case "available":
       return null;
   }
 }
 
+/** Hiển thị hồ sơ phụ huynh do admin được phép xem và đồng bộ lại dữ liệu sau thao tác cập nhật. */
 export function AdminParentDetailScreen({ parentId }: { parentId: string }) {
   const { parents } = useAdminServices();
+  const t = useTranslations("admin");
+  const { formatDate, locale } = useI18n();
   const [parent, setParent] = useState<AdminParentDetailDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<LoadError | null>(null);
   const [editOpen, setEditOpen] = useState(false);
-  const [editForm, setEditForm] = useState({ display_name: "", email: "", phone: "" });
-  const [editError, setEditError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [editInitialValues, setEditInitialValues] =
+    useState<AdminParentFormValues>({
+      display_name: "",
+      email: "",
+      phone: "",
+    });
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [childrenPage, setChildrenPage] = useState(1);
   const requestIdRef = useRef(0);
 
   const load = useCallback(
@@ -83,6 +89,7 @@ export function AdminParentDetailScreen({ parentId }: { parentId: string }) {
       setLoading(true);
       setError(null);
       setParent(null);
+      setChildrenPage(1);
 
       try {
         const detail = await parents.getById(parentId, signal);
@@ -114,190 +121,194 @@ export function AdminParentDetailScreen({ parentId }: { parentId: string }) {
   }, [load]);
 
   const contactNotice = parent
-    ? contactMessage(parent.contact_info_status)
+    ? contactMessage(parent.contact_info_status, t)
     : null;
 
   function openEdit() {
     if (!parent) return;
-    setEditForm({
+    setEditInitialValues({
       display_name: parent.display_name ?? "",
       email: parent.email ?? "",
       phone: parent.phone ?? "",
     });
-    setEditError(null);
     setActionError(null);
     setEditOpen(true);
   }
 
-  async function submitEdit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!parent || saving) return;
-    const displayName = editForm.display_name.trim();
-    const email = editForm.email.trim().toLowerCase();
-    const phone = editForm.phone.trim();
-    if (!displayName) {
-      setEditError("Vui lòng nhập tên hiển thị.");
-      return;
+  async function submitEdit(
+    submission: AdminParentFormSubmission,
+  ): Promise<void> {
+    if (!parent || submission.mode !== "edit") {
+      throw new Error("Parent is unavailable.");
     }
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setEditError("Email chưa đúng định dạng.");
-      return;
-    }
-    const update: { display_name: string; email?: string; phone?: string } = {
-      display_name: displayName,
-    };
-    if (email && email !== (parent.email ?? "").trim().toLowerCase()) update.email = email;
-    if (phone && phone !== (parent.phone ?? "").trim()) update.phone = phone;
+    const updated = await parents.update(parent.id, submission.input);
+    setParent(updated);
+  }
 
-    setSaving(true);
-    setEditError(null);
-    try {
-      const updated = await parents.update(parent.id, update);
-      setParent(updated);
-      setEditOpen(false);
-      setActionNotice("Đã cập nhật hồ sơ Parent.");
-    } catch (cause) {
-      setEditError(
-        isServiceError(cause) && cause.status === 409
-          ? "Email hoặc số điện thoại bị trùng với tài khoản khác."
-          : isServiceError(cause) && cause.status === 422
-            ? "Thông tin chưa hợp lệ. Vui lòng kiểm tra lại."
-            : "Không thể cập nhật hồ sơ lúc này. Vui lòng thử lại.",
-      );
-    } finally {
-      setSaving(false);
-    }
+  function handleEditSuccess() {
+    setEditOpen(false);
+    setActionNotice(t("parents.notices.updated"));
   }
 
   const fallbackContact =
     parent?.contact_info_status === "available"
-      ? "Chưa cung cấp"
-      : "Chưa khả dụng";
+      ? t("common.notProvided")
+      : t("common.notAvailable");
+
+  const resolvedTitle =
+    parent?.display_name?.trim() || t("parents.detail.titleFallback");
+  const linkedChildren = parent?.children ?? [];
+  const childrenTotalPages = Math.max(
+    1,
+    Math.ceil(linkedChildren.length / CHILDREN_PAGE_SIZE),
+  );
+  const safeChildrenPage = Math.min(
+    Math.max(1, childrenPage),
+    childrenTotalPages,
+  );
+  const visibleChildren = linkedChildren.slice(
+    (safeChildrenPage - 1) * CHILDREN_PAGE_SIZE,
+    safeChildrenPage * CHILDREN_PAGE_SIZE,
+  );
 
   return (
     <>
       <AdminPageHeader
-        eyebrow="Quản lý tài khoản"
-        title={parent?.display_name?.trim() || "Chi tiết phụ huynh"}
-        description="Thông tin tài khoản phụ huynh và các hồ sơ trẻ em được liên kết."
+        breadcrumbs={[
+          { label: t("layout.nav.parents"), href: "/admin/parents" },
+          { label: resolvedTitle },
+        ]}
+        eyebrow={t("parents.eyebrow")}
+        title={resolvedTitle}
+        description={t("parents.detail.description")}
         actions={
           <>
             {parent ? (
-              <Button className="sm:w-auto" onClick={openEdit} variant="secondary">
-                <Pencil aria-hidden className="size-5" />
-                Sửa Parent
+              <Button
+                fullWidth={false}
+                onClick={openEdit}
+                size="admin"
+                variant="secondary"
+              >
+                <Pencil aria-hidden className="size-4" />
+                {t("parents.detail.editProfile")}
               </Button>
             ) : null}
             <ButtonLink
-              className="sm:w-auto"
+              fullWidth={false}
               href="/admin/parents"
-              variant="secondary"
+              size="admin"
+              variant="outline"
             >
-              <ArrowLeft aria-hidden className="size-5" />
-              Quay lại danh sách
+              <ArrowLeft aria-hidden className="size-4 viread-rtl-flip" />
+              {t("parents.detail.backToList")}
             </ButtonLink>
           </>
         }
       />
 
       {actionNotice ? (
-        <div className="mb-4 rounded-control border border-border bg-white p-4 text-sm font-bold" role="status">{actionNotice}</div>
+        <div
+          className="mb-4 rounded-xl border border-primary/25 bg-sky/40 px-4 py-3 text-sm font-semibold text-primary-hover"
+          role="status"
+        >
+          {actionNotice}
+        </div>
       ) : null}
       {actionError ? (
-        <div className="mb-4"><StatusMessage tone="error" title={actionError}>Vui lòng thử lại.</StatusMessage></div>
+        <div className="mb-4">
+          <StatusMessage tone="error" title={actionError}>
+            {t("parents.detail.retryHint")}
+          </StatusMessage>
+        </div>
       ) : null}
       {loading ? (
-        <AdminLoading label="Đang tải thông tin phụ huynh…" />
+        <AdminLoading label={t("parents.detail.loading")} />
       ) : error ? (
         <StatusMessage
           tone="error"
           title={
             error === "auth"
-              ? "Phiên đăng nhập không hợp lệ"
+              ? t("common.sessionInvalidTitle")
               : error === "forbidden"
-                ? "Bạn không có quyền xem thông tin phụ huynh"
+                ? t("parents.detail.forbiddenTitle")
                 : error === "not-found"
-                  ? "Không tìm thấy phụ huynh"
-                  : "Không thể tải thông tin phụ huynh"
+                  ? t("parents.detail.notFoundTitle")
+                  : t("parents.detail.loadErrorTitle")
           }
         >
           <div className="flex flex-col items-start gap-3">
             <p>
               {error === "auth"
-                ? "Vui lòng đăng nhập lại bằng tài khoản quản trị."
+                ? t("parents.detail.authDesc")
                 : error === "forbidden"
-                  ? "Chỉ tài khoản có role admin mới được phép xem thông tin này."
+                  ? t("parents.detail.forbiddenDesc")
                   : error === "not-found"
-                    ? "Hồ sơ không tồn tại hoặc ID không hợp lệ."
-                    : "Có lỗi khi kết nối đến hệ thống. Vui lòng thử lại."}
+                    ? t("parents.detail.notFoundDesc")
+                    : t("parents.detail.genericDesc")}
             </p>
             {error === "auth" ? (
-              <ButtonLink href="/admin/login" className="sm:w-auto">
-                Đăng nhập lại
+              <ButtonLink fullWidth={false} href="/admin/login" size="admin">
+                {t("common.signInAgain")}
               </ButtonLink>
             ) : error === "not-found" || error === "forbidden" ? null : (
               <Button
-                className="sm:w-auto"
+                fullWidth={false}
                 onClick={() => void load()}
-                variant="secondary"
+                size="admin"
+                variant="outline"
               >
-                <RefreshCw aria-hidden className="size-5" />
-                Thử lại
+                <RefreshCw aria-hidden className="size-4" />
+                {t("common.retry")}
               </Button>
             )}
           </div>
         </StatusMessage>
       ) : parent ? (
-        <div className="grid gap-6">
-          <Card className="bg-white">
-            <div className="flex items-center gap-3">
-              <div className="grid size-12 shrink-0 place-items-center rounded-full bg-sky text-primary">
-                <UserRound aria-hidden className="size-6" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-xl font-black text-ink">
-                  Thông tin phụ huynh
-                </h2>
-              </div>
-            </div>
+        <div className="grid gap-5">
+          <Card className="bg-white p-5">
+            <h2 className="text-lg font-extrabold text-ink">
+              {t("parents.detail.infoHeading")}
+            </h2>
 
-            <dl className="grid gap-4 sm:grid-cols-2">
-              <div className="min-w-0 rounded-control bg-canvas px-4 py-3">
-                <dt className="mb-1 flex items-center gap-2 text-sm font-bold text-muted">
-                  <Mail aria-hidden className="size-4" />
-                  Email
+            <dl className="grid gap-3 sm:grid-cols-2">
+              <div className="min-w-0 rounded-control border border-border bg-surface-subtle/40 px-3.5 py-2.5">
+                <dt className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted">
+                  <Mail aria-hidden className="size-3.5" />
+                  {t("parents.emailLabel")}
                 </dt>
-                <dd className="break-words font-bold">
+                <dd className="break-words text-sm font-semibold text-ink">
                   {parent.email?.trim() || fallbackContact}
                 </dd>
               </div>
-              <div className="min-w-0 rounded-control bg-canvas px-4 py-3">
-                <dt className="mb-1 flex items-center gap-2 text-sm font-bold text-muted">
-                  <Phone aria-hidden className="size-4" />
-                  Số điện thoại
+              <div className="min-w-0 rounded-control border border-border bg-surface-subtle/40 px-3.5 py-2.5">
+                <dt className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted">
+                  <Phone aria-hidden className="size-3.5" />
+                  {t("parents.detail.phone")}
                 </dt>
-                <dd className="break-words font-bold">
+                <dd className="break-words text-sm font-semibold text-ink tabular-nums">
                   {parent.phone?.trim() || fallbackContact}
                 </dd>
               </div>
-              <div className="min-w-0 rounded-control bg-canvas px-4 py-3">
-                <dt className="mb-1 flex items-center gap-2 text-sm font-bold text-muted">
-                  <CalendarDays aria-hidden className="size-4" />
-                  Ngày tạo hồ sơ
+              <div className="min-w-0 rounded-control border border-border bg-surface-subtle/40 px-3.5 py-2.5">
+                <dt className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-muted">
+                  <CalendarDays aria-hidden className="size-3.5" />
+                  {t("parents.detail.profileCreatedAt")}
                 </dt>
-                <dd className="font-bold">{formatDate(parent.created_at)}</dd>
-              </div>
-              <div className="min-w-0 rounded-control bg-canvas px-4 py-3">
-                <dt className="mb-1 text-sm font-bold text-muted">
-                  Mã phụ huynh
-                </dt>
-                <dd className="break-all font-bold">{parent.id}</dd>
+                <dd className="text-sm font-semibold text-ink tabular-nums">
+                  {formatDate(parent.created_at, {
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit",
+                    fallback: t("common.unknown"),
+                  })}
+                </dd>
               </div>
             </dl>
 
             {contactNotice ? (
               <div
-                className="rounded-control border border-border bg-canvas p-4 text-sm text-muted"
+                className="rounded-control border border-border bg-surface-subtle/60 px-3.5 py-2.5 text-sm text-muted"
                 role="status"
               >
                 {contactNotice}
@@ -305,88 +316,85 @@ export function AdminParentDetailScreen({ parentId }: { parentId: string }) {
             ) : null}
           </Card>
 
-          <section aria-labelledby="children-heading" className="grid gap-4">
+          <section aria-labelledby="children-heading" className="grid gap-3.5">
             <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <h2
                   id="children-heading"
-                  className="text-xl font-black text-ink"
+                  className="text-lg font-extrabold text-ink"
                 >
-                  Danh sách trẻ em
+                  {t("parents.detail.linkedChildrenHeading")}
                 </h2>
-                <p className="mt-1 text-sm text-muted">
-                  {parent.children.length} hồ sơ trẻ em được liên kết với phụ
-                  huynh này.
+                <p className="mt-0.5 text-sm text-muted">
+                  {t("parents.detail.linkedChildrenCount", {
+                    count: parent.children.length,
+                  })}
                 </p>
               </div>
             </div>
 
             {parent.children.length === 0 ? (
               <EmptyState
-                title="Phụ huynh chưa có hồ sơ trẻ em"
-                description="Các hồ sơ trẻ em liên kết với phụ huynh sẽ xuất hiện tại đây."
+                title={t("parents.detail.noChildrenTitle")}
+                description={t("parents.detail.noChildrenDesc")}
               />
             ) : (
-              <div className="grid gap-4 sm:grid-cols-2">
-                {parent.children.map((child) => (
-                  <Card className="bg-white" key={child.id}>
-                    <div className="flex items-center gap-3">
-                      <div className="grid size-11 shrink-0 place-items-center rounded-full bg-sky text-primary">
-                        <UsersRound aria-hidden className="size-5" />
+              <div className="grid gap-3.5">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {visibleChildren.map((child) => (
+                    <Card
+                      className="flex-row items-center gap-3.5 bg-white p-4 text-start"
+                      key={child.id}
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="grid size-11 shrink-0 place-items-center rounded-full border border-primary/20 bg-sky text-base font-extrabold text-primary-hover"
+                      >
+                        {child.alias
+                          .trim()
+                          .charAt(0)
+                          .toLocaleUpperCase(locale) || "B"}
                       </div>
-                      <div className="min-w-0">
-                        <h3 className="break-words text-lg font-black text-ink">
+                      <div className="min-w-0 flex-1">
+                        <h3 className="truncate text-base font-bold text-ink">
                           {child.alias}
                         </h3>
-                        <p className="text-sm text-muted">
-                          ID: <span className="break-all">{child.id}</span>
-                        </p>
+                        <div className="mt-1 flex items-center gap-2">
+                          <AdminBadge tone="info">
+                            {t("parents.detail.childGrade", {
+                              grade: child.grade,
+                            })}
+                          </AdminBadge>
+                        </div>
                       </div>
-                    </div>
-                    <dl className="grid grid-cols-2 gap-3">
-                      <div className="rounded-control bg-canvas px-3 py-2">
-                        <dt className="flex items-center gap-1 text-xs font-bold text-muted">
-                          <GraduationCap aria-hidden className="size-4" />
-                          Khối lớp
-                        </dt>
-                        <dd className="mt-1 font-bold">{child.grade}</dd>
-                      </div>
-                      <div className="rounded-control bg-canvas px-3 py-2">
-                        <dt className="text-xs font-bold text-muted">
-                          Ngày tạo
-                        </dt>
-                        <dd className="mt-1 font-bold">
-                          {formatDate(child.created_at)}
-                        </dd>
-                      </div>
-                    </dl>
-                  </Card>
-                ))}
+                    </Card>
+                  ))}
+                </div>
+                <PaginationBar
+                  compact
+                  onPageChange={setChildrenPage}
+                  page={safeChildrenPage}
+                  pageSize={CHILDREN_PAGE_SIZE}
+                  total={linkedChildren.length}
+                />
               </div>
             )}
           </section>
         </div>
       ) : null}
 
-      <Modal
-        isOpen={editOpen}
-        onClose={() => { if (!saving) { setEditOpen(false); setEditError(null); } }}
-        title="Sửa hồ sơ Parent"
-      >
-        <form className="grid gap-4" noValidate onSubmit={submitEdit}>
-          {editError ? <StatusMessage tone="error" title={editError}>Kiểm tra thông tin và thử lại.</StatusMessage> : null}
-          <TextField label="Tên hiển thị" autoComplete="name" value={editForm.display_name} onChange={(event) => setEditForm({ ...editForm, display_name: event.target.value })} required disabled={saving} />
-          <TextField label="Email" type="email" autoComplete="email" value={editForm.email} onChange={(event) => setEditForm({ ...editForm, email: event.target.value })} disabled={saving} />
-          <TextField label="Số điện thoại" type="tel" autoComplete="tel" value={editForm.phone} onChange={(event) => setEditForm({ ...editForm, phone: event.target.value })} disabled={saving} />
-          <p className="text-sm text-muted">
-            Các trường liên hệ được cập nhật qua backend và Supabase Auth. Để giữ nguyên email hoặc số điện thoại, hãy để nguyên giá trị hiện tại.
-          </p>
-          <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
-            <Button className="sm:w-auto" disabled={saving} onClick={() => setEditOpen(false)} type="button" variant="secondary">Hủy</Button>
-            <Button className="sm:w-auto" isLoading={saving} type="submit">Lưu thay đổi</Button>
-          </div>
-        </form>
-      </Modal>
+      {editOpen ? (
+        <AdminParentFormModal
+          isOpen
+          mode="edit"
+          initialValues={editInitialValues}
+          contactInfoEditable={parent?.contact_info_status === "available"}
+          contactInfoMessage={contactNotice}
+          onClose={() => setEditOpen(false)}
+          onSubmit={submitEdit}
+          onSuccess={handleEditSuccess}
+        />
+      ) : null}
     </>
   );
 }

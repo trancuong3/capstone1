@@ -50,6 +50,7 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
             profile_role=AsyncMock(return_value="parent"),
             sessions_for_parent=AsyncMock(return_value=[]),
             child_belongs_to_parent=AsyncMock(return_value=True),
+            book_is_eligible=AsyncMock(return_value=True),
             verified_page=AsyncMock(return_value=page),
             all_pages_between_numbers=AsyncMock(return_value=[page]),
             verified_pages_between_numbers=AsyncMock(return_value=[page]),
@@ -82,8 +83,38 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
             create_reading_event=AsyncMock(side_effect=lambda row: row),
             create_fluency_assessment=AsyncMock(side_effect=lambda row: row),
             events_for_session=AsyncMock(return_value=[]),
+            comparison_reports=AsyncMock(return_value=[]),
+            initial_word_status=AsyncMock(return_value="OMISSION"),
         )
+        repo.session_for_update.side_effect = lambda session_id: repo.session.return_value
+        repo.retry_event_for_attempt = AsyncMock(return_value=None)
+        repo.retry_events_for_word = AsyncMock(return_value=[])
         return ReadingContentService(repo), repo
+
+    async def test_saved_unfinished_phrase_is_not_reoffered_after_reload(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        word_id = UUID("88888888-8888-4888-8888-888888888888")
+        repo.session.return_value = SimpleNamespace(ChildId=CHILD_ID, BookId=BOOK_ID)
+        repo.page_by_id.return_value = SimpleNamespace(BookId=BOOK_ID, PageNumber=1)
+        repo.revision_words.return_value = [SimpleNamespace(Id=word_id)]
+        repo.comparison_reports.return_value = [SimpleNamespace(
+            SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID, Transcript="càng",
+            Summary={"assessment_version": 1, "initial_assessment": [
+                {"word_id": word_id, "word_index": 0, "text": "cành", "status": "MISPRONUNCIATION"},
+            ]},
+        )]
+        repo.events_for_session.return_value = [SimpleNamespace(
+            SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+            WordId=word_id, Type="WORD_RETRY", Status="FAILED",
+            Metadata={"retry_attempt": 1, "resolution_status": "UNRESOLVED"},
+        )]
+
+        practice = await service.get_practice_state(session_id, PARENT_ID)
+
+        self.assertEqual(practice.words[0].resolution_status, "UNRESOLVED")
+        self.assertEqual(practice.words[0].incorrect_retry_count, 1)
+        self.assertEqual(practice.pages[0].initial_assessment[0].status, "MISPRONUNCIATION")
 
     async def test_list_sessions_is_scoped_to_authenticated_parent(self):
         service, repo = self.make_service()
@@ -139,6 +170,7 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
             Id=session_id,
             ChildId=CHILD_ID,
             BookId=BOOK_ID,
+            State="IN_PROGRESS",
         )
         payload = ReadingEventCreate(
             SessionId=session_id,
@@ -167,6 +199,7 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
             Id=session_id,
             ChildId=CHILD_ID,
             BookId=BOOK_ID,
+            State="IN_PROGRESS",
         )
         repo.verified_page.return_value = None
         payload = ReadingEventCreate(
@@ -357,6 +390,328 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 409)
         self.assertEqual(raised.exception.detail["code"], "READING_RANGE_NOT_CONTIGUOUS")
         repo.create_session.assert_not_awaited()
+
+    async def test_word_retry_event_is_saved_for_active_session(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        word_id = UUID("66666666-6666-4666-8666-666666666666")
+
+        repo.session.return_value = SimpleNamespace(
+            Id=session_id,
+            ChildId=CHILD_ID,
+            BookId=BOOK_ID,
+            State="IN_PROGRESS",
+        )
+
+        payload = ReadingEventCreate(
+            SessionId=session_id,
+            PageId=PAGE_ID,
+            PageRevisionId=REVISION_ID,
+            WordId=word_id,
+            Type="WORD_RETRY",
+            StartMs=100,
+            EndMs=1500,
+            Confidence=0.95,
+            Status="CONFIRMED",
+            Metadata={
+                "attempt": 1,
+                "original_status": "MISPRONUNCIATION",
+            },
+        )
+
+        event = await service.create_reading_event(PARENT_ID, payload)
+
+        self.assertEqual(event.Type, "WORD_RETRY")
+        self.assertEqual(event.Status, "CONFIRMED")
+        self.assertEqual(event.WordId, word_id)
+        repo.create_reading_event.assert_awaited_once_with(event)
+
+    async def test_retry_attempt_is_idempotent_under_the_session_lock(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        repo.session.return_value = SimpleNamespace(
+            Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+        )
+        payload = ReadingEventCreate(
+            SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+            WordId=UUID("66666666-6666-4666-8666-666666666666"),
+            Type="WORD_RETRY", StartMs=0, Status="FAILED",
+            Metadata={"retry_attempt": 1, "original_status": "OMISSION"},
+        )
+        existing = SimpleNamespace(**payload.model_dump())
+        repo.retry_event_for_attempt.return_value = existing
+
+        result = await service.create_reading_event(PARENT_ID, payload)
+
+        self.assertIs(result, existing)
+        repo.session_for_update.assert_awaited_once_with(session_id)
+        repo.retry_event_for_attempt.assert_awaited_once_with(
+            session_id, PAGE_ID, REVISION_ID, payload.WordId, "WORD_RETRY", 1,
+        )
+        repo.create_reading_event.assert_not_awaited()
+
+    async def test_retry_cannot_start_without_a_saved_initial_error(self):
+        for status in (None, "CORRECT", "UNCERTAIN"):
+            service, repo = self.make_service()
+            session_id = UUID("77777777-7777-4777-8777-777777777777")
+            repo.session.return_value = SimpleNamespace(Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS")
+            repo.initial_word_status.return_value = status
+            payload = ReadingEventCreate(SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+                WordId=UUID("66666666-6666-4666-8666-666666666666"), Type="WORD_RETRY",
+                StartMs=0, Status="FAILED", Metadata={"retry_attempt": 1})
+            with self.assertRaises(HTTPException) as raised:
+                await service.create_reading_event(PARENT_ID, payload)
+            self.assertEqual(raised.exception.status_code, 409)
+            repo.create_reading_event.assert_not_awaited()
+
+    async def test_lost_response_replay_after_finish_does_not_create_another_attempt(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        repo.session.return_value = SimpleNamespace(Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="COMPLETED")
+        payload = ReadingEventCreate(SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+            WordId=UUID("66666666-6666-4666-8666-666666666666"), Type="WORD_RETRY",
+            StartMs=0, Status="CONFIRMED", Metadata={"retry_attempt": 1})
+        existing = SimpleNamespace(**payload.model_dump())
+        repo.retry_event_for_attempt.return_value = existing
+        self.assertIs(await service.create_reading_event(PARENT_ID, payload), existing)
+        repo.create_reading_event.assert_not_awaited()
+        repo.initial_word_status.assert_not_awaited()
+
+    async def test_retry_cannot_skip_attempt_numbers_or_falsify_incorrect_count(self):
+        for metadata in ({"retry_attempt": 3}, {"retry_attempt": 1, "incorrect_retry_count": 0}):
+            service, repo = self.make_service()
+            session_id = UUID("77777777-7777-4777-8777-777777777777")
+            repo.session.return_value = SimpleNamespace(Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS")
+            payload = ReadingEventCreate(SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+                WordId=UUID("66666666-6666-4666-8666-666666666666"), Type="WORD_RETRY", StartMs=0,
+                Status="FAILED", Metadata=metadata)
+            with self.assertRaises(HTTPException):
+                await service.create_reading_event(PARENT_ID, payload)
+            repo.create_reading_event.assert_not_awaited()
+
+    async def test_retry_without_attempt_cannot_bypass_limit_or_idempotency(self):
+        for event_type in ("WORD_RETRY", "SELF_CORRECTION"):
+            with self.subTest(event_type=event_type):
+                service, repo = self.make_service()
+                session_id = UUID("77777777-7777-4777-8777-777777777777")
+                repo.session.return_value = SimpleNamespace(
+                    Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+                )
+                repo.retry_events_for_word.return_value = [
+                    SimpleNamespace(Status="FAILED", Metadata={"retry_attempt": n}) for n in (1, 2, 3)
+                ]
+                payload = ReadingEventCreate(
+                    SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+                    WordId=UUID("66666666-6666-4666-8666-666666666666"),
+                    Type=event_type, StartMs=0, Status="FAILED", Metadata={},
+                )
+                for _ in range(2):
+                    with self.assertRaises(HTTPException) as raised:
+                        await service.create_reading_event(PARENT_ID, payload)
+                    self.assertEqual(raised.exception.status_code, 422)
+                repo.create_reading_event.assert_not_awaited()
+
+    async def test_legacy_retry_attempt_is_canonicalized_without_mutating_input_or_history(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        repo.session.return_value = SimpleNamespace(
+            Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+        )
+        payload = ReadingEventCreate(
+            SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+            WordId=UUID("66666666-6666-4666-8666-666666666666"),
+            Type="WORD_RETRY", StartMs=0, Status="FAILED", Metadata={"attempt": 1},
+        )
+        event = await service.create_reading_event(PARENT_ID, payload)
+        self.assertEqual(event.Metadata, {"retry_attempt": 1})
+        self.assertEqual(payload.Metadata, {"attempt": 1})
+        existing = SimpleNamespace(**payload.model_dump())
+        repo.retry_event_for_attempt.return_value = existing
+        repo.create_reading_event.reset_mock()
+        payload.Metadata = {"retry_attempt": 1}
+        self.assertIs(await service.create_reading_event(PARENT_ID, payload), existing)
+        self.assertEqual(existing.Metadata, {"attempt": 1})
+        repo.create_reading_event.assert_not_awaited()
+
+    async def test_legacy_attempts_count_toward_retry_limit(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        repo.session.return_value = SimpleNamespace(
+            Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+        )
+        repo.retry_events_for_word.return_value = [
+            SimpleNamespace(Status="FAILED", Metadata={"attempt": n}) for n in (1, 2, 3)
+        ]
+        payload = ReadingEventCreate(
+            SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+            WordId=UUID("66666666-6666-4666-8666-666666666666"),
+            Type="WORD_RETRY", StartMs=0, Status="FAILED", Metadata={"attempt": 4},
+        )
+        with self.assertRaises(HTTPException) as raised:
+            await service.create_reading_event(PARENT_ID, payload)
+        self.assertEqual(raised.exception.status_code, 409)
+        repo.create_reading_event.assert_not_awaited()
+
+    async def test_retry_rejects_conflicting_or_invalid_legacy_attempts(self):
+        for metadata in ({"attempt": True}, {"attempt": 0}, {"attempt": "1"}, {"retry_attempt": 1, "attempt": 2}, {"retry_attempt": 1, "attempt": True}):
+            with self.subTest(metadata=metadata):
+                service, repo = self.make_service()
+                session_id = UUID("77777777-7777-4777-8777-777777777777")
+                repo.session.return_value = SimpleNamespace(
+                    Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+                )
+                payload = ReadingEventCreate(
+                    SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+                    WordId=UUID("66666666-6666-4666-8666-666666666666"),
+                    Type="WORD_RETRY", StartMs=0, Status="FAILED", Metadata=metadata,
+                )
+                with self.assertRaises(HTTPException) as raised:
+                    await service.create_reading_event(PARENT_ID, payload)
+                self.assertEqual(raised.exception.status_code, 422)
+                repo.create_reading_event.assert_not_awaited()
+
+    async def test_historical_failed_rows_without_attempts_still_count(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        repo.session.return_value = SimpleNamespace(
+            Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+        )
+        repo.retry_events_for_word.return_value = [
+            SimpleNamespace(Status="FAILED", Metadata={}) for _ in range(3)
+        ]
+        payload = ReadingEventCreate(
+            SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+            WordId=UUID("66666666-6666-4666-8666-666666666666"),
+            Type="WORD_RETRY", StartMs=0, Status="CONFIRMED", Metadata={"retry_attempt": 1},
+        )
+        with self.assertRaises(HTTPException) as raised:
+            await service.create_reading_event(PARENT_ID, payload)
+        self.assertEqual(raised.exception.status_code, 409)
+        repo.create_reading_event.assert_not_awaited()
+
+    async def test_retry_attempt_cannot_change_a_previously_saved_result(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        repo.session.return_value = SimpleNamespace(
+            Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+        )
+        payload = ReadingEventCreate(
+            SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+            WordId=UUID("66666666-6666-4666-8666-666666666666"),
+            Type="WORD_RETRY", StartMs=0, Status="CONFIRMED",
+            Metadata={"retry_attempt": 1},
+        )
+        repo.retry_event_for_attempt.return_value = SimpleNamespace(
+            **{**payload.model_dump(), "Status": "FAILED"},
+        )
+
+        with self.assertRaises(HTTPException) as raised:
+            await service.create_reading_event(PARENT_ID, payload)
+
+        self.assertEqual(raised.exception.status_code, 409)
+        repo.create_reading_event.assert_not_awaited()
+
+    async def test_retry_attempt_requires_a_positive_integer_and_word_identity(self):
+        for attempt in (True, 0, -1, "1", 1.5, None):
+            with self.subTest(attempt=attempt):
+                service, repo = self.make_service()
+                session_id = UUID("77777777-7777-4777-8777-777777777777")
+                repo.session.return_value = SimpleNamespace(
+                    Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+                )
+                payload = ReadingEventCreate(
+                    SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+                    WordId=UUID("66666666-6666-4666-8666-666666666666"),
+                    Type="WORD_RETRY", StartMs=0, Status="FAILED",
+                    Metadata={"retry_attempt": attempt},
+                )
+                with self.assertRaises(HTTPException) as raised:
+                    await service.create_reading_event(PARENT_ID, payload)
+                self.assertEqual(raised.exception.status_code, 422)
+                repo.create_reading_event.assert_not_awaited()
+
+        service, repo = self.make_service()
+        repo.session.return_value = SimpleNamespace(
+            Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+        )
+        payload.WordId = None
+        payload.Metadata = {"retry_attempt": 1}
+        with self.assertRaises(HTTPException) as raised:
+            await service.create_reading_event(PARENT_ID, payload)
+        self.assertEqual(raised.exception.status_code, 422)
+        repo.create_reading_event.assert_not_awaited()
+
+    async def test_retry_limit_counts_only_saved_incorrect_evaluations(self):
+        for failed_count in (0, 2, 3):
+            with self.subTest(failed_count=failed_count):
+                service, repo = self.make_service()
+                session_id = UUID("77777777-7777-4777-8777-777777777777")
+                repo.session.return_value = SimpleNamespace(
+                    Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+                )
+                # Technical/empty captures are not evaluated incorrect results.
+                repo.retry_events_for_word.return_value = [
+                    SimpleNamespace(Status="FAILED", Metadata={"retry_attempt": index + 1})
+                    for index in range(failed_count)
+                ] + [SimpleNamespace(Status="UNCERTAIN", Metadata={"retry_attempt": 20})]
+                payload = ReadingEventCreate(
+                    SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+                    WordId=UUID("66666666-6666-4666-8666-666666666666"),
+                    Type="WORD_RETRY", StartMs=0, Status="CONFIRMED",
+                    Metadata={"retry_attempt": 21},
+                )
+                if failed_count < 3:
+                    await service.create_reading_event(PARENT_ID, payload)
+                    repo.create_reading_event.assert_awaited_once()
+                else:
+                    with self.assertRaises(HTTPException) as raised:
+                        await service.create_reading_event(PARENT_ID, payload)
+                    self.assertEqual(raised.exception.status_code, 409)
+                    repo.create_reading_event.assert_not_awaited()
+
+    async def test_saved_attempt_remains_idempotent_after_retry_limit(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        repo.session.return_value = SimpleNamespace(
+            Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+        )
+        payload = ReadingEventCreate(
+            SessionId=session_id, PageId=PAGE_ID, PageRevisionId=REVISION_ID,
+            WordId=UUID("66666666-6666-4666-8666-666666666666"),
+            Type="WORD_RETRY", StartMs=0, Status="FAILED", Metadata={"retry_attempt": 3},
+        )
+        existing = SimpleNamespace(**payload.model_dump())
+        repo.retry_event_for_attempt.return_value = existing
+        repo.retry_events_for_word.return_value = [existing] * 3
+        self.assertIs(await service.create_reading_event(PARENT_ID, payload), existing)
+        repo.create_reading_event.assert_not_awaited()
+
+    async def test_word_retry_event_is_rejected_for_completed_session(self):
+        service, repo = self.make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+
+        repo.session.return_value = SimpleNamespace(
+            Id=session_id,
+            ChildId=CHILD_ID,
+            BookId=BOOK_ID,
+            State="COMPLETED",
+        )
+
+        payload = ReadingEventCreate(
+            SessionId=session_id,
+            PageId=PAGE_ID,
+            PageRevisionId=REVISION_ID,
+            Type="WORD_RETRY",
+            StartMs=100,
+            Status="FAILED",
+            Metadata={"attempt": 1},
+        )
+
+        with self.assertRaises(HTTPException) as raised:
+            await service.create_reading_event(PARENT_ID, payload)
+
+        self.assertEqual(raised.exception.status_code, 409)
+        repo.create_reading_event.assert_not_awaited()
 
     async def test_create_session_rejects_stale_verified_revision(self):
         service, repo = self.make_service()
@@ -550,17 +905,11 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(dto.width, 600)
         self.assertEqual(dto.height, 800)
-        # Raw engine word scores cannot be averaged into a calibrated page probability.
         self.assertIsNone(dto.confidence)
         self.assertEqual(dto.words[0].bbox, (0.1, 0.2, 0.12, 0.04))
         self.assertEqual(dto.words[0].line_index, 3)
         self.assertEqual(dto.paragraph_start_line_indices, [2])
         self.assertEqual(dto.indented_line_indices, [2])
-
-        word_row.OCRConfidence = None
-        repo.revision_words.return_value = [word_row]
-        incomplete_confidence_dto = await service._build_page_dto(page, revision)
-        self.assertIsNone(incomplete_confidence_dto.confidence)
 
         repo.revision_words.return_value = []
         with self.assertRaises(HTTPException) as raised:
@@ -570,6 +919,46 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReadingContentRepositoryQueryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_event_attempt_query_scopes_every_identity_and_uses_jsonb(self):
+        db = MagicMock()
+        db.scalar = AsyncMock(return_value=None)
+        word_id = UUID("66666666-6666-4666-8666-666666666666")
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        await ReadingContentRepository(db).retry_event_for_attempt(
+            session_id, PAGE_ID, REVISION_ID, word_id, "WORD_RETRY", 2,
+        )
+        statement = db.scalar.await_args.args[0]
+        compiled = statement.compile(dialect=postgresql.dialect())
+        parameters = list(compiled.params.values())
+        for value in (session_id, PAGE_ID, REVISION_ID, word_id, "WORD_RETRY", {"retry_attempt": 2}):
+            self.assertIn(value, parameters)
+        self.assertIn("@>", str(compiled))
+        self.assertIn({"attempt": 2}, parameters)
+        self.assertIn("OR", str(compiled))
+        self.assertIn("NOT", str(compiled))
+        self.assertIn("LIMIT", str(compiled))
+
+    async def test_retry_limit_query_is_word_page_revision_and_session_scoped(self):
+        db = MagicMock()
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = []
+        db.execute = AsyncMock(return_value=result)
+        word_id = UUID("66666666-6666-4666-8666-666666666666")
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        await ReadingContentRepository(db).retry_events_for_word(session_id, PAGE_ID, REVISION_ID, word_id)
+        compiled = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+        for value in (session_id, PAGE_ID, REVISION_ID, word_id, "WORD_RETRY"):
+            self.assertIn(value, compiled.params.values())
+
+    async def test_session_write_lookup_locks_the_same_row_as_completion(self):
+        db = MagicMock()
+        db.scalar = AsyncMock(return_value=None)
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        await ReadingContentRepository(db).session_for_update(session_id)
+        compiled = db.scalar.await_args.args[0].compile(dialect=postgresql.dialect())
+        self.assertIn("FOR UPDATE", str(compiled))
+        self.assertIn(session_id, compiled.params.values())
+
     async def test_page_range_query_excludes_retired_rows_with_reused_page_numbers(self):
         db = MagicMock()
         result = MagicMock()
@@ -587,6 +976,141 @@ class ReadingContentRepositoryQueryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("bookpages.lifecyclestatus", str(compiled).lower())
         self.assertIn("ACTIVE", compiled.params.values())
         self.assertIn(BOOK_ID, compiled.params.values())
+
+    async def test_initial_word_status_selects_summary_only_without_alignment_jsonb(self):
+        word_id = UUID("66666666-6666-4666-8666-666666666666")
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        db = MagicMock()
+        result = MagicMock()
+        result.scalars.return_value.all.return_value = [
+            {
+                "assessment_version": 1,
+                "initial_assessment": [{"word_id": str(word_id), "status": "MISPRONUNCIATION"}],
+            }
+        ]
+        db.execute = AsyncMock(return_value=result)
+
+        status_val = await ReadingContentRepository(db).initial_word_status(
+            session_id, PAGE_ID, REVISION_ID, word_id
+        )
+        self.assertEqual(status_val, "MISPRONUNCIATION")
+        compiled = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+        sql_lower = str(compiled).lower()
+        self.assertIn("readingcomparisonreports.summary", sql_lower)
+        self.assertNotIn("alignment", sql_lower)
+        for value in (session_id, PAGE_ID, REVISION_ID):
+            self.assertIn(value, compiled.params.values())
+
+    async def test_get_practice_state_batches_pages_revisions_and_words_for_real_repo(self):
+        from unittest.mock import patch
+
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        p1, p2 = PAGE_ID, UUID("44444444-4444-4444-8444-444444444445")
+        r1, r2 = REVISION_ID, UUID("55555555-5555-4555-8555-555555555556")
+        w1, w2 = UUID("88888888-8888-4888-8888-888888888881"), UUID("88888888-8888-4888-8888-888888888882")
+
+        repo = ReadingContentRepository(MagicMock())
+        service = ReadingContentService(repo)
+        reports = [
+            SimpleNamespace(
+                SessionId=session_id,
+                PageId=p2,
+                PageRevisionId=r2,
+                Transcript="cây",
+                Summary={
+                    "assessment_version": 1,
+                    "initial_assessment": [{"word_id": str(w2), "word_index": 0, "text": "cây", "status": "OMISSION"}],
+                },
+            ),
+            SimpleNamespace(
+                SessionId=session_id,
+                PageId=p1,
+                PageRevisionId=r1,
+                Transcript="mèo",
+                Summary={
+                    "assessment_version": 1,
+                    "initial_assessment": [{"word_id": str(w1), "word_index": 0, "text": "mèo", "status": "MISPRONUNCIATION"}],
+                },
+            ),
+        ]
+        with (
+            patch.object(repo, "profile_role", AsyncMock(return_value="parent")),
+            patch.object(
+                repo,
+                "session_with_ownership_and_book",
+                AsyncMock(
+                    return_value=(
+                        SimpleNamespace(Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID),
+                        SimpleNamespace(Id=BOOK_ID),
+                        True,
+                    )
+                ),
+            ),
+            patch.object(repo, "comparison_reports", AsyncMock(return_value=reports)),
+            patch.object(repo, "events_for_session", AsyncMock(return_value=[])),
+            patch.object(repo, "session_page_rows", AsyncMock(return_value=[])),
+            patch.object(repo, "pages_by_ids", AsyncMock(return_value={
+                p1: SimpleNamespace(Id=p1, BookId=BOOK_ID, PageNumber=1),
+                p2: SimpleNamespace(Id=p2, BookId=BOOK_ID, PageNumber=2),
+            })) as pages_batch,
+            patch.object(repo, "revision_snapshots", AsyncMock(return_value={
+                (p1, r1): SimpleNamespace(Id=r1, PageId=p1),
+                (p2, r2): SimpleNamespace(Id=r2, PageId=p2),
+            })) as revs_batch,
+            patch.object(repo, "revision_word_ids_by_revisions", AsyncMock(return_value={
+                r1: {w1},
+                r2: {w2},
+            })) as words_batch,
+            patch.object(repo, "page_by_id", AsyncMock(side_effect=AssertionError("N+1 page_by_id"))),
+            patch.object(repo, "revision_snapshot", AsyncMock(side_effect=AssertionError("N+1 revision_snapshot"))),
+            patch.object(repo, "revision_words", AsyncMock(side_effect=AssertionError("N+1 revision_words"))),
+        ):
+            state = await service.get_practice_state(session_id, PARENT_ID)
+
+        self.assertEqual(len(state.pages), 2)
+        self.assertEqual(len(state.words), 2)
+        pages_batch.assert_awaited_once()
+        revs_batch.assert_awaited_once()
+        words_batch.assert_awaited_once()
+
+    async def test_navigate_and_complete_do_not_re_query_session_progress(self):
+        service, repo = ReadingContentServiceTests().make_service()
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        second_page_id = UUID("66666666-6666-4666-8666-666666666666")
+        now = datetime(2026, 10, 21, 7, 0, tzinfo=timezone.utc)
+        session = SimpleNamespace(
+            Id=session_id,
+            ChildId=CHILD_ID,
+            BookId=BOOK_ID,
+            State="IN_PROGRESS",
+            CurrentPageId=PAGE_ID,
+            StartedAt=now,
+            EndedAt=None,
+        )
+        rows = [
+            SimpleNamespace(
+                PageId=PAGE_ID, PageRevisionId=REVISION_ID, PageNumber=1,
+                PageOrder=0, Status="IN_PROGRESS", StartedAt=now, CompletedAt=None,
+            ),
+            SimpleNamespace(
+                PageId=second_page_id, PageRevisionId=REVISION_ID, PageNumber=2,
+                PageOrder=1, Status="PENDING", StartedAt=None, CompletedAt=None,
+            ),
+        ]
+        repo.session_for_update = AsyncMock(return_value=session)
+        repo.session_page_rows.return_value = rows
+        repo.session = AsyncMock(side_effect=AssertionError("must not re-fetch session via get_session_progress"))
+
+        nav = await service.navigate_session_page(
+            session_id, PARENT_ID, ReadingPageNavigationCreate(target_page_id=second_page_id)
+        )
+        self.assertEqual(nav.current_page_id, second_page_id)
+        self.assertEqual(nav.completed_pages, 1)
+        self.assertEqual(repo.session_page_rows.await_count, 1)
+
+        comp = await service.complete_session_page(session_id, second_page_id, PARENT_ID)
+        self.assertEqual(comp.completed_pages, 2)
+        self.assertEqual(repo.session_page_rows.await_count, 2)
 
 
 if __name__ == "__main__":

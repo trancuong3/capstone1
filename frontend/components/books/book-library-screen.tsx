@@ -1,17 +1,28 @@
 "use client";
 
-import { BookOpenText, Check, RefreshCw, SearchX } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  BookMarked,
+  BookOpenText,
+  RefreshCw,
+  Search,
+  SearchX,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { BookCard } from "@/components/books/book-card";
 import { BookChildHeader } from "@/components/books/book-child-header";
-import { Button } from "@/components/common/button";
+import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
+import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { TextField } from "@/components/common/text-field";
+import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useBookService } from "@/hooks/use-book-service";
-import { useChildService } from "@/hooks/use-child-service";
+import { useTranslations } from "@/hooks/use-i18n";
+import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { useReadingManagementService } from "@/hooks/use-reading-management-service";
 import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
@@ -19,81 +30,96 @@ import type {
   BookCollectionType,
   ChildBookCollectionDTO,
 } from "@/types/reading-management";
-import { CHILD_GRADES, type ChildProfileDTO } from "@/types/child";
-
-type ChildContextState =
-  | { status: "loading" }
-  | { status: "ready"; child: ChildProfileDTO | null }
-  | { status: "error" };
+import { CHILD_GRADES } from "@/types/child";
 
 type CatalogState =
   | { status: "loading" }
   | { status: "ready"; books: BookListItemDTO[]; hasCatalog: boolean }
   | { status: "error" };
 
-interface BookLibraryScreenProps {
-  requestedChildId?: string;
-}
+const BOOKS_PAGE_SIZE = 9;
 
-export function BookLibraryScreen({
-  requestedChildId,
-}: BookLibraryScreenProps) {
+// Điều phối thư viện theo hồ sơ bé và phạm vi sách của tài khoản. Tìm kiếm gọi API, còn lọc lớp áp
+// dụng trên kết quả đã tải.
+export function BookLibraryScreen() {
+  const t = useTranslations("books");
+  const tc = useTranslations("child");
+  const tCommon = useTranslations("common");
+  const isMobile = useIsMobileViewport();
+  const authRuntime = useAuthRuntime();
+  const currentUserId = authRuntime.session?.user?.id ?? "";
   const bookService = useBookService();
-  const childService = useChildService();
+  const {
+    state: childState,
+    selectedChildId: appSelectedChildId,
+    retry: retryChild,
+  } = useValidatedSelectedChild();
   const readingManagementService = useReadingManagementService();
-  const [childState, setChildState] = useState<ChildContextState>({
-    status: "loading",
-  });
   const [catalogState, setCatalogState] = useState<CatalogState>({
     status: "loading",
   });
   const [search, setSearch] = useState("");
-  const [selectedGrade, setSelectedGrade] = useState<number | null>(null);
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const effectiveSearch = search.trim() ? debouncedSearch : "";
+  const [page, setPage] = useState(1);
+  const knownNonEmptyCatalogRef = useRef<{
+    scopeKey: string;
+    nonEmpty: boolean;
+  }>({ scopeKey: "", nonEmpty: false });
+  const [gradeSelection, setGradeSelection] = useState<{
+    childId: string;
+    grade: number | null;
+  } | null>(null);
   const [requestKey, setRequestKey] = useState(0);
   const [savedCollections, setSavedCollections] = useState<
     ChildBookCollectionDTO[]
   >([]);
   const [savedCollectionOwner, setSavedCollectionOwner] = useState("");
-  const [collectionBusyKey, setCollectionBusyKey] = useState("");
+  const [pendingCollections, setPendingCollections] = useState<
+    ReadonlyMap<string, boolean>
+  >(new Map());
+  const collectionScope = useRef(0);
   const [collectionNotice, setCollectionNotice] = useState<{
     tone: "success" | "error";
     text: string;
   } | null>(null);
-  const selectedChildId =
-    childState.status === "ready" ? (childState.child?.id ?? "") : "";
+  const child = childState.status === "ready" ? childState.child : null;
+  const selectedChildId = child?.id ?? "";
+  // Lấy lớp hiện tại của bé làm mặc định. Lựa chọn lớp thủ công được giữ cùng mã hồ sơ để không
+  // theo sang bé khác.
+  const selectedGrade = child
+    ? gradeSelection && gradeSelection.childId === child.id
+      ? gradeSelection.grade
+      : child.grade
+    : null;
+  const filteredBooks = useMemo(() => {
+    if (catalogState.status !== "ready") {
+      return [];
+    }
+    if (selectedGrade === null) {
+      return catalogState.books;
+    }
+    return catalogState.books.filter(
+      (book) =>
+        book.min_grade <= selectedGrade && selectedGrade <= book.max_grade,
+    );
+  }, [catalogState, selectedGrade]);
   const visibleSavedCollections =
     savedCollectionOwner === selectedChildId ? savedCollections : [];
 
   useEffect(() => {
-    let isActive = true;
-
-    async function loadChild() {
-      setChildState({ status: "loading" });
-      try {
-        const child = requestedChildId
-          ? await childService.get(requestedChildId)
-          : ((await childService.list())[0] ?? null);
-
-        if (isActive) {
-          setChildState({ status: "ready", child });
-          if (child) {
-            setSelectedGrade((current) => current ?? child.grade);
-          }
-        }
-      } catch {
-        if (isActive) {
-          setChildState({ status: "error" });
-        }
-      }
+    if (!search.trim() || debouncedSearch === search) {
+      return;
     }
-
-    void loadChild();
-    return () => {
-      isActive = false;
-    };
-  }, [childService, requestedChildId, requestKey]);
+    // Chờ phụ huynh ngừng nhập trước khi gọi API, còn thao tác xóa từ khóa có hiệu lực ngay.
+    const timer = globalThis.setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 250);
+    return () => globalThis.clearTimeout(timer);
+  }, [debouncedSearch, search]);
 
   useEffect(() => {
+    collectionScope.current++;
     if (!selectedChildId) {
       return;
     }
@@ -112,23 +138,31 @@ export function BookLibraryScreen({
         setSavedCollectionOwner(selectedChildId);
         setCollectionNotice({
           tone: "error",
-          text: "Chưa tải được trạng thái sách đã lưu. Hãy kiểm tra backend và migration Reading Management.",
+          text: t("catalog.savedStatusError"),
         });
       });
     return () => {
       isActive = false;
     };
-  }, [readingManagementService, selectedChildId, requestKey]);
+  }, [readingManagementService, selectedChildId, requestKey, t]);
 
+  // Cập nhật bộ sưu tập của đúng hồ sơ và dùng kết quả từ server để hiển thị trạng thái đã lưu.
   async function toggleSavedCollection(
     bookId: string,
     type: BookCollectionType,
   ) {
-    if (!selectedChildId || collectionBusyKey) return;
+    const key = [selectedChildId, bookId, type].join(":");
+    if (
+      !selectedChildId ||
+      savedCollectionOwner !== selectedChildId ||
+      pendingCollections.has(key)
+    )
+      return;
+    const scope = collectionScope.current;
     const existing = visibleSavedCollections.find(
       (item) => item.book_id === bookId && item.collection_type === type,
     );
-    setCollectionBusyKey(bookId + ":" + type);
+    setPendingCollections((current) => new Map(current).set(key, !existing));
     setCollectionNotice(null);
     try {
       if (existing) {
@@ -137,12 +171,13 @@ export function BookLibraryScreen({
           bookId,
           type,
         );
+        if (scope !== collectionScope.current) return;
         setSavedCollections((items) =>
           items.filter((item) => item.id !== existing.id),
         );
         setCollectionNotice({
           tone: "success",
-          text: "Đã gỡ sách khỏi danh sách.",
+          text: t("catalog.removedFromCollection"),
         });
       } else {
         const saved = await readingManagementService.addCollection(
@@ -150,6 +185,7 @@ export function BookLibraryScreen({
           bookId,
           type,
         );
+        if (scope !== collectionScope.current) return;
         setSavedCollections((items) =>
           items.some((item) => item.id === saved.id)
             ? items
@@ -157,42 +193,61 @@ export function BookLibraryScreen({
         );
         setCollectionNotice({
           tone: "success",
-          text: "Đã lưu sách cho hồ sơ bé.",
+          text: t("catalog.savedForChild"),
         });
       }
     } catch {
+      if (scope !== collectionScope.current) return;
       setCollectionNotice({
         tone: "error",
-        text: "Không lưu được thay đổi. Vui lòng thử lại; trạng thái chưa được cập nhật.",
+        text: t("catalog.saveCollectionFailed"),
       });
     } finally {
-      setCollectionBusyKey("");
+      setPendingCollections((current) => {
+        const next = new Map(current);
+        next.delete(key);
+        return next;
+      });
     }
   }
 
   useEffect(() => {
-    if (childState.status !== "ready") {
+    if (!appSelectedChildId) {
       return;
     }
 
+    const scopeKey = currentUserId;
+    if (knownNonEmptyCatalogRef.current.scopeKey !== scopeKey) {
+      knownNonEmptyCatalogRef.current = { scopeKey, nonEmpty: false };
+    }
     let isActive = true;
 
+    // Tải lại thư viện khi từ khóa hoặc tài khoản đổi và bỏ phản hồi đến sau khi ngữ cảnh đã thay
+    // đổi.
     async function loadCatalog() {
-      setCatalogState({ status: "loading" });
+      setCatalogState((current) =>
+        current.status === "loading" ? current : { status: "loading" },
+      );
 
       try {
         const books = await bookService.list({
-          grade: selectedGrade ?? undefined,
-          search,
+          search: effectiveSearch,
+          include_private: true,
         });
-        // A second request is only needed to distinguish an empty catalog
-        // from an empty filtered result. Never substitute sample books.
-        const hasFilters = selectedGrade !== null || search.trim().length > 0;
-        const hasCatalog =
-          books.length > 0 ||
-          (hasFilters && (await bookService.list()).length > 0);
+        if (!isActive) return;
+        const hasFilters = effectiveSearch.length > 0;
+        let hasCatalog = books.length > 0;
+        // Kiểm tra thư viện chưa có sách hay từ khóa hiện tại không khớp cuốn nào để hiển thị đúng
+        // trạng thái rỗng.
+        if (!hasCatalog && hasFilters) {
+          hasCatalog =
+            knownNonEmptyCatalogRef.current.nonEmpty ||
+            (await bookService.list({ include_private: true })).length > 0;
+        }
 
         if (isActive) {
+          knownNonEmptyCatalogRef.current = { scopeKey, nonEmpty: hasCatalog };
+          setPage(1);
           setCatalogState({
             status: "ready",
             books,
@@ -210,36 +265,75 @@ export function BookLibraryScreen({
     return () => {
       isActive = false;
     };
-  }, [bookService, childState.status, requestKey, search, selectedGrade]);
+  }, [
+    appSelectedChildId,
+    bookService,
+    currentUserId,
+    effectiveSearch,
+    requestKey,
+  ]);
 
-  const child = childState.status === "ready" ? childState.child : null;
+  const totalBooksPages = Math.max(
+    1,
+    Math.ceil(filteredBooks.length / BOOKS_PAGE_SIZE),
+  );
+  const safePage = Math.min(Math.max(1, page), totalBooksPages);
+  const visibleBooks = filteredBooks.slice(
+    (safePage - 1) * BOOKS_PAGE_SIZE,
+    safePage * BOOKS_PAGE_SIZE,
+  );
+
+  if (childState.status === "loading" || childState.status === "redirecting") {
+    return (
+      <section
+        aria-busy="true"
+        className="mx-auto w-full max-w-[1280px] px-4 py-8"
+      >
+        <span className="sr-only" role="status">
+          {tc("verification.loading")}
+        </span>
+        <Skeleton className="h-14 w-full max-w-sm rounded-card" />
+      </section>
+    );
+  }
+
+  if (childState.status === "error") {
+    return (
+      <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8">
+        <StatusMessage title={tc("verification.errorTitle")} tone="error">
+          {tc("verification.errorBody")}
+        </StatusMessage>
+        <Button
+          className="w-full sm:w-auto"
+          onClick={retryChild}
+          variant="secondary"
+        >
+          <RefreshCw aria-hidden="true" className="size-5" />
+          {tc("verification.retry")}
+        </Button>
+      </section>
+    );
+  }
+
   return (
-    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-4 py-4 sm:gap-6 sm:px-8 sm:py-8">
-      <BookChildHeader child={child} />
-
-      {childState.status === "error" ? (
-        <div className="flex flex-col gap-4">
-          <StatusMessage title="Không thể chọn hồ sơ bé" tone="error">
-            Chưa tải được hồ sơ. Hồ sơ có thể không tồn tại hoặc không thuộc tài
-            khoản hiện tại.
-          </StatusMessage>
-          <Button
-            className="sm:w-auto sm:self-start sm:px-8"
-            onClick={() => setRequestKey((key) => key + 1)}
-            variant="secondary"
-          >
-            <RefreshCw aria-hidden="true" className="size-5" />
-            Thử lại
-          </Button>
-        </div>
-      ) : null}
+    <section
+      className={cn(
+        "mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col",
+        isMobile ? "gap-4 px-3.5 pt-0 pb-28" : "gap-6 px-8 pt-8 pb-28 xl:py-8",
+      )}
+    >
+      <BookChildHeader
+        child={child}
+        fullBleedDesktop
+        mobileLabel={isMobile ? t("catalog.title") : t("catalog.subtitle")}
+      />
 
       {collectionNotice ? (
         <StatusMessage
           title={
             collectionNotice.tone === "success"
-              ? "Đã cập nhật danh sách"
-              : "Không thể cập nhật danh sách"
+              ? t("catalog.collectionUpdatedStatus")
+              : t("catalog.collectionUpdateFailedStatus")
           }
           tone={collectionNotice.tone}
         >
@@ -247,37 +341,99 @@ export function BookLibraryScreen({
         </StatusMessage>
       ) : null}
 
-      <div className="mx-auto flex w-full max-w-[1130px] flex-col gap-4 sm:gap-6">
-        <div className="flex flex-col gap-4 lg:min-h-16 lg:flex-row lg:items-center lg:gap-6">
-          <h1
-            aria-label={
-              child
-                ? `${child.alias} muốn đọc gì hôm nay?`
-                : "Bé muốn đọc gì hôm nay?"
-            }
-            className="min-w-0 flex-1 text-heading font-extrabold text-ink"
-          >
-            <span className="hidden sm:inline">
-              {child
-                ? `${child.alias} muốn đọc gì hôm nay?`
-                : "Bé muốn đọc gì hôm nay?"}
-            </span>
-            <span className="sm:hidden">Bé muốn đọc gì hôm nay?</span>
-          </h1>
-          <div className="w-full lg:w-[486px]">
-            <TextField
-              aria-label="Tìm theo tên sách hoặc tác giả"
-              label="Tìm cuốn sách bé thích…"
-              onChange={(event) => setSearch(event.target.value)}
-              type="search"
-              value={search}
-            />
+      <div
+        className={cn(
+          "mx-auto flex w-full max-w-[1130px] flex-col",
+          isMobile ? "gap-4" : "gap-6",
+        )}
+      >
+        {isMobile ? (
+          <div className="flex flex-col gap-3.5 border-b border-border pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <h1 className="book-title min-w-0 flex-1 break-words text-heading leading-tight text-ink">
+                {child
+                  ? t("catalog.familyBooksTitle", { alias: child.alias })
+                  : t("catalog.familyBooksDefaultTitle")}
+              </h1>
+              <ButtonLink
+                className="min-h-11 w-auto shrink-0 gap-1.5 px-3 py-1.5 text-xs"
+                fullWidth={false}
+                href="/my-books"
+                size="touch"
+                variant="secondary"
+              >
+                <BookMarked aria-hidden="true" className="size-4" />
+                {t("catalog.myBooksLink")}
+              </ButtonLink>
+            </div>
+            <div className="relative w-full">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted"
+              />
+              <input
+                aria-label={t("catalog.searchAria")}
+                className="h-12 w-full rounded-control border border-border bg-white ps-10 pe-12 text-base text-ink outline-none placeholder:text-muted/70 focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={t("catalog.searchInputPlaceholder")}
+                type="search"
+                value={search}
+              />
+              {search ? (
+                <button
+                  aria-label={tCommon("languageSelector.clearSearch")}
+                  className="absolute end-0.5 top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-control text-muted hover:text-ink focus-visible:outline-3 focus-visible:outline-primary"
+                  onClick={() => setSearch("")}
+                  type="button"
+                >
+                  <X aria-hidden="true" className="size-4" />
+                </button>
+              ) : null}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-6">
+            <div className="flex flex-col items-start gap-2">
+              <h1 className="book-title min-w-0 break-words text-4xl text-ink lg:text-5xl">
+                {child
+                  ? t("catalog.familyBooksTitle", { alias: child.alias })
+                  : t("catalog.familyBooksDefaultTitle")}
+              </h1>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <ButtonLink
+                  className="min-h-11 gap-2 sm:min-h-12"
+                  fullWidth={false}
+                  href="/my-books"
+                  size="compact"
+                  variant="secondary"
+                >
+                  <BookMarked aria-hidden="true" className="size-4" />
+                  {t("catalog.myBooksLink")}
+                </ButtonLink>
+              </div>
+            </div>
+            <div className="w-full sm:max-w-sm">
+              <TextField
+                aria-label={t("catalog.searchAria")}
+                label={t("catalog.searchLabel")}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={t("catalog.searchInputPlaceholder")}
+                type="search"
+                value={search}
+              />
+            </div>
+          </div>
+        )}
 
         <fieldset className="min-w-0">
-          <legend className="sr-only">Lọc sách theo lớp</legend>
-          <div className="flex gap-3 overflow-x-auto pb-1 sm:flex-wrap">
+          <legend className="sr-only">{t("catalog.gradeFilterLegend")}</legend>
+          <div
+            className={cn(
+              isMobile
+                ? "no-scrollbar -mx-3.5 flex flex-nowrap gap-2 overflow-x-auto px-3.5 pb-1"
+                : "flex flex-wrap gap-2",
+            )}
+          >
             {[null, ...CHILD_GRADES].map((grade) => {
               const isSelected = selectedGrade === grade;
 
@@ -285,78 +441,92 @@ export function BookLibraryScreen({
                 <button
                   aria-pressed={isSelected}
                   className={cn(
-                    "flex h-16 min-w-[132px] shrink-0 items-center justify-center gap-2 rounded-control px-4 text-button font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
+                    isMobile
+                      ? "flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-sm font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary"
+                      : "flex min-h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-4 text-label font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary sm:min-h-12",
                     isSelected
-                      ? "bg-sky text-primary-hover ring-2 ring-primary"
-                      : "bg-white text-ink hover:bg-sky",
+                      ? "border-primary/30 bg-sky text-primary-hover"
+                      : isMobile
+                        ? "border-border bg-white text-ink hover:bg-sky"
+                        : "bg-white text-ink hover:bg-sky",
                   )}
                   key={grade ?? "all"}
-                  onClick={() => setSelectedGrade(grade)}
+                  onClick={() => {
+                    if (child) {
+                      setPage(1);
+                      setGradeSelection({ childId: child.id, grade });
+                    }
+                  }}
                   type="button"
                 >
-                  {isSelected ? (
-                    <Check aria-hidden="true" className="size-5 shrink-0" />
-                  ) : null}
-                  {grade === null ? "Tất cả" : `Lớp ${grade}`}
+                  {grade === null
+                    ? t("catalog.gradeAllOption")
+                    : t("catalog.gradeOption", { grade })}
                 </button>
               );
             })}
           </div>
         </fieldset>
 
-        {childState.status !== "error" && catalogState.status === "loading" ? (
+        {catalogState.status === "loading" ? (
           <div
             aria-busy="true"
-            aria-label="Đang tải thư viện sách"
-            className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+            aria-label={t("catalog.loadingAria")}
+            className={cn(
+              isMobile
+                ? "flex flex-col gap-3.5"
+                : "grid gap-6 sm:grid-cols-2 lg:grid-cols-3",
+            )}
           >
             <span className="sr-only" role="status">
-              Đang tải sách…
+              {t("catalog.loadingText")}
             </span>
             {[0, 1, 2, 3].map((item) => (
               <Skeleton
-                className="h-[432px] w-full rounded-card sm:w-64"
+                className={cn(
+                  isMobile
+                    ? "h-[196px] w-full rounded-card"
+                    : "h-[432px] w-64 rounded-card",
+                )}
                 key={item}
               />
             ))}
           </div>
         ) : null}
 
-        {childState.status === "ready" && catalogState.status === "error" ? (
+        {catalogState.status === "error" ? (
           <div className="flex flex-col gap-4">
-            <StatusMessage title="Chưa tải được thư viện sách" tone="error">
-              Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.
+            <StatusMessage title={t("catalog.loadErrorTitle")} tone="error">
+              {t("catalog.loadErrorBody")}
             </StatusMessage>
             <Button
-              className="sm:w-auto sm:self-start sm:px-8"
+              className="w-full sm:w-auto sm:self-start sm:px-8"
               onClick={() => setRequestKey((key) => key + 1)}
               variant="secondary"
             >
               <RefreshCw aria-hidden="true" className="size-5" />
-              Thử lại
+              {t("catalog.retry")}
             </Button>
           </div>
         ) : null}
 
-        {childState.status === "ready" &&
-        catalogState.status === "ready" &&
-        catalogState.books.length === 0 &&
+        {catalogState.status === "ready" &&
+        filteredBooks.length === 0 &&
         !catalogState.hasCatalog ? (
           <EmptyState
-            description="Các câu chuyện đã xác minh sẽ xuất hiện tại đây khi sẵn sàng."
+            description={t("catalog.updatingDescription")}
             icon={
               <BookOpenText
                 aria-hidden="true"
                 className="size-10 text-primary"
               />
             }
-            title="Thư viện đang được cập nhật"
+            title={t("catalog.updatingTitle")}
           />
         ) : null}
 
-        {childState.status === "ready" &&
-        catalogState.status === "ready" &&
-        catalogState.books.length === 0 &&
+        {catalogState.status === "ready" &&
+        filteredBooks.length === 0 &&
         catalogState.hasCatalog ? (
           <EmptyState
             action={
@@ -364,46 +534,66 @@ export function BookLibraryScreen({
                 className="max-w-72"
                 onClick={() => {
                   setSearch("");
-                  setSelectedGrade(null);
+                  setPage(1);
+                  setGradeSelection({
+                    childId: selectedChildId,
+                    grade: null,
+                  });
                 }}
                 variant="secondary"
               >
-                Xóa bộ lọc
+                {t("catalog.clearFilter")}
               </Button>
             }
-            description="Thử tên sách, tác giả hoặc lớp khác nhé."
+            description={t("catalog.emptyFilteredDescription")}
             icon={
               <SearchX aria-hidden="true" className="size-10 text-primary" />
             }
-            title="Không tìm thấy cuốn sách phù hợp"
+            title={t("catalog.emptyFilteredTitle")}
           />
         ) : null}
 
-        {childState.status === "ready" &&
-        catalogState.status === "ready" &&
-        catalogState.books.length > 0 ? (
-          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {catalogState.books.map((book) => (
-              <BookCard
-                book={book}
-                childId={child?.id}
-                key={book.id}
-                savedTypes={visibleSavedCollections
-                  .filter((item) => item.book_id === book.id)
-                  .map((item) => item.collection_type)}
-                collectionBusy={collectionBusyKey.startsWith(book.id + ":")}
-                onToggleCollection={(type) =>
-                  void toggleSavedCollection(book.id, type)
-                }
-              />
-            ))}
-          </div>
+        {catalogState.status === "ready" && filteredBooks.length > 0 ? (
+          <>
+            <div
+              className={cn(
+                isMobile
+                  ? "flex flex-col gap-3.5"
+                  : "grid gap-6 sm:grid-cols-2 lg:grid-cols-3",
+              )}
+            >
+              {visibleBooks.map((book) => (
+                <BookCard
+                  book={book}
+                  key={book.id}
+                  savedTypes={visibleSavedCollections
+                    .filter((item) => item.book_id === book.id)
+                    .map((item) => item.collection_type)}
+                  collectionBusy={savedCollectionOwner !== selectedChildId}
+                  pendingFavorite={pendingCollections.get(
+                    [selectedChildId, book.id, "FAVORITE"].join(":"),
+                  )}
+                  pendingWantToRead={pendingCollections.get(
+                    [selectedChildId, book.id, "WANT_TO_READ"].join(":"),
+                  )}
+                  onToggleCollection={(type) =>
+                    void toggleSavedCollection(book.id, type)
+                  }
+                />
+              ))}
+            </div>
+            <PaginationBar
+              ariaLabel={t("catalog.paginationAria")}
+              compact
+              itemLabel={t("catalog.paginationItemLabel")}
+              onPageChange={setPage}
+              page={safePage}
+              pageSize={BOOKS_PAGE_SIZE}
+              total={filteredBooks.length}
+            />
+          </>
         ) : null}
       </div>
-
-      <p className="mt-auto text-center text-body text-muted">
-        Mỗi câu chuyện là một điều mới để khám phá.
-      </p>
     </section>
   );
 }

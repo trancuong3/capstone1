@@ -1,10 +1,22 @@
 import type { Metadata } from "next";
 
-import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { ProgressReportScreen } from "@/components/reports/progress-report-screen";
+import { translateMessage } from "@/lib/i18n/formatter";
+import { getServerI18n } from "@/lib/i18n/server";
 import { firstQueryValue } from "@/lib/utils/report-state";
+import { viMessages } from "@/messages/vi";
 
-export const metadata: Metadata = { title: "Báo cáo tiến bộ" };
+export async function generateMetadata(): Promise<Metadata> {
+  const { locale, messages } = await getServerI18n();
+  return {
+    title: translateMessage(
+      messages,
+      viMessages,
+      locale,
+      "reports.overview.pageTitle",
+    ),
+  };
+}
 
 interface ReportsPageProps {
   readonly searchParams: Promise<{
@@ -14,15 +26,14 @@ interface ReportsPageProps {
   }>;
 }
 
+// Chuyển hồ sơ và khoảng ngày từ URL vào màn tiến độ để có thể mở lại một kỳ đã lưu.
 export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const query = await searchParams;
   return (
-    <AppServicesProvider>
-      <ProgressReportScreen
-        requestedChildId={firstQueryValue(query.childId)}
-        requestedPeriodStart={query.period_start}
-        requestedPeriodEnd={query.period_end}
-      />
-    </AppServicesProvider>
+    <ProgressReportScreen
+      requestedChildId={firstQueryValue(query.childId)}
+      requestedPeriodStart={query.period_start}
+      requestedPeriodEnd={query.period_end}
+    />
   );
 }

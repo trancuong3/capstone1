@@ -1,6 +1,11 @@
-import Link from "next/link";
+"use client";
 
+import { usePathname } from "next/navigation";
+
+import { ButtonLink } from "@/components/common/button";
 import { ViReadLogo } from "@/components/common/viread-logo";
+import { LanguageSelector } from "@/components/i18n/language-selector";
+import { useTranslations } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
 
 interface SiteHeaderProps {
@@ -10,7 +15,12 @@ interface SiteHeaderProps {
 
 /** Public branding only. Parent/Admin navigation stays in its existing layout. */
 export function SiteHeader({ className, variant = "auth" }: SiteHeaderProps) {
+  const tAuth = useTranslations("auth");
+  const tNav = useTranslations("navigation");
+  const pathname = usePathname();
   const isAdminLogin = variant === "admin-login";
+  const isLoginActive = pathname === "/login";
+  const isRegisterActive = pathname === "/register";
 
   return (
     <header
@@ -19,44 +29,76 @@ export function SiteHeader({ className, variant = "auth" }: SiteHeaderProps) {
         className,
       )}
     >
-      <div className="mx-auto flex w-full max-w-[1376px] flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-8">
-        <div className="flex min-w-0 items-center gap-3">
+      <div className="mx-auto flex min-h-14 w-full max-w-[1376px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:min-h-20 sm:flex-nowrap sm:gap-6 sm:px-8 sm:py-4">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <ViReadLogo
             ariaLabel={
               isAdminLogin
-                ? "ViRead - đăng nhập quản trị"
-                : "ViRead - đăng nhập"
+                ? tAuth("adminLogin.logoAria")
+                : tAuth("login.logoAria")
             }
             href={isAdminLogin ? "/admin/login" : "/login"}
             size="md"
           />
           {isAdminLogin ? (
-            <span className="rounded-full bg-sky px-3 py-1 text-xs font-extrabold tracking-wide text-primary-hover">
-              ADMIN
+            <span className="rounded-full bg-sky px-2.5 py-1 text-xs font-semibold tracking-wide text-primary-hover sm:px-3">
+              {tAuth("adminLogin.badge")}
             </span>
           ) : null}
         </div>
 
         {isAdminLogin ? (
-          <p className="text-label font-bold text-muted">Khu vực quản trị</p>
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <p className="hidden truncate text-xs font-medium text-muted sm:block sm:text-label">
+              {tAuth("adminLogin.areaLabel")}
+            </p>
+            <LanguageSelector variant="compact" />
+          </div>
         ) : (
-          <nav
-            aria-label="Điều hướng tài khoản"
-            className="grid w-full grid-cols-2 gap-3 sm:flex sm:w-auto sm:flex-wrap"
-          >
-            <Link
-              className="inline-flex min-h-11 items-center justify-center rounded-control border border-border bg-white px-4 py-3 text-center text-label font-bold text-ink transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary"
-              href="/login"
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:flex-nowrap sm:gap-3">
+            <nav
+              aria-label={tNav("accountMenu.accountNavAria")}
+              className="flex shrink-0 items-center gap-2 sm:gap-3"
             >
-              Đăng nhập
-            </Link>
-            <Link
-              className="inline-flex min-h-11 items-center justify-center rounded-control bg-primary px-4 py-3 text-center text-label font-bold text-white transition-colors hover:bg-primary-hover focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary"
-              href="/register"
-            >
-              Đăng ký
-            </Link>
-          </nav>
+              <span
+                className={isLoginActive ? "hidden sm:inline-flex" : undefined}
+              >
+                <ButtonLink
+                  aria-current={isLoginActive ? "page" : undefined}
+                  fullWidth={false}
+                  href="/login"
+                  size="compact"
+                  variant={isLoginActive ? "primary" : "quiet"}
+                  className={cn(
+                    "min-h-11 whitespace-nowrap px-3 py-2 text-sm leading-5 sm:min-h-12 sm:min-w-32 sm:px-4 sm:py-2.5 sm:text-label",
+                    !isLoginActive && "border border-border",
+                  )}
+                >
+                  {tAuth("login.submit")}
+                </ButtonLink>
+              </span>
+              <span
+                className={
+                  isRegisterActive ? "hidden sm:inline-flex" : undefined
+                }
+              >
+                <ButtonLink
+                  aria-current={isRegisterActive ? "page" : undefined}
+                  fullWidth={false}
+                  href="/register"
+                  size="compact"
+                  variant={isLoginActive ? "quiet" : "primary"}
+                  className={cn(
+                    "min-h-11 whitespace-nowrap px-3 py-2 text-sm leading-5 sm:min-h-12 sm:min-w-32 sm:px-4 sm:py-2.5 sm:text-label",
+                    isLoginActive && "border border-border",
+                  )}
+                >
+                  {tAuth("register.submit")}
+                </ButtonLink>
+              </span>
+            </nav>
+            <LanguageSelector variant="compact" />
+          </div>
         )}
       </div>
     </header>

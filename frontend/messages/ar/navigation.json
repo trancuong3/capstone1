@@ -1,0 +1,126 @@
+{
+  "parent": {
+    "navLabel": "تنقل الأبوين",
+    "skipToContent": "تخطي التنقل والانتقال إلى المحتوى",
+    "dashboard": "نظرة عامة",
+    "myBooks": "كتبـي",
+    "reports": "التقدم",
+    "readingManagement": "إدارة القراءة",
+    "sessions": "السجل",
+    "sessionsLong": "سجل القراءة",
+    "entertainment": "الترفيه",
+    "difficultWords": "كلمات صعبة التدريب",
+    "children": "ملفات تعريف الأطفال",
+    "parentProfile": "ملف تعريف ولي الأمر",
+    "parentProfileLong": "ملف تعريف ولي الأمر",
+    "settings": "الإعدادات",
+    "helpSupport": "المساعدة والدعم",
+    "moreTitle": "المزيد من الميزات",
+    "booksShort": "الكتب",
+    "scannerShort": "مسح ضوئي",
+    "moreButton": "المزيد",
+    "mobileAriaLabel": "التنقل السريع عبر الهواتف المحمولة",
+    "moreDescriptions": {
+      "myBooks": "تحميل وإدارة كتب عائلتك",
+      "readingManagement": "الأهداف، جدول القراءة، والكتب المحفوظة لطفلك",
+      "sessions": "مراجعة جلسات القراءة المكتملة",
+      "entertainment": "ألعاب اللغة، سرد القصص، والكاريوكي",
+      "difficultWords": "التدرب على الكلمات التي يخطئ طفلك في قراءتها غالباً"
+    },
+    "devicePermissions": "فحص الميكروفون والكاميرا",
+    "aiTasksNotifications": "مهام الذكاء الاصطناعي والإشعارات",
+    "userGuide": "دليل الاستخدام التفصيلي",
+    "helpFeedback": "المساعدة وإرسال الملاحظات"
+  },
+  "admin": {
+    "navLabel": "تنقل الإدارة",
+    "skipToContent": "تخطي التنقل والانتقال إلى محتوى الإدارة",
+    "badge": "الإدارة",
+    "karaoke": "الأغاني",
+    "parents": "أولياء الأمور",
+    "books": "مكتبة الكتب",
+    "metadataQuality": "جودة الكتب",
+    "auditLogs": "سجلات التدقيق",
+    "training": "نماذج التعرف على النص",
+    "health": "العمليات",
+    "moreTitle": "إدارة إضافية",
+    "mobileQualityShort": "الجودة",
+    "mobileOcrShort": "النصوص",
+    "mobileMoreDescriptions": {
+      "auditLogs": "تتبع سجلات تدقيق الإدارة",
+      "training": "تدريب وإدارة نماذج التعرف على النصوص",
+      "health": "حالة النظام والتعرف على النصوص والصوت"
+    }
+  },
+  "accountMenu": {
+    "openAria": "فتح قائمة الحساب",
+    "closeAria": "إغلاق قائمة الحساب",
+    "menuAria": "قائمة حساب ViRead",
+    "shortMenuAria": "قائمة الحساب",
+    "accountNavAria": "حسابي في ViRead",
+    "profileSection": "الملف الشخصي",
+    "accountSection": "الحساب",
+    "helpSection": "المساعدة",
+    "sessionSection": "جلسة تسجيل الدخول",
+    "defaultAccountLabel": "حسابي في ViRead",
+    "activitiesSection": "الأنشطة والأدوات",
+    "accountDeviceSection": "الحساب والأجهزة",
+    "guideSupportSection": "الدليل والدعم",
+    "quickChildTitle": "ملف الطفل النشط",
+    "languageLabel": "لغة الواجهة",
+    "taskStatusRunning": "{count} مهام قيد التشغيل في الخلفية",
+    "taskStatusReview": "{count} مهام بانتظار المراجعة",
+    "taskStatusFailed": "{count} مهام تحتاج انتباهك",
+    "taskStatusNewDone": "{count} مهام اكتملت حديثاً",
+    "taskStatusIdle": "لا توجد مهام جديدة",
+    "unreadBadgeAria": "إشعارات مهام ذكاء اصطناعي غير مقروءة",
+    "runningBadgeAria": "مهام ذكاء اصطناعي تعمل في الخلفية"
+  },
+  "childSwitcher": {
+    "selectedAria": "الطفل المختار: {alias}، اضغط للتبديل",
+    "openAria": "تبديل سريع للطفل",
+    "compactLabel": "{alias} · الصف {grade}",
+    "selectChild": "اختر طفلاً",
+    "listAria": "تبديل سريع لملف الطفل",
+    "gradeLabel": "· الصف {grade}",
+    "manageChildren": "إدارة ملفات الأطفال"
+  },
+  "footer": {
+    "ariaLabel": "معلومات ViRead",
+    "logoDashboardAria": "ViRead - الانتقال إلى لوحة التحكم",
+    "logoHomeAria": "ViRead - الانتقال إلى الصفحة الرئيسية"
+  },
+  "guide": {
+    "title": "دليل استخدام ViRead",
+    "subtitle": "5 خطوات بسيطة للقراءة مع طفلك كل يوم.",
+    "closeAction": "حسناً",
+    "openHelpCenter": "فتح مركز المساعدة",
+    "steps": {
+      "1": {
+        "title": "1. إنشاء ملف للطفل",
+        "body": "أضف اسم الطفل والصف الدراسي (1–5) لاقتراح الكتب المناسبة.",
+        "action": "ملفات الأطفال"
+      },
+      "2": {
+        "title": "2. اختر كتاباً أو ارفع كتبك الخاصة",
+        "body": "اختر قصة من المكتبة أو ارفع صوراً أو PDF أو DOCX في كتبي.",
+        "action": "كتبي"
+      },
+      "3": {
+        "title": "3. افحص الميكروفون واقرأ مع طفلك",
+        "body": "جرّب الميكروفون مسبقاً ليستمع ViRead بوضوح ويساعد على التهجئة.",
+        "action": "فحص الأجهزة"
+      },
+      "4": {
+        "title": "4. راجع الكلمات الصعبة وتابع التقدم",
+        "body": "درّب الطفل على الكلمات الصعبة لكل كتاب وتابع التقدم الأسبوعي.",
+        "action": "كلمات للتدريب"
+      },
+      "5": {
+        "title": "5. جدول القراءة وتابع مهام الذكاء الاصطناعي",
+        "body": "اضبط الأهداف والتذكيرات في إدارة القراءة وتابع مهام المعالجة.",
+        "action": "إدارة القراءة"
+      }
+    }
+  }
+}

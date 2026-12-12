@@ -6,11 +6,14 @@ export default defineConfig([
   ...nextVitals,
   ...nextTypeScript,
   globalIgnores([
+    "**/.next/**",
     ".next/**",
+    ".next-*/**",
     "node_modules/**",
     "coverage/**",
     "playwright-report/**",
     "test-results/**",
     "next-env.d.ts",
+    "public/wasm/**",
   ]),
 ]);

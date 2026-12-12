@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -5,9 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_parent_id, get_db
 from app.repositories.reading_management_repository import ReadingManagementRepository
+from app.services.reading_management_rules import conflict_detail
 from app.services.reading_management_service import ReadingManagementService, ManagementNotFound, ManagementForbidden, ManagementConflict
 from app.schemas.reading_management import (
     ReadingGoalCreate, ReadingGoalUpdate, ReadingGoalTransition, ReadingGoalRead,
+    ReadingPlanCreate, ReadingPlanUpdate, ReadingPlanTransition, ReadingPlanRead,
     ChildBookCollectionCreate, ChildBookCollectionRead, CollectionType, DeletedResponse,
     ReadingReminderCreate, ReadingReminderUpdate, ReadingReminderRead, ReadingReminderOccurrenceRead,
 )
@@ -25,7 +28,7 @@ def map_domain_error(exc: Exception) -> HTTPException:
     if isinstance(exc, ManagementNotFound):
         return HTTPException(status_code=404, detail="Resource not found")
     if isinstance(exc, ManagementConflict):
-        return HTTPException(status_code=409, detail="The requested state transition is not allowed")
+        return HTTPException(status_code=409, detail=conflict_detail(exc.reason))
     return HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -42,7 +45,13 @@ async def create_goal(payload: ReadingGoalCreate, actor_id: UUID = Depends(get_c
     try:
         management_service = build_service(db)
         row = await management_service.create_goal(actor_id, payload)
-        return next(item for item in await management_service.list_goals(actor_id, row.ChildId) if item["id"] == row.Id)
+        item = next(
+            (item for item in await management_service.list_goals(actor_id, row.ChildId) if item["id"] == row.Id),
+            None,
+        )
+        if item is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        return item
     except (ManagementForbidden, ManagementNotFound, ManagementConflict) as exc:
         raise map_domain_error(exc) from None
 
@@ -52,7 +61,13 @@ async def update_goal(goal_id: UUID, payload: ReadingGoalUpdate, actor_id: UUID 
     try:
         service = build_service(db)
         row = await service.update_goal(actor_id, goal_id, payload)
-        return next(item for item in await service.list_goals(actor_id, row.ChildId) if item["id"] == goal_id)
+        item = next(
+            (item for item in await service.list_goals(actor_id, row.ChildId) if item["id"] == goal_id),
+            None,
+        )
+        if item is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        return item
     except (ManagementForbidden, ManagementNotFound, ManagementConflict) as exc:
         raise map_domain_error(exc) from None
 
@@ -62,7 +77,51 @@ async def transition_goal(goal_id: UUID, payload: ReadingGoalTransition, actor_i
     try:
         service = build_service(db)
         row = await service.transition_goal(actor_id, goal_id, payload)
-        return next(item for item in await service.list_goals(actor_id, row.ChildId) if item["id"] == goal_id)
+        item = next(
+            (item for item in await service.list_goals(actor_id, row.ChildId) if item["id"] == goal_id),
+            None,
+        )
+        if item is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        return item
+    except (ManagementForbidden, ManagementNotFound, ManagementConflict) as exc:
+        raise map_domain_error(exc) from None
+
+
+@router.get("/plans", response_model=list[ReadingPlanRead])
+async def list_plans(child_id: UUID = Query(...), actor_id: UUID = Depends(get_current_parent_id), db: AsyncSession = Depends(get_db)):
+    try:
+        return await build_service(db).list_plans(actor_id, child_id)
+    except (ManagementForbidden, ManagementNotFound, ManagementConflict) as exc:
+        raise map_domain_error(exc) from None
+
+
+@router.post("/plans", response_model=ReadingPlanRead, status_code=status.HTTP_201_CREATED)
+async def create_plan(payload: ReadingPlanCreate, actor_id: UUID = Depends(get_current_parent_id), db: AsyncSession = Depends(get_db)):
+    try:
+        service = build_service(db)
+        row = await service.create_plan(actor_id, payload)
+        return await service.plan_dict(row, datetime.now(timezone.utc), actor_id=actor_id)
+    except (ManagementForbidden, ManagementNotFound, ManagementConflict) as exc:
+        raise map_domain_error(exc) from None
+
+
+@router.patch("/plans/{plan_id}", response_model=ReadingPlanRead)
+async def update_plan(plan_id: UUID, payload: ReadingPlanUpdate, actor_id: UUID = Depends(get_current_parent_id), db: AsyncSession = Depends(get_db)):
+    try:
+        service = build_service(db)
+        row = await service.update_plan(actor_id, plan_id, payload)
+        return await service.plan_dict(row, datetime.now(timezone.utc), actor_id=actor_id)
+    except (ManagementForbidden, ManagementNotFound, ManagementConflict) as exc:
+        raise map_domain_error(exc) from None
+
+
+@router.post("/plans/{plan_id}/transition", response_model=ReadingPlanRead)
+async def transition_plan(plan_id: UUID, payload: ReadingPlanTransition, actor_id: UUID = Depends(get_current_parent_id), db: AsyncSession = Depends(get_db)):
+    try:
+        service = build_service(db)
+        row = await service.transition_plan(actor_id, plan_id, payload)
+        return await service.plan_dict(row, datetime.now(timezone.utc), actor_id=actor_id)
     except (ManagementForbidden, ManagementNotFound, ManagementConflict) as exc:
         raise map_domain_error(exc) from None
 
@@ -80,8 +139,17 @@ async def add_collection(book_id: UUID, payload: ChildBookCollectionCreate, acto
     try:
         service = build_service(db)
         await service.add_collection(actor_id, book_id, payload)
-        return next(item for item in await service.list_collections(actor_id, payload.child_id)
-                    if item["book_id"] == book_id and item["collection_type"] == payload.collection_type)
+        item = next(
+            (
+                item
+                for item in await service.list_collections(actor_id, payload.child_id)
+                if item["book_id"] == book_id and item["collection_type"] == payload.collection_type
+            ),
+            None,
+        )
+        if item is None:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        return item
     except (ManagementForbidden, ManagementNotFound, ManagementConflict) as exc:
         raise map_domain_error(exc) from None
 

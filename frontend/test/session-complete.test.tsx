@@ -1,8 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SessionComplete } from "@/components/reading/session-complete";
+import * as comparisonService from "@/lib/api/comparison-service";
 import {
   childFixture,
   TEST_SESSION_ID,
@@ -22,6 +23,7 @@ describe("SessionComplete component", () => {
     render(
       <SessionComplete
         booksHref="/books"
+        bookId={TEST_SESSION_ID}
         child={childFixture}
         sessionId={TEST_SESSION_ID}
         summary={baseSummary}
@@ -31,6 +33,8 @@ describe("SessionComplete component", () => {
     expect(screen.getByText("5 phút")).toBeInTheDocument();
     expect(screen.getByText("2 trang")).toBeInTheDocument();
     expect(screen.getByText("3 từ")).toBeInTheDocument();
+    expect(screen.queryByText(/\d+%/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/đọc thành công/)).not.toBeInTheDocument();
 
     // Spoken words list is collapsed initially
     expect(
@@ -45,7 +49,7 @@ describe("SessionComplete component", () => {
     expect(screen.getByTestId("spoken-words-container")).toBeInTheDocument();
     expect(
       screen.getByRole("heading", {
-        name: "Kết quả nhận diện giọng nói của bé (STT)",
+        name: "Từ bé đã đọc",
       }),
     ).toBeInTheDocument();
     expect(screen.getByText("3 từ nhận diện")).toBeInTheDocument();
@@ -66,6 +70,7 @@ describe("SessionComplete component", () => {
     render(
       <SessionComplete
         booksHref="/books"
+        bookId={TEST_SESSION_ID}
         child={childFixture}
         sessionId={TEST_SESSION_ID}
         summary={{
@@ -91,6 +96,7 @@ describe("SessionComplete component", () => {
     render(
       <SessionComplete
         booksHref="/books"
+        bookId={TEST_SESSION_ID}
         child={childFixture}
         sessionId={TEST_SESSION_ID}
         summary={{
@@ -107,5 +113,194 @@ describe("SessionComplete component", () => {
     expect(
       screen.getByRole("button", { name: /Chưa ghi nhận/i }),
     ).toBeInTheDocument();
+  });
+
+  it("presents self-correction separately from the immutable first-pass score", () => {
+    render(
+      <SessionComplete
+        booksHref="/books"
+        bookId={TEST_SESSION_ID}
+        child={childFixture}
+        sessionId={TEST_SESSION_ID}
+        summary={{
+          ...baseSummary,
+          correct_words: ["đỏ"],
+          mispronounced_words: ["đỏ"],
+          skipped_words: [],
+          score: 50,
+          assessment: {
+            first_pass_correct: 1,
+            first_pass_incorrect: 1,
+            self_corrected_words: 1,
+            unresolved_words: 0,
+            retry_attempts: 3,
+            skipped_after_retry_limit: 0,
+            recognition_uncertain: 0,
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("50%")).toBeInTheDocument();
+    expect(screen.getByText("Bé đã tự sửa đúng")).toBeInTheDocument();
+    expect(
+      screen.getByText(/không thay đổi kết quả lượt đầu/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Đúng 1\/2 từ/)).toBeInTheDocument();
+  });
+
+  it("links a completed reading session to Sentence Shooter with its book", () => {
+    render(
+      <SessionComplete
+        booksHref="/books"
+        bookId="book-id-with-special-chars"
+        startPageId="first"
+        endPageId="last"
+        child={childFixture}
+        sessionId={TEST_SESSION_ID}
+        summary={baseSummary}
+      />,
+    );
+
+    const gameLink = screen.getByRole("link", { name: /Chơi game/i });
+    expect(
+      screen.getByRole("link", { name: "Đọc lại phần này" }),
+    ).toHaveAttribute(
+      "href",
+      "/reading-preparation?bookId=book-id-with-special-chars&pageId=first&endPageId=last",
+    );
+    const href = new URL(
+      gameLink.getAttribute("href") ?? "",
+      "https://viread.test",
+    );
+    expect(href.pathname).toBe("/entertainment/sentence-shooter");
+    expect(href.searchParams.get("book_id")).toBe("book-id-with-special-chars");
+    expect(href.searchParams.get("source")).toBe("reading-completion");
+    expect(href.searchParams.get("reading_session_id")).toBe(TEST_SESSION_ID);
+  });
+
+  it("does not offer the game for an incomplete selected reading range", () => {
+    render(
+      <SessionComplete
+        booksHref="/books"
+        bookId={TEST_SESSION_ID}
+        child={childFixture}
+        sessionId={TEST_SESSION_ID}
+        summary={{
+          ...baseSummary,
+          selected_range_pages: 3,
+          pages_explored: 2,
+        }}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("link", { name: /Chơi game/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders at most one ReadingAssessmentSummary when both completion summary and saved session reports include assessment", async () => {
+    const assessment = {
+      first_pass_correct: 12,
+      first_pass_incorrect: 2,
+      self_corrected_words: 1,
+      unresolved_words: 1,
+      retry_attempts: 2,
+      skipped_after_retry_limit: 0,
+      recognition_uncertain: 0,
+    };
+    const spy = vi
+      .spyOn(comparisonService, "getSessionReports")
+      .mockResolvedValueOnce({
+        session_id: TEST_SESSION_ID,
+        total: 0,
+        assessment,
+        reports: [],
+      });
+
+    try {
+      render(
+        <SessionComplete
+          booksHref="/books"
+          bookId={TEST_SESSION_ID}
+          child={childFixture}
+          sessionId={TEST_SESSION_ID}
+          summary={{
+            ...baseSummary,
+            correct_words: ["mèo", "nhỏ"],
+            mispronounced_words: ["đang"],
+            skipped_words: [],
+            score: 67,
+            assessment,
+          }}
+        />,
+      );
+
+      expect(
+        await screen.findByText("Chưa có báo cáo cho buổi đọc này."),
+      ).toBeInTheDocument();
+      expect(
+        screen.getAllByRole("region", {
+          name: "Kết quả lượt đầu và luyện lại",
+        }),
+      ).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("paginates long spoken word lists and transcripts inside spoken-words-container", async () => {
+    const user = userEvent.setup();
+    const spokenWords = Array.from({ length: 30 }, (_, idx) => `từ-${idx + 1}`);
+    const transcripts = Array.from(
+      { length: 7 },
+      (_, idx) => `Câu bé đọc số ${idx + 1}`,
+    );
+
+    render(
+      <SessionComplete
+        booksHref="/books"
+        bookId={TEST_SESSION_ID}
+        child={childFixture}
+        sessionId={TEST_SESSION_ID}
+        summary={{
+          duration_minutes: 8,
+          pages_explored: 4,
+          practiced_words: 30,
+          spoken_words: spokenWords,
+          transcripts,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /30 từ/i }));
+
+    expect(screen.getByText("từ-1")).toBeInTheDocument();
+    expect(screen.getByText("từ-24")).toBeInTheDocument();
+    expect(screen.queryByText("từ-25")).not.toBeInTheDocument();
+
+    const wordsNav = screen.getByRole("navigation", {
+      name: "Từ bé đã đọc",
+    });
+    await user.click(
+      Array.from(wordsNav.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Tiếp"),
+      )!,
+    );
+    expect(screen.getByText("từ-25")).toBeInTheDocument();
+    expect(screen.getByText("từ-30")).toBeInTheDocument();
+    expect(screen.queryByText("từ-1")).not.toBeInTheDocument();
+
+    expect(screen.getByText(/Câu bé đọc số 5/)).toBeInTheDocument();
+    expect(screen.queryByText(/Câu bé đọc số 6/)).not.toBeInTheDocument();
+    const transcriptsNav = screen.getByRole("navigation", {
+      name: "Câu đã nghe",
+    });
+    await user.click(
+      Array.from(transcriptsNav.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Tiếp"),
+      )!,
+    );
+    expect(screen.getByText(/Câu bé đọc số 6/)).toBeInTheDocument();
+    expect(screen.getByText(/Câu bé đọc số 7/)).toBeInTheDocument();
   });
 });

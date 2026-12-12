@@ -3,8 +3,14 @@ node_modules/
 
 # Next.js generated output
 .next/
+.next-lan/
+.next-e2e/
 out/
 next-env.d.ts
+
+# Local Windows LAN host config & runtime PID/audio caches (machine-specific; example is committed)
+scripts/windows/viread-host.config.json
+.runtime/
 
 # Test and coverage output
 coverage/
@@ -48,8 +54,8 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# Test files
-tests/
+# Tests are source code: keep all test directories visible to Git and exact-search tools.
+# Generated test/coverage artifacts are ignored above (`coverage/`, `playwright-report/`, `test-results/`, `artifacts/`).
 
 # Python virtual environments
 venv/
@@ -79,3 +85,10 @@ frontend/.next/
 # Local OCR language models
 tessdata/
 **/tessdata/
+
+# Graphify is a *local generated* AST/index/cache, never committed source.
+# Keep .graphifyignore, .codex/skills/graphify/SKILL.md, AGENTS.md,
+# .agent-library/, .agents/, .codex/ and skills-lock.json tracked.
+# This ignore rule only affects untracked files; previously tracked cache was
+# removed from the Git index in chore/repository-cleanup-docs.
+graphify-out/

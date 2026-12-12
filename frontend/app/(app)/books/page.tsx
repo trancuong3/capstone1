@@ -1,28 +1,23 @@
 import type { Metadata } from "next";
 
 import { BookLibraryScreen } from "@/components/books/book-library-screen";
-import { AppServicesProvider } from "@/components/providers/app-services-provider";
+import { translateMessage } from "@/lib/i18n/formatter";
+import { getServerI18n } from "@/lib/i18n/server";
+import { viMessages } from "@/messages/vi";
 
-export const metadata: Metadata = {
-  title: "Thư viện sách",
-};
-
-interface BooksPageProps {
-  searchParams: Promise<{
-    childId?: string | string[];
-  }>;
+export async function generateMetadata(): Promise<Metadata> {
+  const { locale, messages } = await getServerI18n();
+  return {
+    title: translateMessage(
+      messages,
+      viMessages,
+      locale,
+      "books.catalog.title",
+    ),
+  };
 }
 
-function firstValue(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
-}
-
-export default async function BooksPage({ searchParams }: BooksPageProps) {
-  const query = await searchParams;
-
-  return (
-    <AppServicesProvider>
-      <BookLibraryScreen requestedChildId={firstValue(query.childId)} />
-    </AppServicesProvider>
-  );
+// Mở thư viện để phụ huynh tìm sách và chọn cuốn phù hợp với hồ sơ bé đang dùng.
+export default function BooksPage() {
+  return <BookLibraryScreen />;
 }

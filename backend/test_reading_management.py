@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from app.schemas.reading_management import (
     ReadingGoalCreate,
     ReadingGoalUpdate,
+    ReadingPlanCreate,
     ReadingReminderCreate,
     ReadingReminderUpdate,
 )
@@ -23,6 +24,7 @@ from app.services.reading_management_service import (
     ReadingManagementService,
     completed_metric,
     goal_cycle_window,
+    plan_week_window,
 )
 
 
@@ -88,7 +90,16 @@ class ReadingManagementTests(unittest.TestCase):
             session("FINISHED", start, now + timedelta(minutes=1)),
         ]
         self.assertEqual(completed_metric(rows, "SESSIONS", now), 2)
-        self.assertEqual(completed_metric(rows, "MINUTES", now), 23)
+        self.assertEqual(completed_metric(rows, "MINUTES", now), 11)
+
+    def test_minutes_do_not_double_count_overlapping_sessions(self):
+        start = datetime(2026, 10, 19, 10, tzinfo=timezone.utc)
+        now = start + timedelta(minutes=20)
+        rows = [
+            session("COMPLETED", start, start + timedelta(minutes=10)),
+            session("FINISHED", start + timedelta(minutes=5), start + timedelta(minutes=15)),
+        ]
+        self.assertEqual(completed_metric(rows, "MINUTES", now), 15)
 
     def test_weekly_goal_window_respects_vietnam_timezone(self):
         goal = SimpleNamespace(
@@ -115,6 +126,21 @@ class ReadingManagementTests(unittest.TestCase):
         self.assertEqual(
             completed_metric([row], "SESSIONS", now, cycle_start, now), 1
         )
+
+    def test_completed_metric_caps_multi_day_idle_sessions_and_handles_naive_timestamps(self):
+        now = datetime(2026, 10, 22, 12, tzinfo=timezone.utc)
+        abandoned = session(
+            "COMPLETED",
+            datetime(2026, 10, 19, 8, 0, tzinfo=timezone.utc),
+            datetime(2026, 10, 22, 10, 0, tzinfo=timezone.utc),
+        )
+        normal_naive = session(
+            "FINISHED",
+            datetime(2026, 10, 20, 9, 0),
+            datetime(2026, 10, 20, 9, 25),
+        )
+        self.assertEqual(completed_metric([abandoned], "MINUTES", now), 90)
+        self.assertEqual(completed_metric([abandoned, normal_naive], "MINUTES", now), 115)
 
     def test_parent_cannot_list_goals_for_child_not_owned_by_them(self):
         service = ReadingManagementService(OwnershipRepository(owned=False))
@@ -145,3 +171,31 @@ class ReadingManagementTests(unittest.TestCase):
             ReadingReminderUpdate(timezone=None)
         with self.assertRaises(ValidationError):
             ReadingGoalUpdate(target_value=None)
+
+    def test_plan_create_rejects_invalid_weekdays_and_date_range(self):
+        values = dict(
+            child_id="00000000-0000-4000-8000-000000000001",
+            title="Đọc sách cùng bé",
+            target_minutes=20,
+            starts_on=date(2026, 11, 1),
+        )
+        with self.assertRaises(ValidationError):
+            ReadingPlanCreate(**values, weekdays=[0, 0])
+        with self.assertRaises(ValidationError):
+            ReadingPlanCreate(**values, weekdays=[7])
+        with self.assertRaises(ValidationError):
+            ReadingPlanCreate(**values, weekdays=[0], ends_on=date(2026, 10, 31))
+
+    def test_plan_week_window_uses_plan_timezone_and_schedule_days(self):
+        plan = SimpleNamespace(
+            Timezone="Asia/Ho_Chi_Minh",
+            StartsOn=date(2026, 11, 1),
+            EndsOn=None,
+            Weekdays=[0, 2, 4],
+        )
+        starts_at, ends_at, scheduled_dates = plan_week_window(
+            plan, datetime(2026, 11, 4, 8, tzinfo=timezone.utc)
+        )
+        self.assertEqual(starts_at, datetime(2026, 11, 1, 17, tzinfo=timezone.utc))
+        self.assertEqual(ends_at, datetime(2026, 11, 8, 17, tzinfo=timezone.utc))
+        self.assertEqual(scheduled_dates, [date(2026, 11, 2), date(2026, 11, 4), date(2026, 11, 6)])

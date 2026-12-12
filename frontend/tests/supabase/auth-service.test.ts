@@ -1,5 +1,6 @@
 import {
   AuthApiError,
+  AuthImplicitGrantRedirectError,
   type AuthChangeEvent,
   type Session,
   type SupabaseClient,
@@ -8,8 +9,13 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { AuthServiceError } from "@/lib/api/auth-service";
-import { createSupabaseAuthService } from "@/lib/supabase/auth-service";
+import {
+  createSupabaseAuthService,
+  resolveDefaultOAuthRedirectUrl,
+  VIREAD_ANDROID_UA_MARKER,
+} from "@/lib/supabase/auth-service";
 
+import * as challenge from "@/lib/supabase/auth-challenge";
 const providerUser: User = {
   id: "10000000-0000-4000-8000-000000000001",
   email: "parent@example.com",
@@ -48,7 +54,7 @@ function createHarness() {
 
   const unsubscribe = vi.fn();
   const maybeSingle = vi.fn().mockResolvedValue({
-    data: { role: "parent" },
+    data: { role: "parent", active: 1 },
     error: null,
   });
   const eq = vi.fn(() => ({ maybeSingle }));
@@ -143,6 +149,72 @@ function createService(harness: ReturnType<typeof createHarness>) {
 }
 
 describe("SupabaseAuthService", () => {
+  it("gửi bằng chứng CAPTCHA khi đăng nhập và dừng trước SDK nếu thử thách bị hủy", async () => {
+    const harness = createHarness();
+    const service = createService(harness);
+    const input = {
+      email: "parent@example.com",
+      password: "test-password-123",
+    };
+    const proof = vi
+      .spyOn(challenge, "passwordCaptchaOptions")
+      .mockResolvedValueOnce({ options: { captchaToken: "login-proof" } })
+      .mockRejectedValueOnce(new Error("cancelled"));
+    try {
+      await service.signIn(input);
+      expect(harness.signInWithPassword).toHaveBeenCalledWith({
+        ...input,
+        options: { captchaToken: "login-proof" },
+      });
+      await expect(service.signIn(input)).rejects.toThrow();
+      expect(harness.signInWithPassword).toHaveBeenCalledTimes(1);
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it("forwards the one-use captcha token for registration and recovery", async () => {
+    const token = vi
+      .spyOn(challenge, "getAuthCaptchaToken")
+      .mockResolvedValueOnce("signup-proof")
+      .mockResolvedValueOnce("reset-proof");
+    try {
+      const harness = createHarness();
+      const service = createService(harness);
+      await service.registerParent({
+        displayName: "Parent",
+        email: "parent@example.com",
+        password: "password123",
+      });
+      await service.requestPasswordReset({ email: "parent@example.com" });
+      expect(harness.signUp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          options: expect.objectContaining({ captchaToken: "signup-proof" }),
+        }),
+      );
+      expect(harness.resetPasswordForEmail).toHaveBeenCalledWith(
+        "parent@example.com",
+        expect.objectContaining({ captchaToken: "reset-proof" }),
+      );
+    } finally {
+      token.mockRestore();
+    }
+  });
+
+  it("nhận ra email recovery hết hạn từ trường details của SDK", async () => {
+    const harness = createHarness();
+    harness.initialize.mockResolvedValue({
+      data: { session: null },
+      error: new AuthImplicitGrantRedirectError("fixture", {
+        error: "access_denied",
+        code: "otp_expired",
+      }),
+    });
+    await expect(createService(harness).initialize()).rejects.toMatchObject({
+      reason: "expired-recovery-context",
+    });
+  });
+
   it("initializes the provider only after listeners can be registered", async () => {
     const harness = createHarness();
 
@@ -169,6 +241,7 @@ describe("SupabaseAuthService", () => {
           display_name: "Nguyen Minh Anh",
           email: "parent@example.com",
           id: "10000000-0000-4000-8000-000000000001",
+          providers: ["email"],
         },
       },
     });
@@ -202,7 +275,7 @@ describe("SupabaseAuthService", () => {
   });
 
   it.each(["email_exists", "user_already_exists"])(
-    "rejects duplicate signup code %s with a safe existing error",
+    "gives duplicate signup %s the same public outcome as pending confirmation",
     async (code) => {
       const harness = createHarness();
       harness.signUp.mockResolvedValue({
@@ -216,9 +289,9 @@ describe("SupabaseAuthService", () => {
           email: "parent@example.com",
           password: "password123",
         }),
-      ).rejects.toMatchObject({
-        reason: "unexpected",
-        message: "The authentication provider could not complete the request.",
+      ).resolves.toEqual({
+        status: "email-confirmation-required",
+        session: null,
       });
       expect(harness.signUp).toHaveBeenCalledOnce();
       expect(harness.updateUser).not.toHaveBeenCalled();
@@ -227,7 +300,7 @@ describe("SupabaseAuthService", () => {
     },
   );
 
-  it("rejects an obfuscated confirmed-account response without mutating the user", async () => {
+  it("handles an obfuscated confirmed-account response without mutating the user", async () => {
     const harness = createHarness();
     const obfuscatedUser: User = { ...providerUser, identities: [] };
     const before = structuredClone(obfuscatedUser);
@@ -242,7 +315,10 @@ describe("SupabaseAuthService", () => {
         email: "parent@example.com",
         password: "password123",
       }),
-    ).rejects.toMatchObject({ reason: "unexpected" });
+    ).resolves.toEqual({
+      status: "email-confirmation-required",
+      session: null,
+    });
     expect(obfuscatedUser).toEqual(before);
     expect(harness.updateUser).not.toHaveBeenCalled();
     expect(harness.from).not.toHaveBeenCalled();
@@ -403,8 +479,37 @@ describe("SupabaseAuthService", () => {
       display_name: "Nguyen Minh Anh",
       email: "parent@example.com",
       id: providerUser.id,
+      providers: ["email"],
     });
   });
+
+  it.each(["google", "facebook"] as const)(
+    "maps the %s account name but ignores provider avatar metadata",
+    async (provider) => {
+      const harness = createHarness();
+      const oauthUser: User = {
+        ...providerUser,
+        app_metadata: { provider, providers: [provider] },
+        user_metadata: {
+          display_name: "Nguyen Minh Anh",
+          full_name: "Nguyen Minh Anh",
+          avatar_url: "https://provider.example/avatar.jpg",
+          picture: "https://provider.example/picture.jpg",
+        },
+      };
+      harness.getUser.mockResolvedValue({
+        data: { user: oauthUser },
+        error: null,
+      });
+
+      await expect(createService(harness).getCurrentUser()).resolves.toEqual({
+        display_name: "Nguyen Minh Anh",
+        email: "parent@example.com",
+        id: providerUser.id,
+        providers: [provider, "email"],
+      });
+    },
+  );
 
   it("returns null when there is no current session or authenticated user", async () => {
     const harness = createHarness();
@@ -430,7 +535,7 @@ describe("SupabaseAuthService", () => {
       "parent",
     );
     expect(harness.from).toHaveBeenCalledWith("profiles");
-    expect(harness.select).toHaveBeenCalledWith("role");
+    expect(harness.select).toHaveBeenCalledWith("role, active");
     expect(harness.eq).toHaveBeenCalledWith("id", providerUser.id);
   });
 
@@ -465,6 +570,25 @@ describe("SupabaseAuthService", () => {
       });
     },
   );
+
+  it("uses RFC 8252 loopback callback with nonce inside ViReadAndroid WebView and web origin on browsers", () => {
+    const webUrl = resolveDefaultOAuthRedirectUrl(
+      "https://192.168.1.4:8443",
+      "Mozilla/5.0 (Linux; Android 16) Chrome/131.0.0.0 Mobile Safari/537.36",
+    );
+    expect(webUrl).toBe("https://192.168.1.4:8443/auth/callback");
+
+    const androidUrl = resolveDefaultOAuthRedirectUrl(
+      "https://192.168.1.4:8443",
+      `Mozilla/5.0 (Linux; Android 16; wv) Mobile Safari/537.36 ${VIREAD_ANDROID_UA_MARKER}1.0`,
+    );
+    const parsed = new URL(androidUrl);
+    expect(parsed.origin).toBe("http://127.0.0.1:3000");
+    expect(parsed.pathname).toBe("/auth/callback");
+    expect(parsed.searchParams.get("viread_nonce") ?? "").toMatch(
+      /^[A-Za-z0-9_-]{16,128}$/,
+    );
+  });
 
   it("sanitizes provider OAuth errors", async () => {
     const harness = createHarness();
@@ -636,6 +760,129 @@ describe("SupabaseAuthService", () => {
       service.resetPassword({ newPassword: "new-password" }),
     ).rejects.toMatchObject({ reason: "invalid-recovery-context" });
     expect(harness.updateUser).not.toHaveBeenCalled();
+  });
+
+  it("changes a password after isolated reauthentication without replacing the active session", async () => {
+    const harness = createHarness();
+    const isolatedSignIn = vi.fn().mockResolvedValue({
+      data: { session: providerSession, user: providerUser },
+      error: null,
+    });
+    const isolatedSignOut = vi.fn().mockResolvedValue({ error: null });
+    const isolatedClient = {
+      auth: {
+        signInWithPassword: isolatedSignIn,
+        signOut: isolatedSignOut,
+      },
+    } as unknown as SupabaseClient;
+    const service = createSupabaseAuthService(harness.client, {
+      getEmailConfirmationRedirectUrl: () =>
+        "https://app.example.com/login?auth_callback=signup",
+      getOAuthRedirectUrl: () => "https://app.example.com/auth/callback",
+      getPasswordResetRedirectUrl: () =>
+        "https://app.example.com/reset-password",
+      createReauthenticationClient: () => isolatedClient,
+    });
+
+    await service.changePassword({
+      currentPassword: "old-password",
+      newPassword: "new-password",
+    });
+
+    expect(isolatedSignIn).toHaveBeenCalledWith({
+      email: "parent@example.com",
+      password: "old-password",
+    });
+    expect(isolatedSignOut).toHaveBeenCalledWith({ scope: "local" });
+    expect(harness.updateUser).toHaveBeenCalledWith({
+      password: "new-password",
+    });
+    expect(harness.signInWithPassword).not.toHaveBeenCalled();
+    expect(harness.signOut).not.toHaveBeenCalled();
+  });
+
+  it("rejects reauthentication when its authenticated user is different", async () => {
+    const harness = createHarness();
+    const otherUser = { ...providerUser, id: "another-user-id" };
+    const isolatedSignIn = vi.fn().mockResolvedValue({
+      data: {
+        session: { ...providerSession, user: otherUser },
+        user: otherUser,
+      },
+      error: null,
+    });
+    const isolatedSignOut = vi.fn().mockResolvedValue({ error: null });
+    const isolatedClient = {
+      auth: { signInWithPassword: isolatedSignIn, signOut: isolatedSignOut },
+    } as unknown as SupabaseClient;
+    const service = createSupabaseAuthService(harness.client, {
+      createReauthenticationClient: () => isolatedClient,
+    });
+
+    await expect(
+      service.changePassword({
+        currentPassword: "old-password",
+        newPassword: "new-password",
+      }),
+    ).rejects.toMatchObject({ reason: "invalid-credentials" });
+
+    expect(harness.updateUser).not.toHaveBeenCalled();
+    expect(isolatedSignOut).toHaveBeenCalledWith({ scope: "local" });
+  });
+
+  it("does not update the password when the active user changes during reauthentication", async () => {
+    const harness = createHarness();
+    harness.getUser
+      .mockResolvedValueOnce({ data: { user: providerUser }, error: null })
+      .mockResolvedValueOnce({
+        data: { user: { ...providerUser, id: "another-user-id" } },
+        error: null,
+      });
+    const isolatedSignIn = vi.fn().mockResolvedValue({
+      data: { session: providerSession, user: providerUser },
+      error: null,
+    });
+    const isolatedSignOut = vi.fn().mockResolvedValue({ error: null });
+    const isolatedClient = {
+      auth: { signInWithPassword: isolatedSignIn, signOut: isolatedSignOut },
+    } as unknown as SupabaseClient;
+    const service = createSupabaseAuthService(harness.client, {
+      createReauthenticationClient: () => isolatedClient,
+    });
+
+    await expect(
+      service.changePassword({
+        currentPassword: "old-password",
+        newPassword: "new-password",
+      }),
+    ).rejects.toMatchObject({ reason: "unexpected" });
+
+    expect(harness.updateUser).not.toHaveBeenCalled();
+  });
+
+  it("handles wrong current credentials without signing out of the active session", async () => {
+    const harness = createHarness();
+    const isolatedSignIn = vi.fn().mockResolvedValue({
+      data: { session: null, user: null },
+      error: authError("invalid_credentials"),
+    });
+    const isolatedSignOut = vi.fn().mockResolvedValue({ error: null });
+    const isolatedClient = {
+      auth: { signInWithPassword: isolatedSignIn, signOut: isolatedSignOut },
+    } as unknown as SupabaseClient;
+    const service = createSupabaseAuthService(harness.client, {
+      createReauthenticationClient: () => isolatedClient,
+    });
+
+    await expect(
+      service.changePassword({
+        currentPassword: "wrong-password",
+        newPassword: "new-password",
+      }),
+    ).rejects.toMatchObject({ reason: "invalid-credentials" });
+
+    expect(harness.updateUser).not.toHaveBeenCalled();
+    expect(harness.signOut).not.toHaveBeenCalled();
   });
 
   it("uses local sign-out scope", async () => {

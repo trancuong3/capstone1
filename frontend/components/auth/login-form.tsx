@@ -1,9 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
@@ -13,25 +14,52 @@ import { TextField } from "@/components/common/text-field";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useHydrated } from "@/hooks/use-hydrated";
+import { useI18n } from "@/hooks/use-i18n";
 import { AuthServiceError, type OAuthProvider } from "@/lib/api/auth-service";
+import {
+  AUTH_NEXT_COOKIE,
+  isSafeRelativeNextCandidate,
+  sanitizeNextPath,
+} from "@/lib/auth/route-policy";
 import type { AuthMockScenario, LoginRequest } from "@/types/auth";
-
-const loginSchema = z.object({
-  email: z
-    .string()
-    .trim()
-    .min(1, "Ba mẹ vui lòng nhập email.")
-    .email("Email chưa đúng định dạng."),
-  password: z.string().min(8, "Mật khẩu cần có ít nhất 8 ký tự."),
-});
 
 interface LoginFormProps {
   isAuthCallback?: boolean;
+  nextPath?: string | null;
   scenario: AuthMockScenario;
   oauthError?: "email_required" | "oauth_failed" | null;
 }
 
-type Notice = { tone: "error"; message: string } | null;
+/** Ghi đường dẫn nội bộ hợp lệ để tiếp tục trang đang mở sau vòng chuyển hướng OAuth. */
+function setOAuthNextCookie(nextPath: string | null | undefined) {
+  if (typeof document === "undefined") return;
+  const safeNext = isSafeRelativeNextCandidate(nextPath);
+  const secure =
+    typeof window !== "undefined" && window.location.protocol === "https:"
+      ? "; Secure"
+      : "";
+  if (!safeNext) {
+    document.cookie = `${AUTH_NEXT_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
+    return;
+  }
+  document.cookie = `${AUTH_NEXT_COOKIE}=${encodeURIComponent(safeNext)}; Path=/; Max-Age=600; SameSite=Lax${secure}`;
+}
+
+function clearOAuthNextCookie() {
+  if (typeof document === "undefined") return;
+  const secure =
+    typeof window !== "undefined" && window.location.protocol === "https:"
+      ? "; Secure"
+      : "";
+  document.cookie = `${AUTH_NEXT_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
+}
+
+type LoginNoticeKind =
+  | "email_required"
+  | "oauth_failed"
+  | "invalid_credentials"
+  | "safe_error"
+  | "oauth_start_failed";
 
 function GoogleMark() {
   return (
@@ -67,11 +95,14 @@ function FacebookMark() {
   );
 }
 
+/** Điều phối đăng nhập bằng mật khẩu, đăng nhập mạng xã hội và phản hồi lỗi trên cùng biểu mẫu. */
 export function LoginForm({
   isAuthCallback = false,
+  nextPath = null,
   oauthError = null,
   scenario,
 }: LoginFormProps) {
+  const { locale, t } = useI18n();
   const authService = useAuthService();
   const authRuntime = useAuthRuntime();
   const isHydrated = useHydrated();
@@ -79,43 +110,35 @@ export function LoginForm({
   const [socialLoading, setSocialLoading] = useState<OAuthProvider | null>(
     null,
   );
-  const [notice, setNotice] = useState<Notice>(() => {
-    if (oauthError === "email_required") {
-      return {
-        tone: "error",
-        message:
-          "Facebook không cung cấp email cho tài khoản này. Hãy cấp quyền email trong Facebook hoặc đăng nhập bằng Google/email và mật khẩu.",
-      };
-    }
-
-    if (oauthError === "oauth_failed") {
-      return {
-        tone: "error",
-        message:
-          "Không thể hoàn tất đăng nhập xã hội. Nếu dùng Facebook, hãy kiểm tra quyền email của ứng dụng Facebook rồi thử lại.",
-      };
-    }
-
-    if (scenario === "invalid-credentials") {
-      return {
-        tone: "error",
-        message: "Email hoặc mật khẩu chưa đúng. Ba mẹ thử lại nhé.",
-      };
-    }
-
-    if (scenario === "safe-error") {
-      return {
-        tone: "error",
-        message: "Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.",
-      };
-    }
-
+  const [showPassword, setShowPassword] = useState(false);
+  const [noticeKind, setNoticeKind] = useState<LoginNoticeKind | null>(() => {
+    if (oauthError === "email_required") return "email_required";
+    if (oauthError === "oauth_failed") return "oauth_failed";
+    if (scenario === "invalid-credentials") return "invalid_credentials";
+    if (scenario === "safe-error") return "safe_error";
     return null;
   });
+
+  const loginSchema = useMemo(
+    () =>
+      z.object({
+        email: z
+          .string()
+          .trim()
+          .min(1, t("validation.parentEmailRequired"))
+          .email(t("validation.emailInvalidShort")),
+        password: z
+          .string()
+          .min(8, t("validation.passwordMinLengthShort", { min: 8 })),
+      }),
+    [t],
+  );
+
   const {
     formState: { errors, isSubmitting },
     handleSubmit,
     register,
+    trigger,
   } = useForm<LoginRequest>({
     defaultValues: {
       email: "",
@@ -123,12 +146,31 @@ export function LoginForm({
     },
     resolver: zodResolver(loginSchema),
   });
+  const prevLocaleRef = useRef(locale);
+  const errorsRef = useRef(errors);
+
+  useEffect(() => {
+    errorsRef.current = errors;
+  }, [errors]);
+
+  useEffect(() => {
+    if (prevLocaleRef.current === locale) {
+      return;
+    }
+    prevLocaleRef.current = locale;
+    const activeFields = Object.keys(errorsRef.current) as Array<
+      keyof LoginRequest
+    >;
+    if (activeFields.length > 0) {
+      void trigger(activeFields);
+    }
+  }, [locale, trigger]);
   const isCompletingCallback =
     isAuthCallback &&
     authRuntime.mode === "supabase" &&
     authRuntime.status === "ready" &&
     Boolean(authRuntime.session) &&
-    notice === null &&
+    noticeKind === null &&
     !isSubmitting;
 
   const clearSessionQuietly = useCallback(async () => {
@@ -139,15 +181,18 @@ export function LoginForm({
     }
   }, [authService]);
 
+  /** Đọc vai trò thực tế rồi chọn trang đích được phép cho tài khoản đã đăng nhập. */
   const routeAuthenticatedUser = useCallback(async () => {
     const role = await authService.getCurrentRole();
     if (!role) {
       throw new Error("The signed-in account has no application role.");
     }
 
-    replace(role === "admin" ? "/admin/books" : "/dashboard");
+    clearOAuthNextCookie();
+    // Đường dẫn next phải ở trong ứng dụng và thuộc khu vực được phép của vai trò vừa xác nhận.
+    replace(sanitizeNextPath(nextPath, role));
     refresh();
-  }, [authService, refresh, replace]);
+  }, [authService, nextPath, refresh, replace]);
 
   useEffect(() => {
     if (
@@ -164,10 +209,7 @@ export function LoginForm({
 
     void routeAuthenticatedUser().catch(async () => {
       if (isActive) {
-        setNotice({
-          tone: "error",
-          message: "Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.",
-        });
+        setNoticeKind("safe_error");
       }
       await clearSessionQuietly();
     });
@@ -185,25 +227,28 @@ export function LoginForm({
     routeAuthenticatedUser,
   ]);
 
+  /** Lưu trang cần quay lại rồi giao quá trình đăng nhập Google/Facebook cho Supabase. */
   const handleSocialSignIn = async (provider: OAuthProvider) => {
-    setNotice(null);
+    setNoticeKind(null);
     setSocialLoading(provider);
+    setOAuthNextCookie(nextPath);
 
     try {
       await authService.signInWithOAuth(provider);
       setSocialLoading(null);
     } catch {
+      clearOAuthNextCookie();
       setSocialLoading(null);
-      setNotice({
-        tone: "error",
-        message:
-          "Không thể bắt đầu đăng nhập xã hội. Ba mẹ vui lòng kiểm tra cấu hình hoặc thử lại sau.",
-      });
+      setNoticeKind("oauth_start_failed");
     }
   };
 
+  /**
+   * Xác thực thông tin đăng nhập trước khi điều hướng theo quyền.
+   * Nếu bước kiểm tra sau đăng nhập thất bại, dọn phiên vừa mở để tránh trạng thái nửa chừng.
+   */
   const onSubmit = handleSubmit(async (values) => {
-    setNotice(null);
+    setNoticeKind(null);
     let hasAuthenticated = false;
 
     try {
@@ -219,44 +264,74 @@ export function LoginForm({
         error instanceof AuthServiceError &&
         error.reason === "invalid-credentials"
       ) {
-        setNotice({
-          tone: "error",
-          message: "Email hoặc mật khẩu chưa đúng. Ba mẹ thử lại nhé.",
-        });
+        setNoticeKind("invalid_credentials");
         return;
       }
 
-      setNotice({
-        tone: "error",
-        message: "Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.",
-      });
+      setNoticeKind("safe_error");
     }
   });
 
+  const noticeMessage =
+    noticeKind === "email_required"
+      ? t("auth.login.errors.facebookEmailRequired")
+      : noticeKind === "oauth_failed"
+        ? t("auth.login.errors.oauthFailed")
+        : noticeKind === "invalid_credentials"
+          ? t("auth.login.errors.invalidCredentials")
+          : noticeKind === "oauth_start_failed"
+            ? t("auth.login.errors.oauthStartFailed")
+            : noticeKind === "safe_error"
+              ? t("auth.errors.generic")
+              : null;
+
   return (
     <form
-      className="flex w-full flex-col gap-4 sm:gap-6"
+      className="flex w-full flex-col gap-5 sm:gap-4"
       noValidate
       onSubmit={onSubmit}
     >
-      {notice ? (
-        <StatusMessage tone={notice.tone}>{notice.message}</StatusMessage>
+      {noticeMessage ? (
+        <StatusMessage tone="error">{noticeMessage}</StatusMessage>
       ) : null}
       <TextField
         autoComplete="email"
         error={errors.email?.message}
-        label="Email của ba mẹ"
+        label={t("auth.fields.parentEmail")}
         type="email"
         {...register("email")}
       />
       <TextField
         autoComplete="current-password"
+        endAdornment={
+          <button
+            aria-label={
+              showPassword
+                ? t("auth.passwordToggle.hide")
+                : t("auth.passwordToggle.show")
+            }
+            aria-pressed={showPassword}
+            className="-me-1 inline-flex size-11 items-center justify-center rounded-control text-muted hover:bg-canvas hover:text-ink focus-visible:outline-2 focus-visible:outline-primary"
+            onClick={() => setShowPassword((prev) => !prev)}
+            type="button"
+          >
+            {showPassword ? (
+              <EyeOff aria-hidden="true" className="size-5" />
+            ) : (
+              <Eye aria-hidden="true" className="size-5" />
+            )}
+          </button>
+        }
         error={errors.password?.message}
-        label="Mật khẩu"
-        placeholder="••••••••••••"
-        type="password"
+        label={t("auth.fields.password")}
+        type={showPassword ? "text" : "password"}
         {...register("password")}
       />
+      <div className="flex justify-end pt-1.5 sm:pt-0">
+        <Link href="/forgot-password" className="account-forgot">
+          {t("auth.login.forgotPassword")}
+        </Link>
+      </div>
       <Button
         disabled={
           !isHydrated ||
@@ -267,12 +342,14 @@ export function LoginForm({
         isLoading={isSubmitting || isCompletingCallback}
         type="submit"
       >
-        {isSubmitting || isCompletingCallback ? "Đang đăng nhập…" : "Đăng nhập"}
+        {isSubmitting || isCompletingCallback
+          ? t("auth.login.submitting")
+          : t("auth.login.submit")}
         {!isSubmitting && !isCompletingCallback ? (
-          <ArrowRight aria-hidden="true" className="size-5" />
+          <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
         ) : null}
       </Button>
-      <div className="flex flex-col gap-3">
+      <div className="account-providers grid gap-3">
         <div className="relative py-2">
           <div
             className="absolute inset-0 flex items-center"
@@ -281,13 +358,13 @@ export function LoginForm({
             <span className="w-full border-t border-border" />
           </div>
           <div className="relative flex justify-center">
-            <span className="bg-white px-3 text-sm font-semibold text-muted">
-              Hoặc tiếp tục với
+            <span className="bg-canvas px-3 text-sm font-semibold text-muted sm:bg-white">
+              {t("auth.login.orContinueWith")}
             </span>
           </div>
         </div>
         <Button
-          className="border border-border bg-white text-ink hover:bg-sky"
+          className="border border-border"
           disabled={
             !isHydrated ||
             authRuntime.status === "initializing" ||
@@ -301,10 +378,10 @@ export function LoginForm({
           variant="quiet"
         >
           {socialLoading !== "google" ? <GoogleMark /> : null}
-          Tiếp tục với Google
+          {t("auth.login.continueWithGoogle")}
         </Button>
         <Button
-          className="border border-border bg-white text-ink hover:bg-sky"
+          className="border border-border"
           disabled={
             !isHydrated ||
             authRuntime.status === "initializing" ||
@@ -318,15 +395,18 @@ export function LoginForm({
           variant="quiet"
         >
           {socialLoading !== "facebook" ? <FacebookMark /> : null}
-          Tiếp tục với Facebook
+          {t("auth.login.continueWithFacebook")}
         </Button>
       </div>
-      <ButtonLink href="/forgot-password" variant="quiet">
-        Quên mật khẩu?
-      </ButtonLink>
-      <ButtonLink href="/register" variant="secondary">
-        <span className="sm:hidden">Đăng ký tài khoản</span>
-        <span className="hidden sm:inline">Chưa có tài khoản? Đăng ký</span>
+      <ButtonLink
+        href="/register"
+        variant="quiet"
+        className="account-signup border border-border sm:border-0"
+      >
+        <span className="sm:hidden">{t("auth.login.signupMobile")}</span>
+        <span className="hidden sm:inline">
+          {t("auth.login.signupDesktop")}
+        </span>
       </ButtonLink>
     </form>
   );

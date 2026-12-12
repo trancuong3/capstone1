@@ -1,136 +1,186 @@
-"use client";
+﻿"use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { createSpeechService } from "@/lib/api/speech-service";
+import { createVoiceStudioService } from "@/lib/api/voice-studio-service";
+import type { SupportedPhonicsLessonPlan } from "@/lib/reading/phonics-lesson";
+import { requiresDeviceTeacherVoice } from "@/lib/reading/device-teacher-voice";
+import { subscribeVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
+import { subscribeSpeechPreferences } from "@/lib/reading/speech-preferences";
+import {
+  TtsPlayback,
+  type PhonicsPlayOptions,
+  type PlaybackState,
+  type SpeechPlayOptions,
+  type TtsPlaybackCacheContext,
+  type WordTimedPlayOptions,
+} from "@/lib/reading/tts-playback";
 
-export interface SpeechPlayOptions {
-  onPlay?: (duration: number) => void;
-  onTimeUpdate?: (currentTime: number, duration: number) => void;
-  onEnded?: () => void;
-}
+export type {
+  PhonicsPlayOptions,
+  SpeechPlayOptions,
+  TtsPlaybackCacheContext,
+  WordTimedPlayOptions,
+};
 
 export interface SpeechPlayer {
   readonly isPlaying: boolean;
+  readonly isPaused: boolean;
+  readonly state: PlaybackState;
+  readonly fallbackNotice: string | null;
+  setCacheContext?: (context: TtsPlaybackCacheContext | null) => void;
   play(text: string, options?: SpeechPlayOptions): Promise<void>;
+  prefetch?(
+    text: string,
+    options?: {
+      readonly coaching?: boolean;
+      readonly wordSample?: boolean;
+      readonly words?: readonly string[];
+      readonly speedScale?: number;
+      readonly bypassSessionLock?: boolean;
+      readonly cacheScope?: SpeechPlayOptions["cacheScope"];
+      readonly ephemeral?: boolean;
+      readonly deviceWasmOnly?: boolean;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<void>;
+  playPhonicsLesson(
+    lesson: SupportedPhonicsLessonPlan,
+    options?: PhonicsPlayOptions,
+  ): Promise<void>;
+  prefetchPhonics?(
+    lesson: SupportedPhonicsLessonPlan,
+    options?: PhonicsPlayOptions,
+  ): Promise<void>;
+  playWithWordTimings(
+    words: readonly string[],
+    options: WordTimedPlayOptions,
+    fallback?: () => Promise<void>,
+  ): Promise<void>;
+  pause(): void;
+  resume(): Promise<void>;
   stop(): void;
 }
 
-/** Plays server-generated speech with high-precision time tracking and releases its temporary object URL. */
 export function useSpeechPlayer(): SpeechPlayer {
-  const speechService = useMemo(() => createSpeechService(), []);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const objectUrlRef = useRef<string | null>(null);
-  const animFrameRef = useRef<number | null>(null);
-  const mountedRef = useRef(false);
-  const [isPlaying, setIsPlaying] = useState(false);
-
-  const stop = useCallback(() => {
-    if (animFrameRef.current !== null) {
-      cancelAnimationFrame(animFrameRef.current);
-      animFrameRef.current = null;
-    }
-    const audio = audioRef.current;
-    audioRef.current = null;
-    if (audio) {
-      audio.onended = null;
-      audio.onerror = null;
-      audio.ontimeupdate = null;
-      audio.onloadedmetadata = null;
-      audio.pause();
-      audio.src = "";
-    }
-
-    const objectUrl = objectUrlRef.current;
-    objectUrlRef.current = null;
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    if (mountedRef.current) setIsPlaying(false);
-  }, []);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      stop();
-    };
-  }, [stop]);
-
-  const play = useCallback(
-    async (text: string, options?: SpeechPlayOptions) => {
-      if (!mountedRef.current) return;
-
-      stop();
-      const source = await speechService.synthesize(text);
-      if (!mountedRef.current) return;
-
-      const objectUrl = URL.createObjectURL(source);
-      const audio = new Audio(objectUrl);
-      objectUrlRef.current = objectUrl;
-      audioRef.current = audio;
-
-      const handleEnded = () => {
-        if (animFrameRef.current !== null) {
-          cancelAnimationFrame(animFrameRef.current);
-          animFrameRef.current = null;
-        }
-        options?.onEnded?.();
-        stop();
-      };
-
-      audio.onended = handleEnded;
-      audio.onerror = handleEnded;
-
-      const startProgressLoop = () => {
-        const update = () => {
-          const currentAudio = audioRef.current;
-          if (!currentAudio || currentAudio.paused || currentAudio.ended) {
-            return;
-          }
-          const cur = currentAudio.currentTime;
-          const dur = currentAudio.duration;
-          if (dur && !isNaN(dur) && dur > 0) {
-            options?.onTimeUpdate?.(cur, dur);
-          }
-          animFrameRef.current = requestAnimationFrame(update);
-        };
-        animFrameRef.current = requestAnimationFrame(update);
-      };
-
-      audio.onloadedmetadata = () => {
-        const dur = audio.duration;
-        if (dur && !isNaN(dur) && dur > 0) {
-          options?.onPlay?.(dur);
-        }
-      };
-
-      audio.ontimeupdate = () => {
-        const cur = audio.currentTime;
-        const dur = audio.duration;
-        if (dur && !isNaN(dur) && dur > 0) {
-          options?.onTimeUpdate?.(cur, dur);
-        }
-      };
-
-      setIsPlaying(true);
-
-      try {
-        await audio.play();
-        if (!mountedRef.current) return;
-
-        const dur = audio.duration;
-        if (dur && !isNaN(dur) && dur > 0) {
-          options?.onPlay?.(dur);
-        }
-        if (options?.onTimeUpdate) {
-          startProgressLoop();
-        }
-      } catch (error) {
-        if (mountedRef.current) stop();
-        throw error;
-      }
-    },
-    [speechService, stop],
+  const mounted = useRef(false);
+  const player = useMemo(
+    () =>
+      new TtsPlayback(
+        createSpeechService(),
+        createVoiceStudioService(),
+        requiresDeviceTeacherVoice,
+      ),
+    [],
   );
-
-  return { isPlaying, play, stop };
+  const state = useSyncExternalStore(
+    player.subscribe,
+    player.getState,
+    () => "idle" as PlaybackState,
+  );
+  const fallbackNotice = useSyncExternalStore(
+    player.subscribe,
+    player.getFallbackNotice,
+    () => null,
+  );
+  const actions = useMemo(
+    () => ({
+      play: (text: string, options?: SpeechPlayOptions) =>
+        mounted.current
+          ? player.play(text, options)
+          : Promise.reject(
+              new DOMException("Audio player is not ready", "AbortError"),
+            ),
+      prefetch: (
+        text: string,
+        options?: {
+          readonly coaching?: boolean;
+          readonly wordSample?: boolean;
+          readonly words?: readonly string[];
+          readonly speedScale?: number;
+          readonly bypassSessionLock?: boolean;
+          readonly cacheScope?: SpeechPlayOptions["cacheScope"];
+          readonly ephemeral?: boolean;
+          readonly deviceWasmOnly?: boolean;
+          readonly signal?: AbortSignal;
+        },
+      ) =>
+        mounted.current ? player.prefetch(text, options) : Promise.resolve(),
+      playPhonicsLesson: (
+        lesson: SupportedPhonicsLessonPlan,
+        options?: PhonicsPlayOptions,
+      ) =>
+        mounted.current
+          ? player.playPhonicsLesson(lesson, options)
+          : Promise.reject(
+              new DOMException("Audio player is not ready", "AbortError"),
+            ),
+      prefetchPhonics: (
+        lesson: SupportedPhonicsLessonPlan,
+        options?: PhonicsPlayOptions,
+      ) =>
+        mounted.current
+          ? player.prefetchPhonics(lesson, options)
+          : Promise.resolve(),
+      playWithWordTimings: (
+        words: readonly string[],
+        options: WordTimedPlayOptions,
+        fallback?: () => Promise<void>,
+      ) =>
+        mounted.current
+          ? player.playWithWordTimings(words, options, fallback)
+          : Promise.reject(
+              new DOMException("Audio player is not ready", "AbortError"),
+            ),
+      setCacheContext: player.setCacheContext,
+    }),
+    [player],
+  );
+  useEffect(() => {
+    mounted.current = true;
+    const warmDeviceVoice = () => {
+      if (typeof Worker !== "function") return;
+      void import("@/lib/reading/voice-preloader")
+        .then(({ warmWasmTtsIfNeeded }) => {
+          if (mounted.current) return warmWasmTtsIfNeeded();
+        })
+        .catch(() => undefined);
+    };
+    const onPreferencesChange = () => {
+      player.handlePreferencesChange();
+      warmDeviceVoice();
+    };
+    warmDeviceVoice();
+    const unsubSpeech = subscribeSpeechPreferences(onPreferencesChange);
+    const unsubPolicy = subscribeVoicePolicyPreferences(onPreferencesChange);
+    const onAndroidBackground = () => {
+      player.stop();
+    };
+    document.addEventListener("viread:android-background", onAndroidBackground);
+    window.addEventListener("online", warmDeviceVoice);
+    return () => {
+      mounted.current = false;
+      document.removeEventListener(
+        "viread:android-background",
+        onAndroidBackground,
+      );
+      window.removeEventListener("online", warmDeviceVoice);
+      unsubSpeech();
+      unsubPolicy();
+      player.dispose();
+    };
+  }, [player]);
+  return useMemo(
+    () => ({
+      ...actions,
+      state,
+      fallbackNotice,
+      isPlaying: ["loading", "playing", "paused", "fallback"].includes(state),
+      isPaused: state === "paused",
+      pause: player.pause,
+      resume: player.resume,
+      stop: player.stop,
+    }),
+    [actions, state, fallbackNotice, player],
+  );
 }

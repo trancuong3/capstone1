@@ -6,6 +6,8 @@ from sqlalchemy.sql import func
 from app.database.session import Base
 
 
+# Hồ sơ ứng dụng gắn với tài khoản Supabase Auth qua cùng ID.
+# Role xác định khu vực parent/admin; Active quyết định hồ sơ còn được truy cập hay không.
 class Profile(Base):
     __tablename__ = "profiles"
 
@@ -13,12 +15,15 @@ class Profile(Base):
     Role = Column("role", String, nullable=False)
     DisplayName = Column("displayname", String)
     ContactPhone = Column("contact_phone", String, nullable=True)
+    AvatarPath = Column("avatar_path", String, nullable=True)
     CreatedAt = Column("createdat", DateTime(timezone=True), server_default=func.now(), nullable=False)
     Active = Column("active", SmallInteger, nullable=False, server_default=text("1"))
 
     children = relationship("ChildProfile", back_populates="parent", cascade="all, delete-orphan")
 
 
+# Hồ sơ học tập của trẻ thuộc một phụ huynh qua ParentId.
+# Các API học và karaoke kiểm tra quan hệ sở hữu này trước khi trả hoặc ghi dữ liệu.
 class ChildProfile(Base):
     __tablename__ = "childprofiles"
 
@@ -27,6 +32,7 @@ class ChildProfile(Base):
     Alias = Column("alias", String, nullable=False)
     Grade = Column("grade", SmallInteger, nullable=False)
     Settings = Column("settings", JSONB, server_default=text("'{}'::jsonb"), nullable=False)
+    AvatarPath = Column("avatar_path", String, nullable=True)
     CreatedAt = Column("createdat", DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     parent = relationship("Profile", back_populates="children")

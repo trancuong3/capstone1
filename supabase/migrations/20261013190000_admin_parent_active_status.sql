@@ -2,6 +2,7 @@
 -- Existing active=0 rows remain inactive; only NULL values are backfilled.
 begin;
 
+-- Trạng thái Active dùng để khóa/mở hồ sơ; giữ nguyên các bản ghi đã bị khóa từ trước.
 alter table public.profiles
   add column if not exists active smallint not null default 1;
 

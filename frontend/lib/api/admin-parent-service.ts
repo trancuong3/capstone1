@@ -30,7 +30,10 @@ export interface AdminParentService {
     signal?: AbortSignal,
   ): Promise<AdminParentDetailDTO>;
   create(input: AdminParentCreateInput): Promise<AdminParentDetailDTO>;
-  update(parentId: string, input: AdminParentUpdateInput): Promise<AdminParentDetailDTO>;
+  update(
+    parentId: string,
+    input: AdminParentUpdateInput,
+  ): Promise<AdminParentDetailDTO>;
   deactivate(parentId: string): Promise<{ id: string; active: 0 }>;
 }
 
@@ -75,7 +78,7 @@ const parentDetailResponseSchema = z.object({
   ]),
 });
 
-
+/** Adapter danh bạ, lời mời và khóa tài khoản phụ huynh; API xác nhận quyền admin trước mọi thao tác. */
 export function createAdminParentService(): AdminParentService {
   return {
     list: (query) =>

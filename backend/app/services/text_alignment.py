@@ -2,11 +2,25 @@
 import re
 import unicodedata
 
+_NUMERAL_TO_VIET_WORD: dict[str, str] = {
+    "0": "không",
+    "1": "một",
+    "2": "hai",
+    "3": "ba",
+    "4": "bốn",
+    "5": "năm",
+    "6": "sáu",
+    "7": "bảy",
+    "8": "tám",
+    "9": "chín",
+    "10": "mười",
+}
+
 
 def normalize_text(text: str) -> list[str]:
     text = unicodedata.normalize("NFC", text).lower()
-    text = re.sub(r"[^\w\s]", "", text)
-    return text.split()
+    text = re.sub(r"[^\w\s]", " ", text.replace("_", " "))
+    return [_NUMERAL_TO_VIET_WORD.get(tok, tok) for tok in text.split()]
 
 
 def align_text(reference_text: str, transcript: str) -> dict:
@@ -105,18 +119,26 @@ def detect_repeated_words(alignment):
 
     for i, item in enumerate(alignment):
         if item["status"] != "INSERT":
-            continue    
+            continue
 
         word = item.get("spoken_word")
         if not word:
             continue
 
-        previous = alignment[i - 1] if i > 0 else None
-        next_item = (
-            alignment[i + 1]
-            if i + 1 < len(alignment)
-            else None
-        )
+        # Walk across contiguous INSERT runs so triple/stutter repeats
+        # (e.g. "mèo mèo mèo") resolve to their anchored book word.
+        left_idx = i - 1
+        while left_idx >= 0 and alignment[left_idx].get("status") == "INSERT":
+            left_idx -= 1
+        previous = alignment[left_idx] if left_idx >= 0 else None
+
+        right_idx = i + 1
+        while (
+            right_idx < len(alignment)
+            and alignment[right_idx].get("status") == "INSERT"
+        ):
+            right_idx += 1
+        next_item = alignment[right_idx] if right_idx < len(alignment) else None
 
         matched_item = None
 
@@ -147,10 +169,11 @@ def detect_repeated_words(alignment):
             item["word"] for item in repeated_items
         ],
         "repeated_items": repeated_items,
-        "repeated_book_indices": list({
+        "repeated_book_indices": list(dict.fromkeys(
             item["book_index"] for item in repeated_items
-        }),
+        )),
     }
+
 
 def detect_hesitations(words, threshold=2.0):
     hesitations = []
@@ -160,9 +183,22 @@ def detect_hesitations(words, threshold=2.0):
 
     words = sorted(words, key=lambda word: word["start"])
 
-    for i in range(1, len(words)):
-        current = words[i - 1]
-        next_word = words[i]
+    # Align indices against the normalized token stream used by align_text()
+    # so punctuation-only entries or hyphenated multi-token words do not drift.
+    normalized_entries = []
+    token_cursor = 0
+    for word in words:
+        tokens = normalize_text(str(word.get("text", "")))
+        if not tokens:
+            continue
+        first_idx = token_cursor
+        last_idx = token_cursor + len(tokens) - 1
+        token_cursor += len(tokens)
+        normalized_entries.append((word, first_idx, last_idx))
+
+    for i in range(1, len(normalized_entries)):
+        current, _, current_last_idx = normalized_entries[i - 1]
+        next_word, next_first_idx, _ = normalized_entries[i]
 
         pause = next_word["start"] - current["end"]
 
@@ -173,8 +209,8 @@ def detect_hesitations(words, threshold=2.0):
             hesitations.append({
                 "after_word": current["text"],
                 "before_word": next_word["text"],
-                "after_spoken_index": i - 1,
-                "before_spoken_index": i,
+                "after_spoken_index": current_last_idx,
+                "before_spoken_index": next_first_idx,
                 "pause": round(pause, 2),
             })
 
@@ -188,7 +224,20 @@ def summarize_hesitations(hesitations):
     )
 
 
-def summarize_alignment(alignment, words=None, threshold=2.0):
+def _sentence_start_indices(reference_text: str) -> set[int]:
+    text = unicodedata.normalize("NFC", reference_text).lower()
+    # Follow normalize_text's word boundaries while retaining terminal punctuation.
+    tokens = list(re.finditer(r"[^\W_]+", text))
+    return {
+        index
+        for index, (previous, current) in enumerate(zip(tokens, tokens[1:]), start=1)
+        if re.search(r"[.!?…][\"”’')\]]*\s*$", text[previous.end():current.start()])
+    }
+
+
+def summarize_alignment(
+    alignment, words=None, threshold=2.0, *, reference_text: str | None = None,
+):
     missing_words = []
     extra_words = []
     substitutions = []
@@ -203,6 +252,9 @@ def summarize_alignment(alignment, words=None, threshold=2.0):
         and item["book_index"] is not None
     }
 
+    spoken_to_book.update({
+        item["spoken_index"]: item["book_index"] for item in repeated_result["repeated_items"]
+    })
     for item in alignment:
         if item["status"] == "DELETE":
             missing_words.append(item["book_word"])
@@ -228,6 +280,13 @@ def summarize_alignment(alignment, words=None, threshold=2.0):
             item["before_spoken_index"]
         )
 
+    if hesitations and reference_text:
+        sentence_starts = _sentence_start_indices(reference_text)
+        hesitations = [
+            item for item in hesitations
+            if item["before_book_index"] not in sentence_starts
+        ]
+
     return {
         "missing_words": missing_words,
         "extra_words": extra_words,
@@ -244,3 +303,19 @@ def summarize_alignment(alignment, words=None, threshold=2.0):
             if words else None
         ),
     }
+
+
+def align_text_with_regional_profile(
+    reference_text: str,
+    transcript: str,
+    phonetic_profile: str = "STRICT_SGK",
+) -> dict:
+    """Non-breaking dual-score alignment helper preserving strict SGK & regional scores."""
+    from app.services.regional_phonetics_service import evaluate_dual_score_alignment
+
+    evaluated = evaluate_dual_score_alignment(
+        reference_text,
+        transcript,
+        phonetic_profile,  # type: ignore[arg-type]
+    )
+    return evaluated.model_dump()

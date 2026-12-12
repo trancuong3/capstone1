@@ -1,211 +1,212 @@
+import { z } from "zod";
+
+import { requestApi, type RequestApiOptions } from "@/lib/api/api-client";
+import { isAbortOrTimeoutError } from "@/lib/api/cold-start-retry";
+import { ServiceError } from "@/lib/api/service-error";
+import { clearUserCache } from "@/lib/cache/user-query-cache";
+import { translateRuntime } from "@/lib/i18n/runtime";
+import { createBrowserSupabaseClient } from "@/lib/supabase/client";
+import type { ChildProfileDTO } from "@/types/child";
+import type { ZodType } from "zod";
 import type {
-  ContactInfoStatus,
+  DashboardLatestSessionDTO,
+  DashboardSummaryDTO,
   ParentProfileDTO,
-  ParentProfileChildDTO,
   ParentProfileUpdateInput,
 } from "@/types/profile";
 
-import { ServiceError, type ServiceErrorCode } from "@/lib/api/service-error";
-
-import { createBrowserSupabaseClient } from "@/lib/supabase/client";
-import { getApiBaseUrl } from "@/lib/supabase/config";
-
 export interface ProfileService {
-  get(): Promise<ParentProfileDTO>;
+  get(signal?: AbortSignal): Promise<ParentProfileDTO>;
+  getDashboardSummary(signal?: AbortSignal): Promise<DashboardSummaryDTO>;
   update(request: ParentProfileUpdateInput): Promise<ParentProfileDTO>;
   requestEmailChange(email: string): Promise<void>;
   resendEmailChange(email: string): Promise<void>;
-  updateContactPhone(contactPhone: string): Promise<ParentProfileDTO>;
+  updateContactPhone(contactPhone: string | null): Promise<ParentProfileDTO>;
+  uploadAvatar(file: File): Promise<ParentProfileDTO>;
+  removeAvatar(): Promise<ParentProfileDTO>;
 }
 
-interface ErrorPayload {
-  code?: string;
-  message?: string;
-  detail?: unknown;
-}
+const parentRoleSchema = z.enum(["parent", "admin"]);
+const contactInfoStatusSchema = z.enum([
+  "available",
+  "not_configured",
+  "user_not_found",
+  "lookup_failed",
+]);
 
-interface ParentProfileApiResponse {
-  id: string;
-  display_name: string | null;
-  role: "parent" | "admin";
-  created_at: string;
-  email?: string | null;
-  contact_phone?: string | null;
-  pending_email?: string | null;
-  email_verified?: boolean | null;
-  contact_info_status?: ContactInfoStatus;
-  children?: ParentProfileChildDTO[];
-}
+const parentProfileChildSchema = z.object({
+  id: z.string().min(1),
+  alias: z.string(),
+  grade: z.number().int(),
+  created_at: z.string(),
+  avatar_url: z.string().nullable().optional(),
+});
 
-interface ProfileUpdateApiResponse {
-  Id?: string;
-  id?: string;
+const parentProfileApiSchema = z.object({
+  id: z.string().min(1),
+  display_name: z.string().nullable(),
+  role: parentRoleSchema,
+  created_at: z.string(),
+  email: z.string().nullable().optional(),
+  contact_phone: z.string().nullable().optional(),
+  pending_email: z.string().nullable().optional(),
+  email_verified: z.boolean().nullable().optional(),
+  contact_info_status: contactInfoStatusSchema.optional(),
+  children: z.array(parentProfileChildSchema).optional(),
+  avatar_url: z.string().nullable().optional(),
+});
 
-  Role?: "parent" | "admin";
-  role?: "parent" | "admin";
+type ParentProfileApiResponse = z.infer<typeof parentProfileApiSchema>;
 
-  DisplayName?: string | null;
-  display_name?: string | null;
+const profileUpdateApiSchema = z.object({
+  Id: z.string().min(1).optional(),
+  id: z.string().min(1).optional(),
+  Role: parentRoleSchema.optional(),
+  role: parentRoleSchema.optional(),
+  DisplayName: z.string().nullable().optional(),
+  display_name: z.string().nullable().optional(),
+  CreatedAt: z.string().optional(),
+  created_at: z.string().optional(),
+});
 
-  CreatedAt?: string;
-  created_at?: string;
-}
+type ProfileUpdateApiResponse = z.infer<typeof profileUpdateApiSchema>;
 
-function mapErrorCode(status: number): ServiceErrorCode {
-  if (status === 401) {
-    return "AUTH_REQUIRED";
-  }
+const dashboardLatestSessionApiSchema = z.object({
+  id: z.string().optional(),
+  session_id: z.string().optional(),
+  child_id: z.string().optional(),
+  book_id: z.string().optional(),
+  book_title: z.string().nullable().optional(),
+  title: z.string().nullable().optional(),
+  state: z.string().optional(),
+  started_at: z.string().nullable().optional(),
+  ended_at: z.string().nullable().optional(),
+  resumable: z.boolean().optional(),
+});
 
-  if (status === 403) {
-    return "FORBIDDEN";
-  }
+type DashboardLatestSessionApiResponse = z.infer<
+  typeof dashboardLatestSessionApiSchema
+>;
 
-  if (status === 404) {
-    return "RESOURCE_NOT_FOUND";
-  }
+const dashboardSummaryChildApiSchema = z.object({
+  id: z.string().min(1),
+  parent_id: z.string().optional(),
+  alias: z.string(),
+  grade: z.number().int(),
+  settings: z.record(z.string(), z.unknown()).optional(),
+  created_at: z.string(),
+  avatar_url: z.string().nullable().optional(),
+});
 
-  if (status === 422) {
-    return "VALIDATION_ERROR";
-  }
+type DashboardSummaryChildApiResponse = z.infer<
+  typeof dashboardSummaryChildApiSchema
+>;
 
-  return "NETWORK_ERROR";
-}
+const dashboardSummaryApiSchema = z.object({
+  profile: parentProfileApiSchema.nullable().optional(),
+  children: z.array(dashboardSummaryChildApiSchema).optional(),
+  latest_sessions_by_child: z
+    .record(z.string(), dashboardLatestSessionApiSchema.nullable())
+    .optional(),
+});
 
-async function parseErrorPayload(
-  response: Response,
-): Promise<ErrorPayload | null> {
+const fallbackChildProfileListSchema = z.array(
+  z.object({
+    id: z.string().min(1),
+    parent_id: z.string().min(1),
+    alias: z.string(),
+    grade: z.number().int(),
+    settings: z.record(z.string(), z.unknown()).optional().default({}),
+    created_at: z.string(),
+    avatar_url: z.string().nullable().optional(),
+  }),
+);
+
+async function requestProfileApi<T>(
+  path: string,
+  schema: ZodType<T>,
+  options?: RequestApiOptions & { readonly signal?: AbortSignal },
+): Promise<T> {
   try {
-    return (await response.json()) as ErrorPayload;
-  } catch {
-    return null;
-  }
-}
-
-function extractErrorMessage(
-  payload: ErrorPayload | null,
-  fallback: string,
-): string {
-  if (payload?.message) {
-    return payload.message;
-  }
-
-  if (typeof payload?.detail === "string") {
-    return payload.detail;
-  }
-
-  if (
-    payload?.detail &&
-    typeof payload.detail === "object" &&
-    "message" in payload.detail &&
-    typeof payload.detail.message === "string"
-  ) {
-    return payload.detail.message;
-  }
-
-  return fallback;
-}
-
-function createHttpError(
-  response: Response,
-  payload: ErrorPayload | null,
-): ServiceError {
-  return new ServiceError({
-    code: mapErrorCode(response.status),
-    message: extractErrorMessage(
-      payload,
-      "Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.",
-    ),
-    status: response.status,
-    request_id: response.headers.get("x-request-id") ?? "",
-    retryable: response.status >= 500,
-  });
-}
-
-async function createHeaders(): Promise<Headers> {
-  const supabase = createBrowserSupabaseClient();
-
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-
-  if (!session?.access_token) {
-    throw new ServiceError({
-      code: "AUTH_REQUIRED",
-      message: "Authentication required.",
-      status: 401,
-      request_id: "",
-      retryable: false,
-    });
-  }
-
-  return new Headers({
-    Accept: "application/json",
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${session.access_token}`,
-  });
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let headers: Headers;
-
-  try {
-    headers = await createHeaders();
+    return await requestApi(path, schema, options?.signal, options);
   } catch (error) {
-    if (error instanceof ServiceError) {
-      throw error;
+    if (
+      error instanceof ServiceError &&
+      error.message === translateRuntime("errors.generic")
+    ) {
+      throw new ServiceError({
+        code: error.code,
+        message:
+          error.status === 401
+            ? translateRuntime("errors.clientRuntime.sessionExpiredParent")
+            : translateRuntime("errors.clientRuntime.genericParentRetry"),
+        status: error.status,
+        request_id: error.request_id,
+        retryable: error.retryable,
+      });
     }
-
-    throw new ServiceError({
-      code: "AUTH_REQUIRED",
-      message: "Authentication required.",
-      status: 401,
-      request_id: "",
-      retryable: false,
-    });
+    throw error;
   }
+}
 
-  let response: Response;
-
+async function runProfileMutation<T>(operation: () => Promise<T>): Promise<T> {
+  clearUserCache();
   try {
-    response = await fetch(`${getApiBaseUrl()}${path}`, {
-      ...init,
-      headers: {
-        ...Object.fromEntries(headers.entries()),
-        ...(init?.headers ?? {}),
-      },
-      cache: "no-store",
-    });
-  } catch {
-    throw new ServiceError({
-      code: "NETWORK_ERROR",
-      message: "Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.",
-      status: 0,
-      request_id: "",
-      retryable: true,
-    });
+    return await operation();
+  } finally {
+    clearUserCache();
   }
+}
 
-  if (!response.ok) {
-    const payload = await parseErrorPayload(response);
+function normalizeSummaryChild(
+  child: DashboardSummaryChildApiResponse,
+  parentId: string,
+): ChildProfileDTO {
+  return {
+    id: child.id,
+    parent_id: child.parent_id ?? parentId,
+    alias: child.alias,
+    grade: child.grade,
+    settings: child.settings ?? {},
+    created_at: child.created_at,
+    avatar_url: child.avatar_url ?? null,
+  };
+}
 
-    throw createHttpError(response, payload);
+function normalizeLatestSessionsMap(
+  raw: Record<string, DashboardLatestSessionApiResponse | null> | undefined,
+): Record<string, DashboardLatestSessionDTO | null> {
+  if (!raw || typeof raw !== "object") return {};
+  const result: Record<string, DashboardLatestSessionDTO | null> = {};
+  for (const [childId, entry] of Object.entries(raw)) {
+    if (!entry) {
+      result[childId] = null;
+      continue;
+    }
+    const id = entry.id ?? entry.session_id;
+    const bookId = entry.book_id;
+    if (!id || !bookId) {
+      result[childId] = null;
+      continue;
+    }
+    const state = entry.state ?? "IN_PROGRESS";
+    const endedAt = entry.ended_at ?? null;
+    const resumable =
+      typeof entry.resumable === "boolean"
+        ? entry.resumable
+        : !endedAt && !["FINISHED", "ABORTED"].includes(state);
+    result[childId] = {
+      id,
+      child_id: entry.child_id ?? childId,
+      book_id: bookId,
+      book_title: entry.book_title ?? entry.title ?? null,
+      state,
+      started_at: entry.started_at ?? null,
+      ended_at: endedAt,
+      resumable,
+    };
   }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  try {
-    return (await response.json()) as T;
-  } catch {
-    throw new ServiceError({
-      code: "NETWORK_ERROR",
-      message: "Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.",
-      status: response.status,
-      request_id: response.headers.get("x-request-id") ?? "",
-      retryable: false,
-    });
-  }
+  return result;
 }
 
 function normalizeParentProfile(
@@ -222,6 +223,7 @@ function normalizeParentProfile(
     email_verified: data.email_verified ?? null,
     contact_info_status: data.contact_info_status ?? "lookup_failed",
     children: data.children ?? [],
+    avatar_url: data.avatar_url ?? null,
   };
 }
 
@@ -237,7 +239,7 @@ function normalizeUpdatedProfile(
   if (!id || !role || !createdAt) {
     throw new ServiceError({
       code: "NETWORK_ERROR",
-      message: "Dữ liệu hồ sơ trả về từ server không hợp lệ.",
+      message: translateRuntime("errors.clientRuntime.invalidProfilePayload"),
       status: 200,
       request_id: "",
       retryable: false,
@@ -255,6 +257,7 @@ function normalizeUpdatedProfile(
     email_verified: currentProfile.email_verified,
     contact_info_status: currentProfile.contact_info_status,
     children: currentProfile.children,
+    avatar_url: currentProfile.avatar_url ?? null,
   };
 }
 
@@ -273,9 +276,7 @@ function normalizeVietnamesePhone(value: string): string {
     return compact;
   }
 
-  throw new Error(
-    "Số điện thoại chưa đúng định dạng. Ba mẹ vui lòng kiểm tra lại.",
-  );
+  throw new Error(translateRuntime("errors.clientRuntime.invalidPhoneFormat"));
 }
 
 function safeAuthChangeError(
@@ -292,21 +293,23 @@ function safeAuthChangeError(
     info.code === "over_request_rate_limit" ||
     info.code === "over_email_send_rate_limit"
   ) {
-    return new Error("Ba mẹ thao tác quá nhanh. Vui lòng đợi rồi thử lại.");
+    return new Error(translateRuntime("errors.clientRuntime.rateLimitedWait"));
   }
 
   if (info.code === "email_exists" || info.code === "user_already_exists") {
-    return new Error("Email này đã được tài khoản khác sử dụng.");
+    return new Error(
+      translateRuntime("errors.clientRuntime.emailAlreadyInUse"),
+    );
   }
 
   if (operation === "email") {
     return new Error(
-      "Chưa gửi được yêu cầu đổi email. Ba mẹ vui lòng kiểm tra cấu hình email và thử lại.",
+      translateRuntime("errors.clientRuntime.emailChangeRequestFailed"),
     );
   }
 
   return new Error(
-    "Chưa gửi lại được email xác minh. Ba mẹ vui lòng thử lại sau.",
+    translateRuntime("errors.clientRuntime.resendVerificationFailed"),
   );
 }
 
@@ -319,44 +322,152 @@ function getProfileEmailRedirectUrl(): string {
   return redirect.toString();
 }
 
+/** Adapter hồ sơ của người dùng hiện tại, kiểm tra response và chỉ gửi các trường được phép sửa. */
 export function createProfileService(): ProfileService {
   return {
-    async get(): Promise<ParentProfileDTO> {
-      const response = await request<ParentProfileApiResponse>("/profiles/me");
+    async get(signal?: AbortSignal): Promise<ParentProfileDTO> {
+      const response = await requestProfileApi(
+        "/profiles/me",
+        parentProfileApiSchema,
+        { signal },
+      );
       return normalizeParentProfile(response);
+    },
+
+    async getDashboardSummary(
+      signal?: AbortSignal,
+    ): Promise<DashboardSummaryDTO> {
+      try {
+        const response = await requestProfileApi(
+          "/profiles/dashboard-summary",
+          dashboardSummaryApiSchema,
+          { signal },
+        );
+        const normalizedProfile = response.profile
+          ? normalizeParentProfile(response.profile)
+          : null;
+        const parentId = normalizedProfile?.id ?? "";
+        const rawChildren = Array.isArray(response.children)
+          ? response.children
+          : (normalizedProfile?.children ?? []);
+        const children = rawChildren.map((child) =>
+          normalizeSummaryChild(child, parentId),
+        );
+        return {
+          profile: normalizedProfile,
+          children,
+          latest_sessions_by_child: normalizeLatestSessionsMap(
+            response.latest_sessions_by_child,
+          ),
+          source: "dashboard-summary",
+        };
+      } catch (error) {
+        if (
+          error instanceof ServiceError &&
+          (error.status === 404 || error.code === "RESOURCE_NOT_FOUND")
+        ) {
+          const [profileResult, children] = await Promise.all([
+            requestProfileApi("/profiles/me", parentProfileApiSchema, {
+              signal,
+            })
+              .then((res) => normalizeParentProfile(res))
+              .catch((profileError: unknown) => {
+                if (isAbortOrTimeoutError(profileError)) {
+                  throw profileError;
+                }
+                if (
+                  profileError instanceof ServiceError &&
+                  (profileError.code === "AUTH_REQUIRED" ||
+                    profileError.code === "FORBIDDEN")
+                ) {
+                  throw profileError;
+                }
+                return null;
+              }),
+            requestProfileApi(
+              "/profiles/children",
+              fallbackChildProfileListSchema,
+              { signal },
+            ),
+          ]);
+          return {
+            profile: profileResult,
+            children,
+            latest_sessions_by_child: {},
+            source: "fallback",
+          };
+        }
+        throw error;
+      }
     },
 
     async update(
       requestBody: ParentProfileUpdateInput,
     ): Promise<ParentProfileDTO> {
-      const currentProfileResponse =
-        await request<ParentProfileApiResponse>("/profiles/me");
-      const currentProfile = normalizeParentProfile(currentProfileResponse);
+      return runProfileMutation(async () => {
+        const currentProfileResponse = await requestProfileApi(
+          "/profiles/me",
+          parentProfileApiSchema,
+        );
+        const currentProfile = normalizeParentProfile(currentProfileResponse);
 
-      const response = await request<ProfileUpdateApiResponse>(
-        `/profiles/${encodeURIComponent(currentProfile.id)}`,
-        {
-          method: "PUT",
-          body: JSON.stringify({
-            Role: currentProfile.role,
-            displayname: requestBody.display_name,
-          }),
-        },
-      );
+        const response = await requestProfileApi(
+          `/profiles/${encodeURIComponent(currentProfile.id)}`,
+          profileUpdateApiSchema,
+          {
+            method: "PUT",
+            body: {
+              Role: currentProfile.role,
+              displayname: requestBody.display_name,
+            },
+          },
+        );
 
-      return normalizeUpdatedProfile(response, currentProfile);
+        return normalizeUpdatedProfile(response, currentProfile);
+      });
     },
 
-    async updateContactPhone(contactPhone: string): Promise<ParentProfileDTO> {
-      const normalizedPhone = normalizeVietnamesePhone(contactPhone);
-      const response = await request<ParentProfileApiResponse>(
-        "/profiles/me/contact-phone",
-        {
-          method: "PATCH",
-          body: JSON.stringify({ contact_phone: normalizedPhone }),
-        },
-      );
-      return normalizeParentProfile(response);
+    async updateContactPhone(
+      contactPhone: string | null,
+    ): Promise<ParentProfileDTO> {
+      const normalizedPhone = contactPhone
+        ? normalizeVietnamesePhone(contactPhone)
+        : null;
+      return runProfileMutation(async () => {
+        const response = await requestProfileApi(
+          "/profiles/me/contact-phone",
+          parentProfileApiSchema,
+          {
+            method: "PATCH",
+            body: { contact_phone: normalizedPhone },
+          },
+        );
+        return normalizeParentProfile(response);
+      });
+    },
+
+    async uploadAvatar(file: File): Promise<ParentProfileDTO> {
+      const body = new FormData();
+      body.append("file", file);
+      return runProfileMutation(async () => {
+        const response = await requestProfileApi(
+          "/profiles/me/avatar",
+          parentProfileApiSchema,
+          { method: "POST", body },
+        );
+        return normalizeParentProfile(response);
+      });
+    },
+
+    async removeAvatar(): Promise<ParentProfileDTO> {
+      return runProfileMutation(async () => {
+        const response = await requestProfileApi(
+          "/profiles/me/avatar",
+          parentProfileApiSchema,
+          { method: "DELETE" },
+        );
+        return normalizeParentProfile(response);
+      });
     },
 
     async requestEmailChange(email: string): Promise<void> {
@@ -365,7 +476,9 @@ export function createProfileService(): ProfileService {
         !normalizedEmail ||
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
       ) {
-        throw new Error("Email chưa đúng định dạng.");
+        throw new Error(
+          translateRuntime("errors.clientRuntime.invalidEmailFormat"),
+        );
       }
 
       const supabase = createBrowserSupabaseClient();
@@ -373,13 +486,15 @@ export function createProfileService(): ProfileService {
         await supabase.auth.getUser();
       if (currentUserError || !currentUserData.user) {
         throw new Error(
-          "Phiên đăng nhập đã hết hạn. Ba mẹ vui lòng đăng nhập lại.",
+          translateRuntime("errors.clientRuntime.sessionExpiredParent"),
         );
       }
       if (
         currentUserData.user.email?.trim().toLowerCase() === normalizedEmail
       ) {
-        throw new Error("Email mới giống email hiện tại.");
+        throw new Error(
+          translateRuntime("errors.clientRuntime.newEmailSameAsCurrent"),
+        );
       }
 
       const { error } = await supabase.auth.updateUser(
@@ -392,7 +507,9 @@ export function createProfileService(): ProfileService {
     async resendEmailChange(email: string): Promise<void> {
       const normalizedEmail = email.trim().toLowerCase();
       if (!normalizedEmail) {
-        throw new Error("Không có email đang chờ xác minh.");
+        throw new Error(
+          translateRuntime("errors.clientRuntime.noPendingEmailChange"),
+        );
       }
 
       const supabase = createBrowserSupabaseClient();

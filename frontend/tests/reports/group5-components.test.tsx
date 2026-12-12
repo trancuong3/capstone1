@@ -83,6 +83,12 @@ describe("Report components with typed data and real API adapters", () => {
         return Response.json(bookFixture);
       if (path === `/profiles/children/${TEST_CHILD_ID}`)
         return Response.json(childFixture);
+      if (path === `/reading/sessions/${TEST_SESSION_ID}/reports`)
+        return Response.json({
+          session_id: TEST_SESSION_ID,
+          total: 0,
+          reports: [],
+        });
       throw new Error("Unexpected isolated report route");
     });
     render(
@@ -91,19 +97,28 @@ describe("Report components with typed data and real API adapters", () => {
       </AppServicesProvider>,
     );
     expect(await screen.findByText("Chưa đánh giá")).toBeInTheDocument();
-    expect(screen.getAllByText(TEST_REVISION_ID).length).toBeGreaterThan(0);
+    expect(screen.queryByText(TEST_REVISION_ID)).not.toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: "Sự kiện trong buổi đọc" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Chưa có báo cáo cho buổi đọc này."),
     ).toBeInTheDocument();
     expect(requestedApiUrl().pathname).toBe(
       `/reading/history/${TEST_SESSION_ID}`,
     );
-    expect(apiFetchFixture).toHaveBeenCalledTimes(3);
+    expect(apiFetchFixture).toHaveBeenCalledTimes(4);
   });
 
   it("reports unavailable practice without audio playback, API writes or evidence claims", async () => {
     const user = userEvent.setup();
     const snapshot = structuredClone(difficultWordFixture);
+    apiFetchFixture.mockResolvedValueOnce(
+      Response.json(
+        { detail: "DIFFICULT_WORD_PRACTICE_STORAGE_UNAVAILABLE" },
+        { status: 503 },
+      ),
+    );
     render(
       <AppServicesProvider>
         <DifficultWordItem
@@ -115,11 +130,29 @@ describe("Report components with typed data and real API adapters", () => {
     await user.click(screen.getByRole("button", { name: "Luyện từ" }));
     expect(
       await screen.findByText(
-        "Chức năng luyện từ chưa sẵn sàng. Chưa phát âm thanh hoặc thêm bằng chứng.",
+        "Tính năng lưu lịch sử luyện từ hiện chưa sẵn sàng. Ba mẹ và bé vui lòng thử lại sau nhé.",
       ),
     ).toBeInTheDocument();
-    expect(apiFetchFixture).not.toHaveBeenCalled();
+    expect(apiFetchFixture).toHaveBeenCalledTimes(1);
     expect(difficultWordFixture).toEqual(snapshot);
     expect(screen.getByRole("button", { name: "Luyện từ" })).toBeEnabled();
+  });
+
+  it("delegates practice action to onPractice handler when provided by difficult words screen", async () => {
+    const user = userEvent.setup();
+    const onPracticeSpy = vi.fn();
+    render(
+      <AppServicesProvider>
+        <DifficultWordItem
+          childId={TEST_CHILD_ID}
+          onPractice={onPracticeSpy}
+          word={difficultWordFixture}
+        />
+      </AppServicesProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Luyện từ" }));
+    expect(onPracticeSpy).toHaveBeenCalledTimes(1);
+    expect(onPracticeSpy).toHaveBeenCalledWith(difficultWordFixture);
+    expect(apiFetchFixture).not.toHaveBeenCalled();
   });
 });

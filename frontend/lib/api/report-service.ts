@@ -4,6 +4,7 @@ import type {
   ReportDateWindow,
 } from "@/types/reports";
 import { z } from "zod";
+import { readingAssessmentSchema } from "@/lib/api/reading-assessment-schema";
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 import { difficultWordSchema } from "@/lib/api/difficult-word-service";
 
@@ -15,6 +16,7 @@ export interface ReportService {
   ): Promise<ProgressPeriodsDTO>;
 }
 
+// Giữ null cho chỉ số chưa ghi nhận và kiểm tra miền giá trị của số lần, thời gian và tỷ lệ.
 const periodSchema = z.object({
   completed_sessions: z.number().int().nonnegative().nullable(),
   reading_duration_ms: z.number().int().nonnegative().nullable(),
@@ -37,6 +39,14 @@ const periodOptionSchema = z
   })
   .refine((item) => item.period_start <= item.period_end);
 const reportSchema = periodSchema.extend({
+  assessment: readingAssessmentSchema.nullable().optional(),
+  assessment_coverage: z
+    .object({
+      assessed_sessions: z.number().int().nonnegative(),
+      total_sessions: z.number().int().nonnegative(),
+    })
+    .nullable()
+    .optional(),
   id: z.uuid(),
   generated_at: z.iso.datetime({ offset: true }),
   child_id: z.uuid(),
@@ -68,6 +78,8 @@ const reportSchema = periodSchema.extend({
   }),
 });
 
+// Cấp danh sách kỳ và báo cáo đã lưu. Xác nhận phản hồi thuộc đúng hồ sơ và đúng khoảng ngày được
+// yêu cầu.
 export function createReportService(): ReportService {
   return {
     listPeriods: (childId, options) =>

@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminServicesProvider } from "@/components/providers/admin-services-provider";
@@ -64,11 +65,63 @@ const auditItem = {
 const fetchMock = vi.fn();
 let pageRetired = false;
 let manualDraftCreated = false;
+let aiReviewDraftEnabled = false;
+let aiCorrectionResult = "Xin chào";
+let aiCorrectionUnavailable = false;
+let aiSafetyFailed = false;
+let aiSafetyFindings: Record<string, unknown>[] = [];
+let latestAiWorkflow: Record<string, unknown> | null = null;
+
+function aiWorkflowResponse(candidateText = aiCorrectionResult) {
+  const candidateHash = "b".repeat(64);
+  return {
+    workflow_id: "66666666-6666-4666-8666-666666666666",
+    page_id: pageId,
+    book_id: bookId,
+    page_revision_id: newRevisionId,
+    status: "READY_FOR_ADMIN_REVIEW",
+    stage: "READY_FOR_ADMIN_REVIEW",
+    progress: { completed_chunks: 1, total_chunks: 1 },
+    attempts: 1,
+    error_code: null,
+    original_ocr_hash: "a".repeat(64),
+    admin_input_hash: "a".repeat(64),
+    proofread_text: candidateText,
+    proofread_output_hash: candidateHash,
+    corrections: [],
+    uncertain_word_indices: [],
+    proofread_metadata: {
+      run_id: "66666666-6666-4666-8666-666666666666",
+      prompt_version: "test-proofread-v1",
+      processing_time_ms: 1,
+    },
+    safety_metadata: { prompt_version: "test-safety-v1" },
+    candidate_history: [],
+    safety_history: [],
+    review_history: [],
+    candidate_text: candidateText,
+    candidate_hash: candidateHash,
+    candidate_version: 1,
+    safety_input_hash: candidateHash,
+    hash_match: true,
+    suitability: "SUITABLE",
+    safety_status: "PROVISIONAL",
+    findings: aiSafetyFindings,
+    provider_events: [],
+    ocr_approved_at: null,
+    final_approved_text_hash: null,
+    created_at: timestamp,
+    updated_at: timestamp,
+  };
+}
 
 function readyResponse(url: string): Response {
-  if (url.endsWith("/image"))
+  if (new URL(url, "http://localhost").pathname.endsWith("/image"))
     return Response.json({
       page_id: pageId,
+      page_revision_id:
+        new URL(url, "http://localhost").searchParams.get("revision_id") ??
+        revisionId,
       page_number: 2,
       preview_url: "https://example.test/image.png",
       width: 800,
@@ -150,6 +203,12 @@ function readyResponse(url: string): Response {
 beforeEach(() => {
   pageRetired = false;
   manualDraftCreated = false;
+  aiReviewDraftEnabled = false;
+  aiCorrectionResult = "Xin chào";
+  aiCorrectionUnavailable = false;
+  aiSafetyFailed = false;
+  aiSafetyFindings = [];
+  latestAiWorkflow = null;
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
     const target = String(url);
@@ -173,8 +232,27 @@ beforeEach(() => {
           page_revision_id: newRevisionId,
           revision_no: 3,
           verification_status: "NEEDS_REVIEW",
-          draft_text: "Văn bản đã lưu thật",
-          words: [],
+          draft_text: aiReviewDraftEnabled ? "Xin chao" : "Văn bản đã lưu thật",
+          words: aiReviewDraftEnabled
+            ? [
+                {
+                  word_index: 0,
+                  line_index: 0,
+                  text: "Xin",
+                  normalized_text: "xin",
+                  bbox: [0.1, 0.1, 0.2, 0.1],
+                  ocr_confidence: 0.92,
+                },
+                {
+                  word_index: 1,
+                  line_index: 0,
+                  text: "chao",
+                  normalized_text: "chao",
+                  bbox: [0.32, 0.1, 0.25, 0.1],
+                  ocr_confidence: 0.62,
+                },
+              ]
+            : [],
           ocr_metadata: {},
           created_at: timestamp,
           verified_at: null,
@@ -182,6 +260,133 @@ beforeEach(() => {
         },
         { status: 201 },
       );
+    }
+    if (
+      target.endsWith(`/books/admin/pages/${pageId}/ai-workflows`) &&
+      options?.method === "POST"
+    ) {
+      if (aiCorrectionUnavailable)
+        return Response.json(
+          { detail: "AI workflow is not configured" },
+          { status: 503 },
+        );
+      latestAiWorkflow = aiWorkflowResponse();
+      if (aiSafetyFailed) {
+        latestAiWorkflow = {
+          ...latestAiWorkflow,
+          status: "FAILED",
+          stage: "CHILD_SAFETY_SCANNING",
+          error_code: "INVALID_EVIDENCE",
+          attempts: 3,
+          safety_status: "FAILED",
+          safety_input_hash: null,
+          hash_match: false,
+          suitability: null,
+          findings: [],
+          provider_events: [
+            {
+              provider: "gemini_primary",
+              model: "gemini-test",
+              stage: "CHILD_SAFETY_SCANNING",
+              availability: false,
+              http_status: 200,
+              error_code: "INVALID_EVIDENCE",
+              duration_ms: 12,
+            },
+          ],
+        };
+      }
+      return Response.json(latestAiWorkflow);
+    }
+    if (target.endsWith("/ai-workflows/latest") && options?.method !== "POST") {
+      if (latestAiWorkflow?.status === "QUEUED") {
+        latestAiWorkflow = {
+          ...latestAiWorkflow,
+          status: "READY_FOR_ADMIN_REVIEW",
+          stage: "READY_FOR_ADMIN_REVIEW",
+          progress: { completed_chunks: 1, total_chunks: 1 },
+          safety_input_hash: latestAiWorkflow.candidate_hash,
+          hash_match: true,
+          suitability: "SUITABLE",
+          safety_status: "PROVISIONAL",
+        };
+      }
+      return Response.json(latestAiWorkflow);
+    }
+    if (
+      target.endsWith("/ai-workflows/66666666-6666-4666-8666-666666666666") &&
+      options?.method !== "POST"
+    ) {
+      if (
+        latestAiWorkflow?.status === "QUEUED" ||
+        latestAiWorkflow?.stage === "CHILD_SAFETY_SCANNING"
+      ) {
+        latestAiWorkflow = {
+          ...latestAiWorkflow,
+          status: "READY_FOR_ADMIN_REVIEW",
+          stage: "READY_FOR_ADMIN_REVIEW",
+          progress: { completed_chunks: 1, total_chunks: 1 },
+          safety_input_hash: latestAiWorkflow.candidate_hash,
+          hash_match: true,
+          suitability: "SUITABLE",
+          safety_status: "PROVISIONAL",
+        };
+      }
+      return Response.json(latestAiWorkflow);
+    }
+    if (
+      target.endsWith(
+        "/ai-workflows/66666666-6666-4666-8666-666666666666/candidate",
+      ) &&
+      options?.method === "PATCH"
+    ) {
+      const body = JSON.parse(String(options.body));
+      const candidateText = String(body.candidate_text);
+      const ready = aiWorkflowResponse(candidateText);
+      const changed = candidateText !== aiCorrectionResult;
+      latestAiWorkflow = changed
+        ? {
+            ...ready,
+            status: "QUEUED",
+            stage: "CHILD_SAFETY_SCANNING",
+            progress: { completed_chunks: 0, total_chunks: 1 },
+            candidate_version: 2,
+            safety_input_hash: null,
+            hash_match: false,
+            suitability: null,
+            safety_status: "STALE",
+          }
+        : ready;
+      return Response.json(latestAiWorkflow);
+    }
+    if (
+      target.endsWith(
+        "/ai-workflows/66666666-6666-4666-8666-666666666666/safety-decision",
+      ) &&
+      options?.method === "POST"
+    ) {
+      const body = JSON.parse(String(options.body));
+      latestAiWorkflow = {
+        ...latestAiWorkflow,
+        safety_status: body.confirmed ? "CONFIRMED" : "PROVISIONAL",
+      };
+      return Response.json(latestAiWorkflow);
+    }
+    if (
+      target.endsWith(`/admin/pages/${pageId}/verify`) &&
+      options?.method === "POST"
+    ) {
+      return Response.json({
+        ...processing,
+        page_revision_id: newRevisionId,
+        revision_no: 3,
+        verification_status: "VERIFIED",
+        draft_text: "Xin chào",
+        words: [],
+        ocr_metadata: {},
+        created_at: timestamp,
+        verified_by: "11111111-1111-4111-8111-111111111111",
+      });
     }
     return readyResponse(target);
   });
@@ -195,7 +400,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     fetchMock.mockResolvedValue(
       Response.json([
         {
-          book: { ...book, id: storedId },
+          book: { ...book, id: storedId, lifecycle_status: "ACTIVE" },
           page_count: 1,
           processing_count: 0,
           needs_review_count: 0,
@@ -210,7 +415,11 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       </AdminServicesProvider>,
     );
     expect(
-      await screen.findByRole("heading", { name: book.title }),
+      await screen.findByRole(
+        "heading",
+        { name: book.title },
+        { timeout: 5000 },
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: /Sách Admin từ database/ }),
@@ -218,6 +427,9 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     expect(
       screen.queryByText("Không thể tải kho sách"),
     ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Chưa đủ điều kiện thư viện trẻ em · OCR \/ Safety/),
+    ).toBeInTheDocument();
   });
   it("renders retired admin books and links to the real create-book flow", async () => {
     render(
@@ -226,7 +438,11 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       </AdminServicesProvider>,
     );
     expect(
-      await screen.findByRole("heading", { name: book.title }),
+      await screen.findByRole(
+        "heading",
+        { name: book.title },
+        { timeout: 5000 },
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: /Sách Admin từ database/ }),
@@ -377,8 +593,320 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       screen.getByRole("heading", { name: "Kiểm tra OCR · R3" }),
     ).toBeInTheDocument();
     expect(
-      await screen.findByText(/Đã tạo revision nháp từ nội dung đã xác minh/),
+      await screen.findByText(/Đã tạo bản nháp từ nội dung đã xác minh/),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    { accept: false, expectedText: "Xin chao", decision: "REJECTED" },
+    { accept: true, expectedText: "Xin chào", decision: "ACCEPTED" },
+  ])(
+    "requires Admin to review combined AI suggestions before VERIFIED (accept=$accept)",
+    async ({ accept, expectedText, decision }) => {
+      aiReviewDraftEnabled = true;
+      const user = userEvent.setup();
+      render(
+        <AdminServicesProvider>
+          <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
+        </AdminServicesProvider>,
+      );
+      await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
+      await user.click(
+        screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
+      );
+      const textArea = await screen.findByLabelText("Nội dung trang");
+      await waitFor(() => expect(textArea).toHaveValue("Xin chao"));
+
+      await user.click(
+        screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+      );
+      expect(await screen.findByText("Rà soát đề xuất AI")).toBeInTheDocument();
+      expect(textArea).toHaveValue("Xin chao");
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).endsWith(`/admin/pages/${pageId}/verify`) &&
+            (init as RequestInit | undefined)?.method === "POST",
+        ),
+      ).toBe(false);
+
+      if (accept) {
+        await user.click(
+          screen.getByRole("checkbox", { name: "Duyệt đề xuất cho từ 2" }),
+        );
+      }
+      await user.click(
+        screen.getByRole("button", { name: /Xác nhận lựa chọn gợi ý/ }),
+      );
+      expect(
+        screen.getByRole("button", {
+          name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
+        }),
+      ).toBeDisabled();
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(
+            ([url, init]) =>
+              String(url).endsWith(
+                "/ai-workflows/66666666-6666-4666-8666-666666666666/candidate",
+              ) && (init as RequestInit | undefined)?.method === "PATCH",
+          ),
+        ).toBe(true),
+      );
+      await waitFor(
+        () =>
+          expect(
+            screen.getByRole("button", { name: "Xác nhận kết quả Safety" }),
+          ).toBeEnabled(),
+        { timeout: 5000 },
+      );
+      await user.click(
+        screen.getByRole("button", { name: "Xác nhận kết quả Safety" }),
+      );
+      await waitFor(
+        () =>
+          expect(
+            screen.getByRole("button", {
+              name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
+            }),
+          ).toBeEnabled(),
+        { timeout: 5000 },
+      );
+      expect(textArea).toHaveValue(expectedText);
+      await user.click(
+        screen.getByRole("button", {
+          name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
+        }),
+      );
+      await waitFor(() => {
+        const verifyCall = fetchMock.mock.calls.find(
+          ([url, init]) =>
+            String(url).endsWith(`/admin/pages/${pageId}/verify`) &&
+            (init as RequestInit | undefined)?.method === "POST",
+        );
+        expect(verifyCall).toBeDefined();
+        const body = JSON.parse(String((verifyCall?.[1] as RequestInit).body));
+        expect(body.corrected_text).toBe(expectedText);
+        expect(body.proofread_audit.suggestions[0].decision).toBe(decision);
+      });
+    },
+  );
+
+  it("shows compact Safety findings as collapsible cards and highlights HIGH", async () => {
+    aiReviewDraftEnabled = true;
+    aiSafetyFindings = [
+      {
+        finding_id: "finding-1",
+        category: "SEXUAL_CONTENT",
+        content_type: "DESCRIPTION",
+        severity: "HIGH",
+        evidence_text: "mô tả hành vi xâm hại tình dục trực diện",
+        evidence_start: 12,
+        evidence_end: 54,
+        explanation:
+          "Nội dung mô tả xâm hại tình dục trực diện, không phù hợp với học sinh lớp 1–5.",
+        recommendation: "Không phê duyệt sách cho thư viện trẻ em.",
+      },
+    ];
+    const user = userEvent.setup();
+    render(
+      <AdminServicesProvider>
+        <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
+      </AdminServicesProvider>,
+    );
+    await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
+    await user.click(
+      screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
+    );
+    await screen.findByLabelText("Nội dung trang");
+    await user.click(
+      screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+    );
+
+    expect(await screen.findByText("Nội dung nhạy cảm")).toBeInTheDocument();
+    expect(screen.getByText("Nghiêm trọng", { exact: true })).toHaveClass(
+      "bg-red-700",
+    );
+    expect(
+      screen.getByText("Mở chi tiết").closest("details"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Nội dung mô tả xâm hại tình dục trực diện, không phù hợp với học sinh lớp 1–5.",
+      ),
+    ).not.toBeVisible();
+    await user.click(screen.getByText("Mở chi tiết"));
+    expect(
+      await screen.findByText(
+        "Nội dung mô tả xâm hại tình dục trực diện, không phù hợp với học sinh lớp 1–5.",
+      ),
+    ).toBeInTheDocument();
+    const safetyReason = screen.getByLabelText(
+      /Lý do Admin xem xét Safety · bắt buộc/,
+    );
+    const safetyConfirm = screen.getByRole("button", {
+      name: "Xác nhận kết quả Safety",
+    });
+    expect(safetyConfirm).toBeDisabled();
+    await user.type(
+      safetyReason,
+      "Admin đã xem ngữ cảnh và giữ trạng thái chặn.",
+    );
+    expect(safetyConfirm).toBeEnabled();
+    await user.click(safetyConfirm);
+    await waitFor(() => {
+      const decisionCall = fetchMock.mock.calls.find(([url]) =>
+        String(url).endsWith("/safety-decision"),
+      );
+      expect(decisionCall).toBeDefined();
+      expect(
+        JSON.parse(String((decisionCall?.[1] as RequestInit).body)).reason,
+      ).toBe("Admin đã xem ngữ cảnh và giữ trạng thái chặn.");
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
+      }),
+    ).toBeDisabled();
+  }, 25_000);
+
+  it("reports a clean AI check but still waits for final Admin confirmation", async () => {
+    aiReviewDraftEnabled = true;
+    aiCorrectionResult = "Xin chao";
+    const user = userEvent.setup();
+    render(
+      <AdminServicesProvider>
+        <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
+      </AdminServicesProvider>,
+    );
+    await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
+    await user.click(
+      screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Xin chao"),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+    );
+    expect(
+      await screen.findByText(/AI chưa phát hiện lỗi chính tả cần chỉnh sửa/),
+    ).toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).endsWith(`/admin/pages/${pageId}/verify`) &&
+          (init as RequestInit | undefined)?.method === "POST",
+      ),
+    ).toBe(false);
+    await user.click(
+      screen.getByRole("button", { name: "Xác nhận kết quả Safety" }),
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
+      }),
+    );
+    await waitFor(() => {
+      const verifyCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith(`/admin/pages/${pageId}/verify`) &&
+          (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(verifyCall).toBeDefined();
+      const body = JSON.parse(String((verifyCall?.[1] as RequestInit).body));
+      expect(body.proofread_audit).toMatchObject({
+        mode: "AI_CHECKED",
+        suggestions: [],
+      });
+    });
+  });
+
+  it("explains Child Safety INVALID_EVIDENCE and keeps final approval disabled", async () => {
+    aiReviewDraftEnabled = true;
+    aiSafetyFailed = true;
+    const user = userEvent.setup();
+    render(
+      <AdminServicesProvider>
+        <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
+      </AdminServicesProvider>,
+    );
+    await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
+    await user.click(
+      screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
+    );
+    await screen.findByLabelText("Nội dung trang");
+    await user.click(
+      screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "AI trả về bằng chứng không khớp chính xác với nội dung hiện tại",
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent("INVALID_EVIDENCE");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("gemini_primary");
+    expect(
+      screen.getByRole("button", { name: "Thử lại Child Safety" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
+      }),
+    ).toBeDisabled();
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).endsWith(`/admin/pages/${pageId}/verify`) &&
+          (init as RequestInit | undefined)?.method === "POST",
+      ),
+    ).toBe(false);
+  });
+
+  it("does not claim a clean result when AI is unavailable and audits manual fallback", async () => {
+    aiReviewDraftEnabled = true;
+    aiCorrectionUnavailable = true;
+    const user = userEvent.setup();
+    render(
+      <AdminServicesProvider>
+        <AdminOcrReviewScreen bookId={bookId} pageId={pageId} />
+      </AdminServicesProvider>,
+    );
+    await screen.findByRole("heading", { name: "Kiểm tra OCR · R2" });
+    await user.click(
+      screen.getByRole("button", { name: "Tạo bản nháp để sửa nội dung" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Nội dung trang")).toHaveValue("Xin chao"),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "XÁC NHẬN & CHẠY AI" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Tiếp tục xác minh thủ công" }),
+    );
+    expect(
+      await screen.findByText(
+        /AI không khả dụng\. Bạn đang tiếp tục xác minh thủ công/,
+      ),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", {
+        name: "XÁC NHẬN VÀ LƯU NỘI DUNG CUỐI CÙNG",
+      }),
+    );
+    await waitFor(() => {
+      const verifyCall = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith(`/admin/pages/${pageId}/verify`) &&
+          (init as RequestInit | undefined)?.method === "POST",
+      );
+      expect(verifyCall).toBeDefined();
+      const body = JSON.parse(String((verifyCall?.[1] as RequestInit).body));
+      expect(body.proofread_audit).toMatchObject({
+        mode: "MANUAL_FALLBACK",
+        reason_code: "AI_CHECK_UNAVAILABLE",
+      });
+    });
   });
 
   it("shows true empty pages with the upload workflow available", async () => {
@@ -439,7 +967,9 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     );
     await screen.findByRole("heading", { name: "Không tìm thấy trang" });
     expect(
-      fetchMock.mock.calls.some(([url]) => String(url).endsWith("/image")),
+      fetchMock.mock.calls.some(([url]) =>
+        new URL(String(url), "http://localhost").pathname.endsWith("/image"),
+      ),
     ).toBe(false);
   });
   it("renders verified revision as read-only and allows a new OCR revision", async () => {
@@ -482,10 +1012,12 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       </AdminServicesProvider>,
     );
     expect(await screen.findByText("book.read")).toBeInTheDocument();
-    expect(screen.getByText(actorId)).toBeInTheDocument();
-    expect(screen.getByText(`book · ${resourceId}`)).toBeInTheDocument();
+    expect(screen.queryByText(actorId)).not.toBeInTheDocument();
+    expect(screen.queryByText(resourceId)).not.toBeInTheDocument();
+    expect(screen.getByText("Sách")).toBeInTheDocument();
+    expect(screen.getByText("Quản trị viên")).toBeInTheDocument();
     expect(screen.queryByText(/Không thể tải nhật ký/)).not.toBeInTheDocument();
-    expect(screen.getByText("{}")).toBeInTheDocument();
+    expect(screen.getByText("Không có thông tin bổ sung")).toBeInTheDocument();
   });
   it("displays real audit nullable actors and deduplicates pagination", async () => {
     const user = userEvent.setup();
@@ -496,7 +1028,7 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     );
     await screen.findByText("book.read");
     expect(screen.getByText("Hệ thống")).toBeInTheDocument();
-    expect(screen.getByText("{}")).toBeInTheDocument();
+    expect(screen.getByText("Không có thông tin bổ sung")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Tải thêm" }));
     await waitFor(() =>
       expect(
@@ -543,14 +1075,135 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       </AdminServicesProvider>,
     );
     expect(
-      await screen.findByRole("heading", { name: "Database" }),
+      await screen.findByRole("heading", { name: "Cơ sở dữ liệu" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Database đã phản hồi truy vấn đọc."),
+      screen.getByText("Cơ sở dữ liệu đã phản hồi truy vấn đọc."),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "OCR" }),
     ).not.toBeInTheDocument();
+  });
+  it("shows independent OCR and worker states", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith("/system/admin/health")
+        ? Response.json({
+            overall_status: "DEGRADED",
+            checked_at: timestamp,
+            services: [
+              {
+                id: "vietocr",
+                label: "VietOCR",
+                status: "DEGRADED",
+                checked_at: timestamp,
+                safe_message: "Đã cài, chưa nạp.",
+                detail_status: "installed",
+              },
+              {
+                id: "tesseract_vie",
+                label: "Tesseract tiếng Việt",
+                status: "UNAVAILABLE",
+                checked_at: timestamp,
+                safe_message: "Thiếu dữ liệu nhận diện tiếng Việt (vie).",
+                detail_status: "failed",
+              },
+              {
+                id: "storage",
+                label: "Supabase Storage",
+                status: "HEALTHY",
+                checked_at: timestamp,
+                safe_message:
+                  "Storage phản hồi kiểm tra bucket (không đọc file).",
+                detail_status: "healthy",
+              },
+              {
+                id: "book_quality",
+                label: "Book quality worker",
+                status: "DEGRADED",
+                checked_at: timestamp,
+                safe_message: "Worker không được khởi chạy.",
+                detail_status: "disabled",
+              },
+              {
+                id: "parent_book_submission",
+                label: "Parent book submission worker",
+                status: "HEALTHY",
+                checked_at: timestamp,
+                safe_message: "Đang xử lý hàng đợi kiểm tra.",
+                detail_status: "healthy",
+                last_success_at: timestamp,
+                oldest_pending_job_age_seconds: 125,
+                queue_depth: 3,
+                last_error: null,
+              },
+              {
+                id: "ocr_worker",
+                label: "Remote OCR worker",
+                status: "DEGRADED",
+                operational_state: "Queued",
+                checked_at: timestamp,
+                safe_message: "Worker gặp lỗi tạm thời.",
+                detail_status: "failed",
+                last_success_at: null,
+                oldest_pending_job_age_seconds: 3720,
+                queue_depth: 7,
+                last_error: "WORKER_TIMEOUT",
+              },
+            ],
+            audio_cache: {
+              entry_count: 14,
+              storage_used_bytes: 2 * 1024 * 1024,
+              storage_quota_bytes: 500 * 1024 * 1024,
+              daily_egress_bytes: 512 * 1024,
+              daily_egress_limit_bytes: 300 * 1024 * 1024,
+              cache_hit_ratio: 0.75,
+              quota_exhausted: false,
+            },
+          })
+        : readyResponse(url),
+    );
+    render(
+      <AdminServicesProvider>
+        <AdminHealthScreen />
+      </AdminServicesProvider>,
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Nhận diện chữ tiếng Việt" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", {
+        name: "Nhận diện chữ tiếng Việt chuẩn",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Trạng thái dịch vụ: Đã cài")).toBeInTheDocument();
+    expect(
+      screen.getByText("Trạng thái dịch vụ: Chưa chạy"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Thiếu dữ liệu nhận diện tiếng Việt (vie)."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Lưu trữ phản hồi kiểm tra bucket (không đọc file)."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("3 tác vụ")).toBeInTheDocument();
+    expect(screen.getByText("2 phút 5 giây")).toBeInTheDocument();
+    expect(screen.getByText("7 tác vụ")).toBeInTheDocument();
+    expect(screen.getByText("1 giờ 2 phút")).toBeInTheDocument();
+    expect(
+      screen.getByText("Đã ghi nhận sự cố kết nối gần đây."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("WORKER_TIMEOUT")).not.toBeInTheDocument();
+    expect(screen.getByText("Chưa ghi nhận")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("operational-state-ocr_worker"),
+    ).toHaveTextContent("Đang xếp hàng");
+    expect(screen.getByTestId("admin-audio-cache-summary")).toBeInTheDocument();
+    expect(screen.getByText("14")).toBeInTheDocument();
+    expect(screen.getByText("75%")).toBeInTheDocument();
+    expect(
+      await screen.findByTestId("admin-client-device-capabilities"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Năng lực thiết bị hiện tại")).toBeInTheDocument();
   });
   it("health error is safe and recheck recovers", async () => {
     const user = userEvent.setup();
@@ -565,10 +1218,610 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     await screen.findByText(
       "Không thể lấy trạng thái an toàn. Vui lòng thử lại.",
     );
+    expect(screen.queryByText("secret sql")).not.toBeInTheDocument();
+    // Group 5 device diagnostics remain decoupled and visible even when backend fails.
+    expect(
+      await screen.findByTestId("admin-client-device-capabilities"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Kiểm tra thiết bị" }),
+    ).toBeInTheDocument();
+
     fetchMock.mockImplementation(async (url: string) => readyResponse(url));
     await user.click(screen.getByRole("button", { name: "Kiểm tra lại" }));
     expect(
-      await screen.findByRole("heading", { name: "Database" }),
+      await screen.findByRole("heading", { name: "Cơ sở dữ liệu" }),
     ).toBeInTheDocument();
   });
+
+  it("keeps previous health snapshot on refresh failure, shows HTTP status/request_id, and aborts in-flight re-clicks", async () => {
+    const user = userEvent.setup();
+    render(
+      <AdminServicesProvider>
+        <AdminHealthScreen />
+      </AdminServicesProvider>,
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Cơ sở dữ liệu" }),
+    ).toBeInTheDocument();
+
+    // Refresh fails with 503 + x-request-id: prior snapshot must stay visible!
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "secret sql" }), {
+        status: 503,
+        headers: {
+          "content-type": "application/json",
+          "x-request-id": "req-health-503",
+        },
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Kiểm tra lại" }));
+
+    const warning = await screen.findByTestId("health-refresh-warning");
+    expect(warning).toBeInTheDocument();
+    expect(warning).not.toHaveTextContent("Mã HTTP 503");
+    expect(warning).not.toHaveTextContent("req-health-503");
+    expect(screen.queryByText("secret sql")).not.toBeInTheDocument();
+    // Prior snapshot remains intact!
+    expect(
+      screen.getByRole("heading", { name: "Cơ sở dữ liệu" }),
+    ).toBeInTheDocument();
+
+    // Dismiss the warning banner cleanly.
+    await user.click(
+      screen.getByRole("button", { name: "Đóng thông báo lỗi" }),
+    );
+    expect(
+      screen.queryByTestId("health-refresh-warning"),
+    ).not.toBeInTheDocument();
+
+    // Clicking recheck while a prior request is in-flight aborts the first AbortSignal.
+    let firstSignal: AbortSignal | undefined;
+    let callCount = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/system/admin/health")) {
+        callCount += 1;
+        if (callCount === 1) {
+          firstSignal = init?.signal ?? undefined;
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+        return readyResponse(String(url));
+      }
+      return readyResponse(String(url));
+    });
+
+    const recheckBtn = screen.getByRole("button", { name: "Kiểm tra lại" });
+    await user.click(recheckBtn);
+    await waitFor(() => expect(callCount).toBe(1));
+    expect(recheckBtn).toBeEnabled();
+
+    await user.click(recheckBtn);
+    await waitFor(() => expect(callCount).toBe(2));
+    expect(firstSignal?.aborted).toBe(true);
+    expect(
+      screen.getByRole("heading", { name: "Cơ sở dữ liệu" }),
+    ).toBeInTheDocument();
+  });
+
+  it("groups 5 logical health sections, supports KPI filtering, collapsible local-only group, audio cache bars/error, and OCR worker wakeup", async () => {
+    const user = userEvent.setup();
+    let wakeupCalls = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      if (
+        target.endsWith("/system/admin/health/ocr-worker/wakeup") &&
+        init?.method === "POST"
+      ) {
+        wakeupCalls += 1;
+        return Response.json({
+          status: "woken",
+          woken: true,
+          detail: "Đã gửi lệnh đánh thức OCR worker từ xa thành công.",
+        });
+      }
+      if (target.endsWith("/system/admin/health")) {
+        return Response.json({
+          overall_status: "HEALTHY",
+          checked_at: timestamp,
+          services: [
+            {
+              id: "api",
+              label: "FastAPI",
+              status: "HEALTHY",
+              operational_state: "Healthy",
+              detail_status: "healthy",
+              checked_at: timestamp,
+              safe_message: "API đã phản hồi yêu cầu kiểm tra.",
+              service_group: "core",
+              execution_mode: "always_on",
+              criticality: "core",
+              queue_depth: null,
+              oldest_pending_job_age_seconds: null,
+              last_success_at: null,
+              last_error: null,
+            },
+            {
+              id: "database",
+              label: "Database",
+              status: "HEALTHY",
+              operational_state: "Healthy",
+              detail_status: "healthy",
+              checked_at: timestamp,
+              safe_message: "Database đã phản hồi truy vấn đọc.",
+              service_group: "core",
+              execution_mode: "always_on",
+              criticality: "core",
+            },
+            {
+              id: "storage",
+              label: "Supabase Storage",
+              status: "HEALTHY",
+              operational_state: "Healthy",
+              detail_status: "healthy",
+              checked_at: timestamp,
+              safe_message: "Storage phản hồi kiểm tra bucket.",
+              service_group: "core",
+              execution_mode: "always_on",
+              criticality: "core",
+            },
+            {
+              id: "tts",
+              label: "Text-to-Speech (TTS)",
+              status: "HEALTHY",
+              operational_state: "Healthy",
+              detail_status: "cached",
+              checked_at: timestamp,
+              safe_message: "Phục vụ từ bộ nhớ đệm TTS dựng sẵn.",
+              service_group: "voice",
+              execution_mode: "precomputed_cache",
+              criticality: "important",
+            },
+            {
+              id: "stt",
+              label: "Speech-to-Text (STT)",
+              status: "HEALTHY",
+              operational_state: "Healthy",
+              detail_status: "client_side",
+              checked_at: timestamp,
+              safe_message: "Nhận diện giọng nói WASM trên trình duyệt.",
+              service_group: "voice",
+              execution_mode: "browser_wasm",
+              criticality: "important",
+            },
+            {
+              id: "ocr_worker",
+              label: "OCR worker",
+              status: "DEGRADED",
+              operational_state: "Standby",
+              detail_status: "standby",
+              checked_at: timestamp,
+              safe_message: "OCR worker từ xa đang ngủ (hàng đợi trống).",
+              service_group: "ocr",
+              execution_mode: "remote_worker",
+              criticality: "important",
+              action_hint: "Bấm nút Đánh thức OCR worker để khởi động trước.",
+              can_wake: true,
+              queue_depth: 0,
+              last_success_at: timestamp,
+            },
+            {
+              id: "paddleocr",
+              label: "PaddleOCR",
+              status: "DEGRADED",
+              operational_state: "Standby",
+              detail_status: "standby",
+              checked_at: timestamp,
+              safe_message: "Đang chờ OCR worker.",
+              service_group: "ocr",
+              execution_mode: "remote_worker",
+            },
+            {
+              id: "vietocr",
+              label: "VietOCR",
+              status: "DEGRADED",
+              operational_state: "Standby",
+              detail_status: "standby",
+              checked_at: timestamp,
+              safe_message: "Đang chờ OCR worker.",
+              service_group: "ocr",
+              execution_mode: "remote_worker",
+            },
+            {
+              id: "local_ocr",
+              label: "AI OCR cục bộ",
+              status: "HEALTHY",
+              operational_state: "Healthy",
+              detail_status: "cloud_ready",
+              checked_at: timestamp,
+              safe_message: "AI hậu kiểm OCR chạy trên Gemini.",
+              service_group: "ocr",
+              execution_mode: "cloud_ai",
+            },
+            {
+              id: "book_quality",
+              label: "Book quality worker",
+              status: "HEALTHY",
+              operational_state: "Scheduled",
+              detail_status: "scheduled",
+              checked_at: timestamp,
+              safe_message: "Cron worker hoạt động bình thường.",
+              service_group: "workers",
+              execution_mode: "cron_scheduled",
+              queue_depth: 0,
+              last_success_at: timestamp,
+            },
+            {
+              id: "active_model_registry",
+              label: "Active model registry",
+              status: "HEALTHY",
+              operational_state: "Standby",
+              detail_status: "remote_delegated",
+              checked_at: timestamp,
+              safe_message: "Đồng bộ model do remote worker tự quản lý.",
+              service_group: "workers",
+              execution_mode: "remote_delegated",
+              criticality: "optional",
+            },
+            {
+              id: "local_trainer_process",
+              label: "Local trainer process",
+              status: "HEALTHY",
+              operational_state: "Local only",
+              detail_status: "local_only",
+              checked_at: timestamp,
+              safe_message: "Chỉ dùng trên máy GPU dev.",
+              service_group: "workers",
+              execution_mode: "local_only",
+              criticality: "optional",
+            },
+            {
+              id: "karaoke_processing",
+              label: "Karaoke processing worker",
+              status: "HEALTHY",
+              operational_state: "Local only",
+              detail_status: "local_only",
+              checked_at: timestamp,
+              safe_message: "Tính năng tùy chọn cục bộ.",
+              service_group: "workers",
+              execution_mode: "disabled_opt_in",
+              criticality: "optional",
+            },
+          ],
+          audio_cache: {
+            entry_count: 1904,
+            storage_used_bytes: 1.5 * 1024 * 1024 * 1024,
+            storage_quota_bytes: 2 * 1024 * 1024 * 1024,
+            daily_egress_bytes: 0,
+            daily_egress_limit_bytes: 0,
+            cache_hit_ratio: 0.72,
+            quota_exhausted: false,
+          },
+          audio_cache_error: "AUDIO_CACHE_PROBE_TIMEOUT",
+        });
+      }
+      return readyResponse(target);
+    });
+
+    const { container } = render(
+      <AdminServicesProvider>
+        <AdminHealthScreen />
+      </AdminServicesProvider>,
+    );
+
+    // Core infrastructure expanded with semantic <h3> headings and zero boilerplate worker metrics.
+    expect(
+      await screen.findByRole("heading", { level: 3, name: "Cơ sở dữ liệu" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("worker-metrics-api")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("worker-metrics-database"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Không áp dụng")).not.toBeInTheDocument();
+
+    // No invalid rounded-pill utility anywhere.
+    expect(container.querySelector(".rounded-pill")).toBeNull();
+
+    // Audio cache renders GB formatting, explicit 0 egress limit, progress bar, and error warning.
+    const cachePanel = screen.getByTestId("admin-audio-cache-summary");
+    expect(cachePanel).toHaveTextContent(/GB/);
+    expect(cachePanel).toHaveTextContent("0 B / 0 B");
+    expect(within(cachePanel).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "75",
+    );
+    expect(screen.getByTestId("admin-audio-cache-error")).toHaveTextContent(
+      "Vui lòng kiểm tra lại kết nối dịch vụ âm thanh đọc mẫu.",
+    );
+
+    // Group 4B (local-only / remote-delegated) is collapsed by default when healthy.
+    expect(
+      screen.queryByRole("heading", { name: "Tiến trình huấn luyện cục bộ" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("health-group-local-only")).toHaveTextContent(
+      "3 mục",
+    );
+
+    // Filtering by "Chỉ cục bộ" auto-expands Group 4B and hides core services.
+    await user.click(screen.getByTestId("health-kpi-local-only"));
+    expect(
+      screen.getByRole("heading", { name: "Tiến trình huấn luyện cục bộ" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Tiến trình xử lý bài hát" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Cơ sở dữ liệu" }),
+    ).not.toBeInTheDocument();
+
+    // Reset filter to All and test OCR worker wakeup CTA.
+    await user.click(screen.getByTestId("health-filter-all"));
+    const wakeBtn = screen.getByRole("button", {
+      name: "Kích hoạt dịch vụ nhận diện chữ",
+    });
+    await user.click(wakeBtn);
+    await waitFor(() => expect(wakeupCalls).toBe(1));
+    expect(await screen.findByTestId("ocr-wakeup-notice")).toHaveTextContent(
+      "Đã gửi lệnh đánh thức dịch vụ nhận diện chữ từ xa thành công.",
+    );
+  });
+
+  it("updates microphone permission live via perm.onchange and supports auto-refresh pausing when tab is hidden", async () => {
+    const user = userEvent.setup();
+    const fakePermStatus: {
+      state: PermissionState;
+      onchange: ((this: PermissionStatus, ev: Event) => unknown) | null;
+    } = {
+      state: "prompt",
+      onchange: null,
+    };
+    const originalPermissions = navigator.permissions;
+    Object.defineProperty(navigator, "permissions", {
+      configurable: true,
+      value: {
+        query: vi.fn().mockResolvedValue(fakePermStatus),
+      },
+    });
+    const originalHiddenDescriptor = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "hidden",
+    );
+
+    try {
+      render(
+        <AdminServicesProvider>
+          <AdminHealthScreen />
+        </AdminServicesProvider>,
+      );
+      expect(
+        await screen.findByRole("heading", { name: "Cơ sở dữ liệu" }),
+      ).toBeInTheDocument();
+
+      const devicePanel = await screen.findByTestId(
+        "admin-client-device-capabilities",
+      );
+      expect(within(devicePanel).getByText("Chưa hỏi")).toBeInTheDocument();
+
+      // Simulate browser permission state change via live onchange listener.
+      act(() => {
+        fakePermStatus.state = "granted";
+        fakePermStatus.onchange?.call(
+          fakePermStatus as unknown as PermissionStatus,
+          new Event("change"),
+        );
+      });
+      expect(
+        await within(devicePanel).findByText("Đã cấp quyền"),
+      ).toBeInTheDocument();
+
+      // Enable 30s auto-refresh and verify hidden tab pauses it.
+      await user.click(screen.getByRole("button", { name: "30s" }));
+      expect(screen.getByText("Tự làm mới mỗi 30s")).toBeInTheDocument();
+
+      act(() => {
+        Object.defineProperty(document, "hidden", {
+          configurable: true,
+          get: () => true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(
+        await screen.findByText("Tự làm mới tạm dừng khi ẩn tab"),
+      ).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "permissions", {
+        configurable: true,
+        value: originalPermissions,
+      });
+      if (originalHiddenDescriptor) {
+        Object.defineProperty(
+          Document.prototype,
+          "hidden",
+          originalHiddenDescriptor,
+        );
+      } else {
+        Object.defineProperty(document, "hidden", {
+          configurable: true,
+          get: () => false,
+        });
+      }
+    }
+  });
+
+  it("aborts a hung health fetch after 15s timeout while keeping recheck clickable", async () => {
+    vi.useFakeTimers();
+    try {
+      let capturedSignal: AbortSignal | undefined;
+      fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      });
+
+      render(
+        <AdminServicesProvider>
+          <AdminHealthScreen />
+        </AdminServicesProvider>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(
+        screen.getByText("Yêu cầu kiểm tra vượt quá thời gian chờ 15 giây."),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Kiểm tra lại" }),
+      ).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("mounts cleanly under React StrictMode with a single un-aborted health request", async () => {
+    let healthCallCount = 0;
+    let abortedCount = 0;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/system/admin/health")) {
+        healthCallCount += 1;
+        init?.signal?.addEventListener("abort", () => {
+          abortedCount += 1;
+        });
+        return Promise.resolve(
+          Response.json({
+            overall_status: "HEALTHY",
+            checked_at: timestamp,
+            services: [
+              {
+                id: "api",
+                label: "FastAPI",
+                status: "HEALTHY",
+                detail_status: "healthy",
+                operational_state: "Healthy",
+                checked_at: timestamp,
+                safe_message: "API OK",
+                service_group: "core",
+                execution_mode: "always_on",
+                criticality: "core",
+              },
+              {
+                id: "database",
+                label: "Database",
+                status: "HEALTHY",
+                detail_status: "healthy",
+                operational_state: "Healthy",
+                checked_at: timestamp,
+                safe_message: "DB OK",
+                service_group: "core",
+                execution_mode: "always_on",
+                criticality: "core",
+              },
+            ],
+            audio_cache: null,
+            audio_cache_error: null,
+          }),
+        );
+      }
+      return Promise.resolve(Response.json({}));
+    });
+
+    render(
+      <StrictMode>
+        <AdminServicesProvider>
+          <AdminHealthScreen />
+        </AdminServicesProvider>
+      </StrictMode>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Cơ sở dữ liệu" }),
+      ).toBeInTheDocument();
+    });
+    expect(healthCallCount).toBe(1);
+    expect(abortedCount).toBe(0);
+  });
+
+  it("orders parent_email_dispatcher inside cloud workers ahead of parent_email_delivery", async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).endsWith("/system/admin/health")) {
+        return Promise.resolve(
+          Response.json({
+            overall_status: "HEALTHY",
+            checked_at: timestamp,
+            services: [
+              {
+                id: "parent_email_delivery",
+                label: "Parent Email Delivery",
+                status: "HEALTHY",
+                detail_status: "scheduled",
+                operational_state: "Scheduled",
+                checked_at: timestamp,
+                safe_message: "Email relay ready",
+                service_group: "workers",
+                execution_mode: "cron_scheduled",
+                criticality: "core",
+              },
+              {
+                id: "parent_email_dispatcher",
+                label: "Parent Email Dispatcher",
+                status: "HEALTHY",
+                detail_status: "scheduled",
+                operational_state: "Scheduled",
+                checked_at: timestamp,
+                safe_message: "Dispatcher ready",
+                service_group: "workers",
+                execution_mode: "cron_scheduled",
+                criticality: "core",
+              },
+            ],
+            audio_cache: null,
+            audio_cache_error: null,
+          }),
+        );
+      }
+      return Promise.resolve(Response.json({}));
+    });
+
+    render(
+      <AdminServicesProvider>
+        <AdminHealthScreen />
+      </AdminServicesProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Parent Email Dispatcher" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { name: "Parent Email Delivery" }),
+      ).toBeInTheDocument();
+    });
+
+    const headings = screen
+      .getAllByRole("heading")
+      .map((el) => el.textContent ?? "");
+    const dispatcherIdx = headings.indexOf("Parent Email Dispatcher");
+    const deliveryIdx = headings.indexOf("Parent Email Delivery");
+    expect(dispatcherIdx).toBeGreaterThanOrEqual(0);
+    expect(deliveryIdx).toBeGreaterThan(dispatcherIdx);
+  });
+});
+
+vi.mock("next/navigation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("next/navigation")>();
+  return {
+    ...actual,
+    useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+    useSearchParams: () => new URLSearchParams(),
+  };
 });

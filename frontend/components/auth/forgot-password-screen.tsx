@@ -6,16 +6,18 @@ import { useState } from "react";
 import { AuthLoadingState, AuthShell } from "@/components/auth/auth-shell";
 import { ForgotPasswordForm } from "@/components/auth/forgot-password-form";
 import { Button, ButtonLink } from "@/components/common/button";
-import { Card } from "@/components/common/card";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAuthService } from "@/hooks/use-auth-service";
+import { useTranslations } from "@/hooks/use-i18n";
 import type { AuthMockScenario } from "@/types/auth";
 
 interface ForgotPasswordScreenProps {
   scenario: AuthMockScenario;
 }
 
+/** Điều phối yêu cầu khôi phục và màn hình kiểm tra email; giữ email vừa nhập cho thao tác gửi lại. */
 export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
+  const tAuth = useTranslations("auth");
   const authService = useAuthService();
   const [submittedEmail, setSubmittedEmail] = useState<string | null>(
     scenario === "submitted" ? "minhanh@example.com" : null,
@@ -28,6 +30,7 @@ export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
     return <AuthLoadingState />;
   }
 
+  /** Gửi lại liên kết cho email đã nhập, chặn bấm lặp khi yêu cầu trước còn chạy. */
   async function handleResend() {
     if (!submittedEmail || resendState === "loading") {
       return;
@@ -46,29 +49,28 @@ export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
   if (submittedEmail) {
     return (
       <AuthShell>
-        <Card className="mx-auto max-w-[560px] border border-border bg-white shadow-lg">
+        <div className="flex w-full flex-col gap-5 sm:gap-4 sm:px-8 sm:py-6">
           <div>
-            <p className="text-sm font-extrabold uppercase tracking-[0.12em] text-primary">
-              Bảo mật tài khoản ViRead
+            <p className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-bold text-primary-hover sm:rounded-none sm:bg-transparent sm:px-0 sm:py-0 sm:text-sm sm:font-semibold sm:text-primary">
+              {tAuth("securityEyebrow")}
             </p>
-            <h1 className="mt-2 text-heading font-extrabold text-ink">
+            <h1 className="mt-2.5 text-heading font-extrabold text-ink sm:mt-2">
               {resendState === "success"
-                ? "Đã yêu cầu gửi lại"
-                : "Kiểm tra email nhé"}
+                ? tAuth("forgotPassword.resentTitle")
+                : tAuth("forgotPassword.checkEmailTitle")}
             </h1>
             <p className="mt-3 text-body leading-relaxed text-muted">
-              Nếu email này đã được đăng ký, ba mẹ sẽ nhận được hướng dẫn đặt
-              lại mật khẩu. Hãy kiểm tra cả thư rác.
+              {tAuth("forgotPassword.checkEmailBody")}
             </p>
           </div>
           {resendState === "error" ? (
             <StatusMessage tone="error">
-              Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.
+              {tAuth("errors.generic")}
             </StatusMessage>
           ) : null}
           <ButtonLink href="/login">
-            Về đăng nhập
-            <ArrowRight aria-hidden="true" className="size-5" />
+            {tAuth("forgotPassword.backToLogin")}
+            <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
           </ButtonLink>
           <Button
             disabled={resendState === "loading"}
@@ -76,32 +78,34 @@ export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
             onClick={handleResend}
             variant="secondary"
           >
-            {resendState === "loading" ? "Đang gửi lại…" : "Gửi lại hướng dẫn"}
+            {resendState === "loading"
+              ? tAuth("forgotPassword.resending")
+              : tAuth("forgotPassword.resend")}
           </Button>
-        </Card>
+        </div>
       </AuthShell>
     );
   }
 
   return (
     <AuthShell>
-      <Card className="mx-auto max-w-[560px] border border-border bg-white shadow-lg">
+      <div className="flex w-full flex-col gap-5 sm:gap-4 sm:px-8 sm:py-6">
         <div>
-          <p className="text-sm font-extrabold uppercase tracking-[0.12em] text-primary">
-            Bảo mật tài khoản ViRead
+          <p className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-bold text-primary-hover sm:rounded-none sm:bg-transparent sm:px-0 sm:py-0 sm:text-sm sm:font-semibold sm:text-primary">
+            {tAuth("securityEyebrow")}
           </p>
-          <h1 className="mt-2 text-heading font-extrabold text-ink">
-            Khôi phục mật khẩu
+          <h1 className="mt-2.5 text-heading font-extrabold text-ink sm:mt-2">
+            {tAuth("forgotPassword.heading")}
           </h1>
           <p className="mt-3 text-body leading-relaxed text-muted">
-            Nhập email của ba mẹ để nhận hướng dẫn đặt lại mật khẩu.
+            {tAuth("forgotPassword.subtitleShort")}
           </p>
         </div>
         <ForgotPasswordForm
           hasInitialError={scenario === "safe-error"}
           onSubmitted={setSubmittedEmail}
         />
-      </Card>
+      </div>
     </AuthShell>
   );
 }

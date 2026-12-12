@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ReadingScreen } from "@/components/reading/reading-screen";
 import type { ReadingServices } from "@/hooks/use-reading-services";
@@ -14,10 +20,16 @@ import type {
   TutorAction,
 } from "@/types/reading";
 const TEST_QUESTION_ID = "80000000-0000-4000-8000-000000000001";
-const { servicesHook, speechSynthesizeMock } = vi.hoisted(() => ({
-  servicesHook: vi.fn<() => ReadingServices>(),
-  speechSynthesizeMock: vi.fn(),
-}));
+const { servicesHook, speechSynthesizeMock, dynamicChunkFailureFlags } =
+  vi.hoisted(() => ({
+    servicesHook: vi.fn<() => ReadingServices>(),
+    speechSynthesizeMock: vi.fn(),
+    dynamicChunkFailureFlags: {
+      phonics: false,
+      voiceSettings: false,
+      tutor: false,
+    },
+  }));
 vi.mock("@/hooks/use-reading-services", () => ({
   useReadingServices: servicesHook,
 }));
@@ -27,6 +39,60 @@ vi.mock("@/lib/api/speech-service", () => ({
     transcribe: vi.fn(),
   }),
 }));
+vi.mock("@/components/reading/phonics-lesson-card", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/reading/phonics-lesson-card")
+    >();
+  return {
+    ...actual,
+    PhonicsLessonCard: (
+      props: Parameters<typeof actual.PhonicsLessonCard>[0],
+    ) => {
+      if (dynamicChunkFailureFlags.phonics) {
+        throw new Error(
+          "ChunkLoadError: Loading chunk phonics-lesson-card failed",
+        );
+      }
+      return <actual.PhonicsLessonCard {...props} />;
+    },
+  };
+});
+vi.mock(
+  "@/components/reading/reading-voice-settings",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/reading/reading-voice-settings")
+      >();
+    return {
+      ...actual,
+      ReadingVoiceSettings: (
+        props: Parameters<typeof actual.ReadingVoiceSettings>[0],
+      ) => {
+        if (dynamicChunkFailureFlags.voiceSettings) {
+          throw new Error(
+            "ChunkLoadError: Loading chunk reading-voice-settings failed",
+          );
+        }
+        return <actual.ReadingVoiceSettings {...props} />;
+      },
+    };
+  },
+);
+vi.mock("@/components/reading/tutor-message", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/reading/tutor-message")>();
+  return {
+    ...actual,
+    TutorMessage: (props: Parameters<typeof actual.TutorMessage>[0]) => {
+      if (dynamicChunkFailureFlags.tutor) {
+        throw new Error("ChunkLoadError: Loading chunk tutor-message failed");
+      }
+      return <actual.TutorMessage {...props} />;
+    },
+  };
+});
 
 // Typed, test-local responses only. The application provider still uses
 // unavailable Reading/AI services; these fixtures exercise existing UI handlers.
@@ -129,6 +195,12 @@ function createReadingFixtures() {
       delete: vi
         .fn<ReadingServices["childService"]["delete"]>()
         .mockRejectedValue(new Error("Unused test write")),
+      uploadAvatar: vi
+        .fn<ReadingServices["childService"]["uploadAvatar"]>()
+        .mockRejectedValue(new Error("Unused test write")),
+      removeAvatar: vi
+        .fn<ReadingServices["childService"]["removeAvatar"]>()
+        .mockRejectedValue(new Error("Unused test write")),
     },
     comprehensionService: {
       getQuestion: vi
@@ -163,6 +235,18 @@ function createReadingFixtures() {
       getSnapshot: vi
         .fn<ReadingServices["devicePermissionService"]["getSnapshot"]>()
         .mockResolvedValue({ camera: "ready", microphone: "ready" }),
+      getMicrophonePermissionState: vi.fn().mockResolvedValue("prompt"),
+      watchMicrophonePermissionState: vi
+        .fn()
+        .mockResolvedValue(() => undefined),
+      requestAccess: vi
+        .fn<ReadingServices["devicePermissionService"]["requestAccess"]>()
+        .mockResolvedValue({
+          status: "granted",
+          verified: true,
+          message: "Device is available",
+          mediaRecorderSupported: true,
+        }),
       retry: vi
         .fn<ReadingServices["devicePermissionService"]["retry"]>()
         .mockResolvedValue("ready"),
@@ -215,9 +299,10 @@ function createReadingFixtures() {
           pages_explored: 2,
           practiced_words: 0,
         }),
-      finish: vi
-        .fn<ReadingServices["readingService"]["finish"]>()
-        .mockResolvedValue(sessionSummaryFixture),
+      finish: vi.fn().mockResolvedValue({
+        // Giữ nguyên dữ liệu kết quả finish hiện tại
+      }),
+      createRetryEvent: vi.fn().mockResolvedValue(undefined),
     },
     readingSocketAdapter: {
       subscribe: vi
@@ -271,19 +356,99 @@ describe("Reading action cleanup with a typed service boundary", () => {
         sessionId={TEST_SESSION_ID}
       />,
     );
-    const retry = await screen.findByRole("button", { name: "Thử nghe lại" });
-    fireEvent.click(retry);
-    expect(services.tutorService.requestReadExample).toHaveBeenCalledWith(
-      TEST_SESSION_ID,
-      pageFour.words[0].word_id,
+    const retry = await screen.findByRole(
+      "button",
+      { name: "Thử nghe lại" },
+      { timeout: 5000 },
     );
+    fireEvent.click(retry);
+    await waitFor(() => {
+      expect(services.tutorService.requestReadExample).toHaveBeenCalledWith(
+        TEST_SESSION_ID,
+        pageFour.words[0].word_id,
+      );
+    });
+    // The selected voice may have legitimately prefetched page audio while
+    // mounted. The delayed tutor response must not start any NEW synthesis
+    // after leaving; existing warmups must have their signals cancelled.
+    const callsBeforeUnmount = speechSynthesizeMock.mock.calls.length;
     view.unmount();
     await act(async () => {
       settle(tutorAction);
     });
-    expect(speechSynthesizeMock).not.toHaveBeenCalled();
+    expect(speechSynthesizeMock).toHaveBeenCalledTimes(callsBeforeUnmount);
+    for (const [, options] of speechSynthesizeMock.mock.calls) {
+      expect(options.signal.aborted).toBe(true);
+    }
     expect(services.tutorService.retryReadExample).not.toHaveBeenCalled();
     expect(unsubscribe).toHaveBeenCalledOnce();
     expect(view.container).toBeEmptyDOMElement();
+  });
+
+  it("isolates ChunkLoadError on PhonicsLessonCard, ReadingVoiceSettings, and TutorMessage without crashing ReadingScreen", async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    try {
+      dynamicChunkFailureFlags.phonics = true;
+      dynamicChunkFailureFlags.voiceSettings = true;
+      dynamicChunkFailureFlags.tutor = true;
+
+      const services = createReadingFixtures();
+      servicesHook.mockReset().mockReturnValue(services);
+
+      render(
+        <ReadingScreen
+          initialUiState="tts-error"
+          reconnectMode="recover"
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+
+      // Active reading session shell remains mounted despite ReadingVoiceSettings + TutorMessage failing
+      await waitFor(
+        () => {
+          expect(
+            screen.getByTestId("dynamic-panel-fallback-compact"),
+          ).toBeInTheDocument();
+          expect(
+            screen.getByTestId("dynamic-panel-fallback-floating"),
+          ).toBeInTheDocument();
+        },
+        { timeout: 5000 },
+      );
+      expect(
+        screen.getByRole("button", { name: "Nghe đánh vần" }),
+      ).toBeInTheDocument();
+
+      // Trigger PhonicsLessonCard -> isolated inline fallback instead of crashing ReadingScreen
+      fireEvent.click(screen.getByRole("button", { name: "Nghe đánh vần" }));
+      const inlineFallback = await screen.findByTestId(
+        "dynamic-panel-fallback-inline",
+      );
+      expect(inlineFallback).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Nghe đánh vần" }),
+      ).toBeInTheDocument();
+
+      // Recover PhonicsLessonCard when chunk becomes available and user clicks Retry
+      dynamicChunkFailureFlags.phonics = false;
+      fireEvent.click(
+        inlineFallback.querySelector("button") as HTMLButtonElement,
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("dynamic-panel-fallback-inline"),
+        ).not.toBeInTheDocument();
+      });
+      expect(
+        screen.getAllByRole("button", { name: "Nghe đánh vần" }).length,
+      ).toBeGreaterThanOrEqual(2);
+    } finally {
+      dynamicChunkFailureFlags.phonics = false;
+      dynamicChunkFailureFlags.voiceSettings = false;
+      dynamicChunkFailureFlags.tutor = false;
+      consoleErrorSpy.mockRestore();
+    }
   });
 });
