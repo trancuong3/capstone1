@@ -24,9 +24,9 @@ export interface SessionService {
 }
 
 const summarySchema = z.object({
-  id: z.uuid(),
-  child_id: z.uuid(),
-  book_id: z.uuid(),
+  id: z.guid(),
+  child_id: z.guid(),
+  book_id: z.guid(),
   state: z.enum([
     "CREATED",
     "PAGE_READY",
@@ -41,22 +41,23 @@ const summarySchema = z.object({
   started_at: z.iso.datetime({ offset: true }),
   ended_at: z.iso.datetime({ offset: true }).nullable(),
   duration_ms: z.number().int().nonnegative().nullable(),
-  book: bookDtoSchema.nullable().optional(),
+  // An incomplete book preview must not invalidate this child's entire history.
+  book: bookDtoSchema.nullable().optional().catch(null),
 });
 // Kiểm tra các phần tùy chọn của phiên đã lưu và giữ tín hiệu sẵn có của từng nhóm trên giao diện.
 const detailSchema = summarySchema.extend({
   assessment: readingAssessmentSchema.nullable().optional(),
   selected_range_pages: z.number().int().nonnegative().nullable().optional(),
   pages_completed: z.number().int().nonnegative().nullable().optional(),
-  selected_page_revision_ids: z.array(z.uuid()),
-  reference_page_revision_ids: z.array(z.uuid()),
+  selected_page_revision_ids: z.array(z.guid()),
+  reference_page_revision_ids: z.array(z.guid()),
   events: z.array(
     z.object({
-      id: z.uuid(),
-      session_id: z.uuid(),
-      page_id: z.uuid(),
-      page_revision_id: z.uuid(),
-      page_revision_word_id: z.uuid().nullable(),
+      id: z.guid(),
+      session_id: z.guid(),
+      page_id: z.guid(),
+      page_revision_id: z.guid(),
+      page_revision_word_id: z.guid().nullable(),
       type: z.enum([
         "OMISSION",
         "REPETITION",
@@ -106,10 +107,10 @@ const detailSchema = summarySchema.extend({
   comprehension: z.array(
     z.object({
       question: z.object({
-        id: z.uuid(),
+        id: z.guid(),
         type: z.enum(["FACTUAL", "CLOZE", "VOCABULARY"]),
         prompt: z.string(),
-        page_revision_id: z.uuid(),
+        page_revision_id: z.guid(),
         source_span: z
           .object({
             start_word_index: z.number().int().nonnegative(),
@@ -124,8 +125,8 @@ const detailSchema = summarySchema.extend({
       }),
       answer: z
         .object({
-          answer_id: z.uuid(),
-          question_id: z.uuid(),
+          answer_id: z.guid(),
+          question_id: z.guid(),
           submitted_answer: z.string(),
           is_correct: z.boolean().nullable(),
           score: z.number().nullable(),
@@ -134,7 +135,7 @@ const detailSchema = summarySchema.extend({
         .nullable(),
     }),
   ),
-  report_id: z.uuid().nullable(),
+  report_id: z.guid().nullable(),
   availability: z.object({
     events: z.enum(["absent", "available", "partial", "unsupported"]),
     fluency: z.enum(["absent", "available", "partial", "unsupported"]),

@@ -196,9 +196,12 @@ import {
   type OfflineReadingSessionContext,
 } from "@/lib/offline/offline-reading-bridge";
 import {
+  drainOfflineSessionOutbox,
   enqueueOfflineSessionEvent,
   generateUuidV4,
+  getOfflineOutboxStatusSnapshot,
   installOfflineOutboxReconnectAutoDrain,
+  subscribeOfflineSessionOutbox,
 } from "@/lib/offline/offline-session-outbox";
 import { saveOfflineSessionDescriptor } from "@/lib/offline/reading-pack-store";
 import { useReadingServices } from "@/hooks/use-reading-services";
@@ -305,6 +308,70 @@ class ReadingSubpanelErrorBoundary extends Component<
     }
     return this.props.children;
   }
+}
+
+// This view must be available without fetching the separate online results bundle.
+function QueuedReadingCompletion({
+  parentId,
+  childId,
+  booksHref,
+  bookTitle,
+}: {
+  readonly parentId: string | null;
+  readonly childId: string;
+  readonly booksHref: string;
+  readonly bookTitle: string;
+}) {
+  const t = useTranslations("reading");
+  const books = useTranslations("books");
+  const reports = useTranslations("reports");
+  const syncState = useSyncExternalStore(
+    subscribeOfflineSessionOutbox,
+    () => getOfflineOutboxStatusSnapshot(parentId, childId).state,
+    () => "pending" as const,
+  );
+  return (
+    <section className="mx-auto flex min-h-dvh w-full max-w-[640px] flex-col justify-center gap-5 p-5">
+      <header className="space-y-2">
+        <h1 className="book-title text-heading text-ink">
+          {t("complete.savedTitle")}
+        </h1>
+        <p className="text-xl font-bold text-ink">{bookTitle}</p>
+      </header>
+      {syncState === "synced" ? (
+        <>
+          <p role="status" className="text-lg font-bold text-success-ink">
+            {books("offlinePack.syncedNotice", { count: 1 })}
+          </p>
+          <ButtonLink href={`/sessions?childId=${encodeURIComponent(childId)}`}>
+            {reports("sessions.title")}
+          </ButtonLink>
+        </>
+      ) : (
+        <div className="space-y-3 rounded-card border border-border bg-white p-5">
+          <p
+            role="status"
+            className="text-lg leading-relaxed font-semibold text-ink"
+          >
+            {books(
+              syncState === "error"
+                ? "offlinePack.syncDeferredNotice"
+                : "offlinePack.queuedOfflineNotice",
+            )}
+          </p>
+          {syncState === "error" || syncState === "syncing" ? (
+            <OfflineOutboxStatusPill
+              parentAccountId={parentId}
+              childProfileId={childId}
+            />
+          ) : null}
+        </div>
+      )}
+      <ButtonLink href={booksHref} variant="secondary">
+        {t("session.backToLibrary")}
+      </ButtonLink>
+    </section>
+  );
 }
 
 function ReadingSubpanelSkeleton() {
@@ -986,6 +1053,11 @@ function ReadingSessionScreen({
     null,
   );
   const [isOfflinePackMode, setIsOfflinePackMode] = useState(false);
+  const [outboxSessionId] = useState(() =>
+    isUuidString(sessionId) ? sessionId : generateUuidV4(),
+  );
+  const queuedReportsRef = useRef(false);
+  const sessionStartedAtRef = useRef<number | null>(null);
   const services = useReadingServices();
   const speechService = useMemo(() => createSpeechService(), []);
   const speechPlayer = useSpeechPlayer();
@@ -1077,8 +1149,10 @@ function ReadingSessionScreen({
   const [comparisonResult, setComparisonResult] =
     useState<ComparisonResult | null>(null);
   const [comparisonError, setComparisonError] = useState<string | null>(null);
-  const [hasPageTranscripts, setHasPageTranscripts] = useState(false);
-  const [isRetryingReports, setIsRetryingReports] = useState(false);
+  const [reportState, setReportState] = useState<
+    "saved" | "no-speech" | "queued"
+  >("saved");
+  const [isSavingReports, setIsSavingReports] = useState(false);
   const voicePreloadState = useSyncExternalStore(
     subscribeVoicePreloadState,
     getVoicePreloadState,
@@ -1090,9 +1164,7 @@ function ReadingSessionScreen({
 
   const isTtsSynthesizing = speechPlayer.state === "loading";
   const rawReadingAiWait =
-    (isBusy && !speechPlayer.isPlaying) ||
-    isRetryingReports ||
-    isTtsSynthesizing;
+    (isBusy && !speechPlayer.isPlaying) || isSavingReports || isTtsSynthesizing;
   const [aiWaitLongRunning, setAiWaitLongRunning] = useState(false);
   useEffect(() => {
     if (!rawReadingAiWait) {
@@ -1111,7 +1183,7 @@ function ReadingSessionScreen({
     };
   }, [rawReadingAiWait]);
   const isReadingAiWait =
-    rawReadingAiWait && (isRetryingReports || aiWaitLongRunning);
+    rawReadingAiWait && (isSavingReports || aiWaitLongRunning);
   const sessionLoadProgress = useAiProgress({
     active: loadState.status === "loading" || !page,
     stages: [
@@ -1142,7 +1214,7 @@ function ReadingSessionScreen({
           { atPct: 0, label: tCommon("aiProgress.synthesizingVoice") },
           { atPct: 74, label: tCommon("aiProgress.finalizing") },
         ]
-      : isRetryingReports
+      : isSavingReports
         ? [
             { atPct: 0, label: tCommon("aiProgress.analyzing") },
             { atPct: 74, label: tCommon("aiProgress.finalizing") },
@@ -1404,7 +1476,6 @@ function ReadingSessionScreen({
       alignmentEngineRef.current = null;
     };
   }, [page]);
-  const uncertainPageIdsRef = useRef(new Set<string>());
   const [uncertainWordIds, setUncertainWordIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -1530,7 +1601,6 @@ function ReadingSessionScreen({
   const lastFailedTtsActionRef = useRef<
     "page_sample" | "word" | "phonics" | "tutor" | null
   >(null);
-  const retryReportSaveStartedRef = useRef(false);
   const mountedRef = useRef(false);
   const transcriptionAbortRef = useRef<AbortController | null>(null);
   const lastSttTechnicalErrorCodeRef = useRef<string | null>(null);
@@ -1635,7 +1705,6 @@ function ReadingSessionScreen({
       // Revisiting a completed page is practice, not another first pass.
       if (completedPageAssessmentsRef.current.has(bucketKey)) return;
 
-      setHasPageTranscripts(true);
       transcriptsListRef.current.push(trimmed);
 
       let bucket = pageTranscriptsRef.current.get(bucketKey);
@@ -2408,14 +2477,18 @@ function ReadingSessionScreen({
     appStore?.validatedSelectedChild,
   ]);
 
+  const readingChildId =
+    loadState.status === "ready"
+      ? loadState.data.child.id
+      : activeChildProfileId;
   useEffect(() => {
     return installOfflineOutboxReconnectAutoDrain(() => ({
       parentAccountId:
         offlineSessionCtxRef.current?.parentAccountId ?? activeParentAccountId,
       childProfileId:
-        offlineSessionCtxRef.current?.childProfileId ?? activeChildProfileId,
+        offlineSessionCtxRef.current?.childProfileId ?? readingChildId,
     }));
-  }, [activeChildProfileId, activeParentAccountId]);
+  }, [readingChildId, activeParentAccountId]);
 
   useEffect(() => {
     let active = true;
@@ -2435,6 +2508,7 @@ function ReadingSessionScreen({
       });
       if (!offlineBootstrap || !active) return false;
       offlineSessionCtxRef.current = offlineBootstrap.context;
+      sessionStartedAtRef.current = Date.now();
       setIsOfflinePackMode(true);
       hydrateTeacherVoiceFromChildProfile(offlineBootstrap.child);
       setPage(offlineBootstrap.currentPage);
@@ -2466,6 +2540,7 @@ function ReadingSessionScreen({
         // Check session access first (Wave 1) so rejected/404 sessions never
         // fetch page contents, then run all 6 session-dependent lookups in parallel (Wave 2).
         const session = await services.readingService.get(sessionId);
+        sessionStartedAtRef.current = Date.parse(session.started_at);
         const needsInitialCompletion =
           initialUiState === "complete" ||
           session.state === "FINISHED" ||
@@ -2661,9 +2736,7 @@ function ReadingSessionScreen({
             parentAccountId: currentParentAccountId,
             childProfileId: child.id,
             sessionId,
-            clientSessionId: isUuidString(sessionId)
-              ? sessionId
-              : generateUuidV4(),
+            clientSessionId: outboxSessionId,
             bookId: book.id,
             child,
             startPageId: initialProgress.start_page_id,
@@ -2702,6 +2775,7 @@ function ReadingSessionScreen({
     initialPageId,
     initialUiState,
     loadKey,
+    outboxSessionId,
     services,
     sessionId,
     t,
@@ -3024,7 +3098,6 @@ function ReadingSessionScreen({
     )
       return;
     engine.markUncertain();
-    uncertainPageIdsRef.current.add(targetPage.page_revision_id);
     const cursor = engine.getSnapshot().currentWordId;
     if (cursor)
       setUncertainWordIds((previous) =>
@@ -6526,9 +6599,8 @@ function ReadingSessionScreen({
       transcriptsListRef.current = [];
       pageTranscriptsRef.current.clear();
       completedPageAssessmentsRef.current.clear();
-      uncertainPageIdsRef.current.clear();
       setUncertainWordIds(new Set());
-      setHasPageTranscripts(false);
+      setReportState("saved");
       browserTranscriptCollectorRef.current.reset();
       retryWordsByIdRef.current.clear();
       retryCandidatesRef.current = [];
@@ -7984,6 +8056,30 @@ function ReadingSessionScreen({
     }
   }
 
+  function shouldQueueReadingReport(): boolean {
+    // Keep all pages, retries and the finish event in the same session if connectivity changes.
+    if (offlineSessionCtxRef.current || queuedReportsRef.current) return true;
+    return typeof navigator !== "undefined" && navigator.onLine === false;
+  }
+
+  function offlineReportScope() {
+    const offline = offlineSessionCtxRef.current;
+    const data = loadState.status === "ready" ? loadState.data : null;
+    const parentAccountId = offline?.parentAccountId ?? activeParentAccountId;
+    const childProfileId = offline?.childProfileId ?? data?.child.id;
+    const bookId = offline?.loadedPack.book.id ?? data?.book.id;
+    if (!parentAccountId || !childProfileId || !bookId) {
+      throw new Error("Missing offline reading context");
+    }
+    return {
+      parentAccountId,
+      childProfileId,
+      bookId,
+      clientSessionId: offline?.clientSessionId ?? outboxSessionId,
+      requirePersistence: true,
+    };
+  }
+
   async function persistRetryOutcomeOnce(
     pending: PendingRetryEvent,
   ): Promise<boolean> {
@@ -7999,7 +8095,6 @@ function ReadingSessionScreen({
     setIsBusy(true);
 
     try {
-      const offlineCtx = offlineSessionCtxRef.current;
       const retryMeta = {
         retry_attempt: pending.attempt,
         incorrect_retry_count: incorrectCount,
@@ -8018,35 +8113,21 @@ function ReadingSessionScreen({
           ? { recognized_text: pending.transcript.slice(0, 200) }
           : {}),
       };
-      if (
-        offlineCtx ||
-        (typeof navigator !== "undefined" && navigator.onLine === false)
-      ) {
-        const pid = offlineCtx?.parentAccountId ?? activeParentAccountId ?? "";
-        const cid = offlineCtx?.childProfileId ?? activeChildProfileId ?? "";
-        const bookIdForOutbox =
-          offlineCtx?.loadedPack.book.id ??
-          (loadState.status === "ready" ? loadState.data.book.id : "");
-        if (pid && cid && bookIdForOutbox) {
-          await enqueueOfflineSessionEvent({
-            parentAccountId: pid,
-            childProfileId: cid,
-            clientSessionId:
-              offlineCtx?.clientSessionId ??
-              (isUuidString(sessionId) ? sessionId : generateUuidV4()),
-            bookId: bookIdForOutbox,
-            pageId: pending.candidate.pageId,
-            pageRevisionId: pending.candidate.pageRevisionId,
-            eventKind: "WORD_ATTEMPT",
-            wordId: pending.candidate.wordId,
-            wordText: pending.candidate.text,
-            transcript: pending.transcript || undefined,
-            readingEventType: "WORD_RETRY",
-            readingEventStatus: pending.status,
-            isCorrect: pending.status === "CONFIRMED",
-            metadata: retryMeta,
-          });
-        }
+      if (shouldQueueReadingReport()) {
+        await enqueueOfflineSessionEvent({
+          ...offlineReportScope(),
+          pageId: pending.candidate.pageId,
+          pageRevisionId: pending.candidate.pageRevisionId,
+          eventKind: "WORD_ATTEMPT",
+          wordId: pending.candidate.wordId,
+          wordText: pending.candidate.text,
+          transcript: pending.transcript || undefined,
+          readingEventType: "WORD_RETRY",
+          readingEventStatus: pending.status,
+          isCorrect: pending.status === "CONFIRMED",
+          metadata: retryMeta,
+        });
+        queuedReportsRef.current = true;
       } else {
         await services.readingService.createRetryEvent({
           sessionId,
@@ -9461,23 +9542,13 @@ function ReadingSessionScreen({
     cancelRetryRecognition({ retainStream: false });
 
     try {
-      const offlineCtx = offlineSessionCtxRef.current;
-      const isOfflineFinish =
-        offlineCtx !== null ||
-        (typeof navigator !== "undefined" && navigator.onLine === false);
-      const finishedSession = isOfflineFinish
-        ? {
-            id: offlineCtx?.clientSessionId ?? sessionId,
-            child_id: offlineCtx?.childProfileId ?? activeChildProfileId ?? "",
-            book_id:
-              offlineCtx?.loadedPack.book.id ??
-              (loadState.status === "ready" ? loadState.data.book.id : ""),
-            state: "FINISHED" as const,
-            started_at: new Date().toISOString(),
-            ended_at: new Date().toISOString(),
-            duration_ms: 60_000,
-          }
-        : await services.readingService.finish(sessionId);
+      const isOfflineFinish = shouldQueueReadingReport();
+      const startedAt = sessionStartedAtRef.current;
+      const durationMs = isOfflineFinish
+        ? startedAt !== null && Number.isFinite(startedAt)
+          ? Math.min(86_400_000, Math.max(0, Date.now() - startedAt))
+          : null
+        : (await services.readingService.finish(sessionId)).duration_ms;
 
       if (!isOfflineFinish) {
         if (services.comprehensionService.prepareQuestions) {
@@ -9496,7 +9567,7 @@ function ReadingSessionScreen({
       const wordsList = transcriptsListRef.current
         .flatMap((transcript) => transcript.trim().split(/\s+/u))
         .filter(Boolean);
-      const durationMinutes = getDurationMinutes(finishedSession.duration_ms);
+      const durationMinutes = getDurationMinutes(durationMs);
 
       const correctWordIds = Array.from(correctWordIdsRef.current).filter(
         (wordId) =>
@@ -9570,26 +9641,21 @@ function ReadingSessionScreen({
           .catch(() => undefined);
       }
       if (isOfflineFinish) {
-        const pid = offlineCtx?.parentAccountId ?? activeParentAccountId ?? "";
-        const cid = offlineCtx?.childProfileId ?? activeChildProfileId ?? "";
-        const bid =
-          offlineCtx?.loadedPack.book.id ??
-          (loadState.status === "ready" ? loadState.data.book.id : "");
-        const pg = page ?? offlineCtx?.loadedPack.pages[0] ?? null;
-        if (pid && cid && bid && pg) {
-          await enqueueOfflineSessionEvent({
-            parentAccountId: pid,
-            childProfileId: cid,
-            clientSessionId:
-              offlineCtx?.clientSessionId ??
-              (isUuidString(sessionId) ? sessionId : generateUuidV4()),
-            bookId: bid,
-            pageId: pg.page_id,
-            pageRevisionId: pg.page_revision_id,
-            eventKind: "SESSION_FINISH",
-            score: score ?? undefined,
-            durationMs: finishedSession.duration_ms ?? undefined,
-          }).catch(() => undefined);
+        const scope = offlineReportScope();
+        const pg = page ?? offlineSessionCtxRef.current?.loadedPack.pages[0];
+        if (!pg) throw new Error("Missing offline reading page");
+        await enqueueOfflineSessionEvent({
+          ...scope,
+          pageId: pg.page_id,
+          pageRevisionId: pg.page_revision_id,
+          eventKind: "SESSION_FINISH",
+          score: score ?? undefined,
+          durationMs: durationMs ?? undefined,
+        });
+        setReportState("queued");
+        if (typeof navigator !== "undefined" && navigator.onLine) {
+          // Connectivity may have returned before the last event was queued.
+          void drainOfflineSessionOutbox(scope).catch(() => undefined);
         }
       }
       setCanonicalState("FINISHED");
@@ -9605,7 +9671,11 @@ function ReadingSessionScreen({
     } catch (error) {
       console.error("Lỗi khi kết thúc buổi đọc:", error);
       finishStartedRef.current = false;
-      if (mountedRef.current) setUiState(previousUiState);
+      if (mountedRef.current) {
+        setUiState(previousUiState);
+        setComparisonError(t("session.saveSessionReportFailed"));
+        setConfirmFinish(true);
+      }
     } finally {
       if (mountedRef.current) {
         setIsBusy(false);
@@ -9628,68 +9698,36 @@ function ReadingSessionScreen({
 
     setComparisonResult(null);
     if (pageBuckets.length === 0) {
-      setComparisonError(t("session.noSpokenReportHint"));
+      setComparisonError(null);
+      setReportState("no-speech");
       return true;
     }
 
     setComparisonError(null);
     let latestResult: ComparisonResult | null = null;
     let allSaved = true;
-    let firstComparisonError: string | null = uncertainPageIdsRef.current.size
-      ? t("session.uncertainRecordedSeparately")
-      : null;
+    // Unclear words belong to the assessment. Only a failed write blocks finishing.
+    setReportState("saved");
 
-    const nonEmptyBuckets = pageBuckets
-      .map((bucket) => ({
-        bucket,
-        transcript: bucket.segments.join(" ").trim(),
-      }))
-      .filter((entry) => Boolean(entry.transcript));
-
-    const resultsByIndex: Array<ComparisonResult | null> = new Array(
-      nonEmptyBuckets.length,
-    ).fill(null);
-    const CONCURRENCY = 3;
-    let nextIndex = 0;
-
-    const runCompareWorker = async () => {
-      while (nextIndex < nonEmptyBuckets.length) {
-        const currentIndex = nextIndex;
-        nextIndex += 1;
-        const { bucket, transcript } = nonEmptyBuckets[currentIndex];
-        if (
-          offlineSessionCtxRef.current !== null ||
-          (typeof navigator !== "undefined" && navigator.onLine === false)
-        ) {
-          const offlineCtx = offlineSessionCtxRef.current;
-          const pid =
-            offlineCtx?.parentAccountId ?? activeParentAccountId ?? "";
-          const cid = offlineCtx?.childProfileId ?? activeChildProfileId ?? "";
-          const bid =
-            offlineCtx?.loadedPack.book.id ??
-            (loadState.status === "ready" ? loadState.data.book.id : "");
-          if (pid && cid && bid) {
-            await enqueueOfflineSessionEvent({
-              parentAccountId: pid,
-              childProfileId: cid,
-              clientSessionId:
-                offlineCtx?.clientSessionId ??
-                (isUuidString(sessionId) ? sessionId : generateUuidV4()),
-              bookId: bid,
-              pageId: bucket.page_id,
-              pageRevisionId: bucket.page_revision_id,
-              eventKind: "PAGE_READ",
-              transcript,
-              metadata: { initial_assessment: bucket.initial_assessment },
-            }).catch(() => undefined);
-            savedInitialPagesRef.current.add(
-              `${bucket.page_id}:${bucket.page_revision_id}`,
-            );
-            continue;
-          }
-        }
-        try {
-          const result = await compareTranscript(
+    const queueOffline = shouldQueueReadingReport();
+    for (const bucket of pageBuckets) {
+      const pageKey = `${bucket.page_id}:${bucket.page_revision_id}`;
+      const transcript = bucket.segments.join(" ").trim();
+      // Preserve page order and retry only missing snapshots after a partial write.
+      if (!transcript || savedInitialPagesRef.current.has(pageKey)) continue;
+      try {
+        if (queueOffline) {
+          await enqueueOfflineSessionEvent({
+            ...offlineReportScope(),
+            pageId: bucket.page_id,
+            pageRevisionId: bucket.page_revision_id,
+            eventKind: "PAGE_READ",
+            transcript,
+            initialAssessment: bucket.initial_assessment,
+          });
+          queuedReportsRef.current = true;
+        } else {
+          latestResult = await compareTranscript(
             sessionId,
             transcript,
             bucket.words,
@@ -9699,53 +9737,21 @@ function ReadingSessionScreen({
               initial_assessment: bucket.initial_assessment,
             },
           );
-          resultsByIndex[currentIndex] = result;
-          savedInitialPagesRef.current.add(
-            `${bucket.page_id}:${bucket.page_revision_id}`,
-          );
-        } catch (error) {
-          allSaved = false;
-          console.error("Lỗi so sánh bài đọc:", {
-            sessionId,
-            pageId: bucket.page_id,
-            pageRevisionId: bucket.page_revision_id,
-            error,
-          });
-          firstComparisonError = t("session.saveSessionReportFailed");
         }
-      }
-    };
-
-    const workerCount = Math.min(CONCURRENCY, nonEmptyBuckets.length);
-    await Promise.all(
-      Array.from({ length: workerCount }, () => runCompareWorker()),
-    );
-    for (let i = resultsByIndex.length - 1; i >= 0; i -= 1) {
-      if (resultsByIndex[i]) {
-        latestResult = resultsByIndex[i];
-        break;
+        savedInitialPagesRef.current.add(pageKey);
+      } catch (error) {
+        allSaved = false;
+        console.error("Lỗi khi lưu kết quả trang đọc:", error);
       }
     }
 
     if (!mountedRef.current) return false;
     setComparisonResult(latestResult);
-    setComparisonError(firstComparisonError);
-    return allSaved;
-  }
-
-  async function retrySavingPageReports(): Promise<void> {
-    if (retryReportSaveStartedRef.current) return;
-    retryReportSaveStartedRef.current = true;
-    setIsRetryingReports(true);
-    try {
-      // Re-submit the actual transcript/page snapshots. The backend returns
-      // an existing identical report, so previously saved pages stay unique.
-      const saved = await persistPageComparisonReports();
-      if (!saved) return;
-    } finally {
-      retryReportSaveStartedRef.current = false;
-      if (mountedRef.current) setIsRetryingReports(false);
+    if (!allSaved) {
+      setComparisonError(t("session.saveSessionReportFailed"));
+      setConfirmFinish(true);
     }
+    return allSaved;
   }
 
   async function prepareInitialReading() {
@@ -9807,7 +9813,12 @@ function ReadingSessionScreen({
         }
       }
       // Persist a comparison for every page with an actual transcript.
-      if (!(await persistPageComparisonReports())) return;
+      setIsSavingReports(true);
+      try {
+        if (!(await persistPageComparisonReports())) return;
+      } finally {
+        if (mountedRef.current) setIsSavingReports(false);
+      }
 
       if (!mountedRef.current) return;
 
@@ -10208,6 +10219,19 @@ function ReadingSessionScreen({
   }
 
   if (uiState === "complete") {
+    if (reportState === "queued") {
+      return (
+        <QueuedReadingCompletion
+          bookTitle={book.title}
+          booksHref={booksHref}
+          childId={child.id}
+          parentId={
+            offlineSessionCtxRef.current?.parentAccountId ??
+            activeParentAccountId
+          }
+        />
+      );
+    }
     return (
       <ReadingDynamicFallbackContext.Provider
         value={dynamicFallbackContextValue}
@@ -10231,14 +10255,8 @@ function ReadingSessionScreen({
             sessionId={sessionId}
             summary={sessionSummary ?? completion}
             referenceText={page.text || page.words.map((w) => w.text).join(" ")}
-            autoAnalyzeProsody={!isOfflinePackMode}
-            reportError={comparisonError}
-            onRetryReports={
-              hasPageTranscripts
-                ? () => void retrySavingPageReports()
-                : undefined
-            }
-            isRetryingReports={isRetryingReports}
+            autoAnalyzeProsody={!isOfflinePackMode && reportState === "saved"}
+            reportState={reportState}
           />
         </ReadingSubpanelErrorBoundary>
       </ReadingDynamicFallbackContext.Provider>

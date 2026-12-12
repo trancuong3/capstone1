@@ -208,6 +208,7 @@ export interface ProgressTrendDeltasDTO {
 
 // Hợp đồng báo cáo đã lưu, gồm kỳ, chỉ số, xu hướng và mức đầy đủ của dữ liệu.
 export interface ProgressReportDTO extends ProgressPeriodSummaryDTO {
+  readonly automatic?: boolean;
   readonly assessment?:
     import("@/types/reading").ReadingAssessmentMetricsDTO | null;
   readonly assessment_coverage?: {
@@ -244,6 +245,7 @@ export interface ProgressPeriodOptionDTO {
   readonly generated_at: ISODateTime;
 }
 export interface ProgressPeriodsDTO {
+  readonly needs_sync?: boolean;
   readonly items: readonly ProgressPeriodOptionDTO[];
   readonly next_cursor: string | null;
 }
@@ -258,7 +260,7 @@ export interface ReportDateWindow {
 // Dữ liệu một dòng lịch sử đã ghép với hồ sơ bé và metadata sách để dùng ở các bố cục.
 export interface SessionHistoryItemViewModelUI {
   readonly session: HistorySessionSummaryDTO;
-  readonly book: BookListItemDTO;
+  readonly book: BookListItemDTO | null;
   readonly child: ChildProfileDTO;
   readonly started_label: string;
   readonly duration_label: string;

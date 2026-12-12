@@ -59,6 +59,8 @@ from app.models import (
     PageRevisionWord,
     ParentBookPageSubmission,
     Profile,
+    ProgressReport,
+    ReadingComparisonReport,
     ReadingEvent,
     ReadingSession,
     TtsAudioCacheEntry,
@@ -87,6 +89,8 @@ _REQUIRED_TABLES = (
     BookPresentationAsset.__table__,
     TtsAudioCacheEntry.__table__,
     ReadingSession.__table__,
+    ProgressReport.__table__,
+    ReadingComparisonReport.__table__,
     ReadingEvent.__table__,
     FluencyAssessment.__table__,
     OfflineSyncEvent.__table__,
@@ -114,6 +118,9 @@ class _AsyncSqliteSessionAdapter:
 
     async def scalars(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
         return self._sync.scalars(statement, *args, **kwargs)
+
+    async def refresh(self, instance: Any) -> None:
+        self._sync.refresh(instance)
 
     async def flush(self) -> None:
         self._sync.flush()
@@ -631,6 +638,25 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn(res_sync_other_priv.status_code, (403, 404))
 
+    def test_long_page_word_evidence_is_bounded_separately_from_event_metadata(self) -> None:
+        from app.schemas.offline_reading_pack import OfflineSyncEventItem
+        from pydantic import ValidationError
+
+        words = [{"word_id": str(uuid4()), "status": "CORRECT"} for _ in range(260)]
+        page = {
+            "client_session_id": uuid4(), "client_event_id": uuid4(), "book_id": uuid4(),
+            "page_id": uuid4(), "page_revision_id": uuid4(), "event_kind": "PAGE_READ",
+            "transcript": "Bé đọc",
+        }
+        for data in ({"metadata": {"initial_assessment": words}}, {"initial_assessment": words}):
+            event = OfflineSyncEventItem.model_validate({**page, **data})
+            self.assertEqual(len(event.initial_assessment), 260)
+            self.assertNotIn("initial_assessment", event.metadata)
+        with self.assertRaises(ValidationError):
+            OfflineSyncEventItem.model_validate({**page, "metadata": {"extra": "a" * 17000}})
+        with self.assertRaises(ValidationError):
+            OfflineSyncEventItem.model_validate({**page, "initial_assessment": words * 10})
+
     def test_sync_outbox_idempotent_replay_creates_zero_duplicates(self) -> None:
         self.current_actor = self.parent_a
         client_session_id = uuid4()
@@ -728,6 +754,10 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(fluency_after_first), 1)
         self.assertAlmostEqual(fluency_after_first[0].Score or 0.0, 92.5)
 
+        saved_progress = self.sync_db.scalars(select(ProgressReport)).one()
+        self.assertEqual(saved_progress.ChildId, self.child_a)
+        self.assertEqual(saved_progress.Summary["completed_sessions"], 1)
+
         # Replay identical batch over flaky network -> 0 new DB writes!
         replay_res = self.client.post(
             f"/offline/children/{self.child_a}/sync-outbox",
@@ -736,6 +766,7 @@ class Feat8OfflineReadingPackTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(replay_res.status_code, 200, replay_res.text)
         replay_body = replay_res.json()
+        self.assertEqual(self.sync_db.scalars(select(ProgressReport)).one().Id, saved_progress.Id)
         self.assertEqual(replay_body["applied_count"], 0)
         self.assertEqual(replay_body["deduplicated_count"], 4)
         self.assertEqual(replay_body["session_ids"], [str(server_session_id)])

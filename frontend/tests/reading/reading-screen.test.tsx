@@ -2226,6 +2226,33 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     );
   });
 
+  it("offers a retry on a failed finish and never claims that the session was saved early", async () => {
+    services.readingService.finish.mockRejectedValueOnce(
+      new Error("finish interrupted"),
+    );
+    const user = userEvent.setup();
+    renderReading("reading");
+    await user.click(
+      await screen.findByRole("button", { name: "Kết thúc buổi đọc" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Lưu và dừng" }),
+    );
+    expect(await screen.findByText(/Chưa lưu được bài đọc/)).toBeVisible();
+    expect(screen.queryByText(/Đã lưu buổi đọc/)).not.toBeInTheDocument();
+    expect(services.readingService.getCompletionSummary).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Lưu và dừng" }));
+    expect(
+      await screen.findByText(
+        /Đã lưu buổi đọc.*lời.*đọc/,
+        {},
+        { timeout: 5000 },
+      ),
+    ).toBeVisible();
+    expect(services.readingService.finish).toHaveBeenCalledTimes(2);
+    expect(compareTranscriptMock).not.toHaveBeenCalled();
+  });
+
   it("finishes the session without inventing a report when neither STT source has final text", async () => {
     class EmptySpeechRecognition {
       static instances: EmptySpeechRecognition[] = [];
@@ -2282,12 +2309,16 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       () => {
         expect(services.readingService.finish).toHaveBeenCalledOnce();
         expect(
-          screen.getByText("Báo cáo đọc chưa sẵn sàng"),
+          screen.getByText(/Đã lưu buổi đọc.*lời.*đọc/),
         ).toBeInTheDocument();
       },
       { timeout: 5000 },
     );
     expect(compareTranscriptMock).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText("Báo cáo đọc chưa sẵn sàng"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Thử lưu báo cáo lại")).not.toBeInTheDocument();
   });
 
   it.each(["pause", "navigate"] as const)(
@@ -2539,9 +2570,13 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     });
   });
 
-  it.each(["manual", "automatic"] as const)(
-    "preserves first-page errors and ignores old callbacks across %s page transitions",
-    async (transition) => {
+  it.each([
+    ["manual", false],
+    ["automatic", false],
+    ["automatic", true],
+  ] as const)(
+    "preserves first-page errors across %s page transitions (retry a partial write: %s)",
+    async (transition, retryPartialWrite) => {
       class Recognition {
         static instances: Recognition[] = [];
         onresult:
@@ -2609,6 +2644,14 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         text: "Bé nhỏ đang",
         words: [],
       });
+      if (retryPartialWrite) {
+        compareTranscriptMock
+          .mockResolvedValueOnce({
+            page_id: pageFour.page_id,
+            page_revision_id: pageFour.page_revision_id,
+          })
+          .mockRejectedValueOnce(new Error("Only the second page failed"));
+      }
       const user = userEvent.setup();
       renderReading("reading");
       await user.click(
@@ -2649,13 +2692,28 @@ describe("ReadingScreen presentation with typed test-local service responses", (
         old.say("Bé mèo nhỏ đang");
         current.say("Bé mèo nhỏ đang");
       });
+      if (retryPartialWrite) {
+        await screen.findByText(/Chưa lưu được bài đọc/);
+        expect(services.readingService.finish).not.toHaveBeenCalled();
+        await user.click(screen.getByRole("button", { name: "Lưu và dừng" }));
+      }
       await user.click(await screen.findByRole("button", { name: "Bỏ qua" }));
       await screen.findByText(
         transition === "manual" ? /Đúng 6\/8 từ/ : /Đúng 7\/8 từ/,
         {},
         { timeout: 5000 },
       );
-      expect(compareTranscriptMock).toHaveBeenCalledTimes(2);
+      expect(compareTranscriptMock).toHaveBeenCalledTimes(
+        retryPartialWrite ? 3 : 2,
+      );
+      if (retryPartialWrite) {
+        expect(
+          compareTranscriptMock.mock.calls.map((args) => args[3].page_id),
+        ).toEqual([pageFour.page_id, pageFive.page_id, pageFive.page_id]);
+        expect(compareTranscriptMock.mock.calls[2]).toEqual(
+          compareTranscriptMock.mock.calls[1],
+        );
+      }
       expect(compareTranscriptMock).toHaveBeenCalledWith(
         TEST_SESSION_ID,
         // The report must preserve the exact finals used for each page's

@@ -9,6 +9,7 @@ import { apiQuery, requestApi } from "@/lib/api/api-client";
 import { difficultWordSchema } from "@/lib/api/difficult-word-service";
 
 export interface ReportService {
+  syncLatest(childId: string): Promise<ProgressReportDTO | null>;
   get(childId: string, window?: ReportDateWindow): Promise<ProgressReportDTO>;
   listPeriods(
     childId: string,
@@ -31,14 +32,15 @@ const periodSchema = z.object({
 const availability = z.enum(["available", "absent", "partial", "unsupported"]);
 const periodOptionSchema = z
   .object({
-    id: z.uuid(),
-    child_id: z.uuid(),
+    id: z.guid(),
+    child_id: z.guid(),
     period_start: z.iso.date(),
     period_end: z.iso.date(),
     generated_at: z.iso.datetime({ offset: true }),
   })
   .refine((item) => item.period_start <= item.period_end);
 const reportSchema = periodSchema.extend({
+  automatic: z.boolean().optional(),
   assessment: readingAssessmentSchema.nullable().optional(),
   assessment_coverage: z
     .object({
@@ -47,9 +49,9 @@ const reportSchema = periodSchema.extend({
     })
     .nullable()
     .optional(),
-  id: z.uuid(),
+  id: z.guid(),
   generated_at: z.iso.datetime({ offset: true }),
-  child_id: z.uuid(),
+  child_id: z.guid(),
   period_start: z.iso.date(),
   period_end: z.iso.date(),
   difficult_words: z.array(difficultWordSchema).nullable(),
@@ -82,11 +84,25 @@ const reportSchema = periodSchema.extend({
 // yêu cầu.
 export function createReportService(): ReportService {
   return {
+    syncLatest: (childId) =>
+      requestApi(
+        `/system/progress/${encodeURIComponent(childId)}/sync`,
+        reportSchema
+          .refine(
+            (report) =>
+              report.child_id === childId &&
+              report.period_start <= report.period_end,
+          )
+          .nullable(),
+        undefined,
+        { method: "POST" },
+      ),
     listPeriods: (childId, options) =>
       requestApi(
         `/system/progress/${encodeURIComponent(childId)}/periods${apiQuery({ cursor: options?.cursor, limit: options?.limit })}`,
         z
           .object({
+            needs_sync: z.boolean().optional(),
             items: z.array(periodOptionSchema),
             next_cursor: z
               .string()

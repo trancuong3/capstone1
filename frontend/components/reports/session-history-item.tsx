@@ -95,15 +95,15 @@ export function SessionHistoryItem({
           <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:flex-nowrap">
               <h3
-                className="viread-learning-content min-w-0 break-words text-sm font-bold leading-snug text-ink sm:truncate"
+                className="viread-learning-content min-w-0 break-words text-lg font-extrabold leading-snug text-ink sm:truncate"
                 dir="ltr"
                 lang="vi"
-                title={item.book.title}
+                title={item.book?.title}
               >
-                {item.book.title}
+                {item.book?.title ?? t("sessions.detail.savedSessionTitle")}
               </h3>
               <span
-                className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-bold leading-tight ${stateStyle.badgeClassName}`}
+                className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-sm font-bold leading-tight ${stateStyle.badgeClassName}`}
                 data-session-state={item.session.state}
                 data-state-tone={stateStyle.tone}
               >
@@ -111,7 +111,7 @@ export function SessionHistoryItem({
               </span>
             </div>
 
-            <dl className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-semibold text-muted">
+            <dl className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-base font-semibold text-muted">
               {showChildAlias ? (
                 <div>
                   <dt className="sr-only">{t("sessions.item.childSr")}</dt>

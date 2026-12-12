@@ -106,6 +106,43 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Reading history list", () => {
+  it("keeps all owned sessions accessible when one historical book is unavailable", async () => {
+    const olderId = "12000000-0000-4000-8000-000000000102";
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/reading/history")
+        return Response.json({
+          sessions: [
+            { ...sessionSummaryFixture, book: bookFixture },
+            {
+              ...sessionSummaryFixture,
+              id: olderId,
+              book_id: "13000000-0000-4000-8000-000000000102",
+              book: null,
+            },
+          ],
+          next_cursor: null,
+        });
+      if (path.endsWith("/book")) return Response.json({}, { status: 404 });
+      return respond(url);
+    });
+    render(
+      <AppServicesProvider>
+        <SessionHistoryScreen page={1} requestedChildId={TEST_CHILD_ID} />
+      </AppServicesProvider>,
+    );
+    expect(
+      await screen.findByRole("heading", { name: bookFixture.title }),
+    ).toBeVisible();
+    expect(
+      screen
+        .getAllByRole("link", { name: "Xem chi tiết" })
+        .map((link) => link.getAttribute("href")),
+    ).toContain(`/sessions/${olderId}?childId=${TEST_CHILD_ID}&page=1`);
+    expect(
+      screen.queryByText("Không tìm thấy lịch sử"),
+    ).not.toBeInTheDocument();
+  });
   it("starts history for a validated child before the profiles request finishes", async () => {
     const children = Promise.withResolvers<Response>();
     fetchMock.mockImplementation(async (url: string) => {
@@ -340,6 +377,24 @@ describe("Reading history list", () => {
 });
 
 describe("Reading history detail", () => {
+  it("still opens the saved session if only its old book metadata is unavailable", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      new URL(url).pathname.endsWith("/book")
+        ? Response.json({}, { status: 404 })
+        : respond(url),
+    );
+    render(
+      <AppServicesProvider>
+        <SessionDetailScreen sessionId={TEST_SESSION_ID} />
+      </AppServicesProvider>,
+    );
+    expect(
+      await screen.findByText(childFixture.alias, { exact: false }),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("Không tìm thấy buổi đọc"),
+    ).not.toBeInTheDocument();
+  });
   it("keeps a valid stored score even when the metrics JSON is unsupported", async () => {
     currentDetail = {
       ...sessionDetailFixture,

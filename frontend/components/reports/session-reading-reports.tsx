@@ -16,6 +16,11 @@ import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { BookPageContent } from "@/components/reading/book-page-content";
+import {
+  hasSavedWordPassage,
+  ReportLegend,
+  SavedWordPassage,
+} from "@/components/reports/report-passage";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import {
@@ -32,7 +37,6 @@ import {
   buildReportWordMetrics,
   groupSessionReportsByPageRevision,
   isImmutableFirstPassReport,
-  REPORT_WORD_LEGEND,
   type ReportWordMetricKey,
   type SessionPageReportGroup,
 } from "@/lib/utils/session-report-grouping";
@@ -134,7 +138,6 @@ function ReportCard({
 }) {
   const { formatDateTime } = useI18n();
   const t = useTranslations("reports");
-  const readingT = useTranslations("reading");
   const [comparisonsPageState, setComparisonsPageState] = useState<{
     readonly key: string;
     readonly page: number;
@@ -192,7 +195,7 @@ function ReportCard({
   const transcriptLabel = t("sessions.readingReports.recordedSpeechLabel");
   const transcript = activeTranscript ? (
     <p
-      className="viread-learning-content mt-1 text-base break-words text-ink"
+      className="viread-learning-content mt-2 break-words text-xl font-semibold leading-relaxed text-ink sm:text-2xl"
       dir="ltr"
       lang="vi"
     >
@@ -213,7 +216,7 @@ function ReportCard({
       <div className="flex flex-col justify-between gap-2 border-b border-border/80 pb-2 sm:flex-row sm:items-center">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-lg font-extrabold text-ink">
+            <h3 className="text-xl font-extrabold text-ink sm:text-2xl">
               {resolvedPage
                 ? t("sessions.readingReports.pageLabel", {
                     page: resolvedPage.page_number,
@@ -230,7 +233,13 @@ function ReportCard({
                   : t("sessions.readingReports.otherTag")}
             </span>
           </div>
-          <p className="mt-0.5 text-xs font-semibold text-muted tabular-nums">
+          <p
+            className={
+              collapseTranscript
+                ? "sr-only"
+                : "mt-0.5 text-sm font-semibold text-muted tabular-nums"
+            }
+          >
             {t("sessions.readingReports.pageProgressMeta", {
               current: pageNumber,
               total: pageCount,
@@ -246,7 +255,7 @@ function ReportCard({
           >
             <button
               aria-label={t("sessions.readingReports.prevReportAria")}
-              className="inline-flex h-9 min-h-9 items-center justify-center gap-1 rounded-control border border-border bg-white px-2.5 text-xs font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-11 items-center justify-center gap-1 rounded-control border border-border bg-white px-3 text-base font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
               disabled={pageNumber <= 1}
               onClick={onPrevious}
               type="button"
@@ -300,7 +309,7 @@ function ReportCard({
             </div>
             <button
               aria-label={t("sessions.readingReports.nextReportAria")}
-              className="inline-flex h-9 min-h-9 items-center justify-center gap-1 rounded-control border border-border bg-white px-2.5 text-xs font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-11 items-center justify-center gap-1 rounded-control border border-border bg-white px-3 text-base font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
               disabled={pageNumber >= pageCount}
               onClick={onNext}
               type="button"
@@ -315,7 +324,13 @@ function ReportCard({
         ) : null}
       </div>
 
-      <div className="grid items-start gap-3.5 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,1fr)]">
+      <div
+        className={cn(
+          "grid min-w-0 items-start gap-4",
+          !collapseTranscript &&
+            "lg:grid-cols-[minmax(0,1.5fr)_minmax(280px,1fr)]",
+        )}
+      >
         <div className="flex flex-col gap-2">
           <div
             className={
@@ -343,17 +358,6 @@ function ReportCard({
                 data-page-id={resolvedPage.page_id}
                 data-page-revision-id={resolvedPage.page_revision_id}
               >
-                <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-control bg-success-surface px-2 py-0.5 text-xs font-bold text-success-ink">
-                    <span className="size-1.5 rounded-full bg-success-ink" />
-                    {t("sessions.readingReports.verifiedPageTitle")}
-                  </span>
-                  <span className="text-xs font-bold tabular-nums text-muted">
-                    {t("sessions.readingReports.pageLabel", {
-                      page: resolvedPage.page_number,
-                    })}
-                  </span>
-                </header>
                 <BookPageContent
                   comparisonResult={activeReport}
                   page={resolvedPage}
@@ -371,121 +375,121 @@ function ReportCard({
                   </p>
                 ) : null}
               </article>
+            ) : hasSavedWordPassage(activeReport) ? (
+              <SavedWordPassage result={activeReport} />
             ) : (
-              <div className="flex min-h-36 items-center justify-center rounded-control bg-white/80 p-4 text-center text-sm text-muted">
+              <div className="flex min-h-24 items-center justify-center rounded-control bg-white/80 p-4 text-center text-base text-muted">
                 {t("sessions.readingReports.pageMissingContentNote")}
               </div>
             )}
           </div>
 
-          <ul
-            aria-label={t("sessions.readingReports.legendAria")}
-            className="flex flex-wrap gap-1.5 text-sm font-semibold"
-          >
-            {REPORT_WORD_LEGEND.map((legend) => (
-              <li
-                className={`rounded-control border px-2 py-0.5 ${legend.swatchClassName}`}
-                key={legend.key}
-              >
-                {legend.key === "repeated" || legend.key === "hesitation"
-                  ? readingT(`wordStates.${legend.key}`)
-                  : t(`sessions.readingReports.legend.${legend.key}`)}
-              </li>
-            ))}
-          </ul>
+          <ReportLegend result={activeReport} metrics={metrics} />
         </div>
 
         <div className="flex flex-col gap-3">
-          <div className="space-y-1.5">
-            <p className="text-sm font-bold text-muted">
-              {t("sessions.readingReports.wordBreakdownTitle")}
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {metrics.map((metric) => {
-                const isSelected = selectedMetric === metric.key;
-                const metricLabel = t(
-                  `sessions.readingReports.wordMetrics.${metric.key}`,
-                );
-                return (
-                  <button
-                    aria-expanded={isSelected}
-                    className={cn(
-                      "flex min-h-14 flex-col justify-between rounded-control border p-2.5 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
-                      isSelected
-                        ? "border-primary bg-sky"
-                        : "border-border bg-white hover:bg-canvas",
-                    )}
-                    key={metric.key}
-                    onClick={() => onSelectMetric(metric.key)}
-                    type="button"
-                  >
-                    <span
-                      className={`block text-sm font-bold leading-snug ${metric.accentClassName}`}
-                    >
-                      {metricLabel}
-                    </span>
-                    <span className="mt-1 block text-xl font-extrabold tabular-nums text-ink">
-                      {metric.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {activeMetric ? (
-            <section
-              aria-live="polite"
-              className="rounded-control border border-primary/30 bg-cream p-3.5"
+          {metrics.some((metric) => metric.count > 0) ? (
+            <details
+              key={activeReport.report_id}
+              open={!collapseTranscript}
+              className="rounded-2xl border border-border px-4"
             >
-              <h4
-                className={`text-base font-extrabold ${activeMetric.accentClassName}`}
-              >
-                {t(`sessions.readingReports.wordMetrics.${activeMetric.key}`)} ·{" "}
-                {activeMetric.count}
-              </h4>
-              {activeMetric.words.length > 0 ? (
-                <>
-                  <ul className="mt-2.5 flex flex-wrap gap-1.5">
-                    {visibleMetricWords.map((word, index) => (
-                      <li
-                        className="viread-learning-content max-w-full rounded-control border border-border bg-white px-2.5 py-1 text-base font-bold break-words text-ink"
-                        dir="ltr"
-                        key={`${word}-${metricWordsStart + index}`}
-                        lang="vi"
+              <summary className="min-h-12 cursor-pointer py-3 text-lg font-extrabold text-ink">
+                {t("sessions.readingReports.wordBreakdownTitle")}
+              </summary>
+              <div className="grid grid-cols-2 gap-2 pb-3">
+                {metrics
+                  .filter((metric) => metric.count > 0)
+                  .map((metric) => {
+                    const isSelected = selectedMetric === metric.key;
+                    const metricLabel = t(
+                      `sessions.readingReports.wordMetrics.${metric.key}`,
+                    );
+                    return (
+                      <button
+                        aria-expanded={isSelected}
+                        className={cn(
+                          "flex min-h-14 flex-col justify-between rounded-control border p-2.5 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                          isSelected
+                            ? "border-primary bg-sky"
+                            : "border-border bg-white hover:bg-canvas",
+                        )}
+                        key={metric.key}
+                        onClick={() => onSelectMetric(metric.key)}
+                        type="button"
                       >
-                        {word}
-                      </li>
-                    ))}
-                  </ul>
-                  <PaginationBar
-                    ariaLabel={t(
-                      `sessions.readingReports.wordMetrics.${activeMetric.key}`,
-                    )}
-                    className="mt-2.5"
-                    compact
-                    onPageChange={(nextPage) =>
-                      setMetricWordsPageState({
-                        key: metricScopeKey,
-                        page: nextPage,
-                      })
-                    }
-                    page={safeMetricWordsPage}
-                    pageSize={METRIC_WORDS_PAGE_SIZE}
-                    total={activeMetricWords.length}
-                  />
-                </>
-              ) : (
-                <p className="mt-1.5 text-sm text-muted">
-                  {t("sessions.readingReports.noWordsInCategory")}
-                </p>
-              )}
-            </section>
-          ) : null}
+                        <span
+                          className={`block text-base font-bold leading-snug ${metric.accentClassName}`}
+                        >
+                          {metricLabel}
+                        </span>
+                        <span className="mt-1 block text-2xl font-extrabold tabular-nums text-ink">
+                          {metric.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
 
+              {activeMetric ? (
+                <section
+                  aria-live="polite"
+                  className="rounded-control border border-primary/30 bg-cream p-3.5"
+                >
+                  <h4
+                    className={`text-base font-extrabold ${activeMetric.accentClassName}`}
+                  >
+                    {t(
+                      `sessions.readingReports.wordMetrics.${activeMetric.key}`,
+                    )}{" "}
+                    · {activeMetric.count}
+                  </h4>
+                  {activeMetric.words.length > 0 ? (
+                    <>
+                      <ul className="mt-2.5 flex flex-wrap gap-1.5">
+                        {visibleMetricWords.map((word, index) => (
+                          <li
+                            className="viread-learning-content max-w-full rounded-control border border-border bg-white px-2.5 py-1 text-xl font-bold break-words text-ink"
+                            dir="ltr"
+                            key={`${word}-${metricWordsStart + index}`}
+                            lang="vi"
+                          >
+                            {word}
+                          </li>
+                        ))}
+                      </ul>
+                      <PaginationBar
+                        ariaLabel={t(
+                          `sessions.readingReports.wordMetrics.${activeMetric.key}`,
+                        )}
+                        className="mt-2.5"
+                        compact
+                        onPageChange={(nextPage) =>
+                          setMetricWordsPageState({
+                            key: metricScopeKey,
+                            page: nextPage,
+                          })
+                        }
+                        page={safeMetricWordsPage}
+                        pageSize={METRIC_WORDS_PAGE_SIZE}
+                        total={activeMetricWords.length}
+                      />
+                    </>
+                  ) : (
+                    <p className="mt-1.5 text-sm text-muted">
+                      {t("sessions.readingReports.noWordsInCategory")}
+                    </p>
+                  )}
+                </section>
+              ) : null}
+            </details>
+          ) : null}
           {collapseTranscript ? (
-            <details className="group rounded-control bg-canvas/70 px-3 py-1">
-              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm font-bold text-ink [&::-webkit-details-marker]:hidden">
+            <details
+              key={`transcript-${activeReport.report_id}`}
+              className="group rounded-2xl border border-border bg-white px-4 py-1"
+            >
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-lg font-extrabold text-ink [&::-webkit-details-marker]:hidden">
                 {transcriptLabel}
                 <ChevronDown
                   aria-hidden="true"
@@ -567,7 +571,7 @@ function ReportCard({
                   <div className="flex flex-wrap items-center gap-2">
                     {!selected ? (
                       <Button
-                        className="min-h-11 px-3! py-0! text-xs! sm:h-9 sm:min-h-9!"
+                        className="min-h-11 px-3! py-0! text-base!"
                         fullWidth={false}
                         onClick={() => onSelectReport(entry.report_id)}
                         size="admin"
@@ -583,7 +587,7 @@ function ReportCard({
                       </span>
                     ) : onRequestDelete ? (
                       <Button
-                        className="min-h-11 px-3! py-0! text-xs! sm:h-9 sm:min-h-9!"
+                        className="min-h-11 px-3! py-0! text-base!"
                         disabled={deletingId !== null}
                         fullWidth={false}
                         isLoading={deletingId === entry.report_id}
@@ -623,11 +627,13 @@ function ReportCard({
 export function SessionReadingReports({
   sessionId,
   showAssessment = true,
+  fallbackAssessment,
   allowDelete = true,
   collapseTranscript = false,
 }: {
   readonly sessionId: string;
   readonly showAssessment?: boolean;
+  readonly fallbackAssessment?: ReadingAssessmentMetricsDTO | null;
   readonly allowDelete?: boolean;
   readonly collapseTranscript?: boolean;
 }) {
@@ -795,16 +801,25 @@ export function SessionReadingReports({
     ? (pageCache.get(activeGroup.key) ?? { status: "loading" })
     : { status: "loading" };
 
-  const hasPartialWarning =
-    state.status === "ready" &&
-    (state.totalFromServer > state.rawReports.length ||
-      Array.from(pageCache.values()).some((entry) => entry.status === "error"));
-
   const activeReport = activeGroup
     ? (activeGroup.allReports.find(
         (item) => item.report_id === selectedReportIdByGroup[activeGroup.key],
       ) ?? activeGroup.primaryReport)
     : null;
+
+  const hasPartialWarning =
+    state.status === "ready" &&
+    (state.totalFromServer > state.rawReports.length ||
+      (activePageEntry.status === "error" &&
+        !(activeReport && hasSavedWordPassage(activeReport))));
+
+  const assessment =
+    (state.status === "empty" || state.status === "ready"
+      ? state.assessment
+      : null) ?? fallbackAssessment;
+
+  // The completion screen already displays its own assessment in this case.
+  if (state.status === "empty" && !showAssessment) return null;
 
   return (
     <section
@@ -818,14 +833,17 @@ export function SessionReadingReports({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2
-          className="book-title text-xl text-ink"
+          className="book-title text-2xl text-ink"
           id="session-reading-reports-title"
         >
           {t("sessions.readingReports.pageHeading")}
         </h2>
-        {state.status !== "loading" && state.status !== "empty" ? (
+        {state.status !== "loading" &&
+        (state.status !== "ready" ||
+          !collapseTranscript ||
+          hasPartialWarning) ? (
           <Button
-            className="min-h-11 px-3! py-0! text-xs! sm:h-9 sm:min-h-9!"
+            className="min-h-11 px-3! py-0! text-base!"
             fullWidth={false}
             onClick={() => setRequestKey((key) => key + 1)}
             size="admin"
@@ -853,13 +871,8 @@ export function SessionReadingReports({
         </div>
       ) : null}
 
-      {showAssessment &&
-      (state.status === "ready" || state.status === "empty") ? (
-        <ReadingAssessmentSummary assessment={state.assessment} embedded />
-      ) : null}
-
-      {state.status === "empty" ? (
-        <p className="rounded-control border border-border bg-canvas px-4 py-5 text-sm text-muted">
+      {state.status === "empty" && !assessment ? (
+        <p className="rounded-control bg-canvas px-4 py-4 text-lg text-muted">
           {t("sessions.readingReports.noComparisonSaved")}
         </p>
       ) : null}
@@ -938,6 +951,14 @@ export function SessionReadingReports({
             selectedMetric={selectedMetric}
           />
         </>
+      ) : null}
+
+      {showAssessment && state.status !== "loading" ? (
+        <ReadingAssessmentSummary
+          assessment={assessment}
+          embedded
+          collapsible={state.status === "ready"}
+        />
       ) : null}
 
       <Modal

@@ -3,7 +3,7 @@ import {
   installReadingExperience,
   readingWords,
 } from "./reading-experience-fixture";
-import { ids } from "./real-data-fixture";
+import { ids, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
 // Native MediaRecorder receives the fixture's oscillator, never a microphone.
 // These tests check the application's submitted evidence. Report aggregation
@@ -108,6 +108,88 @@ async function installSecondPage(page: Page) {
   await expect(
     page.getByRole("button", { name: "Trang tiếp theo" }),
   ).toBeEnabled();
+}
+
+for (const restored of [false, true]) {
+  test(`A session losing connectivity after ${restored ? "saving" : "reading"} queues the finish until reconnect`, async ({
+    page,
+  }) => {
+    const fixture = await installReadingExperience(page, {
+      restored,
+      sttTexts: ["Bé chó đọc"],
+    });
+    if (!restored) await capture(page);
+    const delivered: Record<string, unknown>[] = [];
+    await page.route(
+      `http://127.0.0.1:8000/offline/children/${ids.child}/sync-outbox`,
+      async (route) => {
+        const request = route.request();
+        const headers = {
+          "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+          "access-control-allow-headers":
+            "authorization,content-type,accept,idempotency-key",
+          "access-control-allow-methods": "POST,OPTIONS",
+        };
+        if (request.method() === "OPTIONS")
+          return route.fulfill({ status: 204, headers });
+        const { events } = request.postDataJSON() as {
+          events: Record<string, unknown>[];
+        };
+        delivered.push(...events);
+        await route.fulfill({
+          headers,
+          json: {
+            child_id: ids.child,
+            total_received: events.length,
+            applied_count: events.length,
+            deduplicated_count: 0,
+            reconciled_stale_count: 0,
+            session_ids: [ids.session],
+            results: events.map((event) => ({
+              client_event_id: event.client_event_id,
+              client_session_id: event.client_session_id,
+              server_session_id: ids.session,
+              applied: true,
+              deduplicated: false,
+              stale_revision_reconciled: false,
+            })),
+          },
+        });
+      },
+    );
+    await page.context().setOffline(true);
+    if (!restored) await save(page);
+    const retry = page.getByRole("dialog", {
+      name: "Mình đọc lại những từ này nhé?",
+    });
+    await retry.getByRole("button", { name: "Bỏ qua", exact: true }).click();
+    await expect(
+      page.getByText(/Đã lưu phiên đọc trên thiết bị/),
+    ).toBeVisible();
+    expect(fixture.comparisons).toHaveLength(0);
+    expect(delivered).toHaveLength(0);
+    await page.context().setOffline(false);
+    await expect
+      .poll(() => delivered.map((event) => event.event_kind))
+      .toEqual(restored ? ["SESSION_FINISH"] : ["PAGE_READ", "SESSION_FINISH"]);
+    expect(
+      delivered.every((event) => event.client_session_id === ids.session),
+    ).toBe(true);
+    await expect(
+      page.getByRole("link", { name: "Lịch sử đọc", exact: true }),
+    ).toHaveAttribute("href", `/sessions?childId=${ids.child}`);
+    if (!restored) {
+      expect(delivered[0]).toMatchObject({
+        page_id: ids.page,
+        page_revision_id: ids.revision,
+        transcript: "Bé chó đọc",
+        initial_assessment: readingWords.map((word) => ({
+          word_id: word.word_id,
+        })),
+      });
+    }
+    await expect(page.getByText(/Chưa lưu được bài đọc/)).toHaveCount(0);
+  });
 }
 
 test("Revisiting a completed page preserves its first error and transcript", async ({

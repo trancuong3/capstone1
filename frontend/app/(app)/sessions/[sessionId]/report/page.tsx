@@ -76,11 +76,14 @@ function buildVisiblePageSlots(total: number, activeIndex: number): PageSlot[] {
 
 // Mở báo cáo của phiên từ mã trên URL và tải lại dữ liệu để phụ huynh xem chi tiết sau khi đọc.
 export default function ReadingReportPage() {
+  const { sessionId } = useParams<{ sessionId: string }>();
+  return <ReadingReportContent key={sessionId} sessionId={sessionId} />;
+}
+
+function ReadingReportContent({ sessionId }: { readonly sessionId: string }) {
   const t = useTranslations("reports");
   const { formatDateTime } = useI18n();
   const isMobile = useIsMobileViewport();
-  const params = useParams<{ sessionId: string }>();
-  const sessionId = params.sessionId;
 
   const [reports, setReports] = useState<SavedReadingReport[]>([]);
   const [loading, setLoading] = useState(true);
@@ -220,80 +223,6 @@ export default function ReadingReportPage() {
           {t("sessions.readingReports.pageHeading")}
         </h1>
       </div>
-      {!loading && !error && reports.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-sm font-semibold text-muted tabular-nums">
-            {t("sessions.readingReports.reportsCountSummary", {
-              count: reports.length,
-            })}
-          </p>
-          <div className="viread-no-print flex flex-wrap items-center gap-2">
-            <Button
-              className="w-auto"
-              data-testid="print-session-report-btn"
-              fullWidth={false}
-              onClick={() => triggerPrintA4Report()}
-              size="compact"
-              type="button"
-              variant="secondary"
-            >
-              <Printer aria-hidden="true" className="size-4" />
-              {t("printCertificate.printA4Action")}
-            </Button>
-            <Button
-              className="w-auto"
-              data-testid="download-session-certificate-btn"
-              fullWidth={false}
-              onClick={() => {
-                let bestAccuracy = 0;
-                let totalWords = 0;
-                for (const r of reports) {
-                  const bookWordRows = r.alignment.filter(
-                    (item) => item.book_word !== null,
-                  );
-                  const matchedRows = bookWordRows.filter(
-                    (item) => item.status === "MATCH",
-                  );
-                  totalWords += bookWordRows.length;
-                  if (bookWordRows.length > 0) {
-                    const pct = Math.round(
-                      (matchedRows.length / bookWordRows.length) * 100,
-                    );
-                    if (pct > bestAccuracy) bestAccuracy = pct;
-                  }
-                }
-                void downloadMilestoneCertificatePng({
-                  brandLabel: "VIREAD · CHỨNG NHẬN PHIÊN ĐỌC",
-                  heading: t("printCertificate.certificateHeading"),
-                  subtitle: t("printCertificate.certificateSubtitle"),
-                  awardedToLabel: t("printCertificate.awardedTo"),
-                  childName: t("printCertificate.sessionReaderFallback"),
-                  gradeLabel: t("sessions.readingReports.pageHeading"),
-                  achievementLine: t("printCertificate.sessionAchievement"),
-                  statsLine: t("printCertificate.sessionStatsLine", {
-                    pages: reports.length,
-                    words: totalWords,
-                    accuracy: `${bestAccuracy}%`,
-                  }),
-                  issuedDateLabel: t("printCertificate.issuedOn", {
-                    date: new Intl.DateTimeFormat("vi-VN").format(new Date()),
-                  }),
-                  encouragementFooter: t(
-                    "printCertificate.encouragementFooter",
-                  ),
-                  fileNameSlug: sessionId.slice(0, 8),
-                });
-              }}
-              size="compact"
-              type="button"
-              variant="secondary"
-            >
-              <Award aria-hidden="true" className="size-4" />
-              {t("printCertificate.downloadCertificateAction")}
-            </Button>
-          </div>
-        </div>
-      ) : null}
     </header>
   );
 
@@ -337,9 +266,13 @@ export default function ReadingReportPage() {
     return (
       <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-4">
         {reportHeading}
-        <StatusMessage tone="info">
-          {t("sessions.readingReports.emptySavedNote")}
-        </StatusMessage>
+        {assessment ? (
+          <ReadingAssessmentSummary assessment={assessment} />
+        ) : (
+          <StatusMessage tone="info">
+            {t("sessions.readingReports.emptySavedNote")}
+          </StatusMessage>
+        )}
         <Button
           className="sm:w-auto sm:self-start"
           onClick={() => setReloadKey((key) => key + 1)}
@@ -484,7 +417,7 @@ export default function ReadingReportPage() {
                 ? t("sessions.readingReports.firstPassSavedTitle")
                 : t("sessions.readingReports.primarySavedTitle")}
             </h2>
-            <span className="text-xs font-semibold text-muted tabular-nums">
+            <span className="text-sm font-semibold text-muted tabular-nums">
               {formatDateTime(primaryReport.created_at)}
             </span>
           </div>
@@ -507,18 +440,18 @@ export default function ReadingReportPage() {
                 <Trash2 aria-hidden="true" className="size-3.5" />
                 {t("sessions.readingReports.deleteReportAction")}
               </Button>
-            ) : (
-              <span className="text-xs font-semibold text-muted">
+            ) : additionalReports.length > 0 ? (
+              <span className="text-sm font-semibold text-muted">
                 {t("sessions.readingReports.retainedFirstPass")}
               </span>
-            )}
+            ) : null}
           </div>
         </div>
 
         <ReadingReport result={primaryReport} sessionId={sessionId} />
       </section>
 
-      <ReadingAssessmentSummary assessment={assessment} />
+      <ReadingAssessmentSummary assessment={assessment} collapsible />
 
       {additionalReports.length > 0 ? (
         <details className="group rounded-card border border-border bg-white p-3.5 sm:p-4">
@@ -599,6 +532,81 @@ export default function ReadingReportPage() {
             total={additionalReports.length}
           />
         </details>
+      ) : null}
+
+      {!loading && !error && reports.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-base font-semibold text-muted tabular-nums">
+            {t("sessions.readingReports.reportsCountSummary", {
+              count: reports.length,
+            })}
+          </p>
+          <div className="viread-no-print flex flex-wrap items-center gap-2">
+            <Button
+              className="w-auto"
+              data-testid="print-session-report-btn"
+              fullWidth={false}
+              onClick={() => triggerPrintA4Report()}
+              size="compact"
+              type="button"
+              variant="secondary"
+            >
+              <Printer aria-hidden="true" className="size-4" />
+              {t("printCertificate.printA4Action")}
+            </Button>
+            <Button
+              className="w-auto"
+              data-testid="download-session-certificate-btn"
+              fullWidth={false}
+              onClick={() => {
+                let bestAccuracy = 0;
+                let totalWords = 0;
+                for (const r of reports) {
+                  const bookWordRows = r.alignment.filter(
+                    (item) => item.book_word !== null,
+                  );
+                  const matchedRows = bookWordRows.filter(
+                    (item) => item.status === "MATCH",
+                  );
+                  totalWords += bookWordRows.length;
+                  if (bookWordRows.length > 0) {
+                    const pct = Math.round(
+                      (matchedRows.length / bookWordRows.length) * 100,
+                    );
+                    if (pct > bestAccuracy) bestAccuracy = pct;
+                  }
+                }
+                void downloadMilestoneCertificatePng({
+                  brandLabel: "VIREAD · CHỨNG NHẬN PHIÊN ĐỌC",
+                  heading: t("printCertificate.certificateHeading"),
+                  subtitle: t("printCertificate.certificateSubtitle"),
+                  awardedToLabel: t("printCertificate.awardedTo"),
+                  childName: t("printCertificate.sessionReaderFallback"),
+                  gradeLabel: t("sessions.readingReports.pageHeading"),
+                  achievementLine: t("printCertificate.sessionAchievement"),
+                  statsLine: t("printCertificate.sessionStatsLine", {
+                    pages: reports.length,
+                    words: totalWords,
+                    accuracy: `${bestAccuracy}%`,
+                  }),
+                  issuedDateLabel: t("printCertificate.issuedOn", {
+                    date: new Intl.DateTimeFormat("vi-VN").format(new Date()),
+                  }),
+                  encouragementFooter: t(
+                    "printCertificate.encouragementFooter",
+                  ),
+                  fileNameSlug: sessionId.slice(0, 8),
+                });
+              }}
+              size="compact"
+              type="button"
+              variant="secondary"
+            >
+              <Award aria-hidden="true" className="size-4" />
+              {t("printCertificate.downloadCertificateAction")}
+            </Button>
+          </div>
+        </div>
       ) : null}
 
       <Modal

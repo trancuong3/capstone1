@@ -190,21 +190,33 @@ export function SessionHistoryScreen({
 
         // Ưu tiên metadata sách đi kèm phiên. Khi cần tải riêng, dùng chung yêu cầu cho các phiên
         // tham chiếu cùng sách.
-        const bookPromises = new Map<string, Promise<BookDetailDTO>>();
+        const bookPromises = new Map<string, Promise<BookDetailDTO | null>>();
         const items = await Promise.all(
           history.sessions.map(async (session) => {
             if (session.book && session.book.id === session.book_id) {
               return mapSessionHistoryItem(session, child, session.book);
             }
+            // A removed book must not hide this child's other sessions.
             let bookPromise = bookPromises.get(session.book_id);
             if (!bookPromise) {
-              bookPromise = sessionService.getBook(session.id);
+              bookPromise = sessionService
+                .getBook(session.id)
+                .catch((error: unknown) => {
+                  if (
+                    isServiceError(error) &&
+                    (error.status === 401 || error.status === 403)
+                  )
+                    throw error;
+                  return null;
+                });
               bookPromises.set(session.book_id, bookPromise);
             }
             const book = await bookPromise;
-            if (book.id !== session.book_id)
-              throw new Error("Invalid historical book response");
-            return mapSessionHistoryItem(session, child, book);
+            return mapSessionHistoryItem(
+              session,
+              child,
+              book?.id === session.book_id ? book : null,
+            );
           }),
         );
         if (active) {
@@ -230,7 +242,7 @@ export function SessionHistoryScreen({
                 items: items.map((entry) => ({
                   ...entry,
                   child: sanitizeChildProfileForCache(entry.child),
-                  book: { ...entry.book, cover_url: null },
+                  book: entry.book ? { ...entry.book, cover_url: null } : null,
                 })),
                 nextCursor: history.next_cursor,
               },
@@ -301,7 +313,7 @@ export function SessionHistoryScreen({
       if (statusFilter === "INCOMPLETE" && isFinished) return false;
       if (
         normalizedQuery &&
-        !item.book.title.toLocaleLowerCase("vi").includes(normalizedQuery)
+        !item.book?.title.toLocaleLowerCase("vi").includes(normalizedQuery)
       ) {
         return false;
       }

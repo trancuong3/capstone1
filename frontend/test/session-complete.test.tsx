@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -47,6 +47,7 @@ describe("SessionComplete component", () => {
 
     // Now words container is visible
     expect(screen.getByTestId("spoken-words-container")).toBeInTheDocument();
+    expect(screen.getByText("nhỏ")).toBeVisible();
     expect(
       screen.getByRole("heading", {
         name: "Từ bé đã đọc",
@@ -115,7 +116,7 @@ describe("SessionComplete component", () => {
     ).toBeInTheDocument();
   });
 
-  it("presents self-correction separately from the immutable first-pass score", () => {
+  it("presents self-correction separately from the immutable first-pass score", async () => {
     render(
       <SessionComplete
         booksHref="/books"
@@ -140,8 +141,9 @@ describe("SessionComplete component", () => {
         }}
       />,
     );
-    expect(screen.getByText("50%")).toBeInTheDocument();
-    expect(screen.getByText("Bé đã tự sửa đúng")).toBeInTheDocument();
+    expect(screen.getByText("50%")).toBeVisible();
+    await userEvent.setup().click(screen.getByText("Lượt đầu và luyện lại"));
+    expect(screen.getByText("Bé đã tự sửa đúng")).toBeVisible();
     expect(
       screen.getByText(/không thay đổi kết quả lượt đầu/),
     ).toBeInTheDocument();
@@ -198,6 +200,31 @@ describe("SessionComplete component", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("keeps a session with no speech separate from an unsaved report", () => {
+    render(
+      <SessionComplete
+        booksHref="/books"
+        bookId={TEST_SESSION_ID}
+        child={childFixture}
+        sessionId={TEST_SESSION_ID}
+        summary={baseSummary}
+        reportState="no-speech"
+      />,
+    );
+    expect(
+      screen.getByText(/Đã lưu buổi đọc. Chưa ghi nhận lời bé đọc/),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: "Xem báo cáo" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("session-primary-reading-report"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Đọc lại phần này" }),
+    ).toBeVisible();
+  });
+
   it("renders at most one ReadingAssessmentSummary when both completion summary and saved session reports include assessment", async () => {
     const assessment = {
       first_pass_correct: 12,
@@ -235,9 +262,14 @@ describe("SessionComplete component", () => {
         />,
       );
 
+      await waitFor(() => expect(spy).toHaveBeenCalledWith(TEST_SESSION_ID));
       expect(
-        await screen.findByText("Chưa có báo cáo cho buổi đọc này."),
-      ).toBeInTheDocument();
+        screen.queryByText("Buổi này chưa có kết quả từng từ."),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("Lượt đầu và luyện lại")).toBeVisible();
+      expect(screen.getByText("Bé đã tự sửa đúng")).not.toBeVisible();
+      await userEvent.setup().click(screen.getByText("Lượt đầu và luyện lại"));
+      expect(screen.getByText("Bé đã tự sửa đúng")).toBeVisible();
       expect(
         screen.getAllByRole("region", {
           name: "Kết quả lượt đầu và luyện lại",

@@ -23,6 +23,7 @@ import {
   MetricCard,
   type MetricCardDelta,
 } from "@/components/reports/metric-card";
+import { AutomaticProgressSummary } from "@/components/reports/automatic-progress-summary";
 import { MobileProgressReport } from "@/components/reports/mobile-progress-report";
 import { ProgressReportFilters } from "@/components/reports/progress-report-filters";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
@@ -231,135 +232,127 @@ function ProgressReportContent({
         );
         if (window === "invalid") return;
 
-        type ReportFetchOutcome =
-          | { ok: true; value: ProgressReportDTO }
-          | { ok: false; failure: unknown };
-
-        const toReportOutcome = (
-          promise: Promise<ProgressReportDTO>,
-        ): Promise<ReportFetchOutcome> =>
-          promise.then(
+        // Read independent data concurrently, but only synchronize a validated child.
+        const requestedWindow = window ?? undefined;
+        function loadReport(childId: string, period = requestedWindow) {
+          return reportService.get(childId, period).then(
             (value) => ({ ok: true as const, value }),
             (failure: unknown) => ({ ok: false as const, failure }),
           );
-
-        // Diễn giải 404 thành chưa có báo cáo của kỳ đang chọn để giao diện có thông báo phù hợp.
-        const resolveReportStatus = (
-          outcome: ReportFetchOutcome,
-        ): {
-          report: ProgressReportDTO | null;
-          reportStatus: "ready" | "empty" | "unavailable" | "error";
-        } => {
-          if (outcome.ok) {
-            return { report: outcome.value, reportStatus: "ready" };
-          }
-          const failure = outcome.failure;
+        }
+        function loadProgress(childId: string) {
           return {
-            report: null,
-            reportStatus:
-              isServiceError(failure) && failure.status === 404
-                ? "empty"
-                : isServiceError(failure) &&
-                    (failure.status === 501 || failure.status === 503)
-                  ? "unavailable"
-                  : "error",
+            periods: reportService.listPeriods(childId).catch(() => null),
+            report: loadReport(childId),
           };
-        };
-
-        // Tải song song khi URL đã xác định bé và chỉ hiển thị sau khi đối chiếu với danh sách hồ
-        // sơ của phụ huynh.
-        if (requestedChildId) {
-          const childrenPromise = childService.list();
-          const periodsPromise = reportService
-            .listPeriods(requestedChildId)
-            .catch(() => null);
-          const reportPromise = toReportOutcome(
-            reportService.get(requestedChildId, window ?? undefined),
-          );
-
-          const children = await childrenPromise;
-          if (!children.length) {
-            if (active) setState({ status: "no-children" });
-            return;
-          }
-          const matchedChild = children.find(
-            (item) => item.id === requestedChildId,
-          );
-          const child = matchedChild
-            ? matchedChild
-            : await childService.get(requestedChildId);
-          if (!children.some((item) => item.id === child.id)) {
-            if (active) setState({ status: "not-found" });
-            return;
-          }
-
-          const periods = await periodsPromise;
-          if (!active) return;
-
-          const periodsValue = periods ?? { items: [], next_cursor: null };
-          const periodsError = periods === null;
-          if (!window && periods !== null && periods.items.length === 0) {
-            setState({
-              status: "loaded",
-              children,
-              child,
-              report: null,
-              reportStatus: "empty",
-              periods: periodsValue,
-              periodsError: false,
-            });
-            return;
-          }
-
-          const finalOutcome = await reportPromise;
-          if (!active) return;
-          const { report, reportStatus } = resolveReportStatus(finalOutcome);
-          setState({
-            status: "loaded",
-            children,
-            child,
-            report,
-            reportStatus,
-            periods: periodsValue,
-            periodsError,
-          });
-          return;
         }
 
-        const children = await childService.list();
+        const childrenRequest = childService.list();
+        const prefetched = requestedChildId
+          ? loadProgress(requestedChildId)
+          : null;
+        const children = await childrenRequest;
+        if (!active) return;
         if (!children.length) {
-          if (active) setState({ status: "no-children" });
+          setState({ status: "no-children" });
           return;
         }
+        const matched = children.find((item) => item.id === preferredChildId);
         const child =
-          (preferredChildId
-            ? children.find((item) => item.id === preferredChildId)
-            : undefined) ?? children[0];
-        const periodsPromise = reportService
-          .listPeriods(child.id)
-          .catch(() => null);
-        const reportPromise = toReportOutcome(
-          reportService.get(child.id, window ?? undefined),
-        );
-        const periods = await periodsPromise;
+          matched ??
+          (requestedChildId
+            ? await childService.get(requestedChildId)
+            : children[0]);
         if (!active) return;
-        const periodsValue = periods ?? { items: [], next_cursor: null };
-        const periodsError = periods === null;
-        if (!window && periods !== null && periods.items.length === 0) {
-          setState({
-            status: "loaded",
-            children,
-            child,
-            report: null,
-            reportStatus: "empty",
-            periods: periodsValue,
-            periodsError: false,
-          });
+        if (
+          (requestedChildId && child.id !== requestedChildId) ||
+          !children.some((item) => item.id === child.id)
+        ) {
+          setState({ status: "not-found" });
           return;
         }
-        const finalOutcome = await reportPromise;
+
+        const requests = prefetched ?? loadProgress(child.id);
+        const periods = await requests.periods;
         if (!active) return;
-        const { report, reportStatus } = resolveReportStatus(finalOutcome);
+        let report: ProgressReportDTO | null = null;
+        let reportStatus: Loaded["reportStatus"] = "empty";
+        let periodsValue: ProgressPeriodsDTO = periods ?? {
+          items: [],
+          next_cursor: null,
+        };
+        if (!window && periods?.needs_sync) {
+          try {
+            report = await reportService.syncLatest(child.id);
+            if (!active) return;
+            if (report) {
+              const { id, child_id, period_start, period_end, generated_at } =
+                report;
+              periodsValue = {
+                ...periods,
+                needs_sync: false,
+                items: [
+                  { id, child_id, period_start, period_end, generated_at },
+                  ...periods.items.filter(
+                    (item) =>
+                      item.period_start !== period_start ||
+                      item.period_end !== period_end,
+                  ),
+                ],
+              };
+              reportStatus = "ready";
+            } else {
+              const previous = await requests.report;
+              if (previous.ok) {
+                report = previous.value;
+                reportStatus = "ready";
+              } else if (periods.items.length) {
+                reportStatus = "error";
+              }
+            }
+          } catch {
+            // Keep a previously saved report readable, with an explicit retry action.
+            const previous = await requests.report;
+            if (previous.ok) report = previous.value;
+            reportStatus = "error";
+          }
+        } else {
+          let outcome = await requests.report;
+          const latest = periods?.items[0];
+          if (!active) return;
+          // The period list can observe a freshly committed report before the parallel GET does.
+          if (
+            !window &&
+            latest &&
+            !outcome.ok &&
+            isServiceError(outcome.failure) &&
+            outcome.failure.status === 404
+          ) {
+            const latestWindow = parseProgressPeriod(
+              latest.period_start,
+              latest.period_end,
+            );
+            if (latestWindow && latestWindow !== "invalid") {
+              outcome = await loadReport(child.id, latestWindow);
+            }
+          }
+          if (outcome.ok) {
+            report = outcome.value;
+            reportStatus = "ready";
+          } else {
+            const error = outcome.failure;
+            reportStatus =
+              isServiceError(error) && error.status === 404
+                ? window || (periods && !latest)
+                  ? "empty"
+                  : "error"
+                : isServiceError(error) &&
+                    (error.status === 501 || error.status === 503)
+                  ? "unavailable"
+                  : "error";
+          }
+        }
+        if (!active) return;
         setState({
           status: "loaded",
           children,
@@ -367,7 +360,7 @@ function ProgressReportContent({
           report,
           reportStatus,
           periods: periodsValue,
-          periodsError,
+          periodsError: periods === null,
         });
       } catch (error) {
         if (active)
@@ -636,10 +629,12 @@ function ProgressReportContent({
   ] as const;
 
   const showSignals = Boolean(
-    report && (focus === "ALL" || focus === "SIGNALS"),
+    report && !report.automatic && (focus === "ALL" || focus === "SIGNALS"),
   );
   const showAssessment = focus === "ALL" || focus === "ASSESSMENT";
-  const showWords = Boolean(report && (focus === "ALL" || focus === "WORDS"));
+  const showWords = Boolean(
+    report && !report.automatic && (focus === "ALL" || focus === "WORDS"),
+  );
   const showEntertainment = focus === "ALL" || focus === "ENTERTAINMENT";
 
   const legacySection = report?.legacy ? (
@@ -856,7 +851,7 @@ function ProgressReportContent({
             sourceSurface="reports"
           />
 
-          {state.periodsError ? (
+          {state.periodsError && state.reportStatus !== "error" ? (
             <StatusMessage
               title={t("overview.periodListErrorTitle")}
               tone="error"
@@ -897,7 +892,12 @@ function ProgressReportContent({
             ? retryButton
             : null}
 
-          {report ? (
+          {report?.automatic ? (
+            <AutomaticProgressSummary
+              report={report}
+              metrics={localizedMetrics}
+            />
+          ) : report ? (
             <div className="flex flex-col gap-1.5 lg:flex-row lg:items-center lg:justify-between">
               <SegmentedFilterBar
                 ariaLabel={t("overview.focusAria")}
@@ -926,7 +926,7 @@ function ProgressReportContent({
             </div>
           ) : null}
 
-          {report && report.data_status !== "complete" ? (
+          {report && !report.automatic && report.data_status !== "complete" ? (
             <StatusMessage
               title={
                 report.data_status === "unsupported"
@@ -938,7 +938,8 @@ function ProgressReportContent({
             </StatusMessage>
           ) : null}
 
-          {report?.assessment_coverage &&
+          {!report?.automatic &&
+          report?.assessment_coverage &&
           report.assessment_coverage.assessed_sessions <
             report.assessment_coverage.total_sessions ? (
             <StatusMessage tone="info">
@@ -1003,7 +1004,18 @@ function ProgressReportContent({
         </>
       )}
 
-      {showAssessment ? (
+      {report?.automatic ? (
+        <details className="rounded-card border border-border bg-white px-4 py-2">
+          <summary className="cursor-pointer py-2 text-lg font-extrabold text-ink">
+            {t("overview.focusAssessment")}
+          </summary>
+          <ChildProgressAssessmentCard
+            childId={child.id}
+            childName={child.alias}
+            showReadingAssessment={!report.assessment}
+          />
+        </details>
+      ) : showAssessment ? (
         <ChildProgressAssessmentCard
           childId={child.id}
           childName={child.alias}

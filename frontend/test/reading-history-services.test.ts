@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionService } from "@/lib/api/session-service";
+import { createReadingService } from "@/lib/api/reading-service";
+import {
+  compareTranscript,
+  getSessionReports,
+} from "@/lib/api/comparison-service";
 import {
   formatDuration,
   formatHistoryDuration,
@@ -38,6 +43,161 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("History-only read contract", () => {
+  it("keeps the child's session when the embedded book is incomplete", async () => {
+    const oldBook = { id: sessionSummaryFixture.book_id, title: null };
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        sessions: [{ ...sessionSummaryFixture, book: oldBook }],
+        next_cursor: null,
+      }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ ...sessionDetailFixture, book: oldBook }),
+    );
+    const service = createSessionService();
+    expect((await service.list(TEST_CHILD_ID)).sessions[0]).toMatchObject({
+      id: TEST_SESSION_ID,
+      book: null,
+    });
+    expect((await service.get(TEST_SESSION_ID)).book).toBeNull();
+  });
+
+  it("accepts canonical database IDs from older books across history and detail", async () => {
+    const bookId = "13000000-0000-0000-0000-000000000001";
+    const revisionId = "14000000-0000-0000-0000-000000000001";
+    const summary = {
+      ...sessionSummaryFixture,
+      book_id: bookId,
+      book: { ...bookFixture, id: bookId },
+    };
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ sessions: [summary], next_cursor: null }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        ...sessionDetailFixture,
+        ...summary,
+        selected_page_revision_ids: [revisionId],
+        reference_page_revision_ids: [revisionId],
+      }),
+    );
+    const sessions = createSessionService();
+    expect((await sessions.list(TEST_CHILD_ID)).sessions).toEqual([summary]);
+    expect(
+      (await sessions.get(TEST_SESSION_ID)).selected_page_revision_ids,
+    ).toEqual([revisionId]);
+  });
+
+  it("reads back a saved first pass using legacy word IDs and explicit false flags", async () => {
+    const wordId = "16000000-0000-0000-0000-000000000001";
+    const report = {
+      report_id: TEST_SESSION_ID,
+      session_id: TEST_SESSION_ID,
+      page_id: sessionDetailFixture.events[0].page_id,
+      page_revision_id: sessionDetailFixture.events[0].page_revision_id,
+      created_at: "2026-10-01T00:08:00Z",
+      transcript: "Bé",
+      alignment: [
+        {
+          book_word: "Bé",
+          spoken_word: "Bé",
+          book_index: 0,
+          spoken_index: 0,
+          status: "MATCH",
+        },
+      ],
+      distance: 0,
+      summary: {
+        assessment_version: 1,
+        initial_assessment: [
+          {
+            word_id: wordId,
+            word_index: 0,
+            text: "Bé",
+            status: "CORRECT",
+            self_corrected: false,
+          },
+        ],
+        missing_words: [],
+        extra_words: [],
+        substitutions: [],
+        repeated_count: 0,
+        repeated_words: [],
+        hesitations: [],
+        hesitation_seconds: null,
+      },
+    };
+    fetchMock.mockResolvedValueOnce(Response.json(report));
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        session_id: TEST_SESSION_ID,
+        total: 1,
+        reports: [report],
+      }),
+    );
+    const saved = await compareTranscript(TEST_SESSION_ID, "Bé", [], {
+      page_id: report.page_id,
+      page_revision_id: report.page_revision_id,
+      initial_assessment: [{ word_id: wordId, status: "CORRECT" }],
+    });
+    expect(saved.summary.initial_assessment?.[0].word_id).toBe(wordId);
+    const reopened = await getSessionReports(TEST_SESSION_ID);
+    expect(reopened.reports[0].summary.initial_assessment).toEqual(
+      saved.summary.initial_assessment,
+    );
+    expect(
+      reopened.reports[0].summary.initial_assessment?.[0].self_corrected,
+    ).toBeFalsy();
+  });
+
+  it("does not accept a successful comparison for another page revision", async () => {
+    const page = sessionDetailFixture.events[0];
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        session_id: TEST_SESSION_ID,
+        page_id: page.page_id,
+        page_revision_id: TEST_CHILD_ID,
+        distance: 0,
+        alignment: [],
+        summary: {
+          missing_words: [],
+          extra_words: [],
+          substitutions: [],
+          repeated_count: 0,
+          repeated_words: [],
+          hesitations: [],
+          hesitation_seconds: null,
+        },
+      }),
+    );
+    await expect(
+      compareTranscript(TEST_SESSION_ID, "Bé", [], {
+        page_id: page.page_id,
+        page_revision_id: page.page_revision_id,
+      }),
+    ).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+  });
+
+  it("requires the correct finished session before confirming the save", async () => {
+    for (const invalid of [
+      { ...sessionSummaryFixture, id: TEST_CHILD_ID, state: "FINISHED" },
+      { ...sessionSummaryFixture, state: "PAUSED" },
+    ]) {
+      fetchMock.mockResolvedValueOnce(Response.json(invalid));
+      await expect(
+        createReadingService().finish(TEST_SESSION_ID),
+      ).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+    }
+  });
+
+  it("rejects a report response for a different session", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ session_id: TEST_CHILD_ID, total: 0, reports: [] }),
+    );
+    await expect(getSessionReports(TEST_SESSION_ID)).rejects.toMatchObject({
+      code: "NETWORK_ERROR",
+    });
+  });
   it.each([
     "IN_PROGRESS",
     "PAUSED",

@@ -383,8 +383,10 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
       page.getByRole("heading", { name: "Kết quả lượt đầu" }),
     ).toBeVisible();
     await expect(
-      page.getByText("Kết quả lượt đầu được giữ nguyên"),
-    ).toBeVisible();
+      page.getByTestId("standalone-primary-report").getByRole("button", {
+        name: "Xóa báo cáo",
+      }),
+    ).toHaveCount(0);
 
     assertCleanHarness(state, errors);
   });

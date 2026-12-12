@@ -10,6 +10,7 @@
 import { z, type ZodType } from "zod";
 
 import { getBrowserAccessToken } from "@/lib/api/browser-auth";
+import type { ComparisonPageReference } from "@/lib/api/comparison-service";
 import { buildOfflinePartitionKey } from "@/lib/offline/reading-pack-store";
 import { getApiBaseUrl } from "@/lib/supabase/config";
 
@@ -35,6 +36,7 @@ export interface OfflineOutboxEventPayload {
   readonly word_id?: string | null;
   readonly word_text?: string | null;
   readonly transcript?: string | null;
+  readonly initial_assessment?: ComparisonPageReference["initial_assessment"];
   readonly reading_event_type?:
     | "OMISSION"
     | "REPETITION"
@@ -75,6 +77,7 @@ export interface StoredOutboxRecord {
 }
 
 export interface EnqueueOfflineEventInput {
+  readonly requirePersistence?: boolean;
   readonly parentAccountId: string;
   readonly childProfileId: string;
   readonly clientEventId?: string;
@@ -87,6 +90,7 @@ export interface EnqueueOfflineEventInput {
   readonly wordId?: string | null;
   readonly wordText?: string | null;
   readonly transcript?: string | null;
+  readonly initialAssessment?: ComparisonPageReference["initial_assessment"];
   readonly readingEventType?: OfflineOutboxEventPayload["reading_event_type"];
   readonly readingEventStatus?: OfflineOutboxEventPayload["reading_event_status"];
   readonly isCorrect?: boolean | null;
@@ -248,7 +252,7 @@ export async function enqueueOfflineSessionEvent(
   const storageKey = `${partitionKey}|ev:${clientEventId}`;
 
   const existing = memoryOutbox.get(storageKey);
-  if (existing) {
+  if (existing && !input.requirePersistence) {
     return existing;
   }
 
@@ -263,6 +267,9 @@ export async function enqueueOfflineSessionEvent(
     ...(input.wordId ? { word_id: input.wordId } : {}),
     ...(input.wordText ? { word_text: input.wordText } : {}),
     ...(input.transcript ? { transcript: input.transcript } : {}),
+    ...(input.initialAssessment
+      ? { initial_assessment: input.initialAssessment }
+      : {}),
     ...(input.readingEventType
       ? { reading_event_type: input.readingEventType }
       : {}),
@@ -292,31 +299,30 @@ export async function enqueueOfflineSessionEvent(
     payload,
   };
 
+  // A final page or session is only saved once IndexedDB commits the transaction.
+  // Transient events can still use the in-memory fallback.
+  const db = await openOutboxDb();
+  const persisted =
+    db &&
+    (await new Promise<boolean>((resolve) => {
+      try {
+        const tx = db.transaction(OUTBOX_STORE, "readwrite");
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = tx.onabort = () => resolve(false);
+        tx.objectStore(OUTBOX_STORE).put(existing ?? record);
+      } catch {
+        resolve(false);
+      }
+    }));
+  safeCloseOutboxDb(db);
+  if (!persisted && input.requirePersistence) {
+    throw new Error("OUTBOX_STORAGE_UNAVAILABLE");
+  }
+  if (existing) return existing;
   memoryOutbox.set(storageKey, record);
   const meta = partitionSyncMeta.get(partitionKey);
   if (meta) {
     partitionSyncMeta.set(partitionKey, { ...meta, lastError: null });
-  }
-
-  const db = await openOutboxDb();
-  if (db) {
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(OUTBOX_STORE, "readwrite");
-        tx.oncomplete = () => {
-          safeCloseOutboxDb(db);
-          resolve();
-        };
-        tx.onerror = () => {
-          safeCloseOutboxDb(db);
-          resolve();
-        };
-        tx.objectStore(OUTBOX_STORE).put(record);
-      } catch {
-        safeCloseOutboxDb(db);
-        resolve();
-      }
-    });
   }
 
   emitOutboxChange();
@@ -514,7 +520,7 @@ async function removeAckedOutboxRecords(storageKeys: string[]): Promise<void> {
           safeCloseOutboxDb(db);
           resolve();
         };
-        tx.onerror = () => {
+        tx.onabort = tx.onerror = () => {
           safeCloseOutboxDb(db);
           resolve();
         };
@@ -542,7 +548,10 @@ export async function drainOfflineSessionOutbox(options: {
 
   const existingInflight = inflightDrains.get(partitionKey);
   if (existingInflight) {
-    return existingInflight;
+    // The reconnect drain may have taken its snapshot before the final page or
+    // finish was committed. Recheck this partition only after that batch settles.
+    const response = await existingInflight;
+    return (await drainOfflineSessionOutbox(options)) ?? response;
   }
 
   const runDrain = async (): Promise<OfflineSyncOutboxApiResponse | null> => {
@@ -589,19 +598,25 @@ export async function drainOfflineSessionOutbox(options: {
         );
         lastResponse = response;
 
-        const ackedIds = new Set(
+        if (response.child_id !== childId) {
+          throw new Error("OUTBOX_SYNC_UNCONFIRMED");
+        }
+        const confirmed = new Map(
           response.results
             .filter((item) => item.applied || item.deduplicated)
-            .map((item) => item.client_event_id),
+            .map((item) => [item.client_event_id, item.client_session_id]),
         );
         const keysToDelete = slice
-          .filter((rec) =>
-            ackedIds.size > 0
-              ? ackedIds.has(rec.payload.client_event_id)
-              : true,
+          .filter(
+            ({ payload }) =>
+              confirmed.get(payload.client_event_id) ===
+              payload.client_session_id,
           )
           .map((rec) => rec.storageKey);
         await removeAckedOutboxRecords(keysToDelete);
+        if (keysToDelete.length !== slice.length) {
+          throw new Error("OUTBOX_SYNC_UNCONFIRMED");
+        }
       }
 
       partitionSyncMeta.set(partitionKey, {
