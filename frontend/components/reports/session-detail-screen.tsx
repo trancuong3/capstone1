@@ -51,8 +51,8 @@ export function SessionDetailScreen({
   const t = useTranslations("reports");
   const isMobile = useIsMobileViewport();
   const appStore = useContext(AppStoreContext);
-  const activeSelectedChildId =
-    appStore?.selectedChildId ?? requestedChildId ?? null;
+  const selectedChildId = appStore?.selectedChildId;
+  const activeSelectedChildId = selectedChildId ?? requestedChildId ?? null;
   const { childService, sessionService } = useReportServices();
   const [requestKey, setRequestKey] = useState(0);
   const [state, setState] = useState<DetailState>({ status: "loading" });
@@ -85,6 +85,13 @@ export function SessionDetailScreen({
       setState({ status: "loading" });
       try {
         const detail = await sessionService.get(sessionId);
+        if (!active) return;
+        // Only the dashboard selection is authoritative. A childId in a
+        // direct link is just return navigation context.
+        if (selectedChildId && detail.child_id !== selectedChildId) {
+          setState({ status: "not-found" });
+          return;
+        }
         // Lấy hồ sơ và sách theo thông tin của phiên. Kiểm tra lại mã để tránh hiển thị nhầm dữ
         // liệu khi đồng bộ.
         const [child, book] = await Promise.all([
@@ -124,11 +131,17 @@ export function SessionDetailScreen({
     activeSelectedChildId,
     childService,
     requestKey,
+    selectedChildId,
     sessionId,
     sessionService,
   ]);
 
-  if (state.status === "loading")
+  if (
+    state.status === "loading" ||
+    (state.status === "ready" &&
+      selectedChildId &&
+      state.detail.child_id !== selectedChildId)
+  )
     return (
       <section
         aria-busy="true"

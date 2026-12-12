@@ -43,7 +43,11 @@ const secondChild = {
   alias: "Bé thứ hai",
 };
 
-function historyForValidatedChild(child: typeof childFixture, page = 1) {
+function historyForValidatedChild(
+  child: typeof childFixture,
+  page = 1,
+  screenContent = <SessionHistoryScreen page={page} />,
+) {
   return (
     <AuthRuntimeContext.Provider
       value={{
@@ -65,9 +69,7 @@ function historyForValidatedChild(child: typeof childFixture, page = 1) {
           setValidatedSelectedChild: vi.fn(),
         }}
       >
-        <AppServicesProvider>
-          <SessionHistoryScreen page={page} />
-        </AppServicesProvider>
+        <AppServicesProvider>{screenContent}</AppServicesProvider>
       </AppStoreContext.Provider>
     </AuthRuntimeContext.Provider>
   );
@@ -524,6 +526,30 @@ describe("Reading history detail", () => {
     );
     expect(screen.queryByText("Chưa có câu trả lời")).not.toBeInTheDocument();
   });
+  it("does not load the book or profile for a different dashboard child", async () => {
+    render(
+      historyForValidatedChild(
+        secondChild,
+        1,
+        <SessionDetailScreen
+          sessionId={TEST_SESSION_ID}
+          requestedChildId={TEST_CHILD_ID}
+        />,
+      ),
+    );
+    await screen.findByRole("heading", { name: "Không tìm thấy buổi đọc" });
+    expect(screen.queryByText(bookFixture.title)).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([url]) => {
+        const path = new URL(String(url)).pathname;
+        return (
+          path.endsWith("/book") ||
+          path === `/profiles/children/${TEST_CHILD_ID}`
+        );
+      }),
+    ).toBe(false);
+  });
+
   it("foreign session has a safe not-found state", async () => {
     fetchMock.mockResolvedValue(
       Response.json({ detail: "private" }, { status: 404 }),
