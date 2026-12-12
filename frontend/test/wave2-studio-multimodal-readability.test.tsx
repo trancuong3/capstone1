@@ -16,8 +16,38 @@ import {
 } from "@/lib/reports/milestone-certificate-canvas";
 import type { ReadingPageDTO } from "@/types/reading";
 
+const previewStoryweaverMock = vi.fn();
 const createStoryweaverMock = vi.fn();
 const listChildrenMock = vi.fn().mockResolvedValue([]);
+
+function previewFor(result: {
+  book_detail: { book: { id: string; title: string } };
+  target_words_used: string[];
+  readability: unknown;
+}) {
+  return {
+    draft: {
+      draft_id: result.book_detail.book.id,
+      title: result.book_detail.book.title,
+      pages: [
+        "Nắng sớm chiếu vào vườn. Na nghe tiếng chim hót.",
+        "Na nhìn lên cành ổi. Một chú chim đang gọi bạn.",
+        "Chim bạn bay tới. Hai chú cùng cất tiếng hót.",
+      ],
+      target_words_used: result.target_words_used,
+      expires_at: 4102444800,
+      signature: "a".repeat(64),
+    },
+    readability: result.readability,
+  };
+}
+
+function requestPreview() {
+  fireEvent.change(screen.getByRole("textbox", { name: /Ý tưởng/i }), {
+    target: { value: "Na nghe tiếng chim trong vườn lúc nắng sớm" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Viết và xem trước/i }));
+}
 
 vi.mock("@/lib/api/child-service", () => ({
   createChildService: () => ({
@@ -34,6 +64,7 @@ vi.mock("@/lib/api/parent-private-book-service", async (importOriginal) => {
     ...actual,
     createParentPrivateBookService: () => ({
       ...actual.createParentPrivateBookService(),
+      previewStoryweaverBook: previewStoryweaverMock,
       createStoryweaverBook: createStoryweaverMock,
     }),
   };
@@ -48,6 +79,7 @@ vi.mock("@/hooks/use-auth-runtime", () => ({
 
 describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & Storyweaver", () => {
   beforeEach(() => {
+    previewStoryweaverMock.mockReset();
     createStoryweaverMock.mockReset();
     listChildrenMock.mockReset();
     listChildrenMock.mockResolvedValue([]);
@@ -189,7 +221,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
     );
   });
 
-  it("renders ReadabilityBadge and FamilyStoryweaverModal with % AiProgressBar", async () => {
+  it("shows readability and AI progress while writing, then saves the reviewed story", async () => {
     render(
       <ReadabilityBadge
         readability={{
@@ -207,7 +239,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
     ).toHaveTextContent(/96%/);
 
     let resolveStory!: (val: unknown) => void;
-    createStoryweaverMock.mockImplementation(
+    previewStoryweaverMock.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveStory = resolve;
@@ -216,17 +248,17 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
 
     render(<FamilyStoryweaverModal isOpen onClose={vi.fn()} />);
 
-    const submitBtn = screen.getByRole("button", {
-      name: /Tạo truyện/i,
+    fireEvent.change(screen.getByRole("textbox", { name: /Từ luyện đọc/i }), {
+      target: { value: "nắng sớm" },
     });
-    fireEvent.click(submitBtn);
+    requestPreview();
 
     expect(screen.getByTestId("storyweaver-ai-progress")).toBeInTheDocument();
     expect(screen.getByTestId("storyweaver-ai-progress-pct")).toHaveTextContent(
       /%/,
     );
 
-    resolveStory({
+    const created = {
       book_detail: {
         book: {
           id: "60000000-0000-4000-8000-000000000011",
@@ -264,7 +296,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
         submissions: [],
       },
       target_words_used: ["nắng sớm"],
-      generation_source: "DETERMINISTIC_TEMPLATE",
+      generation_source: "AI",
       readability: {
         syllable_count: 30,
         sentence_count: 5,
@@ -278,7 +310,21 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
         grade_match_status: "MATCHED",
         phonics_readiness_score: 98,
       },
-    });
+    };
+    const preview = previewFor(created);
+    createStoryweaverMock.mockResolvedValueOnce(created);
+    resolveStory(preview);
+    expect(await screen.findByTestId("storyweaver-preview")).toHaveTextContent(
+      preview.draft.pages[0]!,
+    );
+    expect(createStoryweaverMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Lưu vào tủ sách/i }));
+    expect(createStoryweaverMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        draft: preview.draft,
+        custom_words: ["nắng sớm"],
+      }),
+    );
 
     await waitFor(() => {
       expect(screen.getByTestId("storyweaver-created-card")).toHaveTextContent(
@@ -298,7 +344,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
         created_at: "2026-11-28T00:00:00Z",
       },
     ]);
-    createStoryweaverMock.mockResolvedValueOnce({
+    const created = {
       book_detail: {
         book: {
           id: "60000000-0000-4000-8000-000000000012",
@@ -325,7 +371,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
         submissions: [],
       },
       target_words_used: [],
-      generation_source: "DETERMINISTIC_TEMPLATE",
+      generation_source: "AI",
       readability: {
         syllable_count: 30,
         sentence_count: 5,
@@ -339,7 +385,10 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
         grade_match_status: "MATCHED",
         phonics_readiness_score: 96,
       },
-    });
+    };
+    const preview = previewFor(created);
+    previewStoryweaverMock.mockResolvedValueOnce(preview);
+    createStoryweaverMock.mockResolvedValueOnce(created);
 
     render(<FamilyStoryweaverModal isOpen onClose={vi.fn()} />);
 
@@ -347,14 +396,21 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
       await screen.findByRole("option", { name: /Bé Test \(Lớp 2\)/i }),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Tạo truyện/i }));
+    requestPreview();
+    const reader = {
+      child_id: "709c0abd-1304-4492-ac96-39872fe1e8b2",
+      target_grade: 2,
+    };
+    expect(previewStoryweaverMock).toHaveBeenCalledWith(
+      expect.objectContaining(reader),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Lưu vào tủ sách/i }),
+    );
 
     await waitFor(() => {
       expect(createStoryweaverMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          child_id: "709c0abd-1304-4492-ac96-39872fe1e8b2",
-          target_grade: 2,
-        }),
+        expect.objectContaining({ ...reader, draft: preview.draft }),
       );
     });
   });
