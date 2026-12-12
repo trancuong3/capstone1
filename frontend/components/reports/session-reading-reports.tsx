@@ -799,6 +799,9 @@ export function SessionReadingReports({
       ) ?? activeGroup.primaryReport)
     : null;
 
+  // SessionComplete already shows the saved assessment outside this panel.
+  if (state.status === "empty" && !showAssessment) return null;
+
   const hasPartialWarning =
     state.status === "ready" &&
     (state.totalFromServer > state.rawReports.length ||
@@ -857,7 +860,7 @@ export function SessionReadingReports({
         <ReadingAssessmentSummary assessment={state.assessment} embedded />
       ) : null}
 
-      {state.status === "empty" ? (
+      {state.status === "empty" && !state.assessment ? (
         <p className="rounded-control border border-border bg-canvas px-4 py-5 text-sm text-muted">
           {t("sessions.readingReports.noComparisonSaved")}
         </p>
