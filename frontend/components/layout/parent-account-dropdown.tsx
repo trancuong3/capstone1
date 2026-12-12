@@ -11,7 +11,6 @@ import {
   LogOut,
   Mic,
   Settings,
-  Sparkles,
   UserRound,
   UsersRound,
 } from "lucide-react";
@@ -34,11 +33,13 @@ import { ProfileAvatar } from "@/components/common/profile-avatar";
 import { InlineLanguagePanel } from "@/components/i18n/inline-language-panel";
 import type { AppStore } from "@/components/providers/app-store-provider";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
+import { TaskActivityIcon } from "@/components/tasks/task-activity-icon";
+import { useTaskProgress } from "@/components/tasks/use-task-progress";
 import { useI18n } from "@/hooks/use-i18n";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
+import { taskActivity } from "@/lib/tasks/task-presentation";
 import { cn } from "@/lib/utils/cn";
 import type { ChildProfileDTO } from "@/types/child";
-import { ACTIVE_GLOBAL_TASK_STATUSES } from "@/types/global-tasks";
 
 function normalizePath(pathname: string): string {
   if (pathname.length > 1 && pathname.endsWith("/")) {
@@ -122,13 +123,14 @@ export function ParentAccountDropdown({
   const activeView: DropdownView = isOpen ? menuState.view : "main";
 
   const activeCount = taskCenter?.activeCount ?? 0;
-  const activeTasks = (taskCenter?.tasks ?? []).filter((item) =>
-    ACTIVE_GLOBAL_TASK_STATUSES.has(item.status),
+  const { lead, runningCount, waitingCount, workerQueueOnly } = taskActivity(
+    taskCenter?.tasks ?? [],
   );
-  const allActiveWaitingForWorker =
-    activeCount > 0 &&
-    activeTasks.length > 0 &&
-    activeTasks.every((item) => item.status === "WAITING_FOR_WORKER");
+  const leadProgress = useTaskProgress(
+    isOpen && !hideAiTasks ? lead : undefined,
+  );
+  const leadPercent =
+    leadProgress.percent === null ? null : Math.round(leadProgress.percent);
   const unreadWaitingReviewCount = taskCenter?.unreadWaitingReviewCount ?? 0;
   const unreadFailedCount = taskCenter?.unreadFailedCount ?? 0;
   const unreadCompletedCount = taskCenter?.unreadCompletedCount ?? 0;
@@ -156,20 +158,26 @@ export function ParentAccountDropdown({
         count: unreadCompletedCount,
       });
     }
-    if (allActiveWaitingForWorker) {
-      return t("common.taskCenter.pillWaitingForWorker", {
-        count: activeCount,
+    if (runningCount > 0) {
+      return t("navigation.accountMenu.taskStatusRunning", {
+        count: runningCount,
       });
     }
-    if (activeCount > 0) {
-      return t("navigation.accountMenu.taskStatusRunning", {
-        count: activeCount,
-      });
+    if (waitingCount > 0) {
+      return t(
+        workerQueueOnly
+          ? "common.taskCenter.pillWaitingForWorker"
+          : "common.taskCenter.pillPending",
+        {
+          count: waitingCount,
+        },
+      );
     }
     return t("navigation.accountMenu.taskStatusIdle");
   }, [
-    activeCount,
-    allActiveWaitingForWorker,
+    runningCount,
+    waitingCount,
+    workerQueueOnly,
     t,
     unreadCompletedCount,
     unreadFailedCount,
@@ -183,9 +191,7 @@ export function ParentAccountDropdown({
         ? unreadWaitingReviewCount
         : unreadCompletedCount > 0
           ? unreadCompletedCount
-          : activeCount > 0
-            ? activeCount
-            : 0;
+          : runningCount || waitingCount;
 
   const closeMenu = useCallback(() => {
     openedByKeyboardRef.current = false;
@@ -223,7 +229,7 @@ export function ParentAccountDropdown({
   );
 
   const handleOpenAiTasks = useCallback(() => {
-    taskCenter?.markAllAlertsSeen();
+    triggerRef.current?.focus({ preventScroll: true });
     closeMenu();
     taskCenter?.openPanel();
   }, [closeMenu, taskCenter]);
@@ -396,6 +402,7 @@ export function ParentAccountDropdown({
               ? "border-primary ring-4 ring-sky/80"
               : "border-border/85 hover:border-primary/65 hover:shadow-sm",
           )}
+          data-ai-task-return=""
           onClick={handleTriggerClick}
           onKeyDown={handleTriggerKeyDown}
           ref={triggerRef}
@@ -419,7 +426,7 @@ export function ParentAccountDropdown({
               className="pointer-events-none absolute -end-0.5 -top-0.5 flex size-3.5 items-center justify-center"
               data-testid="avatar-notification-dot"
             >
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-rose-400 opacity-75" />
+              <span className="absolute inline-flex size-full motion-safe:animate-ping rounded-full bg-rose-400 opacity-75" />
               <span className="relative inline-flex size-3 rounded-full bg-rose-500 ring-2 ring-white" />
               <span className="sr-only">
                 {t("navigation.accountMenu.unreadBadgeAria")}
@@ -430,7 +437,7 @@ export function ParentAccountDropdown({
               className="pointer-events-none absolute -end-0.5 -top-0.5 flex size-3.5 items-center justify-center"
               data-testid="avatar-running-dot"
             >
-              <span className="relative inline-flex size-3 animate-pulse rounded-full bg-primary ring-2 ring-white" />
+              <span className="relative inline-flex size-3 motion-safe:animate-pulse rounded-full bg-primary ring-2 ring-white" />
               <span className="sr-only">
                 {t("navigation.accountMenu.runningBadgeAria")}
               </span>
@@ -575,24 +582,36 @@ export function ParentAccountDropdown({
                       {!hideAiTasks && taskCenter?.scopeKey ? (
                         <button
                           className={menuItemClass(false)}
+                          aria-controls="viread-global-task-center-panel"
+                          aria-haspopup="dialog"
                           data-testid="menu-ai-tasks-trigger"
                           onClick={handleOpenAiTasks}
                           role="menuitem"
                           tabIndex={0}
                           type="button"
                         >
-                          <span className="relative flex size-8 shrink-0 items-center justify-center rounded-lg bg-sky/80 text-primary sm:size-7">
-                            <Sparkles aria-hidden="true" className="size-4" />
+                          <span className="relative flex size-8 shrink-0 items-center justify-center sm:size-7">
+                            <TaskActivityIcon
+                              percent={leadPercent}
+                              tone={
+                                unreadFailedCount
+                                  ? "failed"
+                                  : unreadWaitingReviewCount
+                                    ? "review"
+                                    : unreadCompletedCount
+                                      ? "done"
+                                      : lead
+                                        ? "running"
+                                        : waitingCount
+                                          ? "waiting"
+                                          : "idle"
+                              }
+                            />
                             {hasRedAlert ? (
                               <span
                                 aria-hidden="true"
                                 className="absolute -end-0.5 -top-0.5 size-2.5 rounded-full bg-rose-500 ring-2 ring-white"
                                 data-testid="menu-ai-tasks-red-dot"
-                              />
-                            ) : hasRunningActivity ? (
-                              <span
-                                aria-hidden="true"
-                                className="absolute -end-0.5 -top-0.5 size-2.5 animate-pulse rounded-full bg-primary ring-2 ring-white"
                               />
                             ) : null}
                           </span>
@@ -602,6 +621,9 @@ export function ParentAccountDropdown({
                             </span>
                             <span className="mt-0.5 block truncate text-xs font-medium text-muted">
                               {taskSummaryText}
+                              {!hasRedAlert && leadPercent !== null
+                                ? ` · ${leadProgress.estimated ? "≈" : ""}${leadPercent}%`
+                                : null}
                             </span>
                           </span>
                           {taskBadgeCount > 0 ? (

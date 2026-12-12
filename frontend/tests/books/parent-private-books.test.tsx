@@ -925,6 +925,59 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     expect(await screen.findByText("Sách Gia Đình Số 10")).toBeInTheDocument();
   });
 
+  it("focuses an AI task beyond the first page and lets the parent continue browsing", async () => {
+    const submissions = Array.from({ length: 11 }, (_, index) =>
+      makeSubmission({
+        id: `bb000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        source_page_number: index + 1,
+      }),
+    );
+    const target = submissions[10].id;
+    const detail: ParentPrivateBookDetailDTO = {
+      book: makeBookSummary(),
+      pages: [],
+      submissions,
+    };
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/image")) {
+        return new Response(new Blob(["png"], { type: "image/png" }));
+      }
+      if (url.pathname === `/books/my-books/${BOOK_ID}`)
+        return Response.json(detail);
+      throw new Error(`Unexpected ${url.pathname}`);
+    });
+    const user = userEvent.setup();
+    const view = render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+        <AppServicesProvider>
+          <ParentPrivateBookManager
+            bookId={BOOK_ID}
+            taskTarget={`submission-${target}`}
+          />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>,
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toHaveAttribute(
+        "data-submission-id",
+        target,
+      ),
+    );
+    expect(
+      view.container.querySelector("[data-submission-id]"),
+    ).toHaveAttribute("data-submission-id", target);
+    const pagination = screen.getByRole("navigation", {
+      name: "Phân trang các trang đang kiểm tra",
+    });
+    await user.click(within(pagination).getByRole("button", { name: /Trước/ }));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-submission-id]"),
+      ).toHaveAttribute("data-submission-id", submissions[0].id),
+    );
+  });
+
   it("paginates committed pages inside ParentPrivateBookManager and preserves returnPage back link", async () => {
     const pages = Array.from({ length: 15 }, (_, idx) => ({
       page_id: `dd000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,

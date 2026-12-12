@@ -182,6 +182,16 @@
     "liveAdminBadge": "إحصاءات النظام المباشرة"
   },
   "taskCenter": {
+    "pin": "تثبيت للمتابعة",
+    "unpin": "إلغاء التثبيت",
+    "pillPending": "قيد الانتظار ({count})",
+    "attention": "للمراجعة",
+    "processing": "قيد التنفيذ",
+    "estimated": "تقديري",
+    "search": "ابحث عن مهمة أو كتاب أو رقم صفحة",
+    "clearSearch": "مسح البحث",
+    "resetFilters": "إعادة ضبط عوامل التصفية",
+    "resultCount": "عدد المهام المطابقة {count}",
     "backgroundProcessing": "جارٍ المعالجة في الخلفية…",
     "closeAria": "إغلاق مركز مهام الذكاء الاصطناعي",
     "defaultBookLabel": "كتاب",

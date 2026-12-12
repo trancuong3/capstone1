@@ -182,6 +182,16 @@
     "liveAdminBadge": "Métricas del sistema en vivo"
   },
   "taskCenter": {
+    "pin": "Fijar para seguir",
+    "unpin": "Desfijar",
+    "pillPending": "En espera ({count})",
+    "attention": "Por revisar",
+    "processing": "En curso",
+    "estimated": "Estimado",
+    "search": "Buscar por tarea, libro o página",
+    "clearSearch": "Borrar búsqueda",
+    "resetFilters": "Restablecer filtros",
+    "resultCount": "Tareas encontradas: {count}",
     "backgroundProcessing": "Procesando en segundo plano…",
     "closeAria": "Cerrar centro de tareas de IA",
     "defaultBookLabel": "Libro",

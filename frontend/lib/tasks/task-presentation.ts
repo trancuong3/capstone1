@@ -1,0 +1,223 @@
+import type { TranslateFn } from "@/lib/i18n/types";
+import {
+  ACTIVE_GLOBAL_TASK_STATUSES,
+  type GlobalTaskActorRole,
+  type GlobalTaskItem,
+  type GlobalTaskStatus,
+} from "@/types/global-tasks";
+
+export type TaskFilter = "all" | "attention" | "active" | "succeeded";
+
+export function needsAttention(status: GlobalTaskStatus): boolean {
+  return (
+    status === "FAILED" ||
+    status === "PARTIAL_SUCCESS" ||
+    status === "WAITING_FOR_REVIEW"
+  );
+}
+
+function taskPriority(task: GlobalTaskItem): number {
+  if (needsAttention(task.status)) return 0;
+  if (task.status === "RUNNING") return 1;
+  if (ACTIVE_GLOBAL_TASK_STATUSES.has(task.status)) return 2;
+  if (task.status === "SUCCEEDED") return 3;
+  return 4;
+}
+
+/** Retain the feed order within each group, including ties during a poll. */
+export function prioritizeTasks(
+  tasks: readonly GlobalTaskItem[],
+  tracked?: GlobalTaskItem,
+) {
+  const rank = (task: GlobalTaskItem) =>
+    task === tracked ? -1 : taskPriority(task);
+  return [...tasks].sort((a, b) => rank(a) - rank(b));
+}
+
+function searchText(value: string) {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replaceAll("đ", "d")
+    .trim();
+}
+
+export function searchTasks(
+  tasks: readonly GlobalTaskItem[],
+  query: string,
+  t: TranslateFn,
+) {
+  const normalized = searchText(query);
+  if (!normalized) return tasks;
+  const terms = normalized.split(/\s+/u);
+  return tasks.filter((task) => {
+    const page =
+      task.page_number === null
+        ? ""
+        : t(
+            "taskCenter.pageSeparator",
+            { pageNumber: task.page_number },
+            " • Trang {pageNumber}",
+          );
+    const text = searchText(
+      [
+        task.title_vi,
+        task.book_title,
+        page,
+        task.status_label_vi,
+        task.stage_label_vi,
+        task.job_type.replaceAll("_", " "),
+      ].join(" "),
+    );
+    return terms.every((term) =>
+      /^\d+$/.test(term)
+        ? text.split(/\D+/u).includes(term)
+        : text.includes(term),
+    );
+  });
+}
+
+export function taskMatchesFilter(task: GlobalTaskItem, filter: TaskFilter) {
+  switch (filter) {
+    case "all":
+      return true;
+    case "attention":
+      return needsAttention(task.status);
+    case "active":
+      return ACTIVE_GLOBAL_TASK_STATUSES.has(task.status);
+    case "succeeded":
+      return task.status === "SUCCEEDED";
+  }
+}
+
+export function taskProgressData(task: GlobalTaskItem) {
+  const hasCounts =
+    task.progress_completed !== null &&
+    task.progress_total !== null &&
+    task.progress_total > 0;
+  const percent =
+    typeof task.progress_pct === "number" && Number.isFinite(task.progress_pct)
+      ? task.progress_pct
+      : hasCounts
+        ? (task.progress_completed / task.progress_total) * 100
+        : null;
+  const estimated =
+    percent === null ||
+    task.progress_mode === "staged" ||
+    (!task.progress_mode && task.is_indeterminate && !hasCounts);
+  return { hasCounts, percent, estimated };
+}
+
+/** Only processing jobs can lead the progress meter. Never average unrelated jobs. */
+export function taskActivity(tasks: readonly GlobalTaskItem[]) {
+  const running = tasks.filter((task) => task.status === "RUNNING");
+  const waiting = tasks.filter(
+    (task) =>
+      task.status !== "RUNNING" && ACTIVE_GLOBAL_TASK_STATUSES.has(task.status),
+  );
+  const lead =
+    running.find((task) => !taskProgressData(task).estimated) ?? running[0];
+  return {
+    lead,
+    runningCount: running.length,
+    waitingCount: waiting.length,
+    workerQueueOnly:
+      waiting.length > 0 &&
+      waiting.every((task) => task.status === "WAITING_FOR_WORKER"),
+  };
+}
+
+export function taskBookHref(task: GlobalTaskItem, role: GlobalTaskActorRole) {
+  if (!task.book_id) return null;
+  const bookId = encodeURIComponent(task.book_id);
+  return role === "admin" ? `/admin/books/${bookId}` : `/my-books/${bookId}`;
+}
+
+export function taskPageHref(task: GlobalTaskItem, role: GlobalTaskActorRole) {
+  const bookHref = taskBookHref(task, role);
+  if (!bookHref) return null;
+  if (task.book_page_id) {
+    const pageId = encodeURIComponent(task.book_page_id);
+    return role === "admin"
+      ? `${bookHref}/pages/${pageId}`
+      : `${bookHref}?task=page-${pageId}`;
+  }
+  // Family submissions have their own ID before a page has been added to the book.
+  return role === "parent" && task.source === "parent_submission"
+    ? `${bookHref}?task=submission-${encodeURIComponent(task.id)}`
+    : null;
+}
+
+export function taskResultHref(
+  task: GlobalTaskItem,
+  role: GlobalTaskActorRole,
+) {
+  if (
+    task.status !== "SUCCEEDED" &&
+    task.status !== "PARTIAL_SUCCESS" &&
+    task.status !== "WAITING_FOR_REVIEW"
+  )
+    return null;
+  const href = task.result_href;
+  if (
+    !href ||
+    !href.startsWith("/") ||
+    href.startsWith("//") ||
+    /[\\\u0000-\u001f]/u.test(href)
+  )
+    return null;
+  const url = new URL(href, "https://viread.invalid");
+  const path = url.pathname;
+  const adminPath = path === "/admin" || path.startsWith("/admin/");
+  if (adminPath !== (role === "admin")) return null;
+  if (role === "parent" && task.book_id) {
+    // The feed still returns a bookId query on the list route, which ignores it.
+    const legacy =
+      path === "/my-books" && url.searchParams.get("bookId") === task.book_id;
+    const book = taskBookHref(task, role);
+    if (legacy || href === book) return taskPageHref(task, role) ?? book;
+  }
+  return href;
+}
+
+export function taskDuration(
+  task: GlobalTaskItem,
+  nowMs: number,
+  t: TranslateFn,
+): string {
+  const start = Date.parse(task.started_at ?? task.created_at);
+  const end = ACTIVE_GLOBAL_TASK_STATUSES.has(task.status)
+    ? nowMs
+    : Date.parse(task.completed_at ?? task.updated_at);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start)
+    return "";
+  const elapsedSec = Math.floor((end - start) / 1000);
+  if (elapsedSec < 60) {
+    return t(
+      "taskCenter.elapsedSeconds",
+      { seconds: elapsedSec },
+      "{seconds} giây",
+    );
+  }
+  const minutes = Math.floor(elapsedSec / 60);
+  const seconds = elapsedSec % 60;
+  if (minutes < 60) {
+    return seconds > 0
+      ? t(
+          "taskCenter.elapsedMinutesSeconds",
+          { minutes, seconds },
+          "{minutes} phút {seconds} giây",
+        )
+      : t("taskCenter.elapsedMinutes", { minutes }, "{minutes} phút");
+  }
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes > 0
+    ? t(
+        "taskCenter.elapsedHoursMinutes",
+        { hours, minutes: remMinutes },
+        "{hours} giờ {minutes} phút",
+      )
+    : t("taskCenter.elapsedHours", { hours }, "{hours} giờ");
+}

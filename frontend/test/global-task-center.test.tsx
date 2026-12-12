@@ -2,6 +2,7 @@ import {
   act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AiTaskCenterProvider } from "@/components/tasks/ai-task-center-provider";
 import { GlobalTaskCenter } from "@/components/tasks/global-task-center";
+import { useTaskProgress } from "@/components/tasks/use-task-progress";
 import {
   clearGlobalTasksMemoryCache,
   createGlobalTasksService,
@@ -274,6 +276,133 @@ describe("Global AI Task Center", () => {
     const stagedPct = Number(stagedBar.getAttribute("aria-valuenow"));
     expect(stagedPct).toBeGreaterThanOrEqual(8);
     expect(stagedPct).toBeLessThan(100);
+  });
+
+  it("shares the estimate clock across views, pauses while hidden and resumes from the original start", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-25T14:00:04.000Z"));
+    const task = makeTask({ progress_mode: "staged" });
+    const visibility = Object.getOwnPropertyDescriptor(
+      document,
+      "visibilityState",
+    );
+    const setVisible = (visible: boolean) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: visible ? "visible" : "hidden",
+      });
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    };
+    try {
+      setVisible(true);
+      const first = renderHook(() => useTaskProgress(task));
+      const second = renderHook(() => useTaskProgress(task));
+      expect(vi.getTimerCount()).toBe(1);
+      const before = first.result.current.percent!;
+      expect(before).toBeGreaterThan(8);
+      expect(second.result.current.percent).toBe(before);
+      setVisible(false);
+      expect(vi.getTimerCount()).toBe(0);
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(first.result.current.percent).toBe(before);
+      setVisible(true);
+      const after = first.result.current.percent!;
+      expect(after).toBeGreaterThan(before);
+      expect(second.result.current.percent).toBe(after);
+      first.unmount();
+      second.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+      const reopened = renderHook(() => useTaskProgress(task));
+      expect(reopened.result.current.percent).toBe(after);
+      reopened.unmount();
+      const staged = renderHook(() =>
+        useTaskProgress({ ...task, progress_pct: 36 }),
+      );
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(staged.result.current).toMatchObject({
+        estimated: true,
+        percent: 36,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      if (visibility)
+        Object.defineProperty(document, "visibilityState", visibility);
+      else Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
+  it("opens the specific family book page or submission for old feed links and preserves scanner destinations", async () => {
+    const bookId = "22222222-2222-4222-8222-222222222222";
+    const service = createMockService(
+      makeFeed([
+        makeTask({
+          id: "review-page",
+          status: "WAITING_FOR_REVIEW",
+          book_page_id: "p-18",
+          can_cancel: false,
+        }),
+        makeTask({
+          id: "s-2",
+          source: "parent_submission",
+          book_page_id: null,
+          status: "FAILED",
+          can_cancel: false,
+        }),
+        makeTask({
+          id: "s-3",
+          source: "parent_submission",
+          book_page_id: null,
+          status: "SUCCEEDED",
+          can_cancel: false,
+        }),
+        makeTask({
+          id: "scan",
+          job_type: "LOCAL_PAGE_SCAN",
+          status: "SUCCEEDED",
+          result_href: "/book-scanner?bookId=123",
+          can_cancel: false,
+        }),
+        makeTask({
+          id: "wrong-portal",
+          status: "SUCCEEDED",
+          result_href: "/admin/books/other",
+          can_cancel: false,
+        }),
+      ]),
+    );
+    render(
+      <AiTaskCenterProvider
+        actorId="parent-a"
+        actorRole="parent"
+        service={service}
+      >
+        <GlobalTaskCenter />
+      </AiTaskCenterProvider>,
+    );
+    fireEvent.click(screen.getByTestId("global-task-center-trigger"));
+    await screen.findByTestId("task-card-review-page");
+    const link = (id: string) =>
+      within(screen.getByTestId(`task-card-${id}`)).queryByRole("link");
+    expect(link("review-page")).toHaveAttribute(
+      "href",
+      `/my-books/${bookId}?task=page-p-18`,
+    );
+    expect(link("s-2")).toHaveAttribute(
+      "href",
+      `/my-books/${bookId}?task=submission-s-2`,
+    );
+    expect(link("s-3")).toHaveAttribute(
+      "href",
+      `/my-books/${bookId}?task=submission-s-3`,
+    );
+    expect(link("scan")).toHaveAttribute("href", "/book-scanner?bookId=123");
+    expect(link("wrong-portal")).toBeNull();
   });
 
   it("supports Retry, Cancel, and non-blocking 'Xem kết quả' link with >=48px mobile bottom-sheet targets", async () => {
@@ -675,5 +804,324 @@ describe("Global AI Task Center", () => {
       screen.queryByTestId("task-card-job-paged-1"),
     ).not.toBeInTheDocument();
     expect(nav).toHaveTextContent("Trang 2 / 2");
+  });
+
+  it("highlights measured work ahead of queued jobs and preserves simultaneous warnings", async () => {
+    const service = createMockService(
+      makeFeed([
+        makeTask({ id: "quota", status: "WAITING_FOR_QUOTA", progress_pct: 0 }),
+        makeTask({ id: "staged", progress_mode: "staged" }),
+        makeTask({
+          id: "running",
+          progress_mode: "measured",
+          progress_completed: 3,
+          progress_total: 4,
+          progress_pct: null,
+          is_indeterminate: false,
+        }),
+        makeTask({ id: "failed", status: "FAILED", can_retry: true }),
+      ]),
+    );
+    render(
+      <AiTaskCenterProvider
+        actorId="parent-a"
+        actorRole="parent"
+        service={service}
+      >
+        <GlobalTaskCenter variant="sidebar" />
+      </AiTaskCenterProvider>,
+    );
+
+    const trigger = screen.getByTestId("global-task-center-trigger");
+    await waitFor(() => expect(trigger).toHaveTextContent("AI đang chạy (2)"));
+    expect(trigger).toHaveTextContent("75%");
+    expect(trigger).toHaveAccessibleDescription(/Tác vụ lỗi \(1\)/);
+    fireEvent.click(trigger);
+    const drawer = await screen.findByRole("dialog");
+    expect(within(drawer).getAllByRole("article")[0]).toHaveAttribute(
+      "data-testid",
+      "task-card-failed",
+    );
+    expect(screen.getByTestId("task-progress-running")).toHaveTextContent(
+      "75%",
+    );
+    expect(screen.getByTestId("task-progress-staged")).toHaveTextContent(
+      "Ước tính",
+    );
+    expect(
+      screen.getByTestId("task-queued-offline-quota"),
+    ).not.toHaveTextContent("%");
+    expect(trigger).not.toHaveAccessibleDescription(/Tác vụ lỗi/);
+  });
+
+  it("searches across pages without accents and combines search with live filters, without another fetch", async () => {
+    const tasks = Array.from({ length: 8 }, (_, index) =>
+      makeTask({
+        id: `done-${index}`,
+        status: "SUCCEEDED",
+        page_number: index + 1,
+        can_cancel: false,
+        completed_at: "2026-11-25T14:01:12.000Z",
+      }),
+    );
+    const service = createMockService(
+      makeFeed([
+        ...tasks,
+        makeTask({
+          id: "review",
+          status: "WAITING_FOR_REVIEW",
+          book_title: "Đóa hồng nhỏ",
+          page_number: 8,
+        }),
+        makeTask({
+          id: "partial",
+          status: "PARTIAL_SUCCESS",
+          can_retry: true,
+          page_number: 18,
+        }),
+      ]),
+    );
+    render(
+      <AiTaskCenterProvider
+        actorId="parent-a"
+        actorRole="parent"
+        service={service}
+      >
+        <GlobalTaskCenter />
+      </AiTaskCenterProvider>,
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("global-task-center-trigger"),
+      ).toHaveTextContent("Tác vụ lỗi"),
+    );
+    fireEvent.click(screen.getByTestId("global-task-center-trigger"));
+    const panel = await screen.findByRole("dialog");
+    const attention = within(panel).getByRole("button", { name: /Cần xem/ });
+    expect(attention).toHaveTextContent("2");
+    fireEvent.click(within(panel).getByRole("button", { name: /Tiếp/ }));
+    const input = within(panel).getByRole("searchbox");
+    fireEvent.change(input, { target: { value: "  doa   HONG trang 8 " } });
+    expect(within(panel).getAllByRole("article")).toHaveLength(1);
+    expect(screen.getByTestId("task-card-review")).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "meo di hia 8" } });
+    expect(within(panel).getAllByRole("article")).toHaveLength(1);
+    expect(screen.getByTestId("task-card-done-7")).toHaveTextContent(
+      "1 phút 12 giây",
+    );
+    fireEvent.click(attention);
+    expect(within(panel).queryByRole("article")).toBeNull();
+    fireEvent.click(within(panel).getByRole("button", { name: "Xóa bộ lọc" }));
+    expect(within(panel).getAllByRole("article")).toHaveLength(6);
+    expect(input).toHaveValue("");
+    expect(within(panel).getByRole("navigation")).toHaveTextContent(
+      "Trang 1 / 2",
+    );
+    expect(service.listTasks).toHaveBeenCalledTimes(2);
+  });
+
+  it("pins one job across routes, follows live updates and removes the tracker on account switch", async () => {
+    const pinned = makeTask({
+      id: "follow",
+      book_title: "Bí mật của bé",
+      progress_pct: 36,
+      progress_mode: "measured",
+    });
+    const other = makeTask({
+      id: "other",
+      progress_pct: 20,
+      progress_mode: "measured",
+    });
+    const service = createMockService(makeFeed([other, pinned]));
+    const shell = (id: string) => (
+      <AiTaskCenterProvider actorId={id} actorRole="parent" service={service}>
+        <GlobalTaskCenter />
+      </AiTaskCenterProvider>
+    );
+    const { rerender } = render(shell("parent-a"));
+    fireEvent.click(screen.getByTestId("global-task-center-trigger"));
+    const card = await screen.findByTestId("task-card-follow");
+    fireEvent.click(
+      within(card).getByRole("button", { name: /Ghim theo dõi/ }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const tracker = screen.getByTestId("tracked-ai-task");
+    expect(tracker).toHaveTextContent("Bí mật của bé");
+    expect(tracker).toHaveTextContent("36%");
+    navigationMock.pathname = "/reports";
+    rerender(shell("parent-a"));
+    expect(tracker).toBeInTheDocument();
+    expect(window.localStorage.length).toBe(0);
+    service.listTasks.mockResolvedValue(
+      makeFeed([other, { ...pinned, progress_pct: 79 }]),
+    );
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(tracker).toHaveTextContent("79%"));
+    fireEvent.click(
+      within(tracker).getByRole("button", { name: /Bí mật của bé/ }),
+    );
+    const panel = await screen.findByRole("dialog");
+    expect(within(panel).getAllByRole("article")[0]).toHaveAttribute(
+      "data-testid",
+      "task-card-follow",
+    );
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Đóng trung tâm tác vụ AI" }),
+    );
+    service.listTasks.mockResolvedValue(
+      makeFeed([
+        other,
+        {
+          ...pinned,
+          status: "SUCCEEDED",
+          status_label_vi: "Đã hoàn tất",
+          can_cancel: false,
+        },
+      ]),
+    );
+    fireEvent(window, new Event("focus"));
+    await waitFor(() =>
+      expect(screen.getByTestId("tracked-ai-task")).toHaveTextContent(
+        "Đã hoàn tất",
+      ),
+    );
+    service.listTasks.mockResolvedValue(
+      makeFeed([{ ...pinned, book_title: "Sách B" }], { actor_id: "parent-b" }),
+    );
+    rerender(shell("parent-b"));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("global-task-center-trigger"),
+      ).toHaveTextContent("36%"),
+    );
+    expect(screen.queryByTestId("tracked-ai-task")).toBeNull();
+    expect(screen.queryByText(/Bí mật của bé/)).toBeNull();
+  });
+
+  it("ignores a late retry from a previous account without aborting the new feed", async () => {
+    const failed = makeTask({
+      id: "shared-id",
+      status: "FAILED",
+      can_retry: true,
+      can_cancel: false,
+    });
+    const service = createMockService(makeFeed([failed]));
+    let finishRetry!: () => void;
+    service.retryTask.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRetry = resolve;
+        }),
+    );
+    const shell = (actorId: string) => (
+      <AiTaskCenterProvider
+        actorId={actorId}
+        actorRole="parent"
+        service={service}
+      >
+        <GlobalTaskCenter />
+      </AiTaskCenterProvider>
+    );
+    const { rerender } = render(shell("parent-a"));
+    fireEvent.click(screen.getByTestId("global-task-center-trigger"));
+    const retry = await screen.findByRole("button", { name: "Thử lại" });
+    fireEvent.click(retry);
+    expect(retry).toBeDisabled();
+    let finishLoad!: (value: GlobalTaskListResponse) => void;
+    service.listTasks.mockImplementationOnce(
+      () =>
+        new Promise<GlobalTaskListResponse>((resolve) => {
+          finishLoad = resolve;
+        }),
+    );
+    rerender(shell("parent-b"));
+    const calls = service.listTasks.mock.calls.length;
+    const newRequest = service.listTasks.mock.calls[calls - 1][0];
+    await act(async () => finishRetry());
+    expect(service.listTasks).toHaveBeenCalledTimes(calls);
+    expect(newRequest.signal.aborted).toBe(false);
+    await act(async () =>
+      finishLoad(
+        makeFeed([makeTask({ progress_pct: 41, progress_mode: "measured" })], {
+          actor_id: "parent-b",
+        }),
+      ),
+    );
+    expect(screen.getByTestId("global-task-center-trigger")).toHaveTextContent(
+      "41%",
+    );
+  });
+
+  it("shows a loading state, safe error and working refresh on first open", async () => {
+    const service = createMockService(makeFeed([]));
+    let fail!: (error: Error) => void;
+    service.listTasks.mockImplementationOnce(
+      () =>
+        new Promise<GlobalTaskListResponse>((_, reject) => {
+          fail = reject;
+        }),
+    );
+    render(
+      <AiTaskCenterProvider
+        actorId="parent-a"
+        actorRole="parent"
+        autoSyncOnMount={false}
+        service={service}
+      >
+        <GlobalTaskCenter />
+      </AiTaskCenterProvider>,
+    );
+    fireEvent.click(screen.getByTestId("global-task-center-trigger"));
+    const panel = await screen.findByRole("dialog");
+    expect(panel).toHaveTextContent("Đang tải");
+    expect(panel).not.toHaveTextContent("Chưa có tác vụ");
+    await act(async () => fail(new Error("private diagnostic details")));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Chưa tải được danh sách tác vụ AI.",
+    );
+    expect(panel).not.toHaveTextContent("private diagnostic details");
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Làm mới danh sách tác vụ" }),
+    );
+    await waitFor(() =>
+      expect(panel).toHaveTextContent("Chưa có tác vụ AI nào của bạn"),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the drawer usable after a rejected retry, without exposing the raw error", async () => {
+    const service = createMockService(
+      makeFeed([
+        makeTask({
+          id: "retry",
+          status: "FAILED",
+          can_retry: true,
+          can_cancel: false,
+        }),
+      ]),
+    );
+    service.retryTask.mockRejectedValueOnce(
+      new Error("sensitive internal error"),
+    );
+    render(
+      <AiTaskCenterProvider
+        actorId="parent-a"
+        actorRole="parent"
+        service={service}
+      >
+        <GlobalTaskCenter />
+      </AiTaskCenterProvider>,
+    );
+    fireEvent.click(screen.getByTestId("global-task-center-trigger"));
+    const retry = await screen.findByRole("button", { name: "Thử lại" });
+    fireEvent.click(retry);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Không thể thử lại tác vụ lúc này.",
+    );
+    expect(screen.queryByText("sensitive internal error")).toBeNull();
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(service.retryTask).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

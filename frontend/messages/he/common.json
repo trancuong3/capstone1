@@ -182,6 +182,16 @@
     "liveAdminBadge": "מדדי מערכת בזמן אמת"
   },
   "taskCenter": {
+    "pin": "הצמדה למעקב",
+    "unpin": "ביטול הצמדה",
+    "pillPending": "בהמתנה ({count})",
+    "attention": "לטיפול",
+    "processing": "בביצוע",
+    "estimated": "הערכה",
+    "search": "חיפוש לפי משימה, ספר או מספר עמוד",
+    "clearSearch": "ניקוי החיפוש",
+    "resetFilters": "איפוס המסננים",
+    "resultCount": "מספר המשימות שנמצאו {count}",
     "backgroundProcessing": "מעבד ברקע…",
     "closeAria": "סגור מרכז משימות AI",
     "defaultBookLabel": "ספר",
