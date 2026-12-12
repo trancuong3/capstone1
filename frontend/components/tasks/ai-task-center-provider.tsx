@@ -441,7 +441,12 @@ export function AiTaskCenterProvider({
       targetScope: string,
       targetActorId: string,
       targetRole: GlobalTaskActorRole,
+      passive = false,
     ) => {
+      // A slow request must survive focus, visibility, resume and poll bursts.
+      // Explicit mutations still supersede requests with pre-mutation data.
+      const current = activeAbortRef.current;
+      if (passive && current && !current.signal.aborted) return;
       activeAbortRef.current?.abort();
       const controller = new AbortController();
       activeAbortRef.current = controller;
@@ -511,6 +516,8 @@ export function AiTaskCenterProvider({
           error: message,
           isRefreshing: false,
         }));
+      } finally {
+        if (activeAbortRef.current === controller) activeAbortRef.current = null;
       }
     },
     [consumePendingSyncAcks, dropPendingSyncAcksBefore, resolvedService],
@@ -551,86 +558,16 @@ export function AiTaskCenterProvider({
     const targetScope = scopeKey;
     const targetActorId = effectiveActorId;
     const targetRole = actorRole;
-    let isActive = true;
-
-    const triggerSync = () => {
-      activeAbortRef.current?.abort();
-      const controller = new AbortController();
-      activeAbortRef.current = controller;
-      const requestSeq = ++syncRequestSeqRef.current;
-      void resolvedService
-        .listTasks({
-          portal: targetRole,
-          limit: 40,
-          signal: controller.signal,
-        })
-        .then((rawData) => {
-          if (
-            !isActive ||
-            controller.signal.aborted ||
-            latestScopeRef.current !== targetScope
-          ) {
-            return;
-          }
-          const sanitized = sanitizeScopedTaskFeed(
-            rawData,
-            targetActorId,
-            targetRole,
-          );
-          if (!sanitized) {
-            dropPendingSyncAcksBefore(targetScope, requestSeq);
-            clearGlobalTasksMemoryCache();
-            setFeedState({
-              scopeKey: targetScope,
-              data: null,
-              error: null,
-              isRefreshing: false,
-            });
-            return;
-          }
-          consumePendingSyncAcks(
-            targetScope,
-            targetActorId,
-            targetRole,
-            sanitized.tasks,
-            requestSeq,
-          );
-          setCachedGlobalTasksSnapshot(targetActorId, targetRole, sanitized);
-          setFeedState({
-            scopeKey: targetScope,
-            data: sanitized,
-            error: null,
-            isRefreshing: false,
-          });
-        })
-        .catch((err: unknown) => {
-          if (
-            !isActive ||
-            controller.signal.aborted ||
-            latestScopeRef.current !== targetScope
-          ) {
-            return;
-          }
-          if (err instanceof DOMException && err.name === "AbortError") {
-            return;
-          }
-          dropPendingSyncAcksBefore(targetScope, requestSeq);
-          const message =
-            err instanceof Error && err.message
-              ? err.message
-              : "Chưa tải được danh sách tác vụ AI.";
-          setFeedState((prev) => ({
-            scopeKey: targetScope,
-            data: prev.scopeKey === targetScope ? prev.data : null,
-            error: message,
-            isRefreshing: false,
-          }));
-        });
+    const triggerSync = (passive = true) => {
+      void fetchTasksForScope(targetScope, targetActorId, targetRole, passive);
     };
 
     const hasCachedSnapshot =
       getCachedGlobalTasksSnapshot(targetActorId, targetRole) !== null;
-    if (autoSyncOnMount || hasCachedSnapshot || isPanelOpenRef.current) {
+    if (
+      document.visibilityState !== "hidden" &&
+      (autoSyncOnMount || hasCachedSnapshot || isPanelOpenRef.current)
+    ) {
       triggerSync();
     }
 
@@ -678,7 +615,7 @@ export function AiTaskCenterProvider({
       if (detail?.actorId && detail.actorId !== targetActorId) {
         return;
       }
-      triggerSync();
+      triggerSync(false);
     }
 
     if (typeof document !== "undefined") {
@@ -692,7 +629,6 @@ export function AiTaskCenterProvider({
     }
 
     return () => {
-      isActive = false;
       activeAbortRef.current?.abort();
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleResumeSync);
@@ -716,10 +652,8 @@ export function AiTaskCenterProvider({
   }, [
     actorRole,
     autoSyncOnMount,
-    consumePendingSyncAcks,
-    dropPendingSyncAcksBefore,
+    fetchTasksForScope,
     effectiveActorId,
-    resolvedService,
     scopeKey,
   ]);
 
@@ -751,13 +685,16 @@ export function AiTaskCenterProvider({
         ) {
           return;
         }
-        void fetchTasksForScope(targetScope, targetActorId, targetRole).finally(
-          () => {
-            if (!disposed) {
-              scheduleNext();
-            }
-          },
-        );
+        void fetchTasksForScope(
+          targetScope,
+          targetActorId,
+          targetRole,
+          true,
+        ).finally(() => {
+          if (!disposed) {
+            scheduleNext();
+          }
+        });
       }, intervalMs);
     };
 

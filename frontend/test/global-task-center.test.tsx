@@ -458,6 +458,32 @@ describe("Global AI Task Center", () => {
     expect(screen.queryByText("Bí Mật Gia Đình A")).not.toBeInTheDocument();
   });
 
+  it("keeps a slow request alive across overlapping resume and poll events", async () => {
+    vi.useFakeTimers();
+    const service = createMockService(makeFeed([makeTask({ id: "slow" })]));
+    render(
+      <AiTaskCenterProvider
+        actorId="parent-a"
+        actorRole="parent"
+        service={service}
+      >
+        <GlobalTaskCenter variant="header-pill" />
+      </AiTaskCenterProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    service.listTasks.mockImplementation(() => new Promise(() => {}));
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("viread:android-resume"));
+      await vi.advanceTimersByTimeAsync(16000);
+    });
+    expect(service.listTasks).toHaveBeenCalledTimes(2);
+    expect(service.listTasks.mock.calls[1]?.[0]?.signal?.aborted).toBe(false);
+  });
+
   it("re-syncs immediately on window focus and viread:android-resume events", async () => {
     const service = createMockService(makeFeed([makeTask({ id: "job-sync" })]));
 
