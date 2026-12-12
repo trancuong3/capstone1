@@ -52,6 +52,10 @@ describe("shared header and footer", () => {
       </AuthShell>,
     );
     const main = screen.getByRole("main");
+    // The illustration is hidden on phones and must not start an eager download.
+    const illustration = main.querySelector('img[alt=""]');
+    expect(illustration).toHaveAttribute("loading", "lazy");
+    expect(illustration).toHaveAttribute("fetchpriority", "high");
     expect(main.parentElement?.firstElementChild).toBe(
       screen.getByRole("banner"),
     );

@@ -32,7 +32,8 @@ export function AuthShell({ children }: AuthShellProps) {
                 alt=""
                 src="/images/reading-studio.webp"
                 fill
-                loading="eager"
+                loading="lazy"
+                fetchPriority="high"
                 sizes="(min-width: 1024px) 560px, 1px"
                 className="object-cover object-[41%_center]"
               />
