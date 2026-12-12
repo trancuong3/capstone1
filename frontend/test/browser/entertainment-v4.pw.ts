@@ -2517,7 +2517,7 @@ test("Flow 7: Parent Progress Report with non-diagnostic EntertainmentLearningSu
   expect(base.unexpected).toEqual([]);
 });
 
-test("Flow 8: Sentence Shooter V4.1 Autopilot (1-tap Hub launch, 0-click auto_select_book, TTS + 2.5s auto-advance, stop cancel)", async ({
+test("Flow 8: Sentence Shooter V4.1 Autopilot (Hub shortcut, automatic book selection, TTS + 2.5s auto-advance, stop cancel)", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -2751,7 +2751,10 @@ test("Flow 8: Sentence Shooter V4.1 Autopilot (1-tap Hub launch, 0-click auto_se
 
   await selectChildAndEnterEntertainment(page);
 
-  // Non-blocking onboarding visible, yet 1-tap "Vào nhanh" works immediately (1 tap from Hub -> 0 setup taps!)
+  // Opening the optional guide must not block the quick-play shortcuts.
+  const guide = page.getByRole("button", { name: "Hướng dẫn chơi" });
+  await expect(guide).toHaveAttribute("aria-expanded", "false");
+  await guide.click();
   await expect(
     page.getByRole("complementary", {
       name: "Hướng dẫn làm quen khu vực Giải trí",
@@ -3038,7 +3041,7 @@ test("Flow 9: AI Teacher V4.1 Autopilot (1-tap hub-owl-quick-play -> auto_select
   expect(base.unexpected).toEqual([]);
 });
 
-test("Flow 10: Memory Game V4.1 Autopilot (1-tap Hub launch, ?autoplay=1 auto-theme, post-render timer, voice recall -> REVEAL practiced words)", async ({
+test("Flow 10: Memory Game V4.1 Autopilot (Hub shortcut, ?autoplay=1 auto-theme, post-render timer, voice recall -> REVEAL practiced words)", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
