@@ -100,6 +100,34 @@ def _build_test_app(state: StudioDbState, active_actor: dict[str, UUID]) -> Test
 
 
 class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_task_sources_share_savepoint_and_keep_portals_separate(self):
+        from contextlib import asynccontextmanager
+        from app.repositories.global_tasks_repository import GlobalTasksRepository
+
+        class CaptureDb:
+            savepoints = 0
+
+            @asynccontextmanager
+            async def begin_nested(self):
+                self.savepoints += 1
+                yield self
+
+            async def scalars(self, statement):
+                model = statement.column_descriptions[0]["entity"]
+                return SimpleNamespace(all=lambda: [model.__name__])
+
+        db = CaptureDb()
+        repo = GlobalTasksRepository(db)
+        for role in ("admin", "parent"):
+            studio, ocr, admin, parent = await repo.list_task_sources(
+                actor_id=uuid4(), actor_role=role, limit=40
+            )
+            self.assertEqual(studio, ["SmartStudioJob"])
+            self.assertEqual(ocr, ["OcrInferenceJob"])
+            self.assertEqual(admin, ["AdminAiWorkflow"] if role == "admin" else [])
+            self.assertEqual(parent, ["ParentBookPageSubmission"] if role == "parent" else [])
+        self.assertEqual(db.savepoints, 2)
+
     def setUp(self) -> None:
         self.state = StudioDbState()
         self.db = FakeStudioAsyncSession(self.state)

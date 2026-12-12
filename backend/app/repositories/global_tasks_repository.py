@@ -28,6 +28,8 @@ from app.models import (
     SmartStudioJob,
 )
 
+from app.repositories.optional_reads import RowReader, read_optional_sources
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -388,13 +390,34 @@ class GlobalTasksRepository:
 
         return await self._with_savepoint_fallback(_op, fallback=[], label="list_active_revision_bound_jobs")
 
-    async def list_studio_jobs_for_actor(
+    async def list_task_sources(
+        self, *, actor_id: UUID, actor_role: str, limit: int
+    ) -> tuple[list[SmartStudioJob], list[OcrInferenceJob], list[AdminAiWorkflow], list[ParentBookPageSubmission]]:
+        if actor_role not in ("admin", "parent"):
+            return [], [], [], []
+        role_reader = (
+            self._read_admin_workflows if actor_role == "admin" else self._read_parent_submissions
+        )
+        studio, ocr, portal = await read_optional_sources(
+            self.db,
+            (
+                self._read_studio_jobs_for_actor(actor_id=actor_id, actor_role=actor_role, limit=limit),
+                self._read_ocr_inference_jobs_for_actor(actor_id=actor_id, actor_role=actor_role, limit=limit),
+                role_reader(actor_id=actor_id, limit=limit),
+            ),
+            optional_error=lambda exc: isinstance(exc, SQLAlchemyError) and _is_missing_table_error(exc),
+        )
+        if actor_role == "admin":
+            return studio, ocr, portal, []
+        return studio, ocr, [], portal
+
+    def _read_studio_jobs_for_actor(
         self,
         *,
         actor_id: UUID,
         actor_role: str,
         limit: int = 40,
-    ) -> list[SmartStudioJob]:
+    ) -> RowReader:
         async def _op() -> list[SmartStudioJob]:
             if actor_role not in ("parent", "admin"):
                 return []
@@ -410,15 +433,25 @@ class GlobalTasksRepository:
             )
             return list((await self.db.scalars(query)).all())
 
+        return _op
+
+    async def list_studio_jobs_for_actor(
+        self,
+        *,
+        actor_id: UUID,
+        actor_role: str,
+        limit: int = 40,
+    ) -> list[SmartStudioJob]:
+        _op = self._read_studio_jobs_for_actor(actor_id=actor_id, actor_role=actor_role, limit=limit)
         return await self._with_savepoint_fallback(_op, fallback=[], label="list_studio_jobs_for_actor")
 
-    async def list_ocr_inference_jobs_for_actor(
+    def _read_ocr_inference_jobs_for_actor(
         self,
         *,
         actor_id: UUID,
         actor_role: str,
         limit: int = 30,
-    ) -> list[OcrInferenceJob]:
+    ) -> RowReader:
         async def _op() -> list[OcrInferenceJob]:
             if actor_role == "parent":
                 pred = and_(
@@ -440,6 +473,16 @@ class GlobalTasksRepository:
             )
             return list((await self.db.scalars(query)).all())
 
+        return _op
+
+    async def list_ocr_inference_jobs_for_actor(
+        self,
+        *,
+        actor_id: UUID,
+        actor_role: str,
+        limit: int = 30,
+    ) -> list[OcrInferenceJob]:
+        _op = self._read_ocr_inference_jobs_for_actor(actor_id=actor_id, actor_role=actor_role, limit=limit)
         return await self._with_savepoint_fallback(_op, fallback=[], label="list_ocr_inference_jobs_for_actor")
 
     async def get_ocr_inference_job_for_actor(
@@ -510,12 +553,12 @@ class GlobalTasksRepository:
             _op, fallback=None, label="get_latest_ocr_job_for_submission"
         )
 
-    async def list_admin_workflows(
+    def _read_admin_workflows(
         self,
         *,
         actor_id: UUID,
         limit: int = 30,
-    ) -> list[AdminAiWorkflow]:
+    ) -> RowReader:
         async def _op() -> list[AdminAiWorkflow]:
             query = (
                 select(AdminAiWorkflow)
@@ -525,6 +568,15 @@ class GlobalTasksRepository:
             )
             return list((await self.db.scalars(query)).all())
 
+        return _op
+
+    async def list_admin_workflows(
+        self,
+        *,
+        actor_id: UUID,
+        limit: int = 30,
+    ) -> list[AdminAiWorkflow]:
+        _op = self._read_admin_workflows(actor_id=actor_id, limit=limit)
         return await self._with_savepoint_fallback(_op, fallback=[], label="list_admin_workflows")
 
     async def get_admin_workflow_for_actor(
@@ -544,12 +596,12 @@ class GlobalTasksRepository:
             _op, fallback=None, label="get_admin_workflow_for_actor"
         )
 
-    async def list_parent_submissions(
+    def _read_parent_submissions(
         self,
         *,
         actor_id: UUID,
         limit: int = 30,
-    ) -> list[ParentBookPageSubmission]:
+    ) -> RowReader:
         async def _op() -> list[ParentBookPageSubmission]:
             query = (
                 select(ParentBookPageSubmission)
@@ -562,6 +614,15 @@ class GlobalTasksRepository:
             )
             return list((await self.db.scalars(query)).all())
 
+        return _op
+
+    async def list_parent_submissions(
+        self,
+        *,
+        actor_id: UUID,
+        limit: int = 30,
+    ) -> list[ParentBookPageSubmission]:
+        _op = self._read_parent_submissions(actor_id=actor_id, limit=limit)
         return await self._with_savepoint_fallback(_op, fallback=[], label="list_parent_submissions")
 
     async def get_parent_submission_for_actor(
