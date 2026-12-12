@@ -258,7 +258,7 @@ export interface ReportDateWindow {
 // Dữ liệu một dòng lịch sử đã ghép với hồ sơ bé và metadata sách để dùng ở các bố cục.
 export interface SessionHistoryItemViewModelUI {
   readonly session: HistorySessionSummaryDTO;
-  readonly book: BookListItemDTO;
+  readonly book: BookListItemDTO | null;
   readonly child: ChildProfileDTO;
   readonly started_label: string;
   readonly duration_label: string;

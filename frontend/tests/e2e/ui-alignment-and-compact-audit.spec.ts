@@ -1858,9 +1858,7 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
         els.map((el) => {
           const r = el.getBoundingClientRect();
           const style = window.getComputedStyle(el);
-          const btn = el
-            .querySelector('[data-testid^="quick-play-"]')!
-            .getBoundingClientRect();
+          const btn = el.querySelector("a")!.getBoundingClientRect();
           return {
             y: r.y,
             h: r.height,

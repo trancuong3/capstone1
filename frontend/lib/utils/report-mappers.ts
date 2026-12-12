@@ -73,7 +73,7 @@ export function formatPercent(value: number | null): string {
 export function mapSessionHistoryItem(
   session: HistorySessionSummaryDTO,
   child: ChildProfileDTO,
-  book: BookListItemDTO,
+  book: BookListItemDTO | null,
 ): SessionHistoryItemViewModelUI {
   return {
     session,

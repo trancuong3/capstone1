@@ -19,6 +19,7 @@ import {
 import { useReadingAutoScroll } from "@/lib/reading/use-reading-auto-scroll";
 import {
   getWordHighlightTier,
+  reportFluencyClasses,
   reportWordFluencyForPage,
   wordPresentationClasses,
   type PageWordEvidence,
@@ -126,8 +127,7 @@ const MemoWordToken = memo(function WordToken({
             "min-h-11 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
           !readOnly && "cursor-pointer select-none",
           wordPresentationClasses[presentationState],
-          reportFluency &&
-            "underline decoration-dotted decoration-purple-700 underline-offset-4",
+          reportFluency && reportFluencyClasses,
           isCurrent &&
             presentationState !== "current" &&
             (presentationState === "incorrect"

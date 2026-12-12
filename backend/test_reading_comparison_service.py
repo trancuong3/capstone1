@@ -70,6 +70,7 @@ def service_with_mocks():
         get_page=AsyncMock(return_value=page_dto()),
         get_session_page=AsyncMock(return_value=page_dto()),
         get_session_summary=AsyncMock(return_value=SimpleNamespace(id=SESSION_ID)),
+        require_report_session=AsyncMock(return_value=SimpleNamespace(Id=SESSION_ID)),
     )
     service.repository = SimpleNamespace(
         lock_session=AsyncMock(return_value=SimpleNamespace(State="IN_PROGRESS")),
@@ -225,7 +226,7 @@ class ReadingComparisonServiceTests(unittest.IsolatedAsyncioTestCase):
 
         result = await service.list_for_session(SESSION_ID, ACTOR_ID)
 
-        service.content.get_session_summary.assert_awaited_once_with(
+        service.content.require_report_session.assert_awaited_once_with(
             SESSION_ID, ACTOR_ID
         )
         service.repository.list_for_session.assert_awaited_once_with(SESSION_ID)
