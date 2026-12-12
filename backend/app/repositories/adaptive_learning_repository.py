@@ -19,6 +19,7 @@ from app.models import (
     MemoryGameSession,
     PictureDescriptionSession,
 )
+from app.repositories.optional_reads import RowReader, read_optional_sources
 from app.services.child_difficult_word_feed import (
     ChildDifficultWordFeed,
     DifficultWordTarget,
@@ -168,105 +169,38 @@ class AdaptiveLearningRepository:
             limit=limit,
         )
 
-    async def list_picture_sessions(
+    async def list_game_sessions(
         self,
         child_id: UUID,
         *,
         window_days: int = 30,
         limit: int = 50,
-    ) -> list[PictureDescriptionSession]:
+    ) -> list[list[Any]]:
         since = datetime.now(timezone.utc) - timedelta(days=window_days)
-        try:
-            async with self.db.begin_nested():
-                result = await self.db.execute(
-                    select(PictureDescriptionSession)
-                    .where(
-                        PictureDescriptionSession.ChildProfileId == child_id,
-                        PictureDescriptionSession.CreatedAt >= since,
-                    )
-                    .order_by(desc(PictureDescriptionSession.CreatedAt))
-                    .limit(limit)
-                )
-                return list(result.scalars().all())
-        except ProgrammingError as exc:
-            if _is_missing_table_error(exc):
-                return []
-            raise
 
-    async def list_shooter_sessions(
-        self,
-        child_id: UUID,
-        *,
-        window_days: int = 30,
-        limit: int = 50,
-    ) -> list[GameSession]:
-        since = datetime.now(timezone.utc) - timedelta(days=window_days)
-        try:
-            async with self.db.begin_nested():
+        def history(model, owner_column) -> RowReader:
+            async def read() -> list[Any]:
                 result = await self.db.execute(
-                    select(GameSession)
-                    .where(
-                        GameSession.ChildProfileId == child_id,
-                        GameSession.CreatedAt >= since,
-                    )
-                    .order_by(desc(GameSession.CreatedAt))
+                    select(model)
+                    .where(owner_column == child_id, model.CreatedAt >= since)
+                    .order_by(desc(model.CreatedAt))
                     .limit(limit)
                 )
                 return list(result.scalars().all())
-        except ProgrammingError as exc:
-            if _is_missing_table_error(exc):
-                return []
-            raise
 
-    async def list_karaoke_sessions(
-        self,
-        child_id: UUID,
-        *,
-        window_days: int = 30,
-        limit: int = 50,
-    ) -> list[KaraokePracticeSession]:
-        since = datetime.now(timezone.utc) - timedelta(days=window_days)
-        try:
-            async with self.db.begin_nested():
-                result = await self.db.execute(
-                    select(KaraokePracticeSession)
-                    .where(
-                        KaraokePracticeSession.ChildId == child_id,
-                        KaraokePracticeSession.CreatedAt >= since,
-                    )
-                    .order_by(desc(KaraokePracticeSession.CreatedAt))
-                    .limit(limit)
-                )
-                return list(result.scalars().all())
-        except ProgrammingError as exc:
-            if _is_missing_table_error(exc):
-                return []
-            raise
+            return read
 
-    async def list_memory_sessions(
-        self,
-        child_id: UUID,
-        *,
-        window_days: int = 30,
-        limit: int = 50,
-    ) -> list[MemoryGameSession]:
-        since = datetime.now(timezone.utc) - timedelta(days=window_days)
-        try:
-            async with self.db.begin_nested():
-                result = await self.db.execute(
-                    select(MemoryGameSession)
-                    .where(
-                        MemoryGameSession.ChildId == child_id,
-                        MemoryGameSession.CreatedAt >= since,
-                    )
-                    .order_by(desc(MemoryGameSession.CreatedAt))
-                    .limit(limit)
-                )
-                return list(result.scalars().all())
-        except ProgrammingError as exc:
-            if _is_missing_table_error(exc):
-                return []
-            raise
+        return await read_optional_sources(
+            self.db,
+            (
+                history(PictureDescriptionSession, PictureDescriptionSession.ChildProfileId),
+                history(GameSession, GameSession.ChildProfileId),
+                history(KaraokePracticeSession, KaraokePracticeSession.ChildId),
+                history(MemoryGameSession, MemoryGameSession.ChildId),
+            ),
+            optional_error=lambda exc: isinstance(exc, ProgrammingError)
+            and _is_missing_table_error(exc),
+        )
 
     async def create_evidence(
         self,

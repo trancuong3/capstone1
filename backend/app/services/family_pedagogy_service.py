@@ -152,27 +152,30 @@ class FamilyPedagogyService:
     async def get_pin_status(self, parent_id: UUID) -> ParentPinStatusRead:
         storage_ready = await self.repository.is_pin_storage_ready()
         if storage_ready:
-            rec = await self.repository.get_pin_record(parent_id)
-            await self.repository.release()
-            if rec is None:
+            # rollback() expires the ORM instance. Build the complete DTO first.
+            try:
+                rec = await self.repository.get_pin_record(parent_id)
+                if rec is None:
+                    return ParentPinStatusRead(
+                        has_pin=False,
+                        child_mode_default=False,
+                        is_locked_out=False,
+                        locked_until=None,
+                        remaining_attempts=MAX_PIN_ATTEMPTS,
+                        storage_ready=True,
+                    )
+                locked = self._is_locked(rec.LockedUntil)
+                failed = int(rec.FailedAttempts or 0) if not locked else MAX_PIN_ATTEMPTS
                 return ParentPinStatusRead(
-                    has_pin=False,
-                    child_mode_default=False,
-                    is_locked_out=False,
-                    locked_until=None,
-                    remaining_attempts=MAX_PIN_ATTEMPTS,
+                    has_pin=True,
+                    child_mode_default=bool(rec.ChildModeDefault),
+                    is_locked_out=locked,
+                    locked_until=rec.LockedUntil if locked else None,
+                    remaining_attempts=max(0, MAX_PIN_ATTEMPTS - failed) if not locked else 0,
                     storage_ready=True,
                 )
-            locked = self._is_locked(rec.LockedUntil)
-            failed = int(rec.FailedAttempts or 0) if not locked else MAX_PIN_ATTEMPTS
-            return ParentPinStatusRead(
-                has_pin=True,
-                child_mode_default=bool(rec.ChildModeDefault),
-                is_locked_out=locked,
-                locked_until=rec.LockedUntil if locked else None,
-                remaining_attempts=max(0, MAX_PIN_ATTEMPTS - failed) if not locked else 0,
-                storage_ready=True,
-            )
+            finally:
+                await self.repository.release()
 
         mem = _FALLBACK_MEMORY_PINS.get(str(parent_id))
         await self.repository.release()
@@ -531,23 +534,27 @@ class FamilyPedagogyService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Child profile not found",
             )
-        note = await self.repository.get_active_encouragement_note(child_id, parent_id)
-        await self.repository.release()
-        if note is None:
-            return None
+        try:
+            note = await self.repository.get_active_encouragement_note(child_id, parent_id)
+            if note is None:
+                return None
+            snapshot = self._to_note_read(note)
+            path, bucket = note.StoragePath, note.StorageBucket
+        finally:
+            await self.repository.release()
 
         signed_url: str | None = None
         if not os.getenv("VIREAD_LOCAL_STORAGE_DIR", "").strip():
             try:
                 signed_url = await asyncio.to_thread(
                     create_signed_image_url,
-                    note.StoragePath,
-                    bucket_name=note.StorageBucket,
+                    path,
+                    bucket_name=bucket,
                     ttl_seconds=ENCOURAGEMENT_SIGNED_URL_TTL_SECONDS,
                 )
             except Exception:
                 signed_url = None
-        return self._to_note_read(note, signed_url=signed_url)
+        return snapshot.model_copy(update={"signed_audio_url": signed_url})
 
     async def upload_encouragement_note(
         self,
@@ -666,20 +673,21 @@ class FamilyPedagogyService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Child profile not found",
             )
-        note = await self.repository.get_encouragement_note_by_id(
-            note_id, child_id, parent_id
-        )
-        await self.repository.release()
-        if note is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Encouragement note not found",
+        try:
+            note = await self.repository.get_encouragement_note_by_id(
+                note_id, child_id, parent_id
             )
+            if note is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Encouragement note not found",
+                )
+            path, bucket, mime_type = note.StoragePath, note.StorageBucket, note.MimeType
+        finally:
+            await self.repository.release()
 
-        audio_bytes = await download_object_async(
-            note.StoragePath, bucket_name=note.StorageBucket
-        )
-        return audio_bytes, note.MimeType
+        audio_bytes = await download_object_async(path, bucket_name=bucket)
+        return audio_bytes, mime_type
 
     async def delete_encouragement_note(
         self, child_id: UUID, note_id: UUID, parent_id: UUID

@@ -848,15 +848,22 @@ class AdaptiveLearningService:
         window_days: int = 30,
         teacher_gender: str | None = None,
     ) -> AdaptiveProfileRead:
+        profile, _, _ = await self._profile_snapshot(
+            child_id, parent_id, window_days=window_days, teacher_gender=teacher_gender
+        )
+        return profile
+
+    async def _profile_snapshot(
+        self, child_id: UUID, parent_id: UUID, *, window_days: int, teacher_gender: str | None
+    ) -> tuple[AdaptiveProfileRead, str | None, int]:
         child = await self._require_child(child_id, parent_id)
         resolved_gender = self._resolve_teacher_gender(child, teacher_gender)
         explicit_rows = await self.repository.list_skill_evidence(child_id, window_days=90)
         word_attempts = await self.repository.list_difficult_word_attempts(child_id, window_days=90)
         feed_targets = await self._load_feed_targets(child_id, parent_id, limit=12)
-        picture_sessions = await self.repository.list_picture_sessions(child_id, window_days=window_days)
-        shooter_sessions = await self.repository.list_shooter_sessions(child_id, window_days=window_days)
-        karaoke_sessions = await self.repository.list_karaoke_sessions(child_id, window_days=window_days)
-        memory_sessions = await self.repository.list_memory_sessions(child_id, window_days=window_days)
+        picture_sessions, shooter_sessions, karaoke_sessions, memory_sessions = (
+            await self.repository.list_game_sessions(child_id, window_days=window_days)
+        )
 
         by_skill = self._synthesize_evidence_rows(
             explicit_rows,
@@ -883,7 +890,7 @@ class AdaptiveLearningService:
             teacher_gender=resolved_gender,
         )
 
-        return AdaptiveProfileRead(
+        profile = AdaptiveProfileRead(
             child_id=child.Id,
             child_alias=child.Alias,
             child_grade=child.Grade,
@@ -899,6 +906,17 @@ class AdaptiveLearningService:
             generated_at=datetime.now(timezone.utc),
         )
 
+        # The latest 50 rows per game already include the same UTC-day
+        # rows as a second set of narrower (two-day) queries would return.
+        today = profile.generated_at.date()
+        today_count = sum(
+            1
+            for rows in (picture_sessions, shooter_sessions, karaoke_sessions, memory_sessions)
+            for row in rows
+            if row.CreatedAt and row.CreatedAt.date() == today
+        )
+        return profile, resolved_gender, today_count
+
     async def get_entertainment_recommendations(
         self,
         child_id: UUID,
@@ -906,30 +924,8 @@ class AdaptiveLearningService:
         *,
         teacher_gender: str | None = None,
     ) -> EntertainmentRecommendationsRead:
-        resolved_gender = teacher_gender if teacher_gender in ("female", "male") else None
-        if resolved_gender is None:
-            try:
-                child = await self._require_child(child_id, parent_id)
-                resolved_gender = self._resolve_teacher_gender(child, None)
-            except Exception:
-                resolved_gender = None
-
-        profile = await self.get_adaptive_profile(
-            child_id,
-            parent_id,
-            window_days=7,
-            teacher_gender=resolved_gender,
-        )
-        today_utc = datetime.now(timezone.utc).date()
-        recent_pic = await self.repository.list_picture_sessions(child_id, window_days=2)
-        recent_shoot = await self.repository.list_shooter_sessions(child_id, window_days=2)
-        recent_kar = await self.repository.list_karaoke_sessions(child_id, window_days=2)
-        recent_mem = await self.repository.list_memory_sessions(child_id, window_days=2)
-
-        today_count = sum(
-            1
-            for row in (*recent_pic, *recent_shoot, *recent_kar, *recent_mem)
-            if row.CreatedAt and row.CreatedAt.date() == today_utc
+        profile, resolved_gender, today_count = await self._profile_snapshot(
+            child_id, parent_id, window_days=7, teacher_gender=teacher_gender
         )
 
         if today_count >= 4:
@@ -981,10 +977,9 @@ class AdaptiveLearningService:
         explicit_rows = await self.repository.list_skill_evidence(child_id, window_days=window_days)
         word_attempts = await self.repository.list_difficult_word_attempts(child_id, window_days=window_days)
         feed_targets = await self._load_feed_targets(child_id, parent_id, limit=12)
-        picture_sessions = await self.repository.list_picture_sessions(child_id, window_days=window_days)
-        shooter_sessions = await self.repository.list_shooter_sessions(child_id, window_days=window_days)
-        karaoke_sessions = await self.repository.list_karaoke_sessions(child_id, window_days=window_days)
-        memory_sessions = await self.repository.list_memory_sessions(child_id, window_days=window_days)
+        picture_sessions, shooter_sessions, karaoke_sessions, memory_sessions = (
+            await self.repository.list_game_sessions(child_id, window_days=window_days)
+        )
 
         by_skill = self._synthesize_evidence_rows(
             explicit_rows,
@@ -1334,10 +1329,9 @@ class AdaptiveLearningService:
 
         explicit_rows = await self.repository.list_skill_evidence(child_id, window_days=90)
         word_attempts = await self.repository.list_difficult_word_attempts(child_id, window_days=90)
-        picture_sessions = await self.repository.list_picture_sessions(child_id, window_days=30)
-        shooter_sessions = await self.repository.list_shooter_sessions(child_id, window_days=30)
-        karaoke_sessions = await self.repository.list_karaoke_sessions(child_id, window_days=30)
-        memory_sessions = await self.repository.list_memory_sessions(child_id, window_days=30)
+        picture_sessions, shooter_sessions, karaoke_sessions, memory_sessions = (
+            await self.repository.list_game_sessions(child_id, window_days=30)
+        )
 
         by_skill = self._synthesize_evidence_rows(
             explicit_rows,

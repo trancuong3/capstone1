@@ -92,6 +92,23 @@ class _FakeFeedDB:
 
 
 class ChildDifficultWordFeedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reader_without_savepoints_resets_failed_read_and_continues(self):
+        class LegacyDB(_FakeFeedDB):
+            begin_nested = None
+
+        db = LegacyDB(raise_on={"difficult_word_practice_attempts"})
+        await ChildDifficultWordFeed(db).list_targets(uuid4(), uuid4())
+        self.assertEqual(db.outer_rollbacks, 1)
+        self.assertEqual(len(db.queries_seen), 4)
+        self.assertEqual(db.nested_entries, 0)
+
+    async def test_healthy_sources_share_one_savepoint(self):
+        db = _FakeFeedDB()
+        self.assertEqual(await ChildDifficultWordFeed(db).list_targets(uuid4(), uuid4()), [])
+        self.assertEqual(len(db.queries_seen), 4)
+        self.assertEqual(db.nested_entries, 1)
+        self.assertEqual(db.outer_rollbacks, 0)
+
     async def test_populates_from_comparison_report_and_word_retry_when_practice_attempts_empty(self):
         now = datetime(2026, 11, 27, 10, 0, tzinfo=timezone.utc)
         child_id = uuid4()
@@ -258,7 +275,8 @@ class ChildDifficultWordFeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(targets), 1)
         self.assertIsInstance(targets[0], DifficultWordTarget)
         self.assertEqual(targets[0].word, "hướng dương")
-        self.assertEqual(db.nested_entries, 4)
+        self.assertEqual(len(db.queries_seen), 4)
+        self.assertEqual(db.nested_entries, 2)
         self.assertEqual(db.nested_rollbacks, 2)
         self.assertEqual(db.outer_rollbacks, 0)
         # Verify ReadingEvent query uses valid `readingevents.type` column

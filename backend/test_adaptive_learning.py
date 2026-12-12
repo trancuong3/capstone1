@@ -50,6 +50,14 @@ class _FakeAdaptiveRepo:
     async def list_difficult_word_attempts(self, child_id, *, window_days=90, limit=200):
         return self.word_attempts
 
+    async def list_game_sessions(self, child_id, *, window_days=30, limit=50):
+        return [
+            await self.list_picture_sessions(child_id, window_days=window_days),
+            await self.list_shooter_sessions(child_id, window_days=window_days),
+            await self.list_karaoke_sessions(child_id, window_days=window_days),
+            await self.list_memory_sessions(child_id, window_days=window_days),
+        ]
+
     async def list_picture_sessions(self, child_id, *, window_days=30, limit=50):
         return self.picture_sessions
 
@@ -64,6 +72,26 @@ class _FakeAdaptiveRepo:
 
 
 class AdaptiveLearningEngineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_recommendations_reuse_authorized_game_history(self):
+        now = datetime.now(timezone.utc)
+        child = SimpleNamespace(Id=uuid4(), ParentId=uuid4(), Alias="An", Grade=2,
+                                Settings={"voice_preferences": {"gender": "male"}})
+        repo = _FakeAdaptiveRepo(child=child, picture_sessions=[
+            SimpleNamespace(CreatedAt=now, AttemptsCount=0),
+            SimpleNamespace(CreatedAt=now - timedelta(days=3), AttemptsCount=0),
+        ])
+        methods = ("get_owned_child", "list_picture_sessions", "list_shooter_sessions",
+                   "list_karaoke_sessions", "list_memory_sessions")
+        for name in methods:
+            setattr(repo, name, AsyncMock(wraps=getattr(repo, name)))
+        result = await AdaptiveLearningService(repo).get_entertainment_recommendations(
+            child.Id, child.ParentId
+        )
+        self.assertEqual(result.today_activities_count, 1)
+        self.assertIn("thầy", result.mascot_greeting_vi)
+        for name in methods:
+            getattr(repo, name).assert_awaited_once()
+
     def test_taxonomy_has_16_unique_skills(self) -> None:
         self.assertEqual(len(SKILL_TAXONOMY), 16)
         keys = {item.skill_key for item in SKILL_TAXONOMY}

@@ -985,25 +985,8 @@ class GlobalTasksService:
         actor_role = await self.resolve_actor_portal(actor_id, portal)
         worker_online = await self._resolve_worker_online(was_in_tx=was_in_tx)
 
-        studio_jobs = await self.repo.list_studio_jobs_for_actor(
-            actor_id=actor_id,
-            actor_role=actor_role,
-            limit=limit,
-        )
-        ocr_jobs = await self.repo.list_ocr_inference_jobs_for_actor(
-            actor_id=actor_id,
-            actor_role=actor_role,
-            limit=limit,
-        )
-        admin_workflows: list[AdminAiWorkflow] = (
-            await self.repo.list_admin_workflows(actor_id=actor_id, limit=limit)
-            if actor_role == "admin"
-            else []
-        )
-        parent_submissions: list[ParentBookPageSubmission] = (
-            await self.repo.list_parent_submissions(actor_id=actor_id, limit=limit)
-            if actor_role == "parent"
-            else []
+        studio_jobs, ocr_jobs, admin_workflows, parent_submissions = (
+            await self.repo.list_task_sources(actor_id=actor_id, actor_role=actor_role, limit=limit)
         )
 
         # Fetch any additional OCR jobs referenced by admin BATCH_BOOK_IMPORT tracking jobs.
