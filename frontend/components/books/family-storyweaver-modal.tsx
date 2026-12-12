@@ -1,7 +1,14 @@
 "use client";
 
-import { BookOpen, Sparkles, WandSparkles } from "lucide-react";
-import { useContext, useEffect, useMemo, useState } from "react";
+import {
+  BookOpen,
+  BookPlus,
+  Pencil,
+  RefreshCw,
+  ShieldCheck,
+  WandSparkles,
+} from "lucide-react";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ReadabilityBadge } from "@/components/books/readability-badge";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
@@ -24,6 +31,8 @@ import {
 } from "@/lib/cache/user-query-cache";
 import type { ChildProfileDTO } from "@/types/child";
 import type {
+  ParentStoryweaverInput,
+  ParentStoryweaverPreviewDTO,
   ParentStoryweaverResponseDTO,
   StoryweaverStyleMode,
 } from "@/types/parent-private-book";
@@ -49,68 +58,82 @@ export function FamilyStoryweaverModal({
   const currentUserId =
     authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? null;
   const validatedChild = appStore?.validatedSelectedChild ?? null;
-  const [fetchedChildren, setFetchedChildren] = useState<
-    readonly ChildProfileDTO[]
-  >([]);
+  const [fetchedChildren, setFetchedChildren] = useState<{
+    userId: string | null;
+    items: readonly ChildProfileDTO[];
+  } | null>(null);
   const childService = useMemo(() => createChildService(), []);
 
-  const cachedChildren = useMemo<readonly ChildProfileDTO[]>(() => {
-    const cached =
+  const cachedChildren = useMemo(
+    () =>
       readUserCacheWithStale<ChildProfileDTO[]>(
         currentUserId,
         "children",
         DEFAULT_USER_CACHE_TTL_MS,
         PERSISTENT_USER_CACHE_MAX_STALE_MS,
-      )?.data ?? [];
-    if (cached.length > 0) return cached;
-    return validatedChild ? [validatedChild] : [];
-  }, [currentUserId, validatedChild]);
+      ),
+    [currentUserId],
+  );
 
   useEffect(() => {
-    if (!isOpen || cachedChildren.length > 0) return;
-    let active = true;
+    if (!isOpen || (cachedChildren?.data.length && !cachedChildren.isStale))
+      return;
+    const controller = new AbortController();
     void childService
-      .list()
+      .list(controller.signal)
       .then((items) => {
-        if (active && items.length > 0) {
-          setFetchedChildren(items);
+        if (!controller.signal.aborted) {
+          setFetchedChildren({ userId: currentUserId, items });
         }
       })
       .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [cachedChildren.length, childService, isOpen]);
+    return () => controller.abort();
+  }, [cachedChildren, childService, currentUserId, isOpen]);
 
+  // The current reader can be shown immediately, but is not the whole family.
   const childrenProfiles =
-    cachedChildren.length > 0 ? cachedChildren : fetchedChildren;
-  const defaultChildId =
-    appStore?.selectedChildId ?? childrenProfiles[0]?.id ?? "";
-
-  const [selectedChildId, setSelectedChildId] =
-    useState<string>(defaultChildId);
-  const [theme, setTheme] = useState<string>("khu vườn nắng sớm");
-  const [title, setTitle] = useState<string>("");
-  const [styleMode, setStyleMode] =
-    useState<StoryweaverStyleMode>("DUET_DIALOGUE");
+    fetchedChildren?.userId === currentUserId
+      ? fetchedChildren.items
+      : cachedChildren?.data.length
+        ? cachedChildren.data
+        : validatedChild?.parent_id === currentUserId
+          ? [validatedChild]
+          : [];
+  const [chosenChildId, setSelectedChildId] = useState<string | null>(null);
+  const selectedChildId = chosenChildId ?? appStore?.selectedChildId;
+  const [theme, setTheme] = useState("");
+  const [title, setTitle] = useState("");
+  const [styleMode, setStyleMode] = useState<StoryweaverStyleMode>("PROSE");
   const [pageCount, setPageCount] = useState<3 | 4>(3);
-  const [targetGrade, setTargetGrade] = useState<number>(1);
-  const [customWordsRaw, setCustomWordsRaw] = useState<string>("");
-  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [targetGrade, setTargetGrade] = useState(1);
+  const [customWordsRaw, setCustomWordsRaw] = useState("");
+  const [pending, setPending] = useState<"write" | "save" | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{
+    input: ParentStoryweaverInput;
+    result: ParentStoryweaverPreviewDTO;
+  } | null>(null);
   const [createdResult, setCreatedResult] =
     useState<ParentStoryweaverResponseDTO | null>(null);
-  const [resetEpoch, setResetEpoch] = useState<number>(0);
+  const [resetEpoch, setResetEpoch] = useState(0);
+  const formId = useId();
+  const startRef = useRef<HTMLDivElement>(null);
+  const isGenerating = pending !== null;
 
-  const selectedChild = useMemo(
-    () =>
-      childrenProfiles.find((c) => c.id === selectedChildId) ??
-      childrenProfiles[0] ??
-      null,
-    [childrenProfiles, selectedChildId],
-  );
-
-  const effectiveGrade = selectedChild ? selectedChild.grade : targetGrade;
+  const selectedChild =
+    childrenProfiles.find((c) => c.id === selectedChildId) ??
+    childrenProfiles[0] ??
+    null;
+  const effectiveGrade = selectedChild?.grade ?? targetGrade;
+  const practiceWords = useMemo(() => {
+    const words = new Map<string, string>();
+    for (const part of customWordsRaw.normalize("NFC").split(/[,;，、،\n]+/)) {
+      const word = part.trim().replace(/\s+/g, " ");
+      const key = word.toLocaleLowerCase("vi");
+      if (word && !words.has(key)) words.set(key, word);
+    }
+    return [...words.values()];
+  }, [customWordsRaw]);
 
   useEffect(() => {
     if (isOpen && selectedChild) {
@@ -118,53 +141,86 @@ export function FamilyStoryweaverModal({
     }
   }, [isOpen, selectedChild]);
 
+  useEffect(() => {
+    if (isOpen && (isGenerating || preview || errorMessage || createdResult)) {
+      startRef.current?.focus();
+      startRef.current?.scrollIntoView?.({ block: "start" });
+    }
+  }, [isOpen, isGenerating, preview, errorMessage, createdResult]);
+
   const progress = useAiProgress({
-    active: isGenerating,
-    completed: Boolean(createdResult && !isGenerating),
+    active: pending === "write",
+    completed: Boolean(preview && !isGenerating && !errorMessage),
     failed: Boolean(errorMessage && !isGenerating),
-    expectedDurationMs: 14_000,
+    expectedDurationMs: 18_000,
     resetKey: resetEpoch,
     stages: [
       { atPct: 0, label: t("myBooks.storyweaver.stagePreparing") },
-      { atPct: 35, label: t("myBooks.storyweaver.stageWeaving") },
-      { atPct: 72, label: tCommon("aiProgress.safetyChecking") },
-      { atPct: 88, label: tCommon("aiProgress.finalizing") },
+      { atPct: 25, label: t("myBooks.storyweaver.stageWeaving") },
+      { atPct: 76, label: tCommon("aiProgress.safetyChecking") },
+      { atPct: 91, label: tCommon("aiProgress.finalizing") },
     ],
   });
 
-  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (isGenerating || !service.createStoryweaverBook) return;
-    const trimmedTheme = theme.trim();
-    if (trimmedTheme.length < 2) {
+  async function writePreview() {
+    if (isGenerating || !service.previewStoryweaverBook) return;
+    const trimmedTheme = theme.trim().normalize("NFC");
+    if (trimmedTheme.length < 2 || !/\p{L}/u.test(trimmedTheme)) {
       setErrorMessage(t("myBooks.storyweaver.themeRequiredError"));
       return;
     }
-
+    if (
+      practiceWords.length > 6 ||
+      practiceWords.some(
+        (word) =>
+          word.length > 40 || !/^\p{L}+(?:[ -]\p{L}+){0,4}$/u.test(word),
+      )
+    ) {
+      setErrorMessage(t("myBooks.storyweaver.wordsError"));
+      return;
+    }
+    // Snapshot the exact instructions that produced this version. A late
+    // child-profile refresh must never silently change the selected reader.
+    const input: ParentStoryweaverInput = preview?.input ?? {
+      child_id: selectedChild?.id ?? null,
+      title: title.trim() || null,
+      theme: trimmedTheme,
+      page_count: pageCount,
+      target_grade: effectiveGrade,
+      style_mode: styleMode,
+      custom_words: practiceWords,
+    };
     setErrorMessage(null);
-    setCreatedResult(null);
     setResetEpoch((n) => n + 1);
-    setIsGenerating(true);
+    setPending("write");
+    try {
+      const result = await service.previewStoryweaverBook({
+        ...input,
+        ...(preview ? { draft: preview.result.draft } : {}),
+      });
+      setPreview({ input, result });
+    } catch (error: unknown) {
+      setErrorMessage(
+        isServiceError(error)
+          ? error.message
+          : t("myBooks.storyweaver.genericError"),
+      );
+    } finally {
+      setPending(null);
+    }
+  }
 
-    const customWords = customWordsRaw
-      .split(/[,;\n]+/)
-      .map((w) => w.trim())
-      .filter(Boolean)
-      .slice(0, 6);
-
+  async function savePreview() {
+    if (isGenerating || !preview || !service.createStoryweaverBook) return;
+    setPending("save");
+    setErrorMessage(null);
     try {
       const response = await service.createStoryweaverBook({
-        child_id: selectedChild?.id ?? null,
-        title: title.trim() || null,
-        theme: trimmedTheme,
-        page_count: pageCount,
-        target_grade: effectiveGrade,
-        style_mode: styleMode,
-        custom_words: customWords,
+        ...preview.input,
+        draft: preview.result.draft,
       });
       setCreatedResult(response);
       onCreated?.(response);
-
       if (currentUserId) {
         emitStudioTasksChanged({
           portal: "parent",
@@ -173,13 +229,13 @@ export function FamilyStoryweaverModal({
         });
       }
     } catch (error: unknown) {
-      if (isServiceError(error)) {
-        setErrorMessage(error.message);
-      } else {
-        setErrorMessage(t("myBooks.storyweaver.genericError"));
-      }
+      setErrorMessage(
+        isServiceError(error)
+          ? error.message
+          : t("myBooks.storyweaver.genericError"),
+      );
     } finally {
-      setIsGenerating(false);
+      setPending(null);
     }
   }
 
@@ -195,7 +251,9 @@ export function FamilyStoryweaverModal({
           bookId: createdBook.id,
           pageId: firstPage.page_id,
           endPageId: lastPage.page_id,
-          ...(selectedChild ? { childId: selectedChild.id } : {}),
+          ...(preview?.input.child_id
+            ? { childId: preview.input.child_id }
+            : {}),
         }).toString()}`
       : createdBook
         ? `/my-books/${encodeURIComponent(createdBook.id)}`
@@ -208,18 +266,102 @@ export function FamilyStoryweaverModal({
       onClose={() => {
         if (!isGenerating) onClose();
       }}
-      title={t("myBooks.storyweaver.modalTitle")}
+      showCloseButton={!isGenerating}
+      footer={
+        createdResult ? undefined : preview ? (
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end">
+            <Button
+              disabled={isGenerating}
+              onClick={() => {
+                setErrorMessage(null);
+                setPreview(null);
+              }}
+              size="touch"
+              variant="outline"
+              className="sm:w-auto"
+            >
+              <Pencil aria-hidden="true" className="size-4 shrink-0" />
+              {t("myBooks.storyweaver.editIdea")}
+            </Button>
+            <Button
+              disabled={isGenerating}
+              isLoading={pending === "write"}
+              onClick={() => void writePreview()}
+              size="touch"
+              variant="secondary"
+              className="sm:w-auto"
+            >
+              {pending !== "write" ? (
+                <RefreshCw aria-hidden="true" className="size-4 shrink-0" />
+              ) : null}
+              {t("myBooks.storyweaver.rewrite")}
+            </Button>
+            <Button
+              className="col-span-2 sm:w-auto"
+              disabled={isGenerating}
+              isLoading={pending === "save"}
+              onClick={() => void savePreview()}
+              size="touch"
+            >
+              {pending !== "save" ? (
+                <BookPlus aria-hidden="true" className="size-4 shrink-0" />
+              ) : null}
+              {t("myBooks.storyweaver.saveBook")}
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              disabled={isGenerating}
+              fullWidth={false}
+              onClick={onClose}
+              size="touch"
+              variant="secondary"
+            >
+              {tCommon("actions.cancel")}
+            </Button>
+            <Button
+              disabled={isGenerating}
+              form={formId}
+              fullWidth={false}
+              isLoading={isGenerating}
+              size="touch"
+              type="submit"
+            >
+              {!isGenerating ? (
+                <WandSparkles aria-hidden="true" className="size-4 shrink-0" />
+              ) : null}
+              {t("myBooks.storyweaver.submitAction")}
+            </Button>
+          </div>
+        )
+      }
+      title={t(
+        preview && !createdResult
+          ? "myBooks.storyweaver.previewTitle"
+          : "myBooks.storyweaver.modalTitle",
+      )}
     >
       <div className="space-y-4" data-testid="family-storyweaver-modal">
-        <p className="text-sm text-muted">
-          {t("myBooks.storyweaver.modalDescription")}
-        </p>
+        <div
+          ref={startRef}
+          tabIndex={-1}
+          className="scroll-mt-5 text-sm text-muted outline-none"
+        >
+          {t(
+            createdResult
+              ? "myBooks.storyweaver.createdNotice"
+              : preview
+                ? "myBooks.storyweaver.previewHint"
+                : "myBooks.storyweaver.modalDescription",
+          )}
+        </div>
 
         {errorMessage ? (
           <StatusMessage tone="error">{errorMessage}</StatusMessage>
         ) : null}
 
-        {isGenerating ? (
+        {pending === "write" ? (
           <div className="rounded-card border border-primary/30 bg-sky/40 p-4">
             <AiProgressBar
               active
@@ -266,8 +408,53 @@ export function FamilyStoryweaverModal({
               </ButtonLink>
             </div>
           </div>
+        ) : preview ? (
+          <section className="space-y-4" data-testid="storyweaver-preview">
+            <div className="space-y-2">
+              <h3
+                className="text-xl leading-snug font-extrabold text-ink [overflow-wrap:anywhere]"
+                lang="vi"
+              >
+                {preview.result.draft.title}
+              </h3>
+              <ReadabilityBadge readability={preview.result.readability} />
+              {preview.result.draft.target_words_used.length > 0 ? (
+                <p className="text-sm font-semibold text-primary-hover">
+                  {t("myBooks.storyweaver.wordsUsedLabel", {
+                    words: preview.result.draft.target_words_used.join(", "),
+                  })}
+                </p>
+              ) : null}
+            </div>
+            <ol className="space-y-3" data-testid="storyweaver-pages">
+              {preview.result.draft.pages.map((page, index) => (
+                <li
+                  className="rounded-card border border-border bg-white px-4 py-3"
+                  key={index}
+                >
+                  <span className="text-xs font-extrabold text-primary">
+                    {t("detail.pageNumberOption", { page: index + 1 })}
+                  </span>
+                  <p
+                    className="mt-1 text-base leading-relaxed font-medium whitespace-pre-line text-ink [overflow-wrap:anywhere]"
+                    dir="ltr"
+                    lang="vi"
+                  >
+                    {page}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </section>
         ) : (
-          <form className="space-y-4" onSubmit={(e) => void handleSubmit(e)}>
+          <form
+            className="space-y-4"
+            id={formId}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void writePreview();
+            }}
+          >
             {childrenProfiles.length > 0 ? (
               <label className="block space-y-1.5 text-sm font-bold text-ink">
                 <span>{t("myBooks.storyweaver.childLabel")}</span>
@@ -279,7 +466,7 @@ export function FamilyStoryweaverModal({
                 >
                   {childrenProfiles.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.alias} (Lớp {c.grade})
+                      {c.alias} ({t("catalog.gradeOption", { grade: c.grade })})
                     </option>
                   ))}
                 </select>
@@ -295,7 +482,7 @@ export function FamilyStoryweaverModal({
                 >
                   {[1, 2, 3, 4, 5].map((g) => (
                     <option key={g} value={g}>
-                      Lớp {g}
+                      {t("catalog.gradeOption", { grade: g })}
                     </option>
                   ))}
                 </select>
@@ -304,16 +491,22 @@ export function FamilyStoryweaverModal({
 
             <label className="block space-y-1.5 text-sm font-bold text-ink">
               <span>{t("myBooks.storyweaver.themeLabel")}</span>
-              <input
-                className="min-h-11 w-full rounded-control border border-border bg-white px-3 text-sm text-ink"
+              <textarea
+                className="block min-h-24 w-full resize-y rounded-control border border-border bg-white px-3 py-2.5 text-base leading-relaxed font-medium text-ink sm:text-sm"
                 disabled={isGenerating}
-                maxLength={120}
+                maxLength={360}
+                rows={3}
                 onChange={(e) => setTheme(e.target.value)}
                 placeholder={t("myBooks.storyweaver.themePlaceholder")}
                 required
-                type="text"
                 value={theme}
               />
+              <span
+                aria-hidden="true"
+                className="block text-end text-xs font-medium tabular-nums text-muted"
+              >
+                {theme.length}/360
+              </span>
             </label>
 
             <label className="block space-y-1.5 text-sm font-bold text-ink">
@@ -377,6 +570,7 @@ export function FamilyStoryweaverModal({
               <input
                 className="min-h-11 w-full rounded-control border border-border bg-white px-3 text-sm text-ink"
                 disabled={isGenerating}
+                maxLength={300}
                 onChange={(e) => setCustomWordsRaw(e.target.value)}
                 placeholder={t("myBooks.storyweaver.customWordsPlaceholder")}
                 type="text"
@@ -384,38 +578,15 @@ export function FamilyStoryweaverModal({
               />
             </label>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-              <Button
-                className="w-auto"
-                disabled={isGenerating}
-                fullWidth={false}
-                onClick={onClose}
-                type="button"
-                variant="secondary"
-              >
-                {tCommon("actions.cancel", undefined, "Đóng")}
-              </Button>
-              <Button
-                className="w-auto"
-                disabled={isGenerating}
-                fullWidth={false}
-                isLoading={isGenerating}
-                type="submit"
-              >
-                <WandSparkles aria-hidden="true" className="size-4" />
-                {t("myBooks.storyweaver.submitAction")}
-              </Button>
-            </div>
+            <p className="flex items-start gap-2 rounded-control bg-emerald-50 px-3 py-2.5 text-xs leading-relaxed text-emerald-950">
+              <ShieldCheck
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0 text-primary"
+              />
+              {t("myBooks.storyweaver.safetyFootnote")}
+            </p>
           </form>
         )}
-
-        <p className="flex items-center gap-1.5 text-xs text-muted">
-          <Sparkles
-            aria-hidden="true"
-            className="size-3.5 shrink-0 text-primary"
-          />
-          {t("myBooks.storyweaver.safetyFootnote")}
-        </p>
       </div>
     </Modal>
   );
