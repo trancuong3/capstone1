@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "node scripts/dev-fixed-port.mjs",
     "build": "next build",
-    "build:hosting": "node scripts/verify-hosting-env.mjs && next build",
+    "build:hosting": "node scripts/verify-hosting-env.mjs && next build --webpack",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -28,6 +28,7 @@
     "@hookform/resolvers": "5.9.1",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.117.2",
+    "@vercel/speed-insights": "2.1.1",
     "lucide-react": "1.45.0",
     "next": "16.4.6",
     "react": "19.3.0",

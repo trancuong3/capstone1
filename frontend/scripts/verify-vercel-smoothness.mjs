@@ -27,6 +27,8 @@ const playwrightBin = path.join(
   "test",
   "cli.js",
 );
+// Match build:hosting while using loopback fixtures instead of production secrets.
+const productionBuild = [nextBin, "build", "--webpack"];
 
 const PARENT_ID = "11111111-1111-4111-8111-111111111111";
 const CHILD_ID = "92000000-0000-4000-8000-000000000001";
@@ -522,7 +524,7 @@ async function main() {
 
       const buildCode = recordStep(
         "Production next build (.next-e2e)",
-        await runNodeCommand([nextBin, "build"], {
+        await runNodeCommand(productionBuild, {
           env: { ...baseEnv, NODE_ENV: "production" },
           label: "next build",
         }),
@@ -588,7 +590,7 @@ async function main() {
 
     const buildCode = recordStep(
       "Production next build (.next-e2e)",
-      await runNodeCommand([nextBin, "build"], {
+      await runNodeCommand(productionBuild, {
         env: { ...baseEnv, NODE_ENV: "production" },
         label: "next build",
       }),
