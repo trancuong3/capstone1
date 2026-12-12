@@ -1,26 +1,43 @@
 "use client";
 
-import {
-  ArrowRight,
-  CalendarClock,
-  Eye,
-  EyeOff,
-  LockKeyhole,
-  Mail,
-  ShieldCheck,
-  UserRound,
-} from "lucide-react";
+import { ArrowRight, Globe, Mail } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
 import { Card } from "@/components/common/card";
+import { FormPage } from "@/components/common/form-page";
 import { PageHeader } from "@/components/common/page-header";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
+import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { LanguageSelector } from "@/components/i18n/language-selector";
+import { AppStoreContext } from "@/components/providers/app-store-provider";
+import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
+import {
+  MobileAccountSettings,
+  MobileAccountSettingsError,
+  MobileAccountSettingsLoading,
+} from "@/components/settings/mobile-account-settings";
+import {
+  ParentEmailPreferencesCard,
+  type ParentEmailPreferencesPersistedState,
+} from "@/components/settings/parent-email-preferences-card";
+import { PasswordField } from "@/components/settings/password-field";
 import { useAuthService } from "@/hooks/use-auth-service";
+import { useI18n } from "@/hooks/use-i18n";
+import { useOptionalProfileService } from "@/hooks/use-profile-service";
+import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { AuthServiceError } from "@/lib/api/auth-service";
 import { createProfileService } from "@/lib/api/profile-service";
+import { getLocaleMetadata, type SupportedLocale } from "@/lib/i18n/locales";
 import type { AuthUserSnapshot } from "@/types/auth";
 import type { ParentProfileDTO } from "@/types/profile";
 
@@ -29,73 +46,34 @@ type SettingsState =
   | { status: "ready"; profile: ParentProfileDTO; user: AuthUserSnapshot }
   | { status: "error" };
 
-type Notice = { tone: "success" | "error"; message: string };
+type SettingsNoticeKind =
+  | "current_required"
+  | "new_min_length"
+  | "mismatch"
+  | "changed_success"
+  | "current_invalid"
+  | "change_error"
+  | "no_email_recovery"
+  | "recovery_sent"
+  | "recovery_error";
 
-function verificationLabel(profile: ParentProfileDTO): string {
-  if (profile.pending_email) return "Đang chờ xác nhận email mới";
-  if (profile.contact_info_status !== "available")
-    return "Không thể tải thông tin";
-  if (profile.email_verified === true) return "Đã xác minh";
-  if (profile.email_verified === false) return "Chưa xác minh";
-  return "Không thể tải thông tin";
-}
-
-function PasswordField({
-  id,
-  label,
-  value,
-  onChange,
-  visible,
-  onToggle,
-  autoComplete,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  visible: boolean;
-  onToggle: () => void;
-  autoComplete: string;
-}) {
-  return (
-    <div className="flex min-h-[88px] w-full flex-col gap-2 rounded-control border border-border bg-white px-4 py-3">
-      <label className="text-label font-bold text-muted" htmlFor={id}>
-        {label}
-      </label>
-      <div className="flex min-w-0 items-center gap-2">
-        <input
-          autoComplete={autoComplete}
-          className="min-w-0 flex-1 bg-transparent text-body text-ink outline-none focus-visible:outline-2 focus-visible:outline-primary"
-          id={id}
-          onChange={(event) => onChange(event.target.value)}
-          required
-          type={visible ? "text" : "password"}
-          value={value}
-        />
-        <button
-          aria-label={
-            visible
-              ? "Ẩn " + label.toLowerCase()
-              : "Hiện " + label.toLowerCase()
-          }
-          className="flex size-10 shrink-0 items-center justify-center rounded-control text-muted hover:bg-sky hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          onClick={onToggle}
-          type="button"
-        >
-          {visible ? (
-            <EyeOff aria-hidden="true" className="size-5" />
-          ) : (
-            <Eye aria-hidden="true" className="size-5" />
-          )}
-        </button>
-      </div>
-    </div>
-  );
-}
+type NoticeState = {
+  tone: "success" | "error";
+  kind: SettingsNoticeKind;
+};
 
 export function AccountSettingsScreen() {
+  const { t } = useI18n();
   const authService = useAuthService();
-  const profileService = useMemo(() => createProfileService(), []);
+  const appStore = useContext(AppStoreContext);
+  const speechPlayer = useSpeechPlayer();
+  const contextProfileService = useOptionalProfileService();
+  const fallbackProfileService = useMemo(
+    () => (contextProfileService ? null : createProfileService()),
+    [contextProfileService],
+  );
+  const profileService = contextProfileService ?? fallbackProfileService!;
+  const isMobile = useIsMobileViewport();
   const [state, setState] = useState<SettingsState>({ status: "loading" });
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -105,8 +83,16 @@ export function AccountSettingsScreen() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [isRequestingRecovery, setIsRequestingRecovery] = useState(false);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [notice, setNotice] = useState<NoticeState | null>(null);
+  const [languageChangedTo, setLanguageChangedTo] =
+    useState<SupportedLocale | null>(null);
   const [retryKey, setRetryKey] = useState(0);
+  const [showPasswordEditor, setShowPasswordEditor] = useState(false);
+  const [emailPreferencesState, setEmailPreferencesState] =
+    useState<ParentEmailPreferencesPersistedState>({
+      draft: null,
+      notice: null,
+    });
 
   useEffect(() => {
     let active = true;
@@ -135,27 +121,55 @@ export function AccountSettingsScreen() {
     };
   }, [authService, profileService, retryKey]);
 
+  function resolveVerificationLabel(profile: ParentProfileDTO): string {
+    if (profile.pending_email) return t("settings.account.emailStatusPending");
+    if (profile.contact_info_status !== "available")
+      return t("common.states.unavailable");
+    if (profile.email_verified === true)
+      return t("settings.account.emailVerified");
+    if (profile.email_verified === false)
+      return t("settings.account.emailUnverified");
+    return t("common.states.unavailable");
+  }
+
+  function resolveNoticeMessage(kind: SettingsNoticeKind): string {
+    switch (kind) {
+      case "current_required":
+        return t("validation.currentPasswordRequired");
+      case "new_min_length":
+        return t("validation.passwordMinLength", { min: 8 });
+      case "mismatch":
+        return t("validation.passwordMismatch");
+      case "changed_success":
+        return t("settings.password.changedSuccess");
+      case "current_invalid":
+        return t("settings.password.currentInvalid");
+      case "change_error":
+        return t("settings.password.changeError");
+      case "no_email_recovery":
+        return t("settings.password.noEmailForRecovery");
+      case "recovery_sent":
+        return t("settings.password.recoverySent");
+      case "recovery_error":
+        return t("settings.password.recoveryError");
+    }
+  }
+
   async function handlePasswordChange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isChangingPassword) return;
     setNotice(null);
 
     if (!currentPassword.trim()) {
-      setNotice({
-        tone: "error",
-        message: "Ba mẹ vui lòng nhập mật khẩu hiện tại.",
-      });
+      setNotice({ tone: "error", kind: "current_required" });
       return;
     }
     if (newPassword.length < 8) {
-      setNotice({
-        tone: "error",
-        message: "Mật khẩu mới cần có ít nhất 8 ký tự.",
-      });
+      setNotice({ tone: "error", kind: "new_min_length" });
       return;
     }
     if (newPassword !== confirmPassword) {
-      setNotice({ tone: "error", message: "Hai mật khẩu mới chưa khớp." });
+      setNotice({ tone: "error", kind: "mismatch" });
       return;
     }
 
@@ -165,19 +179,15 @@ export function AccountSettingsScreen() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setNotice({
-        tone: "success",
-        message:
-          "Mật khẩu đã được cập nhật. Phiên đăng nhập hiện tại vẫn được giữ nguyên.",
-      });
+      setNotice({ tone: "success", kind: "changed_success" });
     } catch (error) {
       setNotice({
         tone: "error",
-        message:
+        kind:
           error instanceof AuthServiceError &&
           error.reason === "invalid-credentials"
-            ? "Mật khẩu hiện tại chưa chính xác."
-            : "Chưa thể đổi mật khẩu. Ba mẹ vui lòng kiểm tra kết nối và thử lại.",
+            ? "current_invalid"
+            : "change_error",
       });
     } finally {
       setIsChangingPassword(false);
@@ -188,10 +198,7 @@ export function AccountSettingsScreen() {
     if (state.status !== "ready" || isRequestingRecovery) return;
     const email = state.profile.email ?? state.user.email;
     if (!email) {
-      setNotice({
-        tone: "error",
-        message: "Tài khoản chưa có email để gửi liên kết đặt mật khẩu.",
-      });
+      setNotice({ tone: "error", kind: "no_email_recovery" });
       return;
     }
 
@@ -199,31 +206,27 @@ export function AccountSettingsScreen() {
     setIsRequestingRecovery(true);
     try {
       await authService.requestPasswordReset({ email });
-      setNotice({
-        tone: "success",
-        message:
-          "Supabase Auth đã tiếp nhận yêu cầu gửi liên kết đặt mật khẩu. Ba mẹ hãy kiểm tra hộp thư và thư rác.",
-      });
+      setNotice({ tone: "success", kind: "recovery_sent" });
     } catch {
-      setNotice({
-        tone: "error",
-        message:
-          "Chưa gửi được liên kết đặt mật khẩu. Ba mẹ vui lòng thử lại sau.",
-      });
+      setNotice({ tone: "error", kind: "recovery_error" });
     } finally {
       setIsRequestingRecovery(false);
     }
   }
 
   if (state.status === "loading") {
+    if (isMobile) {
+      return <MobileAccountSettingsLoading />;
+    }
+
     return (
       <section
         aria-busy="true"
-        aria-label="Đang tải cài đặt tài khoản"
+        aria-label={t("settings.account.loadingAria")}
         className="mx-auto flex w-full max-w-[960px] flex-col gap-6"
       >
         <span className="sr-only" role="status">
-          Đang tải…
+          {t("common.states.loading")}
         </span>
         <Skeleton className="h-12 w-2/3" />
         <Skeleton className="h-48 w-full" />
@@ -233,22 +236,30 @@ export function AccountSettingsScreen() {
   }
 
   if (state.status === "error") {
-    return (
-      <section className="mx-auto flex w-full max-w-[960px] flex-col gap-4">
-        <PageHeader
-          description="Quản lý thông tin tài khoản, bảo mật và các tùy chọn sử dụng ViRead."
-          title="Cài đặt tài khoản"
+    if (isMobile) {
+      return (
+        <MobileAccountSettingsError
+          onRetry={() => setRetryKey((key) => key + 1)}
         />
-        <StatusMessage tone="error" title="Không thể tải thông tin">
-          ViRead chưa thể tải dữ liệu tài khoản. Ba mẹ vui lòng thử tải lại
-          trang hoặc đăng nhập lại.
+      );
+    }
+
+    return (
+      <section className="mx-auto flex w-full max-w-[960px] flex-col gap-6 pb-4">
+        <PageHeader
+          className="mb-0"
+          description={t("settings.account.description")}
+          title={t("settings.account.title")}
+        />
+        <StatusMessage title={t("common.states.unavailable")} tone="error">
+          {t("settings.account.loadErrorBody")}
         </StatusMessage>
         <Button
           className="sm:w-auto sm:self-start"
           onClick={() => setRetryKey((key) => key + 1)}
           variant="secondary"
         >
-          Thử tải lại
+          {t("common.states.retryReload")}
         </Button>
       </section>
     );
@@ -259,95 +270,112 @@ export function AccountSettingsScreen() {
   const displayName =
     profile.display_name?.trim() ||
     user.display_name?.trim() ||
-    "Chưa cập nhật";
+    t("settings.account.notUpdated");
   const isEmailPasswordAccount = user.providers?.includes("email") ?? false;
-  const emailStatus = verificationLabel(profile);
-
-  return (
-    <section className="mx-auto flex w-full max-w-[960px] flex-col gap-6">
-      <PageHeader
-        description="Quản lý thông tin tài khoản, bảo mật và các tùy chọn sử dụng ViRead."
-        eyebrow="Tài khoản ViRead"
-        title="Cài đặt tài khoản"
-      />
-
-      <Card>
-        <div className="flex items-center gap-3">
-          <div className="flex size-11 items-center justify-center rounded-full bg-sky text-primary">
-            <UserRound aria-hidden="true" className="size-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-extrabold text-ink">
-              Thông tin tài khoản
-            </h2>
-            <p className="text-sm text-muted">
-              Thông tin lấy từ Supabase Auth và hồ sơ phụ huynh.
-            </p>
-          </div>
+  const emailStatus = resolveVerificationLabel(profile);
+  const aiTeacherVoiceCard = (
+    <Card
+      className="gap-2.5 p-3.5 sm:gap-4 sm:p-6"
+      data-testid="settings-ai-teacher-voice-card"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-lg font-extrabold text-ink sm:text-2xl">
+            {t("parent.teacherVoice.title")}
+          </h2>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted sm:text-sm">
+            {t("parent.teacherVoice.subtitle")}
+          </p>
         </div>
-
-        <dl className="grid gap-4 sm:grid-cols-2">
-          <div className="rounded-control bg-canvas p-4">
-            <dt className="text-label font-bold text-muted">Tên hiển thị</dt>
-            <dd className="mt-1 break-words text-body font-bold text-ink">
-              {displayName}
-            </dd>
-          </div>
-          <div className="rounded-control bg-canvas p-4">
-            <dt className="text-label font-bold text-muted">Email tài khoản</dt>
-            <dd className="mt-1 break-all text-body font-bold text-ink">
-              {email || "Không thể tải thông tin"}
-            </dd>
-            <p className="mt-1 text-label text-muted">{emailStatus}</p>
-            {profile.pending_email ? (
-              <p className="mt-2 break-all text-sm text-amber-700">
-                Email mới đang chờ xác nhận:{" "}
-                <strong>{profile.pending_email}</strong>
-              </p>
-            ) : null}
-          </div>
-          <div className="rounded-control bg-canvas p-4">
-            <dt className="text-label font-bold text-muted">
-              Vai trò tài khoản
-            </dt>
-            <dd className="mt-1 text-body font-bold text-ink">
-              {profile.role === "admin" ? "Quản trị viên" : "Phụ huynh"}
-            </dd>
-          </div>
-          <div className="rounded-control bg-canvas p-4">
-            <dt className="text-label font-bold text-muted">
-              Trạng thái email
-            </dt>
-            <dd className="mt-1 flex items-center gap-2 text-body font-bold text-ink">
-              <ShieldCheck aria-hidden="true" className="size-5 text-primary" />
-              {emailStatus}
-            </dd>
-          </div>
-        </dl>
+        <VoiceEngineBadge compact />
+      </div>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <ReadingVoiceSettings
+          childId={appStore?.validatedSelectedChild?.id ?? null}
+          fallbackNotice={speechPlayer.fallbackNotice}
+          isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
+          onPreview={(sample) => {
+            speechPlayer.stop();
+            return speechPlayer.play(sample, {
+              coaching: true,
+              cacheScope: "COACHING",
+              isPrivateBook: false,
+              bypassSessionLock: true,
+              utteranceKind: "voice_preview",
+            });
+          }}
+          onStopPreview={speechPlayer.stop}
+        />
         <ButtonLink
-          className="sm:w-auto sm:self-start"
-          href="/profile"
+          className="sm:w-auto"
+          href="/dashboard#ai-teacher-voice-section"
           variant="secondary"
         >
-          Quản lý hồ sơ <ArrowRight aria-hidden="true" className="size-5" />
+          {t("parent.teacherVoice.eyebrow")}{" "}
+          <ArrowRight aria-hidden="true" className="size-4 viread-rtl-flip" />
         </ButtonLink>
-      </Card>
+      </div>
+    </Card>
+  );
 
-      <Card>
-        <div className="flex items-center gap-3">
-          <div className="flex size-11 items-center justify-center rounded-full bg-sky text-primary">
-            <LockKeyhole aria-hidden="true" className="size-5" />
-          </div>
-          <div>
-            <h2 className="text-lg font-extrabold text-ink">Đổi mật khẩu</h2>
-            <p className="text-sm text-muted">
-              Cập nhật mật khẩu để bảo vệ tài khoản ViRead của bạn.
-            </p>
-          </div>
-        </div>
+  if (isMobile) {
+    return (
+      <MobileAccountSettings
+        aiTeacherVoiceCard={aiTeacherVoiceCard}
+        confirmPassword={confirmPassword}
+        currentPassword={currentPassword}
+        displayName={displayName}
+        email={email}
+        emailPreferencesState={emailPreferencesState}
+        emailStatus={emailStatus}
+        isChangingPassword={isChangingPassword}
+        isEmailPasswordAccount={isEmailPasswordAccount}
+        isRequestingRecovery={isRequestingRecovery}
+        languageChangedTo={languageChangedTo}
+        newPassword={newPassword}
+        noticeMessage={notice ? resolveNoticeMessage(notice.kind) : null}
+        noticeTone={notice ? notice.tone : null}
+        onBackFromPasswordEditor={() => setShowPasswordEditor(false)}
+        onConfirmPasswordChange={setConfirmPassword}
+        onCurrentPasswordChange={setCurrentPassword}
+        onEmailPreferencesStateChange={setEmailPreferencesState}
+        onLocaleChange={(next) => setLanguageChangedTo(next)}
+        onNewPasswordChange={setNewPassword}
+        onOpenPasswordEditor={() => setShowPasswordEditor(true)}
+        onPasswordChange={(event) => void handlePasswordChange(event)}
+        onPasswordRecovery={() => void handlePasswordRecovery()}
+        onToggleConfirmPassword={() =>
+          setShowConfirmPassword((value) => !value)
+        }
+        onToggleCurrentPassword={() =>
+          setShowCurrentPassword((value) => !value)
+        }
+        onToggleNewPassword={() => setShowNewPassword((value) => !value)}
+        profile={profile}
+        showConfirmPassword={showConfirmPassword}
+        showCurrentPassword={showCurrentPassword}
+        showNewPassword={showNewPassword}
+        showPasswordEditor={showPasswordEditor}
+      />
+    );
+  }
 
+  const currentPasswordLabel = t("auth.fields.currentPassword");
+  const newPasswordLabel = t("auth.fields.newPassword");
+  const confirmPasswordLabel = t("auth.fields.confirmPassword");
+
+  if (showPasswordEditor)
+    return (
+      <FormPage
+        description={t("settings.password.description")}
+        onBack={() => setShowPasswordEditor(false)}
+        title={t("settings.password.title")}
+        width="standard"
+      >
         {notice ? (
-          <StatusMessage tone={notice.tone}>{notice.message}</StatusMessage>
+          <StatusMessage tone={notice.tone}>
+            {resolveNoticeMessage(notice.kind)}
+          </StatusMessage>
         ) : null}
 
         {isEmailPasswordAccount ? (
@@ -359,32 +387,59 @@ export function AccountSettingsScreen() {
             <PasswordField
               autoComplete="current-password"
               id="current-password"
-              label="Mật khẩu hiện tại"
+              label={currentPasswordLabel}
               onChange={setCurrentPassword}
               onToggle={() => setShowCurrentPassword((value) => !value)}
+              toggleAriaLabel={
+                showCurrentPassword
+                  ? t("settings.password.hideFieldAria", {
+                      label: currentPasswordLabel.toLowerCase(),
+                    })
+                  : t("settings.password.showFieldAria", {
+                      label: currentPasswordLabel.toLowerCase(),
+                    })
+              }
               value={currentPassword}
               visible={showCurrentPassword}
             />
             <PasswordField
               autoComplete="new-password"
               id="new-password"
-              label="Mật khẩu mới"
+              label={newPasswordLabel}
               onChange={setNewPassword}
               onToggle={() => setShowNewPassword((value) => !value)}
+              toggleAriaLabel={
+                showNewPassword
+                  ? t("settings.password.hideFieldAria", {
+                      label: newPasswordLabel.toLowerCase(),
+                    })
+                  : t("settings.password.showFieldAria", {
+                      label: newPasswordLabel.toLowerCase(),
+                    })
+              }
               value={newPassword}
               visible={showNewPassword}
             />
             <PasswordField
               autoComplete="new-password"
               id="confirm-new-password"
-              label="Xác nhận mật khẩu mới"
+              label={confirmPasswordLabel}
               onChange={setConfirmPassword}
               onToggle={() => setShowConfirmPassword((value) => !value)}
+              toggleAriaLabel={
+                showConfirmPassword
+                  ? t("settings.password.hideFieldAria", {
+                      label: confirmPasswordLabel.toLowerCase(),
+                    })
+                  : t("settings.password.showFieldAria", {
+                      label: confirmPasswordLabel.toLowerCase(),
+                    })
+              }
               value={confirmPassword}
               visible={showConfirmPassword}
             />
-            <p className="text-sm text-muted">
-              Mật khẩu mới cần có ít nhất 8 ký tự.
+            <p className="text-sm leading-relaxed text-muted">
+              {t("settings.password.minLengthHint", { min: 8 })}
             </p>
             <Button
               className="sm:w-auto sm:self-start sm:px-8"
@@ -392,14 +447,13 @@ export function AccountSettingsScreen() {
               isLoading={isChangingPassword}
               type="submit"
             >
-              Lưu mật khẩu mới
+              {t("auth.resetPassword.submit")}
             </Button>
           </form>
         ) : (
           <div className="flex flex-col gap-3">
-            <p className="text-body text-muted">
-              Tài khoản này chưa có phương thức đăng nhập bằng mật khẩu. Ba mẹ
-              có thể yêu cầu liên kết đặt mật khẩu qua email.
+            <p className="text-sm leading-relaxed text-muted">
+              {t("settings.password.noPasswordDescription")}
             </p>
             <Button
               className="sm:w-auto sm:self-start sm:px-8"
@@ -408,50 +462,160 @@ export function AccountSettingsScreen() {
               onClick={() => void handlePasswordRecovery()}
             >
               <Mail aria-hidden="true" className="size-5" />
-              Chưa có mật khẩu? Gửi liên kết đặt mật khẩu qua email
+              {t("settings.password.requestRecoveryButton")}
             </Button>
           </div>
         )}
+      </FormPage>
+    );
+
+  return (
+    <section className="settings-sheet mx-auto flex w-full max-w-[960px] flex-col gap-6 pb-4">
+      <PageHeader
+        className="mb-0"
+        description={t("settings.account.description")}
+        title={t("settings.account.title")}
+      />
+
+      <Card overflow="visible">
+        <div className="flex items-start gap-3">
+          <Globe
+            aria-hidden="true"
+            className="mt-1 size-6 shrink-0 text-primary"
+          />
+          <div className="min-w-0 flex-1">
+            <h2 className="text-2xl font-extrabold text-ink">
+              {t("settings.language.heading")}
+            </h2>
+            <p className="mt-1 text-sm leading-relaxed text-muted">
+              {t("settings.language.description")}
+            </p>
+          </div>
+        </div>
+        <div className="max-w-md">
+          <LanguageSelector
+            onLocaleChange={(next) => setLanguageChangedTo(next)}
+            variant="settings"
+          />
+        </div>
+        <StatusMessage tone="info">
+          {t("settings.language.learningContentNote")}
+        </StatusMessage>
+        {languageChangedTo ? (
+          <StatusMessage role="status" tone="success">
+            {t("notifications.updates.localeChanged", {
+              language: getLocaleMetadata(languageChangedTo).nativeName,
+            })}
+          </StatusMessage>
+        ) : null}
       </Card>
 
       <Card>
         <div className="flex items-center gap-3">
-          <div className="flex size-11 items-center justify-center rounded-full bg-sky text-primary">
-            <Mail aria-hidden="true" className="size-5" />
-          </div>
           <div>
-            <h2 className="text-lg font-extrabold text-ink">
-              Email và xác minh
+            <h2 className="text-2xl font-extrabold text-ink">
+              {t("settings.account.infoHeading")}
             </h2>
-            <p className="text-sm text-muted">
-              Quản lý email hiện tại và yêu cầu xác minh email mới.
-            </p>
           </div>
         </div>
-        <p className="text-body text-muted">
+
+        <dl className="grid gap-4 sm:grid-cols-2">
+          <div className="rounded-control border border-border bg-white px-4 py-3">
+            <dt className="text-sm font-semibold text-muted">
+              {t("settings.account.displayName")}
+            </dt>
+            <dd className="mt-1 break-words text-body font-semibold text-ink">
+              {displayName}
+            </dd>
+          </div>
+          <div className="rounded-control border border-border bg-white px-4 py-3">
+            <dt className="text-sm font-semibold text-muted">
+              {t("settings.account.email")}
+            </dt>
+            <dd className="mt-1 break-all text-body font-semibold text-ink">
+              {email || t("common.states.unavailable")}
+            </dd>
+            {profile.pending_email ? (
+              <p className="mt-2 break-all text-sm text-warning">
+                {t("settings.account.pendingEmailNotice")}{" "}
+                <strong>{profile.pending_email}</strong>
+              </p>
+            ) : null}
+          </div>
+          <div className="rounded-control border border-border bg-white px-4 py-3">
+            <dt className="text-sm font-semibold text-muted">
+              {t("settings.account.role")}
+            </dt>
+            <dd className="mt-1 text-body font-semibold text-ink">
+              {profile.role === "admin"
+                ? t("parent.profile.roleAdmin")
+                : t("parent.profile.roleParent")}
+            </dd>
+          </div>
+          <div className="rounded-control border border-border bg-white px-4 py-3">
+            <dt className="text-sm font-semibold text-muted">
+              {t("settings.account.emailStatus")}
+            </dt>
+            <dd className="mt-1 flex items-center gap-2 text-body font-semibold text-ink">
+              {emailStatus}
+            </dd>
+          </div>
+        </dl>
+        <ButtonLink
+          className="sm:w-auto sm:self-start"
+          href="/profile"
+          variant="secondary"
+        >
+          {t("settings.account.manageProfile")}{" "}
+          <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
+        </ButtonLink>
+      </Card>
+
+      {aiTeacherVoiceCard}
+
+      <Button
+        className="sm:max-w-72"
+        onClick={() => setShowPasswordEditor(true)}
+        variant="secondary"
+      >
+        {t("settings.account.changePassword")}
+      </Button>
+
+      <ParentEmailPreferencesCard
+        emailVerified={profile.email_verified}
+        onPersistedStateChange={setEmailPreferencesState}
+        persistedState={emailPreferencesState}
+      />
+
+      <Card>
+        <div className="flex items-center gap-3">
+          <div>
+            <h2 className="text-2xl font-extrabold text-ink">
+              {t("settings.account.emailVerificationHeading")}
+            </h2>
+          </div>
+        </div>
+        <p className="text-sm leading-relaxed text-muted">
           {profile.pending_email
-            ? "Yêu cầu đổi email đang chờ xác minh. Email hiện tại vẫn là địa chỉ đã được xác nhận trước đó."
-            : "Để đổi email hoặc gửi lại email xác minh, hãy sử dụng chức năng hiện có trong hồ sơ phụ huynh."}
+            ? t("settings.account.emailPendingBody")
+            : t("settings.account.emailDefaultBody")}
         </p>
         <Link
-          className="font-bold text-primary underline-offset-4 hover:underline"
+          className="inline-flex min-h-11 w-fit items-center text-base font-semibold text-primary underline-offset-4 hover:underline"
           href="/profile"
         >
-          Mở hồ sơ phụ huynh
+          {t("settings.account.openParentProfile")}
         </Link>
       </Card>
 
       <Card>
         <div className="flex items-center gap-3">
-          <div className="flex size-11 items-center justify-center rounded-full bg-sky text-primary">
-            <CalendarClock aria-hidden="true" className="size-5" />
-          </div>
           <div>
-            <h2 className="text-lg font-extrabold text-ink">
-              Quản lý lịch nhắc đọc sách
+            <h2 className="text-2xl font-extrabold text-ink">
+              {t("settings.account.readingRemindersHeading")}
             </h2>
-            <p className="text-sm text-muted">
-              Điều chỉnh lịch đọc và các thông báo nhắc nhở cho bé.
+            <p className="mt-0.5 text-sm leading-relaxed text-muted">
+              {t("settings.account.readingRemindersDescription")}
             </p>
           </div>
         </div>
@@ -460,8 +624,8 @@ export function AccountSettingsScreen() {
           href="/reading-management"
           variant="secondary"
         >
-          Quản lý lịch nhắc đọc sách{" "}
-          <ArrowRight aria-hidden="true" className="size-5" />
+          {t("settings.account.readingRemindersHeading")}{" "}
+          <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
         </ButtonLink>
       </Card>
     </section>

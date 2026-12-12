@@ -1,5 +1,7 @@
 import type { ReportDateWindow } from "@/types/reports";
 
+// Đọc hai ngày biên như một cặp để phân biệt kỳ chỉ định, lựa chọn kỳ mặc định và khoảng ngày không
+// hợp lệ.
 export function parseProgressPeriod(
   start?: string | string[],
   end?: string | string[],
@@ -19,22 +21,26 @@ export function parseProgressPeriod(
   };
 }
 
+// Tạo đường dẫn có mã bé và kỳ đã chọn để người dùng có thể quay lại đúng báo cáo.
 export function progressHref(
+  childId: string,
   period?: Pick<ReportDateWindow, "period_start" | "period_end">,
 ): string {
-  const query = new URLSearchParams();
+  const query = new URLSearchParams({ childId });
   if (period) {
     query.set("period_start", period.period_start);
     query.set("period_end", period.period_end);
   }
-  const suffix = query.toString();
-  return suffix ? `/reports?${suffix}` : "/reports";
+  return `/reports?${query.toString()}`;
 }
 
 export function formatProgressDuration(value: number | null): string {
   if (value === null) return "Chưa có dữ liệu";
-  if (value < 60000) return `${Math.floor(value / 1000)} giây`;
-  return `${Math.floor(value / 60000)} phút ${Math.floor((value % 60000) / 1000)} giây`;
+  const totalSeconds = Math.max(0, Math.floor(value / 1000));
+  if (totalSeconds < 60) return `${totalSeconds} giây`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds === 0 ? `${minutes} phút` : `${minutes} phút ${seconds} giây`;
 }
 
 export function formatProgressGeneratedAt(value: string): string {

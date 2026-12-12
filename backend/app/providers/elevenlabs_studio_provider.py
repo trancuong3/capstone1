@@ -11,7 +11,9 @@ import hashlib
 import logging
 import math
 import os
+import re
 import time
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
@@ -21,10 +23,13 @@ import httpx
 
 from app.providers.elevenlabs_voice_provider import (
     DEFAULT_MODEL_ID,
+    DEFAULT_VOICE_ID,
     ELEVENLABS_API_BASE_URL,
     ElevenLabsVoiceProvider,
     VoiceProviderError,
     VoiceProviderUnavailable,
+    clear_caches as clear_base_caches,
+    is_constrained_web_runtime,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,6 +40,26 @@ VOICE_CACHE_TTL_SECONDS = 600
 MAX_VOICE_PAGES = 5  # bounded pagination: never loop on a misbehaving provider
 AUDIO_CACHE_MAX_ENTRIES = 24
 AUDIO_CACHE_MAX_BYTES = 32 * 1024 * 1024
+CONSTRAINED_AUDIO_CACHE_MAX_ENTRIES = 12
+CONSTRAINED_AUDIO_CACHE_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _resolve_timed_cache_limits() -> tuple[int, int]:
+    constrained = is_constrained_web_runtime()
+    default_bytes = (
+        CONSTRAINED_AUDIO_CACHE_MAX_BYTES if constrained else AUDIO_CACHE_MAX_BYTES
+    )
+    max_entries = (
+        CONSTRAINED_AUDIO_CACHE_MAX_ENTRIES if constrained else AUDIO_CACHE_MAX_ENTRIES
+    )
+    raw = (os.getenv("VIREAD_ELEVENLABS_TIMED_CACHE_MAX_BYTES") or "").strip()
+    if raw:
+        try:
+            max_bytes = max(0, min(64 * 1024 * 1024, int(raw)))
+            return max_bytes, max_entries
+        except ValueError:
+            pass
+    return default_bytes, max_entries
 
 
 @dataclass(frozen=True)
@@ -50,6 +75,8 @@ class TimedSpeech:
     content_type: str
     duration_seconds: float
     words: tuple[TimedWord, ...]
+    resolved_voice_id: str | None = None
+    used_fallback_voice: bool = False
 
 
 class _TimedSpeechCache:
@@ -66,7 +93,8 @@ class _TimedSpeechCache:
         return item
 
     def put(self, key: str, value: TimedSpeech) -> None:
-        if len(value.audio) > AUDIO_CACHE_MAX_BYTES // 2:
+        max_bytes, max_entries = _resolve_timed_cache_limits()
+        if max_bytes <= 0 or max_entries <= 0 or len(value.audio) > max_bytes // 2:
             return
         previous = self._items.pop(key, None)
         if previous is not None:
@@ -74,8 +102,8 @@ class _TimedSpeechCache:
         self._items[key] = value
         self._bytes += len(value.audio)
         while self._items and (
-            len(self._items) > AUDIO_CACHE_MAX_ENTRIES
-            or self._bytes > AUDIO_CACHE_MAX_BYTES
+            len(self._items) > max_entries
+            or self._bytes > max_bytes
         ):
             _, evicted = self._items.popitem(last=False)
             self._bytes -= len(evicted.audio)
@@ -93,6 +121,7 @@ def clear_caches() -> None:
     """Used by tests."""
     _audio_cache.clear()
     _voice_cache.clear()
+    clear_base_caches()
 
 
 def _text_field(value: Any, limit: int = 200) -> str | None:
@@ -153,29 +182,46 @@ def word_timings(
         not isinstance(characters, list)
         or not isinstance(starts, list)
         or not isinstance(ends, list)
-        or not len(characters) == len(starts) == len(ends) == len(text)
+        or not words
+        or not len(characters) == len(starts) == len(ends)
+        or any(not isinstance(character, str) or not character for character in characters)
     ):
         raise VoiceProviderError()
 
     def number(value: Any) -> float:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise VoiceProviderError()
-        return max(0.0, float(value))
+        if value < 0:
+            raise VoiceProviderError()
+        return float(value)
+
+    raw_text = "".join(characters)
+    if unicodedata.normalize("NFC", raw_text) != unicodedata.normalize("NFC", text):
+        raise VoiceProviderError()
+    previous_end = 0.0
+    for start_value, end_value in zip(starts, ends):
+        start, end = number(start_value), number(end_value)
+        if start < previous_end or end < start:
+            raise VoiceProviderError()
+        previous_end = end
+
+    # Provider entries can be code points or combining sequences. Whitespace
+    # boundaries preserve word identity even when Vietnamese NFC/NFD lengths
+    # differ; never infer ranges by equal character duration or array length.
+    owners = [index for index, character in enumerate(characters) for _ in character]
+    ranges = list(re.finditer(r"\S+", raw_text))
+    if len(ranges) != len(words):
+        raise VoiceProviderError()
 
     result: list[TimedWord] = []
-    cursor = 0
-    previous_end = 0.0
-    for index, word in enumerate(words):
-        first, last = cursor, cursor + len(word) - 1
+    for index, (word, span) in enumerate(zip(words, ranges)):
+        if unicodedata.normalize("NFC", span.group()) != unicodedata.normalize("NFC", word):
+            raise VoiceProviderError()
+        first, last = owners[span.start()], owners[span.end() - 1]
         start = number(starts[first])
         end = number(ends[last])
-        # Keep timings monotonic so the highlight can only move forward.
-        start = max(start, previous_end if result else 0.0)
-        end = max(end, start)
         result.append(TimedWord(index=index, start=round(start, 3), end=round(end, 3)))
-        previous_end = end
-        cursor = last + 2  # skip the joining space
-    return result, round(max(previous_end, 0.0), 3)
+    return result, round(max(number(value) for value in ends), 3)
 
 
 class ElevenLabsStudioProvider(ElevenLabsVoiceProvider):
@@ -214,7 +260,10 @@ class ElevenLabsStudioProvider(ElevenLabsVoiceProvider):
                     payload = response.json()
                     if not isinstance(payload, dict):
                         raise VoiceProviderError()
-                    for item in payload.get("voices") or []:
+                    entries = payload.get("voices", [])
+                    if not isinstance(entries, list):
+                        raise VoiceProviderError()
+                    for item in entries:
                         voice = voice_from_payload(item)
                         if voice and voice["voice_id"] not in seen:
                             seen.add(voice["voice_id"])
@@ -241,28 +290,23 @@ class ElevenLabsStudioProvider(ElevenLabsVoiceProvider):
         speed: float = 1.0,
     ) -> TimedSpeech:
         headers = self._headers()
-        voice_id = self._voice_id(requested_voice_id)
         model_id = os.getenv("ELEVENLABS_MODEL_ID", "").strip() or DEFAULT_MODEL_ID
         text = " ".join(words)
-        speed = round(min(1.2, max(0.7, speed)), 2)
+        settings = self._tts_voice_settings(model_id, speed)
+        speed = settings["speed"]
+        fp = self._key_fingerprint or ""
 
-        cache_key = hashlib.sha256(
-            "\x1f".join(
-                (self._key_fingerprint or "", voice_id, model_id, f"{speed:.2f}", text)
-            ).encode("utf-8")
-        ).hexdigest()
-        cached = _audio_cache.get(cache_key)
-        if cached is not None:
-            return cached
+        voice_id, used_fallback = self._resolve_effective_voice(requested_voice_id)
+        candidates = (
+            [(voice_id, used_fallback)]
+            if voice_id == DEFAULT_VOICE_ID
+            else [(voice_id, False), (DEFAULT_VOICE_ID, True)]
+        )
 
         payload: dict[str, Any] = {
             "text": text,
             "model_id": model_id,
-            "voice_settings": {
-                "stability": 0.6,
-                "similarity_boost": 0.8,
-                "speed": speed,
-            },
+            "voice_settings": settings,
         }
         if "flash" in model_id or "turbo" in model_id:
             payload["language_code"] = "vi"
@@ -271,40 +315,74 @@ class ElevenLabsStudioProvider(ElevenLabsVoiceProvider):
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(60.0, connect=10.0)
             ) as client:
-                response = await client.post(
-                    f"{ELEVENLABS_API_BASE_URL}/text-to-speech/{quote(voice_id, safe='')}/with-timestamps",
-                    headers={**headers, "Accept": "application/json"},
-                    params={"output_format": "mp3_44100_128"},
-                    json=payload,
-                )
+                for idx, (candidate_voice, candidate_fallback) in enumerate(candidates):
+                    cache_key = hashlib.sha256(
+                        "\x1f".join(
+                            (fp, candidate_voice, model_id, f"{speed:.2f}", text)
+                        ).encode("utf-8")
+                    ).hexdigest()
+                    cached = _audio_cache.get(cache_key)
+                    if cached is not None:
+                        if (
+                            cached.resolved_voice_id == candidate_voice
+                            and cached.used_fallback_voice == candidate_fallback
+                        ):
+                            return cached
+                        return TimedSpeech(
+                            audio=cached.audio,
+                            content_type=cached.content_type,
+                            duration_seconds=cached.duration_seconds,
+                            words=cached.words,
+                            resolved_voice_id=candidate_voice,
+                            used_fallback_voice=candidate_fallback,
+                        )
+
+                    response = await client.post(
+                        f"{ELEVENLABS_API_BASE_URL}/text-to-speech/{quote(candidate_voice, safe='')}/with-timestamps",
+                        headers={**headers, "Accept": "application/json"},
+                        params={"output_format": "mp3_44100_128"},
+                        json=payload,
+                    )
+                    if (
+                        response.status_code in {402, 404}
+                        and candidate_voice != DEFAULT_VOICE_ID
+                        and idx + 1 < len(candidates)
+                    ):
+                        logger.warning(
+                            "ElevenLabs timed voice unavailable (status=%s); falling back to default voice",
+                            response.status_code,
+                        )
+                        self._mark_voice_unavailable(candidate_voice)
+                        continue
+                    if response.is_error:
+                        raise self._tts_error_from_response(response)
+
+                    try:
+                        data = response.json()
+                        audio = base64.b64decode(data["audio_base64"], validate=True)
+                        timings, duration = word_timings(words, data.get("alignment"))
+                    except VoiceProviderError:
+                        raise
+                    except (ValueError, KeyError, TypeError) as error:
+                        raise VoiceProviderError() from error
+                    if not audio:
+                        raise VoiceProviderError()
+
+                    result = TimedSpeech(
+                        audio=audio,
+                        content_type="audio/mpeg",
+                        duration_seconds=duration,
+                        words=tuple(timings),
+                        resolved_voice_id=candidate_voice,
+                        used_fallback_voice=candidate_fallback,
+                    )
+                    _audio_cache.put(cache_key, result)
+                    return result
+        except VoiceProviderError:
+            raise
         except httpx.TimeoutException as error:
             raise VoiceProviderUnavailable() from error
         except httpx.HTTPError as error:
             raise VoiceProviderError() from error
 
-        if response.status_code == 429 or response.status_code >= 500:
-            logger.warning("ElevenLabs timed TTS HTTP error: status=%s", response.status_code)
-            raise VoiceProviderUnavailable()
-        if response.is_error:
-            logger.error("ElevenLabs timed TTS HTTP error: status=%s", response.status_code)
-            raise VoiceProviderError()
-
-        try:
-            data = response.json()
-            audio = base64.b64decode(data["audio_base64"], validate=True)
-            timings, duration = word_timings(words, data.get("alignment"))
-        except VoiceProviderError:
-            raise
-        except (ValueError, KeyError, TypeError) as error:
-            raise VoiceProviderError() from error
-        if not audio:
-            raise VoiceProviderError()
-
-        result = TimedSpeech(
-            audio=audio,
-            content_type="audio/mpeg",
-            duration_seconds=duration,
-            words=tuple(timings),
-        )
-        _audio_cache.put(cache_key, result)
-        return result
+        raise VoiceProviderError()

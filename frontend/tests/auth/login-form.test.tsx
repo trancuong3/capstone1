@@ -2,7 +2,11 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LoginForm } from "@/components/auth/login-form";
+import { I18nProvider } from "@/components/i18n/i18n-provider";
+import { useI18n } from "@/hooks/use-i18n";
 import { AuthServiceError } from "@/lib/api/auth-service";
+import enMessages from "@/messages/en";
+import { viMessages } from "@/messages/vi";
 import {
   authSessionFixture,
   createAuthServiceFixture,
@@ -15,6 +19,7 @@ const { refreshMock, replaceMock } = vi.hoisted(() => ({
   replaceMock: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({
+  usePathname: () => "/login",
   useRouter: () => ({ refresh: refreshMock, replace: replaceMock }),
 }));
 
@@ -175,5 +180,142 @@ describe("LoginForm", () => {
       "href",
       "/register",
     );
+  });
+
+  it("returns to a safe parent deep link after email/password login and signup callback", async () => {
+    const user = userEvent.setup();
+    const service = createAuthServiceFixture();
+    render(
+      withAuthFixture(
+        <LoginForm nextPath="/books/book-1?tab=preview" scenario="default" />,
+        service,
+      ),
+    );
+    await fillValidLogin(user);
+    await user.click(screen.getByRole("button", { name: "Đăng nhập" }));
+    await waitFor(() =>
+      expect(replaceMock).toHaveBeenCalledWith("/books/book-1?tab=preview"),
+    );
+
+    replaceMock.mockClear();
+    render(
+      withAuthFixture(
+        <LoginForm
+          isAuthCallback
+          nextPath="/reading/session-9?childId=c1"
+          scenario="default"
+        />,
+        service,
+        { lastEvent: "SIGNED_IN", session: authSessionFixture },
+      ),
+    );
+    await waitFor(() =>
+      expect(replaceMock).toHaveBeenCalledWith("/reading/session-9?childId=c1"),
+    );
+  });
+
+  it("blocks open redirects and cross-role next targets after login", async () => {
+    const user = userEvent.setup();
+    const service = createAuthServiceFixture();
+    render(
+      withAuthFixture(
+        <LoginForm nextPath="//evil.example/steal" scenario="default" />,
+        service,
+      ),
+    );
+    await fillValidLogin(user);
+    await user.click(screen.getByRole("button", { name: "Đăng nhập" }));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/dashboard"));
+
+    replaceMock.mockClear();
+    const { unmount } = render(
+      withAuthFixture(
+        <LoginForm nextPath="/admin/parents" scenario="default" />,
+        service,
+      ),
+    );
+    const emailInputs = screen.getAllByLabelText("Email của ba mẹ");
+    const passwordInputs = screen.getAllByLabelText("Mật khẩu");
+    const submitButtons = screen.getAllByRole("button", { name: "Đăng nhập" });
+    await user.type(emailInputs[1]!, "minhanh@example.com");
+    await user.type(passwordInputs[1]!, "matkhau123");
+    await user.click(submitButtons[1]!);
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/dashboard"));
+    unmount();
+  });
+
+  it("persists safe next path in cookie before OAuth and clears it on OAuth failure", async () => {
+    const user = userEvent.setup();
+    const service = createAuthServiceFixture();
+    render(
+      withAuthFixture(
+        <LoginForm nextPath="/books/book-2?page=3" scenario="default" />,
+        service,
+      ),
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Tiếp tục với Google" }),
+    );
+    await waitFor(() =>
+      expect(service.signInWithOAuth).toHaveBeenCalledWith("google"),
+    );
+    expect(document.cookie).toContain(
+      "viread_auth_next=%2Fbooks%2Fbook-2%3Fpage%3D3",
+    );
+
+    service.signInWithOAuth.mockRejectedValueOnce(new Error("oauth error"));
+    await user.click(
+      screen.getByRole("button", { name: "Tiếp tục với Facebook" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Không thể bắt đầu đăng nhập lúc này. Ba mẹ vui lòng thử lại sau.",
+    );
+    expect(document.cookie).not.toContain("viread_auth_next=");
+  });
+
+  it("immediately re-translates active validation errors when locale switches from VI to EN", async () => {
+    const user = userEvent.setup();
+    const service = createAuthServiceFixture();
+
+    function LocaleSwitchButton() {
+      const { setLocale } = useI18n();
+      return (
+        <button onClick={() => void setLocale("en")} type="button">
+          Switch to EN
+        </button>
+      );
+    }
+
+    render(
+      <I18nProvider
+        initialLocale="vi"
+        initialMessages={viMessages}
+        loadMessages={async (locale) =>
+          locale === "en" ? enMessages : viMessages
+        }
+      >
+        <LocaleSwitchButton />
+        {withAuthFixture(<LoginForm scenario="default" />, service)}
+      </I18nProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Đăng nhập" }));
+    expect(
+      await screen.findByText("Ba mẹ vui lòng nhập email."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Mật khẩu cần có ít nhất 8 ký tự."),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Switch to EN" }));
+
+    expect(
+      await screen.findByText("Please enter your email."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Password must be at least 8 characters."),
+    ).toBeInTheDocument();
+    expect(refreshMock).toHaveBeenCalledOnce();
   });
 });

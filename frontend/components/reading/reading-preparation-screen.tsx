@@ -1,28 +1,37 @@
 "use client";
 
-import {
-  ArrowLeft,
-  ArrowRight,
-  CheckCircle2,
-  Mic,
-  RefreshCw,
-  ShieldCheck,
-} from "lucide-react";
+import { ArrowLeft, Mic, RefreshCw, Volume2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
-import { BookChildHeader } from "@/components/books/book-child-header";
 import { BookCover } from "@/components/books/book-cover";
-import { SelectedChildIdentity } from "@/components/children/selected-child-identity";
 import { Button, ButtonLink } from "@/components/common/button";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAppStore } from "@/components/providers/app-store-provider";
+import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
+import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useBookService } from "@/hooks/use-book-service";
 import { useChildService } from "@/hooks/use-child-service";
 import { useReadingServices } from "@/hooks/use-reading-services";
+import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
+import { subscribeSpeechPreferences } from "@/lib/reading/speech-preferences";
+import {
+  getVoicePreloadState,
+  preloadReadingVoiceEngines,
+  subscribeVoicePreloadState,
+} from "@/lib/reading/voice-preloader";
 import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { MicrophonePermissionUiState } from "@/types/reading";
 import type { ChildProfileDTO } from "@/types/child";
@@ -53,41 +62,27 @@ type PreparationState =
   | { status: "unavailable"; contextKey: string }
   | { status: "error"; contextKey: string };
 
-const microphoneStatusLabels: Record<MicrophonePermissionUiState, string> = {
-  checking: "Đang kiểm tra",
-  granted: "Đã được cấp quyền",
-  prompt: "Chưa cấp quyền",
-  denied: "Đang bị từ chối",
-  unsupported: "Không hỗ trợ kiểm tra tự động",
-  no_device: "Không tìm thấy microphone",
-  device_busy: "Microphone đang bận",
-  error: "Không thể kiểm tra",
-};
+type ReadingTranslateFn = ReturnType<typeof useTranslations>;
 
 function microphoneDescription(
   status: MicrophonePermissionUiState,
   verified: boolean,
+  t: ReadingTranslateFn,
 ): string {
   if (verified) {
-    return "Microphone đã mở thành công. ViRead đã dừng luồng kiểm tra tạm thời.";
+    return t("preparation.statusHints.granted");
   }
   switch (status) {
     case "checking":
-      return "Đang đọc trạng thái quyền microphone của trình duyệt…";
     case "granted":
-      return "Trình duyệt báo đã cấp quyền. Hãy kiểm tra thiết bị thật trước khi bắt đầu.";
     case "prompt":
-      return "Chưa cấp quyền microphone. Bấm nút kiểm tra để trình duyệt hỏi quyền truy cập.";
+      return t("preparation.statusHints.prompt");
     case "denied":
-      return "Vui lòng cấp quyền microphone trong cài đặt trình duyệt rồi thử lại.";
     case "unsupported":
-      return "Trình duyệt không cung cấp trạng thái tự động. Ba mẹ vẫn có thể kiểm tra microphone bằng nút bên dưới.";
     case "no_device":
-      return "Không tìm thấy microphone trên thiết bị. Hãy kết nối microphone rồi thử lại.";
     case "device_busy":
-      return "Microphone đang được ứng dụng khác sử dụng. Hãy đóng ứng dụng đó rồi thử lại.";
     case "error":
-      return "Không thể kiểm tra microphone. Hãy sử dụng HTTPS hoặc localhost và thử lại.";
+      return t(`preparation.statusHints.${status}`);
   }
 }
 
@@ -120,10 +115,20 @@ export function ReadingPreparationScreen({
   endPageId,
   confidence,
 }: ReadingPreparationScreenProps) {
+  const { formatNumber } = useI18n();
+  const t = useTranslations("reading");
+  const tSpeech = useTranslations("speech");
+  const tc = useTranslations("child");
   const router = useRouter();
   const bookService = useBookService();
   const childService = useChildService();
   const { devicePermissionService, readingService } = useReadingServices();
+  const speechPlayer = useSpeechPlayer();
+  const preloadState = useSyncExternalStore(
+    subscribeVoicePreloadState,
+    getVoicePreloadState,
+    getVoicePreloadState,
+  );
   const { state: childState, retry: retryChild } = useValidatedSelectedChild();
   const selectedChildKey =
     childState.status === "ready" ? childState.child.id : "";
@@ -182,12 +187,37 @@ export function ReadingPreparationScreen({
 
   useEffect(() => {
     mountedRef.current = true;
+    // Start warming STT (WASM/Android) & TTS immediately on entering preparation.
+    void preloadReadingVoiceEngines({
+      bookId: bookId ?? null,
+      pageId: pageId ?? null,
+    });
     return () => {
       mountedRef.current = false;
       permissionCleanupRef.current?.();
       permissionCleanupRef.current = null;
     };
-  }, []);
+  }, [bookId, pageId]);
+
+  useEffect(() => {
+    if (state.status !== "ready" || !state.data.startPage) return;
+    hydrateTeacherVoiceFromChildProfile(state.data.child);
+    const isPrivateBook = state.data.book.visibility_scope === "PARENT_PRIVATE";
+    const preloadArgs = {
+      bookId: state.data.book.id,
+      pageId: state.data.startPage.page_id,
+      pageRevisionId: state.data.startPage.current_verified_revision_id,
+      isPrivateBook,
+    };
+    void preloadReadingVoiceEngines(preloadArgs);
+    return subscribeSpeechPreferences(() => {
+      void preloadReadingVoiceEngines({
+        ...preloadArgs,
+        warmWasmStt: false,
+        warmTts: true,
+      });
+    });
+  }, [state]);
 
   useEffect(() => {
     if (childState.status !== "ready") return;
@@ -281,16 +311,15 @@ export function ReadingPreparationScreen({
         const previousState = permissionStateRef.current;
         permissionStateRef.current = nextState;
         setPermissionState(nextState);
-        if (previousState === "granted" && nextState !== "granted") {
+        if (nextState === "granted") {
+          setMicrophoneVerified(true);
+          setPermissionMessage(null);
+        } else if (previousState === "granted") {
           setMicrophoneVerified(false);
-          setPermissionMessage(
-            "Quyền microphone đã thay đổi. Hãy xác minh lại trước khi bắt đầu đọc.",
-          );
+          setPermissionMessage(t("preparation.permChangedError"));
         } else if (nextState === "denied") {
           setMicrophoneVerified(false);
-          setPermissionMessage(
-            "Vui lòng cấp quyền microphone trong cài đặt trình duyệt.",
-          );
+          setPermissionMessage(t("preparation.permDeniedAlert"));
         }
       })
       .then((cleanup) => {
@@ -311,7 +340,7 @@ export function ReadingPreparationScreen({
       permissionCleanupRef.current?.();
       permissionCleanupRef.current = null;
     };
-  }, [childState.status, selectedChildKey, devicePermissionService]);
+  }, [childState.status, selectedChildKey, devicePermissionService, t]);
 
   const handleVerifyMicrophone = useCallback(async () => {
     if (verificationInFlightRef.current || childState.status !== "ready")
@@ -354,7 +383,7 @@ export function ReadingPreparationScreen({
         setPermissionState("error");
         permissionStateRef.current = "error";
         setMicrophoneVerified(false);
-        setPermissionMessage("Không thể kiểm tra microphone. Hãy thử lại.");
+        setPermissionMessage(t("preparation.permCheckFailed"));
       }
     } finally {
       if (requestId === verificationRequestIdRef.current) {
@@ -362,7 +391,7 @@ export function ReadingPreparationScreen({
         if (mountedRef.current) setIsVerifying(false);
       }
     }
-  }, [childState.status, contextKey, devicePermissionService]);
+  }, [childState.status, contextKey, devicePermissionService, t]);
 
   const handleStartReading = useCallback(async () => {
     if (
@@ -392,6 +421,7 @@ export function ReadingPreparationScreen({
         router.replace("/dashboard?focus=child-selection&reason=change");
         return;
       }
+      hydrateTeacherVoiceFromChildProfile(currentChild);
       const session = await readingService.create({
         book_id: state.data.book.id,
         child_id: currentChild.id,
@@ -407,9 +437,7 @@ export function ReadingPreparationScreen({
       );
     } catch {
       if (mountedRef.current) {
-        setStartError(
-          "Chưa thể tạo buổi đọc với phạm vi này. Ba mẹ hãy kiểm tra trang đã chọn rồi thử lại.",
-        );
+        setStartError(t("preparation.createSessionFailed"));
       }
     } finally {
       startInFlightRef.current = false;
@@ -424,6 +452,7 @@ export function ReadingPreparationScreen({
     readingService,
     router,
     state,
+    t,
   ]);
 
   if (childState.status === "loading" || childState.status === "redirecting") {
@@ -433,7 +462,7 @@ export function ReadingPreparationScreen({
         className="mx-auto w-full max-w-[980px] px-4 py-8"
       >
         <span className="sr-only" role="status">
-          Đang xác minh hồ sơ trẻ…
+          {tc("verification.loading")}
         </span>
         <Skeleton className="h-14 w-full max-w-sm rounded-card" />
       </section>
@@ -443,13 +472,16 @@ export function ReadingPreparationScreen({
   if (childState.status === "error") {
     return (
       <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8">
-        <StatusMessage title="Không thể xác minh hồ sơ trẻ" tone="error">
-          Chưa thể xác nhận hồ sơ thuộc tài khoản hiện tại. Ba mẹ vui lòng thử
-          lại.
+        <StatusMessage title={tc("verification.errorTitle")} tone="error">
+          {tc("verification.errorBody")}
         </StatusMessage>
-        <Button className="sm:w-auto" onClick={retryChild} variant="secondary">
+        <Button
+          className="w-full sm:w-auto"
+          onClick={retryChild}
+          variant="secondary"
+        >
           <RefreshCw aria-hidden="true" className="size-5" />
-          Thử lại
+          {tc("verification.retry")}
         </Button>
       </section>
     );
@@ -462,7 +494,7 @@ export function ReadingPreparationScreen({
         className="mx-auto w-full max-w-[980px] px-4 py-8"
       >
         <span className="sr-only" role="status">
-          Đang tải thông tin sách…
+          {t("preparation.loadingBook")}
         </span>
         <Skeleton className="h-14 w-full max-w-sm rounded-card" />
         <Skeleton className="mt-6 h-64 w-full rounded-card" />
@@ -476,17 +508,23 @@ export function ReadingPreparationScreen({
       <section className="mx-auto flex w-full max-w-[720px] flex-col gap-5 px-4 py-8">
         <StatusMessage
           title={
-            unavailable ? "Sách hiện chưa sẵn sàng" : "Không tìm thấy sách"
+            unavailable
+              ? t("preparation.bookUnavailableTitle")
+              : t("preparation.bookNotFoundTitle")
           }
           tone="error"
         >
           {unavailable
-            ? "Cuốn sách này chưa có nội dung ACTIVE và VERIFIED để bé đọc."
-            : "Cuốn sách không tồn tại hoặc không có trong thư viện hiện tại."}
+            ? t("preparation.bookUnavailableDesc")
+            : t("preparation.bookNotFoundDesc")}
         </StatusMessage>
-        <ButtonLink className="sm:max-w-72" href="/books" variant="secondary">
-          <ArrowLeft aria-hidden="true" className="size-5" />
-          Về thư viện sách
+        <ButtonLink
+          className="w-full sm:max-w-72"
+          href="/books"
+          variant="secondary"
+        >
+          <ArrowLeft aria-hidden="true" className="viread-rtl-flip size-5" />
+          {t("preparation.backToLibrary")}
         </ButtonLink>
       </section>
     );
@@ -495,16 +533,16 @@ export function ReadingPreparationScreen({
   if (state.status === "error") {
     return (
       <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8">
-        <StatusMessage title="Chưa tải được thông tin đọc sách" tone="error">
-          Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.
+        <StatusMessage title={t("preparation.loadErrorTitle")} tone="error">
+          {t("preparation.loadErrorBody")}
         </StatusMessage>
         <Button
-          className="sm:w-auto"
+          className="w-full sm:w-auto"
           onClick={() => setRequestKey((key) => key + 1)}
           variant="secondary"
         >
           <RefreshCw aria-hidden="true" className="size-5" />
-          Thử lại
+          {t("session.retry")}
         </Button>
       </section>
     );
@@ -512,7 +550,11 @@ export function ReadingPreparationScreen({
 
   const data = state.data;
   const detailHref = `/books/${encodeURIComponent(data.book.id)}${pageId ? `?pageId=${encodeURIComponent(pageId)}` : ""}`;
-  const statusText = microphoneStatusLabels[permissionState];
+  const statusText = microphoneVerified
+    ? t("preparation.micReady")
+    : permissionState === "granted"
+      ? t("preparation.micGranted")
+      : t(`preparation.statusLabels.${permissionState}`);
   const canStart =
     microphoneVerified &&
     !isVerifying &&
@@ -521,62 +563,67 @@ export function ReadingPreparationScreen({
     !data.explicitPageInvalid;
 
   return (
-    <section className="mx-auto flex min-h-[calc(100dvh-5rem)] w-full max-w-[1120px] flex-col gap-5 px-4 py-6 sm:gap-7 sm:px-8 sm:py-8">
-      <BookChildHeader
-        child={data.child}
-        backHref={detailHref}
-        mobileLabel="Chuẩn bị đọc sách"
-      />
-      <SelectedChildIdentity child={data.child} />
-
-      <header className="flex flex-col gap-2">
-        <p className="text-label font-bold uppercase tracking-wide text-primary">
-          ViRead · Bước cuối trước khi đọc
-        </p>
-        <h1 className="text-heading font-extrabold text-ink">
-          Chuẩn bị đọc sách
+    <section className="mx-auto flex w-full max-w-[800px] flex-col gap-4 sm:gap-5">
+      <header className="flex flex-col gap-1 sm:gap-2">
+        <h1 className="text-xl font-extrabold leading-tight text-ink sm:text-heading">
+          {t("preparation.heading")}
         </h1>
-        <p className="max-w-[760px] text-body leading-7 text-muted">
-          Kiểm tra microphone trước khi bắt đầu buổi đọc.
+        <p className="max-w-[760px] text-sm leading-relaxed text-muted sm:text-body sm:leading-7">
+          {t("preparation.subtitle")}
         </p>
       </header>
 
-      <article className="grid gap-5 rounded-card border border-line bg-white p-4 shadow-[0_6px_24px_rgba(33,61,66,0.06)] sm:grid-cols-[220px_1fr] sm:items-center sm:gap-7 sm:p-6">
-        <BookCover book={data.book} className="mx-auto w-full max-w-[220px]" />
-        <div className="flex flex-col gap-3">
+      <article className="flex items-start gap-3 rounded-2xl border border-border bg-white p-3.5 shadow-xs sm:items-center sm:gap-4 sm:rounded-card sm:p-4 sm:shadow-none">
+        <BookCover book={data.book} size="small" showTitle={false} />
+        <div className="flex min-w-0 flex-1 flex-col gap-1 sm:gap-1.5">
           <div>
-            <h2 className="text-2xl font-extrabold text-ink">
+            <h2
+              className="viread-learning-content break-words text-base font-extrabold text-ink sm:text-xl"
+              dir="ltr"
+              lang="vi"
+            >
               {data.book.title}
             </h2>
-            {data.book.author ? (
-              <p className="mt-1 text-body text-muted">{data.book.author}</p>
-            ) : null}
+            <p className="mt-0.5 text-xs text-muted sm:mt-1 sm:text-sm">
+              {[
+                data.book.author,
+                data.child.alias,
+                tc("switcher.gradeLabel", { grade: data.child.grade }),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
           </div>
           {data.startPage && data.endPage && data.rangeValid ? (
-            <p className="font-bold text-primary">
-              Phạm vi đọc: Trang {data.startPage.page_number}–
-              {data.endPage.page_number} ({data.rangePages.length} trang)
+            <p className="w-fit rounded-control bg-sky px-2 py-0.5 text-xs font-semibold text-primary-hover sm:py-1 sm:text-sm">
+              {t("preparation.rangeSummary", {
+                start: formatNumber(data.startPage.page_number),
+                end: formatNumber(data.endPage.page_number),
+              })}
             </p>
           ) : null}
-          {data.confidence !== null && data.startPage ? (
-            <p className="text-sm text-muted">
-              Trang OCR xác nhận: Trang {data.startPage.page_number} · Độ tin
-              cậy {Math.round(data.confidence * 100)}%
+          {data.startPage && data.confidence !== null ? (
+            <p className="text-xs text-primary sm:text-sm">
+              {t("preparation.ocrMatchSummary", {
+                page: formatNumber(data.startPage.page_number),
+                percent: Math.round(data.confidence * 100),
+              })}
             </p>
           ) : null}
           {data.explicitPageInvalid ? (
             <StatusMessage
-              title="Không tìm thấy trang được nhận diện"
+              title={t("preparation.matchedPageMissingTitle")}
               tone="warning"
             >
-              Trang OCR không nằm trong danh sách trang hợp lệ của sách. ViRead
-              sẽ không tự đổi sang trang khác.
+              {t("preparation.matchedPageMissingDesc")}
             </StatusMessage>
           ) : null}
           {!data.rangeValid && !data.explicitPageInvalid ? (
-            <StatusMessage title="Khoảng trang không hợp lệ" tone="error">
-              Hãy quay lại chi tiết sách và chọn lại trang bắt đầu, trang kết
-              thúc hoặc khoảng liên tục.
+            <StatusMessage
+              title={t("preparation.invalidRangeTitle")}
+              tone="error"
+            >
+              {t("preparation.invalidRangeDesc")}
             </StatusMessage>
           ) : null}
         </div>
@@ -584,98 +631,111 @@ export function ReadingPreparationScreen({
 
       <section
         aria-labelledby="microphone-check-title"
-        className="rounded-card border border-primary/20 bg-sky p-4 sm:p-6"
+        className="rounded-2xl border border-border bg-white p-4 shadow-xs sm:rounded-card sm:p-5 sm:shadow-none"
       >
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-          <span className="flex size-14 shrink-0 items-center justify-center rounded-card bg-white text-primary">
-            <Mic aria-hidden="true" className="size-7" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2
-                className="text-xl font-extrabold text-ink"
-                id="microphone-check-title"
-              >
-                Microphone
-              </h2>
-              <span className="rounded-control bg-white px-3 py-1 text-sm font-bold text-primary">
-                {isVerifying
-                  ? "Đang kiểm tra"
-                  : microphoneVerified
-                    ? "Đã xác minh thiết bị"
-                    : statusText}
-              </span>
-            </div>
-            <p className="mt-2 text-body text-muted">
-              {microphoneDescription(permissionState, microphoneVerified)}
-            </p>
-            {permissionMessage ? (
-              <StatusMessage
-                className="mt-3"
-                title="Chưa thể xác minh microphone"
-                tone="error"
-              >
-                {permissionMessage}
-              </StatusMessage>
-            ) : null}
-            <Button
-              className="mt-4 sm:w-auto"
-              disabled={isVerifying || isStarting}
-              isLoading={isVerifying}
-              onClick={() => void handleVerifyMicrophone()}
-              variant="secondary"
-            >
-              <RefreshCw aria-hidden="true" className="size-5" />
-              {microphoneVerified
-                ? "Kiểm tra lại microphone"
-                : "Kiểm tra và cấp quyền microphone"}
-            </Button>
-          </div>
-          {microphoneVerified ? (
-            <CheckCircle2
-              aria-label="Microphone đã được xác minh"
-              className="size-7 shrink-0 text-success-ink"
+        <h2
+          className="flex items-center gap-2 text-base font-extrabold text-ink sm:text-lg"
+          id="microphone-check-title"
+        >
+          <Mic aria-hidden="true" className="size-5 text-primary" />{" "}
+          {t("preparation.micCheckSectionTitle")}
+        </h2>
+        <p className="mt-2 text-xs leading-relaxed text-muted sm:mt-3 sm:text-body">
+          {t("preparation.micPrivacyNote")}
+        </p>
+        <div
+          role="status"
+          className={`mt-2.5 rounded-control p-3 sm:mt-3 ${microphoneVerified ? "bg-sky" : "bg-cream"}`}
+        >
+          <p className="text-sm font-bold text-ink sm:text-base">
+            {isVerifying ? t("preparation.checking") : statusText}
+          </p>
+          <p className="mt-1 text-xs text-muted sm:mt-2 sm:text-body">
+            {permissionMessage ??
+              microphoneDescription(permissionState, microphoneVerified, t)}
+          </p>
+        </div>
+        <Button
+          className="mt-3 min-h-12 w-full text-sm sm:w-auto sm:text-button"
+          disabled={isVerifying || isStarting}
+          isLoading={isVerifying}
+          onClick={() => void handleVerifyMicrophone()}
+          variant={microphoneVerified ? "secondary" : "primary"}
+        >
+          {microphoneVerified
+            ? t("preparation.recheckMic")
+            : t("preparation.checkAndAllowMic")}
+        </Button>
+
+        <div
+          aria-live="polite"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-control border border-border bg-canvas/70 px-3 py-2.5"
+          data-testid="preparation-voice-preload-status"
+        >
+          <div className="flex items-center gap-2 text-sm text-ink">
+            <Volume2
+              aria-hidden="true"
+              className="size-4 shrink-0 text-primary"
             />
-          ) : null}
+            <span className="font-semibold">
+              {preloadState.sttStatus === "ready" &&
+              preloadState.ttsStatus === "ready"
+                ? `Giọng đọc & nhận diện giọng nói${preloadState.sttEngineLabel ? ` (${preloadState.sttEngineLabel})` : ""} đã sẵn sàng.`
+                : preloadState.ttsStatus === "loading"
+                  ? tSpeech("playback.preparingDevice")
+                  : preloadState.sttStatus === "loading"
+                    ? "Đang tải sẵn bộ nhận diện giọng nói & giọng đọc cho bé..."
+                    : "Giọng đọc & nhận diện giọng nói sẽ sẵn sàng ngay khi bé đọc."}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <VoiceEngineBadge compact />
+            <ReadingVoiceSettings
+              childId={data.child.id}
+              disabled={isStarting}
+              fallbackNotice={speechPlayer.fallbackNotice}
+              isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
+              onPreview={(sample) =>
+                speechPlayer.play(sample, {
+                  coaching: true,
+                  cacheScope: "COACHING",
+                  isPrivateBook: false,
+                  bypassSessionLock: true,
+                  utteranceKind: "voice_preview",
+                })
+              }
+              onStopPreview={speechPlayer.stop}
+            />
+          </div>
         </div>
       </section>
 
-      <StatusMessage title="Quyền riêng tư" tone="info">
-        ViRead chỉ mở luồng âm thanh tạm thời để kiểm tra microphone rồi dừng
-        mọi track. Không lưu hoặc tải âm thanh trong bước này.
-      </StatusMessage>
-
       {startError ? (
-        <StatusMessage title="Chưa thể bắt đầu đọc" tone="error">
+        <StatusMessage title={t("preparation.startFailedTitle")} tone="error">
           {startError}
         </StatusMessage>
       ) : null}
 
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+      <div className="fixed inset-x-0 bottom-0 z-[45] flex flex-row-reverse items-center gap-2 border-t border-border bg-white/95 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm sm:static sm:z-auto sm:flex-row sm:justify-end sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none">
         <Button
-          className="sm:max-w-[320px]"
+          className="min-h-12 min-w-0 flex-1 sm:w-auto sm:flex-none"
           disabled={!canStart}
           isLoading={isStarting}
           onClick={() => void handleStartReading()}
         >
-          {isStarting ? "Đang tạo buổi đọc…" : "Bắt đầu đọc"}
-          {!isStarting ? (
-            <ArrowRight aria-hidden="true" className="size-5" />
-          ) : null}
+          {isStarting
+            ? t("preparation.starting")
+            : t("preparation.startReading")}
         </Button>
         <ButtonLink
-          className="sm:max-w-[260px]"
+          className="min-h-12 min-w-0 max-w-[46%] border border-border px-3 text-center text-sm leading-tight sm:order-first sm:w-auto sm:max-w-none sm:shrink-0 sm:border-0 sm:px-4 sm:text-button"
+          fullWidth={false}
           href={detailHref}
           variant="quiet"
         >
-          <ArrowLeft aria-hidden="true" className="size-5" />
-          Quay lại chi tiết sách
+          {t("preparation.backToBookDetail")}
         </ButtonLink>
       </div>
-      <p className="inline-flex items-center gap-2 text-sm text-muted">
-        <ShieldCheck aria-hidden="true" className="size-4" />
-        Buổi đọc chỉ được tạo sau khi microphone và trang sách đã được xác minh.
-      </p>
     </section>
   );
 }

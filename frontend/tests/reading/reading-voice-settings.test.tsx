@@ -6,7 +6,13 @@ import { ReadingVoiceSettings } from "@/components/reading/reading-voice-setting
 import {
   getSpeechPreferences,
   resetSpeechPreferencesCache,
+  setSpeechPreferences,
 } from "@/lib/reading/speech-preferences";
+import {
+  getVoicePolicyPreferences,
+  resetVoiceLockAndPolicyForTests,
+  setVoicePolicyPreferences,
+} from "@/lib/reading/session-voice-lock";
 
 const { voiceStudioMock } = vi.hoisted(() => ({
   voiceStudioMock: { listVoices: vi.fn(), synthesizeTimed: vi.fn() },
@@ -35,7 +41,9 @@ const VOICES = {
 
 beforeEach(() => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
   resetSpeechPreferencesCache();
+  resetVoiceLockAndPolicyForTests();
   voiceStudioMock.listVoices.mockReset().mockResolvedValue(VOICES);
 });
 
@@ -55,6 +63,114 @@ function setup(
 }
 
 describe("reading voice settings", () => {
+  it("resets a removed stored voice to default without guessing metadata", async () => {
+    setSpeechPreferences({ voiceId: "deleted_voice" });
+    const user = userEvent.setup();
+    setup();
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    expect(await screen.findByRole("radio", { name: /Jessica/ })).toBeChecked();
+    expect(getSpeechPreferences().voiceId).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: "Giọng trẻ trung" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Tất cả giọng đọc" }),
+    ).toBeInTheDocument();
+  });
+
+  it("filters male, female and youthful voices only from supplied metadata", async () => {
+    voiceStudioMock.listVoices.mockResolvedValueOnce({
+      ...VOICES,
+      voices: [
+        ...VOICES.voices,
+        { voice_id: "v_young", name: "Mai", age: "young" },
+        { voice_id: "v_unknown", name: "Youthful child girl" },
+      ],
+    });
+    const user = userEvent.setup();
+    setup();
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    const filter = await screen.findByRole("combobox", {
+      name: "Lọc giọng đọc",
+    });
+    await user.selectOptions(filter, "male");
+    expect(screen.getAllByRole("radio")).toHaveLength(1);
+    await user.click(screen.getByRole("radio", { name: /Roger/ }));
+    expect(getSpeechPreferences().voiceId).toBe("voice_roger");
+    await user.selectOptions(filter, "female");
+    await user.click(screen.getByRole("radio", { name: /Jessica/ }));
+    expect(getSpeechPreferences().voiceId).toBeNull();
+    await user.selectOptions(filter, "young");
+    expect(screen.getAllByRole("radio")).toHaveLength(1);
+    expect(screen.getByRole("radio", { name: /Mai/ })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("radio", { name: /Youthful child girl/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a genuine empty voice list and allows reset", async () => {
+    voiceStudioMock.listVoices.mockResolvedValueOnce({
+      voices: [],
+      default_voice_id: "default",
+    });
+    const user = userEvent.setup();
+    setup();
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    expect(
+      await screen.findByText(/Chưa có giọng đọc trong danh sách/),
+    ).toBeInTheDocument();
+    expect(screen.queryAllByRole("radio")).toHaveLength(0);
+    await user.click(
+      screen.getByRole("button", { name: "Dùng giọng mặc định" }),
+    );
+    expect(getSpeechPreferences().voiceId).toBeNull();
+  });
+
+  it("stops an active preview before voice or speed changes", async () => {
+    const user = userEvent.setup();
+    const { onStopPreview } = setup({ isPreviewing: true });
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    await user.click(await screen.findByRole("radio", { name: /Roger/ }));
+    await user.click(screen.getByRole("button", { name: "Chậm" }));
+    expect(onStopPreview).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a canceled voice-list response after reopening the dialog", async () => {
+    let oldResult!: (value: typeof VOICES) => void;
+    voiceStudioMock.listVoices.mockReturnValueOnce(
+      new Promise((resolve) => {
+        oldResult = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+    setup();
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    const signal = voiceStudioMock.listVoices.mock.calls[0][0] as AbortSignal;
+    await user.click(screen.getByRole("button", { name: "Đóng hộp thoại" }));
+    expect(signal.aborted).toBe(true);
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    await screen.findByRole("radio", { name: /Roger/ });
+    oldResult({ voices: [], default_voice_id: "obsolete" });
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: /Roger/ })).toBeInTheDocument(),
+    );
+  });
+
+  it("reports a preview failure safely", async () => {
+    const user = userEvent.setup();
+    setup({
+      onPreview: async () => {
+        throw new Error("provider diagnostic");
+      },
+    });
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    await user.click(screen.getByRole("button", { name: "Nghe thử" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Chưa phát được giọng đọc/,
+    );
+    expect(screen.queryByText(/provider diagnostic/)).not.toBeInTheDocument();
+  });
+
   it("loads the account voices only when the dialog opens", async () => {
     const user = userEvent.setup();
     setup();
@@ -64,7 +180,7 @@ describe("reading voice settings", () => {
 
     expect(await screen.findByRole("radio", { name: /Jessica/ })).toBeChecked();
     expect(screen.getByRole("radio", { name: /Roger/ })).not.toBeChecked();
-    expect(screen.getByText("Nữ · american")).toBeInTheDocument();
+    expect(screen.getByText("Nữ · Giọng Mỹ")).toBeInTheDocument();
     expect(voiceStudioMock.listVoices).toHaveBeenCalledOnce();
   });
 
@@ -81,24 +197,108 @@ describe("reading voice settings", () => {
     expect(getSpeechPreferences().voiceId).toBeNull();
   });
 
-  it("changes the speed with presets and the slider", async () => {
+  it("changes the speed with presets (0.85, 1.00, 1.15) and the slider", async () => {
     const user = userEvent.setup();
     setup();
     await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
     await screen.findByRole("radio", { name: /Jessica/ });
 
     await user.click(screen.getByRole("button", { name: "Chậm" }));
-    expect(getSpeechPreferences().speed).toBe(0.8);
+    expect(getSpeechPreferences().speed).toBe(0.85);
     expect(screen.getByRole("button", { name: "Chậm" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
 
-    const slider = screen.getByRole("slider");
+    const slider = screen.getByRole("slider", { name: /Tốc độ đọc/i });
     expect(slider).toHaveAttribute("min", "0.7");
     expect(slider).toHaveAttribute("max", "1.2");
+
+    await user.click(screen.getByRole("button", { name: "Vừa" }));
+    expect(getSpeechPreferences().speed).toBe(1.0);
+
     await user.click(screen.getByRole("button", { name: "Nhanh" }));
-    expect(getSpeechPreferences().speed).toBe(1.1);
+    expect(getSpeechPreferences().speed).toBe(1.15);
+  });
+
+  it("lets parents filter Bắc · Trung · Nam regional voices and control separate STT/TTS Google fallbacks", async () => {
+    voiceStudioMock.listVoices.mockResolvedValue({
+      default_voice_id: "local_north_truc_ly",
+      voices: [
+        {
+          voice_id: "local_north_truc_ly",
+          name: "Cô Trúc Ly - Miền Bắc",
+          gender: "female",
+          region: "north",
+          region_label: "Miền Bắc",
+          provider: "local",
+          model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+        },
+        {
+          voice_id: "local_central_ngoc_tran",
+          name: "Cô Ngọc Trân - Miền Trung",
+          gender: "female",
+          region: "central",
+          region_label: "Miền Trung",
+          provider: "local",
+          model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+        },
+        {
+          voice_id: "local_south_thuc_doan",
+          name: "Cô Thục Đoan - Miền Nam",
+          gender: "female",
+          region: "south",
+          region_label: "Miền Nam",
+          provider: "local",
+          model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+        },
+        {
+          voice_id: "google_vi_vn_neural2_a",
+          name: "Google Nữ Bắc - Dự phòng",
+          gender: "female",
+          region: "north",
+          region_label: "Miền Bắc",
+          provider: "google",
+          model_version: "google-cloud-tts-v1",
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    setup();
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    await screen.findByRole("radio", { name: /Cô Trúc Ly/ });
+
+    // Privacy-first default mode is local_only ("Chỉ máy này") with Google fallbacks OFF
+    expect(getVoicePolicyPreferences()).toMatchObject({
+      providerMode: "local_only",
+      allowGoogleSttFallback: false,
+      allowGoogleTtsFallback: false,
+    });
+
+    // Switch region tabs when unlocked: preserves current gender while updating region voice
+    await user.click(screen.getByRole("button", { name: "Miền Trung" }));
+    expect(getVoicePolicyPreferences().region).toBe("central");
+    expect(getSpeechPreferences().voiceId).toBe("local_central_ngoc_tran");
+
+    // Switch region tabs: Miền Nam -> selects female South voice cleanly
+    await user.click(screen.getByRole("button", { name: "Miền Nam" }));
+    expect(getVoicePolicyPreferences().region).toBe("south");
+    expect(getSpeechPreferences().voiceId).toBe("local_south_thuc_doan");
+
+    // Technical provider mode toggles and STT/TTS fallback checkboxes stay hidden from parents
+    expect(
+      screen.queryByRole("button", { name: /Máy này \+ Google dự phòng/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Chỉ máy này/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Dự phòng Google cho Nhận diện giọng nói/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Dự phòng Google cho Đọc mẫu/),
+    ).not.toBeInTheDocument();
   });
 
   it("previews the voice and stops the preview when the dialog closes", async () => {
@@ -133,5 +333,90 @@ describe("reading voice settings", () => {
   it("can be disabled while the microphone is recording", () => {
     setup({ disabled: true });
     expect(screen.getByRole("button", { name: /Giọng đọc/ })).toBeDisabled();
+  });
+
+  it("does not display preview error alert when preview rejects with DOMException AbortError", async () => {
+    const user = userEvent.setup();
+    setup({
+      onPreview: async () => {
+        throw { name: "AbortError", message: "Audio playback was stopped." };
+      },
+    });
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    await screen.findByRole("radio", { name: /Jessica/ });
+    await user.click(screen.getByRole("button", { name: "Nghe thử" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("resets region to north on default voice button and preserves male gender when disabling Google TTS", async () => {
+    voiceStudioMock.listVoices.mockResolvedValue({
+      default_voice_id: "local_north_truc_ly",
+      voices: [
+        {
+          voice_id: "local_north_truc_ly",
+          name: "Cô Trúc Ly - Miền Bắc",
+          gender: "female",
+          region: "north",
+          region_label: "Miền Bắc",
+          provider: "local",
+        },
+        {
+          voice_id: "local_north_thien_minh",
+          name: "Thầy Thiên Minh - Miền Bắc",
+          gender: "male",
+          region: "north",
+          region_label: "Miền Bắc",
+          provider: "local",
+        },
+        {
+          voice_id: "local_central_quang_son",
+          name: "Thầy Quang Sơn - Miền Trung",
+          gender: "male",
+          region: "central",
+          region_label: "Miền Trung",
+          provider: "local",
+        },
+        {
+          voice_id: "google_vi_vn_neural2_d",
+          name: "Google Nam Bắc - Dự phòng",
+          gender: "male",
+          region: "north",
+          region_label: "Miền Bắc",
+          provider: "google",
+        },
+      ],
+    });
+
+    setVoicePolicyPreferences({
+      region: "central",
+      providerMode: "local_with_google_fallback",
+      allowGoogleSttFallback: true,
+      allowGoogleTtsFallback: true,
+    });
+    setSpeechPreferences({ voiceId: "local_central_quang_son" });
+
+    const user = userEvent.setup();
+    setup();
+    await user.click(screen.getByRole("button", { name: /Giọng đọc/ }));
+    await screen.findByRole("radio", { name: /Thầy Quang Sơn/ });
+
+    // Clicking "Dùng giọng mặc định" resets both voiceId AND region back to north
+    await user.click(
+      screen.getByRole("button", { name: "Dùng giọng mặc định" }),
+    );
+    expect(getSpeechPreferences().voiceId).toBeNull();
+    expect(getVoicePolicyPreferences().region).toBe("north");
+
+    // Selecting male Google voice then disabling Google TTS preserves male gender
+    await user.click(screen.getByRole("button", { name: "Tất cả vùng" }));
+    await user.click(screen.getByRole("radio", { name: /Google Nam Bắc/ }));
+    expect(getSpeechPreferences().voiceId).toBe("google_vi_vn_neural2_d");
+
+    await user.click(
+      screen.getByRole("button", { name: /Ưu tiên trên thiết bị/ }),
+    );
+    expect(getVoicePolicyPreferences().allowGoogleTtsFallback).toBe(false);
+    expect(getSpeechPreferences().voiceId).toBe("local_north_thien_minh");
   });
 });

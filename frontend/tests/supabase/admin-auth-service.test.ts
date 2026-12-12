@@ -6,6 +6,7 @@ import {
 } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 
+import * as challenge from "@/lib/supabase/auth-challenge";
 import { createSupabaseAdminAuthService } from "@/lib/supabase/admin-auth-service";
 
 const adminUser = {
@@ -22,7 +23,7 @@ function authError(code: string) {
 
 function createHarness() {
   const maybeSingle = vi.fn().mockResolvedValue({
-    data: { displayname: "Admin ReadAlong", role: "admin" },
+    data: { displayname: "Admin ReadAlong", role: "admin", active: 1 },
     error: null,
   });
   const eq = vi.fn(() => ({ maybeSingle }));
@@ -55,6 +56,30 @@ function createHarness() {
 }
 
 describe("SupabaseAdminAuthService", () => {
+  it("gửi bằng chứng CAPTCHA khi đăng nhập và dừng trước SDK nếu thử thách bị hủy", async () => {
+    const harness = createHarness();
+    const service = createSupabaseAdminAuthService(harness.client);
+    const input = {
+      email: "parent@example.com",
+      password: "test-password-123",
+    };
+    const proof = vi
+      .spyOn(challenge, "passwordCaptchaOptions")
+      .mockResolvedValueOnce({ options: { captchaToken: "login-proof" } })
+      .mockRejectedValueOnce(new Error("cancelled"));
+    try {
+      await service.signIn(input);
+      expect(harness.signInWithPassword).toHaveBeenCalledWith({
+        ...input,
+        options: { captchaToken: "login-proof" },
+      });
+      await expect(service.signIn(input)).rejects.toThrow();
+      expect(harness.signInWithPassword).toHaveBeenCalledTimes(1);
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
   it("signs in only after reading the admin role from profiles", async () => {
     const harness = createHarness();
 
@@ -71,7 +96,7 @@ describe("SupabaseAdminAuthService", () => {
 
     expect(harness.initialize).toHaveBeenCalledOnce();
     expect(harness.from).toHaveBeenCalledWith("profiles");
-    expect(harness.select).toHaveBeenCalledWith("role, displayname");
+    expect(harness.select).toHaveBeenCalledWith("role, displayname, active");
     expect(harness.eq).toHaveBeenCalledWith("id", adminUser.id);
   });
 

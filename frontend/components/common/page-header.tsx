@@ -22,25 +22,29 @@ export function PageHeader({
   return (
     <header
       className={cn(
-        "mb-8 flex flex-col justify-between gap-5 sm:flex-row sm:items-end",
+        "flex flex-col justify-between gap-2.5 border-b border-border pb-3.5 sm:gap-4 sm:pb-5 lg:flex-row lg:items-end",
         className,
       )}
     >
       <div className="min-w-0 max-w-3xl">
         {eyebrow ? (
-          <p className="text-label font-extrabold uppercase tracking-wider text-primary">
+          <p className="text-xs font-bold uppercase tracking-wide text-primary sm:text-sm sm:normal-case sm:tracking-normal sm:text-muted">
             {eyebrow}
           </p>
         ) : null}
-        <h1 className="mt-1 text-heading font-extrabold text-ink">{title}</h1>
+        <h1 className="book-title mt-0.5 text-heading text-ink sm:mt-1">
+          {title}
+        </h1>
         {description ? (
-          <p className="mt-2 text-body text-muted">{description}</p>
+          <p className="mt-1 max-w-2xl text-sm text-muted sm:mt-2 sm:text-base">
+            {description}
+          </p>
         ) : null}
       </div>
       {action ? (
         <div
           className={cn(
-            "flex w-full shrink-0 flex-wrap gap-3 sm:w-auto",
+            "flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto sm:gap-3 max-sm:[&>a]:min-h-11 max-sm:[&>button]:min-h-11",
             actionClassName,
           )}
         >

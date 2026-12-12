@@ -1,8 +1,11 @@
-import { ArrowLeft, ArrowRight, BookOpenText } from "lucide-react";
+"use client";
+
+import { ArrowLeft, ArrowRight, Mic } from "lucide-react";
 import Image from "next/image";
 
 import { BookChildHeader } from "@/components/books/book-child-header";
 import { Button, ButtonLink } from "@/components/common/button";
+import { useTranslations } from "@/hooks/use-i18n";
 import type { BookDetailDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
 
@@ -19,6 +22,8 @@ export function ReadingReady({
   isStarting,
   onStart,
 }: ReadingReadyProps) {
+  const t = useTranslations("reading");
+  const tc = useTranslations("child");
   const detailHref = `/books/${encodeURIComponent(book.id)}`;
 
   return (
@@ -29,86 +34,48 @@ export function ReadingReady({
         mobileLabel={`${child.alias} · ${book.title}`}
       />
 
-      <div className="mx-auto flex w-full max-w-[744px] flex-col gap-4 sm:gap-6">
-        <div className="hidden items-start gap-6 rounded-card bg-cream p-6 sm:flex">
+      <article className="mx-auto grid w-full max-w-[900px] overflow-hidden rounded-card border border-border bg-white sm:grid-cols-[0.85fr_1fr]">
+        <div className="flex items-center justify-center bg-cream px-8 py-6 sm:py-12">
           <Image
             alt=""
-            aria-hidden="true"
-            height={96}
-            src="/images/figma/owl-mascot.svg"
-            width={96}
+            src="/images/figma/reading-setup.svg"
+            width={320}
+            height={220}
+            priority
+            className="h-auto w-full max-w-72"
           />
+        </div>
+        <div className="flex flex-col items-start justify-center gap-5 p-6 sm:p-9">
           <div>
-            <h1 className="text-[26px] font-extrabold text-ink">
-              Sẵn sàng đọc chưa nào?
+            <p className="mb-2 text-sm font-bold text-primary">
+              {child.alias} ·{" "}
+              {tc("switcher.gradeLabel", { grade: child.grade })}
+            </p>
+            <h1
+              className="book-title viread-learning-content text-4xl text-ink"
+              dir="ltr"
+              lang="vi"
+            >
+              {book.title}
             </h1>
-            <p className="mt-2 text-body text-muted">
-              Mình sẽ nhìn trang sách và nghe bé đọc.
-            </p>
           </div>
-        </div>
-
-        <h1 className="text-heading font-extrabold text-ink sm:hidden">
-          Sẵn sàng đọc chưa nào?
-        </h1>
-
-        <Image
-          alt="Minh họa bé sẵn sàng đọc sách"
-          className="mx-auto h-auto w-full max-w-[320px]"
-          height={112}
-          priority
-          src="/images/figma/reading-setup.svg"
-          width={320}
-        />
-
-        <p className="hidden text-center text-label font-bold text-primary sm:block">
-          {child.alias} · {book.title}
-        </p>
-
-        <div className="flex items-start gap-3 rounded-card bg-sky p-4 sm:p-6">
-          <BookOpenText
-            aria-hidden="true"
-            className="mt-1 size-6 shrink-0 text-primary"
-          />
-          <div className="text-left">
-            <p className="font-extrabold text-ink">{book.title}</p>
-            <p className="mt-1 text-sm text-muted">
-              Microphone đã được kiểm tra ở bước chuẩn bị. Khi ba mẹ bắt đầu,
-              ViRead sẽ mở microphone để nghe bé đọc.
-            </p>
-          </div>
-        </div>
-
-        <div className="text-left sm:text-center">
-          <p className="text-body text-ink sm:text-[26px] sm:font-bold">
-            Đặt sách trước mặt bé và đọc to, tự nhiên nhé.
+          <p className="text-lg leading-relaxed text-ink">
+            {t("ready.instruction")}
           </p>
-          <p className="text-body text-ink sm:mt-3 sm:text-muted">
-            Đọc to và tự nhiên nhé.
+          <p className="flex items-start gap-3 border-t border-border pt-4 text-sm text-muted">
+            <Mic className="size-5 shrink-0 text-primary" aria-hidden="true" />
+            {t("ready.micNotice")}
           </p>
-        </div>
-
-        <Button
-          className="mx-auto max-w-[360px]"
-          isLoading={isStarting}
-          onClick={onStart}
-        >
-          Bắt đầu đọc
-          {!isStarting ? (
-            <ArrowRight aria-hidden="true" className="size-5" />
-          ) : null}
-        </Button>
-        <div className="hidden sm:block">
-          <ButtonLink
-            className="mx-auto max-w-[360px]"
-            href={detailHref}
-            variant="quiet"
-          >
-            <ArrowLeft aria-hidden="true" className="size-5" />
-            Quay lại chi tiết sách
+          <Button isLoading={isStarting} onClick={onStart}>
+            {t("ready.startAction")}{" "}
+            <ArrowRight aria-hidden="true" className="viread-rtl-flip size-5" />
+          </Button>
+          <ButtonLink href={detailHref} variant="quiet">
+            <ArrowLeft aria-hidden="true" className="viread-rtl-flip size-5" />
+            {t("ready.backToDetail")}
           </ButtonLink>
         </div>
-      </div>
+      </article>
     </section>
   );
 }

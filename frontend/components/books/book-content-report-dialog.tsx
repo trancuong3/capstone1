@@ -4,22 +4,26 @@ import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/common/button";
+import { Modal } from "@/components/common/modal";
 import { useBookContentReportService } from "@/hooks/use-book-content-report-service";
+import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import type {
   BookContentIssueType,
   BookContentReportDetailDTO,
 } from "@/types/book-content-quality";
 
-const issueLabels: Record<BookContentIssueType, string> = {
-  BOOK_METADATA_ERROR: "Sai thông tin sách",
-  SPELLING_ERROR: "Sai chính tả",
-  MISSING_CONTENT: "Thiếu từ hoặc câu",
-  OCR_MISMATCH: "Nội dung không khớp ảnh gốc",
-  IMAGE_QUALITY_ERROR: "Ảnh trang sách bị lỗi",
-  DUPLICATE_PAGE: "Trang có dấu hiệu bị trùng",
-  PAGE_ORDER_ERROR: "Trang sai thứ tự",
-  OTHER: "Lỗi khác",
-};
+const ISSUE_TYPES: readonly BookContentIssueType[] = [
+  "BOOK_METADATA_ERROR",
+  "SPELLING_ERROR",
+  "MISSING_CONTENT",
+  "OCR_MISMATCH",
+  "IMAGE_QUALITY_ERROR",
+  "DUPLICATE_PAGE",
+  "PAGE_ORDER_ERROR",
+  "CHILD_SAFETY_CONCERN",
+  "COPYRIGHT_CONCERN",
+  "OTHER",
+];
 
 interface BookContentReportDialogProps {
   bookId: string;
@@ -36,6 +40,8 @@ export function BookContentReportDialog({
   pageNumber,
   onClose,
 }: BookContentReportDialogProps) {
+  const { formatNumber } = useI18n();
+  const t = useTranslations("books");
   const reportService = useBookContentReportService();
   const idempotencyKeyRef = useRef<string | null>(null);
   const [issueType, setIssueType] =
@@ -54,12 +60,12 @@ export function BookContentReportDialog({
     if (submitting || created) return;
     const normalizedDescription = description.trim();
     if (!normalizedDescription) {
-      setError("Vui lòng mô tả vấn đề để Admin có thể kiểm tra.");
+      setError(t("reportDialog.missingDescriptionError"));
       return;
     }
     if (!idempotencyKeyRef.current) {
       if (typeof globalThis.crypto?.randomUUID !== "function") {
-        setError("Trình duyệt hiện tại không hỗ trợ gửi báo cáo an toàn.");
+        setError(t("reportDialog.unsupportedCryptoError"));
         return;
       }
       idempotencyKeyRef.current = globalThis.crypto.randomUUID();
@@ -78,202 +84,198 @@ export function BookContentReportDialog({
       });
       setCreated(result);
     } catch {
-      setError(
-        "Chưa thể gửi báo cáo. Dữ liệu chưa được xác nhận lưu thành công; vui lòng thử lại.",
-      );
+      setError(t("reportDialog.saveUnconfirmedError"));
     } finally {
       setSubmitting(false);
     }
   }
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-6"
-      role="presentation"
-    >
-      <section
-        aria-labelledby="book-content-report-title"
-        aria-modal="true"
-        className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-card bg-white p-5 shadow-2xl sm:rounded-card sm:p-7"
-        role="dialog"
-      >
-        <div className="mb-5 flex items-start justify-between gap-4">
-          <div>
-            <p className="text-sm font-bold text-primary">
-              ViRead · Góp ý chất lượng
-            </p>
-            <h2
-              className="mt-1 text-xl font-extrabold text-ink"
-              id="book-content-report-title"
+    <Modal
+      closeOnBackdropClick={!submitting}
+      closeOnEscape={!submitting}
+      footer={
+        created ? (
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:gap-3">
+            <Button className="w-full sm:w-auto" onClick={onClose} size="touch">
+              {t("reportDialog.done")}
+            </Button>
+            <Link
+              className="inline-flex min-h-11 w-full items-center justify-center rounded-control border border-border px-4 py-2 text-sm font-semibold text-primary hover:bg-canvas sm:w-auto"
+              href="/book-reports"
             >
-              {pageId ? "Báo lỗi trang sách" : "Báo lỗi sách"}
-            </h2>
-            <p className="mt-2 text-sm text-muted">
-              {bookTitle}
-              {pageNumber !== null
-                ? ` · Trang ${pageNumber}`
-                : " · Toàn bộ sách"}
-            </p>
-          </div>
-          <button
-            aria-label="Đóng biểu mẫu"
-            className="min-h-10 rounded-control px-3 font-bold text-muted hover:bg-canvas focus-visible:outline-3 focus-visible:outline-primary"
-            disabled={submitting}
-            onClick={onClose}
-            type="button"
-          >
-            Đóng
-          </button>
-        </div>
-
-        {created ? (
-          <div className="space-y-4" role="status">
-            <div className="rounded-control border border-emerald-200 bg-emerald-50 p-4">
-              <p className="font-bold text-emerald-900">
-                Báo cáo đã được lưu thành công.
-              </p>
-              <p className="mt-1 text-sm text-emerald-800">
-                ViRead đã ghi nhận yêu cầu kiểm tra toàn bộ cuốn sách. Admin sẽ
-                xem báo cáo và kết quả kiểm tra trước khi quyết định chỉnh sửa.
-              </p>
-            </div>
-            <dl className="grid gap-2 rounded-control border border-border p-4 text-sm sm:grid-cols-2">
-              <div>
-                <dt className="text-muted">Mã báo cáo</dt>
-                <dd className="break-all font-mono font-bold text-ink">
-                  {created.id}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-muted">Trạng thái</dt>
-                <dd className="font-bold text-ink">{created.status}</dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-muted">Yêu cầu kiểm tra</dt>
-                <dd className="break-all font-mono text-ink">
-                  {created.scan_run_id ??
-                    "Đã lưu báo cáo; chưa có mã scan trả về"}
-                </dd>
-              </div>
-            </dl>
-            <div className="flex flex-wrap gap-3">
-              <Button onClick={onClose}>Hoàn tất</Button>
-              <Link
-                className="inline-flex min-h-12 items-center rounded-control border border-border px-4 font-bold text-primary hover:bg-canvas"
-                href="/book-reports"
-              >
-                Xem báo cáo của tôi
-              </Link>
-            </div>
+              {t("reportDialog.viewMyReports")}
+            </Link>
           </div>
         ) : (
-          <form className="space-y-4" onSubmit={handleSubmit}>
-            <div>
-              <label
-                className="mb-2 block text-sm font-bold text-ink"
-                htmlFor="book-report-issue"
-              >
-                Loại vấn đề
-              </label>
-              <select
-                className="min-h-12 w-full rounded-control border border-border bg-white px-3 text-ink focus-visible:outline-3 focus-visible:outline-primary"
-                id="book-report-issue"
-                onChange={(event) =>
-                  setIssueType(event.target.value as BookContentIssueType)
-                }
-                value={issueType}
-              >
-                {Object.entries(issueLabels).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end sm:gap-3">
+            <Button
+              className="w-full sm:w-auto"
+              disabled={submitting}
+              onClick={onClose}
+              size="touch"
+              type="button"
+              variant="secondary"
+            >
+              {t("reportDialog.cancel")}
+            </Button>
+            <Button
+              className="w-full sm:w-auto"
+              disabled={submitting || !description.trim()}
+              form="book-content-report-form"
+              size="touch"
+              type="submit"
+            >
+              {submitting
+                ? t("reportDialog.submitting")
+                : t("reportDialog.submit")}
+            </Button>
+          </div>
+        )
+      }
+      isOpen
+      mobilePresentation="sheet"
+      onClose={() => {
+        if (!submitting) onClose();
+      }}
+      showCloseButton={!submitting}
+      title={pageId ? t("reportDialog.titlePage") : t("reportDialog.titleBook")}
+      tone="paper"
+    >
+      <div className="mb-4">
+        <p className="text-sm font-semibold text-primary">
+          {t("reportDialog.brandContext")}
+        </p>
+        <p className="mt-1 break-words text-sm text-muted">
+          <span className="viread-learning-content" dir="ltr" lang="vi">
+            {bookTitle}
+          </span>
+          {pageNumber !== null
+            ? t("reportDialog.pageSuffix", { page: pageNumber })
+            : t("reportDialog.wholeBookSuffix")}
+        </p>
+      </div>
 
-            <div>
-              <label
-                className="mb-2 block text-sm font-bold text-ink"
-                htmlFor="book-report-description"
-              >
-                Mô tả vấn đề <span className="text-danger">*</span>
-              </label>
-              <textarea
-                className="min-h-28 w-full rounded-control border border-border bg-white p-3 text-ink focus-visible:outline-3 focus-visible:outline-primary"
-                id="book-report-description"
-                maxLength={4000}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder="Mô tả vị trí hoặc nội dung mà ba mẹ cho rằng chưa chính xác…"
-                required
-                value={description}
-              />
-              <p className="mt-1 text-right text-xs text-muted">
-                {description.length}/4000
-              </p>
-            </div>
+      {created ? (
+        <div className="space-y-4" role="status">
+          <div className="rounded-control border border-emerald-200 bg-emerald-50 p-4">
+            <p className="font-semibold text-emerald-900">
+              {t("reportDialog.savedTitle")}
+            </p>
+            <p className="mt-1 text-sm text-emerald-800">
+              {t("reportDialog.wholeBookFollowup")}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border p-4 text-sm">
+            <span className="text-muted">{t("reportDialog.statusLabel")}</span>
+            <span className="rounded-full bg-sky px-3 py-1 text-sm font-semibold text-primary-hover">
+              {t(
+                `reportDialog.statuses.${created.status}`,
+                undefined,
+                created.status,
+              )}
+            </span>
+          </div>
+        </div>
+      ) : (
+        <form
+          className="space-y-4"
+          id="book-content-report-form"
+          onSubmit={handleSubmit}
+        >
+          <div>
+            <label
+              className="mb-2 block text-sm font-semibold text-ink"
+              htmlFor="book-report-issue"
+            >
+              {t("reportDialog.issueTypeLabel")}
+            </label>
+            <select
+              className="min-h-12 w-full rounded-control border border-border bg-white px-3 text-base text-ink focus-visible:outline-3 focus-visible:outline-primary sm:text-body"
+              id="book-report-issue"
+              onChange={(event) =>
+                setIssueType(event.target.value as BookContentIssueType)
+              }
+              value={issueType}
+            >
+              {ISSUE_TYPES.map((value) => (
+                <option key={value} value={value}>
+                  {t(`reportDialog.issueTypes.${value}`)}
+                </option>
+              ))}
+            </select>
+          </div>
 
-            <div>
-              <label
-                className="mb-2 block text-sm font-bold text-ink"
-                htmlFor="book-report-text"
-              >
-                Đoạn nội dung nghi ngờ (không bắt buộc)
-              </label>
-              <textarea
-                className="min-h-20 w-full rounded-control border border-border bg-white p-3 text-ink focus-visible:outline-3 focus-visible:outline-primary"
-                id="book-report-text"
-                maxLength={1200}
-                onChange={(event) => setReportedText(event.target.value)}
-                placeholder="Nhập từ hoặc câu có vấn đề…"
-                value={reportedText}
-              />
-            </div>
+          <div>
+            <label
+              className="mb-2 block text-sm font-semibold text-ink"
+              htmlFor="book-report-description"
+            >
+              {t("reportDialog.descriptionLabel")}{" "}
+              <span className="text-danger">*</span>
+            </label>
+            <textarea
+              className="min-h-28 w-full rounded-control border border-border bg-white p-3 text-base text-ink focus-visible:outline-3 focus-visible:outline-primary sm:text-body"
+              id="book-report-description"
+              maxLength={4000}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder={t("reportDialog.descriptionPlaceholder")}
+              required
+              value={description}
+            />
+            <p className="mt-1 text-end text-xs text-muted">
+              {formatNumber(description.length)}/{formatNumber(4000)}
+            </p>
+          </div>
 
-            <div>
-              <label
-                className="mb-2 block text-sm font-bold text-ink"
-                htmlFor="book-report-correction"
-              >
-                Nội dung đề xuất sửa (không bắt buộc)
-              </label>
-              <textarea
-                className="min-h-20 w-full rounded-control border border-border bg-white p-3 text-ink focus-visible:outline-3 focus-visible:outline-primary"
-                id="book-report-correction"
-                maxLength={1200}
-                onChange={(event) => setSuggestedCorrection(event.target.value)}
-                placeholder="Đề xuất cách viết đúng nếu ba mẹ đã xác định được…"
-                value={suggestedCorrection}
-              />
-            </div>
+          <div>
+            <label
+              className="mb-2 block text-sm font-semibold text-ink"
+              htmlFor="book-report-text"
+            >
+              {t("reportDialog.suspectedTextLabel")}
+            </label>
+            <textarea
+              className="viread-learning-content min-h-20 w-full rounded-control border border-border bg-white p-3 text-base text-ink focus-visible:outline-3 focus-visible:outline-primary sm:text-body"
+              dir="ltr"
+              id="book-report-text"
+              lang="vi"
+              maxLength={1200}
+              onChange={(event) => setReportedText(event.target.value)}
+              placeholder={t("reportDialog.suspectedTextPlaceholder")}
+              value={reportedText}
+            />
+          </div>
 
-            {error ? (
-              <p
-                className="rounded-control bg-red-50 p-3 text-sm font-semibold text-danger"
-                role="alert"
-              >
-                {error}
-              </p>
-            ) : null}
+          <div>
+            <label
+              className="mb-2 block text-sm font-semibold text-ink"
+              htmlFor="book-report-correction"
+            >
+              {t("reportDialog.suggestedTextLabel")}
+            </label>
+            <textarea
+              className="viread-learning-content min-h-20 w-full rounded-control border border-border bg-white p-3 text-base text-ink focus-visible:outline-3 focus-visible:outline-primary sm:text-body"
+              dir="ltr"
+              id="book-report-correction"
+              lang="vi"
+              maxLength={1200}
+              onChange={(event) => setSuggestedCorrection(event.target.value)}
+              placeholder={t("reportDialog.suggestedTextPlaceholder")}
+              value={suggestedCorrection}
+            />
+          </div>
 
-            <div className="flex flex-wrap justify-end gap-3 border-t border-border pt-4">
-              <Button
-                disabled={submitting}
-                onClick={onClose}
-                type="button"
-                variant="secondary"
-              >
-                Hủy
-              </Button>
-              <Button
-                disabled={submitting || !description.trim()}
-                type="submit"
-              >
-                {submitting ? "Đang gửi báo cáo…" : "Gửi báo cáo"}
-              </Button>
-            </div>
-          </form>
-        )}
-      </section>
-    </div>
+          {error ? (
+            <p
+              className="rounded-control bg-red-50 p-3 text-sm font-semibold text-danger"
+              role="alert"
+            >
+              {error}
+            </p>
+          ) : null}
+        </form>
+      )}
+    </Modal>
   );
 }

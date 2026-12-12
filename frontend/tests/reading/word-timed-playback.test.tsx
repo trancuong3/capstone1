@@ -3,9 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import {
+  resetVoiceLockAndPolicyForTests,
+  setVoicePolicyPreferences,
+} from "@/lib/reading/session-voice-lock";
+import {
   resetSpeechPreferencesCache,
   setSpeechPreferences,
 } from "@/lib/reading/speech-preferences";
+import { resetVoiceEngineStatus } from "@/lib/reading/voice-engine-status";
 
 const { speechServiceMock, voiceStudioMock } = vi.hoisted(() => ({
   speechServiceMock: { synthesize: vi.fn(), transcribe: vi.fn() },
@@ -22,11 +27,14 @@ vi.mock("@/lib/api/voice-studio-service", () => ({
 class FakeAudio {
   static instances: FakeAudio[] = [];
   currentTime = 0;
+  duration = 2;
   paused = true;
   ended = false;
   src = "";
   onended: (() => void) | null = null;
   onerror: (() => void) | null = null;
+  ontimeupdate: (() => void) | null = null;
+  onloadedmetadata: (() => void) | null = null;
   play = vi.fn<() => Promise<void>>().mockImplementation(async () => {
     this.paused = false;
   });
@@ -67,7 +75,10 @@ beforeEach(() => {
   FakeAudio.instances = [];
   frames = [];
   window.localStorage.clear();
+  window.sessionStorage.clear();
   resetSpeechPreferencesCache();
+  resetVoiceLockAndPolicyForTests();
+  resetVoiceEngineStatus();
   voiceStudioMock.synthesizeTimed.mockReset().mockResolvedValue(TIMED);
   speechServiceMock.synthesize.mockReset();
   vi.stubGlobal("Audio", FakeAudio);
@@ -146,10 +157,14 @@ describe("word-timed sample playback", () => {
   it("asks for the chosen voice and speed", async () => {
     setSpeechPreferences({ voiceId: "voice_9", speed: 0.8 });
     const { promise } = await startPlayback();
-    expect(voiceStudioMock.synthesizeTimed).toHaveBeenCalledWith(WORDS, {
-      voiceId: "voice_9",
-      speed: 0.8,
-    });
+    expect(voiceStudioMock.synthesizeTimed).toHaveBeenCalledWith(
+      WORDS,
+      expect.objectContaining({
+        voiceId: "voice_9",
+        speed: 0.8,
+        signal: expect.any(AbortSignal),
+      }),
+    );
     act(() => FakeAudio.instances[0].finish());
     await promise;
   });
@@ -176,7 +191,12 @@ describe("word-timed sample playback", () => {
     await second;
   });
 
-  it("falls back to the estimated highlight when timings are unavailable", async () => {
+  it("runs an explicit caller fallback when timings are unavailable", async () => {
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleSttFallback: false,
+      allowGoogleTtsFallback: false,
+    });
     voiceStudioMock.synthesizeTimed.mockRejectedValue(new Error("no timings"));
     const fallback = vi.fn().mockResolvedValue(undefined);
     const { result } = renderHook(() => useSpeechPlayer());
@@ -212,6 +232,7 @@ describe("word-timed sample playback", () => {
         .catch((error: unknown) => {
           outcome = error;
         });
+      await Promise.resolve();
       result.current.stop();
       resolveSpeech(TIMED);
       await promise;

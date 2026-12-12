@@ -4,7 +4,9 @@ import { createAdminPageService } from "@/lib/api/admin-page-service";
 import { createRevisionService } from "@/lib/api/revision-service";
 import { createOcrReviewService } from "@/lib/api/ocr-review-service";
 import { createAuditService } from "@/lib/api/audit-service";
+import { setApiReadCacheActorScope } from "@/lib/api/read-cache";
 import { createHealthService } from "@/lib/api/health-service";
+import { createVireadTrainingService } from "@/lib/api/viread-training-service";
 
 // Exercise Admin OCR writes through the real request adapter.
 vi.mock("@/lib/supabase/client", () => ({
@@ -79,6 +81,20 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("real Admin adapters", () => {
+  it("requeues only the requested ViRead training job through the Admin API", async () => {
+    const jobId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const result = { job_id: jobId, status: "WAITING_FOR_COLAB_WORKER" };
+    fetchMock.mockResolvedValue(Response.json(result));
+
+    await expect(createVireadTrainingService().retry(jobId)).resolves.toEqual(
+      result,
+    );
+
+    expect(fetchMock.mock.calls[0][0]).toContain(
+      `/books/admin/viread-training/jobs/${jobId}/retry`,
+    );
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "POST" });
+  });
   it.each([
     "00000000-0000-0000-0000-000000000101",
     "11111111-1111-1111-1111-111111111111",
@@ -150,6 +166,38 @@ describe("real Admin adapters", () => {
     fetchMock.mockResolvedValue(Response.json(adminBookDetail));
     expect(await createAdminBookService().get(bookId)).toEqual(adminBookDetail);
   });
+  it("preserves optional cover_url and cover_source_type in admin book list and detail", async () => {
+    const coveredBook = {
+      ...book,
+      cover_url: "https://example.test/covers/book-1.webp",
+      cover_source_type: "AI_GENERATED",
+    };
+    const row = {
+      book: coveredBook,
+      page_count: 4,
+      processing_count: 0,
+      needs_review_count: 0,
+      verified_count: 4,
+      parent_catalog_eligible: true,
+    };
+    fetchMock.mockResolvedValueOnce(Response.json([row])).mockResolvedValueOnce(
+      Response.json({
+        ...coveredBook,
+        cover_url: null,
+        cover_source_type: null,
+        next_page_number: 5,
+      }),
+    );
+    const service = createAdminBookService();
+    const listed = await service.list();
+    expect(listed[0].book.cover_url).toBe(
+      "https://example.test/covers/book-1.webp",
+    );
+    expect(listed[0].book.cover_source_type).toBe("AI_GENERATED");
+    const detailBook = await service.get(bookId);
+    expect(detailBook.cover_url).toBeNull();
+    expect(detailBook.cover_source_type).toBeNull();
+  });
   it("rejects a book belonging to a different requested ID", async () => {
     fetchMock.mockResolvedValue(Response.json({ ...book, id: pageId }));
     await expect(createAdminBookService().get(bookId)).rejects.toMatchObject({
@@ -179,15 +227,86 @@ describe("real Admin adapters", () => {
     expect(await createAdminPageService().reload(pageId)).toEqual(processing);
   });
 
-  it("uploads a replacement image without a page number", async () => {
-    fetchMock.mockResolvedValue(Response.json(detail));
+  it("binds an image to the selected revision and rejects another revision", async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ ...image, page_revision_id: revisionId }),
+    );
+    await expect(
+      createAdminPageService().getImage(pageId, revisionId),
+    ).resolves.toMatchObject({ page_revision_id: revisionId });
+    expect(fetchMock.mock.calls[0][0]).toContain(`revision_id=${revisionId}`);
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ ...image, page_revision_id: bookId }),
+    );
+    await expect(
+      createAdminPageService().getImage(pageId, revisionId),
+    ).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+  });
+
+  it("reuses replacement upload identity for the same File after a lost response", async () => {
+    const jobId = "99999999-9999-4999-8999-999999999991";
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/reupload-ocr/jobs")) {
+        return Response.json(
+          {
+            id: jobId,
+            job_kind: "ADMIN_PAGE_REUPLOAD",
+            status: "SUCCEEDED",
+            page_id: pageId,
+            revision_id: revisionId,
+          },
+          { status: 202 },
+        );
+      }
+      return Response.json(detail);
+    });
+    const service = createAdminPageService({ pollIntervalMs: 1 });
+    const file = new File(["new image"], "page.png", { type: "image/png" });
+    await service.replaceImageAndReprocess(pageId, file);
+    await service.replaceImageAndReprocess(pageId, file);
+    const postCalls = fetchMock.mock.calls.filter(
+      (call) => (call[1] as RequestInit | undefined)?.method === "POST",
+    );
+    expect(postCalls).toHaveLength(2);
+    const forms = postCalls.map(
+      (call) => (call[1] as RequestInit).body as FormData,
+    );
+    expect(forms[0].get("upload_id")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(forms[1].get("upload_id")).toBe(forms[0].get("upload_id"));
+    expect(forms[0].get("image")).toBeInstanceOf(File);
+  });
+
+  it("uploads a replacement image via async /reupload-ocr/jobs without a page number", async () => {
+    const jobId = "99999999-9999-4999-8999-999999999992";
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            id: jobId,
+            job_kind: "ADMIN_PAGE_REUPLOAD",
+            status: "QUEUED",
+            page_id: pageId,
+          },
+          { status: 202 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: jobId,
+          job_kind: "ADMIN_PAGE_REUPLOAD",
+          status: "SUCCEEDED",
+          page_id: pageId,
+          revision_id: revisionId,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(detail));
     const file = new File(["new page image"], "page-1.png", {
       type: "image/png",
     });
-    const result = await createAdminPageService().replaceImageAndReprocess(
-      pageId,
-      file,
-    );
+    const result = await createAdminPageService({
+      pollIntervalMs: 1,
+    }).replaceImageAndReprocess(pageId, file);
     expect(result).toMatchObject({
       page_id: detail.page_id,
       page_revision_id: detail.page_revision_id,
@@ -195,7 +314,13 @@ describe("real Admin adapters", () => {
       verification_status: detail.verification_status,
     });
     expect(new URL(String(fetchMock.mock.calls[0][0])).pathname).toBe(
-      `/books/admin/pages/${pageId}/reupload-ocr`,
+      `/books/admin/pages/${pageId}/reupload-ocr/jobs`,
+    );
+    expect(new URL(String(fetchMock.mock.calls[1][0])).pathname).toBe(
+      `/books/admin/ocr-jobs/${jobId}`,
+    );
+    expect(new URL(String(fetchMock.mock.calls[2][0])).pathname).toBe(
+      `/books/admin/pages/${pageId}/revisions/${revisionId}`,
     );
     const init = fetchMock.mock.calls[0][1] as RequestInit;
     expect(init.method).toBe("POST");
@@ -353,6 +478,246 @@ describe("real Admin adapters", () => {
     expect(await createHealthService().get()).toEqual(result);
     expect(fetchMock.mock.calls[0][0]).toContain("/system/admin/health");
   });
+  it("keeps the initial admin health read through session hydration and cancels it on account switch", async () => {
+    const snapshot = {
+      overall_status: "HEALTHY",
+      checked_at: timestamp,
+      services: [],
+    };
+    setApiReadCacheActorScope(null);
+    const health = createHealthService();
+    fetchMock.mockResolvedValue(Response.json(snapshot));
+    try {
+      const initial = health.get();
+      setApiReadCacheActorScope("first-admin");
+      await expect(initial).resolves.toEqual(snapshot);
+
+      const previous = health.get();
+      setApiReadCacheActorScope("next-admin");
+      await expect(previous).rejects.toMatchObject({ name: "AbortError" });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      setApiReadCacheActorScope(null);
+    }
+  });
+
+  it("validates explicit low-cost OCR diagnostic states", async () => {
+    const result = {
+      overall_status: "DEGRADED",
+      checked_at: timestamp,
+      services: [
+        {
+          id: "vietocr",
+          label: "VietOCR",
+          status: "DEGRADED",
+          checked_at: timestamp,
+          safe_message: "Đã cài, chưa nạp.",
+          detail_status: "installed",
+        },
+      ],
+    };
+    fetchMock.mockResolvedValue(Response.json(result));
+    expect(await createHealthService().get()).toEqual(result);
+    fetchMock.mockResolvedValue(
+      Response.json({
+        ...result,
+        services: [{ ...result.services[0], detail_status: "not_real" }],
+      }),
+    );
+    await expect(createHealthService().get()).rejects.toThrow();
+  });
+  it("validates canonical lockstep health fields, supports AbortSignal, and wakes OCR worker", async () => {
+    const richSnapshot = {
+      overall_status: "HEALTHY",
+      checked_at: timestamp,
+      audio_cache: null,
+      audio_cache_error: "AUDIO_CACHE_TIMEOUT",
+      services: [
+        {
+          id: "ocr_worker",
+          label: "OCR worker",
+          status: "HEALTHY",
+          operational_state: "Standby",
+          checked_at: timestamp,
+          safe_message: "Đang ở chế độ chờ.",
+          detail_status: "standby",
+          service_group: "ocr",
+          execution_mode: "remote_worker",
+          criticality: "important",
+          action_hint: "Bấm đánh thức để chuẩn bị quét.",
+          can_wake: true,
+        },
+        {
+          id: "reading_reminder",
+          label: "Reading reminder",
+          status: "HEALTHY",
+          operational_state: "Scheduled",
+          checked_at: timestamp,
+          safe_message: "Chạy theo lịch.",
+          detail_status: "scheduled",
+          service_group: "workers",
+          execution_mode: "cron_scheduled",
+          criticality: "important",
+          can_wake: false,
+        },
+        {
+          id: "local_trainer_process",
+          label: "Local trainer",
+          status: "HEALTHY",
+          operational_state: "Local only",
+          checked_at: timestamp,
+          safe_message: "Chỉ chạy cục bộ.",
+          detail_status: "local_only",
+          service_group: "workers",
+          execution_mode: "local_only",
+          criticality: "optional",
+        },
+        {
+          id: "tts",
+          label: "TTS",
+          status: "HEALTHY",
+          operational_state: "Healthy",
+          checked_at: timestamp,
+          safe_message: "Cache sẵn sàng.",
+          detail_status: "cached",
+          service_group: "voice",
+          execution_mode: "precomputed_cache",
+          criticality: "important",
+        },
+        {
+          id: "stt",
+          label: "STT",
+          status: "HEALTHY",
+          operational_state: "Healthy",
+          checked_at: timestamp,
+          safe_message: "Chạy trên trình duyệt.",
+          detail_status: "client_side",
+          service_group: "voice",
+          execution_mode: "browser_wasm",
+          criticality: "important",
+        },
+        {
+          id: "local_ocr",
+          label: "AI OCR",
+          status: "HEALTHY",
+          operational_state: "Healthy",
+          checked_at: timestamp,
+          safe_message: "Cloud AI sẵn sàng.",
+          detail_status: "cloud_ready",
+          service_group: "ocr",
+          execution_mode: "cloud_ai",
+          criticality: "important",
+        },
+        {
+          id: "active_model_registry",
+          label: "Model registry",
+          status: "HEALTHY",
+          operational_state: "Standby",
+          checked_at: timestamp,
+          safe_message: "Ủy quyền cho remote worker.",
+          detail_status: "remote_delegated",
+          service_group: "workers",
+          execution_mode: "remote_delegated",
+          criticality: "optional",
+        },
+      ],
+    };
+
+    const service = createHealthService();
+    const controller = new AbortController();
+    fetchMock.mockResolvedValueOnce(Response.json(richSnapshot));
+    expect(await service.get(controller.signal)).toEqual(richSnapshot);
+    expect(fetchMock.mock.calls[0][0]).toContain("/system/admin/health");
+
+    const abortedController = new AbortController();
+    abortedController.abort();
+    await expect(service.get(abortedController.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+
+    const wakeupResponse = {
+      status: "ok",
+      woken: true,
+      detail: "Wakeup signal sent to remote OCR worker.",
+    };
+    fetchMock.mockResolvedValueOnce(Response.json(wakeupResponse));
+    expect(await service.wakeOcrWorker(controller.signal)).toEqual(
+      wakeupResponse,
+    );
+    const [wakeUrl, wakeInit] = fetchMock.mock.calls[1] as [
+      string,
+      RequestInit,
+    ];
+    expect(wakeUrl).toContain("/system/admin/health/ocr-worker/wakeup");
+    expect(wakeInit.method).toBe("POST");
+    expect(wakeInit.signal).toBeInstanceOf(AbortSignal);
+    expect(wakeInit.signal?.aborted).toBe(false);
+
+    const wakeAbortController = new AbortController();
+    let wakeForwardedSignal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce((_url: string, init?: RequestInit) => {
+      wakeForwardedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        const rejectAbort = () =>
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        if (wakeForwardedSignal?.aborted) {
+          rejectAbort();
+          return;
+        }
+        wakeForwardedSignal?.addEventListener("abort", rejectAbort, {
+          once: true,
+        });
+      });
+    });
+    const pendingWake = service.wakeOcrWorker(wakeAbortController.signal);
+    await vi.waitFor(() =>
+      expect(wakeForwardedSignal).toBeInstanceOf(AbortSignal),
+    );
+    expect(wakeForwardedSignal?.aborted).toBe(false);
+    wakeAbortController.abort();
+    expect(wakeForwardedSignal?.aborted).toBe(true);
+    await expect(pendingWake).rejects.toMatchObject({ name: "AbortError" });
+
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ status: "ok", woken: "yes", detail: 123 }),
+    );
+    await expect(service.wakeOcrWorker()).rejects.toThrow();
+
+    // Concurrent non-forced get() calls coalesce into a single in-flight fetch; forceFresh aborts prior call.
+    fetchMock.mockClear();
+    let resolveSlow: ((value: Response) => void) | null = null;
+    let firstAborted = false;
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      if (fetchMock.mock.calls.length === 1) {
+        init?.signal?.addEventListener("abort", () => {
+          firstAborted = true;
+        });
+        return new Promise<Response>((resolve) => {
+          resolveSlow = resolve;
+        });
+      }
+      return Promise.resolve(Response.json(richSnapshot));
+    });
+    const p1 = service.get();
+    const p2 = service.get();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    resolveSlow!(Response.json(richSnapshot));
+    await expect(Promise.all([p1, p2])).resolves.toEqual([
+      richSnapshot,
+      richSnapshot,
+    ]);
+
+    fetchMock.mockClear();
+    firstAborted = false;
+    const p3 = service.get();
+    const p3Rejected = expect(p3).rejects.toThrow();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const p4 = service.get(undefined, { forceFresh: true });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(firstAborted).toBe(true);
+    await expect(p4).resolves.toEqual(richSnapshot);
+    await p3Rejected;
+  });
   it.each([401, 403, 404, 501, 503])(
     "preserves HTTP %s with a safe generic message",
     async (status) => {
@@ -374,11 +739,11 @@ describe("real Admin adapters", () => {
     );
     await expect(createAdminBookService().list()).rejects.toMatchObject({
       status: 503,
-      message: "Backend chưa cấu hình SUPABASE_STORAGE_BUCKET trong file .env.",
+      message: "Hệ thống lưu trữ hình ảnh chưa sẵn sàng. Vui lòng thử lại sau.",
     });
   });
 
-  it("shows the safe Storage bucket reason and includes its request ID", async () => {
+  it("shows the safe Storage bucket reason and preserves its request ID property", async () => {
     fetchMock.mockResolvedValue(
       Response.json(
         {
@@ -394,8 +759,7 @@ describe("real Admin adapters", () => {
     await expect(createAdminBookService().list()).rejects.toMatchObject({
       status: 503,
       request_id: "request-test-123",
-      message:
-        "Không tìm thấy bucket trong Supabase project đang cấu hình. Hãy kiểm tra đúng tên bucket và SUPABASE_URL. Mã yêu cầu: request-test-123.",
+      message: "Không tìm thấy thư mục lưu trữ hình ảnh. Vui lòng thử lại sau.",
     });
   });
 
@@ -425,15 +789,8 @@ describe("real Admin adapters", () => {
     });
   });
 
-  it("uploads each page as multipart data and reloads the server page list", async () => {
-    const needsReviewDetail = {
-      ...detail,
-      verification_status: "NEEDS_REVIEW",
-      draft_text: "Chú mèo",
-      words: [],
-      verified_at: null,
-      verified_by: null,
-    };
+  it("uploads each page as multipart data via async /pages/jobs and reloads the server page list", async () => {
+    const jobId = "99999999-9999-4999-8999-999999999993";
     const file = new File(["valid-for-mock"], "page-2.png", {
       type: "image/png",
     });
@@ -447,10 +804,30 @@ describe("real Admin adapters", () => {
       file,
     };
     fetchMock
-      .mockResolvedValueOnce(Response.json(needsReviewDetail))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            id: jobId,
+            job_kind: "ADMIN_PAGE_UPLOAD",
+            status: "QUEUED",
+            book_id: bookId,
+          },
+          { status: 202 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: jobId,
+          job_kind: "ADMIN_PAGE_UPLOAD",
+          status: "SUCCEEDED",
+          book_id: bookId,
+          page_id: pageId,
+          revision_id: revisionId,
+        }),
+      )
       .mockResolvedValueOnce(Response.json([page]));
     const progress: { status: string; progress_percent: number }[] = [];
-    const result = await createAdminPageService().upload(
+    const result = await createAdminPageService({ pollIntervalMs: 1 }).upload(
       bookId,
       [input],
       (item) => {
@@ -461,9 +838,9 @@ describe("real Admin adapters", () => {
       },
     );
     expect(result).toEqual([page]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain(`/books/admin/catalog/${bookId}/pages`);
+    expect(url).toContain(`/books/admin/catalog/${bookId}/pages/jobs`);
     expect(init.method).toBe("POST");
     expect(init.body).toBeInstanceOf(FormData);
     expect((init.body as FormData).get("page_number")).toBeNull();
@@ -473,8 +850,12 @@ describe("real Admin adapters", () => {
     expect(
       (init.headers as Record<string, string>)["Content-Type"],
     ).toBeUndefined();
+    expect(fetchMock.mock.calls[1][0]).toContain(
+      `/books/admin/ocr-jobs/${jobId}`,
+    );
     expect(progress).toEqual([
       { status: "UPLOADING", progress_percent: 0 },
+      { status: "PROCESSING", progress_percent: 35 },
       { status: "PROCESSING", progress_percent: 100 },
     ]);
   });
@@ -516,7 +897,7 @@ describe("real Admin adapters", () => {
     expect(progress[1]).toEqual({
       status: "FAILED",
       error_message:
-        "Backend thiếu SUPABASE_SECRET_KEY hoặc SUPABASE_SERVICE_ROLE_KEY. Hãy cấu hình khóa chỉ ở môi trường Backend.",
+        "Dịch vụ lưu trữ hình ảnh đang bảo trì cấu hình. Vui lòng thử lại sau.",
     });
   });
 
@@ -580,6 +961,11 @@ describe("real Admin adapters", () => {
       page_revision_id: revisionId,
       corrected_text: "Chú",
       words: [word],
+      proofread_audit: {
+        mode: "AI_CHECKED",
+        checked_text: "Chú",
+        suggestions: [],
+      },
     });
     expect(verified.verification_status).toBe("VERIFIED");
     const [verifyUrl, verifyInit] = fetchMock.mock.calls[0] as [
@@ -590,26 +976,56 @@ describe("real Admin adapters", () => {
     expect(verifyInit.method).toBe("POST");
 
     const nextRevisionId = "55555555-5555-4555-8555-555555555555";
+    const reprocessJobId = "99999999-9999-4999-8999-999999999994";
     fetchMock.mockReset();
-    fetchMock.mockResolvedValueOnce(
-      Response.json({
-        ...detail,
-        page_revision_id: nextRevisionId,
-        revision_no: 3,
-        verification_status: "NEEDS_REVIEW",
-        draft_text: "Chú",
-        words: [word],
-        verified_at: null,
-        verified_by: null,
-      }),
+    fetchMock
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            id: reprocessJobId,
+            job_kind: "ADMIN_PAGE_REPROCESS",
+            status: "QUEUED",
+            page_id: pageId,
+          },
+          { status: 202 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: reprocessJobId,
+          job_kind: "ADMIN_PAGE_REPROCESS",
+          status: "SUCCEEDED",
+          page_id: pageId,
+          revision_id: nextRevisionId,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          ...detail,
+          page_revision_id: nextRevisionId,
+          revision_no: 3,
+          verification_status: "NEEDS_REVIEW",
+          draft_text: "Chú",
+          words: [word],
+          verified_at: null,
+          verified_by: null,
+        }),
+      );
+    const next = await createRevisionService({ pollIntervalMs: 1 }).reprocess(
+      pageId,
     );
-    const next = await createRevisionService().reprocess(pageId);
     expect(next.page_revision_id).toBe(nextRevisionId);
     expect(next.revision_no).toBe(3);
     expect(fetchMock.mock.calls[0][0]).toContain(
-      `/books/admin/pages/${pageId}/reprocess`,
+      `/books/admin/pages/${pageId}/reprocess/jobs`,
     );
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "POST" });
+    expect(fetchMock.mock.calls[1][0]).toContain(
+      `/books/admin/ocr-jobs/${reprocessJobId}`,
+    );
+    expect(fetchMock.mock.calls[2][0]).toContain(
+      `/books/admin/pages/${pageId}/revisions/${nextRevisionId}`,
+    );
   });
 
   it("starts local AI correction jobs and accepts only a validated suggestion", async () => {
@@ -652,7 +1068,11 @@ describe("real Admin adapters", () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toContain(`/books/admin/pages/${pageId}/ai-correct/jobs`);
     expect(init.method).toBe("POST");
-    expect(JSON.parse(String(init.body))).toMatchObject({
+    const payload = JSON.parse(String(init.body));
+    expect(payload.idempotency_key).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
+    expect(payload).toMatchObject({
       draft_text: "Chu",
       words: [{ word_index: 0, bbox: [0.1, 0.2, 0.2, 0.05] }],
     });

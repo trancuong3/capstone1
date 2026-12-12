@@ -6,15 +6,20 @@ import { AppStoreProvider } from "@/components/providers/app-store-provider";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { requireAppRole } from "@/lib/auth/server-authorization";
 
+/** Cổng truy cập khu vực phụ huynh: kiểm tra role trên server trước khi dựng giao diện và cấp ngữ cảnh tài khoản. */
 export default async function ParentAppLayout({
   children,
 }: {
   children: ReactNode;
 }) {
-  await requireAppRole("parent");
+  const identity = await requireAppRole("parent");
 
   return (
-    <AuthServiceProvider mode="supabase" scenario="default">
+    <AuthServiceProvider
+      initialUserId={identity.id}
+      mode="supabase"
+      scenario="default"
+    >
       <AppServicesProvider>
         <AppStoreProvider>
           <AppShell>{children}</AppShell>

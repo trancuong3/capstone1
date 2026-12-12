@@ -4,6 +4,8 @@
 
 begin;
 
+-- Phiên bản trigger này yêu cầu email và tạo profile parent bằng ID tài khoản Auth.
+-- Tên có thể đọc từ metadata, quyền parent được cố định ở server.
 create or replace function public.handle_new_readalong_user()
 returns trigger
 language plpgsql

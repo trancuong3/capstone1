@@ -1,5 +1,149 @@
 import { expect, type Page, type Route } from "@playwright/test";
 import { createPlaywrightAuthFixtureHeaders } from "../../lib/auth/playwright-auth-fixture";
+import type { VoiceEngineHealthSnapshot } from "../../lib/reading/voice-engine-status";
+import type { ProcessingCapabilities } from "../../types/karaoke-processing";
+import { fulfillPhonicsFixture } from "./phonics-fixture";
+
+export const PLAYWRIGHT_ORIGIN = `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT ?? "3106"}`;
+
+export function readyVoiceStatus(
+  defaultVoiceId: string,
+): VoiceEngineHealthSnapshot {
+  return {
+    default_mode: "local_only",
+    default_voice_id: defaultVoiceId,
+    local: { available: true, stt_ready: true, tts_ready: true },
+    google: {
+      stt_configured: false,
+      tts_configured: false,
+      stt_cooldown: false,
+      tts_cooldown: false,
+    },
+  };
+}
+
+const FIXTURE_LOCAL_VOICES = [
+  {
+    voice_id: "local_north_truc_ly",
+    name: "Cô Trúc Ly",
+    provider: "local",
+    region: "north",
+    region_label: "Miền Bắc",
+    model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+    category: "local_neural",
+    gender: "female",
+    accent: "Miền Bắc",
+    use_case: "reading_coach",
+    description: "Miền Bắc · Nữ · Tự nhiên, ấm áp",
+    preview_url: null,
+    is_default: true,
+  },
+  {
+    voice_id: "local_north_ngoc_linh",
+    name: "Cô Ngọc Linh",
+    provider: "local",
+    region: "north",
+    region_label: "Miền Bắc",
+    model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+    category: "local_neural",
+    gender: "female",
+    accent: "Miền Bắc",
+    use_case: "storytelling",
+    description: "Miền Bắc · Nữ · Kể chuyện dịu dàng",
+    preview_url: null,
+    is_default: false,
+  },
+  {
+    voice_id: "local_north_thien_minh",
+    name: "Thầy Thiện Minh",
+    provider: "local",
+    region: "north",
+    region_label: "Miền Bắc",
+    model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+    category: "local_neural",
+    gender: "male",
+    accent: "Miền Bắc",
+    use_case: "storytelling",
+    description: "Miền Bắc · Nam · Kể chuyện truyền cảm",
+    preview_url: null,
+    is_default: false,
+  },
+  {
+    voice_id: "local_central_ngoc_tran",
+    name: "Cô Ngọc Trân",
+    provider: "local",
+    region: "central",
+    region_label: "Miền Trung",
+    model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+    category: "local_neural",
+    gender: "female",
+    accent: "Miền Trung",
+    use_case: "reading_coach",
+    description: "Miền Trung · Nữ · Tự nhiên, dịu dàng",
+    preview_url: null,
+    is_default: false,
+  },
+  {
+    voice_id: "local_central_quang_son",
+    name: "Thầy Quang Sơn",
+    provider: "local",
+    region: "central",
+    region_label: "Miền Trung",
+    model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+    category: "local_neural",
+    gender: "male",
+    accent: "Miền Trung",
+    use_case: "reading_coach",
+    description: "Miền Trung · Nam · Tự nhiên, rõ chữ",
+    preview_url: null,
+    is_default: false,
+  },
+  {
+    voice_id: "local_south_thuc_doan",
+    name: "Cô Thục Đoan",
+    provider: "local",
+    region: "south",
+    region_label: "Miền Nam",
+    model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+    category: "local_neural",
+    gender: "female",
+    accent: "Miền Nam",
+    use_case: "storytelling",
+    description: "Miền Nam · Nữ · Kể chuyện ấm áp",
+    preview_url: null,
+    is_default: false,
+  },
+  {
+    voice_id: "local_south_my_duyen",
+    name: "Cô Mỹ Duyên",
+    provider: "local",
+    region: "south",
+    region_label: "Miền Nam",
+    model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+    category: "local_neural",
+    gender: "female",
+    accent: "Miền Nam",
+    use_case: "storytelling",
+    description: "Miền Nam · Nữ · Đọc truyện thiếu nhi",
+    preview_url: null,
+    is_default: false,
+  },
+  {
+    voice_id: "local_south_thai_son",
+    name: "Thầy Thái Sơn",
+    provider: "local",
+    region: "south",
+    region_label: "Miền Nam",
+    model_version: "vieneu-v3-turbo-onnx-fp32-3.8.5",
+    category: "local_neural",
+    gender: "male",
+    accent: "Miền Nam",
+    use_case: "storytelling",
+    description: "Miền Nam · Nam · Kể chuyện rõ ràng",
+    preview_url: null,
+    is_default: false,
+  },
+] as const;
 
 export const ids = {
   parent: "11111111-1111-4111-8111-111111111111",
@@ -89,6 +233,9 @@ export interface BrowserApiState {
   } | null;
   draftCreateSourceRevisionId: string | null;
   aiCorrectionText: string | null;
+  workflowRequest: Record<string, unknown> | null;
+  candidateRequest: Record<string, unknown> | null;
+  safetyDecisionRequest: Record<string, unknown> | null;
   draftSaveRequest: Record<string, unknown> | null;
   verifyRequest: Record<string, unknown> | null;
 }
@@ -157,14 +304,29 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
     createdBook: null,
     draftCreateSourceRevisionId: null,
     aiCorrectionText: null,
+    workflowRequest: null,
+    candidateRequest: null,
+    safetyDecisionRequest: null,
     draftSaveRequest: null,
     verifyRequest: null,
   };
   await seedBrowserSession(page);
+  const childState: {
+    id: string;
+    parent_id: string;
+    alias: string;
+    grade: number;
+    settings: Record<string, unknown>;
+    created_at: string;
+  } = {
+    ...child,
+    settings: { ...child.settings },
+  };
   const headers = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
-    "access-control-allow-headers": "authorization,content-type,accept",
-    "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+    "access-control-allow-headers":
+      "authorization,content-type,accept,x-voice-policy-mode,x-allow-google-stt-fallback,x-allow-google-tts-fallback,x-voice-region,x-voice-session-id,x-voice-page-id,x-voice-turn-id,x-voice-lock-update",
+    "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
   };
   async function respond(route: Route, json: unknown, status = 200) {
     await route.fulfill({
@@ -204,10 +366,90 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
       verified_by: verified ? ids.parent : null,
     };
   }
+  let latestWorkflow: Record<string, unknown> | null = null;
+  function makeReadyWorkflow() {
+    const proofreadHash = "b".repeat(64);
+    return {
+      workflow_id: "99999999-9999-4999-8999-999999999999",
+      page_id: ids.page,
+      book_id: ids.book,
+      page_revision_id: ids.draftRevision,
+      status: "READY_FOR_ADMIN_REVIEW",
+      stage: "READY_FOR_ADMIN_REVIEW",
+      progress: { completed_chunks: 1, total_chunks: 1 },
+      attempts: 1,
+      error_code: null,
+      original_ocr_hash: "a".repeat(64),
+      admin_input_hash: "a".repeat(64),
+      proofread_text: "Văn bản đã sửa",
+      proofread_output_hash: proofreadHash,
+      corrections: [],
+      uncertain_word_indices: [],
+      proofread_metadata: {},
+      safety_metadata: {},
+      candidate_history: [],
+      safety_history: [],
+      review_history: [],
+      candidate_text: "Văn bản đã sửa",
+      candidate_hash: proofreadHash,
+      candidate_version: 0,
+      safety_input_hash: proofreadHash,
+      hash_match: true,
+      suitability: "SUITABLE",
+      safety_status: "PROVISIONAL",
+      findings: [],
+      provider_events: [],
+      ocr_approved_at: null,
+      final_approved_text_hash: null,
+      created_at: timestamp,
+      updated_at: timestamp,
+    };
+  }
+  const difficultPracticeAttempts: Record<string, unknown>[] = [];
+  const difficultWordState: {
+    normalized_word: string;
+    display_text: string;
+    practice_status?: string;
+    practice_attempts_count?: number;
+    practice_correct_count?: number;
+    consecutive_correct_count?: number;
+    last_practiced_at?: string | null;
+    last_practice_status?: string | null;
+    [key: string]: unknown;
+  } = { ...word };
   await page.context().route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin === "http://127.0.0.1:3106") return route.continue();
+    if (url.origin === PLAYWRIGHT_ORIGIN) return route.continue();
+    if (
+      url.hostname === "example.supabase.co" &&
+      url.pathname === "/auth/v1/user"
+    ) {
+      if (request.method() === "OPTIONS")
+        return route.fulfill({
+          status: 204,
+          headers: { ...headers, "access-control-allow-credentials": "true" },
+        });
+      if (request.method() === "GET")
+        return route.fulfill({
+          status: 200,
+          headers: {
+            ...headers,
+            "access-control-allow-credentials": "true",
+          },
+          contentType: "application/json",
+          body: JSON.stringify({
+            id: ids.parent,
+            aud: "authenticated",
+            role: "authenticated",
+            email: "parent@example.test",
+            app_metadata: { provider: "email", providers: ["email"] },
+            user_metadata: { display_name: "Ba mẹ API" },
+            created_at: timestamp,
+            updated_at: timestamp,
+          }),
+        });
+    }
     // Every other origin is intercepted: no real network calls can escape.
     if (url.origin !== "http://127.0.0.1:8000") {
       state.unexpected.push(`external:${url.hostname}`);
@@ -287,6 +529,64 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
       );
     }
     if (
+      request.method() === "POST" &&
+      path === `/books/admin/pages/${ids.page}/ai-workflows`
+    ) {
+      state.workflowRequest = request.postDataJSON() as Record<string, unknown>;
+      if (
+        state.workflowRequest.page_revision_id !== ids.draftRevision ||
+        state.workflowRequest.draft_text !== "Văn bản đã lưu"
+      )
+        return respond(route, { detail: "Invalid workflow snapshot" }, 409);
+      latestWorkflow = makeReadyWorkflow();
+      return respond(route, latestWorkflow, 202);
+    }
+    if (
+      request.method() === "PATCH" &&
+      path ===
+        `/books/admin/pages/${ids.page}/ai-workflows/99999999-9999-4999-8999-999999999999/candidate`
+    ) {
+      state.candidateRequest = request.postDataJSON() as Record<
+        string,
+        unknown
+      >;
+      const candidateText = state.candidateRequest.candidate_text;
+      if (!latestWorkflow || candidateText !== "Văn bản đã sửa")
+        return respond(route, { detail: "Invalid candidate" }, 409);
+      latestWorkflow = {
+        ...latestWorkflow,
+        candidate_text: candidateText,
+        candidate_hash: "c".repeat(64),
+        candidate_version: 1,
+        safety_input_hash: "c".repeat(64),
+        hash_match: true,
+      };
+      return respond(route, latestWorkflow);
+    }
+    if (
+      request.method() === "POST" &&
+      path ===
+        `/books/admin/pages/${ids.page}/ai-workflows/99999999-9999-4999-8999-999999999999/safety-decision`
+    ) {
+      state.safetyDecisionRequest = request.postDataJSON() as Record<
+        string,
+        unknown
+      >;
+      if (
+        !latestWorkflow ||
+        state.safetyDecisionRequest.expected_candidate_hash !==
+          latestWorkflow.candidate_hash
+      )
+        return respond(route, { detail: "Stale candidate hash" }, 409);
+      latestWorkflow = {
+        ...latestWorkflow,
+        safety_status: state.safetyDecisionRequest.confirmed
+          ? "CONFIRMED"
+          : "PROVISIONAL",
+      };
+      return respond(route, latestWorkflow);
+    }
+    if (
       request.method() === "PUT" &&
       path ===
         `/books/admin/pages/${ids.page}/revisions/${ids.draftRevision}/draft`
@@ -308,6 +608,15 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
         return respond(route, { detail: "Invalid draft revision" }, 409);
       return respond(route, draftDetail());
     }
+    const latestWorkflowPath = `/books/admin/pages/${ids.page}/revisions/${ids.draftRevision}/ai-workflows/latest`;
+    if (request.method() === "GET" && path === latestWorkflowPath)
+      return respond(route, latestWorkflow);
+    if (
+      request.method() === "GET" &&
+      path ===
+        `/books/admin/pages/${ids.page}/revisions/${ids.revision}/ai-workflows/latest`
+    )
+      return respond(route, null);
     // The AI progress card is a separate feature with its own tests; here it
     // only needs to settle quietly ("not enough data" -> no AI call is made).
     const assessmentChild =
@@ -372,6 +681,127 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
         ai_cached: false,
       });
     }
+    if (request.method() === "POST" && path === "/voice/phonics/analyze") {
+      const body = (request.postDataJSON() ?? {}) as { text?: string };
+      const text = body.text ?? "";
+      return respond(route, {
+        supported: false,
+        source: "none",
+        raw_text: text,
+        clean_phrase: text,
+        syllables: [],
+        focus_syllable_index: 0,
+        focus_syllable: "",
+        steps: [],
+        message: "Chưa có mẫu đánh vần",
+        can_play_whole_word: true,
+      });
+    }
+    if (path === "/voice/text-to-speech/phonics")
+      return fulfillPhonicsFixture(route, headers);
+    if (request.method() === "POST" && path === "/voice/text-to-speech") {
+      const bytes = 3200;
+      const audio = Buffer.alloc(44 + bytes);
+      audio.write("RIFF");
+      audio.writeUInt32LE(36 + bytes, 4);
+      audio.write("WAVE", 8);
+      audio.write("fmt ", 12);
+      audio.writeUInt32LE(16, 16);
+      audio.writeUInt16LE(1, 20);
+      audio.writeUInt16LE(1, 22);
+      audio.writeUInt32LE(16_000, 24);
+      audio.writeUInt32LE(32_000, 28);
+      audio.writeUInt16LE(2, 32);
+      audio.writeUInt16LE(16, 34);
+      audio.write("data", 36);
+      audio.writeUInt32LE(bytes, 40);
+      return route.fulfill({
+        status: 200,
+        headers: { ...headers, "content-type": "audio/wav" },
+        body: audio,
+      });
+    }
+    const voicePrefsMatch =
+      request.method() === "PATCH"
+        ? /^\/(?:profiles\/)?children\/([^/]+)\/voice-preferences$/.exec(path)
+        : null;
+    if (voicePrefsMatch) {
+      expect(request.headers().authorization).toMatch(/^Bearer /);
+      const targetChildId = decodeURIComponent(voicePrefsMatch[1]);
+      if (targetChildId !== ids.child) return respond(route, {}, 404);
+      const body = (request.postDataJSON() ?? {}) as Record<string, unknown>;
+      childState.settings = {
+        ...childState.settings,
+        voice_preferences: {
+          voice_id:
+            typeof body.voice_id === "string"
+              ? body.voice_id
+              : "local_north_truc_ly",
+          gender: body.gender === "male" ? "male" : "female",
+          region:
+            body.region === "central" || body.region === "south"
+              ? body.region
+              : "north",
+          speed:
+            typeof body.speed === "number" && Number.isFinite(body.speed)
+              ? body.speed
+              : 1.0,
+          updated_at:
+            typeof body.updated_at === "number" &&
+            Number.isFinite(body.updated_at)
+              ? body.updated_at
+              : Date.now(),
+        },
+      };
+      return respond(route, childState);
+    }
+    if (request.method() === "PUT" && path === "/voice/session-lock") {
+      expect(request.headers().authorization).toMatch(/^Bearer /);
+      const body = (request.postDataJSON() ?? {}) as {
+        session_id?: string;
+        voice_id?: string;
+      };
+      const voiceId =
+        typeof body.voice_id === "string" && body.voice_id.trim()
+          ? body.voice_id.trim()
+          : "local_north_truc_ly";
+      return respond(route, {
+        session_id:
+          typeof body.session_id === "string" ? body.session_id : ids.session,
+        voice_id: voiceId,
+        provider: voiceId.startsWith("google_") ? "google" : "local",
+        locked: true,
+      });
+    }
+    if (
+      request.method() === "POST" &&
+      /^\/dialect\/children\/[^/]+\/evaluate-alignment$/.test(path)
+    ) {
+      expect(request.headers().authorization).toMatch(/^Bearer /);
+      const body = (request.postDataJSON() ?? {}) as {
+        phonetic_profile_override?: string;
+        reference_text?: string;
+      };
+      const profile =
+        body.phonetic_profile_override === "NORTH_TOLERANT" ||
+        body.phonetic_profile_override === "CENTRAL_TOLERANT" ||
+        body.phonetic_profile_override === "SOUTH_TOLERANT"
+          ? body.phonetic_profile_override
+          : "STRICT_SGK";
+      const words =
+        typeof body.reference_text === "string"
+          ? body.reference_text.trim().split(/\s+/u).filter(Boolean)
+          : [];
+      return respond(route, {
+        phonetic_profile: profile,
+        strict_sgk_accuracy: 1,
+        regional_tolerant_accuracy: 1,
+        total_reference_words: words.length,
+        regional_variant_matches: [],
+        true_error_words: [],
+        visibility: "PARENT_PRIVATE",
+      });
+    }
     if (request.method() !== "GET") {
       state.unexpected.push(`write:${request.method()}:${url.pathname}`);
       return respond(route, { detail: "Test forbids writes" }, 405);
@@ -383,26 +813,92 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
         contentType: "image/svg+xml",
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000"><rect width="800" height="1000" fill="#fff9e8"/><text x="100" y="220" font-size="38">Stored page - test fixture</text></svg>',
       });
+    if (path === "/health")
+      return respond(route, {
+        status: "ok",
+        ocr_mode: "remote_worker",
+        ocr: { mode: "remote_worker", ready: true, workers: [], queue: {} },
+      });
     expect(request.headers().authorization).toMatch(/^Bearer /);
     if (
       path === "/reading-management/collections" ||
       path === "/reading-management/goals" ||
+      path === "/reading-management/plans" ||
       path === "/reading-management/reminders" ||
       path === "/reading-management/reminders/due"
     )
       return respond(route, []);
+    if (path === "/reading-presence/settings")
+      return respond(route, { email_enabled: false, updated_at: timestamp });
+    if (path.startsWith("/reading-presence/"))
+      return respond(route, { ok: true, cancelled: 0 });
+    if (path === "/profiles/dashboard-summary")
+      return respond(route, {
+        profile: {
+          id: ids.parent,
+          role: "parent",
+          display_name: "Ba mẹ API",
+          created_at: timestamp,
+          email: "parent@example.test",
+          contact_phone: "+84900000000",
+          email_verified: true,
+          contact_info_status: "available",
+          avatar_url: null,
+          children: state.emptyChildren ? [] : [childState],
+        },
+        children: state.emptyChildren ? [] : [childState],
+        latest_sessions_by_child: {},
+      });
     if (path === "/profiles/me")
       return respond(route, {
         id: ids.parent,
         role: "parent",
         display_name: "Ba mẹ API",
         created_at: timestamp,
+        email: "parent@example.test",
+        contact_phone: "+84900000000",
+        email_verified: true,
+        contact_info_status: "available",
+        children: state.emptyChildren ? [] : [childState],
       });
+    if (path === "/parent-notifications/preferences")
+      return respond(route, {
+        weekly_digest_enabled: true,
+        inactivity_alert_enabled: true,
+        inactivity_days: 5,
+        milestone_enabled: true,
+        digest_weekday: 6,
+        timezone: "Asia/Ho_Chi_Minh",
+        quiet_hours_start: 21,
+        quiet_hours_end: 7,
+        max_emails_per_week: 4,
+        delivery_configured: true,
+        delivery_provider: "resend",
+        updated_at: timestamp,
+      });
+    if (path === "/parent-notifications/history") return respond(route, []);
     if (path === "/profiles/children")
-      return respond(route, state.emptyChildren ? [] : [child]);
+      return respond(route, state.emptyChildren ? [] : [childState]);
     if (path === `/profiles/children/${ids.child}`)
-      return respond(route, child);
+      return respond(route, childState);
     if (path.startsWith("/profiles/children/")) return respond(route, {}, 404);
+    if (path === "/profiles/admin/parents")
+      return respond(route, {
+        items: [],
+        total: 0,
+        limit: Number(url.searchParams.get("limit") ?? 10),
+        offset: Number(url.searchParams.get("offset") ?? 0),
+      });
+    if (path === `/profiles/admin/parents/${ids.parent}`)
+      return respond(route, {
+        id: ids.parent,
+        display_name: "Ba mẹ API",
+        email: "parent@example.test",
+        phone: null,
+        created_at: timestamp,
+        children: [childState],
+        contact_info_status: "not_configured",
+      });
     if (path === "/books/catalog") {
       if (state.catalogStatus !== 200)
         return respond(
@@ -424,8 +920,26 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
       );
     }
     if (path === `/books/catalog/${ids.book}`) return respond(route, book);
-    if (path === `/books/catalog/${ids.book}/preview`)
-      return respond(route, [], state.previewStatus);
+    if (path === `/books/catalog/${ids.book}/preview`) {
+      if (state.previewStatus !== 200)
+        return respond(route, [], state.previewStatus);
+      return respond(route, [
+        {
+          page_id: ids.page,
+          page_number: 1,
+          lifecycle_status: "ACTIVE",
+          current_verified_revision_id: ids.revision,
+          preview_url: "http://127.0.0.1:8000/test-page.svg",
+        },
+      ]);
+    }
+    if (path === "/books/reports/mine")
+      return respond(route, {
+        items: [],
+        total: 0,
+        limit: Number(url.searchParams.get("limit") ?? 20),
+        offset: Number(url.searchParams.get("offset") ?? 0),
+      });
     if (path.startsWith("/books/catalog/")) return respond(route, {}, 404);
     if (path === "/reading/history")
       return respond(
@@ -523,8 +1037,115 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
         },
         state.reportStatus,
       );
+    if (
+      path.startsWith(`/system/difficult-words/${ids.child}/practice/history`)
+    ) {
+      if (state.reportStatus !== 200)
+        return respond(route, {}, state.reportStatus);
+      return respond(route, {
+        storage_ready: true,
+        items: difficultPracticeAttempts,
+      });
+    }
+    if (
+      path === `/system/difficult-words/${ids.child}/practice/evaluate` &&
+      request.method() === "POST"
+    ) {
+      if (state.reportStatus !== 200)
+        return respond(route, {}, state.reportStatus);
+      const attemptId = `99999999-9999-4999-8999-${String(difficultPracticeAttempts.length + 1).padStart(12, "0")}`;
+      const attempt = {
+        attempt_id: attemptId,
+        child_id: ids.child,
+        normalized_word: difficultWordState.normalized_word,
+        display_text: difficultWordState.display_text,
+        attempt_number: difficultPracticeAttempts.length + 1,
+        state: "COMPLETED",
+        assessment_status: "CORRECT",
+        recognition_source: "SERVER_STT",
+        spoken_transcript: difficultWordState.display_text,
+        confidence: null,
+        audio_duration_ms: 820,
+        assessment_version: 1,
+        evidence_word_ids: [ids.revision],
+        persistence_backend: "READING_EVENT",
+        resolved_in_session: true,
+        started_at: timestamp,
+        completed_at: timestamp,
+        feedback_message: "Chính xác rồi! Con giỏi lắm!",
+        word_progress: {
+          normalized_word: difficultWordState.normalized_word,
+          practice_status: "COMPLETED",
+          practice_attempts_count: 1,
+          practice_correct_count: 1,
+          practice_incorrect_count: 0,
+          practice_uncertain_count: 0,
+          consecutive_correct_count: 1,
+          required_consecutive_correct: 1,
+          last_practiced_at: timestamp,
+          last_practice_status: "CORRECT",
+        },
+        next_recommended_word: null,
+        evidence_count_unchanged: true,
+      };
+      difficultWordState.practice_status = "COMPLETED";
+      difficultWordState.practice_attempts_count = 1;
+      difficultWordState.practice_correct_count = 1;
+      difficultWordState.consecutive_correct_count = 1;
+      difficultWordState.last_practiced_at = timestamp;
+      difficultWordState.last_practice_status = "CORRECT";
+      difficultPracticeAttempts.unshift(attempt);
+      return respond(route, attempt);
+    }
+    if (
+      path === `/system/difficult-words/${ids.child}/practice/start` &&
+      request.method() === "POST"
+    ) {
+      if (state.reportStatus !== 200)
+        return respond(route, {}, state.reportStatus);
+      const body = route.request().postDataJSON() as {
+        normalized_word: string;
+        display_text?: string;
+        evidence_word_ids?: string[];
+      };
+      const attemptId = `99999999-9999-4999-8999-${String(difficultPracticeAttempts.length + 1).padStart(12, "0")}`;
+      const attempt = {
+        attempt_id: attemptId,
+        child_id: ids.child,
+        normalized_word: body.normalized_word,
+        display_text: body.display_text ?? body.normalized_word,
+        attempt_number: difficultPracticeAttempts.length + 1,
+        state: "STARTED",
+        assessment_status: null,
+        recognition_source: null,
+        spoken_transcript: null,
+        confidence: null,
+        audio_duration_ms: null,
+        assessment_version: 1,
+        evidence_word_ids: body.evidence_word_ids ?? [ids.revision],
+        started_at: timestamp,
+        completed_at: null,
+        feedback_message: null,
+        word_progress: {
+          normalized_word: body.normalized_word,
+          practice_status: "IN_PROGRESS",
+          practice_attempts_count: difficultPracticeAttempts.length,
+          practice_correct_count: difficultPracticeAttempts.length,
+          practice_incorrect_count: 0,
+          practice_uncertain_count: 0,
+          consecutive_correct_count: difficultPracticeAttempts.length,
+          required_consecutive_correct: 2,
+          last_practiced_at: null,
+          last_practice_status: null,
+        },
+        next_recommended_word: null,
+        evidence_count_unchanged: true,
+      };
+      difficultPracticeAttempts.unshift(attempt);
+      return respond(route, attempt);
+    }
     if (path.startsWith("/system/difficult-words/"))
-      return respond(route, [word], state.reportStatus);
+      return respond(route, [difficultWordState], state.reportStatus);
     if (path === "/books/admin/catalog")
       return respond(
         route,
@@ -539,6 +1160,47 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
           }),
         ),
       );
+    if (path === "/books/admin/metadata-quality")
+      return respond(route, {
+        summary: {
+          total_books: 0,
+          books_with_issues: 0,
+          missing_title: 0,
+          missing_author: 0,
+          invalid_grade_range: 0,
+          possible_duplicate_groups: 0,
+          books_in_duplicate_groups: 0,
+          checked_at: timestamp,
+        },
+        items: [],
+        total: 0,
+        limit: Number(url.searchParams.get("limit") ?? 10),
+        offset: Number(url.searchParams.get("offset") ?? 0),
+      });
+    if (path === "/books/admin/quality/reports")
+      return respond(route, {
+        items: [],
+        total: 0,
+        summary: {},
+        limit: Number(url.searchParams.get("limit") ?? 10),
+        offset: Number(url.searchParams.get("offset") ?? 0),
+      });
+    if (path === "/books/admin/quality/books")
+      return respond(route, {
+        items: [],
+        total: 0,
+        limit: Number(url.searchParams.get("limit") ?? 10),
+        offset: Number(url.searchParams.get("offset") ?? 0),
+      });
+    if (path === "/books/admin/viread-training/overview")
+      return respond(route, {
+        outbox: [],
+        samples: [],
+        jobs: [],
+        runs: [],
+        benchmarks: [],
+        active_model: null,
+      });
     if (
       state.createdBook &&
       path === `/books/admin/catalog/${state.createdBook.id}`
@@ -549,8 +1211,20 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
       path === `/books/admin/catalog/${state.createdBook.id}/pages`
     )
       return respond(route, []);
+    if (
+      state.createdBook &&
+      path === `/books/admin/catalog/${state.createdBook.id}/ocr-jobs`
+    )
+      return respond(route, []);
     if (path === `/books/admin/catalog/${ids.book}`)
       return respond(route, book);
+    if (path === `/books/admin/catalog/${ids.book}/ocr-jobs`)
+      return respond(route, []);
+    if (
+      path === "/reading/scan-page-ocr/jobs" &&
+      route.request().method() === "GET"
+    )
+      return respond(route, { worker_online: true, jobs: [] });
     if (path === `/books/admin/catalog/${ids.book}/pages`)
       return respond(
         route,
@@ -560,6 +1234,9 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
     if (path === `/books/admin/pages/${ids.page}/image`)
       return respond(route, {
         page_id: ids.page,
+        page_revision_id:
+          new URL(route.request().url()).searchParams.get("revision_id") ??
+          ids.revision,
         page_number: 2,
         preview_url: "http://127.0.0.1:8000/test-page.svg",
         width: 800,
@@ -619,6 +1296,23 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
         verified_by: null,
       });
     }
+    if (
+      request.method() === "GET" &&
+      path === "/karaoke/admin/processing-capabilities"
+    )
+      return respond(route, {
+        enabled: false,
+        configured: false,
+        supported_modes: [],
+        unavailable_reason: "DISABLED",
+        limits: {
+          max_audio_bytes: 20971520,
+          max_duration_ms: 300000,
+          max_lyric_lines: 300,
+          max_lyric_characters: 50000,
+        },
+        queue_warning_after_seconds: 150,
+      } satisfies ProcessingCapabilities);
     if (path === "/system/admin/audit-logs")
       return respond(route, {
         items: [
@@ -649,6 +1343,250 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
           },
         ],
       });
+    if (request.method() === "GET" && path === "/voice/status")
+      return respond(route, readyVoiceStatus("Binh"));
+    if (request.method() === "GET" && path === "/voice/voices")
+      return respond(route, {
+        default_voice_id: "local_north_truc_ly",
+        local_worker_ready: true,
+        google_tts_available: false,
+        voices: FIXTURE_LOCAL_VOICES,
+      });
+    if (
+      request.method() === "GET" &&
+      (path === "/studio/tasks" ||
+        path === "/studio/parent/tasks" ||
+        path === "/studio/admin/tasks")
+    ) {
+      const portal =
+        path === "/studio/admin/tasks" ||
+        url.searchParams.get("portal") === "admin"
+          ? "admin"
+          : "parent";
+      return respond(route, {
+        actor_id: ids.parent,
+        actor_role: portal,
+        portal,
+        active_count: 0,
+        waiting_review_count: 0,
+        failed_count: 0,
+        completed_count: 0,
+        worker_online: true,
+        recommended_poll_ms: null,
+        tasks: [],
+      });
+    }
+    if (
+      request.method() === "GET" &&
+      /^\/studio\/books\/[^/]+\/assets$/.test(path)
+    )
+      return respond(route, {
+        book_id: ids.book,
+        title: book.title,
+        author: book.author,
+        min_grade: book.min_grade,
+        max_grade: book.max_grade,
+        visibility_scope: "CATALOG",
+        active_cover: null,
+        effective_cover_source: "METADATA_RENDER",
+        metadata_fallback: {
+          palette_id: "sky-blue",
+          primary_color: "#1D4ED8",
+          secondary_color: "#DBEAFE",
+          accent_color: "#F59E0B",
+          motif: "storybook",
+          title: book.title,
+          author: book.author,
+          grade_label: `Lớp ${book.min_grade}–${book.max_grade}`,
+          source_type: "METADATA_RENDER",
+        },
+        style_bible: null,
+        page_illustrations: [],
+        ai_image_provider_available: false,
+        ai_image_provider_name: null,
+        ai_image_provider_message_vi:
+          "Chưa cấu hình nhà cung cấp tạo ảnh AI miễn phí.",
+        v2_storage_degraded: false,
+      });
+    const recMatch =
+      request.method() === "GET"
+        ? /^\/learning\/children\/([^/]+)\/recommendations$/.exec(path)
+        : null;
+    if (recMatch) {
+      const targetChildId = decodeURIComponent(recMatch[1]);
+      return respond(route, {
+        child_id: targetChildId,
+        child_alias: child.alias,
+        child_grade: child.grade,
+        mascot_greeting_vi: `Chào ${child.alias}! Hôm nay cùng vui học nhé!`,
+        natural_break_reminder_vi:
+          "Mỗi phiên chơi khoảng 10–15 phút là vừa đẹp để mắt bé luôn khỏe mạnh.",
+        today_activities_count: 1,
+        focus_difficult_words: [word.display_text],
+        primary_recommendation: {
+          game_key: "KARAOKE",
+          zone_title_vi: "Sân khấu âm nhạc",
+          game_title_vi: "Hát vui cùng bé",
+          reason_vi: "Cùng bé luyện nhịp điệu và câu hát rõ lời.",
+          suggested_mode: "FULL_SONG",
+          suggested_difficulty: 1,
+          target_words: [word.display_text],
+          href: "/karaoke",
+          priority: 1,
+        },
+        recommendations: [
+          {
+            game_key: "KARAOKE",
+            zone_title_vi: "Sân khấu âm nhạc",
+            game_title_vi: "Hát vui cùng bé",
+            reason_vi: "Cùng bé luyện nhịp điệu và câu hát rõ lời.",
+            suggested_mode: "FULL_SONG",
+            suggested_difficulty: 1,
+            target_words: [word.display_text],
+            href: "/karaoke",
+            priority: 1,
+          },
+        ],
+      });
+    }
+    const analyticsMatch =
+      request.method() === "GET"
+        ? /^\/learning\/children\/([^/]+)\/parent-analytics$/.exec(path)
+        : null;
+    if (analyticsMatch) {
+      const targetChildId = decodeURIComponent(analyticsMatch[1]);
+      const windowDays =
+        Number(url.searchParams.get("window_days") ?? "30") || 30;
+      return respond(route, {
+        child_id: targetChildId,
+        child_alias: child.alias,
+        child_grade: child.grade,
+        window_days: windowDays,
+        is_diagnostic: false,
+        disclaimer_vi:
+          "Báo cáo này tổng hợp hoạt động Học mà Chơi để hỗ trợ luyện đọc tại nhà, không phải đánh giá hay chẩn đoán y khoa.",
+        observed_skills_count: 0,
+        estimated_skills_count: 0,
+        unknown_skills_count: 0,
+        skills: [],
+        practiced_difficult_words: [],
+        module_activities: [],
+        karaoke_weak_segments: [],
+        home_support_tips_vi: [],
+        generated_at: timestamp,
+      });
+    }
+    const vocabNotebookMatch =
+      request.method() === "GET"
+        ? /^\/vocabulary\/children\/([^/]+)\/notebook$/.exec(path)
+        : null;
+    if (vocabNotebookMatch) {
+      return respond(route, {
+        child_id: decodeURIComponent(vocabNotebookMatch[1]),
+        total: 0,
+        items: [],
+        storytelling_words: [],
+      });
+    }
+    const dialectProfileMatch =
+      request.method() === "GET"
+        ? /^\/dialect\/children\/([^/]+)\/profile$/.exec(path)
+        : null;
+    if (dialectProfileMatch) {
+      return respond(route, {
+        child_id: decodeURIComponent(dialectProfileMatch[1]),
+        phonetic_profile: "STRICT_SGK",
+        visibility: "PARENT_PRIVATE",
+      });
+    }
+    const phonemeGardenMatch =
+      request.method() === "GET"
+        ? /^\/phoneme-garden\/children\/([^/]+)\/summary$/.exec(path)
+        : null;
+    if (phonemeGardenMatch) {
+      const targetChildId = decodeURIComponent(phonemeGardenMatch[1]);
+      const bedSpecs = [
+        ["l_n", "Âm đầu l / n", "Hoa sen", "lotus"],
+        ["s_x", "Âm đầu s / x", "Hoa mai", "apricot"],
+        ["tr_ch", "Âm đầu tr / ch", "Tre xanh", "bamboo"],
+        ["r_d_gi", "Âm đầu r / d / gi", "Hoa hướng dương", "sunflower"],
+        ["hoi_nga", "Thanh hỏi / ngã", "Hoa cúc", "chrysanthemum"],
+        ["coda_n_ng_t_c", "Âm cuối n / ng / t / c", "Hoa đào", "peach"],
+        [
+          "compound_reduplicative",
+          "Từ ghép & từ láy",
+          "Hoa phượng",
+          "flamboyant",
+        ],
+      ] as const;
+      return respond(route, {
+        visibility: "PARENT_PRIVATE",
+        child_id: targetChildId,
+        child_alias: child.alias,
+        child_grade: child.grade,
+        beds: bedSpecs.map(
+          ([bed_key, phonics_label_vi, plant_name_vi, plant_symbol]) => ({
+            bed_key,
+            phonics_label_vi,
+            plant_name_vi,
+            plant_symbol,
+            stage: "SEED",
+            stage_index: 0,
+            practiced_words_count: 0,
+            mastered_words_count: 0,
+            mastered_words: [],
+            practiced_words: [],
+            next_stage: "SPROUT",
+            words_to_next_stage: 3,
+            encouragement_vi: "Mầm nhỏ đang chờ bé luyện đọc mỗi ngày.",
+          }),
+        ),
+        book_stamps: [],
+        milestone_stamps: [],
+        bloomed_beds_count: 0,
+        total_practiced_words: 0,
+        total_mastered_words: 0,
+        total_completed_books: 0,
+        total_completed_sessions: 0,
+        unlocked_milestone_stamps_count: 0,
+        gentle_message_vi: "Khu vườn âm vần của bé đang lớn dần mỗi ngày.",
+        calm_pedagogy_note_vi:
+          "Mỗi lần đọc lại từ khó là một giọt nước ấm cho khu vườn.",
+      });
+    }
+    if (
+      request.method() === "GET" &&
+      path === "/games/picture-description/catalog"
+    )
+      return respond(route, {
+        samples: [
+          {
+            sample_key: "sunny-garden",
+            title: "Khu vườn đầy nắng",
+            theme: "Thiên nhiên",
+            description: "Chú mèo mướp và chú bướm trong khu vườn đầy nắng.",
+            image_url: "/images/picture-description/sunny-garden.jpg",
+          },
+        ],
+        book_pages: [],
+      });
+    if (
+      request.method() === "GET" &&
+      path === "/games/picture-description/sessions"
+    )
+      return respond(route, []);
+    if (request.method() === "GET" && path === "/games/sentence-shooter/books")
+      return respond(route, [
+        {
+          id: ids.book,
+          name: book.name,
+          title: book.title,
+          author: book.author,
+          min_grade: book.min_grade,
+          max_grade: book.max_grade,
+          available_rounds: 3,
+        },
+      ]);
     state.unexpected.push(`unknown:${path}`);
     return respond(route, {}, 404);
   });

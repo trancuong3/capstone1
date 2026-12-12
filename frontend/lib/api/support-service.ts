@@ -1,11 +1,20 @@
 "use client";
 
-import { createBrowserSupabaseClient } from "@/lib/supabase/client";
-import { getApiBaseUrl } from "@/lib/supabase/config";
+import { z } from "zod";
+
+import { requestApi } from "@/lib/api/api-client";
+import { ServiceError } from "@/lib/api/service-error";
+import { translateRuntime } from "@/lib/i18n/runtime";
 import type {
   SupportFeedbackRequest,
   SupportFeedbackResponse,
 } from "@/types/support";
+
+const supportFeedbackResponseSchema = z.object({
+  accepted: z.literal(true),
+  delivery_status: z.literal("accepted_by_smtp"),
+  detail: z.string(),
+});
 
 export class SupportFeedbackError extends Error {
   constructor(
@@ -19,15 +28,15 @@ export class SupportFeedbackError extends Error {
 
 function safeMessageForStatus(status: number): string {
   if (status === 401) {
-    return "Phiên đăng nhập đã hết hạn. Ba mẹ vui lòng đăng nhập lại.";
+    return translateRuntime("errors.clientRuntime.sessionExpiredParent");
   }
   if (status === 422) {
-    return "Thông tin gửi đi chưa hợp lệ. Ba mẹ vui lòng kiểm tra lại.";
+    return translateRuntime("errors.clientRuntime.supportInvalidPayload");
   }
   if (status === 503) {
-    return "Hệ thống email hỗ trợ đang tạm thời không khả dụng. Ba mẹ có thể thử gửi lại sau.";
+    return translateRuntime("errors.clientRuntime.supportEmailUnavailable");
   }
-  return "Chưa gửi được phản hồi. Ba mẹ vui lòng thử lại sau.";
+  return translateRuntime("errors.clientRuntime.supportSubmitFailed");
 }
 
 export interface SupportService {
@@ -39,58 +48,22 @@ export interface SupportService {
 export function createSupportService(): SupportService {
   return {
     async submitFeedback(request) {
-      const supabase = createBrowserSupabaseClient();
-      const {
-        data: { session },
-        error: sessionError,
-      } = await supabase.auth.getSession();
-
-      if (sessionError || !session?.access_token) {
-        throw new SupportFeedbackError(safeMessageForStatus(401), 401);
-      }
-
-      let response: Response;
       try {
-        response = await fetch(getApiBaseUrl() + "/support/feedback", {
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            Authorization: "Bearer " + session.access_token,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(request),
-          cache: "no-store",
-        });
-      } catch {
-        throw new SupportFeedbackError(safeMessageForStatus(0), 0);
-      }
-
-      if (!response.ok) {
-        throw new SupportFeedbackError(
-          safeMessageForStatus(response.status),
-          response.status,
+        return await requestApi(
+          "/support/feedback",
+          supportFeedbackResponseSchema,
+          undefined,
+          { method: "POST", body: request },
         );
-      }
-
-      let payload: unknown;
-      try {
-        payload = await response.json();
-      } catch {
+      } catch (error) {
+        if (error instanceof ServiceError) {
+          throw new SupportFeedbackError(
+            safeMessageForStatus(error.status),
+            error.status,
+          );
+        }
         throw new SupportFeedbackError(safeMessageForStatus(0), 0);
       }
-
-      if (
-        typeof payload !== "object" ||
-        payload === null ||
-        !("accepted" in payload) ||
-        payload.accepted !== true ||
-        !("delivery_status" in payload) ||
-        payload.delivery_status !== "accepted_by_smtp"
-      ) {
-        throw new SupportFeedbackError(safeMessageForStatus(0), 0);
-      }
-
-      return payload as SupportFeedbackResponse;
     },
   };
 }

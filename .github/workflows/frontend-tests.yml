@@ -4,7 +4,8 @@ on:
   push:
     branches:
       - main
-      - fix/retry-reading-controls
+      - "feature/**"
+      - "fix/**"
   pull_request:
     branches:
       - main
@@ -16,7 +17,7 @@ jobs:
   frontend-checks:
     name: Frontend tests, typecheck, lint and build
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
 
     defaults:
       run:
@@ -26,6 +27,13 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Configure reliable Ubuntu APT sources
+        timeout-minutes: 5
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py' -v
+          sudo python3 -B .github/scripts/configure_ubuntu_apt.py
+
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -33,11 +41,24 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Verify hosting preflight safety (offline; no deployment)
+        run: node --test scripts/verify-hosting-env.test.mjs
+
       - name: Install dependencies
         run: npm ci
 
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+        run: |
+          for mirror_idx in 0 1 2; do
+            if [ "$mirror_idx" -gt 0 ]; then
+              echo "::warning::Retrying Playwright Chromium install with fallback Ubuntu mirror index ${mirror_idx}..."
+              sudo python3 -B ../.github/scripts/configure_ubuntu_apt.py --start-index "$mirror_idx"
+            fi
+            if npx playwright install --with-deps chromium; then
+              exit 0
+            fi
+          done
+          exit 1
 
       - name: Run Admin OCR lifecycle and atomic correction tests
         run: npm test -- tests/admin/admin-ocr-review-screen.test.tsx
@@ -76,6 +97,13 @@ jobs:
           tests/reading/reading-async-cleanup.test.tsx
           test/speech-service.test.ts
 
+      - name: Run phonics device recovery on desktop and mobile
+        run: >-
+          npx playwright test
+          --config=playwright.real-data.config.ts
+          local-voice-and-phonics.pw.ts
+          --grep "completes every spelling step"
+
       - name: ESLint for retry reading changes
         run: >-
           npx eslint
@@ -88,6 +116,17 @@ jobs:
 
       - name: Full frontend TypeScript check
         run: npx tsc --noEmit
+
+      - name: Verify Parent loading and voice settings on desktop and mobile
+        env:
+          PLAYWRIGHT_ROUTE_FILTER: /dashboard,/my-books,/reading-management,/reading,/reports,/entertainment/sentence-shooter
+        run: >-
+          npx playwright test
+          --config=playwright.real-data.config.ts
+          my-books-and-management.pw.ts
+          local-voice-and-phonics.pw.ts
+          tts-upgrade.pw.ts
+          --grep "Parent page loading and concise guidance|Dashboard AI teacher selection|Pure-offline cross-feature|Dashboard AiTeacherVoiceSection"
 
       - name: Run realtime device permission and scanner navigation tests
         run: >-
@@ -129,10 +168,14 @@ jobs:
           "app/admin/(protected)/parents/page.tsx"
           "app/admin/(protected)/parents/[parentId]/page.tsx"
 
-      # Informational until pre-existing whole-repository TypeScript debt is resolved.
-      # Parent CRUD files are gated separately by scoped typecheck, lint and tests above.
-      - name: Informational full-app production build
-        continue-on-error: true
+      # Full-repository checks must block the PR, not be informational only.
+      - name: Check i18n dictionaries and placeholders
+        run: npm run i18n:check
+
+      - name: Required full frontend verification (format, lint, typecheck, unit)
+        run: npm run verify
+
+      - name: Required production build
         env:
           NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: test-publishable-key

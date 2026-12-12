@@ -1,39 +1,48 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import Link from "next/link";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   BellRing,
   BookHeart,
-  CalendarClock,
   CalendarDays,
-  Check,
-  CheckCircle2,
-  Clock3,
-  Heart,
-  ListChecks,
-  Mail,
   RefreshCw,
   Target,
-  Trash2,
 } from "lucide-react";
 
+import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { Button } from "@/components/common/button";
-import { ProfileAvatar } from "@/components/common/profile-avatar";
-import { Skeleton } from "@/components/common/skeleton";
+import { EmptyState } from "@/components/common/empty-state";
+import { SegmentedFilterBar } from "@/components/common/segmented-filter-bar";
 import { StatusMessage } from "@/components/common/status-message";
-import { useBookService } from "@/hooks/use-book-service";
-import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
-import { useReadingManagementService } from "@/hooks/use-reading-management-service";
-import { conflictMessage } from "@/lib/api/reading-management-messages";
+import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { ReadingHubSubNav } from "@/components/reports/reading-hub-subnav";
 import {
-  GoalInsights,
-  PlanInsights,
   TodaySummary,
   isRunningGoal,
   isRunningPlan,
 } from "@/components/reading-management/reading-management-insights";
+import { useAuthRuntime } from "@/hooks/use-auth-runtime";
+import { useBookService } from "@/hooks/use-book-service";
+import { useChildService } from "@/hooks/use-child-service";
+import { useTranslations } from "@/hooks/use-i18n";
+import { useReadingManagementService } from "@/hooks/use-reading-management-service";
+import { conflictMessage } from "@/lib/api/reading-management-messages";
+import {
+  isAndroidNativeReminderAvailable,
+  requestAndroidReminderPermission,
+  syncRemindersToAndroidShell,
+} from "@/lib/reading/native-reminder-bridge";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
+import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
+import type { ChildProfileDTO } from "@/types/child";
 import type {
   BookCollectionType,
   ChildBookCollectionDTO,
@@ -43,87 +52,55 @@ import type {
   ReadingGoalStatus,
   ReadingPlanDTO,
   ReadingPlanStatus,
-  ReadingReminderEmailStatus,
   ReadingReminderDTO,
   ReadingReminderOccurrenceDTO,
 } from "@/types/reading-management";
+import { ReadingCollectionsSection } from "./reading-collections-section";
+import { ReadingGoalsSection } from "./reading-goals-section";
+import { ReadingManagementForms } from "./reading-management-forms";
+import {
+  clock,
+  localToday,
+  type ActiveReadingForm,
+  type ReadingManagementFocus,
+} from "./reading-management-utils";
+import { ReadingPlansSection } from "./reading-plans-section";
+import { ReadingRemindersSection } from "./reading-reminders-section";
 
-const weekdayOptions = [
-  { label: "T2", value: 0 },
-  { label: "T3", value: 1 },
-  { label: "T4", value: 2 },
-  { label: "T5", value: 3 },
-  { label: "T6", value: 4 },
-  { label: "T7", value: 5 },
-  { label: "CN", value: 6 },
-];
-const inputClass =
-  "min-h-12 rounded-control border border-border bg-white px-3 text-label text-ink focus-visible:outline-3 focus-visible:outline-primary";
-const actionClass =
-  "inline-flex min-h-10 items-center justify-center gap-2 rounded-control px-3 py-2 text-label font-bold";
-
-function localToday(timeZone = "Asia/Ho_Chi_Minh"): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const value = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((part) => part.type === type)?.value ?? "";
-  return `${value("year")}-${value("month")}-${value("day")}`;
-}
-function statusText(status: ReadingGoalStatus): string {
-  const labels: Record<ReadingGoalStatus, string> = {
-    ACTIVE: "Đang thực hiện",
-    PAUSED: "Tạm dừng",
-    COMPLETED: "Đã hoàn thành",
-    ENDED: "Đã kết thúc",
-  };
-  return labels[status];
-}
-function planStatusText(status: ReadingPlanStatus): string {
-  const labels: Record<ReadingPlanStatus, string> = {
-    ACTIVE: "Đang theo kế hoạch",
-    PAUSED: "Tạm dừng",
-    COMPLETED: "Đã hoàn thành",
-    ENDED: "Đã kết thúc",
-  };
-  return labels[status];
-}
-function emailStatusText(status: ReadingReminderEmailStatus): string {
-  const labels: Record<ReadingReminderEmailStatus, string> = {
-    NOT_REQUESTED: "Không gửi email",
-    PENDING: "Đang chờ gửi email",
-    SENDING: "Đang gửi email",
-    RETRY: "Sẽ thử gửi lại",
-    SENT: "Đã gửi email",
-    FAILED: "Gửi email chưa thành công",
-  };
-  return labels[status];
-}
-function clock(value: string): string {
-  return value.slice(0, 5);
+interface Props {
+  requestedChildId?: string;
 }
 
-export function ReadingManagementScreen() {
+export function ReadingManagementScreen({ requestedChildId }: Props) {
+  const t = useTranslations("reports");
+  const tCommon = useTranslations("common");
+  const isMobile = useIsMobileViewport();
+  const authRuntime = useAuthRuntime();
+  const appStore = useContext(AppStoreContext);
+  const preferredChildId =
+    requestedChildId ?? appStore?.selectedChildId ?? null;
+  const childService = useChildService();
   const bookService = useBookService();
   const service = useReadingManagementService();
-  const { state: childState, retry: retryChild } = useValidatedSelectedChild();
-  const childId = childState.status === "ready" ? childState.childId : "";
-  const selectedChild = childState.status === "ready" ? childState.child : null;
+
+  const [children, setChildren] = useState<ChildProfileDTO[]>([]);
+  const [childId, setChildId] = useState(preferredChildId ?? "");
   const [goals, setGoals] = useState<ReadingGoalDTO[]>([]);
   const [plans, setPlans] = useState<ReadingPlanDTO[]>([]);
   const [collections, setCollections] = useState<ChildBookCollectionDTO[]>([]);
   const [reminders, setReminders] = useState<ReadingReminderDTO[]>([]);
   const [due, setDue] = useState<ReadingReminderOccurrenceDTO[]>([]);
-  const [books, setBooks] = useState<BookListItemDTO[]>([]);
+  const [books, setBooks] = useState<BookListItemDTO[] | null>([]);
+  const [loadingChildren, setLoadingChildren] = useState(true);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [loadedRequestKey, setLoadedRequestKey] = useState("");
   const [settledRequestKey, setSettledRequestKey] = useState("");
   const [busyKey, setBusyKey] = useState("");
+  const [focus, setFocus] = useState<ReadingManagementFocus>("ALL");
+  const [activeForm, setActiveForm] = useState<ActiveReadingForm>(null);
+
   const [goalMetric, setGoalMetric] = useState<ReadingGoalMetric>("MINUTES");
   const [goalPeriod, setGoalPeriod] = useState<ReadingGoalPeriod>("DAILY");
   const [goalTarget, setGoalTarget] = useState("20");
@@ -131,6 +108,7 @@ export function ReadingManagementScreen() {
   const [goalEnd, setGoalEnd] = useState("");
   const [editingGoalId, setEditingGoalId] = useState("");
   const [editingTarget, setEditingTarget] = useState("20");
+
   const [planTitle, setPlanTitle] = useState("");
   const [planMinutes, setPlanMinutes] = useState("20");
   const [planBookId, setPlanBookId] = useState("");
@@ -139,6 +117,7 @@ export function ReadingManagementScreen() {
   const [planEnd, setPlanEnd] = useState("");
   const [planTimezone, setPlanTimezone] = useState("Asia/Ho_Chi_Minh");
   const [editingPlanId, setEditingPlanId] = useState("");
+
   const [reminderTime, setReminderTime] = useState("19:00");
   const [reminderDays, setReminderDays] = useState<number[]>([
     0, 1, 2, 3, 4, 5, 6,
@@ -147,56 +126,133 @@ export function ReadingManagementScreen() {
   const [reminderEmailEnabled, setReminderEmailEnabled] = useState(false);
   const [editingReminderId, setEditingReminderId] = useState("");
 
+  const [plansPage, setPlansPage] = useState(1);
+  const [goalsPage, setGoalsPage] = useState(1);
+  const [collectionsPage, setCollectionsPage] = useState(1);
+  const [collectionFilter, setCollectionFilter] = useState<
+    "ALL" | BookCollectionType
+  >("ALL");
+  const [remindersPage, setRemindersPage] = useState(1);
+  const [duePage, setDuePage] = useState(1);
+  const requestIdRef = useRef(0);
+
   const currentRequestKey = `${childId}:${reloadKey}`;
+  const hasReadingData =
+    Boolean(childId) && loadedRequestKey.startsWith(`${childId}:`);
   const isReadingDataLoading =
     Boolean(childId) && settledRequestKey !== currentRequestKey;
-  const favorites = collections.filter(
-    (entry) => entry.collection_type === "FAVORITE",
-  );
-  const readingList = collections.filter(
-    (entry) => entry.collection_type === "WANT_TO_READ",
+  const selectedChild = useMemo(
+    () => children.find((child) => child.id === childId) ?? null,
+    [children, childId],
   );
 
   useEffect(() => {
-    if (childState.status !== "ready") {
+    if (selectedChild) {
+      hydrateTeacherVoiceFromChildProfile(selectedChild);
+    }
+  }, [selectedChild]);
+
+  function handleSelectChild(nextChildId: string) {
+    if (nextChildId === childId) return;
+    const nextChild =
+      children.find((candidate) => candidate.id === nextChildId) ?? null;
+    if (nextChild) {
+      hydrateTeacherVoiceFromChildProfile(nextChild, { force: true });
+    }
+    requestIdRef.current += 1;
+    setChildId(nextChildId);
+    setGoals([]);
+    setPlans([]);
+    setCollections([]);
+    setReminders([]);
+    setDue([]);
+    setBooks([]);
+    setFocus("ALL");
+    setActiveForm(null);
+    setEditingGoalId("");
+    setEditingPlanId("");
+    setEditingReminderId("");
+    setError("");
+    setSuccess("");
+    setPlansPage(1);
+    setGoalsPage(1);
+    setCollectionsPage(1);
+    setCollectionFilter("ALL");
+    setRemindersPage(1);
+    setDuePage(1);
+  }
+
+  useEffect(() => {
+    let active = true;
+    childService
+      .list()
+      .then((items) => {
+        if (!active) return;
+        setChildren(items);
+        const requested = preferredChildId
+          ? items.find((child) => child.id === preferredChildId)
+          : undefined;
+        setChildId((current) =>
+          current && items.some((child) => child.id === current)
+            ? current
+            : (requested?.id ?? items[0]?.id ?? ""),
+        );
+      })
+      .catch(() => {
+        if (active) setError(t("readingManagement.loadChildFailed"));
+      })
+      .finally(() => {
+        if (active) setLoadingChildren(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [childService, preferredChildId, t]);
+
+  useEffect(() => {
+    if (!childId) {
       return;
     }
+    const requestId = ++requestIdRef.current;
     const controller = new AbortController();
-    let active = true;
     Promise.all([
       service.listGoals(childId, controller.signal),
       service.listPlans(childId, controller.signal),
       service.listCollections(childId, controller.signal),
       service.listReminders(childId, controller.signal),
-      bookService.list({ grade: selectedChild?.grade }),
+      bookService
+        .list({ grade: selectedChild?.grade, include_private: true })
+        .catch(() => null),
+      service.dueReminders(childId, controller.signal).catch(() => []),
     ])
-      .then(([goalRows, planRows, savedRows, reminderRows, bookRows]) => {
-        if (!active) return;
-        setError("");
-        setGoals(goalRows);
-        setPlans(planRows);
-        setCollections(savedRows);
-        setReminders(reminderRows);
-        setBooks(bookRows);
-        setLoadedRequestKey(currentRequestKey);
-        void service
-          .dueReminders(childId, controller.signal)
-          .then((items) => {
-            if (active) setDue(items);
-          })
-          .catch(() => {});
-      })
+      .then(
+        ([goalRows, planRows, savedRows, reminderRows, bookRows, dueRows]) => {
+          if (controller.signal.aborted || requestId !== requestIdRef.current) {
+            return;
+          }
+          setError("");
+          setGoals(goalRows);
+          setPlans(planRows);
+          setCollections(savedRows);
+          setReminders(reminderRows);
+          setBooks(bookRows);
+          setDue(dueRows);
+          setLoadedRequestKey(currentRequestKey);
+        },
+      )
       .catch(() => {
-        if (active)
-          setError(
-            "Chưa tải được dữ liệu quản lý đọc. Kiểm tra backend và migration Reading Management rồi thử lại.",
-          );
+        if (controller.signal.aborted || requestId !== requestIdRef.current) {
+          return;
+        }
+        setError(t("readingManagement.loadManagementFailed"));
       })
       .finally(() => {
-        if (active) setSettledRequestKey(currentRequestKey);
+        if (!controller.signal.aborted && requestId === requestIdRef.current) {
+          setSettledRequestKey(currentRequestKey);
+        }
       });
     return () => {
-      active = false;
+      requestIdRef.current += 1;
       controller.abort();
     };
   }, [
@@ -206,7 +262,41 @@ export function ReadingManagementScreen() {
     reloadKey,
     selectedChild?.grade,
     service,
-    childState.status,
+    t,
+  ]);
+
+  const parentUserId =
+    authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? "";
+  const selectedChildAlias = selectedChild?.alias ?? "";
+
+  useEffect(() => {
+    if (
+      !parentUserId ||
+      loadedRequestKey !== currentRequestKey ||
+      !isAndroidNativeReminderAvailable()
+    ) {
+      return;
+    }
+    void syncRemindersToAndroidShell({
+      userId: parentUserId,
+      childAlias: selectedChildAlias,
+      reminders,
+      titleText: "ViRead",
+      bodyText: t("readingManagement.androidReminderBody", {
+        alias: selectedChildAlias,
+      }),
+    }).then((ack) => {
+      if (ack?.status === "SYNCED_PERMISSION_NEEDED") {
+        void requestAndroidReminderPermission();
+      }
+    });
+  }, [
+    currentRequestKey,
+    loadedRequestKey,
+    parentUserId,
+    reminders,
+    selectedChildAlias,
+    t,
   ]);
 
   async function runAction(
@@ -221,12 +311,12 @@ export function ReadingManagementScreen() {
     try {
       await operation();
       setSuccess(message);
+      setActiveForm(null);
       setReloadKey((value) => value + 1);
       return true;
     } catch (failure) {
       setError(
-        conflictMessage(failure) ??
-          "Không thực hiện được thao tác. Dữ liệu chưa được xác nhận đã lưu; vui lòng thử lại.",
+        conflictMessage(failure) ?? t("readingManagement.mutationUnconfirmed"),
       );
       return false;
     } finally {
@@ -239,7 +329,7 @@ export function ReadingManagementScreen() {
     if (!childId) return;
     const target = Number(goalTarget);
     if (!Number.isInteger(target) || target <= 0) {
-      setError("Giá trị mục tiêu phải là số nguyên lớn hơn 0.");
+      setError(t("readingManagement.validation.goalPositiveInt"));
       return;
     }
     await runAction(
@@ -254,28 +344,42 @@ export function ReadingManagementScreen() {
           ends_on: goalEnd || null,
           timezone: "Asia/Ho_Chi_Minh",
         }),
-      "Đã lưu mục tiêu đọc.",
+      t("readingManagement.notices.goalSaved"),
     );
   }
 
-  async function transition(goal: ReadingGoalDTO, next: ReadingGoalStatus) {
+  async function transitionGoal(goal: ReadingGoalDTO, next: ReadingGoalStatus) {
     if (
       next === "ENDED" &&
-      !window.confirm(
-        "Kết thúc mục tiêu này? Tiến độ đã ghi nhận vẫn được lưu.",
-      )
-    )
+      !window.confirm(t("readingManagement.notices.goalEndConfirm"))
+    ) {
       return;
+    }
     await runAction(
       "goal-" + goal.id,
       () => service.transitionGoal(goal.id, next),
-      "Đã cập nhật trạng thái mục tiêu.",
+      t("readingManagement.notices.goalStatusUpdated"),
     );
   }
+
+  async function saveEditedGoal(goal: ReadingGoalDTO) {
+    const target = Number(editingTarget);
+    if (!Number.isInteger(target) || target <= 0) {
+      setError(t("readingManagement.validation.targetPositiveInt"));
+      return;
+    }
+    await runAction(
+      "goal-edit-" + goal.id,
+      () => service.updateGoal(goal.id, { target_value: target }),
+      t("readingManagement.notices.goalTargetUpdated"),
+    );
+    setEditingGoalId("");
+  }
+
   async function submitPlan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!childId || planDays.length === 0) {
-      setError("Hãy chọn ít nhất một ngày đọc trong tuần.");
+      setError(t("readingManagement.validation.selectReadingDay"));
       return;
     }
     const targetMinutes = Number(planMinutes);
@@ -284,12 +388,12 @@ export function ReadingManagementScreen() {
       targetMinutes < 5 ||
       targetMinutes > 240
     ) {
-      setError("Thời lượng mỗi buổi phải từ 5 đến 240 phút.");
+      setError(t("readingManagement.validation.minutesRange"));
       return;
     }
     const title = planTitle.trim();
     if (!title) {
-      setError("Hãy đặt tên cho kế hoạch đọc.");
+      setError(t("readingManagement.validation.planNameRequired"));
       return;
     }
     const values = {
@@ -304,7 +408,7 @@ export function ReadingManagementScreen() {
       ? await runAction(
           "plan-edit-" + editingPlanId,
           () => service.updatePlan(editingPlanId, values),
-          "Đã cập nhật kế hoạch đọc.",
+          t("readingManagement.notices.planUpdated"),
         )
       : await runAction(
           "plan-create",
@@ -314,7 +418,7 @@ export function ReadingManagementScreen() {
               starts_on: planStart,
               ...values,
             }),
-          "Đã tạo kế hoạch đọc tuần.",
+          t("readingManagement.notices.planCreated"),
         );
     if (saved) {
       setEditingPlanId("");
@@ -326,19 +430,19 @@ export function ReadingManagementScreen() {
       setPlanEnd("");
     }
   }
+
   async function transitionPlan(plan: ReadingPlanDTO, next: ReadingPlanStatus) {
     if (
       next === "ENDED" &&
-      !window.confirm(
-        "Kết thúc kế hoạch này? Lịch sử tiến độ đã ghi nhận vẫn được lưu.",
-      )
-    )
+      !window.confirm(t("readingManagement.notices.planEndConfirm"))
+    ) {
       return;
+    }
     const messages: Record<ReadingPlanStatus, string> = {
-      ACTIVE: "Đã tiếp tục kế hoạch.",
-      PAUSED: "Đã tạm dừng kế hoạch.",
-      COMPLETED: "Đã hoàn thành kế hoạch.",
-      ENDED: "Đã kết thúc kế hoạch.",
+      ACTIVE: t("readingManagement.notices.planActive"),
+      PAUSED: t("readingManagement.notices.planPaused"),
+      COMPLETED: t("readingManagement.notices.planCompleted"),
+      ENDED: t("readingManagement.notices.planEnded"),
     };
     await runAction(
       "plan-transition-" + plan.id,
@@ -346,19 +450,7 @@ export function ReadingManagementScreen() {
       messages[next],
     );
   }
-  async function saveEditedGoal(goal: ReadingGoalDTO) {
-    const target = Number(editingTarget);
-    if (!Number.isInteger(target) || target <= 0) {
-      setError("Mục tiêu phải là số nguyên lớn hơn 0.");
-      return;
-    }
-    await runAction(
-      "goal-edit-" + goal.id,
-      () => service.updateGoal(goal.id, { target_value: target }),
-      "Đã cập nhật mục tiêu.",
-    );
-    setEditingGoalId("");
-  }
+
   async function toggleCollection(bookId: string, type: BookCollectionType) {
     const existing = collections.find(
       (entry) => entry.book_id === bookId && entry.collection_type === type,
@@ -369,13 +461,16 @@ export function ReadingManagementScreen() {
         if (existing) await service.removeCollection(childId, bookId, type);
         else await service.addCollection(childId, bookId, type);
       },
-      existing ? "Đã gỡ sách khỏi danh sách." : "Đã lưu sách vào danh sách.",
+      existing
+        ? t("readingManagement.notices.bookRemoved")
+        : t("readingManagement.notices.bookSaved"),
     );
   }
+
   async function submitReminder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!childId || reminderDays.length === 0) {
-      setError("Hãy chọn ít nhất một ngày nhắc.");
+      setError(t("readingManagement.validation.selectReminderDay"));
       return;
     }
     const payload = {
@@ -388,7 +483,7 @@ export function ReadingManagementScreen() {
       const saved = await runAction(
         "reminder-edit",
         () => service.updateReminder(editingReminderId, payload),
-        "Đã cập nhật lịch nhắc.",
+        t("readingManagement.notices.reminderUpdated"),
       );
       if (saved) setEditingReminderId("");
     } else {
@@ -400,1072 +495,404 @@ export function ReadingManagementScreen() {
             ...payload,
             is_active: true,
           }),
-        "Đã tạo lịch nhắc.",
+        t("readingManagement.notices.reminderCreated"),
       );
       if (saved) setReminderEmailEnabled(false);
     }
   }
-  if (childState.status === "loading" || childState.status === "redirecting") {
+
+  if (activeForm) {
+    return (
+      <ReadingManagementForms
+        activeForm={activeForm}
+        books={books}
+        busyKey={busyKey}
+        error={error}
+        onBack={() => setActiveForm(null)}
+        editingPlanId={editingPlanId}
+        setEditingPlanId={setEditingPlanId}
+        planTitle={planTitle}
+        setPlanTitle={setPlanTitle}
+        planBookId={planBookId}
+        setPlanBookId={setPlanBookId}
+        planMinutes={planMinutes}
+        setPlanMinutes={setPlanMinutes}
+        planDays={planDays}
+        setPlanDays={setPlanDays}
+        planStart={planStart}
+        setPlanStart={setPlanStart}
+        planEnd={planEnd}
+        setPlanEnd={setPlanEnd}
+        planTimezone={planTimezone}
+        setPlanTimezone={setPlanTimezone}
+        onSubmitPlan={(event) => void submitPlan(event)}
+        goalMetric={goalMetric}
+        setGoalMetric={setGoalMetric}
+        goalPeriod={goalPeriod}
+        setGoalPeriod={setGoalPeriod}
+        goalTarget={goalTarget}
+        setGoalTarget={setGoalTarget}
+        goalStart={goalStart}
+        setGoalStart={setGoalStart}
+        goalEnd={goalEnd}
+        setGoalEnd={setGoalEnd}
+        onSubmitGoal={(event) => void submitGoal(event)}
+        editingReminderId={editingReminderId}
+        setEditingReminderId={setEditingReminderId}
+        reminderTime={reminderTime}
+        setReminderTime={setReminderTime}
+        reminderDays={reminderDays}
+        setReminderDays={setReminderDays}
+        reminderTimezone={reminderTimezone}
+        setReminderTimezone={setReminderTimezone}
+        reminderEmailEnabled={reminderEmailEnabled}
+        setReminderEmailEnabled={setReminderEmailEnabled}
+        onSubmitReminder={(event) => void submitReminder(event)}
+      />
+    );
+  }
+
+  if (loadingChildren) {
     return (
       <section
+        className="mx-auto max-w-[1120px] p-6 text-body text-muted"
         aria-busy="true"
-        className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8"
       >
-        <span className="sr-only" role="status">
-          Đang xác minh hồ sơ đã chọn…
-        </span>
-        <Skeleton className="h-12 w-full max-w-sm rounded-card" />
-        <Skeleton className="h-28 w-full rounded-card" />
+        {t("readingManagement.loadingChild")}
       </section>
     );
   }
 
-  if (childState.status === "error") {
-    return (
-      <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8">
-        <StatusMessage title="Không thể xác minh hồ sơ trẻ" tone="error">
-          Chưa thể xác nhận hồ sơ thuộc tài khoản hiện tại. Ba mẹ vui lòng thử
-          lại.
-        </StatusMessage>
-        <Button
-          className="sm:w-auto sm:self-start"
-          onClick={retryChild}
-          variant="secondary"
-        >
-          <RefreshCw aria-hidden="true" className="size-5" />
-          Thử lại
-        </Button>
-      </section>
-    );
-  }
+  const kpiItems = [
+    {
+      key: "GOALS" as const,
+      label: t("readingManagement.summaryRunningGoals"),
+      value: goals.filter(isRunningGoal).length,
+      icon: <Target className="size-4" />,
+    },
+    {
+      key: "PLANS" as const,
+      label: t("readingManagement.summaryActivePlans"),
+      value: plans.filter(isRunningPlan).length,
+      icon: <CalendarDays className="size-4" />,
+    },
+    {
+      key: "REMINDERS" as const,
+      label: t("readingManagement.summaryEnabledReminders"),
+      value: reminders.filter((reminder) => reminder.is_active).length,
+      icon: <BellRing className="size-4" />,
+    },
+    {
+      key: "COLLECTIONS" as const,
+      label: t("readingManagement.summarySavedBooks"),
+      value: collections.length,
+      icon: <BookHeart className="size-4" />,
+    },
+  ];
+
+  const focusOptions = [
+    { value: "ALL" as const, label: tCommon("taskCenter.filters.all") },
+    { value: "PLANS" as const, label: t("readingManagement.focusPlans") },
+    { value: "GOALS" as const, label: t("readingManagement.focusGoals") },
+    {
+      value: "REMINDERS" as const,
+      label: t("readingManagement.focusReminders"),
+    },
+    {
+      value: "COLLECTIONS" as const,
+      label: t("readingManagement.summarySavedBooks"),
+    },
+  ];
+
+  const plansSection = (
+    <ReadingPlansSection
+      plans={plans}
+      page={plansPage}
+      onPageChange={setPlansPage}
+      busyKey={busyKey}
+      onAddPlan={() => {
+        setEditingPlanId("");
+        setActiveForm("plan");
+      }}
+      onEditPlan={(plan) => {
+        setActiveForm("plan");
+        setEditingPlanId(plan.id);
+        setPlanTitle(plan.title);
+        setPlanBookId(plan.book_id ?? "");
+        setPlanMinutes(String(plan.target_minutes));
+        setPlanDays(plan.weekdays);
+        setPlanStart(plan.starts_on);
+        setPlanEnd(plan.ends_on ?? "");
+        setPlanTimezone(plan.timezone);
+      }}
+      onTransitionPlan={(plan, next) => void transitionPlan(plan, next)}
+    />
+  );
+
+  const goalsSection = (
+    <ReadingGoalsSection
+      goals={goals}
+      page={goalsPage}
+      onPageChange={setGoalsPage}
+      busyKey={busyKey}
+      editingGoalId={editingGoalId}
+      editingTarget={editingTarget}
+      onStartEditGoal={(goal) => {
+        setEditingGoalId(goal.id);
+        setEditingTarget(String(goal.target_value));
+      }}
+      onChangeEditingTarget={setEditingTarget}
+      onSaveEditedGoal={(goal) => void saveEditedGoal(goal)}
+      onCancelEditGoal={() => setEditingGoalId("")}
+      onAddGoal={() => setActiveForm("goal")}
+      onTransitionGoal={(goal, next) => void transitionGoal(goal, next)}
+    />
+  );
+
+  const collectionsSection = (
+    <ReadingCollectionsSection
+      childId={childId}
+      collections={collections}
+      books={books}
+      filter={collectionFilter}
+      onFilterChange={(next) => {
+        setCollectionFilter(next);
+        setCollectionsPage(1);
+      }}
+      page={collectionsPage}
+      onPageChange={setCollectionsPage}
+      busyKey={busyKey}
+      isLoading={isReadingDataLoading}
+      onToggleCollection={(bookId, type) => void toggleCollection(bookId, type)}
+      onReload={() => setReloadKey((value) => value + 1)}
+    />
+  );
+
+  const remindersSection = (
+    <ReadingRemindersSection
+      reminders={reminders}
+      due={due}
+      remindersPage={remindersPage}
+      onRemindersPageChange={setRemindersPage}
+      duePage={duePage}
+      onDuePageChange={setDuePage}
+      busyKey={busyKey}
+      onAddReminder={() => {
+        setEditingReminderId("");
+        setActiveForm("reminder");
+      }}
+      onEditReminder={(reminder) => {
+        setEditingReminderId(reminder.id);
+        setActiveForm("reminder");
+        setReminderTime(clock(reminder.remind_at));
+        setReminderDays(reminder.weekdays);
+        setReminderTimezone(reminder.timezone);
+        setReminderEmailEnabled(reminder.email_enabled);
+      }}
+      onToggleReminder={(reminder, nextActive) =>
+        void runAction(
+          "reminder-toggle-" + reminder.id,
+          () =>
+            service.updateReminder(reminder.id, {
+              is_active: nextActive,
+            }),
+          nextActive
+            ? t("readingManagement.notices.reminderEnabled")
+            : t("readingManagement.notices.reminderDisabled"),
+        )
+      }
+      onDeleteReminder={(reminder) =>
+        void (
+          window.confirm(
+            t("readingManagement.notices.reminderDeleteConfirm"),
+          ) &&
+          runAction(
+            "reminder-delete-" + reminder.id,
+            () => service.deleteReminder(reminder.id),
+            t("readingManagement.notices.reminderDeleted"),
+          )
+        )
+      }
+      onAcknowledgeDue={(item) =>
+        void runAction(
+          "due-" + item.id,
+          () => service.acknowledgeOccurrence(item.id),
+          t("readingManagement.notices.reminderAck"),
+        )
+      }
+    />
+  );
 
   return (
-    <section className="mx-auto flex w-full max-w-[1200px] flex-col gap-6 px-4 py-6 sm:px-8">
-      <header className="flex flex-wrap items-start gap-4">
-        <div className="min-w-0 flex-1">
-          <p className="mb-2 text-label font-bold text-primary">
-            ViRead · Thói quen đọc
-          </p>
-          <h1 className="text-heading font-extrabold text-ink">
-            Quản lý đọc sách
+    <section
+      className={
+        isMobile
+          ? "mx-auto flex w-full max-w-[1120px] flex-col gap-4 pb-6"
+          : "reading-organizer mx-auto flex w-full max-w-[1120px] flex-col gap-3 pb-4"
+      }
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border pb-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="book-title text-heading text-ink">
+            {t("readingManagement.heading")}
           </h1>
-          <p className="mt-2 max-w-3xl text-label text-muted">
-            Đặt mục tiêu, lưu sách và tạo lịch nhắc theo giờ địa phương của gia
-            đình.
-          </p>
+          <ReadingHubSubNav
+            active="reading-management"
+            childId={childId || null}
+          />
         </div>
-        <Button
-          onClick={() => setReloadKey((value) => value + 1)}
-          variant="secondary"
-          disabled={isReadingDataLoading || !childId}
-        >
-          <RefreshCw aria-hidden="true" className="size-4" /> Tải lại
-        </Button>
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
+          <label className="sr-only" htmlFor="management-child">
+            {t("readingManagement.childProfileLabel")}
+          </label>
+          <select
+            id="management-child"
+            className="min-h-11 min-w-0 flex-1 rounded-control border border-border bg-white px-2.5 text-base font-bold text-ink focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-primary sm:h-9 sm:min-h-9 sm:w-44 sm:flex-initial sm:text-sm"
+            value={childId}
+            onChange={(event) => handleSelectChild(event.target.value)}
+          >
+            {children.map((child) => (
+              <option key={child.id} value={child.id}>
+                {child.alias} ·{" "}
+                {t("readingManagement.bookPicker.gradeSingle", {
+                  grade: child.grade,
+                })}
+              </option>
+            ))}
+          </select>
+          <Button
+            onClick={() => setReloadKey((value) => value + 1)}
+            size={isMobile ? "touch" : "admin"}
+            className={
+              isMobile
+                ? "shrink-0"
+                : "min-h-10 shrink-0 whitespace-nowrap px-2.5 text-xs sm:h-9 sm:min-h-9"
+            }
+            fullWidth={false}
+            variant="secondary"
+            disabled={isReadingDataLoading || !childId}
+          >
+            <RefreshCw aria-hidden="true" className="size-3.5 shrink-0" />{" "}
+            {t("readingManagement.reload")}
+          </Button>
+        </div>
       </header>
 
-      {selectedChild ? (
-        <div className="flex flex-wrap items-center gap-3 rounded-card border border-border bg-white p-4">
-          <ProfileAvatar
-            ariaLabel={`Ảnh đại diện của ${selectedChild.alias}`}
-            displayName={selectedChild.alias}
-            imageUrl={selectedChild.avatar_url}
-            size="sm"
-          />
-          <p className="min-w-0 flex-1 text-label text-muted">
-            Đang quản lý hồ sơ của{" "}
-            <strong className="font-extrabold text-ink">
-              {selectedChild.alias} · Lớp {selectedChild.grade}
-            </strong>
-          </p>
-          <Link
-            className="inline-flex min-h-11 items-center rounded-control px-3 text-label font-bold text-primary underline-offset-4 hover:underline focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary"
-            href="/dashboard?focus=child-selection&reason=change"
-          >
-            Đổi hồ sơ tại Tổng quan
-          </Link>
-        </div>
-      ) : null}
-
       {error ? (
-        <StatusMessage title="Có vấn đề xảy ra" tone="error">
+        <StatusMessage title={t("readingManagement.errorTitle")} tone="error">
           {error}
         </StatusMessage>
       ) : null}
       {success ? (
-        <StatusMessage title="Đã lưu" tone="success">
+        <StatusMessage title={t("readingManagement.savedTitle")} tone="success">
           {success}
         </StatusMessage>
       ) : null}
+      {!childId && !isReadingDataLoading ? (
+        <EmptyState
+          icon={<Target className="size-9" />}
+          title={t("readingManagement.noChildTitle")}
+          description={t("readingManagement.noChildDesc")}
+        />
+      ) : null}
       {isReadingDataLoading && childId ? (
-        <section
-          aria-busy="true"
-          aria-label="Đang tải dữ liệu quản lý đọc"
-          className="flex flex-col gap-4"
-        >
-          <span className="sr-only" role="status" aria-live="polite">
-            Đang tải dữ liệu của bé…
-          </span>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {[0, 1, 2, 3].map((item) => (
-              <Skeleton className="h-28 rounded-card" key={item} />
-            ))}
-          </div>
-          <Skeleton className="h-48 rounded-card" />
-          <Skeleton className="h-48 rounded-card" />
-        </section>
+        <p role="status" aria-live="polite" className="text-sm text-muted">
+          {t("readingManagement.loadingChildData")}
+        </p>
       ) : null}
 
-      {childId &&
-      !isReadingDataLoading &&
-      loadedRequestKey === currentRequestKey ? (
+      {hasReadingData ? (
         <>
           <section
-            aria-label="Tổng quan thói quen đọc"
-            className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+            aria-label={t("readingManagement.overviewAria")}
+            className="grid grid-cols-2 gap-2.5 lg:grid-cols-4"
           >
-            {[
-              {
-                label: "Mục tiêu đang chạy",
-                value: goals.filter(isRunningGoal).length,
-                detail: "mục tiêu đọc",
-                icon: <Target className="size-5" />,
-              },
-              {
-                label: "Kế hoạch trong tuần",
-                value: plans.filter(isRunningPlan).length,
-                detail: "kế hoạch đang hoạt động",
-                icon: <CalendarDays className="size-5" />,
-              },
-              {
-                label: "Lịch nhắc đã bật",
-                value: reminders.filter((reminder) => reminder.is_active)
-                  .length,
-                detail: "lịch nhắc cho bé",
-                icon: <BellRing className="size-5" />,
-              },
-              {
-                label: "Sách đã lưu",
-                value: collections.length,
-                detail: "sách yêu thích hoặc muốn đọc",
-                icon: <BookHeart className="size-5" />,
-              },
-            ].map((item) => (
-              <article
-                key={item.label}
-                className="rounded-card border border-border bg-white p-4 shadow-sm"
-              >
-                <div className="flex items-center gap-2 text-primary">
-                  {item.icon}
-                  <p className="text-label font-bold text-muted">
-                    {item.label}
-                  </p>
-                </div>
-                <p className="mt-3 text-3xl font-extrabold text-ink">
-                  {item.value}
-                </p>
-                <p className="mt-1 text-sm text-muted">{item.detail}</p>
-              </article>
-            ))}
+            {kpiItems.map((item) => {
+              const isActive = focus === item.key;
+              return (
+                <article
+                  key={item.key}
+                  className={cn(
+                    "min-w-0 rounded-card border bg-white transition-colors",
+                    isActive
+                      ? "border-primary bg-sky/25"
+                      : "border-border hover:border-primary/40",
+                  )}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() =>
+                      setFocus((current) =>
+                        current === item.key ? "ALL" : item.key,
+                      )
+                    }
+                    className="flex h-full min-h-13 w-full flex-col items-start justify-between gap-1 rounded-card px-2.5 py-2 text-start focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:px-3"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "inline-flex size-6 shrink-0 items-center justify-center rounded-lg sm:size-7",
+                          isActive
+                            ? "bg-primary text-white"
+                            : "bg-sky/60 text-primary",
+                        )}
+                      >
+                        {item.icon}
+                      </span>
+                      <span className="text-xs font-bold leading-snug text-muted sm:text-sm">
+                        {item.label}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-xl font-extrabold leading-none tabular-nums text-primary">
+                      {item.value}
+                    </span>
+                  </button>
+                </article>
+              );
+            })}
           </section>
 
-          <TodaySummary
-            childName={selectedChild?.alias ?? "bé"}
-            plans={plans}
-            goals={goals}
+          <SegmentedFilterBar
+            ariaLabel={t("readingManagement.focusAria")}
+            options={focusOptions}
+            value={focus}
+            onChange={setFocus}
           />
 
-          <section className="rounded-card border border-border bg-white p-5 shadow-sm sm:p-6">
-            <div className="mb-5 flex items-start gap-3">
-              <div className="rounded-full bg-sky p-3 text-primary">
-                <CalendarDays className="size-6" />
-              </div>
-              <div>
-                <h2 className="text-xl font-extrabold text-ink">
-                  Kế hoạch đọc trong tuần
-                </h2>
-                <p className="mt-1 text-label text-muted">
-                  Chọn ngày, thời lượng và sách dự định đọc. Tiến độ được tính
-                  từ các buổi đọc hợp lệ của bé.
-                </p>
-              </div>
-            </div>
-            <form
-              className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
-              onSubmit={submitPlan}
-            >
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Tên kế hoạch
-                <input
-                  className={inputClass}
-                  maxLength={100}
-                  required
-                  value={planTitle}
-                  onChange={(event) => setPlanTitle(event.target.value)}
-                  placeholder="Ví dụ: Đọc cùng bé sau bữa tối"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Sách dự định đọc
-                <select
-                  className={inputClass}
-                  value={planBookId}
-                  onChange={(event) => setPlanBookId(event.target.value)}
-                >
-                  <option value="">Chưa chọn sách</option>
-                  {books.map((book) => (
-                    <option key={book.id} value={book.id}>
-                      {book.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Thời lượng mỗi buổi (phút)
-                <input
-                  className={inputClass}
-                  type="number"
-                  min={5}
-                  max={240}
-                  step={1}
-                  required
-                  value={planMinutes}
-                  onChange={(event) => setPlanMinutes(event.target.value)}
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Múi giờ
-                <input
-                  className={inputClass}
-                  list="reading-timezones"
-                  required
-                  value={planTimezone}
-                  onChange={(event) => setPlanTimezone(event.target.value)}
-                />
-              </label>
-              <fieldset className="sm:col-span-2 lg:col-span-4">
-                <legend className="mb-2 text-label font-bold text-ink">
-                  Ngày đọc mỗi tuần
-                </legend>
-                <div className="flex flex-wrap gap-2">
-                  {weekdayOptions.map((day) => (
-                    <label
-                      key={day.value}
-                      className={
-                        actionClass +
-                        (planDays.includes(day.value)
-                          ? " bg-sky text-primary"
-                          : " border border-border")
-                      }
-                    >
-                      <input
-                        className="accent-primary"
-                        type="checkbox"
-                        checked={planDays.includes(day.value)}
-                        onChange={(event) =>
-                          setPlanDays((current) =>
-                            event.target.checked
-                              ? [...current, day.value].sort((a, b) => a - b)
-                              : current.filter((value) => value !== day.value),
-                          )
-                        }
-                      />
-                      {day.label}
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Bắt đầu từ
-                <input
-                  className={inputClass}
-                  type="date"
-                  required
-                  disabled={Boolean(editingPlanId)}
-                  value={planStart}
-                  onChange={(event) => setPlanStart(event.target.value)}
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Kết thúc (tùy chọn)
-                <input
-                  className={inputClass}
-                  type="date"
-                  min={planStart}
-                  value={planEnd}
-                  onChange={(event) => setPlanEnd(event.target.value)}
-                />
-              </label>
-              <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
-                <Button type="submit" disabled={Boolean(busyKey)}>
-                  {editingPlanId ? "Lưu kế hoạch" : "Tạo kế hoạch tuần"}
-                </Button>
-                {editingPlanId ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => setEditingPlanId("")}
-                  >
-                    Hủy sửa
-                  </Button>
-                ) : null}
-              </div>
-            </form>
-            {plans.length === 0 ? (
-              <div className="mt-5 rounded-card bg-canvas p-5 text-center">
-                <CalendarDays className="mx-auto size-8 text-primary" />
-                <p className="mt-2 font-bold text-ink">
-                  Chưa có kế hoạch đọc tuần
-                </p>
-                <p className="mt-1 text-label text-muted">
-                  Tạo lịch đọc phù hợp với thời gian của gia đình.
-                </p>
-              </div>
-            ) : (
-              <div className="mt-5 grid gap-4 md:grid-cols-2">
-                {plans.map((plan) => (
-                  <article
-                    key={plan.id}
-                    className="rounded-card border border-border bg-canvas p-4"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <h3 className="font-extrabold text-ink">
-                          {plan.title}
-                        </h3>
-                        <p className="mt-1 text-label text-muted">
-                          {plan.weekdays
-                            .map(
-                              (day) =>
-                                weekdayOptions.find(
-                                  (option) => option.value === day,
-                                )?.label,
-                            )
-                            .join(", ")}{" "}
-                          · {plan.target_minutes} phút mỗi buổi
-                        </p>
-                        {plan.book_title ? (
-                          <p className="mt-1 text-label text-muted">
-                            Sách: {plan.book_title}
-                          </p>
-                        ) : null}
-                      </div>
-                      <span className="rounded-full bg-white px-3 py-1 text-label font-bold text-primary">
-                        {planStatusText(plan.status)}
-                      </span>
-                    </div>
-                    <div className="mt-4 flex items-center justify-between gap-3 text-label">
-                      <span>Ngày đọc hoàn thành trong tuần này</span>
-                      <strong>
-                        {plan.completed_days_this_week}/
-                        {plan.scheduled_days_this_week}
-                      </strong>
-                    </div>
-                    <div className="mt-2 h-3 overflow-hidden rounded-full bg-white">
-                      <div
-                        className="h-full rounded-full bg-primary transition-all"
-                        style={{
-                          width: `${Math.min(100, plan.progress_percent)}%`,
-                        }}
-                      />
-                    </div>
-                    <p className="mt-1 text-right text-label font-bold text-primary">
-                      {plan.progress_percent}%
-                    </p>
-                    <PlanInsights plan={plan} />
-                    {plan.status === "ACTIVE" || plan.status === "PAUSED" ? (
-                      <div className="mt-4 flex flex-wrap gap-2">
-                        <button
-                          className={
-                            actionClass + " border border-border bg-white"
-                          }
-                          type="button"
-                          onClick={() => {
-                            setEditingPlanId(plan.id);
-                            setPlanTitle(plan.title);
-                            setPlanBookId(plan.book_id ?? "");
-                            setPlanMinutes(String(plan.target_minutes));
-                            setPlanDays(plan.weekdays);
-                            setPlanStart(plan.starts_on);
-                            setPlanEnd(plan.ends_on ?? "");
-                            setPlanTimezone(plan.timezone);
-                          }}
-                        >
-                          Chỉnh sửa
-                        </button>
-                        {plan.status === "ACTIVE" ? (
-                          <button
-                            className={actionClass + " bg-cream text-ink"}
-                            type="button"
-                            disabled={Boolean(busyKey)}
-                            onClick={() => void transitionPlan(plan, "PAUSED")}
-                          >
-                            Tạm dừng
-                          </button>
-                        ) : (
-                          <button
-                            className={actionClass + " bg-sky text-primary"}
-                            type="button"
-                            disabled={Boolean(busyKey)}
-                            onClick={() => void transitionPlan(plan, "ACTIVE")}
-                          >
-                            Tiếp tục
-                          </button>
-                        )}
-                        <button
-                          className={actionClass + " bg-sky text-primary"}
-                          type="button"
-                          disabled={Boolean(busyKey)}
-                          onClick={() => void transitionPlan(plan, "COMPLETED")}
-                        >
-                          <CheckCircle2 className="size-4" /> Hoàn thành
-                        </button>
-                        <button
-                          className={
-                            actionClass +
-                            " border border-border bg-white text-muted"
-                          }
-                          type="button"
-                          disabled={Boolean(busyKey)}
-                          onClick={() => void transitionPlan(plan, "ENDED")}
-                        >
-                          Kết thúc
-                        </button>
-                      </div>
-                    ) : null}
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
+          {focus === "ALL" ? (
+            <>
+              <TodaySummary
+                key={childId}
+                childName={
+                  selectedChild?.alias ??
+                  t("readingManagement.todayDefaultChild")
+                }
+                plans={plans}
+                goals={goals}
+              />
 
-          <section className="rounded-card border border-border bg-white p-5 sm:p-6">
-            <div className="mb-4 flex items-center gap-3">
-              <Target className="size-6 text-primary" />
-              <h2 className="text-xl font-extrabold text-ink">Mục tiêu đọc</h2>
-            </div>
-            <form
-              className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6"
-              onSubmit={submitGoal}
-            >
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Đo lường
-                <select
-                  className={inputClass}
-                  value={goalMetric}
-                  onChange={(e) =>
-                    setGoalMetric(e.target.value as ReadingGoalMetric)
-                  }
-                >
-                  <option value="MINUTES">Phút đọc</option>
-                  <option value="SESSIONS">Buổi đọc hoàn thành</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Mục tiêu
-                <input
-                  className={inputClass}
-                  type="number"
-                  min={1}
-                  max={100000}
-                  step={1}
-                  required
-                  value={goalTarget}
-                  onChange={(e) => setGoalTarget(e.target.value)}
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Chu kỳ
-                <select
-                  className={inputClass}
-                  value={goalPeriod}
-                  onChange={(e) =>
-                    setGoalPeriod(e.target.value as ReadingGoalPeriod)
-                  }
-                >
-                  <option value="DAILY">Mỗi ngày</option>
-                  <option value="WEEKLY">Mỗi tuần</option>
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Bắt đầu
-                <input
-                  className={inputClass}
-                  type="date"
-                  required
-                  value={goalStart}
-                  onChange={(e) => setGoalStart(e.target.value)}
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Kết thúc (tùy chọn)
-                <input
-                  className={inputClass}
-                  type="date"
-                  min={goalStart}
-                  value={goalEnd}
-                  onChange={(e) => setGoalEnd(e.target.value)}
-                />
-              </label>
-              <div className="flex items-end">
-                <Button type="submit" disabled={Boolean(busyKey)}>
-                  Tạo mục tiêu
-                </Button>
-              </div>
-            </form>
-            {goals.length === 0 ? (
-              <p className="mt-5 rounded-control bg-canvas p-4 text-label text-muted">
-                Bé chưa có mục tiêu đọc nào.
-              </p>
-            ) : (
-              <div className="mt-5 grid gap-4 md:grid-cols-2">
-                {goals.map((goal) => (
-                  <article
-                    key={goal.id}
-                    className="rounded-card border border-border p-4"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <h3 className="font-extrabold text-ink">
-                        {goal.target_value}{" "}
-                        {goal.metric === "MINUTES" ? "phút" : "buổi"} ·{" "}
-                        {goal.period === "DAILY" ? "mỗi ngày" : "mỗi tuần"}
-                      </h3>
-                      <span className="rounded-full bg-sky px-3 py-1 text-label font-bold text-primary">
-                        {statusText(goal.status)}
-                      </span>
-                    </div>
-                    <p className="mt-2 text-label text-muted">
-                      Từ {goal.starts_on}
-                      {goal.ends_on ? " đến " + goal.ends_on : ""} ·{" "}
-                      {goal.timezone}
-                    </p>
-                    <div className="mt-4 flex items-center justify-between text-label">
-                      <span>Tiến độ chu kỳ hiện tại</span>
-                      <strong>
-                        {goal.current_value}/{goal.target_value}
-                      </strong>
-                    </div>
-                    <div className="mt-2 h-3 overflow-hidden rounded-full bg-canvas">
-                      <div
-                        className="h-full rounded-full bg-primary transition-all"
-                        style={{ width: String(goal.progress_percent) + "%" }}
-                      />
-                    </div>
-                    <p className="mt-1 text-right text-label font-bold text-primary">
-                      {goal.progress_percent}%
-                    </p>
-                    <GoalInsights goal={goal} />
-                    {editingGoalId === goal.id ? (
-                      <div className="mt-3 flex gap-2">
-                        <input
-                          aria-label="Giá trị mục tiêu mới"
-                          className={inputClass + " w-28"}
-                          type="number"
-                          min={1}
-                          value={editingTarget}
-                          onChange={(e) => setEditingTarget(e.target.value)}
-                        />
-                        <Button
-                          onClick={() => void saveEditedGoal(goal)}
-                          disabled={Boolean(busyKey)}
-                        >
-                          Lưu
-                        </Button>
-                        <Button
-                          variant="secondary"
-                          onClick={() => setEditingGoalId("")}
-                        >
-                          Hủy
-                        </Button>
-                      </div>
-                    ) : null}
-                    {goal.status === "ACTIVE" || goal.status === "PAUSED" ? (
-                      <div className="mt-4 flex flex-wrap gap-2">
-                        <button
-                          className={
-                            actionClass +
-                            " border border-border hover:bg-canvas"
-                          }
-                          onClick={() => {
-                            setEditingGoalId(goal.id);
-                            setEditingTarget(String(goal.target_value));
-                          }}
-                          type="button"
-                        >
-                          Sửa mục tiêu
-                        </button>
-                        {goal.status === "ACTIVE" ? (
-                          <button
-                            className={actionClass + " bg-cream text-ink"}
-                            disabled={Boolean(busyKey)}
-                            onClick={() => void transition(goal, "PAUSED")}
-                            type="button"
-                          >
-                            Tạm dừng
-                          </button>
-                        ) : (
-                          <button
-                            className={actionClass + " bg-sky text-primary"}
-                            disabled={Boolean(busyKey)}
-                            onClick={() => void transition(goal, "ACTIVE")}
-                            type="button"
-                          >
-                            Tiếp tục
-                          </button>
-                        )}
-                        <button
-                          className={actionClass + " bg-sky text-primary"}
-                          disabled={Boolean(busyKey)}
-                          onClick={() => void transition(goal, "COMPLETED")}
-                          type="button"
-                        >
-                          Hoàn thành
-                        </button>
-                        <button
-                          className={
-                            actionClass + " border border-border text-muted"
-                          }
-                          disabled={Boolean(busyKey)}
-                          onClick={() => void transition(goal, "ENDED")}
-                          type="button"
-                        >
-                          Kết thúc
-                        </button>
-                      </div>
-                    ) : null}
-                  </article>
-                ))}
-              </div>
-            )}
-            <p className="mt-4 text-xs text-muted">
-              Tiến độ chỉ tính phiên đã hoàn tất với thời điểm bắt đầu/kết thúc
-              hợp lệ. Mục tiêu không tự hoàn thành chỉ vì đạt 100%.
-            </p>
-          </section>
-
-          <section className="rounded-card border border-border bg-white p-5 sm:p-6">
-            <div className="mb-4 flex items-center gap-3">
-              <BookHeart className="size-6 text-primary" />
-              <h2 className="text-xl font-extrabold text-ink">
-                Sách yêu thích và danh sách muốn đọc
-              </h2>
-            </div>
-            <p className="mb-4 text-label text-muted">
-              Trạng thái được lưu trên backend theo hồ sơ bé. Sách đã nghỉ vẫn
-              hiện trong danh sách cũ để có thể gỡ lưu, nhưng không thể bắt đầu
-              đọc.
-            </p>
-            <div className="grid gap-5 lg:grid-cols-2">
-              {[
-                {
-                  type: "FAVORITE" as const,
-                  title: "Sách yêu thích",
-                  rows: favorites,
-                  icon: <Heart className="size-5" />,
-                },
-                {
-                  type: "WANT_TO_READ" as const,
-                  title: "Danh sách muốn đọc",
-                  rows: readingList,
-                  icon: <ListChecks className="size-5" />,
-                },
-              ].map((group) => (
-                <div key={group.type} className="rounded-card bg-canvas p-4">
-                  <h3 className="mb-3 flex items-center gap-2 font-extrabold text-ink">
-                    {group.icon}
-                    {group.title}{" "}
-                    <span className="text-label font-normal text-muted">
-                      ({group.rows.length})
-                    </span>
-                  </h3>
-                  {group.rows.length === 0 ? (
-                    <p className="text-label text-muted">
-                      Chưa lưu cuốn sách nào.
-                    </p>
-                  ) : (
-                    <ul className="space-y-3">
-                      {group.rows.map((entry) => (
-                        <li
-                          key={entry.id}
-                          className="flex items-center justify-between gap-3 rounded-control bg-white p-3"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate font-bold text-ink">
-                              {entry.book.title}
-                            </p>
-                            <p className="text-label text-muted">
-                              {entry.book.author ?? "Chưa cập nhật tác giả"} ·{" "}
-                              {entry.book.lifecycle_status === "RETIRED"
-                                ? "Không còn khả dụng để đọc"
-                                : "Lớp " +
-                                  entry.book.min_grade +
-                                  "–" +
-                                  entry.book.max_grade}
-                            </p>
-                          </div>
-                          <button
-                            className={
-                              actionClass + " shrink-0 border border-border"
-                            }
-                            type="button"
-                            disabled={Boolean(busyKey)}
-                            onClick={() =>
-                              void toggleCollection(entry.book_id, group.type)
-                            }
-                          >
-                            <Trash2 className="size-4" />
-                            Bỏ lưu
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+              <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
+                <div className="flex min-w-0 flex-col gap-4">
+                  {plansSection}
+                  {collectionsSection}
                 </div>
-              ))}
-            </div>
-            <h3 className="mb-3 mt-6 font-extrabold text-ink">
-              Thêm từ thư viện sách đã xác minh
-            </h3>
-            {books.length === 0 ? (
-              <p className="text-label text-muted">
-                Hiện chưa có sách khả dụng phù hợp với lớp của bé.
-              </p>
-            ) : (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {books.map((book) => {
-                  const favorite = collections.some(
-                    (entry) =>
-                      entry.book_id === book.id &&
-                      entry.collection_type === "FAVORITE",
-                  );
-                  const planned = collections.some(
-                    (entry) =>
-                      entry.book_id === book.id &&
-                      entry.collection_type === "WANT_TO_READ",
-                  );
-                  return (
-                    <article
-                      key={book.id}
-                      className="flex flex-col gap-2 rounded-card border border-border p-4"
-                    >
-                      <h4 className="font-extrabold text-ink">{book.title}</h4>
-                      <p className="text-label text-muted">
-                        {book.author ?? "Chưa cập nhật tác giả"} · Lớp{" "}
-                        {book.min_grade}–{book.max_grade}
-                      </p>
-                      <div className="mt-auto flex flex-wrap gap-2">
-                        <button
-                          className={
-                            actionClass +
-                            (favorite
-                              ? " bg-sky text-primary"
-                              : " border border-border")
-                          }
-                          type="button"
-                          disabled={Boolean(busyKey)}
-                          aria-pressed={favorite}
-                          onClick={() =>
-                            void toggleCollection(book.id, "FAVORITE")
-                          }
-                        >
-                          <Heart className="size-4" />
-                          {favorite ? "Đã yêu thích" : "Yêu thích"}
-                        </button>
-                        <button
-                          className={
-                            actionClass +
-                            (planned
-                              ? " bg-sky text-primary"
-                              : " border border-border")
-                          }
-                          type="button"
-                          disabled={Boolean(busyKey)}
-                          aria-pressed={planned}
-                          onClick={() =>
-                            void toggleCollection(book.id, "WANT_TO_READ")
-                          }
-                        >
-                          <ListChecks className="size-4" />
-                          {planned ? "Đã lưu đọc" : "Muốn đọc"}
-                        </button>
-                        <Link
-                          className={actionClass + " bg-primary text-white"}
-                          href={
-                            "/books/" +
-                            encodeURIComponent(book.id) +
-                            "?childId=" +
-                            encodeURIComponent(childId)
-                          }
-                        >
-                          Mở sách
-                        </Link>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          <section className="rounded-card border border-border bg-white p-5 sm:p-6">
-            <div className="mb-4 flex items-center gap-3">
-              <CalendarClock className="size-6 text-primary" />
-              <h2 className="text-xl font-extrabold text-ink">Lịch nhắc đọc</h2>
-            </div>
-            <p className="mb-4 text-label text-muted">
-              Lịch được lưu theo múi giờ đã chọn. Khi bật email, máy chủ sẽ gửi
-              lời nhắc đến địa chỉ đã xác minh của tài khoản phụ huynh.
-            </p>
-            <form
-              className="grid gap-3 md:grid-cols-2 lg:grid-cols-4"
-              onSubmit={submitReminder}
-            >
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Giờ địa phương
-                <input
-                  className={inputClass}
-                  type="time"
-                  required
-                  value={reminderTime}
-                  onChange={(e) => setReminderTime(e.target.value)}
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-label font-bold text-ink">
-                Timezone IANA
-                <input
-                  className={inputClass}
-                  list="reading-timezones"
-                  required
-                  value={reminderTimezone}
-                  onChange={(e) => setReminderTimezone(e.target.value)}
-                />
-                <datalist id="reading-timezones">
-                  <option value="Asia/Ho_Chi_Minh" />
-                  <option value="Asia/Bangkok" />
-                  <option value="Asia/Singapore" />
-                  <option value="UTC" />
-                  <option value="America/Los_Angeles" />
-                </datalist>
-              </label>
-              <fieldset className="md:col-span-2">
-                <legend className="mb-2 text-label font-bold text-ink">
-                  Lặp vào ngày
-                </legend>
-                <div className="flex flex-wrap gap-2">
-                  {weekdayOptions.map((day) => (
-                    <label
-                      key={day.value}
-                      className={
-                        actionClass +
-                        (reminderDays.includes(day.value)
-                          ? " bg-sky text-primary"
-                          : " border border-border")
-                      }
-                    >
-                      <input
-                        className="accent-primary"
-                        type="checkbox"
-                        checked={reminderDays.includes(day.value)}
-                        onChange={(e) =>
-                          setReminderDays((current) =>
-                            e.target.checked
-                              ? [...current, day.value].sort((a, b) => a - b)
-                              : current.filter((item) => item !== day.value),
-                          )
-                        }
-                      />
-                      {day.label}
-                    </label>
-                  ))}
+                <div className="flex min-w-0 flex-col gap-4">
+                  {goalsSection}
+                  {remindersSection}
                 </div>
-              </fieldset>
-              <fieldset className="rounded-control border border-border bg-canvas p-3 md:col-span-2 lg:col-span-4">
-                <legend className="px-1 text-label font-bold text-ink">
-                  Email nhắc đọc
-                </legend>
-                <label className="flex cursor-pointer items-start gap-3">
-                  <input
-                    className="mt-1 size-5 accent-primary"
-                    type="checkbox"
-                    checked={reminderEmailEnabled}
-                    onChange={(event) =>
-                      setReminderEmailEnabled(event.target.checked)
-                    }
-                  />
-                  <span>
-                    <span className="flex items-center gap-2 font-bold text-ink">
-                      <Mail className="size-4 text-primary" /> Gửi email cho phụ
-                      huynh khi đến giờ
-                    </span>
-                    <span className="mt-1 block text-sm text-muted">
-                      Email được gửi tới địa chỉ đã xác minh của tài khoản phụ
-                      huynh.
-                    </span>
-                  </span>
-                </label>
-              </fieldset>
-              <div className="flex flex-wrap items-end gap-2 md:col-span-2 lg:col-span-4">
-                <Button type="submit" disabled={Boolean(busyKey)}>
-                  {editingReminderId ? "Lưu chỉnh sửa" : "Tạo lịch nhắc"}
-                </Button>
-                {editingReminderId ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => setEditingReminderId("")}
-                  >
-                    Hủy sửa
-                  </Button>
-                ) : null}
               </div>
-            </form>
-            {due.length > 0 ? (
-              <div className="mt-5 rounded-card border border-border bg-cream p-4">
-                <h3 className="mb-3 flex items-center gap-2 font-extrabold text-ink">
-                  <BellRing className="size-5" />
-                  Đến giờ đọc sách
-                </h3>
-                <ul className="space-y-2">
-                  {due.map((item) => (
-                    <li
-                      key={item.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-control bg-white p-3"
-                    >
-                      <span className="text-label text-ink">
-                        Lịch nhắc lúc{" "}
-                        {item.reminder
-                          ? clock(item.reminder.remind_at)
-                          : new Date(item.scheduled_for).toLocaleTimeString(
-                              [],
-                              { hour: "2-digit", minute: "2-digit" },
-                            )}{" "}
-                        · {item.scheduled_local_date}
-                      </span>
-                      {item.email_status !== "NOT_REQUESTED" ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-canvas px-3 py-1 text-sm font-bold text-primary">
-                          <Mail className="size-4" />{" "}
-                          {item.email_error_code === "PARENT_EMAIL_UNVERIFIED"
-                            ? "Email phụ huynh chưa xác minh"
-                            : emailStatusText(item.email_status)}
-                        </span>
-                      ) : null}
-                      <button
-                        className={actionClass + " bg-sky text-primary"}
-                        type="button"
-                        disabled={Boolean(busyKey)}
-                        onClick={() =>
-                          void runAction(
-                            "due-" + item.id,
-                            () => service.acknowledgeOccurrence(item.id),
-                            "Đã ghi nhận lời nhắc.",
-                          )
-                        }
-                      >
-                        <Check className="size-4" />
-                        Đã xem
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            {reminders.length === 0 ? (
-              <p className="mt-5 rounded-control bg-canvas p-4 text-label text-muted">
-                Chưa có lịch nhắc nào.
-              </p>
-            ) : (
-              <div className="mt-5 grid gap-3 md:grid-cols-2">
-                {reminders.map((reminder) => (
-                  <article
-                    key={reminder.id}
-                    className="rounded-card border border-border p-4"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <h3 className="flex items-center gap-2 font-extrabold text-ink">
-                          <Clock3 className="size-5 text-primary" />
-                          {clock(reminder.remind_at)}
-                        </h3>
-                        <p className="mt-1 text-label text-muted">
-                          {reminder.weekdays
-                            .map(
-                              (day) =>
-                                weekdayOptions.find(
-                                  (option) => option.value === day,
-                                )?.label,
-                            )
-                            .join(", ")}{" "}
-                          · {reminder.timezone}
-                        </p>
-                        <p className="mt-2 inline-flex items-center gap-1 text-sm font-bold text-primary">
-                          <Mail className="size-4" />
-                          {reminder.email_enabled
-                            ? "Có gửi email nhắc"
-                            : "Chỉ nhắc trong ứng dụng"}
-                        </p>
-                      </div>
-                      <label className="flex items-center gap-2 text-label font-bold">
-                        <input
-                          type="checkbox"
-                          checked={reminder.is_active}
-                          disabled={Boolean(busyKey)}
-                          onChange={(e) =>
-                            void runAction(
-                              "reminder-toggle-" + reminder.id,
-                              () =>
-                                service.updateReminder(reminder.id, {
-                                  is_active: e.target.checked,
-                                }),
-                              e.target.checked
-                                ? "Đã bật lịch nhắc."
-                                : "Đã tắt lịch nhắc.",
-                            )
-                          }
-                        />
-                        Đang bật
-                      </label>
-                    </div>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button
-                        className={actionClass + " border border-border"}
-                        type="button"
-                        onClick={() => {
-                          setEditingReminderId(reminder.id);
-                          setReminderTime(clock(reminder.remind_at));
-                          setReminderDays(reminder.weekdays);
-                          setReminderTimezone(reminder.timezone);
-                          setReminderEmailEnabled(reminder.email_enabled);
-                        }}
-                      >
-                        Chỉnh sửa
-                      </button>
-                      <button
-                        className={
-                          actionClass + " border border-border text-danger"
-                        }
-                        type="button"
-                        disabled={Boolean(busyKey)}
-                        onClick={() =>
-                          void (
-                            window.confirm(
-                              "Xóa lịch nhắc này? Các lần gửi trong tương lai sẽ bị hủy.",
-                            ) &&
-                            runAction(
-                              "reminder-delete-" + reminder.id,
-                              () => service.deleteReminder(reminder.id),
-                              "Đã xóa lịch nhắc.",
-                            )
-                          )
-                        }
-                      >
-                        <Trash2 className="size-4" />
-                        Xóa
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
+            </>
+          ) : focus === "PLANS" ? (
+            plansSection
+          ) : focus === "GOALS" ? (
+            goalsSection
+          ) : focus === "REMINDERS" ? (
+            remindersSection
+          ) : (
+            collectionsSection
+          )}
         </>
       ) : null}
     </section>

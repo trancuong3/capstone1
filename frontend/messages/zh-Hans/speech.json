@@ -1,0 +1,135 @@
+{
+  "recorder": {
+    "permissionRequired": "需要麦克风权限以录制孩子的朗读声音。",
+    "recording": "正在聆听孩子朗读…",
+    "processing": "正在分析发音…",
+    "playback": "回放录音"
+  },
+  "preferences": {
+    "title": "语音选项",
+    "voiceSpeed": "范读速度",
+    "autoRead": "打开页面时自动播放范读",
+    "slow": "慢速",
+    "normal": "中速",
+    "fast": "快速"
+  },
+  "status": {
+    "micReady": "麦克风已就绪",
+    "micMuted": "麦克风已关闭",
+    "ttsReady": "范读语音已就绪"
+  },
+  "settings": {
+    "buttonLabel": "语音",
+    "modalTitle": "范读语音",
+    "savedVoice": "已保存的语音",
+    "defaultVoice": "默认语音",
+    "localOnlyMode": "本地设备",
+    "localWithGoogleMode": "自动",
+    "speedLabel": "阅读速度",
+    "regionAndVoiceTitle": "选择地区与语音",
+    "regionAria": "选择地区",
+    "filterAria": "筛选语音",
+    "allVoices": "所有语音",
+    "maleVoice": "男声",
+    "femaleVoice": "女声",
+    "youngVoice": "年轻音",
+    "childVoice": "儿童音",
+    "loadingVoices": "正在加载语音列表…",
+    "loadErrorFallback": "无法加载语音列表。仍可使用默认语音。",
+    "retry": "重试",
+    "emptyVoices": "列表中没有语音。孩子可以使用此设备上的默认语音。",
+    "emptyFiltered": "没有符合筛选条件的语音。",
+    "parentModeTitle": "语音偏好",
+    "localAvailable": "就绪",
+    "localUnavailable": "暂停",
+    "googleConfigured": "就绪",
+    "googleUnconfigured": "未开启",
+    "localOnlyTitle": "优先本机处理",
+    "localOnlyDesc": "直接、稳定且私密的处理方式",
+    "localWithGoogleTitle": "灵活自动",
+    "localWithGoogleDesc": "必要时自动切换为在线模式",
+    "googleSttFallback": "在线语音识别支持",
+    "googleTtsFallback": "在线示范语音支持",
+    "missingGoogleKeyHint": "在线模式未开启时，ViRead 会自动选择设备上最合适的声音。",
+    "useDefaultVoice": "使用默认语音",
+    "preview": "试听",
+    "stopPreview": "停止试听",
+    "previewFailed": "无法播放语音。请重试或选择其他语音。",
+    "savedVoiceResetNotice": "之前保存的语音已不可用，ViRead 已切换回默认语音，请家长检查。",
+    "regions": {
+      "all": "所有地区",
+      "north": "北部",
+      "central": "中部",
+      "south": "南部"
+    },
+    "genders": {
+      "female": "女",
+      "male": "男"
+    },
+    "ageGroups": {
+      "young": "年轻",
+      "child": "儿童音",
+      "middle_aged": "中年",
+      "old": "老年"
+    },
+    "accents": {
+      "northern": "北部口音",
+      "southern": "南部口音",
+      "central": "中部口音",
+      "american": "美式口音",
+      "british": "英式口音"
+    },
+    "googleProviderLabel": "在线",
+    "wifiReadyBadge": "离线可用",
+    "offlineCacheMultiple": "本地语音服务当前离线。独立 Wi-Fi 模式已为以下语音准备好预生成音频：{voices}；使用其他语音请启动本地语音服务或开启下方备用模式。",
+    "offlineCacheSingle": "本地语音服务当前离线。独立 Wi-Fi 模式已为 {voice} 准备好预生成音频；如需实时试听其他地区语音，请启动本地语音服务或开启下方备用模式。",
+    "offlineCacheEmpty": "本地语音服务当前离线，且设备上尚无预生成音频。请启动本地语音服务或开启下方备用模式以播放示例朗读。",
+    "localWorkerLabel": "本地服务:",
+    "sessionLockedBadge": "已锁定用于本次阅读",
+    "offlineBrowserBadge": "浏览器当前离线",
+    "teacherPersonaAria": "快速切换 AI 女老师或男老师",
+    "femaleTeacherQuickBtn": "AI 女老师（女声）",
+    "maleTeacherQuickBtn": "AI 男老师（男声）",
+    "volumeLabel": "朗读音量",
+    "offlineWasmVoiceNote": "本地离线模式（WASM）采用按性别区分的 2 种标准音色（女声 / 男声）并结合地区发音微调，试听与正文朗读均使用同一离线音色。"
+  },
+  "engineBadge": {
+    "ariaLabel": "语音状态：听读 {stt}，朗读 {tts}",
+    "fallbackDetail": "{base} (备用: {reason})",
+    "androidDetail": "{base}（设备语音）",
+    "catalogCacheDetail": "{base}（预置语音）",
+    "googleCloudDetail": "{base}（在线语音）",
+    "browserDefaultDetail": "{base}（浏览器语音）",
+    "wasmDetail": "{base}（本地设备识别）",
+    "localDetail": "{base}（直接在设备上运行）",
+    "shortLabels": {
+      "local_offline": "ViRead",
+      "browser_wasm": "设备",
+      "catalog_cache": "标准",
+      "android_native": "设备",
+      "google_cloud": "在线",
+      "browser_default": "浏览器",
+      "idle": "检测中…"
+    },
+    "listenPrefix": "听读",
+    "speakPrefix": "朗读",
+    "idleDetail": "{base} (正在检测语音引擎状态)"
+  },
+  "playback": {
+    "unavailable": "设备语音尚未就绪。请家长和孩子查看屏幕文字并点击重试。",
+    "preparingDevice": "正在此设备上准备越南语语音…",
+    "lockedVoiceUnavailableNotice": "所选语音暂时繁忙。ViRead 将保持文字引导，以免自动切换语音 — 请点击重试。",
+    "serverFallbackNotice": "所选语音当前不可用，系统正在使用备用语音朗读。",
+    "androidNativeFallbackNotice": "在线语音暂停中，ViRead 正在使用设备自带的越南语语音。",
+    "browserFallbackNotice": "设备语音未开启 — ViRead 正在使用浏览器的在线语音。",
+    "autoplayBlocked": "浏览器正在等待点击“回放”以开启声音。",
+    "partialPlayback": "音频中断。您可以从头开始收听。",
+    "deviceVoiceGenderMismatchNotice": "当前设备离线仅安装了不同性别的越南语语音包。请开启本地语音服务或 Google 备用语音以收听所选性别声音。"
+  },
+  "wasm": {
+    "workerUnavailable": "Web Worker 不可用",
+    "wasmUnavailable": "WebAssembly 不可用",
+    "cryptoUnavailable": "Web Crypto API 不可用",
+    "deviceUnsupported": "此设备不支持本地语音识别。"
+  }
+}

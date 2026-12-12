@@ -1,34 +1,48 @@
 import type { Metadata } from "next";
+import { z } from "zod";
 
-import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { SessionDetailScreen } from "@/components/reports/session-detail-screen";
-import { firstQueryValue } from "@/lib/utils/report-state";
+import { translateMessage } from "@/lib/i18n/formatter";
+import { getServerI18n } from "@/lib/i18n/server";
 import { historyPageFromCursor } from "@/lib/utils/report-mappers";
+import { firstQueryValue } from "@/lib/utils/report-state";
+import { viMessages } from "@/messages/vi";
 
-export const metadata: Metadata = { title: "Chi tiết buổi đọc" };
+export async function generateMetadata(): Promise<Metadata> {
+  const { locale, messages } = await getServerI18n();
+  return {
+    title: translateMessage(
+      messages,
+      viMessages,
+      locale,
+      "reports.sessions.detailTitle",
+    ),
+  };
+}
 
 interface SessionDetailPageProps {
   readonly params: Promise<{ sessionId: string }>;
   readonly searchParams: Promise<{
+    childId?: string | string[];
     page?: string | string[];
   }>;
 }
 
+// Giữ ngữ cảnh hồ sơ bé và trang lịch sử để liên kết quay lại đúng danh sách.
 export default async function SessionDetailPage({
   params,
   searchParams,
 }: SessionDetailPageProps) {
   const { sessionId } = await params;
   const query = await searchParams;
+  const childId = z.uuid().safeParse(firstQueryValue(query.childId));
   return (
-    <AppServicesProvider>
-      <SessionDetailScreen
-        sessionId={sessionId}
-        page={
-          historyPageFromCursor(`page-${firstQueryValue(query.page) ?? "1"}`) ??
-          1
-        }
-      />
-    </AppServicesProvider>
+    <SessionDetailScreen
+      sessionId={sessionId}
+      requestedChildId={childId.success ? childId.data : undefined}
+      page={
+        historyPageFromCursor(`page-${firstQueryValue(query.page) ?? "1"}`) ?? 1
+      }
+    />
   );
 }

@@ -65,7 +65,7 @@ describe("Supabase AuthService session contract through isolated SDK transport",
         return Response.json(sessionPayload());
       if (url.includes("/auth/v1/user")) return Response.json(providerUser);
       if (url.includes("/rest/v1/profiles"))
-        return Response.json([{ role: "parent" }]);
+        return Response.json([{ role: "parent", active: 1 }]);
       throw new Error("Unexpected isolated Auth route");
     });
     const service = createService();
@@ -106,11 +106,14 @@ describe("Supabase AuthService session contract through isolated SDK transport",
     );
   });
 
-  it("rejects a confirmed duplicate but preserves the pending confirmation outcome", async () => {
+  it("returns the same confirmation outcome for duplicate and accepted signup", async () => {
     apiFetchFixture.mockResolvedValueOnce(
       Response.json(
-        { code: "user_already_exists", msg: "Provider duplicate" },
-        { status: 422 },
+        { code: "user_already_exists", message: "Provider duplicate" },
+        {
+          status: 422,
+          headers: { "X-Supabase-Api-Version": "2024-01-01" },
+        },
       ),
     );
     const service = createService();
@@ -119,16 +122,16 @@ describe("Supabase AuthService session contract through isolated SDK transport",
       email: "parent@example.com",
       password: "password123",
     };
-    await expect(service.registerParent(input)).rejects.toMatchObject({
-      reason: "unexpected",
-    });
+    const duplicate = await service.registerParent(input);
     apiFetchFixture.mockResolvedValueOnce(
       Response.json({ user: providerUser }),
     );
-    await expect(service.registerParent(input)).resolves.toEqual({
+    const accepted = await service.registerParent(input);
+    expect(accepted).toEqual({
       status: "email-confirmation-required",
       session: null,
     });
+    expect(duplicate).toEqual(accepted);
   });
 
   it("notifies subscribers and stops delivering events after unsubscribe", async () => {

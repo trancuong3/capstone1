@@ -1,14 +1,206 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import {
+  AUTH_NEXT_COOKIE,
+  isSafeRelativeNextCandidate,
+  sanitizeNextPath,
+} from "@/lib/auth/route-policy";
+import {
+  canonicalizeVireadOrigin,
+  vercelProductionOrigin,
+} from "@/lib/auth/hosting-origins.mjs";
+import { readProfileRole } from "@/lib/auth/profile-role";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
+export const maxDuration = 30;
+
+// Callback có thể đặt cookie phiên hoặc chứa mã dùng một lần.
+function callbackRedirect(url: URL | string) {
+  return NextResponse.redirect(url, {
+    headers: {
+      "Cache-Control": "private, no-store",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+const SAFE_HOST_HEADER_RE = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+
+function parseConfiguredOrigin(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (
+      parsed.username ||
+      parsed.password ||
+      (process.env.NODE_ENV === "production" && parsed.protocol !== "https:")
+    ) {
+      return null;
+    }
+    return canonicalizeVireadOrigin(parsed.origin);
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackOrPrivateLanHost(hostHeader: string): boolean {
+  const hostname = hostHeader.replace(/:\d+$/, "").toLowerCase();
+  if (hostname === "localhost" || hostname === "127.0.0.1") {
+    return true;
+  }
+  const parts = hostname.split(".");
+  if (parts.length !== 4) return false;
+  const octets = parts.map((part) => Number.parseInt(part, 10));
+  if (
+    octets.some(
+      (value, idx) =>
+        !Number.isInteger(value) ||
+        String(value) !== parts[idx] ||
+        value < 0 ||
+        value > 255,
+    )
+  ) {
+    return false;
+  }
+  return (
+    octets[0] === 10 ||
+    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+    (octets[0] === 192 && octets[1] === 168)
+  );
+}
+
+function resolveVercelPreviewOrigins(): string[] {
+  if (process.env.VERCEL_ENV !== "preview") {
+    return [];
+  }
+
+  const origins = new Set<string>();
+  for (const rawCandidate of [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+  ]) {
+    const trimmed = rawCandidate?.trim();
+    if (!trimmed) continue;
+
+    if (trimmed.includes("://")) {
+      if (!trimmed.toLowerCase().startsWith("https://")) continue;
+      const origin = parseConfiguredOrigin(trimmed);
+      if (origin && !isLoopbackOrPrivateLanHost(new URL(origin).host)) {
+        origins.add(origin);
+      }
+      continue;
+    }
+
+    if (
+      /[\s/?#@]/.test(trimmed) ||
+      !SAFE_HOST_HEADER_RE.test(trimmed) ||
+      isLoopbackOrPrivateLanHost(trimmed)
+    ) {
+      continue;
+    }
+
+    const origin = parseConfiguredOrigin(`https://${trimmed}`);
+    if (origin) {
+      origins.add(origin);
+    }
+  }
+
+  return Array.from(origins);
+}
+
+/** Xác định domain callback từ cấu hình và danh sách cho phép khi chạy sau reverse proxy. */
+function resolvePublicOrigin(request: NextRequest): string | null {
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+  const allowedOriginEntries = (
+    process.env.VIREAD_ALLOWED_CALLBACK_ORIGINS ?? ""
+  ).split(",");
+  // Chỉ dùng domain của project Vercel khi không có cấu hình callback riêng.
+  const configuredSiteOrigin =
+    parseConfiguredOrigin(siteUrl) ??
+    (siteUrl?.trim() || allowedOriginEntries.some((entry) => entry.trim())
+      ? null
+      : vercelProductionOrigin(process.env));
+  const previewOrigins = resolveVercelPreviewOrigins();
+  const extraAllowedOrigins = allowedOriginEntries
+    .map((entry) => parseConfiguredOrigin(entry))
+    .filter((entry): entry is string => entry !== null);
+
+  const allowedOrigins = new Set<string>([
+    ...(configuredSiteOrigin ? [configuredSiteOrigin] : []),
+    ...previewOrigins,
+    ...extraAllowedOrigins,
+  ]);
+  const requestOrigin = new URL(request.url).origin;
+
+  const rawHost =
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ??
+    request.headers.get("host")?.split(",")[0]?.trim() ??
+    "";
+  if (rawHost && SAFE_HOST_HEADER_RE.test(rawHost)) {
+    const rawProto = request.headers
+      .get("x-forwarded-proto")
+      ?.split(",")[0]
+      ?.trim()
+      .toLowerCase();
+    const proto =
+      rawProto === "https" || rawProto === "http"
+        ? rawProto
+        : request.nextUrl.protocol === "http:"
+          ? "http"
+          : "https";
+    const candidateOrigin = `${proto}://${rawHost}`;
+    if (
+      allowedOrigins.has(candidateOrigin) ||
+      (process.env.NODE_ENV !== "production" &&
+        allowedOrigins.size === 0 &&
+        (candidateOrigin === requestOrigin ||
+          isLoopbackOrPrivateLanHost(rawHost)))
+    ) {
+      return candidateOrigin;
+    }
+  }
+
+  if (allowedOrigins.has(requestOrigin)) return requestOrigin;
+  return (
+    configuredSiteOrigin ??
+    previewOrigins[0] ??
+    extraAllowedOrigins[0] ??
+    (process.env.NODE_ENV === "production" ? null : requestOrigin)
+  );
+}
+
+function readRequestedNext(request: NextRequest): string | null {
+  const queryNext = request.nextUrl.searchParams.get("next");
+  if (queryNext !== null) {
+    return queryNext;
+  }
+  const cookieNext = request.cookies.get(AUTH_NEXT_COOKIE)?.value;
+  if (!cookieNext) return null;
+  try {
+    return decodeURIComponent(cookieNext);
+  } catch {
+    return cookieNext;
+  }
+}
+
 function redirectToLogin(
-  request: NextRequest,
+  origin: string,
   oauthError: "email_required" | "oauth_failed",
+  requestedNext: string | null,
 ) {
-  const url = new URL("/login", request.url);
+  const url = new URL("/login", origin);
   url.searchParams.set("oauth_error", oauthError);
-  return NextResponse.redirect(url);
+  const safeNext = isSafeRelativeNextCandidate(requestedNext);
+  if (safeNext) {
+    url.searchParams.set("next", safeNext);
+  }
+  const response = callbackRedirect(url);
+  response.cookies.delete(AUTH_NEXT_COOKIE);
+  return response;
 }
 
 async function signOutQuietly(
@@ -17,65 +209,99 @@ async function signOutQuietly(
   try {
     await supabase.auth.signOut({ scope: "local" });
   } catch {
-    // The callback must keep its safe failure even if cookie cleanup fails.
+    // Giữ lỗi callback an toàn kể cả khi không dọn được cookie.
   }
 }
 
+/**
+ * Nhận mã OAuth, đổi mã lấy phiên, kiểm tra email và vai trò đang hoạt động.
+ * Với Android, chuyển mã về WebView giữ PKCE verifier trước khi thực hiện đổi mã.
+ */
 export async function GET(request: NextRequest) {
+  const origin = resolvePublicOrigin(request);
+  // Thiếu origin tin cậy thì dừng trước khi đổi mã PKCE hoặc ghi cookie.
+  if (!origin)
+    return new NextResponse(null, {
+      status: 503,
+      headers: { "Cache-Control": "private, no-store" },
+    });
   const code = request.nextUrl.searchParams.get("code");
   const providerError = request.nextUrl.searchParams.get("error");
+  const appShell = request.nextUrl.searchParams.get("app_shell");
+  const userAgent = request.headers.get("user-agent") ?? "";
+  const requestedNext = readRequestedNext(request);
 
-  // Providers can redirect back with an OAuth error instead of an auth code.
-  // Never reflect the provider's raw error text or details into the UI.
+  // OAuth trên trình duyệt ngoài của Android phải chuyển nguyên mã về WebView.
+  // WebView giữ PKCE code_verifier nên mới đổi được mã lấy phiên hợp lệ.
+  if (appShell === "android" && !/ViReadAndroid\//i.test(userAgent)) {
+    const deepLinkParams = new URLSearchParams();
+    if (providerError && /^[A-Za-z0-9._~-]{1,128}$/.test(providerError)) {
+      deepLinkParams.set("error", providerError);
+    } else if (code && /^[A-Za-z0-9._~-]{1,512}$/.test(code)) {
+      deepLinkParams.set("code", code);
+    } else {
+      deepLinkParams.set("error", "oauth_failed");
+    }
+    const safeNext = isSafeRelativeNextCandidate(requestedNext);
+    if (safeNext) {
+      deepLinkParams.set("next", safeNext);
+    }
+    return callbackRedirect(
+      `viread://auth/callback?${deepLinkParams.toString()}`,
+    );
+  }
+
+  // Nhà cung cấp có thể trả lỗi thay vì mã OAuth.
+  // Chỉ đưa mã lỗi an toàn ra giao diện, không phản chiếu nguyên nội dung lỗi bên ngoài.
   if (providerError || !code) {
-    return redirectToLogin(request, "oauth_failed");
+    return redirectToLogin(origin, "oauth_failed", requestedNext);
   }
 
-  const supabase = await createServerSupabaseClient();
-  const { error: exchangeError } =
-    await supabase.auth.exchangeCodeForSession(code);
+  let supabase: Awaited<ReturnType<typeof createServerSupabaseClient>> | null =
+    null;
 
-  if (exchangeError) {
-    await signOutQuietly(supabase);
-    return redirectToLogin(request, "oauth_failed");
+  try {
+    supabase = await createServerSupabaseClient();
+    const { error: exchangeError } =
+      await supabase.auth.exchangeCodeForSession(code);
+
+    if (exchangeError) {
+      await signOutQuietly(supabase);
+      return redirectToLogin(origin, "oauth_failed", requestedNext);
+    }
+
+    const { data: userData, error: userError } = await supabase.auth.getUser();
+    const email = userData.user?.email?.trim();
+
+    // Facebook có thể không trả email nếu chưa xác nhận hoặc chưa cấp quyền email.
+    // Không giữ phiên chưa đủ thông tin tài khoản ứng dụng yêu cầu.
+    if (!userData.user || userError || !email) {
+      await signOutQuietly(supabase);
+      return redirectToLogin(origin, "email_required", requestedNext);
+    }
+
+    // Lấy quyền từ hồ sơ đang hoạt động trong database, không dùng metadata của nhà cung cấp.
+    const { data: profile, error: profileError } = await supabase
+      .from("profiles")
+      .select("role, active")
+      .eq("id", userData.user.id)
+      .maybeSingle();
+
+    const role = readProfileRole(profile);
+
+    if (profileError || !role) {
+      await signOutQuietly(supabase);
+      return redirectToLogin(origin, "oauth_failed", requestedNext);
+    }
+
+    const destination = sanitizeNextPath(requestedNext, role);
+    const response = callbackRedirect(new URL(destination, origin));
+    response.cookies.delete(AUTH_NEXT_COOKIE);
+    return response;
+  } catch {
+    if (supabase) {
+      await signOutQuietly(supabase);
+    }
+    return redirectToLogin(origin, "oauth_failed", requestedNext);
   }
-
-  const { data: userData, error: userError } = await supabase.auth.getUser();
-  const email = userData.user?.email?.trim();
-
-  // Facebook may omit email if the account has no confirmed email or the app
-  // has not been granted the email permission. Do not keep such a session.
-  if (!userData.user || userError || !email) {
-    await signOutQuietly(supabase);
-    return redirectToLogin(request, "email_required");
-  }
-
-  // The role comes only from the database profile, never provider metadata.
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", userData.user.id)
-    .maybeSingle();
-
-  const role =
-    profile?.role === "parent" || profile?.role === "admin"
-      ? profile.role
-      : null;
-
-  if (profileError || !role) {
-    await signOutQuietly(supabase);
-    return redirectToLogin(request, "oauth_failed");
-  }
-
-  // Email-change confirmations can safely return to the Profile page.
-  // Other Auth/OAuth flows retain their established role-based destination.
-  const requestedNext = request.nextUrl.searchParams.get("next");
-  const destination =
-    requestedNext === "/profile"
-      ? "/profile"
-      : role === "admin"
-        ? "/admin/books"
-        : "/dashboard";
-
-  return NextResponse.redirect(new URL(destination, request.url));
 }

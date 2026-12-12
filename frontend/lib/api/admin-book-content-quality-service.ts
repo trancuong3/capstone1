@@ -2,22 +2,35 @@ import { z } from "zod";
 
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 import {
+  createAdminUserBooksQualityApi,
+  type AdminUserBooksQualityApi,
+} from "@/lib/api/parent-private-book-service";
+import {
+  adminOcrHardSampleRadarResponseSchema,
   bookContentReportDetailSchema,
   bookQualityBookDetailSchema,
+  bookQualityBookDecisionReadSchema,
   bookQualityBookPageSchema,
   bookQualityFindingSchema,
   bookQualityReportAdminPageSchema,
   bookQualityScanDetailSchema,
   bookQualityScanSchema,
+  bookRightsEvidenceSchema,
+  type AdminOcrHardSampleRadarResponseDTO,
   type BookContentReportDetailDTO,
   type BookContentReportStatus,
   type BookQualityBookDetailDTO,
+  type BookQualityBookDecisionReadDTO,
+  type BookQualityBookDecisionRequest,
+  type BookApprovalStatus,
   type BookQualityBookPageDTO,
   type BookQualityFindingDTO,
   type BookQualityFindingStatus,
   type BookQualityReportAdminPageDTO,
   type BookQualityScanDTO,
   type BookQualityScanDetailDTO,
+  type BookRightsEvidenceDTO,
+  type BookRightsEvidenceUpsertRequest,
 } from "@/types/book-content-quality";
 
 export interface AdminBookContentQualityService {
@@ -39,10 +52,24 @@ export interface AdminBookContentQualityService {
   ): Promise<BookContentReportDetailDTO>;
   listBooks(query?: {
     search?: string;
+    approval_status?: BookApprovalStatus;
+    alert_filter?: "CHILD_SAFETY" | "COPYRIGHT" | "BOTH";
     limit?: number;
     offset?: number;
   }): Promise<BookQualityBookPageDTO>;
   getBook(bookId: string): Promise<BookQualityBookDetailDTO>;
+  getBookRights?(
+    bookId: string,
+    pageId?: string,
+  ): Promise<BookRightsEvidenceDTO>;
+  upsertBookRights?(
+    bookId: string,
+    payload: BookRightsEvidenceUpsertRequest,
+  ): Promise<BookRightsEvidenceDTO>;
+  decideBook(
+    bookId: string,
+    decision: BookQualityBookDecisionRequest,
+  ): Promise<BookQualityBookDecisionReadDTO>;
   enqueueScan(bookId: string): Promise<BookQualityScanDTO>;
   listScans(bookId: string): Promise<BookQualityScanDTO[]>;
   getScan(scanId: string): Promise<BookQualityScanDetailDTO>;
@@ -52,9 +79,20 @@ export interface AdminBookContentQualityService {
     reviewNote?: string,
   ): Promise<BookQualityFindingDTO>;
   retryPage(scanId: string, pageScanId: string): Promise<BookQualityScanDTO>;
+  listUserBooks?: AdminUserBooksQualityApi["listUserBooks"];
+  getUserBookSubmission?: AdminUserBooksQualityApi["getUserBookSubmission"];
+  decideUserBookSubmission?: AdminUserBooksQualityApi["decideUserBookSubmission"];
+  suspendUserBook?: AdminUserBooksQualityApi["suspendUserBook"];
+  listFlow2Candidates?: AdminUserBooksQualityApi["listFlow2Candidates"];
+  decideFlow2Candidate?: AdminUserBooksQualityApi["decideFlow2Candidate"];
+  getOcrHardSampleRadar?(query?: {
+    limit?: number;
+    max_ocr_confidence?: number;
+  }): Promise<AdminOcrHardSampleRadarResponseDTO>;
 }
 
 export function createAdminBookContentQualityService(): AdminBookContentQualityService {
+  const userBooks = createAdminUserBooksQualityApi();
   return {
     listReports: (query) =>
       requestApi(
@@ -92,6 +130,8 @@ export function createAdminBookContentQualityService(): AdminBookContentQualityS
       requestApi(
         `/books/admin/quality/books${apiQuery({
           search: query?.search,
+          approval_status: query?.approval_status,
+          alert_filter: query?.alert_filter,
           limit: query?.limit,
           offset: query?.offset,
         })}`,
@@ -101,6 +141,25 @@ export function createAdminBookContentQualityService(): AdminBookContentQualityS
       requestApi(
         `/books/admin/quality/books/${encodeURIComponent(bookId)}`,
         bookQualityBookDetailSchema,
+      ),
+    getBookRights: (bookId, pageId) =>
+      requestApi(
+        `/books/admin/quality/books/${encodeURIComponent(bookId)}/rights${apiQuery({ page_id: pageId })}`,
+        bookRightsEvidenceSchema,
+      ),
+    upsertBookRights: (bookId, payload) =>
+      requestApi(
+        `/books/admin/quality/books/${encodeURIComponent(bookId)}/rights`,
+        bookRightsEvidenceSchema,
+        undefined,
+        { method: "PUT", body: payload },
+      ),
+    decideBook: (bookId, decision) =>
+      requestApi(
+        `/books/admin/quality/books/${encodeURIComponent(bookId)}/decision`,
+        bookQualityBookDecisionReadSchema,
+        undefined,
+        { method: "POST", body: decision },
       ),
     enqueueScan: (bookId) =>
       requestApi(
@@ -136,5 +195,16 @@ export function createAdminBookContentQualityService(): AdminBookContentQualityS
         undefined,
         { method: "POST" },
       ),
+    getOcrHardSampleRadar: (query) =>
+      requestApi(
+        `/books/admin/quality/ocr-hard-samples${apiQuery({
+          limit: query?.limit,
+          max_ocr_confidence: query?.max_ocr_confidence,
+        })}`,
+        adminOcrHardSampleRadarResponseSchema,
+        undefined,
+        { method: "GET", bypassCache: true },
+      ),
+    ...userBooks,
   };
 }

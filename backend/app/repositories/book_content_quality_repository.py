@@ -4,12 +4,14 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import String, case, cast, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Book, BookPage, PageRevision, Profile
+from app.models import AuditLog, Book, BookPage, PageRevision, Profile
+from app.models.admin_ai_workflow import AdminAiWorkflow
+from app.policies.book_access import is_catalog_book
 from app.models.book_content_quality import (
     BookContentReport,
     BookContentReportHistory,
@@ -17,7 +19,19 @@ from app.models.book_content_quality import (
     BookQualityPageScan,
     BookQualityReportFinding,
     BookQualityScanRun,
+    BookRightsEvidence,
+    BookRightsEvidenceHistory,
 )
+
+
+def _escape_ilike_pattern(raw: str) -> str:
+    escaped = (
+        raw.strip()
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+    return f"%{escaped}%"
 
 
 class BookContentQualityRepository:
@@ -53,7 +67,8 @@ class BookContentQualityRepository:
         await self.db.refresh(entity)
 
     async def role(self, actor_id: UUID) -> str | None:
-        return await self.db.scalar(select(Profile.Role).where(Profile.Id == actor_id))
+        from app.database.role_cache import get_cached_profile_role
+        return await get_cached_profile_role(self.db, actor_id)
 
     async def profile_for_update(self, actor_id: UUID) -> Profile | None:
         return await self.db.scalar(
@@ -64,10 +79,329 @@ class BookContentQualityRepository:
         return await self.db.scalar(select(Profile.DisplayName).where(Profile.Id == actor_id))
 
     async def book(self, book_id: UUID, *, lock: bool = False) -> Book | None:
-        query = select(Book).where(Book.Id == book_id)
+        query = select(Book).where(Book.Id == book_id, is_catalog_book())
         if lock:
             query = query.with_for_update()
         return await self.db.scalar(query)
+
+    async def book_assessment_rows(self, book_id: UUID, *, lock: bool = False):
+        """Return every current book page, revision and latest page workflow.
+
+        This deliberately has no page/workflow limit: book approval must not be
+        based on the first 100 workflows returned by the history endpoint.
+        """
+        if lock:
+            await self.db.scalars(
+                select(BookPage)
+                .where(BookPage.BookId == book_id)
+                .order_by(BookPage.PageNumber, BookPage.Id)
+                .with_for_update()
+            )
+            await self.db.scalars(
+                select(AdminAiWorkflow)
+                .where(AdminAiWorkflow.BookId == book_id)
+                .with_for_update()
+            )
+        latest_workflow_id = (
+            select(AdminAiWorkflow.Id)
+            .where(
+                AdminAiWorkflow.PageId == BookPage.Id,
+                or_(
+                    BookPage.CurrentVerifiedRevisionId.is_(None),
+                    AdminAiWorkflow.PageRevisionId == BookPage.CurrentVerifiedRevisionId,
+                ),
+            )
+            .order_by(AdminAiWorkflow.CreatedAt.desc(), AdminAiWorkflow.Id.desc())
+            .limit(1)
+            .correlate(BookPage)
+            .scalar_subquery()
+        )
+        findings_fingerprint = func.md5(
+            cast(func.coalesce(AdminAiWorkflow.Findings, func.jsonb_build_array()), String)
+        )
+        safety_metadata_fingerprint = func.md5(
+            cast(func.coalesce(AdminAiWorkflow.SafetyMetadata, func.jsonb_build_object()), String)
+        )
+        proofread_metadata_fingerprint = func.md5(
+            cast(func.coalesce(AdminAiWorkflow.ProofreadMetadata, func.jsonb_build_object()), String)
+        )
+        result = await self.db.execute(
+            select(
+                BookPage,
+                PageRevision,
+                AdminAiWorkflow,
+                findings_fingerprint,
+                safety_metadata_fingerprint,
+                proofread_metadata_fingerprint,
+            )
+            .outerjoin(
+                PageRevision,
+                (PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+                & (PageRevision.PageId == BookPage.Id),
+            )
+            .outerjoin(AdminAiWorkflow, AdminAiWorkflow.Id == latest_workflow_id)
+            .where(BookPage.BookId == book_id)
+            .order_by(BookPage.PageNumber, BookPage.Id)
+        )
+        return list(result.all())
+
+    async def all_book_assessment_rows(self, book_ids: list[UUID]):
+        if not book_ids:
+            return []
+        latest_workflow_id = (
+            select(AdminAiWorkflow.Id)
+            .where(
+                AdminAiWorkflow.PageId == BookPage.Id,
+                or_(
+                    BookPage.CurrentVerifiedRevisionId.is_(None),
+                    AdminAiWorkflow.PageRevisionId == BookPage.CurrentVerifiedRevisionId,
+                ),
+            )
+            .order_by(AdminAiWorkflow.CreatedAt.desc(), AdminAiWorkflow.Id.desc())
+            .limit(1)
+            .correlate(BookPage)
+            .scalar_subquery()
+        )
+        result = await self.db.execute(
+            select(
+                BookPage.BookId,
+                BookPage,
+                PageRevision,
+                AdminAiWorkflow,
+                func.md5(
+                    cast(
+                        func.coalesce(AdminAiWorkflow.Findings, func.jsonb_build_array()),
+                        String,
+                    )
+                ),
+                func.md5(
+                    cast(
+                        func.coalesce(AdminAiWorkflow.SafetyMetadata, func.jsonb_build_object()),
+                        String,
+                    )
+                ),
+                func.md5(
+                    cast(
+                        func.coalesce(AdminAiWorkflow.ProofreadMetadata, func.jsonb_build_object()),
+                        String,
+                    )
+                ),
+            )
+            .outerjoin(
+                PageRevision,
+                (PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+                & (PageRevision.PageId == BookPage.Id),
+            )
+            .outerjoin(AdminAiWorkflow, AdminAiWorkflow.Id == latest_workflow_id)
+            .where(BookPage.BookId.in_(book_ids))
+            .order_by(BookPage.BookId, BookPage.PageNumber, BookPage.Id)
+        )
+        return list(result.all())
+
+    async def all_books_for_assessment(self, *, search: str | None = None):
+        """Return compact book/report counts used for global status totals."""
+        report_count = (
+            select(func.count(BookContentReport.Id))
+            .where(BookContentReport.BookId == Book.Id)
+            .correlate(Book)
+            .scalar_subquery()
+        )
+        open_report_count = (
+            select(func.count(BookContentReport.Id))
+            .where(
+                BookContentReport.BookId == Book.Id,
+                BookContentReport.Status.in_(("OPEN", "UNDER_REVIEW")),
+            )
+            .correlate(Book)
+            .scalar_subquery()
+        )
+        finding_count = (
+            select(func.count(BookQualityFinding.Id))
+            .outerjoin(BookPage, BookPage.Id == BookQualityFinding.PageId)
+            .where(
+                BookQualityFinding.BookId == Book.Id,
+                BookQualityFinding.Status != "STALE",
+                or_(
+                    BookQualityFinding.PageId.is_(None),
+                    BookPage.LifecycleStatus != "RETIRED",
+                ),
+            )
+            .correlate(Book)
+            .scalar_subquery()
+        )
+        needs_review_count = (
+            select(func.count(BookQualityFinding.Id))
+            .outerjoin(BookPage, BookPage.Id == BookQualityFinding.PageId)
+            .where(
+                BookQualityFinding.BookId == Book.Id,
+                BookQualityFinding.Status == "NEEDS_REVIEW",
+                or_(
+                    BookQualityFinding.PageId.is_(None),
+                    BookPage.LifecycleStatus != "RETIRED",
+                ),
+            )
+            .correlate(Book)
+            .scalar_subquery()
+        )
+        query = select(
+            Book,
+            report_count,
+            open_report_count,
+            finding_count,
+            needs_review_count,
+        ).where(is_catalog_book())
+        if search and search.strip():
+            pattern = _escape_ilike_pattern(search)
+            query = query.where(
+                or_(Book.Title.ilike(pattern, escape="\\"), Book.Name.ilike(pattern, escape="\\"))
+            )
+        result = await self.db.execute(query.order_by(Book.Title, Book.Id))
+        return list(result.all())
+
+    async def book_decisions(self, book_id: UUID, *, limit: int = 50) -> list[AuditLog]:
+        result = await self.db.scalars(
+            select(AuditLog)
+            .where(
+                AuditLog.ResourceType == "book",
+                AuditLog.ResourceId == book_id,
+                AuditLog.Action.like("book.children.%"),
+            )
+            .order_by(AuditLog.CreatedAt.desc(), AuditLog.Id.desc())
+            .limit(limit)
+        )
+        return list(result.all())
+
+    async def book_decisions_for_books(self, book_ids: list[UUID]) -> list[AuditLog]:
+        if not book_ids:
+            return []
+        result = await self.db.scalars(
+            select(AuditLog)
+            .where(
+                AuditLog.ResourceType == "book",
+                AuditLog.ResourceId.in_(book_ids),
+                AuditLog.Action.like("book.children.%"),
+            )
+            .order_by(AuditLog.ResourceId, AuditLog.CreatedAt, AuditLog.Id)
+        )
+        return list(result.all())
+
+    async def add_book_decision(
+        self,
+        *,
+        actor_id: UUID | None,
+        book_id: UUID,
+        action: str,
+        metadata: dict,
+        request_id: str,
+    ) -> AuditLog:
+        row = AuditLog(
+            ActorId=actor_id,
+            Action=action,
+            ResourceType="book",
+            ResourceId=book_id,
+            Metadata=metadata,
+            RequestId=request_id,
+        )
+        self.db.add(row)
+        await self.db.flush([row])
+        return row
+
+    async def ai_workflows_for_book(
+        self, book_id: UUID, *, limit: int = 100
+    ) -> list[AdminAiWorkflow]:
+        rows = await self.db.scalars(
+            select(AdminAiWorkflow)
+            .where(AdminAiWorkflow.BookId == book_id)
+            .order_by(AdminAiWorkflow.CreatedAt.desc(), AdminAiWorkflow.Id.desc())
+            .limit(limit)
+        )
+        return list(rows.all())
+
+    async def ai_workflow_summary_for_book(self, book_id: UUID) -> dict[str, int]:
+        latest = (
+            select(
+                AdminAiWorkflow.PageId.label("page_id"),
+                AdminAiWorkflow.Status.label("status"),
+                AdminAiWorkflow.SafetyStatus.label("safety_status"),
+                AdminAiWorkflow.SafetyInputHash.label("safety_hash"),
+                AdminAiWorkflow.CandidateHash.label("candidate_hash"),
+                AdminAiWorkflow.ProofreadText.label("proofread_text"),
+                AdminAiWorkflow.Findings.label("findings"),
+                func.row_number().over(
+                    partition_by=AdminAiWorkflow.PageId,
+                    order_by=(AdminAiWorkflow.CreatedAt.desc(), AdminAiWorkflow.Id.desc()),
+                ).label("row_number"),
+            )
+            .join(BookPage, BookPage.Id == AdminAiWorkflow.PageId)
+            .where(
+                AdminAiWorkflow.BookId == book_id,
+                BookPage.LifecycleStatus.in_(("ACTIVE", "PROCESSING")),
+            )
+            .subquery()
+        )
+        pages_total = int(await self.db.scalar(
+            select(func.count()).select_from(BookPage).where(
+                BookPage.BookId == book_id,
+                BookPage.LifecycleStatus.in_(("ACTIVE", "PROCESSING")),
+            )
+        ) or 0)
+        workflows_total = int(await self.db.scalar(
+            select(func.count())
+            .select_from(AdminAiWorkflow)
+            .join(BookPage, BookPage.Id == AdminAiWorkflow.PageId)
+            .where(
+                AdminAiWorkflow.BookId == book_id,
+                BookPage.LifecycleStatus.in_(("ACTIVE", "PROCESSING")),
+            )
+        ) or 0)
+        counts = (await self.db.execute(
+            select(
+                func.count().label("pages_with_workflow"),
+                func.count(case((latest.c.proofread_text.is_not(None), 1))).label("proofreading_completed"),
+                func.count(case((
+                    (latest.c.safety_status.in_(["PROVISIONAL", "CONFIRMED"]))
+                    & (latest.c.safety_hash == latest.c.candidate_hash), 1
+                ))).label("safety_completed"),
+                func.count(case((latest.c.status.in_([
+                    "QUEUED", "PROOFREADING", "CHILD_SAFETY_SCANNING"
+                ]), 1))).label("active"),
+                func.count(case((latest.c.status == "READY_FOR_ADMIN_REVIEW", 1))).label("ready_for_review"),
+                func.count(case((latest.c.status == "FAILED", 1))).label("failed"),
+                func.count(case((
+                    (latest.c.safety_status == "STALE")
+                    | (
+                        latest.c.safety_hash.is_not(None)
+                        & (latest.c.safety_hash != latest.c.candidate_hash)
+                    ), 1
+                ))).label("safety_stale"),
+                func.count(case((
+                    (latest.c.status == "READY_FOR_ADMIN_REVIEW")
+                    | (latest.c.safety_status.in_(["FAILED", "STALE"])), 1
+                ))).label("needs_admin_review"),
+                func.coalesce(
+                    func.sum(func.jsonb_array_length(latest.c.findings)), 0
+                ).label("finding_count"),
+            ).where(latest.c.row_number == 1)
+        )).mappings().one()
+        return {
+            "pages_total": pages_total,
+            "workflows_total": workflows_total,
+            "pages_with_workflow": int(counts["pages_with_workflow"] or 0),
+            "pages_without_workflow": max(
+                0, pages_total - int(counts["pages_with_workflow"] or 0)
+            ),
+            "proofreading_completed": int(counts["proofreading_completed"] or 0),
+            "safety_completed": int(counts["safety_completed"] or 0),
+            "safety_stale": int(counts["safety_stale"] or 0),
+            "safety_unscanned": max(
+                0, pages_total - int(counts["safety_completed"] or 0)
+            ),
+            "active": int(counts["active"] or 0),
+            "ready_for_review": int(counts["ready_for_review"] or 0),
+            "failed": int(counts["failed"] or 0),
+            "needs_admin_review": int(counts["needs_admin_review"] or 0),
+            "finding_count": int(counts["finding_count"] or 0),
+        }
 
     async def page(self, page_id: UUID, *, lock: bool = False) -> BookPage | None:
         query = select(BookPage).where(BookPage.Id == page_id)
@@ -254,7 +588,7 @@ class BookContentQualityRepository:
         if created_before is not None:
             filters.append(BookContentReport.CreatedAt <= created_before)
         if search and search.strip():
-            pattern = "%" + search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            pattern = _escape_ilike_pattern(search)
             filters.append(
                 or_(
                     BookContentReport.BookTitleSnapshot.ilike(pattern, escape="\\"),
@@ -341,6 +675,38 @@ class BookContentQualityRepository:
             .limit(1)
         )
 
+    async def latest_scans_for_books(
+        self, book_ids: list[UUID]
+    ) -> dict[UUID, BookQualityScanRun]:
+        if not book_ids:
+            return {}
+        ranked = (
+            select(
+                BookQualityScanRun.Id.label("scan_id"),
+                func.row_number()
+                .over(
+                    partition_by=BookQualityScanRun.BookId,
+                    order_by=(
+                        BookQualityScanRun.CreatedAt.desc(),
+                        BookQualityScanRun.Id.desc(),
+                    ),
+                )
+                .label("row_number"),
+            )
+            .where(BookQualityScanRun.BookId.in_(book_ids))
+            .subquery()
+        )
+        result = await self.db.scalars(
+            select(BookQualityScanRun)
+            .join(ranked, ranked.c.scan_id == BookQualityScanRun.Id)
+            .where(ranked.c.row_number == 1)
+        )
+        scans: dict[UUID, BookQualityScanRun] = {}
+        for run in result.all():
+            if run.BookId is not None:
+                scans[run.BookId] = run
+        return scans
+
     async def scan_run(
         self, scan_id: UUID, *, lock: bool = False
     ) -> BookQualityScanRun | None:
@@ -371,6 +737,28 @@ class BookContentQualityRepository:
             .order_by(BookQualityFinding.ExcerptStart, BookQualityFinding.CreatedAt, BookQualityFinding.Id)
         )
         return list(result.scalars().all())
+
+    async def findings_for_scan(
+        self, scan_id: UUID
+    ) -> dict[UUID, list[BookQualityFinding]]:
+        result = await self.db.scalars(
+            select(BookQualityFinding)
+            .join(
+                BookQualityPageScan,
+                BookQualityPageScan.Id == BookQualityFinding.PageScanId,
+            )
+            .where(BookQualityPageScan.ScanRunId == scan_id)
+            .order_by(
+                BookQualityFinding.PageScanId,
+                BookQualityFinding.ExcerptStart,
+                BookQualityFinding.CreatedAt,
+                BookQualityFinding.Id,
+            )
+        )
+        grouped: dict[UUID, list[BookQualityFinding]] = {}
+        for finding in result.all():
+            grouped.setdefault(finding.PageScanId, []).append(finding)
+        return grouped
 
     async def finding(
         self, finding_id: UUID, *, lock: bool = False
@@ -617,15 +1005,28 @@ class BookContentQualityRepository:
         )
         finding_count = (
             select(func.count(BookQualityFinding.Id))
-            .where(BookQualityFinding.BookId == Book.Id)
+            .outerjoin(BookPage, BookPage.Id == BookQualityFinding.PageId)
+            .where(
+                BookQualityFinding.BookId == Book.Id,
+                BookQualityFinding.Status != "STALE",
+                or_(
+                    BookQualityFinding.PageId.is_(None),
+                    BookPage.LifecycleStatus != "RETIRED",
+                ),
+            )
             .correlate(Book)
             .scalar_subquery()
         )
         needs_review_count = (
             select(func.count(BookQualityFinding.Id))
+            .outerjoin(BookPage, BookPage.Id == BookQualityFinding.PageId)
             .where(
                 BookQualityFinding.BookId == Book.Id,
                 BookQualityFinding.Status == "NEEDS_REVIEW",
+                or_(
+                    BookQualityFinding.PageId.is_(None),
+                    BookPage.LifecycleStatus != "RETIRED",
+                ),
             )
             .correlate(Book)
             .scalar_subquery()
@@ -636,10 +1037,10 @@ class BookContentQualityRepository:
             open_report_count,
             finding_count,
             needs_review_count,
-        )
-        count_query = select(func.count(Book.Id))
+        ).where(is_catalog_book())
+        count_query = select(func.count(Book.Id)).where(is_catalog_book())
         if search and search.strip():
-            pattern = "%" + search.strip().replace("%", "\\%").replace("_", "\\_") + "%"
+            pattern = _escape_ilike_pattern(search)
             condition = or_(
                 Book.Title.ilike(pattern, escape="\\"),
                 Book.Name.ilike(pattern, escape="\\"),
@@ -705,6 +1106,22 @@ class BookContentQualityRepository:
             if locked_book_id is None:
                 await self.db.rollback()
                 return None
+            # Re-check under the Book row lock to close the TOCTOU window
+            # between the initial SELECT snapshot and acquiring the Book lock.
+            conflict_run_id = await self.db.scalar(
+                select(BookQualityScanRun.Id)
+                .where(
+                    BookQualityScanRun.BookId == run.BookId,
+                    BookQualityScanRun.Status == "RUNNING",
+                    BookQualityScanRun.LeaseExpiresAt.is_not(None),
+                    BookQualityScanRun.LeaseExpiresAt > now,
+                    BookQualityScanRun.Id != run.Id,
+                )
+                .limit(1)
+            )
+            if conflict_run_id is not None:
+                await self.db.rollback()
+                return None
         run.Status = "RUNNING"
         run.WorkerId = worker_id
         run.LeaseExpiresAt = now + timedelta(seconds=lease_seconds)
@@ -725,6 +1142,8 @@ class BookContentQualityRepository:
                 BookQualityScanRun.Id == scan_id,
                 BookQualityScanRun.Status == "RUNNING",
                 BookQualityScanRun.WorkerId == worker_id,
+                BookQualityScanRun.LeaseExpiresAt.is_not(None),
+                BookQualityScanRun.LeaseExpiresAt > now,
             )
             .values(
                 LeaseExpiresAt=now + timedelta(seconds=lease_seconds),
@@ -733,3 +1152,71 @@ class BookContentQualityRepository:
         )
         await self.db.commit()
         return bool(result.rowcount)
+
+    async def get_rights_evidence(
+        self,
+        book_id: UUID,
+        *,
+        page_id: UUID | None = None,
+        lock: bool = False,
+    ) -> BookRightsEvidence | None:
+        query = select(BookRightsEvidence).where(BookRightsEvidence.BookId == book_id)
+        if page_id is None:
+            query = query.where(
+                BookRightsEvidence.Scope == "BOOK",
+                BookRightsEvidence.PageId.is_(None),
+            )
+        else:
+            query = query.where(
+                BookRightsEvidence.Scope == "PAGE",
+                BookRightsEvidence.PageId == page_id,
+            )
+        if lock:
+            query = query.with_for_update()
+        return await self.db.scalar(query)
+
+    async def list_rights_evidences_for_books(
+        self, book_ids: list[UUID]
+    ) -> list[BookRightsEvidence]:
+        if not book_ids:
+            return []
+        result = await self.db.scalars(
+            select(BookRightsEvidence).where(
+                BookRightsEvidence.BookId.in_(book_ids),
+                BookRightsEvidence.Scope == "BOOK",
+                BookRightsEvidence.PageId.is_(None),
+            )
+        )
+        return list(result.all())
+
+    async def list_rights_history(
+        self, book_id: UUID, *, page_id: UUID | None = None
+    ) -> list[BookRightsEvidenceHistory]:
+        query = select(BookRightsEvidenceHistory).where(
+            BookRightsEvidenceHistory.BookId == book_id
+        )
+        if page_id is None:
+            query = query.where(
+                BookRightsEvidenceHistory.Scope == "BOOK",
+                BookRightsEvidenceHistory.PageId.is_(None),
+            )
+        else:
+            query = query.where(
+                BookRightsEvidenceHistory.Scope == "PAGE",
+                BookRightsEvidenceHistory.PageId == page_id,
+            )
+        result = await self.db.scalars(
+            query.order_by(
+                BookRightsEvidenceHistory.Version.desc(),
+                BookRightsEvidenceHistory.CreatedAt.desc(),
+            ).limit(50)
+        )
+        return list(result.all())
+
+    async def add_rights_evidence(self, row: BookRightsEvidence) -> None:
+        self.db.add(row)
+        await self.db.flush([row])
+
+    async def add_rights_history(self, row: BookRightsEvidenceHistory) -> None:
+        self.db.add(row)
+        await self.db.flush([row])

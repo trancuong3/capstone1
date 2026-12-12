@@ -1,22 +1,34 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, BookX, RefreshCw } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookX,
+  ClipboardList,
+  RefreshCw,
+} from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { formatGradeRange } from "@/components/books/book-card";
 import { BookChildHeader } from "@/components/books/book-child-header";
-import { SelectedChildIdentity } from "@/components/children/selected-child-identity";
 import { BookCover } from "@/components/books/book-cover";
 import { BookPageThumbnail } from "@/components/books/book-page-thumbnail";
 import { BookContentReportDialog } from "@/components/books/book-content-report-dialog";
+import { OfflinePackAndQrPanel } from "@/components/books/offline-pack-and-qr-panel";
+import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
+import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
+import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useBookService } from "@/hooks/use-book-service";
+import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
+import { preloadReadingVoiceEngines } from "@/lib/reading/voice-preloader";
 import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
 
@@ -37,15 +49,14 @@ interface BookDetailScreenProps {
   bookId: string;
 }
 
-function invitationFor(book: BookDetailDTO): string {
-  if (book.title === "Chú Mèo Nhỏ") {
-    return "Cùng chú mèo nhỏ khám phá một ngày thật vui nhé!";
-  }
-
-  return `Cùng bé khám phá câu chuyện ${book.title.toLocaleLowerCase("vi")} nhé!`;
-}
-
+// Hiển thị metadata và các trang có thể đọc của cuốn sách cho hồ sơ bé đang được xác nhận.
 export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
+  const { formatPercent } = useI18n();
+  const t = useTranslations("books");
+  const tc = useTranslations("child");
+  const isMobile = useIsMobileViewport();
+  const authRuntime = useAuthRuntime();
+  const currentUserId = authRuntime.session?.user?.id ?? "";
   const bookService = useBookService();
   const { state: childState, retry: retryChild } = useValidatedSelectedChild();
   const router = useRouter();
@@ -71,10 +82,14 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     pageId: string | null;
     pageNumber: number | null;
   } | null>(null);
+  const [thumbnailPage, setThumbnailPage] = useState(1);
+  const THUMBNAILS_PER_PAGE = 12;
 
   useEffect(() => {
     let isActive = true;
 
+    // Tải metadata và trang xem trước song song. Khi ảnh xem trước tạm thời chưa sẵn, giữ thông tin
+    // sách để phụ huynh biết mình đang mở cuốn nào.
     async function loadDetail() {
       setState({ status: "loading" });
       setSelectedPage(null);
@@ -85,20 +100,29 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       const selectedChild = childState.child;
 
       try {
-        const book = await bookService.get(bookId);
+        const bookPromise = bookService.get(bookId);
+        const pagesPromise = bookService
+          .listPages(bookId)
+          .then((result) => ({ ok: true as const, pages: result }))
+          .catch((error: unknown) => ({ ok: false as const, error }));
+
+        const book = await bookPromise;
 
         let pages: BookPagePreviewDTO[] = [];
         let previewUnavailable = false;
-        try {
-          pages = await bookService.listPages(bookId);
-          pages.sort((left, right) => left.page_number - right.page_number);
+        const pagesOutcome = await pagesPromise;
+        if (pagesOutcome.ok) {
+          pages = [...pagesOutcome.pages].sort(
+            (left, right) => left.page_number - right.page_number,
+          );
           previewUnavailable = pages.length === 0;
-        } catch (error) {
-          if (isServiceError(error) && error.status === 503) {
-            previewUnavailable = true;
-          } else {
-            throw error;
-          }
+        } else if (
+          isServiceError(pagesOutcome.error) &&
+          pagesOutcome.error.status === 503
+        ) {
+          previewUnavailable = true;
+        } else {
+          throw pagesOutcome.error;
         }
 
         if (isActive) {
@@ -118,6 +142,18 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             ? (matchedPage ?? null)
             : (pages[0] ?? null);
           setSelectedPage(startPage);
+          if (startPage) {
+            const startIdx = pages.findIndex(
+              (p) => p.page_id === startPage.page_id,
+            );
+            setThumbnailPage(
+              startIdx >= 0
+                ? Math.floor(startIdx / THUMBNAILS_PER_PAGE) + 1
+                : 1,
+            );
+          } else {
+            setThumbnailPage(1);
+          }
           setSelectedEndPageId(
             pages[pages.length - 1]?.page_id ?? startPage?.page_id ?? null,
           );
@@ -145,7 +181,25 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     return () => {
       isActive = false;
     };
-  }, [bookId, bookService, childState, requestKey, targetPageId]);
+  }, [
+    bookId,
+    bookService,
+    childState,
+    currentUserId,
+    requestKey,
+    targetPageId,
+  ]);
+
+  useEffect(() => {
+    if (state.status !== "ready") return;
+    const initialPage = selectedPage ?? state.pages[0] ?? null;
+    void preloadReadingVoiceEngines({
+      bookId: state.book.id,
+      pageId: initialPage?.page_id ?? null,
+      pageRevisionId: initialPage?.current_verified_revision_id ?? null,
+      isPrivateBook: state.book.visibility_scope === "PARENT_PRIVATE",
+    });
+  }, [selectedPage, state]);
 
   useEffect(() => {
     if (
@@ -157,11 +211,19 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     }
     const btn = document.getElementById("start-reading-button");
     if (btn) {
-      btn.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      const prefersReducedMotion =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      btn.scrollIntoView?.({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "center",
+      });
       btn.focus();
     }
   }, [state, targetPageId]);
 
+  // Dùng hồ sơ bé và phạm vi trang đang chọn để điều hướng sang phiên đọc của cuốn này.
   function handleStartReading() {
     if (
       state.status !== "ready" ||
@@ -175,6 +237,14 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     }
 
     setStartState("starting");
+    // Immediately start preloading STT (WASM/Android) & TTS voices on click so
+    // engines are warm BEFORE the child even enters the reading page!
+    void preloadReadingVoiceEngines({
+      bookId: state.book.id,
+      pageId: selectedPage.page_id,
+      pageRevisionId: selectedPage.current_verified_revision_id,
+      isPrivateBook: state.book.visibility_scope === "PARENT_PRIVATE",
+    });
     const params = new URLSearchParams({
       bookId: state.book.id,
       pageId: selectedPage.page_id,
@@ -195,7 +265,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
         className="mx-auto w-full max-w-[900px] px-4 py-8"
       >
         <span className="sr-only" role="status">
-          Đang xác minh hồ sơ trẻ…
+          {tc("verification.loading")}
         </span>
         <Skeleton className="h-14 w-full max-w-sm rounded-card" />
       </section>
@@ -205,13 +275,16 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   if (childState.status === "error") {
     return (
       <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8">
-        <StatusMessage title="Không thể xác minh hồ sơ trẻ" tone="error">
-          Chưa thể xác nhận hồ sơ thuộc tài khoản hiện tại. Ba mẹ vui lòng thử
-          lại.
+        <StatusMessage title={tc("verification.errorTitle")} tone="error">
+          {tc("verification.errorBody")}
         </StatusMessage>
-        <Button className="sm:w-auto" onClick={retryChild} variant="secondary">
+        <Button
+          className="w-full sm:w-auto"
+          onClick={retryChild}
+          variant="secondary"
+        >
           <RefreshCw aria-hidden="true" className="size-5" />
-          Thử lại
+          {tc("verification.retry")}
         </Button>
       </section>
     );
@@ -220,14 +293,17 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   if (state.status === "loading") {
     return (
       <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-6 px-4 py-4 sm:px-8 sm:py-8">
-        <BookChildHeader child={null} mobileLabel="Đang tải sách" />
+        <BookChildHeader
+          child={null}
+          mobileLabel={t("detail.loadingMobileLabel")}
+        />
         <div
           aria-busy="true"
-          aria-label="Đang tải chi tiết sách"
+          aria-label={t("detail.loadingAria")}
           className="mx-auto flex w-full max-w-[1130px] flex-col gap-6 sm:flex-row sm:gap-12"
         >
           <span className="sr-only" role="status">
-            Đang tải sách…
+            {t("detail.loadingText")}
           </span>
           <Skeleton className="h-[518px] w-full rounded-card sm:w-[307px]" />
           <div className="flex flex-1 flex-col gap-4">
@@ -246,7 +322,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
 
     return (
       <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-6 px-4 py-4 sm:px-8 sm:py-8">
-        <BookChildHeader child={null} mobileLabel="Chi tiết sách" />
+        <BookChildHeader child={null} mobileLabel={t("detail.pageTitle")} />
         <div className="mx-auto w-full max-w-[720px]">
           <EmptyState
             headingLevel={1}
@@ -256,18 +332,23 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                 href={booksHref}
                 variant="secondary"
               >
-                <ArrowLeft aria-hidden="true" className="size-5" />
-                Về thư viện sách
+                <ArrowLeft
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-5"
+                />
+                {t("detail.backToLibrary")}
               </ButtonLink>
             }
             description={
               unavailable
-                ? "Cuốn sách này chưa có nội dung ACTIVE và VERIFIED để bé đọc."
-                : "Cuốn sách không tồn tại hoặc không có trong thư viện hiện tại."
+                ? t("detail.unavailableDescription")
+                : t("detail.notFoundDescription")
             }
             icon={<BookX aria-hidden="true" className="size-10 text-primary" />}
             title={
-              unavailable ? "Sách hiện chưa sẵn sàng" : "Không tìm thấy sách"
+              unavailable
+                ? t("detail.unavailableTitle")
+                : t("detail.notFoundTitle")
             }
           />
         </div>
@@ -278,18 +359,18 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   if (state.status === "error") {
     return (
       <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-6 px-4 py-4 sm:px-8 sm:py-8">
-        <BookChildHeader child={null} mobileLabel="Chi tiết sách" />
+        <BookChildHeader child={null} mobileLabel={t("detail.pageTitle")} />
         <div className="mx-auto flex w-full max-w-[720px] flex-col gap-4">
-          <StatusMessage title="Chưa tải được chi tiết sách" tone="error">
-            Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.
+          <StatusMessage title={t("detail.loadErrorTitle")} tone="error">
+            {t("catalog.loadErrorBody")}
           </StatusMessage>
           <Button
-            className="sm:w-auto sm:self-start sm:px-8"
+            className="w-full sm:w-auto sm:self-start sm:px-8"
             onClick={() => setRequestKey((key) => key + 1)}
             variant="secondary"
           >
             <RefreshCw aria-hidden="true" className="size-5" />
-            Thử lại
+            {t("catalog.retry")}
           </Button>
         </div>
       </section>
@@ -323,122 +404,134 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           selectedEndPage.page_number),
     );
 
-  return (
-    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-4 py-4 sm:gap-6 sm:px-8 sm:py-8">
-      {reportTarget ? (
-        <BookContentReportDialog
-          bookId={book.id}
-          bookTitle={book.title}
-          onClose={() => setReportTarget(null)}
-          pageId={reportTarget.pageId}
-          pageNumber={reportTarget.pageNumber}
+  const bookSummary =
+    book.title === "Chú Mèo Nhỏ"
+      ? t("detail.summaryLittleCat")
+      : t("detail.summaryDefault", {
+          title: book.title.toLocaleLowerCase("vi"),
+        });
+
+  if (isMobile) {
+    return (
+      <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-3.5 pt-0 pb-28">
+        {reportTarget ? (
+          <BookContentReportDialog
+            bookId={book.id}
+            bookTitle={book.title}
+            onClose={() => setReportTarget(null)}
+            pageId={reportTarget.pageId}
+            pageNumber={reportTarget.pageNumber}
+          />
+        ) : null}
+        <BookChildHeader
+          backHref={booksHref}
+          child={child}
+          fullBleedDesktop
+          mobileLabel={t("detail.pageTitle")}
         />
-      ) : null}
-      <BookChildHeader
-        backHref={booksHref}
-        child={child}
-        mobileLabel={book.title}
-      />
-      <div className="mx-auto w-full max-w-[1130px]">
-        <SelectedChildIdentity child={child} />
-      </div>
 
-      <div className="mx-auto flex w-full max-w-[1130px] flex-col gap-4 sm:flex-row sm:items-start sm:gap-12">
-        <article className="hidden h-[518px] w-[307px] shrink-0 flex-col gap-[14px] rounded-card bg-white p-[19px] shadow-[0_7px_24px_rgba(33,61,66,0.08)] sm:flex">
-          <BookCover book={book} className="h-72 max-w-none p-[19px]" />
-          <p className="text-[19px] font-bold text-muted">
-            {book.author ?? "Tác giả đang cập nhật"}
-          </p>
-          <p className="text-[19px] font-bold text-primary">
-            {formatGradeRange(book)}
-          </p>
-        </article>
-
-        <div className="flex min-w-0 flex-1 flex-col gap-4">
-          <h1 className="text-heading font-extrabold text-ink sm:text-[44px] sm:leading-[1.4]">
-            {book.title}
-          </h1>
-          <div className="flex flex-wrap gap-3">
-            <Button
-              className="sm:w-auto"
-              onClick={() =>
-                setReportTarget({ pageId: null, pageNumber: null })
-              }
-              variant="secondary"
-            >
-              Báo lỗi sách
-            </Button>
-            <Button
-              className="sm:w-auto"
-              disabled={!selectedPage}
-              onClick={() =>
-                selectedPage
-                  ? setReportTarget({
-                      pageId: selectedPage.page_id,
-                      pageNumber: selectedPage.page_number,
-                    })
-                  : undefined
-              }
-              variant="secondary"
-            >
-              Báo lỗi trang này
-            </Button>
+        <div className="flex flex-col gap-4 rounded-card border border-border bg-white p-4 shadow-xs">
+          <div className="flex items-start gap-3.5">
+            <BookCover
+              book={book}
+              className="shrink-0 rounded-card border border-border/60"
+              showTitle={false}
+              size="medium"
+            />
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              {book.visibility_scope === "PARENT_PRIVATE" ? (
+                <span className="inline-flex w-fit items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                  {t("card.privateFamilyBadge")}
+                </span>
+              ) : null}
+              <h1
+                className="viread-learning-content break-words text-xl font-extrabold leading-snug text-ink"
+                dir="ltr"
+                lang="vi"
+              >
+                {book.title}
+              </h1>
+              <p className="text-sm text-muted">
+                {book.author ? (
+                  <span className="viread-learning-content" dir="ltr" lang="vi">
+                    {book.author}
+                  </span>
+                ) : (
+                  t("card.authorPending")
+                )}{" "}
+                ·{" "}
+                <span className="font-semibold text-primary">
+                  {formatGradeRange(book, t)}
+                </span>
+              </p>
+              {targetPageId &&
+              targetConfidence !== null &&
+              targetConfidence >= 0 &&
+              targetConfidence <= 1 ? (
+                <p className="text-xs font-semibold text-primary">
+                  {t("detail.confidenceLabel", {
+                    percent: Math.round(targetConfidence * 100),
+                  })}{" "}
+                  <span className="sr-only">
+                    ({formatPercent(targetConfidence)})
+                  </span>
+                </p>
+              ) : null}
+            </div>
           </div>
-
-          <BookCover book={book} className="sm:hidden" hero />
-
-          <p className="text-body text-muted">
-            {book.author ?? "Tác giả đang cập nhật"} · {formatGradeRange(book)}
+          <p className="border-t border-border/60 pt-3 text-sm leading-relaxed text-ink">
+            {bookSummary}
           </p>
-          <p className="text-[26px] font-bold leading-[1.4] text-ink">
-            {invitationFor(book)}
-          </p>
+        </div>
 
-          {targetPageId &&
-          targetConfidence !== null &&
-          targetConfidence >= 0 &&
-          targetConfidence <= 1 ? (
-            <p className="text-sm font-bold text-primary">
-              Trang nhận diện:{" "}
-              {selectedPage
-                ? `Trang ${selectedPage.page_number}`
-                : "chưa xác nhận"}{" "}
-              · Độ tin cậy {Math.round(targetConfidence * 100)}%
-            </p>
+        {targetPageId && !selectedPage ? (
+          <StatusMessage
+            title={t("detail.matchedPageMissingTitle")}
+            tone="warning"
+          >
+            {t("detail.matchedPageMissingDescription")}
+          </StatusMessage>
+        ) : null}
+
+        <div className="flex flex-col gap-3 rounded-card border border-border bg-white p-4 shadow-xs">
+          {selectedPage && selectedEndPage ? (
+            <section className="rounded-control bg-sky px-3.5 py-3">
+              <h2 className="text-sm font-extrabold text-ink">
+                {t("detail.readingRangeHeading", {
+                  start: selectedPage.page_number,
+                  end: selectedEndPage.page_number,
+                })}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-muted">
+                {t("detail.readingRangeValidPages", {
+                  count: selectedRangePages.length,
+                })}
+              </p>
+            </section>
           ) : null}
 
-          {targetPageId && !selectedPage ? (
-            <StatusMessage
-              title="Không tìm thấy trang được nhận diện"
-              tone="warning"
-            >
-              Trang OCR trả về không nằm trong danh sách trang có thể đọc của
-              cuốn sách này. Ba mẹ hãy chọn đúng trang trong danh sách bên dưới;
-              ViRead sẽ không tự chọn một trang khác thay thế.
-            </StatusMessage>
-          ) : null}
-
-          <div className="order-4 grid gap-4 rounded-card border border-line bg-white p-4 sm:grid-cols-2">
-            <div className="flex flex-col gap-1">
-              <span className="text-sm font-bold text-ink">Trang bắt đầu</span>
-              <span className="text-body text-primary">
-                {selectedPage
-                  ? `Trang ${selectedPage.page_number}`
-                  : "Chưa chọn trang"}
+          <div className="grid grid-cols-2 gap-3">
+            <div className="flex min-h-[84px] flex-col justify-between gap-1.5 rounded-control border border-border bg-canvas/50 p-3">
+              <span className="text-xs font-semibold text-ink">
+                {t("detail.startPageLabel")}
               </span>
-              <span className="text-sm text-muted">
-                Chọn hình trang bên dưới để thay đổi trang bắt đầu.
+              <span className="text-base font-bold text-primary">
+                {selectedPage
+                  ? t("detail.pageNumberOption", {
+                      page: selectedPage.page_number,
+                    })
+                  : t("detail.noPageSelected")}
               </span>
             </div>
-            <div className="flex flex-col gap-1">
+            <div className="flex min-h-[84px] flex-col justify-between gap-1.5 rounded-control border border-border bg-white p-3">
               <label
-                className="text-sm font-bold text-ink"
+                className="text-xs font-semibold text-ink"
                 htmlFor="reading-end-page"
               >
-                Trang kết thúc
+                {t("detail.endPageLabel")}
               </label>
               <select
-                className="min-h-11 rounded-control border border-line bg-white px-3 text-body text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                className="min-h-11 w-full rounded-control border border-border bg-white px-2.5 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 disabled={
                   !selectedPage ||
                   pages.length === 0 ||
@@ -459,74 +552,52 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                   )
                   .map((candidate) => (
                     <option key={candidate.page_id} value={candidate.page_id}>
-                      Trang {candidate.page_number}
+                      {t("detail.pageNumberOption", {
+                        page: candidate.page_number,
+                      })}
                     </option>
                   ))}
               </select>
             </div>
-            {selectedPage && selectedEndPage ? (
-              <p className="text-sm text-muted sm:col-span-2">
-                Phạm vi đọc: Trang {selectedPage.page_number}–
-                {selectedEndPage.page_number} ({selectedRangePages.length} trang
-                hợp lệ)
-              </p>
-            ) : null}
-            {selectedRangeHasGap ? (
-              <div className="sm:col-span-2">
-                <StatusMessage title="Khoảng trang chưa liên tục" tone="error">
-                  Trong phạm vi đã chọn có trang thiếu hoặc chưa đủ điều kiện
-                  đọc. Hãy chọn khoảng khác.
-                </StatusMessage>
-              </div>
-            ) : null}
           </div>
 
-          <Button
-            id="start-reading-button"
-            className="order-6 sm:order-none sm:w-[360px]"
-            disabled={
-              !selectedPage ||
-              !selectedEndPageId ||
-              !child ||
-              selectedRangeHasGap ||
-              pages.length === 0
-            }
-            isLoading={startState === "starting"}
-            onClick={handleStartReading}
-          >
-            {startState === "starting"
-              ? "Đang mở bước chuẩn bị…"
-              : "Chuẩn bị đọc"}
-            {startState === "idle" ? (
-              <ArrowRight aria-hidden="true" className="size-5" />
-            ) : null}
-          </Button>
+          {selectedRangeHasGap ? (
+            <StatusMessage title={t("detail.nonContiguousTitle")} tone="error">
+              {t("detail.nonContiguousDescription")}
+            </StatusMessage>
+          ) : null}
+        </div>
 
-          <div className="order-5 sm:order-none">
-            {previewUnavailable ? (
-              <div className="mb-4 flex flex-col gap-3">
-                <StatusMessage title="Ảnh xem trước chưa sẵn sàng" tone="info">
-                  Ảnh trang sách sẽ hiển thị khi được bổ sung. Thông tin sách ở
-                  trên lấy từ dữ liệu hiện có.
-                </StatusMessage>
-                <Button
-                  className="sm:w-auto sm:self-start"
-                  onClick={() => setRequestKey((key) => key + 1)}
-                  variant="secondary"
-                >
-                  <RefreshCw aria-hidden="true" className="size-5" />
-                  Thử tải ảnh lại
-                </Button>
-              </div>
-            ) : null}
-            <p className="mb-4 hidden text-label font-bold text-ink sm:block">
-              Chọn trang bé muốn đọc
-            </p>
-            <div
-              aria-label="Các trang sách có thể xem trước"
-              className="flex gap-4 overflow-x-auto pb-1"
-            >
-              {pages.map((page) => (
+        <div className="flex flex-col gap-3">
+          {previewUnavailable ? (
+            <div className="flex flex-col gap-2.5">
+              <StatusMessage
+                title={t("detail.previewPendingTitle")}
+                tone="info"
+              >
+                {t("detail.previewPendingDescription")}
+              </StatusMessage>
+              <Button
+                className="w-full"
+                onClick={() => setRequestKey((key) => key + 1)}
+                size="touch"
+                variant="secondary"
+              >
+                <RefreshCw aria-hidden="true" className="size-5" />
+                {t("detail.retryImages")}
+              </Button>
+            </div>
+          ) : null}
+          <div
+            aria-label={t("detail.previewGridAria")}
+            className="no-scrollbar -mx-3.5 flex gap-3 overflow-x-auto px-3.5 pb-1"
+          >
+            {pages
+              .slice(
+                (thumbnailPage - 1) * THUMBNAILS_PER_PAGE,
+                thumbnailPage * THUMBNAILS_PER_PAGE,
+              )
+              .map((page) => (
                 <BookPageThumbnail
                   isSelected={selectedPage?.page_id === page.page_id}
                   key={page.page_id}
@@ -546,7 +617,426 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                   page={page}
                 />
               ))}
+          </div>
+          {pages.length > THUMBNAILS_PER_PAGE ? (
+            <PaginationBar
+              ariaLabel={t("detail.previewPaginationAria")}
+              className="mt-1"
+              compact
+              itemLabel={t("detail.previewPaginationItemLabel")}
+              onPageChange={setThumbnailPage}
+              page={thumbnailPage}
+              pageSize={THUMBNAILS_PER_PAGE}
+              total={pages.length}
+            />
+          ) : null}
+        </div>
+
+        <div className="rounded-card border border-border bg-white p-4 shadow-xs">
+          {book.visibility_scope === "PARENT_PRIVATE" ? (
+            <ButtonLink
+              href={`/my-books/${encodeURIComponent(book.id)}`}
+              size="touch"
+              variant="secondary"
+            >
+              {t("detail.manageInMyBooks")}
+            </ButtonLink>
+          ) : (
+            <div
+              aria-label={t("detail.reportMenuAria")}
+              className="flex flex-col gap-2"
+              role="group"
+            >
+              <ButtonLink href="/book-reports" size="touch" variant="quiet">
+                <ClipboardList aria-hidden="true" className="size-4" />{" "}
+                {t("detail.myReportsButton")}
+              </ButtonLink>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  onClick={() =>
+                    setReportTarget({ pageId: null, pageNumber: null })
+                  }
+                  size="touch"
+                  variant="secondary"
+                >
+                  {t("detail.reportBookButton")}
+                </Button>
+                <Button
+                  disabled={!selectedPage}
+                  onClick={() =>
+                    selectedPage
+                      ? setReportTarget({
+                          pageId: selectedPage.page_id,
+                          pageNumber: selectedPage.page_number,
+                        })
+                      : undefined
+                  }
+                  size="touch"
+                  variant="secondary"
+                >
+                  {t("detail.reportPageButton")}
+                </Button>
+              </div>
             </div>
+          )}
+        </div>
+
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-white/95 px-4 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm">
+          <Button
+            id="start-reading-button"
+            className="min-h-12 w-full"
+            disabled={
+              !selectedPage ||
+              !selectedEndPageId ||
+              !child ||
+              selectedRangeHasGap ||
+              pages.length === 0
+            }
+            isLoading={startState === "starting"}
+            onClick={handleStartReading}
+          >
+            {startState === "starting"
+              ? t("detail.preparingButton")
+              : t("detail.prepareButton")}
+            {startState === "idle" ? (
+              <ArrowRight
+                aria-hidden="true"
+                className="viread-rtl-flip size-5"
+              />
+            ) : null}
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-4 py-4 sm:gap-6 sm:px-8 sm:py-8">
+      {reportTarget ? (
+        <BookContentReportDialog
+          bookId={book.id}
+          bookTitle={book.title}
+          onClose={() => setReportTarget(null)}
+          pageId={reportTarget.pageId}
+          pageNumber={reportTarget.pageNumber}
+        />
+      ) : null}
+      <BookChildHeader
+        backHref={booksHref}
+        child={child}
+        fullBleedDesktop
+        mobileLabel={book.title}
+      />
+
+      <div className="mx-auto flex w-full max-w-[1130px] flex-col gap-4 sm:flex-row sm:items-start sm:gap-12">
+        <article className="flex w-full shrink-0 flex-col gap-3 rounded-card border border-border bg-white p-4 sm:w-[306px]">
+          <BookCover book={book} className="h-64 max-w-none p-4" />
+          <p className="text-sm font-medium text-muted">
+            {book.author ? (
+              <span className="viread-learning-content" dir="ltr" lang="vi">
+                {book.author}
+              </span>
+            ) : (
+              t("card.authorPending")
+            )}
+          </p>
+          <p className="text-sm font-semibold text-primary">
+            {formatGradeRange(book, t)}
+          </p>
+        </article>
+
+        <div className="flex min-w-0 flex-1 flex-col gap-4">
+          {book.visibility_scope === "PARENT_PRIVATE" ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">
+                {t("card.privateFamilyBadge")}
+              </span>
+              <span className="text-xs text-muted">
+                {t("detail.privateFamilyNote")}
+              </span>
+            </div>
+          ) : null}
+          <h1
+            className="viread-learning-content break-words text-heading font-extrabold leading-tight text-ink sm:text-4xl"
+            dir="ltr"
+            lang="vi"
+          >
+            {book.title}
+          </h1>
+          {targetPageId &&
+          targetConfidence !== null &&
+          targetConfidence >= 0 &&
+          targetConfidence <= 1 ? (
+            <p className="text-sm text-primary">
+              {t("detail.confidenceLabel", {
+                percent: Math.round(targetConfidence * 100),
+              })}{" "}
+              <span className="sr-only">
+                ({formatPercent(targetConfidence)})
+              </span>
+            </p>
+          ) : null}
+          {book.visibility_scope === "PARENT_PRIVATE" ? (
+            <div className="order-last flex flex-wrap gap-2 border-t border-border pt-4">
+              <ButtonLink
+                href={`/my-books/${encodeURIComponent(book.id)}`}
+                variant="secondary"
+                className="min-h-11 w-full text-xs sm:min-h-12 sm:w-auto sm:text-button"
+              >
+                {t("detail.manageInMyBooks")}
+              </ButtonLink>
+            </div>
+          ) : (
+            <div
+              aria-label={t("detail.reportMenuAria")}
+              role="group"
+              className="order-last flex flex-wrap gap-2 border-t border-border pt-4"
+            >
+              <ButtonLink
+                href="/book-reports"
+                variant="quiet"
+                className="min-h-11 w-auto px-3.5 py-2 text-xs sm:min-h-12 sm:px-4 sm:py-2 sm:text-button"
+              >
+                <ClipboardList aria-hidden="true" className="size-4" />{" "}
+                {t("detail.myReportsButton")}
+              </ButtonLink>
+              <Button
+                className="min-h-11 w-auto px-3.5 py-2 text-xs sm:min-h-12 sm:px-4 sm:py-2 sm:text-button"
+                onClick={() =>
+                  setReportTarget({ pageId: null, pageNumber: null })
+                }
+                variant="secondary"
+              >
+                {t("detail.reportBookButton")}
+              </Button>
+              <Button
+                className="min-h-11 w-auto px-3.5 py-2 text-xs sm:min-h-12 sm:px-4 sm:py-2 sm:text-button"
+                disabled={!selectedPage}
+                onClick={() =>
+                  selectedPage
+                    ? setReportTarget({
+                        pageId: selectedPage.page_id,
+                        pageNumber: selectedPage.page_number,
+                      })
+                    : undefined
+                }
+                variant="secondary"
+              >
+                {t("detail.reportPageButton")}
+              </Button>
+            </div>
+          )}
+
+          <p className="text-sm leading-relaxed text-ink sm:text-xl sm:font-medium sm:leading-7">
+            {bookSummary}
+          </p>
+
+          <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-white/95 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm sm:static sm:z-auto sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none">
+            <Button
+              id="start-reading-button"
+              className="min-h-12 w-full sm:min-h-16 sm:w-[360px]"
+              disabled={
+                !selectedPage ||
+                !selectedEndPageId ||
+                !child ||
+                selectedRangeHasGap ||
+                pages.length === 0
+              }
+              isLoading={startState === "starting"}
+              onClick={handleStartReading}
+            >
+              {startState === "starting"
+                ? t("detail.preparingButton")
+                : t("detail.prepareButton")}
+              {startState === "idle" ? (
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-5"
+                />
+              ) : null}
+            </Button>
+          </div>
+
+          <OfflinePackControls
+            bookId={book.id}
+            bookTitle={book.title}
+            estimatedPageCount={pages.length || 4}
+            parentAccountId={currentUserId || null}
+            childProfileId={child.id}
+            child={child}
+          />
+
+          {targetPageId && !selectedPage ? (
+            <StatusMessage
+              title={t("detail.matchedPageMissingTitle")}
+              tone="warning"
+            >
+              {t("detail.matchedPageMissingDescription")}
+            </StatusMessage>
+          ) : null}
+
+          {selectedPage && selectedEndPage ? (
+            <section className="rounded-card bg-sky p-4">
+              <h2 className="font-extrabold text-ink">
+                {t("detail.readingRangeHeading", {
+                  start: selectedPage.page_number,
+                  end: selectedEndPage.page_number,
+                })}
+              </h2>
+              <p className="mt-2 text-body text-muted">
+                {t("detail.readingRangeValidPages", {
+                  count: selectedRangePages.length,
+                })}
+              </p>
+            </section>
+          ) : null}
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="flex min-h-[96px] flex-col gap-1 rounded-control border border-border bg-white p-4">
+              <span className="text-sm font-semibold text-ink">
+                {t("detail.startPageLabel")}
+              </span>
+              <span className="text-body text-primary">
+                {selectedPage
+                  ? t("detail.pageNumberOption", {
+                      page: selectedPage.page_number,
+                    })
+                  : t("detail.noPageSelected")}
+              </span>
+            </div>
+            <div className="flex min-h-[96px] flex-col gap-1 rounded-control border border-border bg-white p-4">
+              <label
+                className="text-sm font-semibold text-ink"
+                htmlFor="reading-end-page"
+              >
+                {t("detail.endPageLabel")}
+              </label>
+              <select
+                className="min-h-11 rounded-control border border-border bg-white px-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:px-3 sm:text-body"
+                disabled={
+                  !selectedPage ||
+                  pages.length === 0 ||
+                  startState === "starting"
+                }
+                id="reading-end-page"
+                onChange={(event) => {
+                  setSelectedEndPageId(event.target.value || null);
+                  setStartState("idle");
+                }}
+                value={selectedEndPageId ?? ""}
+              >
+                {pages
+                  .filter((candidate) =>
+                    selectedPage
+                      ? candidate.page_number >= selectedPage.page_number
+                      : false,
+                  )
+                  .map((candidate) => (
+                    <option key={candidate.page_id} value={candidate.page_id}>
+                      {t("detail.pageNumberOption", {
+                        page: candidate.page_number,
+                      })}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            {selectedRangeHasGap ? (
+              <div className="sm:col-span-2">
+                <StatusMessage
+                  title={t("detail.nonContiguousTitle")}
+                  tone="error"
+                >
+                  {t("detail.nonContiguousDescription")}
+                </StatusMessage>
+              </div>
+            ) : null}
+          </div>
+
+          {pages.length > 0 && child ? (
+            <OfflinePackAndQrPanel
+              book={book}
+              child={child}
+              startPageId={selectedPage?.page_id ?? null}
+              userId={currentUserId}
+            />
+          ) : null}
+
+          <div className="order-3">
+            {previewUnavailable ? (
+              <div className="mb-4 flex flex-col gap-3">
+                <StatusMessage
+                  title={t("detail.previewPendingTitle")}
+                  tone="info"
+                >
+                  {t("detail.previewPendingDescription")}
+                </StatusMessage>
+                <Button
+                  className="w-full sm:w-auto sm:self-start"
+                  onClick={() => setRequestKey((key) => key + 1)}
+                  variant="secondary"
+                >
+                  <RefreshCw aria-hidden="true" className="size-5" />
+                  {t("detail.retryImages")}
+                </Button>
+              </div>
+            ) : null}
+            {(() => {
+              const totalThumbnailPages = Math.max(
+                1,
+                Math.ceil(pages.length / THUMBNAILS_PER_PAGE),
+              );
+              const safeThumbnailPage = Math.min(
+                Math.max(1, thumbnailPage),
+                totalThumbnailPages,
+              );
+              return (
+                <>
+                  <div
+                    aria-label={t("detail.previewGridAria")}
+                    className="flex gap-4 overflow-x-auto pb-1"
+                  >
+                    {pages
+                      .slice(
+                        (safeThumbnailPage - 1) * THUMBNAILS_PER_PAGE,
+                        safeThumbnailPage * THUMBNAILS_PER_PAGE,
+                      )
+                      .map((page) => (
+                        <BookPageThumbnail
+                          isSelected={selectedPage?.page_id === page.page_id}
+                          key={page.page_id}
+                          onSelect={(nextPage) => {
+                            setSelectedPage(nextPage);
+                            setSelectedEndPageId((currentEndId) => {
+                              const currentEnd = pages.find(
+                                (candidate) =>
+                                  candidate.page_id === currentEndId,
+                              );
+                              return !currentEnd ||
+                                currentEnd.page_number < nextPage.page_number
+                                ? nextPage.page_id
+                                : currentEnd.page_id;
+                            });
+                            setStartState("idle");
+                          }}
+                          page={page}
+                        />
+                      ))}
+                  </div>
+                  {pages.length > THUMBNAILS_PER_PAGE ? (
+                    <PaginationBar
+                      ariaLabel={t("detail.previewPaginationAria")}
+                      className="mt-3"
+                      compact
+                      itemLabel={t("detail.previewPaginationItemLabel")}
+                      onPageChange={setThumbnailPage}
+                      page={safeThumbnailPage}
+                      pageSize={THUMBNAILS_PER_PAGE}
+                      total={pages.length}
+                    />
+                  ) : null}
+                </>
+              );
+            })()}
           </div>
         </div>
       </div>

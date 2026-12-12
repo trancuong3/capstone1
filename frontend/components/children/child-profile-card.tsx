@@ -1,11 +1,14 @@
+"use client";
+
 import { Check, Pencil } from "lucide-react";
 import Link from "next/link";
 
 import { ProfileAvatar } from "@/components/common/profile-avatar";
+import { useTranslations } from "@/hooks/use-i18n";
 import type { ChildProfileDTO } from "@/types/child";
 
 interface ChildProfileCardProps {
-  child: ChildProfileDTO;
+  child: Pick<ChildProfileDTO, "id" | "alias" | "grade" | "avatar_url">;
   href?: string;
   showEditAction?: boolean;
   onSelect?: () => void;
@@ -19,51 +22,54 @@ export function ChildProfileCard({
   onSelect,
   selected = false,
 }: ChildProfileCardProps) {
+  const tParent = useTranslations("parent");
+  const cardAria = tParent("children.cardAria", {
+    alias: child.alias,
+    grade: child.grade,
+  });
+
   const content = (
     <>
       <ProfileAvatar
-        ariaLabel={`Ảnh đại diện của ${child.alias}`}
+        ariaLabel={tParent("children.avatarAria", { alias: child.alias })}
         displayName={child.alias}
         imageUrl={child.avatar_url}
-        size="card"
+        size="md"
       />
-      <span className="text-[26px] font-bold leading-[1.4] text-ink">
-        {child.alias}
+      <span className="min-w-0 flex-1">
+        <span className="block break-words text-xl font-bold leading-tight text-ink">
+          {child.alias}
+        </span>
+        <span className="text-sm text-muted">
+          {tParent("children.gradeLabel", { grade: child.grade })}
+        </span>
       </span>
-      <span className="text-label font-bold text-muted">Lớp {child.grade}</span>
-      <span className="text-label font-bold text-primary">
-        {showEditAction ? (
-          <span className="inline-flex items-center gap-2">
-            <Pencil aria-hidden="true" className="size-4" />
-            Xem và chỉnh sửa
-          </span>
-        ) : (
-          "Sẵn sàng cùng đọc"
-        )}
-      </span>
+      {selected ? (
+        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-sm font-semibold text-primary">
+          <Check aria-hidden="true" className="size-4" />{" "}
+          {tParent("children.selectedBadge")}
+        </span>
+      ) : showEditAction ? (
+        <Pencil aria-hidden="true" className="size-4 shrink-0 text-muted" />
+      ) : null}
     </>
   );
 
   const className =
-    "relative flex min-h-[280px] w-full flex-col items-center justify-center gap-3 rounded-card border p-6 text-center transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary " +
+    "group relative flex min-h-20 w-full items-center gap-4 rounded-control border px-4 py-3 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary " +
     (selected
-      ? "border-primary bg-sky ring-2 ring-primary"
-      : "border-border bg-white hover:border-primary");
+      ? "border-primary bg-sky"
+      : "border-border bg-white hover:border-primary/60");
 
   if (onSelect) {
     return (
       <button
-        aria-label={`${child.alias}, lớp ${child.grade}`}
+        aria-label={cardAria}
         aria-pressed={selected}
         className={className}
         onClick={onSelect}
         type="button"
       >
-        {selected ? (
-          <span className="absolute right-4 top-4 flex size-9 items-center justify-center rounded-full bg-primary text-white">
-            <Check aria-hidden="true" className="size-5" />
-          </span>
-        ) : null}
         {content}
       </button>
     );
@@ -71,11 +77,7 @@ export function ChildProfileCard({
 
   if (href) {
     return (
-      <Link
-        aria-label={`${child.alias}, lớp ${child.grade}`}
-        className={className}
-        href={href}
-      >
+      <Link aria-label={cardAria} className={className} href={href}>
         {content}
       </Link>
     );

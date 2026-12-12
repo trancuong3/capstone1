@@ -1,9 +1,9 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
@@ -13,68 +13,116 @@ import { TextField } from "@/components/common/text-field";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useHydrated } from "@/hooks/use-hydrated";
+import { useI18n } from "@/hooks/use-i18n";
 import { AuthServiceError } from "@/lib/api/auth-service";
 import type { AuthMockScenario, ParentRegistrationInput } from "@/types/auth";
-
-const registerSchema = z.object({
-  displayName: z.string().trim().min(1, "Ba mẹ vui lòng nhập họ và tên."),
-  email: z
-    .string()
-    .trim()
-    .min(1, "Ba mẹ vui lòng nhập email.")
-    .email("Email chưa đúng định dạng."),
-  password: z.string().min(8, "Mật khẩu cần có ít nhất 8 ký tự."),
-});
-
-const safeRegistrationError =
-  "Không thể hoàn tất đăng ký. Ba mẹ vui lòng kiểm tra thông tin hoặc đăng nhập nếu đã có tài khoản.";
-const registrationValidationError =
-  "Thông tin đăng ký chưa hợp lệ. Ba mẹ vui lòng kiểm tra và thử lại.";
 
 interface RegisterFormProps {
   onEmailConfirmationRequired: () => void;
   scenario: AuthMockScenario;
 }
 
+type RegisterValues = ParentRegistrationInput & { confirmPassword: string };
+
+type RegisterErrorKind = "validation" | "safe";
+
+/** Biểu mẫu tạo tài khoản phụ huynh, kiểm tra dữ liệu bằng Zod trước khi gọi AuthService. */
 export function RegisterForm({
   onEmailConfirmationRequired,
   scenario,
 }: RegisterFormProps) {
+  const { locale, t } = useI18n();
   const authService = useAuthService();
   const authRuntime = useAuthRuntime();
   const isHydrated = useHydrated();
   const router = useRouter();
-  const [errorMessage, setErrorMessage] = useState<string | null>(() => {
-    if (scenario === "validation-error") {
-      return registrationValidationError;
-    }
-
-    if (scenario === "safe-error") {
-      return safeRegistrationError;
-    }
-
+  const [showPassword, setShowPassword] = useState(false);
+  const [errorKind, setErrorKind] = useState<RegisterErrorKind | null>(() => {
+    if (scenario === "validation-error") return "validation";
+    if (scenario === "safe-error") return "safe";
     return null;
   });
+
+  // Kiểm tra tên, định dạng email và mật khẩu tối thiểu 8 ký tự trước khi gọi dịch vụ xác thực.
+  // Supabase vẫn kiểm tra độc lập ở phía nhà cung cấp; validation trên form giúp phản hồi sớm.
+  const registerSchema = useMemo(
+    () =>
+      z
+        .object({
+          displayName: z
+            .string()
+            .trim()
+            .min(1, t("validation.parentDisplayNameRequired")),
+          email: z
+            .string()
+            .trim()
+            .min(1, t("validation.parentEmailRequired"))
+            .email(t("validation.emailInvalidShort")),
+          password: z
+            .string()
+            .min(8, t("validation.passwordMinLengthShort", { min: 8 })),
+          confirmPassword: z
+            .string()
+            .min(1, t("validation.confirmNewPasswordRequired")),
+        })
+        .refine((values) => values.password === values.confirmPassword, {
+          path: ["confirmPassword"],
+          message: t("validation.passwordMismatchShort"),
+        }),
+    [t],
+  );
+
   const {
     formState: { errors, isSubmitting },
     handleSubmit,
     register,
-  } = useForm<ParentRegistrationInput>({
+    trigger,
+  } = useForm<RegisterValues>({
     defaultValues: {
       displayName: "",
       email: "",
       password: "",
+      confirmPassword: "",
     },
     resolver: zodResolver(registerSchema),
   });
+  const registrationPending = useRef(false);
+  const prevLocaleRef = useRef(locale);
+  const errorsRef = useRef(errors);
 
-  const onSubmit = handleSubmit(async (values) => {
-    setErrorMessage(null);
+  useEffect(() => {
+    errorsRef.current = errors;
+  }, [errors]);
+
+  useEffect(() => {
+    if (prevLocaleRef.current === locale) {
+      return;
+    }
+    prevLocaleRef.current = locale;
+    const activeFields = Object.keys(errorsRef.current) as Array<
+      keyof RegisterValues
+    >;
+    if (activeFields.length > 0) {
+      void trigger(activeFields);
+    }
+  }, [locale, trigger]);
+
+  /**
+   * Đăng ký và xử lý hai nhánh xác nhận email/đã đăng nhập.
+   * Chỉ mở bước tạo hồ sơ bé sau khi kiểm tra được vai trò parent.
+   */
+  const submitRegistration = handleSubmit(async (values) => {
+    setErrorKind(null);
     let hasAuthenticated = false;
 
     try {
-      const result = await authService.registerParent(values);
+      const result = await authService.registerParent({
+        displayName: values.displayName,
+        email: values.email,
+        password: values.password,
+      });
 
+      // Khi bật xác nhận email, hoàn tất đăng ký chưa đồng nghĩa đã có phiên đăng nhập.
       if (result.status === "email-confirmation-required") {
         onEmailConfirmationRequired();
         return;
@@ -93,7 +141,7 @@ export function RegisterForm({
         try {
           await authService.signOut();
         } catch {
-          // Preserve the original safe registration failure on cleanup errors.
+          // Giữ thông báo đăng ký an toàn ban đầu nếu dọn phiên gặp lỗi.
         }
       }
 
@@ -101,17 +149,36 @@ export function RegisterForm({
         error instanceof AuthServiceError &&
         error.reason === "registration-validation"
       ) {
-        setErrorMessage(registrationValidationError);
+        setErrorKind("validation");
         return;
       }
 
-      setErrorMessage(safeRegistrationError);
+      setErrorKind("safe");
     }
   });
 
+  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    // Khóa ngay trước validation để hai lần submit cùng nhịp không khởi chạy hai luồng.
+    if (registrationPending.current) return;
+    registrationPending.current = true;
+    try {
+      await submitRegistration(event);
+    } finally {
+      registrationPending.current = false;
+    }
+  };
+
+  const errorMessage =
+    errorKind === "validation"
+      ? t("auth.register.errors.validation")
+      : errorKind === "safe"
+        ? t("auth.register.errors.safe")
+        : null;
+
   return (
     <form
-      className="flex w-full flex-col gap-4 sm:gap-6"
+      className="flex w-full flex-col gap-5 sm:gap-6"
       noValidate
       onSubmit={onSubmit}
     >
@@ -121,25 +188,51 @@ export function RegisterForm({
       <TextField
         autoComplete="name"
         error={errors.displayName?.message}
-        label="Họ và tên ba mẹ"
-        placeholder="Nguyễn Minh Anh"
+        label={t("auth.fields.parentDisplayName")}
+        placeholder={t("auth.placeholders.parentDisplayName")}
         {...register("displayName")}
       />
       <TextField
         autoComplete="email"
         error={errors.email?.message}
-        label="Email của ba mẹ"
-        placeholder="minhanh@example.com"
+        label={t("auth.fields.parentEmail")}
+        placeholder={t("auth.placeholders.email")}
         type="email"
         {...register("email")}
       />
       <TextField
         autoComplete="new-password"
+        endAdornment={
+          <button
+            aria-label={
+              showPassword
+                ? t("auth.passwordToggle.hide")
+                : t("auth.passwordToggle.show")
+            }
+            aria-pressed={showPassword}
+            className="-me-1 inline-flex size-11 items-center justify-center rounded-control text-muted hover:bg-canvas hover:text-ink focus-visible:outline-2 focus-visible:outline-primary"
+            onClick={() => setShowPassword((prev) => !prev)}
+            type="button"
+          >
+            {showPassword ? (
+              <EyeOff aria-hidden="true" className="size-5" />
+            ) : (
+              <Eye aria-hidden="true" className="size-5" />
+            )}
+          </button>
+        }
         error={errors.password?.message}
-        label="Mật khẩu"
-        placeholder="Tối thiểu 8 ký tự"
-        type="password"
+        label={t("auth.fields.password")}
+        placeholder={t("auth.placeholders.passwordMinLength", { min: 8 })}
+        type={showPassword ? "text" : "password"}
         {...register("password")}
+      />
+      <TextField
+        autoComplete="new-password"
+        error={errors.confirmPassword?.message}
+        label={t("auth.fields.reenterNewPassword")}
+        type={showPassword ? "text" : "password"}
+        {...register("confirmPassword")}
       />
       <Button
         disabled={
@@ -148,13 +241,15 @@ export function RegisterForm({
         isLoading={isSubmitting}
         type="submit"
       >
-        {isSubmitting ? "Đang tạo tài khoản…" : "Tạo tài khoản"}
+        {isSubmitting
+          ? t("auth.register.submitting")
+          : t("auth.register.createSubmit")}
         {!isSubmitting ? (
-          <ArrowRight aria-hidden="true" className="size-5" />
+          <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
         ) : null}
       </Button>
       <ButtonLink href="/login" variant="secondary">
-        Đã có tài khoản? Đăng nhập
+        {t("auth.register.haveAccountSignIn")}
       </ButtonLink>
     </form>
   );

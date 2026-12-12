@@ -3,6 +3,7 @@ import type {
   SessionHistoryResponseDTO,
 } from "@/types/reading";
 import { z } from "zod";
+import { readingAssessmentSchema } from "@/lib/api/reading-assessment-schema";
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 import { bookDtoSchema } from "@/lib/api/book-service";
 import { historyPageFromCursor } from "@/lib/utils/report-mappers";
@@ -40,8 +41,11 @@ const summarySchema = z.object({
   started_at: z.iso.datetime({ offset: true }),
   ended_at: z.iso.datetime({ offset: true }).nullable(),
   duration_ms: z.number().int().nonnegative().nullable(),
+  book: bookDtoSchema.nullable().optional(),
 });
+// Kiểm tra các phần tùy chọn của phiên đã lưu và giữ tín hiệu sẵn có của từng nhóm trên giao diện.
 const detailSchema = summarySchema.extend({
+  assessment: readingAssessmentSchema.nullable().optional(),
   selected_range_pages: z.number().int().nonnegative().nullable().optional(),
   pages_completed: z.number().int().nonnegative().nullable().optional(),
   selected_page_revision_ids: z.array(z.uuid()),
@@ -138,6 +142,8 @@ const detailSchema = summarySchema.extend({
   }),
 });
 
+// Đọc lịch sử qua API theo phiên, đối chiếu mã hồ sơ và phiên trong phản hồi trước khi chuyển dữ
+// liệu cho màn hình.
 export function createSessionService(): SessionService {
   return {
     list: (childId, query) =>

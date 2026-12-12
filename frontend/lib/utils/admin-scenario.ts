@@ -37,6 +37,10 @@ export interface AdminAuthRuntimeConfig {
   scenario: AdminMockScenario;
 }
 
+/**
+ * Chọn trạng thái UI khi phát triển; production luôn dùng Supabase và trạng thái mặc định.
+ * Scenario không cấp quyền admin và không đổi các adapter dữ liệu thật.
+ */
 export function resolveAdminAuthRuntime(
   value: string | string[] | undefined,
   nodeEnvironment = process.env.NODE_ENV,

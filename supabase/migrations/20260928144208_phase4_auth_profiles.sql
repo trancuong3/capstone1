@@ -48,6 +48,8 @@ begin
 end
 $$;
 
+-- Trigger nối auth.users với profiles bằng cùng ID và gán role parent ở phía database.
+-- Không lấy role từ metadata do người đăng ký tự gửi; các migration sau có bổ sung kiểm tra email/trạng thái.
 create or replace function public.handle_new_readalong_user()
 returns trigger
 language plpgsql
@@ -111,6 +113,7 @@ grant all privileges
 drop policy if exists profiles_select_own
   on public.profiles;
 
+-- RLS giới hạn bản ghi theo auth.uid(); quyền cập nhật cột vẫn cần GRANT riêng để chặn tự nâng role.
 create policy profiles_select_own
   on public.profiles
   for select

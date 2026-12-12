@@ -16,6 +16,7 @@ function requireEnvironmentValue(
   return normalizedValue;
 }
 
+/** Đọc URL và khóa publishable cho client; không đưa khóa quản trị backend vào trình duyệt. */
 export function getSupabasePublicConfig(): SupabasePublicConfig {
   return {
     url: requireEnvironmentValue(
@@ -29,6 +30,7 @@ export function getSupabasePublicConfig(): SupabasePublicConfig {
   };
 }
 
+/** Lấy URL API từ cấu hình công khai và chuẩn hóa dấu gạch cuối để adapter ghép endpoint nhất quán. */
 export function getApiBaseUrl(): string {
   return requireEnvironmentValue(
     "NEXT_PUBLIC_API_URL",

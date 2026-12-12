@@ -157,12 +157,12 @@ describe("Shared reading preparation", () => {
     expect(
       await screen.findByRole("heading", { name: "Chuẩn bị đọc sách" }),
     ).toBeInTheDocument();
-    expect(screen.getByText(`${childFixture.alias}`)).toBeInTheDocument();
     expect(
-      screen.getByText(/Trang OCR xác nhận: Trang 1 · Độ tin cậy 91%/),
+      screen.getByText(new RegExp(childFixture.alias)),
     ).toBeInTheDocument();
+    expect(screen.getByText(/Đã nhận diện trang 1 · 91%/)).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Microphone" }),
+      screen.getByRole("heading", { name: "Kiểm tra micro" }),
     ).toBeInTheDocument();
     expect(screen.queryByText("Camera")).not.toBeInTheDocument();
     expect(getSnapshotMock).not.toHaveBeenCalled();
@@ -264,7 +264,7 @@ describe("Shared reading preparation", () => {
     renderPreparation({ pageId: "15000000-0000-4000-8000-000000000099" });
     expect(
       await screen.findByText(
-        /Trang OCR không nằm trong danh sách trang hợp lệ/,
+        /Trang vừa nhận diện không nằm trong danh sách trang hợp lệ/,
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Bắt đầu đọc" })).toBeDisabled();

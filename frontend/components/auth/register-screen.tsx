@@ -6,39 +6,45 @@ import { useState } from "react";
 import { AuthShell } from "@/components/auth/auth-shell";
 import { RegisterForm } from "@/components/auth/register-form";
 import { ButtonLink } from "@/components/common/button";
-import { Card } from "@/components/common/card";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
+import { useTranslations } from "@/hooks/use-i18n";
 import type { AuthMockScenario } from "@/types/auth";
 
 interface RegisterScreenProps {
   scenario: AuthMockScenario;
 }
 
+/** Giữ bố cục khi tải và báo aria-busy để trình đọc màn hình biết nội dung đang chuẩn bị. */
 function RegisterLoadingState() {
+  const tAuth = useTranslations("auth");
+  const tCommon = useTranslations("common");
+
   return (
     <AuthShell>
-      <Card
+      <div
         aria-busy="true"
-        aria-label="Đang tải nội dung đăng ký"
-        className="mx-auto max-w-[560px] border border-border bg-white shadow-sm"
+        aria-label={tAuth("register.loadingAria")}
+        className="flex w-full flex-col gap-5 sm:gap-4 sm:px-8 sm:py-6"
       >
         <span className="sr-only" role="status">
-          Đang tải…
+          {tCommon("states.loading")}
         </span>
         <Skeleton className="h-11 w-3/5" />
         <Skeleton className="h-7 w-4/5" />
-        <Skeleton className="h-[90px] w-full sm:h-24" />
-        <Skeleton className="h-[90px] w-full sm:h-24" />
-        <Skeleton className="h-[90px] w-full sm:h-24" />
         <Skeleton className="h-16 w-full" />
         <Skeleton className="h-16 w-full" />
-      </Card>
+        <Skeleton className="h-16 w-full" />
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
+      </div>
     </AuthShell>
   );
 }
 
+/** Chuyển giữa biểu mẫu đăng ký và thông báo kiểm tra email theo kết quả AuthService. */
 export function RegisterScreen({ scenario }: RegisterScreenProps) {
+  const tAuth = useTranslations("auth");
   const [requiresEmailConfirmation, setRequiresEmailConfirmation] =
     useState(false);
 
@@ -49,51 +55,46 @@ export function RegisterScreen({ scenario }: RegisterScreenProps) {
   if (requiresEmailConfirmation) {
     return (
       <AuthShell>
-        <Card
-          className="mx-auto max-w-[560px] border border-border shadow-sm"
-          tone="success"
-        >
+        <div className="flex w-full flex-col gap-4 rounded-card border border-border bg-success-surface p-5 sm:rounded-none sm:border-0 sm:px-8 sm:py-6">
           <div>
             <h1 className="text-heading font-extrabold text-success-ink">
-              Kiểm tra email nhé
+              {tAuth("register.checkEmailTitle")}
             </h1>
             <p className="mt-4 text-body leading-relaxed text-muted">
-              Nếu yêu cầu đăng ký hợp lệ, ba mẹ sẽ nhận được liên kết xác nhận.
-              Hãy kiểm tra cả thư rác trước khi đăng nhập.
+              {tAuth("register.checkEmailBody")}
             </p>
           </div>
           <StatusMessage tone="success">
-            Vì lý do bảo mật, thông báo này không xác nhận một email đã có tài
-            khoản hay chưa.
+            {tAuth("register.checkEmailSecurityNotice")}
           </StatusMessage>
           <ButtonLink href="/login">
-            Về đăng nhập
-            <ArrowRight aria-hidden="true" className="size-5" />
+            {tAuth("register.backToLogin")}
+            <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
           </ButtonLink>
-        </Card>
+        </div>
       </AuthShell>
     );
   }
 
   return (
     <AuthShell>
-      <Card className="mx-auto max-w-[560px] border border-border bg-white shadow-lg">
+      <div className="flex w-full flex-col gap-5 sm:gap-4 sm:px-8 sm:py-6">
         <div>
-          <p className="text-sm font-extrabold uppercase tracking-[0.12em] text-primary">
-            Bắt đầu cùng ViRead
+          <p className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-bold text-primary-hover sm:rounded-none sm:bg-transparent sm:px-0 sm:py-0 sm:text-sm sm:font-semibold sm:text-primary">
+            {tAuth("login.eyebrow")}
           </p>
-          <h1 className="mt-2 text-heading font-extrabold text-ink">
-            Tạo tài khoản phụ huynh
+          <h1 className="mt-2.5 text-heading font-extrabold leading-tight text-ink sm:mt-1">
+            {tAuth("register.heading")}
           </h1>
-          <p className="mt-3 text-body leading-relaxed text-muted">
-            Tạo tài khoản để quản lý hồ sơ bé và theo dõi quá trình đọc sách.
+          <p className="mt-2 text-body leading-6 text-muted">
+            {tAuth("register.description")}
           </p>
         </div>
         <RegisterForm
           onEmailConfirmationRequired={() => setRequiresEmailConfirmation(true)}
           scenario={scenario}
         />
-      </Card>
+      </div>
     </AuthShell>
   );
 }

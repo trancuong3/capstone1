@@ -1,6 +1,7 @@
 """Public DTOs for the AI tutor question flow.
 
-The child-facing payloads never include the expected answer.
+Pre-answer payloads never include the expected answer; post-submission results
+return ``correct_answer`` so the UI can confirm or reveal the right choice.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ class TutorQuestionSetRead(BaseModel):
     total: int = Field(ge=0)
     source: Literal["AI", "RULE_BASED"] | None = None
     created: bool
+    unavailable_reason: Literal["DISABLED", "INSUFFICIENT_SOURCE"] | None = None
 
 
 class TutorNextQuestionRead(BaseModel):
@@ -74,3 +76,5 @@ class TutorAnswerResultRead(BaseModel):
     is_correct: bool
     score: float
     feedback_code: Literal["CORRECT", "TRY_AGAIN"]
+    story_hint: str | None = None
+    correct_answer: str | None = None

@@ -2,7 +2,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
-import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
 import { ProgressReportScreen } from "@/components/reports/progress-report-screen";
 import {
   childFixture as child,
@@ -12,12 +11,9 @@ import {
 } from "@/test/fixtures/report-data-fixture";
 import type { ProgressReportDTO } from "@/types/reports";
 
-const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({
-    push: navigation.push,
-    replace: navigation.replace,
-  }),
+  useRouter: () => ({ push: navigation.push }),
 }));
 vi.mock("@/lib/supabase/client", () => ({
   createBrowserSupabaseClient: () => ({
@@ -66,30 +62,19 @@ function respond(input: string) {
 beforeEach(() => {
   current = report;
   navigation.push.mockReset();
-  navigation.replace.mockReset();
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string) => respond(url));
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
-function reportTree(
-  childId: string = TEST_CHILD_ID,
-  props: React.ComponentProps<typeof ProgressReportScreen> = {},
-) {
-  return (
-    <WithSelectedChild childId={childId}>
-      <AppServicesProvider>
-        <ProgressReportScreen {...props} />
-      </AppServicesProvider>
-    </WithSelectedChild>
-  );
-}
-
 function renderReport(
   props: React.ComponentProps<typeof ProgressReportScreen> = {},
-  childId: string = TEST_CHILD_ID,
 ) {
-  return render(reportTree(childId, props));
+  return render(
+    <AppServicesProvider>
+      <ProgressReportScreen {...props} />
+    </AppServicesProvider>,
+  );
 }
 
 describe("Saved reading progress UI", () => {
@@ -102,14 +87,14 @@ describe("Saved reading progress UI", () => {
     expect(screen.getByText(/Kỳ: 2026-09-02 → 2026-10-01/)).toBeInTheDocument();
     expect(screen.getByLabelText("Kỳ báo cáo đã lưu")).toHaveValue("latest");
     expect(
-      screen.getByText(/không tự tính lại sau mỗi buổi đọc/),
+      screen.getByText(/Báo cáo không đổi sau từng buổi/),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Lịch sử đọc" })).toHaveAttribute(
       "href",
-      "/sessions",
+      `/sessions?childId=${TEST_CHILD_ID}`,
     );
   });
-  it("selects an exact saved period without duplicating child selection", async () => {
+  it("selects an exact period and resets it when switching child", async () => {
     const user = userEvent.setup();
     renderReport({
       requestedPeriodStart: report.period_start,
@@ -120,13 +105,15 @@ describe("Saved reading progress UI", () => {
       screen.getByLabelText("Kỳ báo cáo đã lưu"),
       "latest",
     );
-    expect(navigation.push).toHaveBeenLastCalledWith("/reports");
-    expect(
-      screen.queryByLabelText("Chọn hồ sơ bé để xem dữ liệu"),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Đổi hồ sơ" })).toHaveAttribute(
-      "href",
-      "/dashboard?focus=child-selection",
+    expect(navigation.push).toHaveBeenLastCalledWith(
+      `/reports?childId=${TEST_CHILD_ID}`,
+    );
+    await user.selectOptions(
+      screen.getByLabelText("Chọn hồ sơ bé để xem dữ liệu"),
+      TEST_FOREIGN_CHILD_ID,
+    );
+    expect(navigation.push).toHaveBeenLastCalledWith(
+      `/reports?childId=${TEST_FOREIGN_CHILD_ID}`,
     );
   });
   it("paginates saved periods without repeating an existing option", async () => {
@@ -145,7 +132,7 @@ describe("Saved reading progress UI", () => {
       "2026-08-01/2026-08-31",
     );
     expect(navigation.push).toHaveBeenLastCalledWith(
-      "/reports?period_start=2026-08-01&period_end=2026-08-31",
+      `/reports?childId=${TEST_CHILD_ID}&period_start=2026-08-01&period_end=2026-08-31`,
     );
   });
   it("preserves missing metrics, real zeros and explicit legacy values", async () => {
@@ -174,9 +161,7 @@ describe("Saved reading progress UI", () => {
     expect(
       within(table).getByRole("row", { name: "Lặp từ 0" }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("Giá trị avg_fluency đã lưu (chưa xác định đơn vị)"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Điểm trôi chảy trung bình")).toBeInTheDocument();
     expect(
       screen.queryByText("Báo cáo này chưa ghi nhận từ cần luyện."),
     ).not.toBeInTheDocument();
@@ -210,11 +195,7 @@ describe("Saved reading progress UI", () => {
       requestedPeriodEnd: "2026-03-01",
     });
     expect(screen.getByText("Kỳ báo cáo không hợp lệ")).toBeInTheDocument();
-    expect(
-      fetchMock.mock.calls.some(([url]) =>
-        String(url).includes("/system/progress/"),
-      ),
-    ).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
   it("does not show old-child data while navigation is loading or after its request resolves late", async () => {
     let resolve: (response: Response) => void = () => {};
@@ -226,7 +207,7 @@ describe("Saved reading progress UI", () => {
         ? pending
         : respond(url),
     );
-    const view = renderReport({}, TEST_CHILD_ID);
+    const view = renderReport({ requestedChildId: TEST_CHILD_ID });
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(([url]) =>
@@ -234,10 +215,14 @@ describe("Saved reading progress UI", () => {
         ),
       ).toBe(true),
     );
-    view.rerender(reportTree(TEST_FOREIGN_CHILD_ID));
+    view.rerender(
+      <AppServicesProvider>
+        <ProgressReportScreen requestedChildId={TEST_FOREIGN_CHILD_ID} />
+      </AppServicesProvider>,
+    );
     expect(screen.queryByText("4 buổi")).not.toBeInTheDocument();
     await screen.findByRole("heading", {
-      name: `Cùng nhìn lại hành trình của ${second.alias}`,
+      name: `Tiến bộ của ${second.alias}`,
     });
     await act(async () =>
       resolve(Response.json({ ...report, completed_sessions: 999 })),
@@ -245,8 +230,388 @@ describe("Saved reading progress UI", () => {
     expect(screen.queryByText("999 buổi")).not.toBeInTheDocument();
     expect(
       screen.getByRole("heading", {
-        name: `Cùng nhìn lại hành trình của ${second.alias}`,
+        name: `Tiến bộ của ${second.alias}`,
       }),
     ).toBeInTheDocument();
+  });
+
+  it("renders at most one ReadingAssessmentSummary when both saved report and rolling AI assessment include reading_assessment", async () => {
+    const assessmentBlock = {
+      first_pass_correct: 40,
+      first_pass_incorrect: 5,
+      self_corrected_words: 3,
+      unresolved_words: 2,
+      retry_attempts: 6,
+      skipped_after_retry_limit: 0,
+      recognition_uncertain: 1,
+    };
+    current = {
+      ...report,
+      assessment: assessmentBlock,
+    };
+    fetchMock.mockImplementation(async (url: string) => {
+      if (
+        url.includes("/tutor/children/") &&
+        url.includes("progress-assessment")
+      ) {
+        return Response.json({
+          child_id: TEST_CHILD_ID,
+          period_start: "2026-09-02",
+          period_end: "2026-10-01",
+          days: 30,
+          generated_at: "2026-10-01T10:00:00+07:00",
+          data_status: "OK",
+          score: {
+            overall: 82,
+            previous_overall: 76,
+            delta: 6,
+            grade: "GOOD",
+            grade_label: "Tốt",
+            components: [
+              {
+                key: "ACCURACY",
+                label: "Đọc đúng",
+                score: 88,
+                previous_score: 82,
+                detail: "Đọc tốt",
+              },
+            ],
+          },
+          metrics: {
+            reading_assessment: assessmentBlock,
+            sessions: 4,
+            active_days: 3,
+            reading_minutes: 30,
+            books: 2,
+            pages_compared: 6,
+            words_read: 45,
+            coverage_pct: 90,
+            accuracy_pct: 88.9,
+            skipped_rate_pct: 4,
+            substitution_rate_pct: 6,
+            hesitations: 2,
+            repeated_words: 1,
+            hesitations_per_100_words: 4.4,
+            words_per_minute: 55,
+            comprehension_answered: 4,
+            comprehension_first_try_pct: 75,
+            comprehension_by_type: [],
+            retry_confirmed: 3,
+            retry_failed: 2,
+          },
+          weekly: [],
+          difficult_words: [],
+          assessment: {
+            source: "AI",
+            model: "gemini-test",
+            headline: "Bé đọc ổn định",
+            summary: "Nhận xét tổng hợp 30 ngày.",
+            strengths: ["Đều đặn"],
+            weaknesses: [],
+            actions: [],
+            practice_words: [],
+            encouragement: "Tiếp tục phát huy!",
+          },
+          ai_cached: true,
+        });
+      }
+      return respond(url);
+    });
+
+    render(
+      <AppServicesProvider scenario="default">
+        <ProgressReportScreen />
+      </AppServicesProvider>,
+    );
+    await screen.findByText("Bé đọc ổn định");
+    expect(
+      screen.getAllByRole("region", { name: "Kết quả lượt đầu và luyện lại" }),
+    ).toHaveLength(1);
+  });
+
+  it.each(["not-found", "pending"])(
+    "keeps the empty state without waiting for a %s speculative latest report",
+    async (outcome) => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes("/periods")
+          ? Response.json({ items: [], next_cursor: null })
+          : String(url).endsWith(`/system/progress/${TEST_CHILD_ID}`)
+            ? outcome === "pending"
+              ? new Promise<Response>(() => {})
+              : Response.json({ detail: "No saved report" }, { status: 404 })
+            : respond(url),
+      );
+      renderReport();
+      await screen.findByText("Chưa có báo cáo đã lưu");
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).endsWith(`/system/progress/${TEST_CHILD_ID}`),
+        ),
+      ).toBe(true);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
+
+  it("dispatches periods and progress requests concurrently when an explicit period is selected", async () => {
+    let resolvePeriods!: (response: Response) => void;
+    let resolveReport!: (response: Response) => void;
+    const periodsPending = new Promise<Response>((done) => {
+      resolvePeriods = done;
+    });
+    const reportPending = new Promise<Response>((done) => {
+      resolveReport = done;
+    });
+
+    fetchMock.mockImplementation(async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith("/periods")) return periodsPending;
+      if (parsed.pathname === `/system/progress/${TEST_CHILD_ID}`) {
+        return reportPending;
+      }
+      return respond(url);
+    });
+
+    renderReport({
+      requestedPeriodStart: report.period_start,
+      requestedPeriodEnd: report.period_end,
+    });
+
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes("/periods")),
+      ).toBe(true);
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).includes(
+            `/system/progress/${TEST_CHILD_ID}?period_start=${report.period_start}&period_end=${report.period_end}`,
+          ),
+        ),
+      ).toBe(true);
+    });
+
+    await act(async () => {
+      resolvePeriods(Response.json({}, { status: 503 }));
+      resolveReport(Response.json(report));
+    });
+
+    await screen.findByText("4 buổi");
+    expect(screen.getByText("Chưa tải được danh sách kỳ")).toBeInTheDocument();
+  });
+
+  it("ignores stale parallel explicit-period responses after switching filters", async () => {
+    let resolveStalePeriods!: (response: Response) => void;
+    let resolveStaleReport!: (response: Response) => void;
+    const stalePeriodsPending = new Promise<Response>((done) => {
+      resolveStalePeriods = done;
+    });
+    const staleReportPending = new Promise<Response>((done) => {
+      resolveStaleReport = done;
+    });
+
+    fetchMock.mockImplementation(async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === `/system/progress/${TEST_CHILD_ID}/periods`) {
+        return stalePeriodsPending;
+      }
+      if (parsed.pathname === `/system/progress/${TEST_CHILD_ID}`) {
+        return staleReportPending;
+      }
+      return respond(url);
+    });
+
+    const view = renderReport({
+      requestedChildId: TEST_CHILD_ID,
+      requestedPeriodStart: report.period_start,
+      requestedPeriodEnd: report.period_end,
+    });
+
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).includes(`/system/progress/${TEST_CHILD_ID}/periods`),
+        ),
+      ).toBe(true);
+      expect(
+        fetchMock.mock.calls.some(([url]) =>
+          String(url).includes(
+            `/system/progress/${TEST_CHILD_ID}?period_start=${report.period_start}&period_end=${report.period_end}`,
+          ),
+        ),
+      ).toBe(true);
+    });
+
+    view.rerender(
+      <AppServicesProvider>
+        <ProgressReportScreen
+          requestedChildId={TEST_FOREIGN_CHILD_ID}
+          requestedPeriodStart={older.period_start}
+          requestedPeriodEnd={older.period_end}
+        />
+      </AppServicesProvider>,
+    );
+
+    await screen.findByRole("heading", {
+      name: `Tiến bộ của ${second.alias}`,
+    });
+
+    await act(async () => {
+      resolveStalePeriods(
+        Response.json({ items: [option], next_cursor: null }),
+      );
+      resolveStaleReport(Response.json({ ...report, completed_sessions: 777 }));
+    });
+
+    expect(screen.queryByText("777 buổi")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", {
+        name: `Tiến bộ của ${second.alias}`,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("handles listPeriods 503 paired with reportService.get 404 (empty + periodsError) and 503 (unavailable + periodsError) when an explicit period is selected", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith("/periods")) {
+        return Response.json({}, { status: 503 });
+      }
+      if (parsed.pathname === `/system/progress/${TEST_CHILD_ID}`) {
+        return Response.json({}, { status: 404 });
+      }
+      return respond(url);
+    });
+
+    const firstView = renderReport({
+      requestedPeriodStart: report.period_start,
+      requestedPeriodEnd: report.period_end,
+    });
+
+    await screen.findByText("Chưa tải được danh sách kỳ");
+    expect(
+      screen.getByText("Chưa có báo cáo cho kỳ đã chọn"),
+    ).toBeInTheDocument();
+    firstView.unmount();
+
+    fetchMock.mockImplementation(async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.endsWith("/periods")) {
+        return Response.json({}, { status: 503 });
+      }
+      if (parsed.pathname === `/system/progress/${TEST_CHILD_ID}`) {
+        return Response.json({}, { status: 503 });
+      }
+      return respond(url);
+    });
+
+    renderReport({
+      requestedPeriodStart: report.period_start,
+      requestedPeriodEnd: report.period_end,
+    });
+
+    await screen.findByText("Chưa tải được danh sách kỳ");
+    expect(screen.getByText("Dữ liệu đang chờ bổ sung")).toBeInTheDocument();
+  });
+
+  it("paginates large difficult words lists (6 per page) instead of expanding all at once", async () => {
+    const user = userEvent.setup();
+    const manyWords = Array.from({ length: 15 }, (_, idx) => ({
+      normalized_word: `tu-${idx + 1}`,
+      display_text: `Từ khó ${idx + 1}`,
+      difficulty_score: 15 - idx,
+      omission_count: 1,
+      repetition_count: 0,
+      long_pause_count: 0,
+      read_example_count: 0,
+      session_count: 2,
+      last_seen_at: "2026-10-01T01:00:00Z",
+      evidence_word_ids: [
+        `50000000-0000-4000-8000-0000000000${String(idx + 1).padStart(2, "0")}`,
+      ],
+    }));
+    current = {
+      ...report,
+      difficult_words: manyWords,
+    };
+
+    renderReport();
+    await screen.findByText("Từ khó 1");
+
+    expect(screen.getByText("Từ khó 6")).toBeInTheDocument();
+    expect(screen.queryByText("Từ khó 7")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Xem tất cả/ }),
+    ).not.toBeInTheDocument();
+
+    const pagination = screen.getByRole("navigation", {
+      name: "Từ cần luyện nổi bật",
+    });
+    expect(within(pagination).getByText("Trang 1 / 3")).toBeInTheDocument();
+
+    await user.click(within(pagination).getByRole("button", { name: /Tiếp/ }));
+    expect(screen.getByText("Từ khó 7")).toBeInTheDocument();
+    expect(screen.getByText("Từ khó 12")).toBeInTheDocument();
+    expect(screen.queryByText("Từ khó 1")).not.toBeInTheDocument();
+    expect(screen.queryByText("Từ khó 13")).not.toBeInTheDocument();
+
+    await user.click(within(pagination).getByRole("button", { name: /Tiếp/ }));
+    expect(screen.getByText("Từ khó 13")).toBeInTheDocument();
+    expect(screen.getByText("Từ khó 15")).toBeInTheDocument();
+    expect(within(pagination).getByText("Trang 3 / 3")).toBeInTheDocument();
+  });
+
+  it("parallelizes child list, saved periods, and exact-window report when requestedChildId and period are provided", async () => {
+    let resolveChildren!: (res: Response) => void;
+    let resolvePeriods!: (res: Response) => void;
+    let resolveReport!: (res: Response) => void;
+
+    fetchMock.mockImplementation((url: string) => {
+      if (url.endsWith("/profiles/children")) {
+        return new Promise<Response>((resolve) => {
+          resolveChildren = resolve;
+        });
+      }
+      if (url.includes("/periods")) {
+        return new Promise<Response>((resolve) => {
+          resolvePeriods = resolve;
+        });
+      }
+      if (url.includes(`/system/progress/${TEST_CHILD_ID}`)) {
+        return new Promise<Response>((resolve) => {
+          resolveReport = resolve;
+        });
+      }
+      return Promise.resolve(respond(url));
+    });
+
+    renderReport({
+      requestedChildId: TEST_CHILD_ID,
+      requestedPeriodStart: report.period_start,
+      requestedPeriodEnd: report.period_end,
+    });
+
+    await waitFor(() => {
+      const urls = fetchMock.mock.calls.map(([url]) => String(url));
+      expect(urls.some((u) => u.endsWith("/profiles/children"))).toBe(true);
+      expect(
+        urls.some((u) =>
+          u.includes(`/system/progress/${TEST_CHILD_ID}/periods`),
+        ),
+      ).toBe(true);
+      expect(
+        urls.some((u) =>
+          u.includes(
+            `/system/progress/${TEST_CHILD_ID}?period_start=${report.period_start}`,
+          ),
+        ),
+      ).toBe(true);
+    });
+
+    await act(async () => {
+      resolveChildren(Response.json([child, second]));
+      resolvePeriods(Response.json({ items: [option], next_cursor: null }));
+      resolveReport(Response.json(report));
+    });
+
+    await screen.findByText("4 buổi");
   });
 });

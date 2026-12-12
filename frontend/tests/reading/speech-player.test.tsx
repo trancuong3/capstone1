@@ -2,6 +2,16 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import { ServiceError } from "@/lib/api/service-error";
+import * as wasm from "@/lib/reading/browser-wasm-tts";
+import {
+  lockSessionVoice,
+  resetVoiceLockAndPolicyForTests,
+  setVoicePolicyPreferences,
+} from "@/lib/reading/session-voice-lock";
+import { resetVoiceEngineStatus } from "@/lib/reading/voice-engine-status";
+
+import { makeDeviceSpeech } from "./device-tts-fixture";
 
 const { speechServiceMock } = vi.hoisted(() => ({
   speechServiceMock: {
@@ -79,6 +89,10 @@ const speechSynthesisMock = {
 };
 
 beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  resetVoiceLockAndPolicyForTests();
+  resetVoiceEngineStatus();
   FakeAudio.instances = [];
   FakeAudio.rejectNextPlay = null;
   speechServiceMock.synthesize
@@ -149,6 +163,7 @@ afterEach(() => {
   } else {
     Reflect.deleteProperty(globalThis, "SpeechSynthesisUtterance");
   }
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -178,10 +193,7 @@ describe("useSpeechPlayer", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:reading-audio");
   });
 
-  it("rejects decode and play failures instead of reporting successful playback", async () => {
-    speechSynthesisMock.speak.mockImplementation(() => {
-      throw new Error("Browser speech is unavailable");
-    });
+  it("rejects decode and play failures without switching to OS speechSynthesis", async () => {
     const { result } = renderHook(() => useSpeechPlayer());
     let playback!: Promise<void>;
 
@@ -190,8 +202,11 @@ describe("useSpeechPlayer", () => {
     });
     await waitFor(() => expect(FakeAudio.instances).toHaveLength(1));
     act(() => FakeAudio.instances[0].fail());
-    await expect(playback).rejects.toThrow("Browser speech is unavailable");
+    await expect(playback).rejects.toThrow(
+      /Giọng đọc trên máy hiện chưa sẵn sàng/,
+    );
     expect(revokeObjectURL).toHaveBeenCalledOnce();
+    expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
 
     FakeAudio.instances = [];
     const playFailure = new Error("Autoplay was denied");
@@ -199,91 +214,88 @@ describe("useSpeechPlayer", () => {
     act(() => {
       playback = result.current.play("mèo");
     });
-    await expect(playback).rejects.toThrow("Browser speech is unavailable");
+    await expect(playback).rejects.toThrow("Autoplay was denied");
     expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+    expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
   });
 
-  it("uses the device's Vietnamese voice when server TTS is unavailable", async () => {
+  it("never falls back to OS speechSynthesis in local_only mode when server TTS is unavailable and surfaces fallbackNotice", async () => {
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleSttFallback: false,
+      allowGoogleTtsFallback: false,
+    });
     speechServiceMock.synthesize.mockRejectedValueOnce(
-      new Error("402 paid_plan_required"),
+      new Error("503 LOCAL_TTS_UNAVAILABLE"),
     );
     const { result } = renderHook(() => useSpeechPlayer());
-    const onPlay = vi.fn();
-    const onTimeUpdate = vi.fn();
-    const onEnded = vi.fn();
-    const playback = result.current.play("Bé đọc chữ khỏe nhé.", {
-      onPlay,
-      onTimeUpdate,
-      onEnded,
+    let caught: Error | null = null;
+
+    await act(async () => {
+      try {
+        await result.current.play("Bé đọc chữ khỏe nhé.");
+      } catch (err) {
+        caught = err as Error;
+      }
     });
 
-    await waitFor(() =>
-      expect(speechSynthesisMock.speak).toHaveBeenCalledOnce(),
+    expect(caught).toBeInstanceOf(Error);
+    expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
+    expect(result.current.fallbackNotice).toMatch(
+      /Giọng đọc đã khóa đang tạm bận/,
     );
-    const utterance = speechSynthesisMock.speak.mock
-      .calls[0][0] as FakeSpeechSynthesisUtterance;
-    expect(utterance.lang).toBe("vi-VN");
-    expect(utterance.voice?.lang).toBe("vi-VN");
-    expect(result.current.isPlaying).toBe(true);
-
-    act(() => {
-      utterance.onstart?.({} as SpeechSynthesisEvent);
-      utterance.onboundary?.({ charIndex: 4 } as SpeechSynthesisEvent);
-      utterance.onend?.({} as SpeechSynthesisEvent);
-    });
-    await playback;
-
-    expect(onPlay).toHaveBeenCalledOnce();
-    expect(onTimeUpdate).toHaveBeenCalled();
-    expect(onEnded).toHaveBeenCalledOnce();
     expect(result.current.isPlaying).toBe(false);
   });
 
-  it("reuses the device voice briefly after a server TTS failure", async () => {
-    speechServiceMock.synthesize.mockRejectedValue(
-      new Error("502 TTS unavailable"),
-    );
-    const { result } = renderHook(() => useSpeechPlayer());
-    const first = result.current.play("mèo");
-
-    await waitFor(() =>
-      expect(speechSynthesisMock.speak).toHaveBeenCalledOnce(),
-    );
-    const firstUtterance = speechSynthesisMock.speak.mock
-      .calls[0][0] as FakeSpeechSynthesisUtterance;
-    await act(async () => {
-      firstUtterance.onend?.({} as SpeechSynthesisEvent);
-      await first;
+  it("retries server TTS on the next play call in local_only mode instead of locking onto OS voice", async () => {
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleSttFallback: false,
+      allowGoogleTtsFallback: false,
     });
+    speechServiceMock.synthesize
+      .mockRejectedValueOnce(new Error("502 TTS unavailable"))
+      .mockResolvedValueOnce(
+        new Blob(["encoded audio"], { type: "audio/wav" }),
+      );
+    const { result } = renderHook(() => useSpeechPlayer());
 
-    const second = result.current.play("khỏe");
-    await waitFor(() =>
-      expect(speechSynthesisMock.speak).toHaveBeenCalledTimes(2),
-    );
-    const secondUtterance = speechSynthesisMock.speak.mock
-      .calls[1][0] as FakeSpeechSynthesisUtterance;
     await act(async () => {
-      secondUtterance.onend?.({} as SpeechSynthesisEvent);
+      await expect(result.current.play("mèo")).rejects.toThrow();
+    });
+    expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
+
+    let second!: Promise<void>;
+    act(() => {
+      second = result.current.play("khỏe");
+    });
+    await waitFor(() => expect(FakeAudio.instances).toHaveLength(1));
+    await act(async () => {
+      FakeAudio.instances[0].finish();
       await second;
     });
 
-    expect(speechServiceMock.synthesize).toHaveBeenCalledOnce();
+    expect(speechServiceMock.synthesize).toHaveBeenCalledTimes(2);
+    expect(result.current.fallbackNotice).toBeNull();
   });
 
-  it("cancels browser speech and rejects when stopped", async () => {
-    speechServiceMock.synthesize.mockRejectedValueOnce(
-      new Error("402 paid_plan_required"),
+  it("aborts in-flight synthesis or playback cleanly when stopped", async () => {
+    let resolveSynth!: (blob: Blob) => void;
+    speechServiceMock.synthesize.mockReturnValueOnce(
+      new Promise<Blob>((resolve) => {
+        resolveSynth = resolve;
+      }),
     );
     const { result } = renderHook(() => useSpeechPlayer());
-    const playback = result.current.play("khỏe").catch((error: Error) => error);
-
-    await waitFor(() =>
-      expect(speechSynthesisMock.speak).toHaveBeenCalledOnce(),
-    );
+    let playback!: Promise<unknown>;
+    act(() => {
+      playback = result.current.play("khỏe").catch((error: Error) => error);
+    });
     act(() => result.current.stop());
+    resolveSynth(new Blob(["encoded audio"], { type: "audio/wav" }));
 
     expect(await playback).toMatchObject({ name: "AbortError" });
-    expect(speechSynthesisMock.cancel).toHaveBeenCalledOnce();
+    expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
     expect(result.current.isPlaying).toBe(false);
   });
 
@@ -306,5 +318,120 @@ describe("useSpeechPlayer", () => {
       await second;
     });
     expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {
+      status: 503,
+      provider_code: "LOCAL_TTS_UNAVAILABLE",
+      phrase: "Mời con nghe câu đọc mẫu của cô.",
+    },
+    {
+      status: 0,
+      provider_code: undefined,
+      phrase: "Con hãy nghe cô đọc câu này.",
+    },
+    {
+      status: 503,
+      provider_code: "LOCAL_TTS_BUSY",
+      phrase: "Cô sẽ đọc mẫu một câu nhé.",
+    },
+  ])(
+    "uses the device model for previews when local synthesis fails with $status $provider_code",
+    async ({ status, provider_code, phrase }) => {
+      setVoicePolicyPreferences({
+        providerMode: "local_only",
+        allowGoogleSttFallback: false,
+        allowGoogleTtsFallback: false,
+      });
+      vi.spyOn(wasm, "detectBrowserWasmTtsSupport").mockReturnValue({
+        supported: true,
+        worker: true,
+        wasm: true,
+        simd: true,
+        indexedDb: true,
+        subtleCrypto: true,
+      });
+      const synthesize = vi.fn<wasm.BrowserWasmTtsClient["synthesize"]>(
+        async () => makeDeviceSpeech(),
+      );
+      vi.spyOn(wasm, "getBrowserWasmTtsClient").mockReturnValue({
+        isReady: () => false,
+        synthesize,
+      } as unknown as wasm.BrowserWasmTtsClient);
+      speechServiceMock.synthesize.mockRejectedValueOnce(
+        new ServiceError({
+          code: "TTS_UNAVAILABLE",
+          provider_code,
+          message: "Máy trạm giọng đọc tạm nghỉ",
+          status,
+          request_id: "req-preview",
+          retryable: true,
+        }),
+      );
+      const { result } = renderHook(() => useSpeechPlayer());
+
+      let playback!: Promise<void>;
+      act(() => {
+        playback = result.current.play(phrase, {
+          coaching: true,
+          cacheScope: "COACHING",
+          bypassSessionLock: true,
+          utteranceKind: "voice_preview",
+        });
+      });
+      void playback.catch(() => {});
+
+      await waitFor(() =>
+        expect(FakeAudio.instances[0]?.play).toHaveBeenCalledOnce(),
+      );
+      await act(async () => {
+        FakeAudio.instances[0].finish();
+        await playback;
+      });
+      expect(speechServiceMock.synthesize).toHaveBeenCalledOnce();
+      expect(synthesize).toHaveBeenCalledWith(phrase, expect.any(Object));
+      expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
+    },
+  );
+
+  it("surfaces preview errors without browser speech when the device model is unavailable", async () => {
+    setVoicePolicyPreferences({
+      providerMode: "local_only",
+      allowGoogleSttFallback: false,
+      allowGoogleTtsFallback: false,
+    });
+    const { result } = renderHook(() => useSpeechPlayer());
+    speechServiceMock.synthesize.mockRejectedValueOnce(
+      new ServiceError({
+        code: "AUTH_REQUIRED",
+        message: "Unauthorized",
+        status: 401,
+        request_id: "req-401",
+        retryable: false,
+      }),
+    );
+    await act(async () => {
+      await expect(
+        result.current.play("Mời con nghe giọng cô.", {
+          coaching: true,
+          cacheScope: "COACHING",
+          bypassSessionLock: true,
+          utteranceKind: "voice_preview",
+        }),
+      ).rejects.toThrow();
+    });
+    lockSessionVoice("active-reading-session-1");
+    speechServiceMock.synthesize.mockRejectedValueOnce(
+      new Error("503 LOCAL_TTS_UNAVAILABLE"),
+    );
+    await act(async () => {
+      await expect(
+        result.current.play("Mời con nghe câu mẫu này.", {
+          utteranceKind: "voice_preview",
+        }),
+      ).rejects.toThrow();
+    });
+    expect(speechSynthesisMock.speak).not.toHaveBeenCalled();
   });
 });

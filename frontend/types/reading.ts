@@ -1,4 +1,4 @@
-import type { BookPagePreviewDTO } from "@/types/book";
+import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { ISODateTime, UUID } from "@/types/profile";
 
 export type ReadingSessionState =
@@ -21,11 +21,13 @@ export interface ReadingSessionSummaryDTO {
   readonly duration_ms: number | null;
 }
 
+// Dữ liệu phiên trong lịch sử có thể kèm metadata sách để dựng danh sách.
 export interface HistorySessionSummaryDTO extends Omit<
   ReadingSessionSummaryDTO,
   "state"
 > {
   readonly state: ReadingSessionState | "IN_PROGRESS";
+  readonly book?: BookDetailDTO | null;
 }
 
 export type ReadingSession = ReadingSessionSummaryDTO;
@@ -91,6 +93,21 @@ export interface ReadingPageWordDTO {
   readonly line_index?: number;
 }
 
+export interface ReadingPageWordTimingDTO {
+  readonly index: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface ReadingDuetSegmentDTO {
+  readonly turn_index: number;
+  readonly role: "PARENT" | "CHILD";
+  readonly block_type?: string;
+  readonly line_indices: readonly number[];
+  readonly word_indices: readonly number[];
+  readonly text: string;
+}
+
 export interface ReadingPageDTO {
   readonly page_id: UUID;
   readonly page_revision_id: UUID;
@@ -99,6 +116,18 @@ export interface ReadingPageDTO {
   readonly width: number;
   readonly height: number;
   readonly image_url?: string | null;
+  /** Precomputed public CDN MP3 URL strictly for verified public catalog pages. */
+  readonly tts_audio_url?: string | null;
+  /** Optional precomputed word timings matching `words` for instant Tier-1 synced playback. */
+  readonly tts_word_timings?: readonly ReadingPageWordTimingDTO[] | null;
+  readonly tts_voice_id?: string | null;
+  readonly tts_cached_speed?: number | null;
+  /** Missing/false means use OCR text; coordinates alone do not prove alignment. */
+  readonly image_overlay_safe?: boolean;
+  readonly illustration_url?: string | null;
+  readonly illustration_text_free?: boolean;
+  readonly page_kind?: string | null;
+  readonly duet_segments?: readonly ReadingDuetSegmentDTO[];
   readonly text?: string;
   readonly words: readonly ReadingPageWordDTO[];
   /** Zero-based line indices that begin a new paragraph. */
@@ -149,6 +178,8 @@ export interface ComprehensionAnswerResultDTO {
   readonly is_correct: boolean | null;
   readonly score: number | null;
   readonly feedback_code: string | null;
+  readonly story_hint?: string | null;
+  readonly correct_answer?: string | null;
 }
 
 export type AnswerResult = ComprehensionAnswerResultDTO;
@@ -179,6 +210,10 @@ export type ReadingUiState =
   | "stt-error"
   | "tts-error"
   | "page-turn"
+  | "finishing"
+  | "preparing-questions"
+  | "question-empty"
+  | "question-error"
   | "question"
   | "complete";
 
@@ -234,7 +269,18 @@ export interface ReadingRealtimeSnapshotUI {
   readonly child_error_events: readonly [];
 }
 
+export interface ReadingAssessmentMetricsDTO {
+  readonly first_pass_correct: number;
+  readonly first_pass_incorrect: number;
+  readonly self_corrected_words: number;
+  readonly unresolved_words: number;
+  readonly retry_attempts: number;
+  readonly skipped_after_retry_limit: number;
+  readonly recognition_uncertain: number;
+}
+
 export interface ReadingCompletionSummaryUI {
+  readonly assessment?: ReadingAssessmentMetricsDTO | null;
   readonly duration_minutes: number | null;
   readonly pages_explored: number | null;
   readonly selected_range_pages?: number | null;
@@ -245,6 +291,35 @@ export interface ReadingCompletionSummaryUI {
   readonly mispronounced_words?: readonly string[] | null;
   readonly skipped_words?: readonly string[] | null;
   readonly score?: number | null;
+}
+
+export interface ReadingPracticeStateDTO {
+  readonly session_id: string;
+  readonly legacy_evidence_present: boolean;
+  readonly pages: readonly {
+    readonly page_id: string;
+    readonly page_revision_id: string;
+    readonly page_number: number;
+    readonly transcript: string;
+    readonly initial_assessment: readonly {
+      readonly repeated?: boolean;
+      readonly hesitated?: boolean;
+      readonly word_id: string;
+      readonly word_index: number;
+      readonly text: string;
+      readonly status:
+        "CORRECT" | "MISPRONUNCIATION" | "OMISSION" | "UNCERTAIN";
+      readonly self_corrected?: true;
+    }[];
+  }[];
+  readonly words: readonly {
+    readonly page_id: string;
+    readonly page_revision_id: string;
+    readonly word_id: string;
+    readonly retry_attempt_count: number;
+    readonly incorrect_retry_count: number;
+    readonly resolution_status: "RETRYING" | "SELF_CORRECTED" | "UNRESOLVED";
+  }[];
 }
 
 export type ReadingEventType =
@@ -327,7 +402,9 @@ export interface HistoryFluencyAssessmentDTO extends Omit<
   readonly metrics: FluencyComponentMetricsDTO | null;
 }
 
+// Bổ sung bằng chứng và mức sẵn có của từng phần cho màn chi tiết phiên.
 export interface ReadingSessionDetailDTO extends HistorySessionSummaryDTO {
+  readonly assessment?: ReadingAssessmentMetricsDTO | null;
   readonly selected_range_pages?: number | null;
   readonly pages_completed?: number | null;
   readonly selected_page_revision_ids: readonly UUID[];

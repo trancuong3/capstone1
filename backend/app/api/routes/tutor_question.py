@@ -13,6 +13,7 @@ from app.schemas.tutor_question import (
     TutorNextQuestionRead,
     TutorQuestionSetRead,
 )
+from app.services.rate_limiter import rate_limit
 from app.services.tutor_question_service import TutorQuestionService
 
 router = APIRouter()
@@ -29,6 +30,9 @@ def _service(db: AsyncSession) -> TutorQuestionService:
 async def generate_questions(
     session_id: UUID,
     actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("tutor_questions_generate", default_max=30, default_window=60.0)
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """Create questions for a finished reading session. Safe to call repeatedly."""
@@ -42,10 +46,25 @@ async def generate_questions(
 async def next_question(
     session_id: UUID,
     actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("tutor_questions", default_max=120, default_window=60.0)
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """Return the next question the child has not answered correctly."""
     return await _service(db).next_question(session_id, actor_id)
+
+
+@router.post("/sessions/{session_id}/questions/skip", status_code=204)
+async def skip_questions(
+    session_id: UUID,
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("tutor_questions", default_max=120, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    await _service(db).skip_remaining(session_id, actor_id)
 
 
 @router.post(
@@ -57,7 +76,10 @@ async def submit_answer(
     question_id: UUID,
     payload: TutorAnswerRequest,
     actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("tutor_questions", default_max=120, default_window=60.0)
+    ),
     db: AsyncSession = Depends(get_db),
 ):
-    """Grade an answer on the server; the expected answer is never returned."""
+    """Grade an answer on the server; reveal ``correct_answer`` only after submission."""
     return await _service(db).submit_answer(session_id, question_id, actor_id, payload.answer)

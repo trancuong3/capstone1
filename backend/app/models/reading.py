@@ -1,9 +1,10 @@
-from sqlalchemy import Column, String, SmallInteger, ForeignKey, DateTime, Float, CheckConstraint, UniqueConstraint, text
+from sqlalchemy import Column, String, Integer, SmallInteger, ForeignKey, DateTime, Float, CheckConstraint, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database.session import Base
 
+# Gắn một phiên đọc với hồ sơ bé và cuốn sách, đồng thời lưu trạng thái và thời điểm cho lịch sử.
 class ReadingSession(Base):
     __tablename__ = "readingsessions"
 
@@ -25,6 +26,8 @@ class ReadingSession(Base):
     fluency_assessments = relationship("FluencyAssessment", back_populates="session", cascade="all, delete-orphan")
 
 
+# Giữ mốc thời gian và bản sửa trang của từng sự kiện đọc để báo cáo đối chiếu đúng nội dung của
+# phiên.
 class ReadingEvent(Base):
     __tablename__ = "readingevents"
     __table_args__ = (
@@ -46,8 +49,8 @@ class ReadingEvent(Base):
     PageRevisionId = Column("pagerevisionid", UUID(as_uuid=True), ForeignKey("pagerevisions.id", ondelete="CASCADE"), nullable=False)
     WordId = Column("wordid", UUID(as_uuid=True), ForeignKey("pagerevisionwords.id", ondelete="SET NULL"))
     Type = Column("type", String, nullable=False)
-    StartMs = Column("startms", SmallInteger, nullable=False)   
-    EndMs = Column("endms", SmallInteger)
+    StartMs = Column("startms", Integer, nullable=False)
+    EndMs = Column("endms", Integer)
     Confidence = Column("confidence", Float)
     Status = Column("status", String, nullable=False)
     Metadata = Column("metadata", JSONB, server_default=text("'{}'::jsonb"))
@@ -70,6 +73,7 @@ class FluencyAssessment(Base):
     session = relationship("ReadingSession", back_populates="fluency_assessments")
 
 
+# Ghi thứ tự các trang và bản sửa đã chọn tại thời điểm bé đọc.
 class ReadingSessionPage(Base):
     """Immutable page/revision snapshot and durable progress for one reading session."""
 

@@ -34,6 +34,7 @@ class MetadataQualitySummary(BaseModel):
     checked_at: datetime
 
 
+# Trả thống kê và trang kết quả cùng tham số phân trang để màn quản trị giữ ngữ cảnh lọc.
 class MetadataQualityResponse(BaseModel):
     summary: MetadataQualitySummary
     items: list[MetadataQualityBookIssue]

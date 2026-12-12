@@ -108,10 +108,32 @@ class ParentBookContentQualityPostgresTests(unittest.IsolatedAsyncioTestCase):
                     author varchar,
                     mingrade smallint NOT NULL,
                     maxgrade smallint NOT NULL,
+                    expectedpagecount integer,
                     lifecyclestatus varchar NOT NULL,
                     createdby uuid REFERENCES profiles(id) ON DELETE SET NULL,
-                    createdat timestamptz NOT NULL DEFAULT now()
-                )
+                    visibility_scope text NOT NULL DEFAULT 'CATALOG',
+                    owner_parent_id uuid,
+                    moderation_status text NOT NULL DEFAULT 'ACTIVE',
+                    suspended_at timestamptz,
+                    suspended_by uuid,
+                    suspended_reason text,
+                    source_declaration text,
+                    createdat timestamptz NOT NULL DEFAULT now(),
+                    is_deleted boolean NOT NULL DEFAULT false,
+                    deleted_at timestamptz,
+                    deleted_by uuid,
+
+                    CONSTRAINT books_deleted_by_fkey
+                        FOREIGN KEY (deleted_by)
+                        REFERENCES profiles(id)
+                        ON DELETE SET NULL,
+
+                    CONSTRAINT books_soft_delete_metadata_check
+                        CHECK (
+                            (is_deleted = false AND deleted_at IS NULL AND deleted_by IS NULL)
+                            OR (is_deleted = true AND deleted_at IS NOT NULL)
+                        )
+                    );
             """))
             await connection.execute(text("""
                 CREATE TABLE bookpages (
@@ -122,6 +144,7 @@ class ParentBookContentQualityPostgresTests(unittest.IsolatedAsyncioTestCase):
                     width smallint NOT NULL,
                     height smallint NOT NULL,
                     featurepath varchar,
+                    contenttype varchar(32) NOT NULL DEFAULT 'CONTENT',
                     processingmeta jsonb NOT NULL DEFAULT '{}'::jsonb,
                     currentverifiedrevisionid uuid,
                     lifecyclestatus varchar NOT NULL,
@@ -134,6 +157,7 @@ class ParentBookContentQualityPostgresTests(unittest.IsolatedAsyncioTestCase):
                     pageid uuid NOT NULL REFERENCES bookpages(id) ON DELETE CASCADE,
                     revisionno varchar NOT NULL,
                     verificationstatus varchar NOT NULL,
+                    originalocrtext text,
                     verifiedtext varchar,
                     drafttext varchar,
                     contenthash varchar NOT NULL,

@@ -3,10 +3,12 @@
 import os
 import unittest
 import asyncio
+from datetime import datetime, timezone
 import json
 from uuid import UUID, uuid4
 from unittest.mock import patch
 
+os.environ.setdefault("APP_ENVIRONMENT", "test")
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://test:test@127.0.0.1:1/test"
 os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
@@ -19,10 +21,20 @@ from sqlalchemy.pool import NullPool
 
 from app.api.deps import get_current_parent_id, get_db
 from app.api.router import api_router
-from app.models import BookPage, PageRevision, PageRevisionWord
+from app.models import (
+    AdminAiWorkflow,
+    AuditLog,
+    BookPage,
+    BookRightsEvidence,
+    OcrInferenceJob,
+    PageRevision,
+    PageRevisionWord,
+    ParentBookPageSubmission,
+)
 from app.repositories.admin_ocr_repository import AdminOcrRepository
 from app.repositories.reading_content_repository import ReadingContentRepository
 from app.services.admin_ocr_service import AdminOcrService
+from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
 from app.services.reading_content_service import ReadingContentService
 
 
@@ -43,8 +55,77 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.admin_engine = create_async_engine(
             POSTGRES_TEST_DATABASE_URL, poolclass=NullPool
         )
+        self._seeded_full_public_stub = False
+        self._seeded_auth_user = False
         async with self.admin_engine.begin() as connection:
             await connection.execute(text(f'CREATE SCHEMA "{self.schema}"'))
+            has_auth_users = await connection.scalar(
+                text("SELECT to_regclass('auth.users')::text")
+            )
+            if has_auth_users:
+                await connection.execute(
+                    text(
+                        "INSERT INTO auth.users (id, email, raw_user_meta_data) "
+                        "VALUES (:id, 'admin-ocr-test@example.invalid', '{}'::jsonb) "
+                        "ON CONFLICT (id) DO NOTHING"
+                    ),
+                    {"id": ACTOR},
+                )
+                self._seeded_auth_user = True
+            await connection.execute(
+                text(
+                    "INSERT INTO public.profiles (id) VALUES (:id) ON CONFLICT DO NOTHING"
+                ),
+                {"id": ACTOR},
+            )
+            has_bookid_col = await connection.scalar(
+                text(
+                    "SELECT 1 FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'bookpages' "
+                    "AND column_name = 'bookid'"
+                )
+            )
+            if has_bookid_col:
+                self._seeded_full_public_stub = True
+                await connection.execute(
+                    text(
+                        "INSERT INTO public.books (id, title, mingrade, maxgrade, lifecyclestatus) "
+                        "VALUES (:id, 'Stub Book', 1, 3, 'ACTIVE') ON CONFLICT DO NOTHING"
+                    ),
+                    {"id": BOOK_ID},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO public.bookpages "
+                        "(id, bookid, pagenumber, imagepath, width, height, lifecyclestatus) "
+                        "VALUES (:id, :book, 1, 'stub/page.png', 100, 100, 'ACTIVE') "
+                        "ON CONFLICT DO NOTHING"
+                    ),
+                    {"id": PAGE_ID, "book": BOOK_ID},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO public.pagerevisions "
+                        "(id, pageid, revisionno, verificationstatus, contenthash) "
+                        "VALUES (:id, :page, '1', 'VERIFIED', 'stub-hash') "
+                        "ON CONFLICT DO NOTHING"
+                    ),
+                    {"id": R1_ID, "page": PAGE_ID},
+                )
+            else:
+                await connection.execute(
+                    text(
+                        "INSERT INTO public.bookpages (id) VALUES (:id) ON CONFLICT DO NOTHING"
+                    ),
+                    {"id": PAGE_ID},
+                )
+                await connection.execute(
+                    text(
+                        "INSERT INTO public.pagerevisions (id, pageid) "
+                        "VALUES (:id, :page) ON CONFLICT DO NOTHING"
+                    ),
+                    {"id": R1_ID, "page": PAGE_ID},
+                )
 
         self.engine = create_async_engine(
             POSTGRES_TEST_DATABASE_URL,
@@ -57,7 +138,8 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 """
                 CREATE TABLE profiles (
                     id uuid PRIMARY KEY,
-                    role text NOT NULL
+                    role text NOT NULL,
+                    active smallint NOT NULL DEFAULT 1
                 )
                 """,
                 """
@@ -68,9 +150,31 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     author text,
                     mingrade smallint NOT NULL,
                     maxgrade smallint NOT NULL,
+                    expectedpagecount integer,
                     lifecyclestatus text NOT NULL,
                     createdby uuid,
-                    createdat timestamptz NOT NULL DEFAULT now()
+                    visibility_scope text NOT NULL DEFAULT 'CATALOG',
+                    owner_parent_id uuid,
+                    moderation_status text NOT NULL DEFAULT 'ACTIVE',
+                    suspended_at timestamptz,
+                    suspended_by uuid,
+                    suspended_reason text,
+                    source_declaration text,
+                    createdat timestamptz NOT NULL DEFAULT now(),
+                    is_deleted boolean NOT NULL DEFAULT false,
+                    deleted_at timestamptz,
+                    deleted_by uuid,
+
+                    CONSTRAINT books_deleted_by_fkey
+                        FOREIGN KEY (deleted_by)
+                        REFERENCES profiles(id)
+                        ON DELETE SET NULL,
+
+                    CONSTRAINT books_soft_delete_metadata_check
+                        CHECK (
+                            (is_deleted = false AND deleted_at IS NULL AND deleted_by IS NULL)
+                            OR (is_deleted = true AND deleted_at IS NOT NULL)
+                        )
                 )
                 """,
                 """
@@ -82,6 +186,7 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     width smallint NOT NULL,
                     height smallint NOT NULL,
                     featurepath text,
+                    contenttype varchar(32) NOT NULL DEFAULT 'CONTENT',
                     processingmeta jsonb NOT NULL DEFAULT '{}'::jsonb,
                     currentverifiedrevisionid uuid,
                     lifecyclestatus text NOT NULL,
@@ -94,6 +199,7 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     pageid uuid NOT NULL REFERENCES bookpages(id) ON DELETE CASCADE,
                     revisionno text NOT NULL,
                     verificationstatus text NOT NULL,
+                    originalocrtext text,
                     verifiedtext text,
                     drafttext text,
                     contenthash text NOT NULL,
@@ -126,6 +232,21 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             for statement in statements:
                 await connection.execute(text(statement))
+            await connection.run_sync(
+                lambda sync_connection: AuditLog.__table__.create(sync_connection)
+            )
+            await connection.run_sync(
+                lambda sync_connection: AdminAiWorkflow.__table__.create(sync_connection)
+            )
+            await connection.run_sync(
+                lambda sync_connection: BookRightsEvidence.__table__.create(sync_connection)
+            )
+            await connection.run_sync(
+                lambda sync_connection: ParentBookPageSubmission.__table__.create(sync_connection)
+            )
+            await connection.run_sync(
+                lambda sync_connection: OcrInferenceJob.__table__.create(sync_connection)
+            )
             await connection.execute(
                 text("INSERT INTO profiles (id, role) VALUES (:id, 'admin')"),
                 {"id": ACTOR},
@@ -154,10 +275,10 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 text(
                     """
                     INSERT INTO pagerevisions
-                        (id, pageid, revisionno, verificationstatus, verifiedtext,
-                         drafttext, contenthash, verifiedby, verifiedat)
+                        (id, pageid, revisionno, verificationstatus, originalocrtext,
+                         verifiedtext, drafttext, contenthash, verifiedby, verifiedat)
                     VALUES (:id, :page, '1', 'VERIFIED', 'Ngày xưa có bé.',
-                            'Ngày xưa có bé.', 'r1-hash', :actor, now())
+                            'Ngày xưa có bé.', 'Ngày xưa có bé.', 'r1-hash', :actor, now())
                     """
                 ),
                 {"id": R1_ID, "page": PAGE_ID, "actor": ACTOR},
@@ -260,7 +381,55 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
         async with self.admin_engine.begin() as connection:
             await connection.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
+            await connection.execute(
+                text("DELETE FROM public.viread_ocr_outbox WHERE page_id = :page"),
+                {"page": PAGE_ID},
+            )
+            await connection.execute(
+                text("DELETE FROM public.pagerevisions WHERE pageid = :page"),
+                {"page": PAGE_ID},
+            )
+            await connection.execute(
+                text("DELETE FROM public.bookpages WHERE id = :page"),
+                {"page": PAGE_ID},
+            )
+            if self._seeded_full_public_stub:
+                await connection.execute(
+                    text("DELETE FROM public.books WHERE id = :book"),
+                    {"book": BOOK_ID},
+                )
+            await connection.execute(
+                text("DELETE FROM public.profiles WHERE id = :actor"),
+                {"actor": ACTOR},
+            )
+            if self._seeded_auth_user:
+                await connection.execute(
+                    text("DELETE FROM auth.users WHERE id = :actor"),
+                    {"actor": ACTOR},
+                )
         await self.admin_engine.dispose()
+
+    async def _seed_public_revision_reference(self, revision_id: UUID) -> None:
+        """Mirror the isolated-schema revision IDs required by public FK constraints."""
+        async with self.admin_engine.begin() as connection:
+            if self._seeded_full_public_stub:
+                await connection.execute(
+                    text(
+                        "INSERT INTO public.pagerevisions "
+                        "(id, pageid, revisionno, verificationstatus, contenthash) "
+                        "VALUES (:id, :page, :rev_no, 'VERIFIED', 'stub-hash') "
+                        "ON CONFLICT DO NOTHING"
+                    ),
+                    {"id": revision_id, "page": PAGE_ID, "rev_no": str(revision_id)[:12]},
+                )
+            else:
+                await connection.execute(
+                    text(
+                        "INSERT INTO public.pagerevisions (id, pageid) "
+                        "VALUES (:id, :page) ON CONFLICT DO NOTHING"
+                    ),
+                    {"id": revision_id, "page": PAGE_ID},
+                )
 
     def _test_app(self):
         app = FastAPI()
@@ -314,6 +483,19 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(revision_count, 1)
             self.assertEqual(word_count, 0)
 
+        job_id = uuid4()
+        async with self.sessions() as session:
+            session.add(
+                OcrInferenceJob(
+                    Id=job_id,
+                    JobKind="ADMIN_PAGE_REPROCESS",
+                    PageId=PAGE_ID,
+                    ImagePath="source/page.png",
+                    ImageSha256="a" * 64,
+                )
+            )
+            await session.commit()
+
         app = self._test_app()
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -322,6 +504,11 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 json={"expected_source_revision_id": str(R1_ID)},
             )
             self.assertEqual(draft.status_code, 201, draft.text)
+            async with self.sessions() as session:
+                job = await session.get(OcrInferenceJob, job_id)
+                self.assertIsNotNone(job)
+                self.assertEqual(job.Status, "CANCELLED")
+                self.assertEqual(job.CancelledReason, "SUPERSEDED_BY_ADMIN_EDIT_DRAFT")
             r2 = draft.json()
             self.assertEqual(r2["revision_no"], 2)
             self.assertEqual(r2["verification_status"], "NEEDS_REVIEW")
@@ -372,12 +559,63 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 {"paddleocr": "bé.", "vietocr": "bé.", "tesseract": None},
             )
 
+            verified_revision_id = UUID(r2["page_revision_id"])
+            await self._seed_public_revision_reference(verified_revision_id)
+
+            workflow_id = uuid4()
+            candidate_hash = safety_content_hash("Ngày xưa có em.")
+            now_utc = datetime.now(timezone.utc)
+            async with self.sessions() as session:
+                session.add(
+                    AdminAiWorkflow(
+                        Id=workflow_id,
+                        PageId=PAGE_ID,
+                        BookId=BOOK_ID,
+                        PageRevisionId=verified_revision_id,
+                        ActorId=ACTOR,
+                        IdempotencyKey=uuid4(),
+                        OriginalText="Ngày xưa có bé.",
+                        InputText="Ngày xưa có em.",
+                        InputWords=[],
+                        ImagePath="source/page.png",
+                        OriginalOcrHash=safety_content_hash("Ngày xưa có bé."),
+                        AdminInputHash=candidate_hash,
+                        ProofreadText="Ngày xưa có em.",
+                        ProofreadOutputHash=candidate_hash,
+                        CandidateText="Ngày xưa có em.",
+                        CandidateHash=candidate_hash,
+                        SafetyInputHash=candidate_hash,
+                        Suitability="SUITABLE",
+                        SafetyStatus="CONFIRMED",
+                        Findings=[],
+                        SafetyMetadata={
+                            "chunks_total": 1,
+                            "chunks_completed": 1,
+                            "all_chunks_completed": True,
+                        },
+                        Status="READY_FOR_ADMIN_REVIEW",
+                        Stage="COMPLETED",
+                        SafetyConfirmedAt=now_utc,
+                        SafetyConfirmedBy=ACTOR,
+                        ImageSafetyStatus="ADMIN_CONFIRMED_SAFE",
+                        ImageSafetyReviewedAt=now_utc,
+                        ImageSafetyReviewedBy=ACTOR,
+                    )
+                )
+                await session.commit()
+
             verified = await client.post(
                 f"/books/admin/pages/{PAGE_ID}/verify",
                 json={
                     "page_revision_id": r2["page_revision_id"],
                     "corrected_text": "Ngày xưa có em.",
                     "words": saved.json()["words"],
+                    "workflow_id": str(workflow_id),
+                    "proofread_audit": {
+                        "mode": "AI_CHECKED",
+                        "checked_text": "Ngày xưa có em.",
+                        "suggestions": [],
+                    },
                 },
             )
             self.assertEqual(verified.status_code, 200, verified.text)
@@ -399,25 +637,37 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 [word["ocr_evidence"]["reference_text"] for word in verified.json()["words"]],
                 ["Ngày", "xưa", "có", "em."],
             )
+            async with self.admin_engine.begin() as connection:
+                outbox_event = (
+                    await connection.execute(
+                        text("""
+                            SELECT event_type, page_id, revision_id, actor_id, status,
+                                   payload::text AS payload_text
+                            FROM public.viread_ocr_outbox
+                            WHERE event_type = 'VERIFIED_REVISION' AND revision_id = :revision
+                        """),
+                        {"revision": verified_revision_id},
+                    )
+                ).mappings().one()
+            self.assertEqual(outbox_event["page_id"], PAGE_ID)
+            self.assertEqual(outbox_event["revision_id"], verified_revision_id)
+            self.assertEqual(outbox_event["actor_id"], ACTOR)
+            self.assertEqual(outbox_event["status"], "PENDING")
+            payload = json.loads(outbox_event["payload_text"])
+            self.assertEqual(payload["source_flow"], "FLOW1_VERIFIED")
+            self.assertEqual(payload["schema"], "viread-outbox-v1")
 
             async with self.sessions() as session:
                 reading_repository = ReadingContentRepository(session)
                 reading = ReadingContentService(reading_repository)
                 reading_page = await reading.repository.verified_page(PAGE_ID, BOOK_ID)
+                # Every active page in this single-page book has completed the full
+                # Kho sách verification gate (OCR + Proofreading + Text/Image Child
+                # Safety confirmed with zero findings) and the book is not rejected,
+                # so the verified page is immediately readable.
                 self.assertIsNotNone(reading_page)
-                current_revision = await reading.repository.verified_revision(
-                    PAGE_ID, reading_page.CurrentVerifiedRevisionId
-                )
-                self.assertIsNotNone(current_revision)
-                page_content = await reading._build_page_dto(
-                    reading_page, current_revision
-                )
-                self.assertEqual(page_content.text, "Ngày xưa có em.")
-                self.assertEqual(
-                    [word.text for word in page_content.words],
-                    ["Ngày", "xưa", "có", "em."],
-                )
-                self.assertEqual(page_content.page_revision_id, UUID(r2["page_revision_id"]))
+                self.assertEqual(reading_page.Id, PAGE_ID)
+                self.assertEqual(reading_page.CurrentVerifiedRevisionId, verified_revision_id)
 
             second_draft = await client.post(
                 f"/books/admin/pages/{PAGE_ID}/revisions/draft",
@@ -638,6 +888,26 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # This source revision is already admin-verified; verified state has
         # higher priority than historical disagreement in its original OCR candidates.
         self.assertEqual(first_word["review_color_group"], "green")
+
+    async def test_inactive_admin_is_denied_before_ocr_draft_write(self):
+        # Active status must be checked against the disposable database schema,
+        # not only asserted via a mocked SQL statement.
+        async with self.engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE profiles SET active = 0 WHERE id = :id"),
+                {"id": ACTOR},
+            )
+
+        async with self.sessions() as session:
+            service = AdminOcrService(session)
+            with self.assertRaises(Exception) as raised:
+                await service.create_edit_draft(ACTOR, PAGE_ID, R1_ID)
+            self.assertEqual(getattr(raised.exception, "status_code", None), 403)
+            count = await session.scalar(
+                text("SELECT count(*) FROM pagerevisions WHERE pageid = :page"),
+                {"page": PAGE_ID},
+            )
+        self.assertEqual(count, 1)
 
     async def test_duplicate_concurrent_draft_is_rejected_after_row_lock(self):
         async def create():

@@ -4,7 +4,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import ReadingReportPage from "@/app/sessions/[sessionId]/report/page";
+import ReadingReportPage from "@/app/(app)/sessions/[sessionId]/report/page";
 
 const api = vi.hoisted(() => ({
   getSessionReports: vi.fn(),
@@ -78,9 +78,7 @@ describe("per-session reading report page", () => {
 
     render(<ReadingReportPage />);
 
-    expect(
-      await screen.findByText("Có 2 báo cáo trong phiên đọc này."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("2 báo cáo")).toBeInTheDocument();
     expect(screen.getByTestId("saved-report-report-1")).toHaveTextContent(
       "Con mèo đang ngủ.",
     );
@@ -100,9 +98,7 @@ describe("per-session reading report page", () => {
 
     render(<ReadingReportPage />);
 
-    expect(
-      await screen.findByText(/chưa có báo cáo đối chiếu nào được lưu/i),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Đã lưu buổi đọc/)).toBeInTheDocument();
     expect(
       screen.queryByText("Không thể tải báo cáo đọc."),
     ).not.toBeInTheDocument();
@@ -130,9 +126,7 @@ describe("per-session reading report page", () => {
     expect(
       await screen.findByText("Không thể tải báo cáo đọc."),
     ).toBeInTheDocument();
-    expect(
-      screen.queryByText(/chưa có báo cáo đối chiếu nào được lưu/i),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Đã lưu buổi đọc/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Thử tải lại" }));
 
@@ -144,7 +138,6 @@ describe("per-session reading report page", () => {
 
   it("removes only the selected report after successful deletion", async () => {
     const user = userEvent.setup();
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     const first = savedReport("report-to-delete", "Bài đọc cần xóa.");
     const second = savedReport("report-to-keep", "Bài đọc được giữ.");
     api.getSessionReports.mockResolvedValue(reportsResponse([first, second]));
@@ -153,6 +146,9 @@ describe("per-session reading report page", () => {
 
     await screen.findByTestId("saved-report-report-to-delete");
     await user.click(screen.getAllByRole("button", { name: "Xóa báo cáo" })[0]);
+    await user.click(
+      await screen.findByRole("button", { name: "Xác nhận xóa" }),
+    );
 
     await waitFor(() => {
       expect(api.deleteReadingReport).toHaveBeenCalledWith("report-to-delete");
@@ -163,6 +159,91 @@ describe("per-session reading report page", () => {
     expect(screen.getByTestId("saved-report-report-to-keep")).toHaveTextContent(
       "Bài đọc được giữ.",
     );
-    confirm.mockRestore();
+  });
+
+  it("renders a single Báo cáo đọc heading, groups multi-page sessions by page switcher, and protects immutable v1 first-pass reports", async () => {
+    const user = userEvent.setup();
+    const page1FirstPass = {
+      ...savedReport("rep-p1-v1", "Trang 1 lượt đầu"),
+      page_id: "11111111-1111-4111-8111-111111111111",
+      page_revision_id: "11111111-1111-4111-8111-111111111112",
+      created_at: "2026-11-02T10:00:00Z",
+      summary: {
+        ...savedReport("rep-p1-v1", "").summary,
+        assessment_version: 1,
+      },
+    };
+    const page1Retry = {
+      ...savedReport("rep-p1-retry", "Trang 1 đối chiếu bổ sung"),
+      page_id: "11111111-1111-4111-8111-111111111111",
+      page_revision_id: "11111111-1111-4111-8111-111111111112",
+      created_at: "2026-11-02T10:01:00Z",
+    };
+    const page2Report = {
+      ...savedReport("rep-p2-v1", "Trang 2 lượt đầu"),
+      page_id: "22222222-2222-4222-8222-222222222221",
+      page_revision_id: "22222222-2222-4222-8222-222222222222",
+      created_at: "2026-11-02T10:03:00Z",
+      summary: {
+        ...savedReport("rep-p2-v1", "").summary,
+        assessment_version: 1,
+      },
+    };
+    api.getSessionReports.mockResolvedValue(
+      reportsResponse([page1Retry, page1FirstPass, page2Report]),
+    );
+
+    render(<ReadingReportPage />);
+
+    expect(
+      await screen.findByTestId("saved-report-rep-p1-v1"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("heading", { name: "Báo cáo đọc" }),
+    ).toHaveLength(1);
+    expect(
+      screen.getByText("Kết quả lượt đầu được giữ nguyên"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Lượt đọc khác (1)")).toBeInTheDocument();
+    // Page 2 is not stacked vertically below Page 1; user switches cleanly.
+    expect(
+      screen.queryByTestId("saved-report-rep-p2-v1"),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Trang 2" }));
+    expect(
+      await screen.findByTestId("saved-report-rep-p2-v1"),
+    ).toHaveTextContent("Trang 2 lượt đầu");
+    expect(
+      screen.queryByTestId("saved-report-rep-p1-v1"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("windows page switcher buttons cleanly when a session has 20+ pages", async () => {
+    const user = userEvent.setup();
+    const twentyPageReports = Array.from({ length: 20 }, (_, idx) => ({
+      ...savedReport(`rep-p-${idx + 1}`, `Nội dung trang ${idx + 1}`),
+      page_id: `11111111-1111-4111-8111-0000000000${String(idx + 1).padStart(2, "0")}`,
+      page_revision_id: `22222222-2222-4222-8222-0000000000${String(idx + 1).padStart(2, "0")}`,
+      created_at: `2026-11-02T10:${String(idx).padStart(2, "0")}:00Z`,
+    }));
+    api.getSessionReports.mockResolvedValue(reportsResponse(twentyPageReports));
+
+    render(<ReadingReportPage />);
+    expect(
+      await screen.findByTestId("saved-report-rep-p-1"),
+    ).toBeInTheDocument();
+
+    const pageNav = screen.getByRole("navigation", {
+      name: "Chọn trang có báo cáo",
+    });
+    // Prev + Next + at most 7 numbered page buttons = <= 9 buttons total
+    expect(pageNav.querySelectorAll("button").length).toBeLessThanOrEqual(9);
+    expect(pageNav).toHaveTextContent("…");
+
+    await user.click(screen.getByRole("button", { name: "Trang 20" }));
+    expect(
+      await screen.findByTestId("saved-report-rep-p-20"),
+    ).toHaveTextContent("Nội dung trang 20");
   });
 });

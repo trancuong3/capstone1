@@ -136,7 +136,7 @@ describe("Books UI with real service HTTP test doubles", () => {
     ).toBeInTheDocument();
   });
 
-  it("returns to Dashboard and does not request books for a child the API no longer allows", async () => {
+  it("returns to Dashboard and does not render books or request child-scoped collections for a child the API no longer allows", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (new URL(url).pathname.startsWith("/profiles/children/"))
         return Response.json({}, { status: 404 });
@@ -149,10 +149,51 @@ describe("Books UI with real service HTTP test doubles", () => {
       ),
     );
     expect(
-      fetchMock.mock.calls.every(([url]) =>
-        new URL(String(url)).pathname.startsWith("/profiles/children/"),
-      ),
-    ).toBe(true);
+      screen.queryByRole("heading", { name: book.title }),
+    ).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([url]) => {
+        const parsed = new URL(String(url));
+        return (
+          parsed.pathname.startsWith("/reading-management/") ||
+          (parsed.pathname === "/books/catalog" &&
+            parsed.searchParams.has("grade"))
+        );
+      }),
+    ).toBe(false);
+  });
+
+  it("shows a collection change immediately and restores the previous state on failure", async () => {
+    const user = userEvent.setup();
+    let finish!: (reply: Response) => void;
+    const delayed = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path === "/reading-management/collections") return Response.json([]);
+      if (
+        path === "/reading-management/collections/" + bookId &&
+        init?.method === "PUT"
+      )
+        return delayed;
+      return defaultResponse(url);
+    });
+    renderWithChild(<BookLibraryScreen />);
+    const favorite = await screen.findByRole("button", {
+      name: `Thêm ${book.title} yêu thích`,
+    });
+    await waitFor(() => expect(favorite).toBeEnabled());
+    await user.click(favorite);
+    expect(favorite).toHaveAttribute("aria-pressed", "true");
+    expect(favorite).toHaveAttribute("aria-busy", "true");
+    expect(favorite).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /vào danh sách muốn đọc/ }),
+    ).toBeEnabled();
+    finish(Response.json({ detail: "Conflict" }, { status: 409 }));
+    await waitFor(() => expect(favorite).toBeEnabled());
+    expect(favorite).toHaveAttribute("aria-pressed", "false");
   });
 
   it("uses API book fields, not runtime catalog fixtures", async () => {

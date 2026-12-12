@@ -11,6 +11,7 @@ import type { AuditService } from "@/lib/api/audit-service";
 import type { HealthService } from "@/lib/api/health-service";
 import type { OcrReviewService } from "@/lib/api/ocr-review-service";
 import type { RevisionService } from "@/lib/api/revision-service";
+import type { VireadTrainingService } from "@/lib/api/viread-training-service";
 import { createAdminBookService } from "@/lib/api/admin-book-service";
 import { createAdminBookContentQualityService } from "@/lib/api/admin-book-content-quality-service";
 import { createAdminMetadataQualityService } from "@/lib/api/admin-metadata-quality-service";
@@ -20,6 +21,7 @@ import { createAuditService } from "@/lib/api/audit-service";
 import { createHealthService } from "@/lib/api/health-service";
 import { createOcrReviewService } from "@/lib/api/ocr-review-service";
 import { createRevisionService } from "@/lib/api/revision-service";
+import { createVireadTrainingService } from "@/lib/api/viread-training-service";
 import { createSupabaseAdminAuthService } from "@/lib/supabase/admin-auth-service";
 import type { AdminMockScenario } from "@/types/admin";
 
@@ -34,10 +36,15 @@ export interface AdminServices {
   revisions: RevisionService;
   audit: AuditService;
   health: HealthService;
+  vireadTraining?: VireadTrainingService;
 }
 
 export const AdminServicesContext = createContext<AdminServices | null>(null);
 
+/**
+ * Tạo các service thật một lần cho cây giao diện admin, gồm adapter đăng nhập Supabase.
+ * Props tương thích cũ không cho phép chọn mock service hay bỏ qua phân quyền.
+ */
 export function AdminServicesProvider({
   children,
 }: {
@@ -59,6 +66,7 @@ export function AdminServicesProvider({
       revisions: createRevisionService(),
       audit: createAuditService(),
       health: createHealthService(),
+      vireadTraining: createVireadTrainingService(),
     }),
     [],
   );

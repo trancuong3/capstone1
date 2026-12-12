@@ -29,7 +29,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -71,7 +74,7 @@ describe("AI tutor question service", () => {
 
     await expect(
       createComprehensionService().prepareQuestions?.(SESSION_ID),
-    ).resolves.toBe(3);
+    ).resolves.toMatchObject({ total: 3 });
 
     expect(fetchMock).toHaveBeenCalledWith(
       `http://127.0.0.1:8000/tutor/sessions/${SESSION_ID}/questions/generate`,
@@ -82,6 +85,43 @@ describe("AI tutor question service", () => {
       string
     >;
     expect(headers.Authorization).toBe("Bearer isolated-test-token");
+  });
+
+  it.each([500, 503])(
+    "retries a transient HTTP %i once and reads the existing set",
+    async (status) => {
+      vi.useFakeTimers();
+      fetchMock
+        .mockResolvedValueOnce(json({ detail: "Temporary failure" }, status))
+        .mockResolvedValueOnce(
+          json({
+            session_id: SESSION_ID,
+            total: 2,
+            source: "RULE_BASED",
+            created: false,
+          }),
+        );
+
+      const result =
+        createComprehensionService().prepareQuestions?.(SESSION_ID);
+      await vi.advanceTimersByTimeAsync(1_199);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toMatchObject({ total: 2 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(fetchMock.mock.calls[1]?.[0]);
+    },
+  );
+
+  it("does not loop on a persistent failure", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(() => Promise.resolve(json({}, 500)));
+    const result = expect(
+      createComprehensionService().prepareQuestions?.(SESSION_ID),
+    ).rejects.toMatchObject({ status: 500 });
+    await vi.advanceTimersByTimeAsync(1_200);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("maps the next question and progress without any expected answer", async () => {
@@ -118,33 +158,107 @@ describe("AI tutor question service", () => {
     ).rejects.toMatchObject({ code: "RESOURCE_NOT_FOUND" });
   });
 
-  it("posts the chosen answer and returns the server-side grading", async () => {
+  it("strips any unexpected correct_answer or expected_answer keys from getQuestion()", async () => {
+    fetchMock.mockResolvedValue(
+      json({
+        ...nextBody,
+        expected_answer: "mèo",
+        correct_answer: "mèo",
+        question: {
+          ...nextBody.question,
+          expected_answer: "mèo",
+          correct_answer: "mèo",
+        },
+      }),
+    );
+
+    const view = await createComprehensionService().getQuestion(SESSION_ID);
+
+    expect(JSON.stringify(view)).not.toMatch(/expected/i);
+    expect(JSON.stringify(view)).not.toMatch(/correct_answer/i);
+  });
+
+  it("posts the chosen answer and returns the server-side grading and optional story_hint", async () => {
     fetchMock.mockResolvedValue(
       json({
         answer_id: "90000000-0000-4000-8000-000000000001",
         question_id: QUESTION_ID,
-        submitted_answer: "mèo",
-        is_correct: true,
-        score: 1,
-        feedback_code: "CORRECT",
+        submitted_answer: "chó",
+        is_correct: false,
+        score: 0,
+        feedback_code: "TRY_AGAIN",
+        story_hint: "Con nhớ lại chi tiết: “Chú … thích nằm bên cửa sổ.” nhé!",
       }),
     );
 
     const result = await createComprehensionService().submitAnswer(
       SESSION_ID,
       QUESTION_ID,
-      "mèo",
+      "chó",
     );
 
-    expect(result.is_correct).toBe(true);
-    expect(result.feedback_code).toBe("CORRECT");
+    expect(result.is_correct).toBe(false);
+    expect(result.feedback_code).toBe("TRY_AGAIN");
+    expect(result.story_hint).toContain("cửa sổ");
+    expect(result.correct_answer).toBeNull();
     expect(fetchMock).toHaveBeenCalledWith(
       `http://127.0.0.1:8000/tutor/sessions/${SESSION_ID}/questions/${QUESTION_ID}/answer`,
       expect.objectContaining({
         method: "POST",
-        body: JSON.stringify({ answer: "mèo" }),
+        body: JSON.stringify({ answer: "chó" }),
       }),
     );
+  });
+
+  it("parses correct_answer when returned on wrong and correct submissions, and normalizes null/omitted", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        json({
+          answer_id: "90000000-0000-4000-8000-000000000002",
+          question_id: QUESTION_ID,
+          submitted_answer: "chó",
+          is_correct: false,
+          score: 0,
+          feedback_code: "TRY_AGAIN",
+          story_hint: null,
+          correct_answer: "mèo",
+        }),
+      )
+      .mockResolvedValueOnce(
+        json({
+          answer_id: "90000000-0000-4000-8000-000000000003",
+          question_id: QUESTION_ID,
+          submitted_answer: "mèo",
+          is_correct: true,
+          score: 1,
+          feedback_code: "CORRECT",
+          story_hint: null,
+          correct_answer: "mèo",
+        }),
+      )
+      .mockResolvedValueOnce(
+        json({
+          answer_id: "90000000-0000-4000-8000-000000000004",
+          question_id: QUESTION_ID,
+          submitted_answer: "mèo",
+          is_correct: true,
+          score: 1,
+          feedback_code: "CORRECT",
+          correct_answer: null,
+        }),
+      );
+
+    const svc = createComprehensionService();
+    const wrongResult = await svc.submitAnswer(SESSION_ID, QUESTION_ID, "chó");
+    expect(wrongResult.is_correct).toBe(false);
+    expect(wrongResult.correct_answer).toBe("mèo");
+
+    const rightResult = await svc.submitAnswer(SESSION_ID, QUESTION_ID, "mèo");
+    expect(rightResult.is_correct).toBe(true);
+    expect(rightResult.correct_answer).toBe("mèo");
+
+    const nullResult = await svc.submitAnswer(SESSION_ID, QUESTION_ID, "mèo");
+    expect(nullResult.correct_answer).toBeNull();
   });
 
   it("rejects malformed backend payloads instead of rendering them", async () => {

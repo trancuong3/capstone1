@@ -1,0 +1,135 @@
+{
+  "recorder": {
+    "permissionRequired": "Se requiere permiso de micrófono para grabar la voz del niño.",
+    "recording": "Escuchando…",
+    "processing": "Analizando pronunciación…",
+    "playback": "Escuchar grabación"
+  },
+  "preferences": {
+    "title": "Opciones de voz",
+    "voiceSpeed": "Velocidad de reproducción",
+    "autoRead": "Reproducción automática de muestra al abrir la página",
+    "slow": "Lento",
+    "normal": "Normal",
+    "fast": "Rápido"
+  },
+  "status": {
+    "micReady": "Micrófono listo",
+    "micMuted": "Micrófono desactivado",
+    "ttsReady": "Voz de muestra lista"
+  },
+  "settings": {
+    "buttonLabel": "Voz",
+    "modalTitle": "Voz de muestra",
+    "savedVoice": "Voz guardada",
+    "defaultVoice": "Voz predeterminada",
+    "localOnlyMode": "En el dispositivo",
+    "localWithGoogleMode": "Automático",
+    "speedLabel": "Velocidad de lectura",
+    "regionAndVoiceTitle": "Seleccionar región y voz",
+    "regionAria": "Seleccionar región",
+    "filterAria": "Filtrar voces",
+    "allVoices": "Todas las voces",
+    "maleVoice": "Voz masculina",
+    "femaleVoice": "Voz femenina",
+    "youngVoice": "Voz joven",
+    "childVoice": "Voz infantil",
+    "loadingVoices": "Cargando lista de voces…",
+    "loadErrorFallback": "No se pudo cargar la lista de voces. La voz predeterminada sigue disponible.",
+    "retry": "Reintentar",
+    "emptyVoices": "No hay voces disponibles. Tu hijo puede usar la voz predeterminada del sistema.",
+    "emptyFiltered": "Ninguna voz coincide con los filtros.",
+    "parentModeTitle": "Preferencias de voz",
+    "localAvailable": "Listo",
+    "localUnavailable": "En pausa",
+    "googleConfigured": "Listo",
+    "googleUnconfigured": "No activado",
+    "localOnlyTitle": "Preferir en el dispositivo",
+    "localOnlyDesc": "Procesamiento directo, estable y privado",
+    "localWithGoogleTitle": "Automático flexible",
+    "localWithGoogleDesc": "Cambia automáticamente al modo en línea cuando es necesario",
+    "googleSttFallback": "Soporte de reconocimiento de voz en línea",
+    "googleTtsFallback": "Soporte de voz de muestra en línea",
+    "missingGoogleKeyHint": "ViRead elegirá automáticamente la mejor voz de tu dispositivo si el modo en línea no está disponible.",
+    "useDefaultVoice": "Usar voz predeterminada",
+    "preview": "Vista previa",
+    "stopPreview": "Detener vista previa",
+    "previewFailed": "No se pudo reproducir la voz. Inténtalo de nuevo o selecciona otra voz.",
+    "savedVoiceResetNotice": "La voz guardada previamente ya no está disponible. ViRead ha revertido a la voz predeterminada para revisión de los padres.",
+    "regions": {
+      "all": "Todas las regiones",
+      "north": "Norte",
+      "central": "Centro",
+      "south": "Sur"
+    },
+    "genders": {
+      "female": "Femenino",
+      "male": "Masculino"
+    },
+    "ageGroups": {
+      "young": "Joven",
+      "child": "Voz infantil",
+      "middle_aged": "Mediana edad",
+      "old": "Mayor"
+    },
+    "accents": {
+      "northern": "Acento del norte",
+      "southern": "Acento del sur",
+      "central": "Acento central",
+      "american": "Acento estadounidense",
+      "british": "Acento británico"
+    },
+    "googleProviderLabel": "En línea",
+    "wifiReadyBadge": "Listo sin conexión",
+    "offlineCacheMultiple": "El servicio de voz local está desconectado. Hay audio pregenerado disponible en modo Wi-Fi para: {voices}; las demás voces requieren iniciar el servicio local o activar el respaldo abajo.",
+    "offlineCacheSingle": "El servicio de voz local está desconectado. Hay audio pregenerado listo para {voice} en modo Wi-Fi; para escuchar otras voces regionales, inicia el servicio local o activa el respaldo abajo.",
+    "offlineCacheEmpty": "El servicio de voz local está desconectado y aún no hay audio pregenerado en el dispositivo. Inicia el servicio local o activa el respaldo abajo para reproducir muestras.",
+    "localWorkerLabel": "Servicio local:",
+    "sessionLockedBadge": "Bloqueada para esta sesión de lectura",
+    "offlineBrowserBadge": "El navegador está sin conexión",
+    "teacherPersonaAria": "Cambio rápido entre Maestra IA y Maestro IA",
+    "femaleTeacherQuickBtn": "Maestra IA (Femenina)",
+    "maleTeacherQuickBtn": "Maestro IA (Masculina)",
+    "volumeLabel": "Volumen de voz",
+    "offlineWasmVoiceNote": "El modo sin conexión en el dispositivo (WASM) usa 2 voces estándar por género (Mujer / Hombre) con ajuste de pronunciación regional; la vista previa y la lectura usan la misma voz."
+  },
+  "engineBadge": {
+    "ariaLabel": "Estado de voz: Escucha {stt}, Voz {tts}",
+    "fallbackDetail": "{base} (Respaldo: {reason})",
+    "androidDetail": "{base} (Voz del dispositivo)",
+    "catalogCacheDetail": "{base} (Voz preparada)",
+    "googleCloudDetail": "{base} (Voz en línea)",
+    "browserDefaultDetail": "{base} (Voz del navegador)",
+    "wasmDetail": "{base} (Reconocimiento en el dispositivo)",
+    "localDetail": "{base} (En ejecución directa en el dispositivo)",
+    "shortLabels": {
+      "local_offline": "ViRead",
+      "browser_wasm": "Dispositivo",
+      "catalog_cache": "Preparada",
+      "android_native": "Dispositivo",
+      "google_cloud": "En línea",
+      "browser_default": "Navegador",
+      "idle": "Comprobando…"
+    },
+    "listenPrefix": "Escucha",
+    "speakPrefix": "Voz",
+    "idleDetail": "{base} (Comprobando el estado del motor de voz)"
+  },
+  "playback": {
+    "unavailable": "La voz en el dispositivo no está lista. Los padres y el niño pueden seguir el texto en pantalla y pulsar Reintentar.",
+    "preparingDevice": "Preparando la voz vietnamita en este dispositivo…",
+    "lockedVoiceUnavailableNotice": "La voz seleccionada está ocupada. ViRead mantendrá las instrucciones de texto para evitar cambiar de voz; por favor, pulsa Reintentar.",
+    "serverFallbackNotice": "La voz seleccionada no está disponible; se está utilizando una voz de respaldo.",
+    "androidNativeFallbackNotice": "La voz en línea está en pausa — ViRead usa la voz vietnamita de tu dispositivo.",
+    "browserFallbackNotice": "Voz del dispositivo desactivada; se está utilizando la voz en línea del navegador.",
+    "autoplayBlocked": "El navegador espera interacción para activar el audio. Pulsa Escuchar de nuevo.",
+    "partialPlayback": "Audio interrumpido. Puedes escuchar desde el principio.",
+    "deviceVoiceGenderMismatchNotice": "Este dispositivo solo tiene instalada sin conexión una voz vietnamita de otro género. Activa el servidor local o el respaldo de Google."
+  },
+  "wasm": {
+    "workerUnavailable": "Web Worker no disponible",
+    "wasmUnavailable": "WebAssembly no disponible",
+    "cryptoUnavailable": "Web Crypto API no disponible",
+    "deviceUnsupported": "El reconocimiento de voz en el dispositivo no está disponible en este equipo."
+  }
+}

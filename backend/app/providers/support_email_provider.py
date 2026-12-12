@@ -9,6 +9,7 @@ from email.utils import formataddr
 from typing import Any
 
 from app.database import config as settings
+from app.services.i18n.locales import DEFAULT_LOCALE, resolve_supported_locale
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,15 @@ class SupportEmailProvider:
             server.login(username, password)
             server.send_message(message)
 
-    async def send(self, *, subject: str, body: str, reply_to: str) -> None:
+    async def send(
+        self,
+        *,
+        subject: str,
+        body: str,
+        reply_to: str,
+        locale: str = DEFAULT_LOCALE,
+        html_body: str | None = None,
+    ) -> None:
         smtp_settings = self._required_settings()
         message = EmailMessage()
         message["Subject"] = subject
@@ -82,6 +91,9 @@ class SupportEmailProvider:
         message["To"] = str(smtp_settings["recipient"])
         message["Reply-To"] = reply_to
         message.set_content(body)
+        if html_body and html_body.strip():
+            message.add_alternative(html_body, subtype="html")
+        message["Content-Language"] = resolve_supported_locale(locale)
 
         try:
             await asyncio.to_thread(self._send_sync, message, smtp_settings)

@@ -10,7 +10,9 @@ class BookBase(BaseModel):
     Author: Optional[str] = None
     MinGrade: int = Field(..., ge=1, le=5)
     MaxGrade: int = Field(..., ge=1, le=5)
-    LifecycleStatus: Literal["ACTIVE", "RETIRED"] = Field(..., example="ACTIVE")
+    LifecycleStatus: Literal["ACTIVE", "RETIRED"] = Field(
+        ..., json_schema_extra={"example": "ACTIVE"}
+    )
 
     @field_validator("Name")
     @classmethod
@@ -46,6 +48,14 @@ class BookResponse(BookBase):
     CreatedAt: datetime
     model_config = ConfigDict(from_attributes=True)
 
+
+class PublicBookResponse(BookBase):
+    """Sanitized public catalog book DTO that omits internal admin creator UUIDs."""
+
+    Id: UUID
+    CreatedAt: datetime
+    model_config = ConfigDict(from_attributes=True)
+
 # --- BOOK PAGE ---
 class BookPageBase(BaseModel):
     PageNumber: int = Field(..., gt=0)
@@ -54,7 +64,7 @@ class BookPageBase(BaseModel):
     Height: int
     FeaturePath: Optional[str] = None
     ProcessingMeta: Dict[str, Any] = Field(default_factory=dict)
-    LifecycleStatus: str = Field(..., example="ACTIVE")
+    LifecycleStatus: str = Field(..., json_schema_extra={"example": "ACTIVE"})
 
 class BookPageCreate(BookPageBase):
     BookId: UUID
@@ -110,6 +120,7 @@ class PageRevisionWordResponse(PageRevisionWordBase):
 from pydantic import AliasChoices
 
 
+# Định nghĩa dữ liệu sách dùng cho thư viện, kết quả tìm kiếm và liên kết đến phiên đọc.
 class CatalogBookResponse(BaseModel):
     id: UUID = Field(validation_alias=AliasChoices("id", "Id"))
     name: str | None = Field(default=None, validation_alias=AliasChoices("name", "Name"))
@@ -120,9 +131,16 @@ class CatalogBookResponse(BaseModel):
     lifecycle_status: Literal["ACTIVE", "RETIRED"] = Field(
         validation_alias=AliasChoices("lifecycle_status", "LifecycleStatus")
     )
+    visibility_scope: Literal["CATALOG", "PARENT_PRIVATE"] = Field(
+        default="CATALOG",
+        validation_alias=AliasChoices("visibility_scope", "VisibilityScope"),
+    )
+    cover_url: str | None = None
+    cover_source_type: str | None = None
     model_config = ConfigDict(from_attributes=True)
 
 
+# Trả metadata và trạng thái sách sau các thao tác tạo, sửa và đổi vòng đời trong kho quản trị.
 class AdminBookMetadataResponse(BaseModel):
     """Admin metadata contract tolerates legacy values so invalid rows remain repairable."""
 
@@ -135,6 +153,12 @@ class AdminBookMetadataResponse(BaseModel):
     lifecycle_status: Literal["ACTIVE", "RETIRED"] = Field(
         validation_alias=AliasChoices("lifecycle_status", "LifecycleStatus")
     )
+    visibility_scope: Literal["CATALOG", "PARENT_PRIVATE"] = Field(
+        default="CATALOG",
+        validation_alias=AliasChoices("visibility_scope", "VisibilityScope"),
+    )
+    cover_url: str | None = None
+    cover_source_type: str | None = None
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -144,14 +168,17 @@ class AdminCatalogBookDetailResponse(AdminBookMetadataResponse):
     next_page_number: int = Field(ge=1)
 
 
+# Chỉ chuyển các trường cần thiết cho trình xem trước một trang.
 class CatalogPagePreviewResponse(BaseModel):
     page_id: UUID
     page_number: int = Field(gt=0)
     lifecycle_status: Literal["ACTIVE"]
     current_verified_revision_id: UUID
     preview_url: str
+    tts_audio_url: str | None = None
 
 
+# Gom thông tin sách với số liệu xử lý trang và trạng thái đủ điều kiện để phụ huynh mở.
 class AdminCatalogBookResponse(BaseModel):
     book: AdminBookMetadataResponse
     page_count: int = Field(ge=0)
@@ -188,6 +215,7 @@ class AdminPageLifecycleRead(BaseModel):
 
 class AdminPageImageRead(BaseModel):
     page_id: UUID
+    page_revision_id: UUID | None = None
     page_number: int = Field(gt=0)
     preview_url: str
     width: int = Field(gt=0)
@@ -238,6 +266,12 @@ class AdminRevisionWordRead(BaseModel):
     bbox: tuple[float, float, float, float]
     ocr_confidence: float | None = Field(ge=0, le=1, allow_inf_nan=False)
     review_color_group: Literal["green", "yellow", "red"] = "yellow"
+    # Reported next to the text color and never folded into it: a correct word
+    # stays green while its box may still need repair, and vice versa.
+    geometry_quality: Literal["good", "weak", "invalid", "not_assessed"] = "not_assessed"
+    punctuation_status: Literal[
+        "correct", "incorrect", "uncertain", "consistent", "not_assessed"
+    ] = "not_assessed"
     ocr_review_status: Literal[
         "matched",
         "suspect",
@@ -263,9 +297,31 @@ class AdminRevisionDetailRead(BaseModel):
     revision_no: int = Field(gt=0)
     verification_status: Literal["PROCESSING", "NEEDS_REVIEW", "VERIFIED"]
     lifecycle_status: Literal["ACTIVE", "RETIRED"]
+    original_ocr_text: str | None = None
     draft_text: str | None
     words: list[AdminRevisionWordRead]
     ocr_metadata: dict[str, object]
     created_at: datetime
     verified_at: datetime | None
     verified_by: UUID | None
+
+
+class AdminDocumentPageResultRead(BaseModel):
+    source_page: int = Field(ge=1, le=30)
+    status: Literal["SUCCEEDED", "SKIPPED_EMPTY", "FAILED"]
+    page_id: UUID | None = None
+    page_number: int | None = Field(default=None, ge=1)
+    revision: AdminRevisionDetailRead | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class AdminDocumentUploadResponse(BaseModel):
+    book_id: UUID
+    file_name: str
+    source_format: Literal["JPEG", "PNG", "WEBP", "BMP", "TIFF", "PDF", "DOCX"]
+    total_source_pages: int = Field(ge=1, le=30)
+    created_pages_count: int = Field(ge=0)
+    skipped_empty_count: int = Field(ge=0)
+    failed_pages_count: int = Field(ge=0)
+    pages: list[AdminDocumentPageResultRead]

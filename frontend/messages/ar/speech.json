@@ -1,0 +1,135 @@
+{
+  "recorder": {
+    "permissionRequired": "يلزم إذن الميكروفون لتسجيل صوت الطفل.",
+    "recording": "جارٍ الاستماع لقراءة الطفل…",
+    "processing": "جارٍ تحليل النطق…",
+    "playback": "استماع إلى التسجيل"
+  },
+  "preferences": {
+    "title": "خيارات الصوت",
+    "voiceSpeed": "سرعة التشغيل",
+    "autoRead": "تشغيل الصوت النموذجي تلقائياً عند فتح الصفحة",
+    "slow": "بطيء",
+    "normal": "عادي",
+    "fast": "سريع"
+  },
+  "status": {
+    "micReady": "الميكروفون جاهز",
+    "micMuted": "الميكروفون متوقف",
+    "ttsReady": "الصوت النموذجي جاهز"
+  },
+  "settings": {
+    "buttonLabel": "الصوت",
+    "modalTitle": "الصوت النموذجي",
+    "savedVoice": "الصوت المحفوظ",
+    "defaultVoice": "الصوت الافتراضي",
+    "localOnlyMode": "على الجهاز",
+    "localWithGoogleMode": "تلقائي",
+    "speedLabel": "سرعة القراءة",
+    "regionAndVoiceTitle": "اختر المنطقة والصوت",
+    "regionAria": "اختر المنطقة",
+    "filterAria": "تصفية الأصوات",
+    "allVoices": "جميع الأصوات",
+    "maleVoice": "صوت ذكري",
+    "femaleVoice": "صوت أنثوي",
+    "youngVoice": "صوت شاب",
+    "childVoice": "صوت طفل",
+    "loadingVoices": "جارٍ تحميل قائمة الأصوات…",
+    "loadErrorFallback": "تعذر تحميل قائمة الأصوات. يظل الصوت الافتراضي متاحاً.",
+    "retry": "إعادة المحاولة",
+    "emptyVoices": "لا توجد أصوات متاحة. يمكن لطفلك استخدام صوت النظام الافتراضي على هذا الجهاز.",
+    "emptyFiltered": "لا توجد أصوات تطابق عوامل التصفية الخاصة بك.",
+    "parentModeTitle": "تفضيلات الصوت",
+    "localAvailable": "جاهز",
+    "localUnavailable": "متوقف مؤقتًا",
+    "googleConfigured": "جاهز",
+    "googleUnconfigured": "غير مفعّل",
+    "localOnlyTitle": "تفضيل التشغيل على الجهاز",
+    "localOnlyDesc": "معالجة مباشرة ومستقرة وخاصة",
+    "localWithGoogleTitle": "تلقائي مرن",
+    "localWithGoogleDesc": "التبديل تلقائيًا إلى الوضع المتصل عند الحاجة",
+    "googleSttFallback": "دعم التعرف الصوتي عبر الإنترنت",
+    "googleTtsFallback": "دعم القراءة النموذجية عبر الإنترنت",
+    "missingGoogleKeyHint": "سيختار ViRead تلقائيًا أفضل صوت متاح على جهازك عند عدم توفر الوضع المتصل.",
+    "useDefaultVoice": "استخدام الصوت الافتراضي",
+    "preview": "معاينة",
+    "stopPreview": "إيقاف المعاينة",
+    "previewFailed": "تعذر تشغيل الصوت. يُرجى المحاولة مرة أخرى أو اختيار صوت مختلف.",
+    "savedVoiceResetNotice": "الصوت المحفوظ سابقًا لم يعد متاحًا. عاد ViRead إلى الصوت الافتراضي لمراجعة الوالدين.",
+    "regions": {
+      "all": "جميع المناطق",
+      "north": "الشمال",
+      "central": "الوسط",
+      "south": "الجنوب"
+    },
+    "genders": {
+      "female": "أنثى",
+      "male": "ذكر"
+    },
+    "ageGroups": {
+      "young": "صغير السن",
+      "child": "صوت طفل",
+      "middle_aged": "متوسط العمر",
+      "old": "متقدم في السن"
+    },
+    "accents": {
+      "northern": "لهجة شمالية",
+      "southern": "لهجة جنوبية",
+      "central": "لهجة وسطى",
+      "american": "لهجة أمريكية",
+      "british": "لهجة بريطانية"
+    },
+    "googleProviderLabel": "متصل",
+    "wifiReadyBadge": "جاهز دون اتصال",
+    "offlineCacheMultiple": "خدمة الصوت المحلية غير متصلة حالياً. تتوفر ملفات صوتية جاهزة لوضع الواي فاي للأصوات التالية: {voices}؛ الأصوات الأخرى تتطلب تشغيل الخدمة المحلية أو تفعيل الوضع الاحتياطي أدناه.",
+    "offlineCacheSingle": "خدمة الصوت المحلية غير متصلة حالياً. يتوفر صوت جاهز مسبقاً لصوت {voice} في وضع الواي فاي؛ لسماع الأصوات الإقليمية الأخرى يرجى تشغيل الخدمة المحلية أو تفعيل الوضع الاحتياطي أدناه.",
+    "offlineCacheEmpty": "خدمة الصوت المحلية غير متصلة ولا يوجد صوت مخزن محلياً حالياً. يرجى تشغيل الخدمة المحلية أو تفعيل الوضع الاحتياطي أدناه للاستماع إلى الصوت النموذجي.",
+    "localWorkerLabel": "خدمة الصوت المحلية:",
+    "sessionLockedBadge": "مقفل لجلسة القراءة هذه",
+    "offlineBrowserBadge": "المتصفح غير متصل بالإنترنت",
+    "teacherPersonaAria": "تبديل سريع بين المعلمة والمعلم الذكي",
+    "femaleTeacherQuickBtn": "المعلمة الذكية (أنثى)",
+    "maleTeacherQuickBtn": "المعلم الذكي (ذكر)",
+    "volumeLabel": "مستوى صوت القراءة",
+    "offlineWasmVoiceNote": "يستخدم الوضع دون اتصال على الجهاز (WASM) صوتين قياسيين حسب الجنس (أنثى / ذكر) مع ضبط النطق الإقليمي؛ وتستخدم المعاينة والقراءة الصوت نفسه."
+  },
+  "engineBadge": {
+    "ariaLabel": "حالة الصوت: الاستماع {stt}، القراءة {tts}",
+    "fallbackDetail": "{base} (الاحتياطي: {reason})",
+    "androidDetail": "{base} (صوت الجهاز)",
+    "catalogCacheDetail": "{base} (صوت مُعدّ مسبقًا)",
+    "googleCloudDetail": "{base} (صوت عبر الإنترنت)",
+    "browserDefaultDetail": "{base} (صوت المتصفح)",
+    "wasmDetail": "{base} (تعرف على الجهاز)",
+    "localDetail": "{base} (يعمل مباشرة على الجهاز)",
+    "shortLabels": {
+      "local_offline": "ViRead",
+      "browser_wasm": "الجهاز",
+      "catalog_cache": "مُعدّ",
+      "android_native": "الجهاز",
+      "google_cloud": "متصل",
+      "browser_default": "المتصفح",
+      "idle": "جارٍ الفحص…"
+    },
+    "listenPrefix": "استماع",
+    "speakPrefix": "قراءة",
+    "idleDetail": "{base} (جارٍ فحص حالة محرك الصوت)"
+  },
+  "playback": {
+    "unavailable": "الصوت على الجهاز غير جاهز بعد. يمكن لولي الأمر والطفل متابعة النص على الشاشة والنقر على إعادة المحاولة.",
+    "preparingDevice": "جارٍ تجهيز الصوت الفيتنامي على هذا الجهاز…",
+    "lockedVoiceUnavailableNotice": "الصوت المحدد مشغول مؤقتاً. تحافظ ViRead على الإرشادات النصية لتجنب تغيير الصوت تلقائياً — يرجى النقر على إعادة المحاولة.",
+    "serverFallbackNotice": "الصوت المحدد غير متاح حالياً، يقوم النظام بالقراءة باستخدام صوت احتياطي.",
+    "androidNativeFallbackNotice": "الصوت عبر الإنترنت متوقف مؤقتًا — يستخدم ViRead الصوت الفيتنامي على جهازك.",
+    "browserFallbackNotice": "صوت الجهاز غير مفعل — تستخدم ViRead صوت المتصفح عبر الإنترنت.",
+    "autoplayBlocked": "المتصفح في انتظار لمس الطفل لزر الاستماع مرة أخرى لتشغيل الصوت.",
+    "partialPlayback": "تم مقاطعة الصوت. يمكنكم الاستماع مرة أخرى من البداية.",
+    "deviceVoiceGenderMismatchNotice": "لا يتوفر على هذا الجهاز دون إنترنت إلا صوت فيتنامي من جنس مختلف. فعّل خادم الصوت المحلي أو بديل Google لسماع الجنس المحدد."
+  },
+  "wasm": {
+    "workerUnavailable": "Web Worker غير متاح",
+    "wasmUnavailable": "WebAssembly غير متاح",
+    "cryptoUnavailable": "Web Crypto API غير متاح",
+    "deviceUnsupported": "التعرف الصوتي على الجهاز غير متاح على هذا الجهاز."
+  }
+}

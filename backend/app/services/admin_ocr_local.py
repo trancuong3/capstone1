@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Callable
@@ -22,6 +23,7 @@ from app.services.admin_ocr_chunking import (
     chunk_ocr_text,
     reconstruct_ocr_text,
 )
+from app.services.ocr_text_utils import normalize_word
 
 
 DEFAULT_MODEL = "qwen3-vl:4b-instruct-q4_K_M"
@@ -44,10 +46,23 @@ class LocalOcrConfig:
     base_url: str = "http://127.0.0.1:11434"
     model: str = DEFAULT_MODEL
     timeout_seconds: int = 180
-    total_timeout_seconds: int = 7200
+    total_timeout_seconds: int = 300
     num_ctx: int = 4096
     num_predict: int = 1024
+    keep_alive: str = "2m"
+    num_thread: int | None = None
     chunking: ChunkingConfig = field(default_factory=ChunkingConfig)
+
+    def build_ollama_options(self, *, num_predict: int | None = None) -> dict[str, int]:
+        """Build deterministic Ollama generation options with optional thread cap."""
+        options: dict[str, int] = {
+            "temperature": 0,
+            "num_ctx": self.num_ctx,
+            "num_predict": self.num_predict if num_predict is None else num_predict,
+        }
+        if self.num_thread is not None:
+            options["num_thread"] = self.num_thread
+        return options
 
     @classmethod
     def from_environment(cls) -> "LocalOcrConfig":
@@ -66,12 +81,14 @@ class LocalOcrConfig:
         return cls(
             base_url=base_url,
             model=model,
-            timeout_seconds=_read_int("LOCAL_OCR_TIMEOUT_SECONDS", 180, 1, 180),
+            timeout_seconds=_read_int("LOCAL_OCR_TIMEOUT_SECONDS", 180, 1, 600),
             total_timeout_seconds=_read_int(
-                "LOCAL_OCR_TOTAL_TIMEOUT_SECONDS", 7200, 1, 14400
+                "LOCAL_OCR_TOTAL_TIMEOUT_SECONDS", 300, 1, 14400
             ),
             num_ctx=_read_int("LOCAL_OCR_NUM_CTX", 4096, 2048, 32768),
             num_predict=_read_int("LOCAL_OCR_NUM_PREDICT", 1024, 256, 8192),
+            keep_alive=_read_keep_alive("LOCAL_OCR_KEEP_ALIVE", "2m"),
+            num_thread=_read_optional_int("LOCAL_OCR_NUM_THREAD", 1, 32),
             chunking=chunking,
         )
 
@@ -87,6 +104,28 @@ def _read_int(name: str, default: int, minimum: int, maximum: int) -> int:
     if not minimum <= value <= maximum:
         raise LocalCorrectionError(500, "Cấu hình AI OCR cục bộ không hợp lệ.")
     return value
+
+
+def _read_optional_int(name: str, minimum: int, maximum: int) -> int | None:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise LocalCorrectionError(500, "Cấu hình AI OCR cục bộ không hợp lệ.") from exc
+    if not minimum <= value <= maximum:
+        raise LocalCorrectionError(500, "Cấu hình AI OCR cục bộ không hợp lệ.")
+    return value
+
+
+def _read_keep_alive(name: str, default: str) -> str:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    if not re.fullmatch(r"(0|[1-9][0-9]{0,5}(ns|us|µs|ms|s|m|h))", raw):
+        raise LocalCorrectionError(500, "Cấu hình AI OCR cục bộ không hợp lệ.")
+    return raw
 
 
 def _validate_loopback_url(value: str) -> str:
@@ -192,7 +231,10 @@ def _response_schema(word_count: int) -> dict[str, object]:
 
 
 def _prompt(chunk: OcrTextChunk) -> str:
-    source_words = [{"index": token.index, "text": token.text} for token in chunk.tokens]
+    source_words = [
+        {"index": local_index, "text": token.text}
+        for local_index, token in enumerate(chunk.tokens)
+    ]
     return (
         "Bạn là hệ thống kiểm tra và sửa lỗi OCR tiếng Việt từ ảnh vùng trang. "
         "IMAGE là bằng chứng trực quan; chỉ sửa lỗi có bằng chứng rõ ràng. "
@@ -241,16 +283,19 @@ def _decode_chunk_response(payload: object, chunk: OcrTextChunk) -> tuple[str, .
             raise ValueError("provider returned invalid uncertain indices")
         corrected: list[str] = []
         for index, item in enumerate(result["corrected_words"]):
+            if not isinstance(item, str):
+                raise ValueError("provider returned a malformed word")
+            normalized_item = unicodedata.normalize("NFC", item)
             if (
-                not isinstance(item, str)
-                or not item
-                or len(item) > 500
-                or any(character.isspace() for character in item)
+                not normalized_item
+                or len(normalized_item) > 500
+                or any(character.isspace() for character in normalized_item)
             ):
                 raise ValueError("provider returned a malformed word")
-            if index in uncertain and item != chunk.tokens[index].text:
+            expected_source = unicodedata.normalize("NFC", chunk.tokens[index].text)
+            if index in uncertain and normalized_item != expected_source:
                 raise ValueError("provider changed an uncertain word")
-            corrected.append(item)
+            corrected.append(normalized_item)
         return tuple(corrected)
     except (KeyError, TypeError, ValueError) as exc:
         raise LocalCorrectionError(
@@ -273,10 +318,16 @@ class LocalOcrCorrector:
         image_bytes: bytes,
         word_boxes: list[tuple[float, float, float, float]],
         *,
+        word_normalizer: Callable[[str], str] | None = normalize_word,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> str:
+        normalized_text = unicodedata.normalize("NFC", text)
         try:
-            plan = chunk_ocr_text(text, self.config.chunking)
+            plan = chunk_ocr_text(
+                normalized_text,
+                self.config.chunking,
+                word_normalizer=word_normalizer,
+            )
         except ChunkingError as exc:
             raise LocalCorrectionError(422, str(exc)) from exc
         if len(word_boxes) != len(plan.tokens):
@@ -301,20 +352,19 @@ class LocalOcrCorrector:
                         "model": self.config.model,
                         "stream": False,
                         "think": False,
+                        "keep_alive": self.config.keep_alive,
                         "format": _response_schema(chunk.expected_word_count),
                         "messages": [{
                             "role": "user",
                             "content": _prompt(chunk),
                             "images": [base64.b64encode(crop).decode("ascii")],
                         }],
-                        "options": {
-                            "temperature": 0,
-                            "num_ctx": self.config.num_ctx,
-                            "num_predict": min(
+                        "options": self.config.build_ollama_options(
+                            num_predict=min(
                                 self.config.num_predict,
                                 max(256, 128 + chunk.expected_word_count * 16),
                             ),
-                        },
+                        ),
                     }
                     try:
                         response = await client.post("api/chat", json=request_payload)

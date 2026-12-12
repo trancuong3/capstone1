@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
@@ -26,7 +27,7 @@ class OllamaTextFinding(BaseModel):
     severity: Literal["LOW", "MEDIUM", "HIGH"]
     explanation: str = Field(min_length=1, max_length=1000)
     suggested_correction: str | None = Field(default=None, max_length=500)
-    confidence: float | None = Field(default=None, ge=0, le=1)
+    confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
 
 
 class OllamaTextResponse(BaseModel):
@@ -74,7 +75,7 @@ def _text_chunks(
         if end < len(value):
             lower = start + maximum // 2
             boundaries = [
-                value.rfind("\\n", lower, end),
+                value.rfind("\n", lower, end),
                 value.rfind("。", lower, end),
                 value.rfind(".", lower, end),
                 value.rfind("!", lower, end),
@@ -92,8 +93,8 @@ def _text_chunks(
         ):
             whitespace = max(
                 value.rfind(" ", start + 1, end),
-                value.rfind("\\n", start + 1, end),
-                value.rfind("\\t", start + 1, end),
+                value.rfind("\n", start + 1, end),
+                value.rfind("\t", start + 1, end),
             )
             end = whitespace if whitespace > start else end - 1
         if end <= start:
@@ -107,7 +108,7 @@ def _text_chunks(
         search_end = min(end, next_start + overlap)
         boundaries = [
             value.find(" ", next_start, search_end),
-            value.find("\\n", next_start, search_end),
+            value.find("\n", next_start, search_end),
         ]
         valid_boundaries = [item for item in boundaries if item >= 0]
         if valid_boundaries:
@@ -167,7 +168,19 @@ def _json_schema() -> dict[str, object]:
     }
 
 
-def _prompt(chunk: str, page_number: int) -> str:
+def _prompt(chunk: str, page_number: int, *, include_json_contract: bool = False) -> str:
+    contract = (
+        "\nOUTPUT JSON CONTRACT:\n"
+        'Return only {"findings": [...]}. Each item must have exact keys: '
+        '"excerpt" (string copied verbatim from SOURCE TEXT), '
+        '"issue_type" (one of SPELLING_SUSPECTED, OCR_SUSPECTED, PUNCTUATION_SUSPECTED, SENTENCE_ANOMALY), '
+        '"severity" (LOW, MEDIUM, HIGH), '
+        '"explanation" (string), '
+        '"suggested_correction" (string or null), '
+        '"confidence" (number 0..1 or null). No extra fields.'
+        if include_json_contract
+        else ""
+    )
     return (
         "Bạn là công cụ rà soát chất lượng văn bản tiếng Việt của sách thiếu nhi. "
         "Chỉ đưa ra cảnh báo để con người xem xét, tuyệt đối không viết lại toàn đoạn. "
@@ -179,18 +192,52 @@ def _prompt(chunk: str, page_number: int) -> str:
         "không dùng dấu ba chấm và không diễn giải excerpt. Nếu không chắc, bỏ qua. "
         "Không được tự động sửa VerifiedText. Trả duy nhất JSON phù hợp schema, tối đa "
         "20 findings. Đây là phân tích văn bản, KHÔNG phải kiểm tra ảnh trang sách. "
-        f"PAGE NUMBER: {page_number}\\nSOURCE TEXT:\\n{chunk}"
+        f"{contract}\n"
+        f"PAGE NUMBER: {page_number}\nSOURCE TEXT:\n{chunk}"
     )
 
 
-def _unique_excerpt_position(source: str, excerpt: str) -> int | None:
-    """Return an offset only when the exact excerpt has one source occurrence."""
+def _nfc_with_spans(value: str) -> tuple[str, list[tuple[int, int]]]:
+    """Normalize text to NFC while mapping each normalized codepoint back to its raw span."""
+    normalized: list[str] = []
+    spans: list[tuple[int, int]] = []
+    index = 0
+    while index < len(value):
+        start = index
+        index += 1
+        while index < len(value) and unicodedata.combining(value[index]) != 0:
+            index += 1
+        cluster = unicodedata.normalize("NFC", value[start:index])
+        normalized.extend(cluster)
+        spans.extend([(start, index)] * len(cluster))
+    return "".join(normalized), spans
+
+
+def _unique_excerpt_span(source: str, excerpt: str) -> tuple[int, int] | None:
+    """Return an exact raw (start, end) span only when the NFC excerpt occurs uniquely."""
     if not excerpt:
         return None
-    first = source.find(excerpt)
-    if first < 0 or source.find(excerpt, first + 1) >= 0:
+    nfc_source, source_spans = _nfc_with_spans(source)
+    nfc_excerpt = unicodedata.normalize("NFC", excerpt)
+    if not nfc_excerpt:
         return None
-    return first
+    first = nfc_source.find(nfc_excerpt)
+    if first < 0 or nfc_source.find(nfc_excerpt, first + 1) >= 0:
+        return None
+    end = first + len(nfc_excerpt)
+    if not source_spans or end <= first:
+        return None
+    return source_spans[first][0], source_spans[end - 1][1]
+
+
+def _unique_excerpt_position(source: str, excerpt: str) -> int | None:
+    """Return an offset only when the exact (NFC-normalized) excerpt has one source occurrence."""
+    span = _unique_excerpt_span(source, excerpt)
+    return span[0] if span is not None else None
+
+
+def _reject_json_constant(constant: str) -> None:
+    raise ValueError(f"Non-finite JSON constant rejected: {constant}")
 
 
 def _decode_model_response(payload: object) -> OllamaTextResponse:
@@ -201,14 +248,17 @@ def _decode_model_response(payload: object) -> OllamaTextResponse:
     if not isinstance(content, str) or not content.strip():
         raise LocalCorrectionError(502, "Ollama trả về phản hồi rỗng hoặc không hợp lệ.")
     try:
-        return OllamaTextResponse.model_validate(json.loads(content))
-    except (json.JSONDecodeError, ValidationError) as error:
+        parsed_json = json.loads(content, parse_constant=_reject_json_constant)
+        return OllamaTextResponse.model_validate(parsed_json)
+    except (json.JSONDecodeError, ValidationError, ValueError) as error:
         raise LocalCorrectionError(502, "Ollama trả về JSON không đúng schema.") from error
 
 
 async def analyse_with_ollama(
     value: str,
     page_number: int,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> OllamaAnalysisResult:
     """Text-only review. It never inspects a page image or edits published content."""
     config = LocalOcrConfig.from_environment()
@@ -241,15 +291,21 @@ async def analyse_with_ollama(
     rejected = 0
     try:
         async with asyncio.timeout(config.total_timeout_seconds):
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                trust_env=False,
+                follow_redirects=False,
+                transport=transport,
+            ) as client:
                 for start, end in ranges:
                     chunk = value[start:end]
-                    response = await client.post(
-                        f"{config.base_url}/api/chat",
-                        json={
+
+                    def _request_body(use_json_fallback: bool) -> dict[str, object]:
+                        return {
                             "model": config.model,
                             "stream": False,
-                            "format": _json_schema(),
+                            "think": False,
+                            "format": "json" if use_json_fallback else _json_schema(),
                             "messages": [
                                 {
                                     "role": "system",
@@ -257,7 +313,11 @@ async def analyse_with_ollama(
                                 },
                                 {
                                     "role": "user",
-                                    "content": _prompt(chunk, page_number),
+                                    "content": _prompt(
+                                        chunk,
+                                        page_number,
+                                        include_json_contract=use_json_fallback,
+                                    ),
                                 },
                             ],
                             "options": {
@@ -265,8 +325,17 @@ async def analyse_with_ollama(
                                 "num_ctx": config.num_ctx,
                                 "num_predict": min(config.num_predict, 1024),
                             },
-                        },
+                        }
+
+                    response = await client.post(
+                        f"{config.base_url}/api/chat",
+                        json=_request_body(use_json_fallback=False),
                     )
+                    if response.status_code in (400, 422):
+                        response = await client.post(
+                            f"{config.base_url}/api/chat",
+                            json=_request_body(use_json_fallback=True),
+                        )
                     if response.status_code == 404:
                         raise LocalCorrectionError(
                             503,
@@ -281,25 +350,30 @@ async def analyse_with_ollama(
                         ) from error
                     parsed = _decode_model_response(payload)
                     for item in parsed.findings:
-                        position = _unique_excerpt_position(chunk, item.excerpt)
-                        if position is None:
+                        span = _unique_excerpt_span(chunk, item.excerpt)
+                        if span is None:
                             # Without an unambiguous source occurrence, do not
                             # guess which repeated phrase the model intended.
                             rejected += 1
                             continue
-                        absolute_start = start + position
-                        absolute_end = absolute_start + len(item.excerpt)
+                        raw_start, raw_end = span
+                        absolute_start = start + raw_start
+                        absolute_end = start + raw_end
                         key = (absolute_start, absolute_end, item.issue_type)
                         if key in findings:
                             continue
                         findings[key] = OllamaFindingEvidence(
                             issue_type=item.issue_type,
                             severity=item.severity,
-                            excerpt=item.excerpt,
+                            excerpt=chunk[raw_start:raw_end],
                             excerpt_start=absolute_start,
                             excerpt_end=absolute_end,
-                            explanation=item.explanation,
-                            suggested_correction=item.suggested_correction,
+                            explanation=unicodedata.normalize("NFC", item.explanation),
+                            suggested_correction=(
+                                unicodedata.normalize("NFC", item.suggested_correction)
+                                if item.suggested_correction is not None
+                                else None
+                            ),
                             confidence=item.confidence,
                             model_name=config.model,
                         )

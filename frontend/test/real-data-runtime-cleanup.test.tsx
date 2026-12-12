@@ -18,11 +18,12 @@ const { routePushMock, routeReplaceMock } = vi.hoisted(() => ({
   routePushMock: vi.fn(),
   routeReplaceMock: vi.fn(),
 }));
-vi.mock("next/navigation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("next/navigation")>();
+vi.mock("next/navigation", () => {
   return {
-    ...actual,
     useRouter: () => ({ push: routePushMock, replace: routeReplaceMock }),
+    usePathname: () => "/",
+    useSearchParams: () => new URLSearchParams(),
+    useParams: () => ({}),
   };
 });
 
@@ -145,6 +146,9 @@ describe("Phase 5 real-data runtime cleanup", () => {
       /books\.create\(/,
     );
     expect(source("components/admin/admin-page-uploader.tsx")).toMatch(
+      /runAdminBookUpload\(/,
+    );
+    expect(source("lib/admin/admin-book-upload-session.ts")).toMatch(
       /pages\.upload\(/,
     );
   });
@@ -156,6 +160,9 @@ describe("Phase 5 real-data runtime cleanup", () => {
     );
     expect(
       screen.getByRole("heading", { name: "Tạo sách mới" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Sách chưa được đưa vào thư viện trẻ em"),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("textbox", { name: "Tên sách *" }),
@@ -173,12 +180,33 @@ describe("Phase 5 real-data runtime cleanup", () => {
       screen.getByRole("combobox", { name: "Khối lớp lớn nhất *" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Tạo sách" })).toBeEnabled();
-    expect(
-      screen.getByRole("link", { name: /Hủy và quay lại/ }),
-    ).toHaveAttribute("href", "/admin/books");
+    expect(screen.getByRole("link", { name: "Hủy" })).toHaveAttribute(
+      "href",
+      "/admin/books",
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
-  it("uploader accepts multiple page images and exposes the real upload action", () => {
+  it("uploader accepts multiple page images and exposes the real upload action", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (
+        String(url).includes("/studio/admin/tasks") ||
+        String(url).includes("/studio/tasks")
+      ) {
+        return Response.json({
+          actor_id: "admin-1",
+          actor_role: "admin",
+          portal: "admin",
+          active_count: 0,
+          waiting_review_count: 0,
+          failed_count: 0,
+          completed_count: 0,
+          worker_online: true,
+          recommended_poll_ms: null,
+          tasks: [],
+        });
+      }
+      return Response.json({ ocr: { ready: true } });
+    });
     const onUploaded = vi.fn();
     render(
       <AdminServicesProvider>
@@ -187,13 +215,38 @@ describe("Phase 5 real-data runtime cleanup", () => {
     );
     const input = screen.getByLabelText(/Chọn một hoặc nhiều ảnh trang sách/);
     expect(input).toBeEnabled();
-    expect(input).toHaveAttribute("accept", "image/jpeg,image/png,image/webp");
+    expect(input).toHaveAttribute(
+      "accept",
+      ".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.pdf,.docx,image/jpeg,image/png,image/webp,image/bmp,image/tiff,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    );
     expect(input).toHaveAttribute("multiple");
     expect(
       screen.getByRole("button", { name: "Upload và chạy OCR" }),
     ).toBeEnabled();
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).endsWith("/health")),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url]) =>
+            String(url).includes("/studio/admin/tasks") ||
+            String(url).includes("/studio/tasks"),
+        ),
+      ).toBe(true),
+    );
     expect(onUploaded).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      fetchMock.mock.calls.every(
+        ([url, init]) =>
+          (String(url).endsWith("/health") ||
+            String(url).includes("/studio/admin/tasks") ||
+            String(url).includes("/studio/tasks")) &&
+          ((init as RequestInit | undefined)?.method ?? "GET") === "GET",
+      ),
+    ).toBe(true);
   });
   it("legacy Admin scenario props cannot replace actual API catalog", async () => {
     fetchMock.mockResolvedValue(

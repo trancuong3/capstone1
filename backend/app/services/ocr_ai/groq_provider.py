@@ -7,7 +7,12 @@ import httpx
 
 from app.services.admin_ocr_chunking import OcrTextChunk
 from app.services.ocr_ai.exceptions import OcrProviderError
-from app.services.ocr_ai.prompts import SYSTEM_PROMPT, chunk_prompt
+from app.services.ocr_ai.prompts import SYSTEM_PROMPT, chunk_prompt, json_output_contract
+from app.services.ocr_ai.runtime import (
+    detect_limit_zero,
+    get_shared_ocr_ai_http_client,
+    parse_retry_after_seconds,
+)
 from app.services.ocr_ai.schemas import ChunkCorrectionResult
 from app.services.ocr_ai.validators import decode_and_validate_content
 
@@ -32,6 +37,24 @@ class GroqOcrProvider:
         self._api_key = api_key
         self._timeout_seconds = timeout_seconds
         self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._transport is None:
+            return get_shared_ocr_ai_http_client()
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self._timeout_seconds),
+                trust_env=False,
+                follow_redirects=False,
+                transport=self._transport,
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
 
     async def correct_chunk(
         self,
@@ -41,17 +64,7 @@ class GroqOcrProvider:
         image_mime_type: str,
     ) -> ChunkCorrectionResult:
         image_data = base64.b64encode(image_bytes).decode("ascii")
-        output_contract = (
-            "\n\nOUTPUT JSON CONTRACT:\n"
-            "Return exactly one JSON object with exactly these fields: "
-            '"chunk_id" (integer), "corrected_words" (array of strings), '
-            'and "uncertain_word_indices" (array of zero-based integers). '
-            f'"chunk_id" must be {chunk.chunk_id}. '
-            f'"corrected_words" must contain exactly {chunk.expected_word_count} '
-            "strings, one for each SOURCE WORD in the same order. "
-            "Use an empty uncertain_word_indices array when all words are certain. "
-            "Do not include markdown or any extra fields."
-        )
+        output_contract = json_output_contract(chunk)
         payload = {
             "model": self.model,
             "temperature": 0,
@@ -79,24 +92,26 @@ class GroqOcrProvider:
             "response_format": {"type": "json_object"},
         }
         try:
-            async with httpx.AsyncClient(
+            client = self._get_client()
+            response = await client.post(
+                _GROQ_CHAT_URL,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                json=payload,
                 timeout=httpx.Timeout(self._timeout_seconds),
-                trust_env=False,
-                follow_redirects=False,
-                transport=self._transport,
-            ) as client:
-                response = await client.post(
-                    _GROQ_CHAT_URL,
-                    headers={"Authorization": f"Bearer {self._api_key}"},
-                    json=payload,
-                )
+            )
         except httpx.TimeoutException as exc:
             raise OcrProviderError(
-                provider=self.name, code="PROVIDER_TIMEOUT", status_code=504
+                provider=self.name,
+                code="PROVIDER_TIMEOUT",
+                status_code=504,
+                disables_family=True,
             ) from exc
         except httpx.RequestError as exc:
             raise OcrProviderError(
-                provider=self.name, code="PROVIDER_NETWORK", status_code=503
+                provider=self.name,
+                code="PROVIDER_NETWORK",
+                status_code=503,
+                disables_family=True,
             ) from exc
         if response.status_code != 200:
             raise self._http_error(response)
@@ -134,11 +149,15 @@ class GroqOcrProvider:
             response.headers.get("x-request-id")
             or response.headers.get("request-id")
         )
+        retry_after_seconds = parse_retry_after_seconds(response.headers.get("retry-after"))
+        limit_zero = detect_limit_zero(response)
         diagnostic = {
             "upstream_status_code": status_code,
             "upstream_error_type": error_type,
             "upstream_error_code": error_code,
             "upstream_request_id": request_id,
+            "retry_after_seconds": retry_after_seconds,
+            "limit_zero": limit_zero,
         }
         if status_code in (401, 403):
             return OcrProviderError(
@@ -153,6 +172,7 @@ class GroqOcrProvider:
                 provider=self.name,
                 code="PROVIDER_QUOTA",
                 status_code=503,
+                disables_family=True,
                 **diagnostic,
             )
         if status_code >= 500:
@@ -160,6 +180,7 @@ class GroqOcrProvider:
                 provider=self.name,
                 code="PROVIDER_UNAVAILABLE",
                 status_code=503,
+                disables_family=True,
                 **diagnostic,
             )
         if status_code == 404:

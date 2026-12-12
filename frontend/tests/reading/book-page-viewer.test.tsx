@@ -1,6 +1,8 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BookPageViewer } from "@/components/reading/book-page-viewer";
+import { RealtimeAlignmentEngine } from "@/lib/reading/realtime-alignment";
+import type { ComparisonResult } from "@/lib/api/comparison-service";
 import type { ReadingPageDTO } from "@/types/reading";
 
 const page: ReadingPageDTO = {
@@ -16,6 +18,291 @@ const page: ReadingPageDTO = {
 };
 
 describe("BookPageViewer", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const imagePage: ReadingPageDTO = {
+    ...page,
+    image_overlay_safe: true,
+    width: 600,
+    height: 800,
+    words: ["Bé", "đọc"].map((text, index) => ({
+      word_id: `word-${index}`,
+      word_index: index,
+      text,
+      bbox: [0.1 + index * 0.35, 0.2, 0.3, 0.1] as const,
+    })),
+  };
+
+  function loadImage(container: HTMLElement, width = 600, height = 800) {
+    const probe = container.querySelector<HTMLImageElement>(
+      "[data-page-image-probe]",
+    )!;
+    Object.defineProperties(probe, {
+      naturalWidth: { value: width },
+      naturalHeight: { value: height },
+    });
+    fireEvent.load(probe);
+  }
+
+  const feedbackPage: ReadingPageDTO = {
+    page_id: "first",
+    page_revision_id: "revision",
+    page_number: 1,
+    confidence: 1,
+    width: 600,
+    height: 600,
+    image_overlay_safe: true,
+    words: ["Bé", "mèo", "Bé", "đọc", "sách"].map((text, index) => ({
+      word_id: String(index),
+      text,
+      word_index: index + 10,
+      bbox: [index * 0.18, 0.2, 0.15, 0.08] as const,
+    })),
+  };
+  const result: ComparisonResult = {
+    session_id: "session",
+    page_id: feedbackPage.page_id,
+    page_revision_id: feedbackPage.page_revision_id,
+    distance: 1,
+    alignment: [
+      {
+        book_word: "sách",
+        book_index: 4,
+        spoken_word: null,
+        spoken_index: null,
+        status: "DELETE",
+      },
+    ],
+    summary: {
+      initial_assessment: feedbackPage.words.map((word, index) => ({
+        ...word,
+        status:
+          index === 0
+            ? "MISPRONUNCIATION"
+            : index === 4
+              ? "UNCERTAIN"
+              : "CORRECT",
+      })),
+      repeated_count: 1,
+      repeated_words: ["bé"],
+      repeated_book_indices: [2],
+      hesitations: [
+        {
+          after_word: "bé",
+          before_word: "mèo",
+          before_book_index: 1,
+          pause: 2,
+        },
+      ],
+      hesitation_seconds: 2,
+      missing_words: [],
+      extra_words: [],
+      substitutions: [],
+    },
+  };
+
+  it.each(["text", "image-overlay"])(
+    "shows saved word colors at their positions in %s",
+    async (mode) => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+        DOMRect.fromRect({ width: 600, height: 600 }),
+      );
+      const { container, rerender } = render(
+        <BookPageViewer
+          currentWordId={null}
+          page={{
+            ...feedbackPage,
+            image_url: mode === "text" ? null : "https://example.test/page.png",
+          }}
+          comparisonResult={result}
+        />,
+      );
+      if (mode === "image-overlay") loadImage(container, 600, 600);
+      await waitFor(() =>
+        expect(screen.getByRole("article")).toHaveAttribute(
+          "data-render-mode",
+          mode,
+        ),
+      );
+      const words = screen.getAllByRole("button");
+      expect(words.map((word) => word.dataset.readingState)).toEqual([
+        "incorrect",
+        "hesitation",
+        "repeated",
+        "correct",
+        "unread",
+      ]);
+      expect(words[0].className).toContain("bg-red-");
+      expect(words[1].className).toContain("bg-purple-");
+      expect(words[2].className).toContain("bg-purple-");
+      rerender(
+        <BookPageViewer
+          currentWordId={null}
+          page={{ ...feedbackPage, page_revision_id: "next" }}
+          comparisonResult={result}
+        />,
+      );
+      expect(
+        screen
+          .getAllByRole("button")
+          .every((word) => word.dataset.readingState === "unread"),
+      ).toBe(true);
+    },
+  );
+
+  it("renders a real word overlay with letterboxing and keeps a single reading surface", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 900,
+      height: 600,
+    } as DOMRect);
+    const { container } = render(
+      <BookPageViewer page={imagePage} currentWordId="word-1" />,
+    );
+    loadImage(container);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Trang sách 2")).toHaveAttribute(
+        "data-render-mode",
+        "image-overlay",
+      ),
+    );
+    const overlay = container.querySelector("[data-image-overlay]");
+    const frameHeight = Math.min(window.innerHeight * 0.6, 680);
+    expect(overlay).toHaveStyle({
+      left: `${(900 - frameHeight * 0.75) / 2}px`,
+      top: "0px",
+      width: `${frameHeight * 0.75}px`,
+      height: `${frameHeight}px`,
+    });
+    expect(
+      parseFloat(screen.getByRole("button", { name: "đọc" }).style.left),
+    ).toBeCloseTo(45, 5);
+    expect(screen.getByRole("button", { name: "đọc" })).toHaveStyle({
+      top: "20%",
+    });
+    expect(screen.getByRole("button", { name: "đọc" })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(container.querySelector('[data-reading-panel="text"]')).toBeNull();
+  });
+
+  it.each(["broken", "ratio-mismatch", "bad-bbox"])(
+    "keeps readable text and removes unsafe overlays for %s",
+    async (scenario) => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        width: 900,
+        height: 600,
+      } as DOMRect);
+      const selected =
+        scenario === "bad-bbox"
+          ? {
+              ...imagePage,
+              words: [{ ...imagePage.words[0], bbox: [0, 0, 0, 0] as const }],
+            }
+          : imagePage;
+      const { container } = render(
+        <BookPageViewer page={selected} currentWordId="word-0" />,
+      );
+      if (scenario === "broken")
+        fireEvent.error(container.querySelector("[data-page-image-probe]")!);
+      else
+        loadImage(container, scenario === "ratio-mismatch" ? 1200 : 600, 800);
+      await waitFor(() =>
+        expect(screen.getByLabelText("Trang sách 2")).toHaveAttribute(
+          "data-image-status",
+          scenario === "broken" ? "failed" : "loaded",
+        ),
+      );
+      expect(container.querySelector("[data-image-overlay]")).toBeNull();
+      expect(screen.getByRole("button", { name: "Bé" })).toBeInTheDocument();
+      expect(
+        container.querySelector('[data-reading-panel="text"]'),
+      ).not.toBeNull();
+    },
+  );
+
+  it.each([undefined, false])(
+    "keeps word identities, current word and initial errors in text fallback for geometry proof %s",
+    async (image_overlay_safe) => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        width: 900,
+        height: 600,
+      } as DOMRect);
+      const initialErrors = new Set(["word-1"]);
+      const selected = { ...imagePage, image_overlay_safe };
+      const { container } = render(
+        <BookPageViewer
+          page={selected}
+          currentWordId="word-1"
+          mispronouncedWordIds={initialErrors}
+        />,
+      );
+      loadImage(container);
+      await waitFor(() =>
+        expect(screen.getByLabelText("Trang sách 2")).toHaveAttribute(
+          "data-render-mode",
+          "image-reference",
+        ),
+      );
+      expect(container.querySelector("[data-image-overlay]")).toBeNull();
+      const word = screen.getByRole("button", { name: "đọc" });
+      expect(word).toHaveAttribute("data-word-id", "word-1");
+      expect(word).toHaveAttribute("aria-current", "true");
+      expect(word).toHaveAttribute("data-reading-state", "incorrect");
+      expect(initialErrors).toEqual(new Set(["word-1"]));
+      expect(selected.words).toEqual(imagePage.words);
+    },
+  );
+
+  it("previews matching interim words and removes the preview when they are revised", () => {
+    const textPage = { ...imagePage, image_url: null };
+    const engine = new RealtimeAlignmentEngine(textPage.words);
+    const { rerender } = render(
+      <BookPageViewer
+        page={textPage}
+        currentWordId={null}
+        previewSnapshot={engine.previewAlignment("Bé đọc")}
+      />,
+    );
+    const first = screen.getByRole("button", { name: "Bé" });
+    expect(first).toHaveAttribute("data-reading-state", "preview-correct");
+    expect(engine.getSnapshot().statusByWordId.size).toBe(0);
+    rerender(
+      <BookPageViewer
+        page={textPage}
+        currentWordId={null}
+        previewSnapshot={engine.previewAlignment("Mẹ")}
+      />,
+    );
+    expect(first).not.toHaveAttribute("data-reading-state", "preview-correct");
+  });
+
+  it("shows self-corrected and unresolved words distinctly without changing first-pass sets", () => {
+    const initialErrors = new Set(["word-0", "word-1"]);
+    render(
+      <BookPageViewer
+        page={{ ...imagePage, image_url: null }}
+        currentWordId={null}
+        mispronouncedWordIds={initialErrors}
+        selfCorrectedWordIds={new Set(["word-0"])}
+        unresolvedWordIds={new Set(["word-1"])}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Bé" })).toHaveAttribute(
+      "data-reading-state",
+      "self-corrected",
+    );
+    expect(
+      screen.getByRole("button", { name: "Bé" }),
+    ).toHaveAccessibleDescription("Bé đã tự sửa đúng");
+    expect(screen.getByRole("button", { name: "đọc" })).toHaveAttribute(
+      "data-reading-state",
+      "unresolved",
+    );
+    expect(initialErrors).toEqual(new Set(["word-0", "word-1"]));
+  });
   it("preserves OCR line breaks and paragraph indentation while rendering words", () => {
     const formattedPage: ReadingPageDTO = {
       ...page,
@@ -84,11 +371,12 @@ describe("BookPageViewer", () => {
     );
   });
 
-  it("shows stored page text and does not render scanned or fallback imagery", () => {
+  it("keeps OCR text readable and offers the source image as an optional reference", () => {
     render(<BookPageViewer currentWordId={null} page={page} />);
 
     expect(screen.getByText("Mẹ đưa bé đến trường.")).toBeInTheDocument();
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
-    expect(screen.getByText("Nội dung OCR đã xác minh")).toBeInTheDocument();
+    expect(screen.getByText("Trang sách của bé")).toBeInTheDocument();
+    expect(screen.getByText("Xem ảnh trang sách")).toBeInTheDocument();
   });
 });

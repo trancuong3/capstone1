@@ -1,21 +1,30 @@
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy import select
+import inspect
 from typing import List
 from uuid import UUID
 
-from app.api.deps import get_db, get_current_parent_id
-from app.database.config import SUPABASE_AVATAR_BUCKET
-from app.models import ChildProfile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy import select
+
+from app.api.deps import (
+    get_current_parent_id,
+    get_db,
+    require_active_profile_id,
+    require_parent_id,
+)
+from app.models import ChildProfile, Profile
 from app.repositories.profile_repository import ProfileRepository
 from app.services.profile_service import (
     ProfileAccessDeniedError,
     ProfileNotFoundError,
     ProfileService,
+    batch_sign_avatar_paths,
 )
 from app.schemas.profile import (
+    ChildVoicePreferencesUpdate,
     ContactPhoneUpdateRequest,
+    DashboardSummaryResponse,
     AdminParentListResponse,
     AdminParentDetailResponse,
     AdminParentCreateRequest,
@@ -47,7 +56,6 @@ from app.services.avatar_service import (
     AvatarResourceNotFoundError,
     AvatarService,
 )
-from app.services.storage_service import create_signed_image_url
 
 # =========================================================
 # ERRORS
@@ -79,8 +87,11 @@ class ChildProfileRepository:
     async def list_by_parent(self, parent_id: UUID):
         result = await self.db.execute(
             select(ChildProfile)
+            .join(Profile, Profile.Id == ChildProfile.ParentId)
             .where(
-                ChildProfile.ParentId == parent_id
+                ChildProfile.ParentId == parent_id,
+                Profile.Active == 1,
+                Profile.Role == "parent",
             )
             .order_by(
                 ChildProfile.CreatedAt.desc()
@@ -89,6 +100,7 @@ class ChildProfileRepository:
 
         return result.scalars().all()
 
+    # Lọc đồng thời ID trẻ và ParentId ở truy vấn để không lấy hồ sơ trẻ thuộc tài khoản khác.
     async def get_by_id_and_parent(
         self,
         child_id: UUID,
@@ -96,9 +108,12 @@ class ChildProfileRepository:
     ):
         result = await self.db.execute(
             select(ChildProfile)
+            .join(Profile, Profile.Id == ChildProfile.ParentId)
             .where(
                 ChildProfile.Id == child_id,
                 ChildProfile.ParentId == parent_id,
+                Profile.Active == 1,
+                Profile.Role == "parent",
             )
         )
 
@@ -142,6 +157,42 @@ class ChildProfileRepository:
             raise
         return child
 
+    async def update_voice_preferences(
+        self,
+        child_id: UUID,
+        parent_id: UUID,
+        voice_preferences: dict,
+    ):
+        child = await self.get_by_id_and_parent(child_id, parent_id)
+        if child is None:
+            return None
+
+        next_settings = dict(child.Settings or {})
+        existing_vp = next_settings.get("voice_preferences")
+        incoming_updated_at = voice_preferences.get("updated_at")
+        existing_updated_at = (
+            existing_vp.get("updated_at") if isinstance(existing_vp, dict) else None
+        )
+        if (
+            isinstance(incoming_updated_at, (int, float))
+            and not isinstance(incoming_updated_at, bool)
+            and incoming_updated_at > 0
+            and isinstance(existing_updated_at, (int, float))
+            and not isinstance(existing_updated_at, bool)
+            and int(existing_updated_at) > int(incoming_updated_at)
+        ):
+            return child
+
+        next_settings["voice_preferences"] = dict(voice_preferences)
+        child.Settings = next_settings
+        try:
+            await self.db.commit()
+            await self.db.refresh(child)
+        except Exception:
+            await self.db.rollback()
+            raise
+        return child
+
     async def delete(
         self,
         child: ChildProfile,
@@ -155,6 +206,7 @@ class ChildProfileRepository:
 # CHILD PROFILE SERVICE
 # =========================================================
 
+# Nghiệp vụ hồ sơ trẻ sau bước xác thực parent của router; dữ liệu trả về được chuẩn hóa và giới hạn theo chủ sở hữu.
 class ChildProfileService:
     """
     Service xử lý business logic cho Child Profile.
@@ -169,8 +221,32 @@ class ChildProfileService:
         self.repository = repository
 
     @staticmethod
-    def _response(child: ChildProfile) -> dict:
+    def _safe_avatar_path(child: ChildProfile) -> str | None:
         avatar_path = getattr(child, "AvatarPath", None)
+        expected_prefix = f"children/{child.Id}/avatar/"
+        if (
+            isinstance(avatar_path, str)
+            and avatar_path.startswith(expected_prefix)
+            and ".." not in avatar_path
+            and not avatar_path.startswith(("http://", "https://"))
+        ):
+            return avatar_path
+        return None
+
+    @staticmethod
+    async def _response(
+        child: ChildProfile,
+        *,
+        avatar_url: str | None = None,
+        use_prebuilt_url: bool = False,
+    ) -> dict:
+        if not use_prebuilt_url:
+            safe_path = ChildProfileService._safe_avatar_path(child)
+            if safe_path:
+                signed_map = await batch_sign_avatar_paths([safe_path])
+                avatar_url = signed_map.get(safe_path)
+            else:
+                avatar_url = None
         return {
             "id": child.Id,
             "parent_id": child.ParentId,
@@ -178,22 +254,59 @@ class ChildProfileService:
             "grade": child.Grade,
             "settings": child.Settings,
             "created_at": child.CreatedAt,
-            "avatar_url": (
-                create_signed_image_url(
-                    avatar_path,
-                    bucket_name=SUPABASE_AVATAR_BUCKET,
-                )
-                if isinstance(avatar_path, str) and avatar_path
-                else None
-            ),
+            "avatar_url": avatar_url,
         }
+
+    async def _serialize_children_batched(self, children: list[ChildProfile]) -> list[dict]:
+        snapshots = [
+            {
+                "id": child.Id,
+                "parent_id": child.ParentId,
+                "alias": child.Alias,
+                "grade": child.Grade,
+                "settings": child.Settings,
+                "created_at": child.CreatedAt,
+                "safe_path": self._safe_avatar_path(child),
+            }
+            for child in children
+        ]
+        paths_to_sign = [
+            item["safe_path"] for item in snapshots if item["safe_path"] is not None
+        ]
+        if paths_to_sign:
+            repo_db = getattr(self.repository, "db", None)
+            rollback = getattr(repo_db, "rollback", None)
+            if callable(rollback):
+                try:
+                    result = rollback()
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception:
+                    pass
+            signed_map = await batch_sign_avatar_paths(paths_to_sign)
+        else:
+            signed_map = {}
+        return [
+            {
+                "id": item["id"],
+                "parent_id": item["parent_id"],
+                "alias": item["alias"],
+                "grade": item["grade"],
+                "settings": item["settings"],
+                "created_at": item["created_at"],
+                "avatar_url": (
+                    signed_map.get(item["safe_path"]) if item["safe_path"] else None
+                ),
+            }
+            for item in snapshots
+        ]
 
     async def list_children(
         self,
         parent_id: UUID,
     ):
-        children = await self.repository.list_by_parent(parent_id)
-        return [self._response(child) for child in children]
+        children = list(await self.repository.list_by_parent(parent_id))
+        return await self._serialize_children_batched(children)
 
     async def create_child(
         self,
@@ -207,7 +320,8 @@ class ChildProfileService:
             Settings=child_in.settings,
         )
 
-        return self._response(await self.repository.create(child))
+        created = await self.repository.create(child)
+        return (await self._serialize_children_batched([created]))[0]
 
     async def get_child(
         self,
@@ -222,7 +336,7 @@ class ChildProfileService:
         if child is None:
             raise ChildProfileNotFoundError()
 
-        return self._response(child)
+        return (await self._serialize_children_batched([child]))[0]
 
     async def update_child(
         self,
@@ -241,7 +355,32 @@ class ChildProfileService:
         child.Alias = data.alias
         child.Grade = data.grade
 
-        return self._response(await self.repository.update(child))
+        updated = await self.repository.update(child)
+        return (await self._serialize_children_batched([updated]))[0]
+
+    async def update_child_voice_preferences(
+        self,
+        child_id: UUID,
+        parent_id: UUID,
+        data: ChildVoicePreferencesUpdate,
+    ):
+        import time as _time
+
+        payload = {
+            "voice_id": data.voice_id,
+            "gender": data.gender,
+            "region": data.region,
+            "speed": data.speed,
+            "updated_at": data.updated_at if data.updated_at is not None else int(_time.time() * 1000),
+        }
+        updated = await self.repository.update_voice_preferences(
+            child_id,
+            parent_id,
+            payload,
+        )
+        if updated is None:
+            raise ChildProfileNotFoundError()
+        return (await self._serialize_children_batched([updated]))[0]
 
     async def delete_child(
         self,
@@ -272,6 +411,7 @@ router = APIRouter()
 # CHILD PROFILE APIs
 # =========================================================
 
+# Liệt kê các trẻ thuộc phụ huynh đã xác thực; không dùng ParentId từ tham số do client tự gán.
 @router.get(
     "/children",
     response_model=List[ChildProfileResponse],
@@ -279,7 +419,7 @@ router = APIRouter()
 async def get_all_children(
     db: AsyncSession = Depends(get_db),
     current_parent_id: UUID = Depends(
-        get_current_parent_id
+        require_parent_id
     ),
 ):
     """
@@ -294,6 +434,7 @@ async def get_all_children(
     )
 
 
+# Tạo hồ sơ trẻ gắn với ID phụ huynh từ dependency xác thực.
 @router.post(
     "/children",
     response_model=ChildProfileResponse,
@@ -303,7 +444,7 @@ async def create_child(
     child_in: ChildProfileCreate,
     db: AsyncSession = Depends(get_db),
     current_parent_id: UUID = Depends(
-        get_current_parent_id
+        require_parent_id
     ),
 ):
     """
@@ -319,6 +460,7 @@ async def create_child(
     )
 
 
+# Đọc một trẻ qua truy vấn có kiểm tra quyền sở hữu của phụ huynh.
 @router.get(
     "/children/{child_id}",
     response_model=ChildProfileResponse,
@@ -327,7 +469,7 @@ async def get_child(
     child_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_parent_id: UUID = Depends(
-        get_current_parent_id
+        require_parent_id
     ),
 ):
     """
@@ -353,6 +495,7 @@ async def get_child(
         )
 
 
+# Cập nhật hồ sơ trẻ sau khi xác nhận trẻ thuộc tài khoản hiện tại.
 @router.put(
     "/children/{child_id}",
     response_model=ChildProfileResponse,
@@ -362,7 +505,7 @@ async def update_child(
     child_in: ChildProfileUpdate,
     db: AsyncSession = Depends(get_db),
     current_parent_id: UUID = Depends(
-        get_current_parent_id
+        require_parent_id
     ),
 ):
     """
@@ -389,6 +532,44 @@ async def update_child(
         )
 
 
+# Lưu lựa chọn giọng của đúng trẻ để các luồng đọc/hát dùng lại cấu hình đã chọn.
+@router.patch(
+    "/children/{child_id}/voice-preferences",
+    response_model=ChildProfileResponse,
+)
+async def update_child_voice_preferences(
+    child_id: UUID,
+    voice_in: ChildVoicePreferencesUpdate,
+    db: AsyncSession = Depends(get_db),
+    current_parent_id: UUID = Depends(
+        require_parent_id
+    ),
+):
+    """
+    Cập nhật lựa chọn giọng Cô giáo / Thầy giáo AI cho hồ sơ trẻ (lưu trong childprofiles.settings).
+    """
+
+    repository = ChildProfileRepository(db)
+    service = ChildProfileService(repository)
+
+    try:
+        return await service.update_child_voice_preferences(
+            child_id,
+            current_parent_id,
+            voice_in,
+        )
+
+    except ChildProfileNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "RESOURCE_NOT_FOUND",
+                "message": "Child profile not found",
+            },
+        )
+
+
+# Xóa hồ sơ trẻ trong phạm vi phụ huynh sở hữu, không cho xóa trẻ của tài khoản khác.
 @router.delete(
     "/children/{child_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -397,7 +578,7 @@ async def delete_child(
     child_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_parent_id: UUID = Depends(
-        get_current_parent_id
+        require_parent_id
     ),
 ):
     """
@@ -428,6 +609,7 @@ async def delete_child(
 # =========================================================
 
 
+# Trả hồ sơ của chính phiên hiện tại, không nhận ID tài khoản tùy ý trên URL.
 @router.get(
     "/me",
     response_model=ParentProfileResponse,
@@ -461,8 +643,49 @@ async def get_current_profile(
                 "message": "Profile not found",
             },
         )
+    except ProfileAccessDeniedError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ACCESS_DENIED",
+                "message": "Access denied",
+            },
+        )
 
     return ParentProfileResponse.model_validate(profile)
+
+
+# Cấp tóm tắt hồ sơ và trẻ thuộc tài khoản để UI sau đăng nhập chọn đúng ngữ cảnh học.
+@router.get(
+    "/dashboard-summary",
+    response_model=DashboardSummaryResponse,
+)
+async def get_dashboard_summary(
+    db: AsyncSession = Depends(get_db),
+    current_parent_id: UUID = Depends(get_current_parent_id),
+):
+    """Consolidated parent dashboard payload (profile + children + latest session/book per child)."""
+    repository = ProfileRepository(db)
+    service = ProfileService(repository)
+    try:
+        summary = await service.get_dashboard_summary(current_parent_id)
+    except ProfileNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "RESOURCE_NOT_FOUND",
+                "message": "Profile not found",
+            },
+        )
+    except ProfileAccessDeniedError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ACCESS_DENIED",
+                "message": "Access denied",
+            },
+        )
+    return DashboardSummaryResponse.model_validate(summary)
 
 
 @router.post(
@@ -472,15 +695,20 @@ async def get_current_profile(
 async def upload_current_parent_avatar(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_parent_id: UUID = Depends(get_current_parent_id),
+    current_parent_id: UUID = Depends(require_active_profile_id),
 ):
     repository = ProfileRepository(db)
     service = AvatarService(repository, ChildProfileRepository(db))
     try:
+        avatar_bytes = await file.read(MAX_AVATAR_BYTES + 1)
+        content_type = file.content_type
+    finally:
+        await file.close()
+    try:
         await service.upload_parent_avatar(
             current_parent_id,
-            await file.read(MAX_AVATAR_BYTES + 1),
-            file.content_type,
+            avatar_bytes,
+            content_type,
         )
         profile = await ProfileService(repository).get_current_profile(
             current_parent_id
@@ -505,7 +733,7 @@ async def upload_current_parent_avatar(
 )
 async def remove_current_parent_avatar(
     db: AsyncSession = Depends(get_db),
-    current_parent_id: UUID = Depends(get_current_parent_id),
+    current_parent_id: UUID = Depends(require_active_profile_id),
 ):
     repository = ProfileRepository(db)
     service = AvatarService(repository, ChildProfileRepository(db))
@@ -531,16 +759,21 @@ async def upload_child_avatar(
     child_id: UUID,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_parent_id: UUID = Depends(get_current_parent_id),
+    current_parent_id: UUID = Depends(require_parent_id),
 ):
     child_repository = ChildProfileRepository(db)
     service = AvatarService(ProfileRepository(db), child_repository)
     try:
+        avatar_bytes = await file.read(MAX_AVATAR_BYTES + 1)
+        content_type = file.content_type
+    finally:
+        await file.close()
+    try:
         await service.upload_child_avatar(
             current_parent_id,
             child_id,
-            await file.read(MAX_AVATAR_BYTES + 1),
-            file.content_type,
+            avatar_bytes,
+            content_type,
         )
         child = await ChildProfileService(child_repository).get_child(
             child_id,
@@ -570,7 +803,7 @@ async def upload_child_avatar(
 async def remove_child_avatar(
     child_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_parent_id: UUID = Depends(get_current_parent_id),
+    current_parent_id: UUID = Depends(require_parent_id),
 ):
     child_repository = ChildProfileRepository(db)
     service = AvatarService(ProfileRepository(db), child_repository)
@@ -616,6 +849,14 @@ async def update_current_contact_phone(
                 "message": "Profile not found",
             },
         ) from error
+    except ProfileAccessDeniedError as error:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ACCESS_DENIED",
+                "message": "Access denied",
+            },
+        ) from error
 
     return ParentProfileResponse.model_validate(profile)
 
@@ -624,6 +865,7 @@ async def update_current_contact_phone(
 # ADMIN: PARENT DIRECTORY AND DETAIL
 # =========================================================
 
+# Danh bạ phụ huynh chỉ được đọc sau khi service kiểm tra quyền admin.
 @router.get(
     "/admin/parents",
     response_model=AdminParentListResponse,
@@ -636,6 +878,9 @@ async def get_admin_parent_directory(
     db: AsyncSession = Depends(get_db),
 ):
     """List parent profiles for authenticated Admin users only."""
+    search = search if isinstance(search, str) else None
+    limit = limit if isinstance(limit, int) and not isinstance(limit, bool) else 20
+    offset = offset if isinstance(offset, int) and not isinstance(offset, bool) else 0
     service = AdminParentService(AdminParentRepository(db))
     try:
         result = await service.list_parents(
@@ -646,6 +891,8 @@ async def get_admin_parent_directory(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "FORBIDDEN", "message": "Admin access required"},
         ) from error
+    except (OperationalError, InterfaceError):
+        raise
     except SQLAlchemyError as error:
         raise _parent_admin_error_response(error) from error
 
@@ -657,6 +904,7 @@ async def get_admin_parent_directory(
     )
 
 
+# Lấy chi tiết phụ huynh theo quyền quản trị; service điều phối thông tin database và Auth.
 @router.get(
     "/admin/parents/{parent_id}",
     response_model=AdminParentDetailResponse,
@@ -682,6 +930,8 @@ async def get_admin_parent_detail(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "RESOURCE_NOT_FOUND", "message": "Parent not found"},
         ) from error
+    except (OperationalError, InterfaceError):
+        raise
     except SQLAlchemyError as error:
         raise _parent_admin_error_response(error) from error
 
@@ -713,6 +963,8 @@ def _parent_detail_response(result):
 
 
 def _parent_admin_error_response(error: Exception):
+    if isinstance(error, (OperationalError, InterfaceError)):
+        raise error
     if isinstance(error, SQLAlchemyError):
         return HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -746,6 +998,7 @@ def _parent_admin_error_response(error: Exception):
     raise error
 
 
+# Nhận yêu cầu mời phụ huynh; việc xác nhận admin và tạo Auth/profile do service thực hiện.
 @router.post(
     "/admin/parents",
     response_model=AdminParentDetailResponse,
@@ -775,10 +1028,13 @@ async def create_admin_parent(
         AdminParentConsistencyError,
     ) as error:
         raise _parent_admin_error_response(error) from error
+    except (OperationalError, InterfaceError):
+        raise
     except SQLAlchemyError as error:
         raise _parent_admin_error_response(error) from error
 
 
+# Sửa thông tin phụ huynh qua luồng quản trị với dữ liệu đã qua schema.
 @router.patch(
     "/admin/parents/{parent_id}",
     response_model=AdminParentDetailResponse,
@@ -813,6 +1069,8 @@ async def update_admin_parent(
         AdminParentConsistencyError,
     ) as error:
         raise _parent_admin_error_response(error) from error
+    except (OperationalError, InterfaceError):
+        raise
     except SQLAlchemyError as error:
         raise _parent_admin_error_response(error) from error
 
@@ -821,6 +1079,7 @@ async def update_admin_parent(
 # GET ALL PROFILES
 # =========================================================
 
+# Endpoint hồ sơ cũ được service giới hạn cho admin, không công khai toàn bộ danh bạ.
 @router.get(
     "/",
     response_model=List[ProfileResponse],
@@ -844,37 +1103,42 @@ async def get_profiles(
 # CREATE PROFILE
 # =========================================================
 
+# Giữ đường dẫn cũ cho client đã phát hành. Trigger Supabase tạo hồ sơ theo ID của tài khoản Auth.
 @router.post(
     "/",
-    response_model=ProfileResponse,
+    deprecated=True,
+    status_code=status.HTTP_410_GONE,
+    response_description="Đã ngừng tạo hồ sơ trực tiếp",
 )
 async def create_profile(
     profile_in: ProfileCreate,
     current_actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Tạo Parent Profile thông qua endpoint legacy, chỉ dành cho Admin đã xác thực.
-    """
-
+    """Hướng dẫn admin chuyển sang luồng mời phụ huynh gắn với tài khoản Auth."""
     service = ProfileService(ProfileRepository(db))
     try:
-        return await service.create_profile_for_admin(
-            current_actor_id,
-            profile_in.Role,
-            profile_in.DisplayName,
-        )
+        await service.require_admin(current_actor_id)
     except ProfileAccessDeniedError as error:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "FORBIDDEN", "message": "Admin access required"},
         ) from error
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail={
+            "code": "PROFILE_CREATION_RETIRED",
+            "message": "Direct profile creation is retired. To invite a parent, use POST /profiles/admin/parents.",
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # =========================================================
 # GET PROFILE BY ID
 # =========================================================
 
+# Chỉ cho đọc hồ sơ khi ID yêu cầu trùng tài khoản đang đăng nhập.
 @router.get(
     "/{profile_id}",
     response_model=ProfileResponse,
@@ -904,6 +1168,7 @@ async def get_profile(
 # UPDATE PROFILE
 # =========================================================
 
+# Service chỉ cập nhật tên hiển thị cho chủ hồ sơ; không dùng Role trong body cũ để đổi quyền.
 @router.put(
     "/{profile_id}",
     response_model=ProfileResponse,
@@ -938,6 +1203,7 @@ async def update_profile(
 # DELETE PROFILE
 # =========================================================
 
+# Yêu cầu admin trước khi xóa hồ sơ, đồng thời vô hiệu hóa cache quyền/token của đối tượng.
 @router.delete(
     "/{profile_id}",
 )
@@ -972,6 +1238,7 @@ async def delete_profile(
 # ADMIN: PARENT SOFT DELETE
 # =========================================================
 
+# Khóa mềm phụ huynh qua service admin và trả trạng thái hoạt động mới.
 @router.delete(
     "/admin/parents/{parent_id}",
     response_model=AdminParentSoftDeleteResponse,
@@ -995,6 +1262,8 @@ async def deactivate_admin_parent(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "RESOURCE_NOT_FOUND", "message": "Parent not found"},
         ) from error
+    except (OperationalError, InterfaceError):
+        raise
     except SQLAlchemyError as error:
         raise _parent_admin_error_response(error) from error
 

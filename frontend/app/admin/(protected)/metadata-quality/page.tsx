@@ -1,18 +1,29 @@
 import type { Metadata } from "next";
 
-import { AdminBookContentQualityScreen } from "@/components/admin/admin-book-content-quality-screen";
-import { AdminMetadataQualityScreen } from "@/components/admin/admin-metadata-quality-screen";
-import { AdminServicesProvider } from "@/components/providers/admin-services-provider";
+import { AdminQualityHubScreen } from "@/components/admin/admin-quality-hub-screen";
+import { translateMessage } from "@/lib/i18n/formatter";
+import { getServerAdminI18n } from "@/lib/i18n/server";
+import { parseQualityHubTab } from "@/lib/utils/quality-hub-tab";
 
-export const metadata: Metadata = {
-  title: "Quản lý chất lượng sách",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { locale, messages, fallbackMessages } = await getServerAdminI18n();
+  return {
+    title: translateMessage(
+      messages,
+      fallbackMessages,
+      locale,
+      "admin.routes.metadataQualityTitle",
+    ),
+  };
+}
 
-export default function MetadataQualityPage() {
-  return (
-    <AdminServicesProvider>
-      <AdminMetadataQualityScreen />
-      <AdminBookContentQualityScreen />
-    </AdminServicesProvider>
-  );
+// Chuyển bộ lọc chất lượng metadata từ URL vào danh sách sách cần rà soát.
+export default async function MetadataQualityPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string }>;
+}) {
+  const query = await searchParams;
+  const initialTab = parseQualityHubTab(query.tab);
+  return <AdminQualityHubScreen initialTab={initialTab} />;
 }

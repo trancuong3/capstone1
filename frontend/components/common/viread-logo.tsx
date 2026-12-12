@@ -8,6 +8,7 @@ interface ViReadLogoProps {
   readonly className?: string;
   readonly compact?: boolean;
   readonly href?: string;
+  readonly prefetch?: boolean;
   readonly size?: "sm" | "md";
 }
 
@@ -17,6 +18,7 @@ export function ViReadLogo({
   className,
   compact = false,
   href = "/dashboard",
+  prefetch,
   size = "md",
 }: ViReadLogoProps) {
   const isSmall = size === "sm";
@@ -26,9 +28,11 @@ export function ViReadLogo({
       aria-label={ariaLabel}
       className={cn(
         "group inline-flex min-h-11 shrink-0 items-center gap-2 rounded-control text-primary transition-opacity hover:opacity-85 focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
+        compact && "min-w-11 justify-center",
         className,
       )}
       href={href}
+      prefetch={prefetch}
     >
       <span
         className={cn(
@@ -44,7 +48,7 @@ export function ViReadLogo({
       </span>
       <span
         className={cn(
-          "font-extrabold tracking-tight",
+          "font-semibold tracking-tight",
           isSmall ? "text-base" : "text-xl",
           compact && "sr-only",
         )}

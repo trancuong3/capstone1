@@ -24,6 +24,7 @@ const { replace, refresh } = vi.hoisted(() => ({
   refresh: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({
+  usePathname: () => "/register",
   useRouter: () => ({ replace, refresh }),
 }));
 vi.mock("@/lib/supabase/client", () => ({
@@ -132,6 +133,10 @@ async function fillValidForm(user: ReturnType<typeof userEvent.setup>) {
     "parent@example.com",
   );
   await user.type(screen.getByLabelText("Mật khẩu"), "test-password-123");
+  await user.type(
+    screen.getByLabelText("Nhập lại mật khẩu mới"),
+    "test-password-123",
+  );
 }
 
 describe("Registration duplicate-email regression", () => {
@@ -152,7 +157,7 @@ describe("Registration duplicate-email regression", () => {
   });
 
   it.each(["email_exists", "user_already_exists"])(
-    "keeps %s on the form without confirmation or child-profile navigation",
+    "shows the neutral check-email outcome for %s without granting access",
     async (code) => {
       const harness = createHarness();
       harness.signUp.mockResolvedValue(duplicateResponse(code));
@@ -161,11 +166,8 @@ describe("Registration duplicate-email regression", () => {
       await fillValidForm(user);
       await user.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
 
-      expect(await screen.findByRole("alert")).toHaveTextContent(safeError);
-      expect(screen.getByRole("alert")).not.toHaveTextContent(
-        "Private provider detail",
-      );
-      expect(confirmation).not.toHaveBeenCalled();
+      await waitFor(() => expect(confirmation).toHaveBeenCalledOnce());
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(replace).not.toHaveBeenCalled();
       expect(refresh).not.toHaveBeenCalled();
       expect(harness.getCurrentRole).not.toHaveBeenCalled();
@@ -179,7 +181,7 @@ describe("Registration duplicate-email regression", () => {
     },
   );
 
-  it("does not show the check-email screen for an obfuscated confirmed user", async () => {
+  it("shows the same check-email screen for an obfuscated confirmed user", async () => {
     const harness = createHarness();
     harness.signUp.mockResolvedValue({
       data: { user: { ...pendingUser, identities: [] }, session: null },
@@ -190,11 +192,10 @@ describe("Registration duplicate-email regression", () => {
     await fillValidForm(user);
     await user.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(safeError);
     expect(
-      screen.queryByRole("heading", { name: "Kiểm tra email nhé" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Email của ba mẹ")).toBeInTheDocument();
+      await screen.findByRole("heading", { name: "Kiểm tra email nhé" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(replace).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
   });
@@ -337,7 +338,9 @@ describe("Registration duplicate-email regression", () => {
     await user.click(button);
     expect(harness.signUp).toHaveBeenCalledOnce();
 
-    await act(async () => pending.resolve(duplicateResponse()));
+    await act(async () =>
+      pending.resolve(duplicateResponse("unexpected_failure")),
+    );
     expect(await screen.findByRole("alert")).toHaveTextContent(safeError);
     expect(screen.getByRole("button", { name: "Tạo tài khoản" })).toBeEnabled();
     expect(harness.signUp).toHaveBeenCalledOnce();

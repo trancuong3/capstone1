@@ -1,14 +1,33 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  BookOpen,
+  Copy,
+  FileWarning,
+  RefreshCw,
+} from "lucide-react";
 import Link from "next/link";
-import { RefreshCw, Search } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AdminLoading, AdminPageHeader } from "@/components/admin/admin-ui";
-import { SelectField } from "@/components/common/select-field";
+import {
+  AdminBadge,
+  AdminKpiCard,
+  AdminKpiGrid,
+  AdminLoading,
+  AdminPageHeader,
+  AdminSearchInput,
+  AdminSelect,
+  AdminStatusBadge,
+  AdminToolbar,
+} from "@/components/admin/admin-ui";
+import { Button, ButtonLink } from "@/components/common/button";
+import { EmptyState } from "@/components/common/empty-state";
+import { PaginationBar } from "@/components/common/pagination-bar";
+import { ResponsiveTable } from "@/components/common/responsive-table";
 import { StatusMessage } from "@/components/common/status-message";
-import { TextField } from "@/components/common/text-field";
 import { useAdminServices } from "@/hooks/use-admin-services";
+import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { isServiceError } from "@/lib/api/service-error";
 import type {
   MetadataQualityDashboardDTO,
@@ -16,20 +35,34 @@ import type {
   MetadataQualityLifecycleStatus,
 } from "@/types/metadata-quality";
 
-const issueLabels: Record<MetadataQualityIssueType, string> = {
-  MISSING_TITLE: "Thiếu tiêu đề",
-  MISSING_AUTHOR: "Chưa có tác giả",
-  INVALID_GRADE_RANGE: "Khoảng lớp không hợp lệ",
-  POSSIBLE_DUPLICATE: "Có thể trùng sách",
-};
+export interface AdminMetadataQualityScreenProps {
+  readonly embedded?: boolean;
+  readonly refreshSignal?: number;
+}
 
-const lifecycleLabels: Record<string, string> = {
-  ACTIVE: "Đang hoạt động",
-  RETIRED: "Đã ngừng",
-};
+function getIssueTone(
+  issue: MetadataQualityIssueType,
+): "danger" | "warning" | "info" {
+  switch (issue) {
+    case "MISSING_TITLE":
+    case "INVALID_GRADE_RANGE":
+      return "danger";
+    case "POSSIBLE_DUPLICATE":
+      return "info";
+    case "MISSING_AUTHOR":
+    default:
+      return "warning";
+  }
+}
 
-export function AdminMetadataQualityScreen() {
+// Trình bày vấn đề metadata theo loại và dẫn đến đúng sách để quản trị viên sửa.
+export function AdminMetadataQualityScreen({
+  embedded = false,
+  refreshSignal = 0,
+}: AdminMetadataQualityScreenProps = {}) {
   const { metadataQuality } = useAdminServices();
+  const t = useTranslations("admin");
+  const { formatDateTime, formatNumber } = useI18n();
   const [dashboard, setDashboard] =
     useState<MetadataQualityDashboardDTO | null>(null);
   const [loading, setLoading] = useState(true);
@@ -75,12 +108,24 @@ export function AdminMetadataQualityScreen() {
   }, [issueType, lifecycle, metadataQuality, offset, search]);
 
   useEffect(() => {
+    void refreshSignal;
+    const requestId = requestIdRef;
+    if (!search.trim()) {
+      let cancelled = false;
+      void Promise.resolve().then(() => {
+        if (!cancelled) void load();
+      });
+      return () => {
+        cancelled = true;
+        requestId.current += 1;
+      };
+    }
     const timeout = globalThis.setTimeout(() => void load(), 180);
     return () => {
       globalThis.clearTimeout(timeout);
-      requestIdRef.current += 1;
+      requestId.current += 1;
     };
-  }, [load]);
+  }, [load, refreshSignal, search]);
 
   function clearFilters() {
     setSearch("");
@@ -89,346 +134,491 @@ export function AdminMetadataQualityScreen() {
     setOffset(0);
   }
 
-  const firstItem = dashboard && dashboard.total > 0 ? dashboard.offset + 1 : 0;
-  const lastItem = dashboard
-    ? Math.min(dashboard.offset + dashboard.limit, dashboard.total)
-    : 0;
+  const currentPage = dashboard
+    ? Math.floor(dashboard.offset / Math.max(1, dashboard.limit)) + 1
+    : 1;
   const hasFilters = Boolean(search.trim() || issueType || lifecycle);
 
   return (
-    <>
-      <AdminPageHeader
-        eyebrow="Quản trị nội dung"
-        title="Chất lượng metadata sách"
-        description="Phát hiện thông tin catalog cần kiểm tra. Các cảnh báo là gợi ý để Admin xem xét, không tự sửa hoặc xóa dữ liệu sách."
-        actions={
-          <button
-            className="inline-flex min-h-12 items-center justify-center gap-2 rounded-control border border-border bg-white px-4 font-bold text-ink hover:bg-canvas focus-visible:outline-3 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={loading}
-            onClick={() => void load()}
-            type="button"
-          >
-            <RefreshCw aria-hidden className="size-4" />
-            Tải lại
-          </button>
-        }
-      />
+    <div className="space-y-4">
+      {!embedded ? (
+        <AdminPageHeader
+          actions={
+            <Button
+              disabled={loading}
+              onClick={() => void load()}
+              size="admin"
+              type="button"
+              variant="outline"
+            >
+              <RefreshCw aria-hidden="true" className="size-4" />
+              {t("common.reload")}
+            </Button>
+          }
+          description={t("metadataQuality.description")}
+          eyebrow={t("metadataQuality.eyebrow")}
+          title={t("metadataQuality.dashboardTitle")}
+        />
+      ) : null}
 
-      <section
-        aria-label="Bộ lọc chất lượng metadata"
-        className="mb-6 rounded-card border border-border bg-white p-4 sm:p-6"
-      >
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_240px_200px]">
-          <div className="relative">
-            <Search
-              aria-hidden
-              className="pointer-events-none absolute right-4 top-9 size-5 text-muted"
-            />
-            <TextField
-              label="Tìm theo tiêu đề hoặc tác giả"
-              onChange={(event) => {
-                setOffset(0);
-                setSearch(event.target.value);
-              }}
-              value={search}
-            />
-          </div>
-          <SelectField
-            label="Loại vấn đề"
-            onChange={(event) => {
+      {dashboard ? (
+        <AdminKpiGrid ariaLabel={t("metadataQuality.overviewAria")} columns={4}>
+          <AdminKpiCard
+            detail={t("metadataQuality.cards.totalBooksDetail")}
+            icon={<BookOpen className="size-4" />}
+            label={t("metadataQuality.cards.totalBooks")}
+            tone="neutral"
+            value={formatNumber(dashboard.summary.total_books)}
+          />
+          <AdminKpiCard
+            active={issueType === ""}
+            detail={t("metadataQuality.cards.flaggedBooksDetail")}
+            icon={<AlertTriangle className="size-4" />}
+            label={t("metadataQuality.cards.flaggedBooks")}
+            onClick={() => {
               setOffset(0);
-              setIssueType(event.target.value as MetadataQualityIssueType | "");
+              setIssueType("");
             }}
-            value={issueType}
-          >
-            <option value="">Tất cả vấn đề</option>
-            <option value="MISSING_TITLE">Thiếu tiêu đề</option>
-            <option value="MISSING_AUTHOR">Chưa có tác giả</option>
-            <option value="INVALID_GRADE_RANGE">Khoảng lớp không hợp lệ</option>
-            <option value="POSSIBLE_DUPLICATE">Có thể trùng sách</option>
-          </SelectField>
-          <SelectField
-            label="Vòng đời sách"
-            onChange={(event) => {
+            tone={
+              dashboard.summary.books_with_issues > 0 ? "warning" : "success"
+            }
+            value={formatNumber(dashboard.summary.books_with_issues)}
+          />
+          <AdminKpiCard
+            active={issueType === "MISSING_TITLE"}
+            detail={t(
+              "metadataQuality.cards.missingMetadataSummary",
+              {
+                missingAuthor: formatNumber(dashboard.summary.missing_author),
+                invalidGrade: formatNumber(
+                  dashboard.summary.invalid_grade_range,
+                ),
+              },
+              "Thiếu tác giả: {missingAuthor} · Sai khối lớp: {invalidGrade}",
+            )}
+            icon={<FileWarning className="size-4" />}
+            label={t("metadataQuality.cards.missingTitle")}
+            onClick={() => {
               setOffset(0);
-              setLifecycle(
-                event.target.value as MetadataQualityLifecycleStatus | "",
+              setIssueType((prev) =>
+                prev === "MISSING_TITLE" ? "" : "MISSING_TITLE",
               );
             }}
-            value={lifecycle}
-          >
-            <option value="">Tất cả trạng thái</option>
-            <option value="ACTIVE">Đang hoạt động</option>
-            <option value="RETIRED">Đã ngừng</option>
-          </SelectField>
-        </div>
-        {hasFilters ? (
-          <button
-            className="mt-4 min-h-10 rounded-control px-2 font-bold text-primary underline focus-visible:outline-3 focus-visible:outline-primary"
-            onClick={clearFilters}
-            type="button"
-          >
-            Xóa bộ lọc
-          </button>
-        ) : null}
-      </section>
+            tone={dashboard.summary.missing_title > 0 ? "danger" : "neutral"}
+            value={formatNumber(dashboard.summary.missing_title)}
+          />
+          <AdminKpiCard
+            active={issueType === "POSSIBLE_DUPLICATE"}
+            detail={t("metadataQuality.cards.duplicateGroupsDetail", {
+              count: formatNumber(dashboard.summary.books_in_duplicate_groups),
+            })}
+            icon={<Copy className="size-4" />}
+            label={t("metadataQuality.cards.duplicateGroups")}
+            onClick={() => {
+              setOffset(0);
+              setIssueType((prev) =>
+                prev === "POSSIBLE_DUPLICATE" ? "" : "POSSIBLE_DUPLICATE",
+              );
+            }}
+            tone={
+              dashboard.summary.possible_duplicate_groups > 0
+                ? "info"
+                : "neutral"
+            }
+            value={formatNumber(dashboard.summary.possible_duplicate_groups)}
+          />
+        </AdminKpiGrid>
+      ) : null}
+
+      <AdminToolbar
+        actions={
+          hasFilters ? (
+            <Button
+              onClick={clearFilters}
+              size="admin"
+              type="button"
+              variant="outline"
+            >
+              {t("metadataQuality.clearFilters")}
+            </Button>
+          ) : undefined
+        }
+        ariaLabel={t("metadataQuality.filterAria")}
+      >
+        <AdminSearchInput
+          label={t("metadataQuality.searchLabel")}
+          onChange={(value) => {
+            setOffset(0);
+            setSearch(value);
+          }}
+          placeholder={t(
+            "metadataQuality.searchPlaceholder",
+            undefined,
+            "Nhập tiêu đề hoặc tác giả…",
+          )}
+          role="textbox"
+          value={search}
+        />
+        <AdminSelect
+          containerClassName="w-full sm:w-56"
+          label={t("metadataQuality.issueTypeLabel")}
+          onChange={(value) => {
+            setOffset(0);
+            setIssueType(value as MetadataQualityIssueType | "");
+          }}
+          value={issueType}
+        >
+          <option value="">{t("metadataQuality.allIssues")}</option>
+          <option value="MISSING_TITLE">
+            {t("metadataQuality.issueLabels.MISSING_TITLE")}
+          </option>
+          <option value="MISSING_AUTHOR">
+            {t("metadataQuality.issueLabels.MISSING_AUTHOR")}
+          </option>
+          <option value="INVALID_GRADE_RANGE">
+            {t("metadataQuality.issueLabels.INVALID_GRADE_RANGE")}
+          </option>
+          <option value="POSSIBLE_DUPLICATE">
+            {t("metadataQuality.issueLabels.POSSIBLE_DUPLICATE")}
+          </option>
+        </AdminSelect>
+        <AdminSelect
+          containerClassName="w-full sm:w-44"
+          label={t("metadataQuality.lifecycleLabel")}
+          onChange={(value) => {
+            setOffset(0);
+            setLifecycle(value as MetadataQualityLifecycleStatus | "");
+          }}
+          value={lifecycle}
+        >
+          <option value="">{t("metadataQuality.allStatuses")}</option>
+          <option value="ACTIVE">
+            {t("metadataQuality.lifecycleLabels.ACTIVE")}
+          </option>
+          <option value="RETIRED">
+            {t("metadataQuality.lifecycleLabels.RETIRED")}
+          </option>
+        </AdminSelect>
+      </AdminToolbar>
 
       {loading ? (
-        <AdminLoading label="Đang kiểm tra metadata catalog…" />
+        <AdminLoading label={t("metadataQuality.loading")} variant="skeleton" />
       ) : error ? (
         <StatusMessage
-          tone="error"
           title={
             error === "auth"
-              ? "Cần đăng nhập quản trị"
+              ? t("common.authRequiredTitle")
               : error === "forbidden"
-                ? "Không có quyền truy cập"
-                : "Không thể tải dữ liệu chất lượng metadata"
+                ? t("common.forbiddenTitle")
+                : t("metadataQuality.loadErrorTitle")
           }
+          tone="error"
         >
           {error === "auth" ? (
             <Link
-              className="inline-flex min-h-11 items-center rounded-md px-1 font-extrabold underline focus-visible:outline-3 focus-visible:outline-primary"
+              className="inline-flex min-h-10 items-center rounded-md px-1 font-semibold underline focus-visible:outline-3 focus-visible:outline-primary"
               href="/admin/login"
             >
-              Đến trang đăng nhập
+              {t("common.goToLogin")}
             </Link>
           ) : error === "safe" ? (
-            <button
-              className="mt-2 inline-flex min-h-11 items-center rounded-md px-1 font-extrabold underline focus-visible:outline-3 focus-visible:outline-primary"
+            <Button
+              className="mt-2"
               onClick={() => void load()}
+              size="admin"
               type="button"
+              variant="secondary"
             >
-              Thử lại
-            </button>
+              {t("common.retry")}
+            </Button>
           ) : (
-            <p>Hãy sử dụng tài khoản có quyền Admin để mở dashboard này.</p>
+            <p>{t("metadataQuality.forbiddenDesc")}</p>
           )}
         </StatusMessage>
       ) : dashboard ? (
-        <>
-          <section
-            aria-label="Tổng quan metadata"
-            className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3"
-          >
-            {[
-              {
-                label: "Tổng số sách",
-                value: dashboard.summary.total_books,
-                detail: "Toàn bộ catalog Admin",
-              },
-              {
-                label: "Sách cần kiểm tra",
-                value: dashboard.summary.books_with_issues,
-                detail: "Mỗi sách chỉ tính một lần",
-              },
-              {
-                label: "Thiếu tiêu đề",
-                value: dashboard.summary.missing_title,
-                detail: "Tiêu đề rỗng hoặc chỉ có khoảng trắng",
-              },
-              {
-                label: "Chưa có tác giả",
-                value: dashboard.summary.missing_author,
-                detail: "Cảnh báo bổ sung metadata",
-              },
-              {
-                label: "Khoảng lớp không hợp lệ",
-                value: dashboard.summary.invalid_grade_range,
-                detail: "Ngoài lớp 1–5 hoặc lớp tối thiểu lớn hơn lớp tối đa",
-              },
-              {
-                label: "Nhóm có thể trùng",
-                value: dashboard.summary.possible_duplicate_groups,
-                detail:
-                  dashboard.summary.books_in_duplicate_groups +
-                  " sách nằm trong các nhóm ứng viên",
-              },
-            ].map((metric) => (
-              <article
-                className="rounded-card border border-border bg-white p-5"
-                key={metric.label}
-              >
-                <p className="text-sm font-bold text-muted">{metric.label}</p>
-                <p className="mt-2 text-3xl font-black tabular-nums text-ink">
-                  {metric.value.toLocaleString("vi-VN")}
-                </p>
-                <p className="mt-2 text-sm text-muted">{metric.detail}</p>
-              </article>
-            ))}
-          </section>
-
-          <section className="rounded-card border border-border bg-white p-4 sm:p-6">
-            <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h2 className="text-xl font-black text-ink">
-                  Sách cần kiểm tra
-                </h2>
-                <p className="mt-1 text-sm text-muted">
-                  Các trường hợp trùng chỉ dựa trên tiêu đề và tác giả sau khi
-                  bỏ khoảng trắng ngoài và không phân biệt chữ hoa/chữ thường.
-                </p>
-              </div>
-              <p aria-live="polite" className="text-sm font-bold text-muted">
-                {dashboard.total.toLocaleString("vi-VN")} kết quả
+        <section className="rounded-xl border border-border bg-white p-4 shadow-2xs sm:p-5">
+          <div className="mb-4 flex flex-col gap-1.5 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0">
+              <h2 className="text-lg font-extrabold tracking-tight text-ink">
+                {t("metadataQuality.issuesHeading")}
+              </h2>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted">
+                {t("metadataQuality.duplicateNote")}
               </p>
             </div>
-
-            {dashboard.items.length === 0 ? (
-              <div className="rounded-card bg-cream p-8 text-center">
-                <h3 className="font-extrabold text-ink">
-                  {hasFilters
-                    ? "Không có kết quả phù hợp"
-                    : dashboard.summary.books_with_issues === 0
-                      ? "Chưa phát hiện vấn đề metadata"
-                      : "Không có sách trong trang này"}
-                </h3>
-                <p className="mt-2 text-sm text-muted">
-                  {hasFilters
-                    ? "Thử thay đổi bộ lọc hoặc tìm kiếm."
-                    : "Các chỉ số được tính từ metadata sách đã lưu; dashboard không tự sửa dữ liệu."}
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[900px] border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-muted">
-                      <th className="px-3 py-3 font-extrabold" scope="col">
-                        Sách
-                      </th>
-                      <th className="px-3 py-3 font-extrabold" scope="col">
-                        Tác giả
-                      </th>
-                      <th className="px-3 py-3 font-extrabold" scope="col">
-                        Khối lớp
-                      </th>
-                      <th className="px-3 py-3 font-extrabold" scope="col">
-                        Trạng thái
-                      </th>
-                      <th className="px-3 py-3 font-extrabold" scope="col">
-                        Vấn đề phát hiện
-                      </th>
-                      <th className="px-3 py-3 font-extrabold" scope="col">
-                        Thao tác
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {dashboard.items.map((book) => (
-                      <tr
-                        className="border-b border-border last:border-0"
-                        key={book.id}
-                      >
-                        <td className="px-3 py-4 font-bold text-ink">
-                          {book.title?.trim() ? book.title : "Chưa có tiêu đề"}
-                        </td>
-                        <td className="px-3 py-4 text-muted">
-                          {book.author?.trim() ? book.author : "Chưa có"}
-                        </td>
-                        <td className="px-3 py-4 text-muted">
-                          {book.min_grade == null || book.max_grade == null
-                            ? "Chưa đủ dữ liệu"
-                            : "Lớp " + book.min_grade + "–" + book.max_grade}
-                        </td>
-                        <td className="px-3 py-4">
-                          <span className="inline-flex rounded-full bg-canvas px-3 py-1 font-bold text-muted">
-                            {lifecycleLabels[book.lifecycle_status] ??
-                              book.lifecycle_status}
-                          </span>
-                        </td>
-                        <td className="px-3 py-4">
-                          <div className="flex max-w-sm flex-wrap gap-2">
-                            {book.issues.map((issue) => (
-                              <span
-                                className="inline-flex rounded-full bg-warning-surface px-3 py-1 font-bold text-warning"
-                                key={issue}
-                              >
-                                {issueLabels[issue]}
-                              </span>
-                            ))}
-                          </div>
-                        </td>
-                        <td className="px-3 py-4">
-                          <div className="flex flex-wrap gap-x-3 gap-y-1">
-                            {book.issues.some(
-                              (issue) => issue !== "POSSIBLE_DUPLICATE",
-                            ) ? (
-                              <Link
-                                className="inline-flex min-h-10 items-center rounded-control px-2 font-extrabold text-primary underline focus-visible:outline-3 focus-visible:outline-primary"
-                                href={
-                                  "/admin/books/" +
-                                  encodeURIComponent(book.id) +
-                                  "/edit?returnTo=metadata-quality&issue=" +
-                                  encodeURIComponent(
-                                    book.issues.find(
-                                      (issue) => issue !== "POSSIBLE_DUPLICATE",
-                                    ) ?? book.issues[0],
-                                  )
-                                }
-                              >
-                                {book.issues.includes("MISSING_TITLE")
-                                  ? "Bổ sung metadata"
-                                  : "Sửa metadata"}
-                              </Link>
-                            ) : null}
-                            {book.issues.includes("POSSIBLE_DUPLICATE") ? (
-                              <Link
-                                className="inline-flex min-h-10 items-center rounded-control px-2 font-extrabold text-primary underline focus-visible:outline-3 focus-visible:outline-primary"
-                                href={
-                                  "/admin/books/" + encodeURIComponent(book.id)
-                                }
-                              >
-                                So sánh sách
-                              </Link>
-                            ) : null}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            <div className="mt-5 flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-sm text-muted">
-                Hiển thị {firstItem}–{lastItem} trên{" "}
-                {dashboard.total.toLocaleString("vi-VN")} kết quả
-              </p>
-              <div className="flex gap-2">
-                <button
-                  className="min-h-11 rounded-control border border-border px-4 font-bold text-ink hover:bg-canvas focus-visible:outline-3 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
-                  disabled={dashboard.offset === 0 || loading}
-                  onClick={() =>
-                    setOffset((current) => Math.max(0, current - limit))
-                  }
-                  type="button"
-                >
-                  Trước
-                </button>
-                <button
-                  className="min-h-11 rounded-control border border-border px-4 font-bold text-ink hover:bg-canvas focus-visible:outline-3 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
-                  disabled={
-                    dashboard.offset + dashboard.limit >= dashboard.total ||
-                    loading
-                  }
-                  onClick={() => setOffset((current) => current + limit)}
-                  type="button"
-                >
-                  Tiếp
-                </button>
-              </div>
-            </div>
-            <p className="mt-4 text-xs text-muted">
-              Lần kiểm tra dữ liệu:{" "}
-              {new Date(dashboard.summary.checked_at).toLocaleString("vi-VN")}.
-              Đây là cảnh báo metadata; không có thao tác sửa hoặc xóa sách tự
-              động.
+            <p
+              aria-live="polite"
+              className="shrink-0 text-xs font-bold tabular-nums text-muted"
+            >
+              {t("metadataQuality.resultsCount", {
+                total: formatNumber(dashboard.total),
+              })}
             </p>
-          </section>
-        </>
+          </div>
+
+          {dashboard.items.length === 0 ? (
+            <EmptyState
+              description={
+                hasFilters
+                  ? t("metadataQuality.emptySearchDesc")
+                  : t("metadataQuality.emptyOtherDesc")
+              }
+              title={
+                hasFilters
+                  ? t("metadataQuality.emptySearchTitle")
+                  : dashboard.summary.books_with_issues === 0
+                    ? t("metadataQuality.emptyOkTitle")
+                    : t("metadataQuality.emptyPageTitle")
+              }
+            />
+          ) : (
+            <>
+              <div
+                aria-label={t("metadataQuality.mobileListAria")}
+                className="grid gap-3 md:hidden"
+              >
+                {dashboard.items.map((book) => {
+                  const primaryIssue =
+                    book.issues.find(
+                      (issue) => issue !== "POSSIBLE_DUPLICATE",
+                    ) ?? book.issues[0];
+                  return (
+                    <article
+                      className="rounded-xl border border-border bg-surface-subtle/50 p-3.5"
+                      key={book.id}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="break-words text-sm font-extrabold text-ink">
+                            {book.title?.trim() ? (
+                              <span dir="auto">{book.title}</span>
+                            ) : (
+                              t("metadataQuality.missingTitleFallback")
+                            )}
+                          </h3>
+                          <p className="mt-0.5 text-xs text-muted">
+                            {t("metadataQuality.authorLabel", {
+                              author: book.author?.trim()
+                                ? book.author
+                                : t("metadataQuality.authorMissing"),
+                            })}{" "}
+                            ·{" "}
+                            <span className="tabular-nums">
+                              {book.min_grade == null || book.max_grade == null
+                                ? t("metadataQuality.gradeInvalidSummary")
+                                : t("metadataQuality.gradeRangeSummary", {
+                                    min: book.min_grade,
+                                    max: book.max_grade,
+                                  })}
+                            </span>
+                          </p>
+                        </div>
+                        <AdminStatusBadge
+                          label={t(
+                            `metadataQuality.lifecycleLabels.${book.lifecycle_status}`,
+                            undefined,
+                            book.lifecycle_status,
+                          )}
+                          status={book.lifecycle_status}
+                          tone={
+                            book.lifecycle_status === "ACTIVE"
+                              ? "success"
+                              : "neutral"
+                          }
+                        />
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {book.issues.map((issue) => (
+                          <AdminBadge key={issue} tone={getIssueTone(issue)}>
+                            {t(`metadataQuality.issueLabels.${issue}`)}
+                          </AdminBadge>
+                        ))}
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-2 border-t border-border/80 pt-3">
+                        {book.issues.some(
+                          (issue) => issue !== "POSSIBLE_DUPLICATE",
+                        ) ? (
+                          <ButtonLink
+                            href={
+                              "/admin/books/" +
+                              encodeURIComponent(book.id) +
+                              "/edit?returnTo=metadata-quality&issue=" +
+                              encodeURIComponent(primaryIssue)
+                            }
+                            size="admin"
+                            variant="secondary"
+                          >
+                            {book.issues.includes("MISSING_TITLE")
+                              ? t("metadataQuality.repairMetadata")
+                              : t("metadataQuality.editMetadata")}
+                          </ButtonLink>
+                        ) : null}
+                        {book.issues.includes("POSSIBLE_DUPLICATE") ? (
+                          <ButtonLink
+                            href={"/admin/books/" + encodeURIComponent(book.id)}
+                            size="admin"
+                            variant="outline"
+                          >
+                            {t("metadataQuality.compareBooks")}
+                          </ButtonLink>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <div className="hidden md:block">
+                <ResponsiveTable ariaLabel={t("metadataQuality.tableAria")}>
+                  <table className="w-full min-w-[780px] border-collapse text-start text-sm">
+                    <thead>
+                      <tr className="border-b border-border bg-surface-subtle text-xs font-bold uppercase tracking-wide text-muted">
+                        <th className="px-3.5 py-2.5" scope="col">
+                          {t("metadataQuality.columns.book")}
+                        </th>
+                        <th className="px-3.5 py-2.5" scope="col">
+                          {t("metadataQuality.columns.author")}
+                        </th>
+                        <th className="px-3.5 py-2.5" scope="col">
+                          {t("metadataQuality.columns.grades")}
+                        </th>
+                        <th className="px-3.5 py-2.5" scope="col">
+                          {t("metadataQuality.columns.status")}
+                        </th>
+                        <th className="px-3.5 py-2.5" scope="col">
+                          {t("metadataQuality.columns.issues")}
+                        </th>
+                        <th className="px-3.5 py-2.5 text-end" scope="col">
+                          {t("metadataQuality.columns.actions")}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dashboard.items.map((book) => {
+                        const primaryIssue =
+                          book.issues.find(
+                            (issue) => issue !== "POSSIBLE_DUPLICATE",
+                          ) ?? book.issues[0];
+                        return (
+                          <tr
+                            className="border-b border-border transition-colors last:border-0 hover:bg-surface-subtle/60"
+                            key={book.id}
+                          >
+                            <td className="px-3.5 py-3 font-bold text-ink">
+                              {book.title?.trim() ? (
+                                <span dir="auto">{book.title}</span>
+                              ) : (
+                                <span className="text-danger">
+                                  {t("metadataQuality.missingTitleFallback")}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3.5 py-3 text-muted">
+                              {book.author?.trim()
+                                ? book.author
+                                : t("metadataQuality.authorMissing")}
+                            </td>
+                            <td className="px-3.5 py-3 tabular-nums text-muted">
+                              {book.min_grade == null || book.max_grade == null
+                                ? t("metadataQuality.gradeInvalidShort")
+                                : t("metadataQuality.gradeRangeSummary", {
+                                    min: book.min_grade,
+                                    max: book.max_grade,
+                                  })}
+                            </td>
+                            <td className="px-3.5 py-3">
+                              <AdminStatusBadge
+                                label={t(
+                                  `metadataQuality.lifecycleLabels.${book.lifecycle_status}`,
+                                  undefined,
+                                  book.lifecycle_status,
+                                )}
+                                status={book.lifecycle_status}
+                                tone={
+                                  book.lifecycle_status === "ACTIVE"
+                                    ? "success"
+                                    : "neutral"
+                                }
+                              />
+                            </td>
+                            <td className="px-3.5 py-3">
+                              <div className="flex max-w-sm flex-wrap gap-1.5">
+                                {book.issues.map((issue) => (
+                                  <AdminBadge
+                                    key={issue}
+                                    tone={getIssueTone(issue)}
+                                  >
+                                    {t(`metadataQuality.issueLabels.${issue}`)}
+                                  </AdminBadge>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="px-3.5 py-3">
+                              <div className="flex flex-nowrap items-center justify-end gap-2">
+                                {book.issues.some(
+                                  (issue) => issue !== "POSSIBLE_DUPLICATE",
+                                ) ? (
+                                  <ButtonLink
+                                    className="whitespace-nowrap"
+                                    href={
+                                      "/admin/books/" +
+                                      encodeURIComponent(book.id) +
+                                      "/edit?returnTo=metadata-quality&issue=" +
+                                      encodeURIComponent(primaryIssue)
+                                    }
+                                    size="admin"
+                                    variant="secondary"
+                                  >
+                                    {book.issues.includes("MISSING_TITLE")
+                                      ? t("metadataQuality.repairMetadata")
+                                      : t("metadataQuality.editMetadata")}
+                                  </ButtonLink>
+                                ) : null}
+                                {book.issues.includes("POSSIBLE_DUPLICATE") ? (
+                                  <ButtonLink
+                                    className="whitespace-nowrap"
+                                    href={
+                                      "/admin/books/" +
+                                      encodeURIComponent(book.id)
+                                    }
+                                    size="admin"
+                                    variant="outline"
+                                  >
+                                    {t("metadataQuality.compareBooks")}
+                                  </ButtonLink>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </ResponsiveTable>
+              </div>
+            </>
+          )}
+
+          <PaginationBar
+            ariaLabel={t("metadataQuality.paginationAria")}
+            className="mt-4"
+            compact
+            disabled={loading}
+            itemLabel={t("metadataQuality.itemLabel")}
+            onPageChange={(nextPage) => setOffset((nextPage - 1) * limit)}
+            page={currentPage}
+            pageSize={dashboard.limit}
+            showSummaryWhenSinglePage
+            total={dashboard.total}
+          />
+          <p className="mt-3 text-xs text-muted">
+            {t("metadataQuality.checkedAtLabel", {
+              time: formatDateTime(dashboard.summary.checked_at),
+            })}{" "}
+            {t("metadataQuality.footerNote")}
+          </p>
+        </section>
       ) : null}
-    </>
+    </div>
   );
 }

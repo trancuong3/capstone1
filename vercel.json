@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "vercel_api.py": {
+      "excludeFiles": "{frontend/**,android/**,docs/**,.agent-library/**,.agents/**,.codex/**,.github/**,backend/test_*.py,backend/tests/**,tests/**}"
+    }
+  }
+}

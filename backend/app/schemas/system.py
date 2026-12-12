@@ -9,6 +9,8 @@ class ProgressReportBase(BaseModel):
     PeriodEnd: date
     Summary: Dict[str, Any]
 
+# Hợp đồng yêu cầu tạo báo cáo theo kỳ. Backend tính số liệu từ phiên đã lưu của hồ sơ được chỉ
+# định.
 class ProgressReportCreate(ProgressReportBase):
     ChildId: UUID
 
@@ -54,6 +56,22 @@ class AuditLogResponse(AuditLogBase):
     model_config = ConfigDict(from_attributes=True)
 
 
+class DifficultWordSourceRead(BaseModel):
+    book_id: UUID | None = None
+    book_title: str | None = None
+    book_author: str | None = None
+    min_grade: int | None = None
+    max_grade: int | None = None
+    book_cover_url: str | None = None
+    session_id: UUID | None = None
+    page_id: UUID | None = None
+    page_revision_id: UUID | None = None
+    page_number: int | None = None
+    word_id: UUID | None = None
+    context_phrase: str | None = None
+    last_seen_at: datetime
+
+
 class DifficultWordRead(BaseModel):
     normalized_word: str
     display_text: str
@@ -65,6 +83,28 @@ class DifficultWordRead(BaseModel):
     session_count: int = Field(ge=0)
     last_seen_at: datetime
     evidence_word_ids: list[UUID]
+    mispronunciation_count: int = Field(default=0, ge=0)
+    encounter_count: int = Field(default=0, ge=0)
+    practice_status: Literal[
+        "NOT_PRACTICED",
+        "IN_PROGRESS",
+        "NEEDS_MORE_PRACTICE",
+        "COMPLETED",
+    ] = "NOT_PRACTICED"
+    practice_attempts_count: int = Field(default=0, ge=0)
+    practice_correct_count: int = Field(default=0, ge=0)
+    practice_incorrect_count: int = Field(default=0, ge=0)
+    practice_uncertain_count: int = Field(default=0, ge=0)
+    consecutive_correct_count: int = Field(default=0, ge=0)
+    last_practiced_at: datetime | None = None
+    last_practice_status: Literal[
+        "CORRECT",
+        "INCORRECT",
+        "UNCERTAIN",
+        "NO_CLEAR_AUDIO",
+        "ENGINE_ERROR",
+    ] | None = None
+    sources: list[DifficultWordSourceRead] = Field(default_factory=list)
 
 
 class ProgressPeriodRead(BaseModel):
@@ -88,6 +128,7 @@ class ProgressTrendRead(BaseModel):
     comprehension_accuracy: float | None
 
 
+# Biểu diễn chỉ số hợp lệ trong snapshot. Giá trị null giữ nguyên ý nghĩa chưa có dữ liệu.
 class SavedProgressPeriodRead(BaseModel):
     completed_sessions: int | None = Field(default=None, ge=0, strict=True)
     reading_duration_ms: int | None = Field(default=None, ge=0, strict=True)
@@ -105,6 +146,7 @@ class ProgressLegacyRead(BaseModel):
     total_books: int | None = Field(default=None, ge=0, strict=True)
 
 
+# Định danh kỳ báo cáo bằng hồ sơ bé và hai ngày biên để giao diện chọn đúng bản lưu.
 class ProgressPeriodOptionRead(BaseModel):
     id: UUID
     child_id: UUID
@@ -118,7 +160,19 @@ class ProgressPeriodsRead(BaseModel):
     next_cursor: str | None
 
 
+from app.schemas.reading import ReadingAssessmentMetrics
+
+
+class AssessmentCoverage(BaseModel):
+    assessed_sessions: int = Field(ge=0)
+    total_sessions: int = Field(ge=0)
+
+
+# Gom chỉ số của kỳ, so sánh kỳ trước và mức đầy đủ dữ liệu để giao diện chọn cách hiển thị.
 class ProgressRead(SavedProgressPeriodRead, ProgressPeriodOptionRead):
+    # Derived read-only from finalized session evidence within this saved period.
+    assessment: ReadingAssessmentMetrics | None = None
+    assessment_coverage: AssessmentCoverage | None = None
     difficult_words: list[DifficultWordRead] | None
     previous_period: ProgressPeriodRead | None
     trend_deltas: ProgressTrendRead | None
@@ -147,15 +201,93 @@ class AdminAuditPageRead(BaseModel):
     next_cursor: str | None
 
 
+OperationalState = Literal[
+    "Healthy",
+    "Degraded",
+    "Offline",
+    "Queued",
+    "Quota exhausted",
+    "Unsupported",
+    "Unknown",
+    "Standby",
+    "Scheduled",
+    "Local only",
+]
+
+HealthDetailStatus = Literal[
+    "installed",
+    "initialized",
+    "loaded",
+    "healthy",
+    "failed",
+    "unknown",
+    "disabled",
+    "standby",
+    "cached",
+    "client_side",
+    "cloud_ready",
+    "scheduled",
+    "remote_delegated",
+    "local_only",
+]
+
+HealthServiceGroup = Literal["core", "voice", "ocr", "workers"]
+
+HealthExecutionMode = Literal[
+    "always_on",
+    "in_process",
+    "on_demand",
+    "cron_scheduled",
+    "remote_worker",
+    "remote_delegated",
+    "precomputed_cache",
+    "browser_wasm",
+    "cloud_ai",
+    "local_only",
+    "disabled_opt_in",
+]
+
+HealthCriticality = Literal["core", "important", "optional"]
+
+
+class AdminAudioCacheSummaryRead(BaseModel):
+    entry_count: int = Field(ge=0)
+    storage_used_bytes: int = Field(ge=0)
+    storage_quota_bytes: int = Field(ge=0)
+    daily_egress_bytes: int = Field(ge=0)
+    daily_egress_limit_bytes: int = Field(ge=0)
+    cache_hit_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    quota_exhausted: bool = False
+
+
 class AdminHealthItemRead(BaseModel):
     id: str
     label: str
     status: Literal["HEALTHY", "DEGRADED", "UNAVAILABLE"]
+    operational_state: OperationalState | None = None
     checked_at: datetime
     safe_message: str
+    detail_status: HealthDetailStatus | None = None
+    last_success_at: datetime | None = None
+    oldest_pending_job_age_seconds: float | None = None
+    queue_depth: int | None = None
+    last_error: str | None = None
+    service_group: HealthServiceGroup | None = None
+    execution_mode: HealthExecutionMode | None = None
+    criticality: HealthCriticality | None = None
+    action_hint: str | None = None
+    can_wake: bool = False
 
 
 class AdminHealthRead(BaseModel):
     overall_status: Literal["HEALTHY", "DEGRADED", "UNAVAILABLE"]
     checked_at: datetime
     services: list[AdminHealthItemRead]
+    audio_cache: AdminAudioCacheSummaryRead | None = None
+    audio_cache_error: str | None = None
+
+
+class AdminOcrWorkerWakeupResponse(BaseModel):
+    status: Literal["woken", "unconfigured", "failed"]
+    woken: bool
+    detail: str

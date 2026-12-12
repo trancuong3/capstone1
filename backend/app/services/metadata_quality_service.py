@@ -19,6 +19,7 @@ class MetadataQualityService:
     def __init__(self, repository: MetadataQualityRepository):
         self.repository = repository
 
+    # Kiểm quyền quản trị rồi ghép thống kê toàn kho và các sách có vấn đề theo bộ lọc hiện tại.
     async def dashboard(
         self,
         actor_id: UUID,

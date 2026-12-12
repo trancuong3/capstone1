@@ -1,79 +1,123 @@
 "use client";
 
 import {
-  ArrowDown,
+  ArrowUpRight,
   BarChart3,
-  BookOpenText,
   Camera,
   History,
+  Music2,
   Plus,
   RefreshCw,
   UsersRound,
+  Volume2,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
+import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
+import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import { ChildProfileCard } from "@/components/children/child-profile-card";
-import { Button, ButtonLink } from "@/components/common/button";
-import { Card } from "@/components/common/card";
-import { EmptyState } from "@/components/common/empty-state";
+import { Button } from "@/components/common/button";
+import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
+import { MobileDashboard } from "@/components/dashboard/mobile-dashboard";
+import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { useAppStore } from "@/components/providers/app-store-provider";
-import { useChildService } from "@/hooks/use-child-service";
+import { useI18n } from "@/hooks/use-i18n";
 import { useProfileService } from "@/hooks/use-profile-service";
+import {
+  DEFAULT_USER_CACHE_TTL_MS,
+  invalidateUserCacheKey,
+  PERSISTENT_USER_CACHE_MAX_STALE_MS,
+  readUserCacheWithStale,
+  sanitizeChildProfileForCache,
+  sanitizeDashboardSummaryForCache,
+  writeUserCache,
+} from "@/lib/cache/user-query-cache";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import type { ChildProfileDTO } from "@/types/child";
-import type { ParentProfileDTO } from "@/types/profile";
+import type {
+  DashboardLatestSessionDTO,
+  DashboardSummaryDTO,
+} from "@/types/profile";
+import { ParentVoiceSettings } from "./parent-voice-settings";
+import { FamilyReadingDesk } from "./family-reading-desk";
+
+const DASHBOARD_CHILDREN_PAGE_SIZE = 4;
+
+function getChildVoiceUpdatedAt(child: ChildProfileDTO | undefined): number {
+  const settings = child?.settings;
+  if (!settings || typeof settings !== "object") return 0;
+  const vp = (settings as Record<string, unknown>).voice_preferences;
+  if (!vp || typeof vp !== "object") return 0;
+  const ts = (vp as Record<string, unknown>).updated_at;
+  return typeof ts === "number" && Number.isFinite(ts) && ts > 0
+    ? Math.floor(ts)
+    : 0;
+}
+
+function preferFresherChildVoice(
+  incoming: ChildProfileDTO,
+  existing: ChildProfileDTO | undefined,
+): ChildProfileDTO {
+  if (!existing || existing.id !== incoming.id) return incoming;
+  const existingTs = getChildVoiceUpdatedAt(existing);
+  const incomingTs = getChildVoiceUpdatedAt(incoming);
+  if (existingTs > incomingTs) {
+    return {
+      ...incoming,
+      settings: {
+        ...(incoming.settings ?? {}),
+        voice_preferences: (existing.settings as Record<string, unknown>)
+          ?.voice_preferences,
+      },
+    };
+  }
+  return incoming;
+}
 
 type DashboardState =
   | { status: "loading" }
   | {
       status: "ready";
       children: ChildProfileDTO[];
-      profile: ParentProfileDTO;
+      latestSessionsByChild: Record<string, DashboardLatestSessionDTO | null>;
+      summarySource: "dashboard-summary" | "fallback";
     }
   | { status: "error" };
 
-function DashboardLoadingState() {
-  return (
-    <section
-      aria-busy="true"
-      aria-label="Đang tải tổng quan"
-      className="mx-auto flex w-full max-w-[1120px] flex-col gap-6"
-    >
-      <span className="sr-only" role="status">
-        Đang tải…
-      </span>
-      <Card>
-        <Skeleton className="h-10 w-3/5" />
-        <Skeleton className="h-7 w-4/5" />
-      </Card>
-      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-        {[0, 1].map((item) => (
-          <Skeleton className="h-[280px] w-full rounded-card" key={item} />
-        ))}
-      </div>
-    </section>
-  );
-}
-
 export function DashboardScreen() {
+  const { t } = useI18n();
+  const isMobile = useIsMobileViewport();
   const { push, replace } = useRouter();
   const searchParams = useSearchParams();
-  const childService = useChildService();
   const profileService = useProfileService();
+  const authRuntime = useContext(AuthRuntimeContext);
+  const userId =
+    authRuntime?.session?.user?.id ?? authRuntime?.initialUserId ?? null;
+
   const {
     selectedChildId,
     selectChild,
     clearSelectedChild,
     setValidatedSelectedChild,
   } = useAppStore();
+
   const [requestKey, setRequestKey] = useState(0);
   const [state, setState] = useState<DashboardState>({ status: "loading" });
+  const [childPageState, setChildPageState] = useState<{
+    forSelectedId: string | null;
+    page: number;
+  }>({ forSelectedId: null, page: 1 });
   const [selectionPrompt, setSelectionPrompt] = useState(false);
   const selectionSectionRef = useRef<HTMLElement | null>(null);
   const focusRequestHandledRef = useRef(false);
+  const hasReadyDataRef = useRef(state.status === "ready");
+  const latestChildrenRef = useRef<ChildProfileDTO[]>(
+    state.status === "ready" ? state.children : [],
+  );
   const selectionReason = searchParams.get("reason");
   const routeSelectionPrompt =
     searchParams.get("focus") === "child-selection" &&
@@ -86,20 +130,74 @@ export function DashboardScreen() {
     routeSelectionPrompt && selectionReason === "invalid";
 
   useEffect(() => {
+    hasReadyDataRef.current = state.status === "ready";
+    if (state.status === "ready") {
+      latestChildrenRef.current = state.children;
+    }
+  }, [state]);
+
+  useEffect(() => {
     let isActive = true;
 
     async function loadDashboard() {
-      setState({ status: "loading" });
+      const cached = readUserCacheWithStale<DashboardSummaryDTO>(
+        userId,
+        "dashboard-summary",
+        DEFAULT_USER_CACHE_TTL_MS,
+        PERSISTENT_USER_CACHE_MAX_STALE_MS,
+      )?.data;
+
+      if (cached && isActive) {
+        latestChildrenRef.current = cached.children;
+        setState({
+          status: "ready",
+          children: cached.children,
+          latestSessionsByChild: cached.latest_sessions_by_child,
+          summarySource: cached.source,
+        });
+      } else if (!hasReadyDataRef.current) {
+        setState({ status: "loading" });
+      }
 
       try {
-        const [profile, children] = await Promise.all([
-          profileService.get(),
-          childService.list(),
-        ]);
+        const summary = await profileService.getDashboardSummary();
+        if (!isActive) return;
 
-        if (isActive) setState({ status: "ready", children, profile });
+        const mergedChildren = summary.children.map((item) =>
+          preferFresherChildVoice(
+            item,
+            latestChildrenRef.current.find((prev) => prev.id === item.id),
+          ),
+        );
+        const mergedSummary: DashboardSummaryDTO = {
+          ...summary,
+          children: mergedChildren,
+        };
+
+        const cacheOwnerId = userId ?? mergedSummary.profile?.id ?? null;
+        if (cacheOwnerId) {
+          const cacheableSummary =
+            sanitizeDashboardSummaryForCache(mergedSummary);
+          writeUserCache(cacheOwnerId, "dashboard-summary", cacheableSummary, {
+            persist: "session",
+          });
+          writeUserCache(cacheOwnerId, "children", cacheableSummary.children, {
+            persist: "session",
+          });
+        }
+
+        latestChildrenRef.current = mergedChildren;
+        setState({
+          status: "ready",
+          children: mergedChildren,
+          latestSessionsByChild: mergedSummary.latest_sessions_by_child,
+          summarySource: mergedSummary.source,
+        });
       } catch {
-        if (isActive) setState({ status: "error" });
+        if (!isActive) return;
+        if (!cached && !hasReadyDataRef.current) {
+          setState({ status: "error" });
+        }
       }
     }
 
@@ -107,7 +205,7 @@ export function DashboardScreen() {
     return () => {
       isActive = false;
     };
-  }, [childService, profileService, requestKey]);
+  }, [profileService, requestKey, userId]);
 
   useEffect(() => {
     if (state.status !== "ready" || !selectedChildId) return;
@@ -120,6 +218,7 @@ export function DashboardScreen() {
       return;
     }
     setValidatedSelectedChild(child);
+    hydrateTeacherVoiceFromChildProfile(child);
   }, [
     clearSelectedChild,
     replace,
@@ -160,7 +259,7 @@ export function DashboardScreen() {
   }, [focusSelectionSection, searchParams, selectedChildId, state.status]);
 
   const handleReadingAction = useCallback(
-    (destination: "/books" | "/book-scanner") => {
+    (destination: "/books" | "/book-scanner" | "/entertainment") => {
       if (!selectedChildId) {
         setSelectionPrompt(true);
         focusSelectionSection();
@@ -171,222 +270,367 @@ export function DashboardScreen() {
     [focusSelectionSection, push, selectedChildId],
   );
 
-  if (state.status === "loading") return <DashboardLoadingState />;
+  const handleChildSettingsUpdated = useCallback(
+    (updatedChild: ChildProfileDTO) => {
+      const existing = latestChildrenRef.current.find(
+        (item) => item.id === updatedChild.id,
+      );
+      const mergedChild = preferFresherChildVoice(updatedChild, existing);
+      const nextChildren = latestChildrenRef.current.some(
+        (item) => item.id === mergedChild.id,
+      )
+        ? latestChildrenRef.current.map((item) =>
+            item.id === mergedChild.id ? mergedChild : item,
+          )
+        : latestChildrenRef.current;
+      latestChildrenRef.current = nextChildren;
+
+      const cacheOwnerId = userId ?? mergedChild.parent_id ?? null;
+      if (cacheOwnerId && nextChildren.length > 0) {
+        writeUserCache(
+          cacheOwnerId,
+          "children",
+          nextChildren.map((child) => sanitizeChildProfileForCache(child)),
+          { persist: "session" },
+        );
+        const cachedSummary = readUserCacheWithStale<DashboardSummaryDTO>(
+          cacheOwnerId,
+          "dashboard-summary",
+          DEFAULT_USER_CACHE_TTL_MS,
+          PERSISTENT_USER_CACHE_MAX_STALE_MS,
+        )?.data;
+        if (cachedSummary) {
+          const updatedSummary = sanitizeDashboardSummaryForCache({
+            ...cachedSummary,
+            profile: cachedSummary.profile
+              ? {
+                  ...cachedSummary.profile,
+                  children: cachedSummary.profile.children.map((item) =>
+                    item.id === mergedChild.id ? mergedChild : item,
+                  ),
+                }
+              : null,
+            children: nextChildren,
+          });
+          writeUserCache(cacheOwnerId, "dashboard-summary", updatedSummary, {
+            persist: "session",
+          });
+        } else {
+          invalidateUserCacheKey(cacheOwnerId, "dashboard-summary");
+        }
+      }
+
+      setState((prev) => {
+        if (prev.status !== "ready") return prev;
+        return {
+          ...prev,
+          children: prev.children.map((item) =>
+            item.id === mergedChild.id
+              ? preferFresherChildVoice(mergedChild, item)
+              : item,
+          ),
+        };
+      });
+      setValidatedSelectedChild(mergedChild);
+    },
+    [setValidatedSelectedChild, userId],
+  );
 
   if (state.status === "error") {
     return (
-      <section className="mx-auto flex w-full max-w-[960px] flex-col gap-4">
-        <StatusMessage title="Chưa tải được tổng quan" tone="error">
-          Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.
+      <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-7">
+        <StatusMessage
+          title={t("parent.dashboard.loadErrorTitle")}
+          tone="error"
+        >
+          {t("auth.errors.generic")}
         </StatusMessage>
         <Button
-          className="sm:w-auto sm:self-start sm:px-8"
+          className="w-full px-4 py-2.5 sm:w-auto sm:self-start sm:px-8"
           onClick={() => setRequestKey((key) => key + 1)}
           variant="secondary"
         >
           <RefreshCw aria-hidden="true" className="size-5" />
-          Thử lại
+          {t("common.actions.retry")}
         </Button>
       </section>
     );
   }
 
-  const parentName = state.profile.display_name?.trim() || "ba mẹ";
-  const selectedChild = state.children.find(
-    (child) => child.id === selectedChildId,
+  const isLoading = state.status === "loading";
+  const children = state.status === "ready" ? state.children : [];
+  const selectedChildIndex = selectedChildId
+    ? children.findIndex((child) => child.id === selectedChildId)
+    : -1;
+  const selectedChild =
+    selectedChildIndex >= 0 ? children[selectedChildIndex] : undefined;
+  const pageSyncKey = selectedChild?.id ?? null;
+  const defaultChildrenPage =
+    selectedChildIndex >= 0
+      ? Math.floor(selectedChildIndex / DASHBOARD_CHILDREN_PAGE_SIZE) + 1
+      : 1;
+  const childrenTotalPages = Math.max(
+    1,
+    Math.ceil(children.length / DASHBOARD_CHILDREN_PAGE_SIZE),
   );
+  const rawChildrenPage =
+    childPageState.forSelectedId === pageSyncKey
+      ? childPageState.page
+      : defaultChildrenPage;
+  const safeChildrenPage = Math.min(
+    Math.max(1, rawChildrenPage),
+    childrenTotalPages,
+  );
+  const visibleChildren = children.slice(
+    (safeChildrenPage - 1) * DASHBOARD_CHILDREN_PAGE_SIZE,
+    safeChildrenPage * DASHBOARD_CHILDREN_PAGE_SIZE,
+  );
+  const latestSessionForSelected =
+    state.status === "ready" && selectedChild
+      ? (state.latestSessionsByChild[selectedChild.id] ?? null)
+      : null;
+  const summarySource =
+    state.status === "ready" ? state.summarySource : undefined;
+
+  const handleSelectChild = (child: ChildProfileDTO) => {
+    selectChild(child.id);
+    setValidatedSelectedChild(child);
+    hydrateTeacherVoiceFromChildProfile(child, { force: true });
+    setSelectionPrompt(false);
+    if (searchParams.toString()) replace("/dashboard");
+  };
+
+  if (isMobile) {
+    return (
+      <MobileDashboard
+        profiles={children}
+        selectedChild={selectedChild}
+        latestSessionForSelected={latestSessionForSelected}
+        summarySource={summarySource}
+        isLoading={isLoading}
+        selectionRequired={selectionRequired}
+        invalidSelection={invalidSelection}
+        selectionSectionRef={selectionSectionRef}
+        onSelectChild={handleSelectChild}
+        onChildSettingsUpdated={handleChildSettingsUpdated}
+        onReadingAction={handleReadingAction}
+      />
+    );
+  }
 
   return (
-    <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-6 sm:gap-8">
-      <Card className="mx-auto max-w-[744px] items-start text-left sm:flex-row sm:items-center sm:p-6">
-        <div className="hidden size-24 shrink-0 items-center justify-center rounded-card bg-sky text-primary sm:flex">
-          <BookOpenText aria-hidden="true" className="size-12" />
-        </div>
-        <div className="max-w-[720px]">
-          <p className="hidden text-label font-bold text-primary sm:block">
-            TỔNG QUAN
-          </p>
-          <h1 className="text-heading font-extrabold text-ink">
-            <span className="sm:hidden">Hôm nay mình cùng đọc nhé!</span>
-            <span className="hidden sm:inline">
-              Chào {parentName}, hôm nay mình đọc gì cùng bé?
-            </span>
-          </h1>
-          <p className="mt-3 text-body text-muted">
-            <span className="sm:hidden">Ba mẹ chọn hồ sơ của bé.</span>
-            <span className="hidden sm:inline">
-              Chọn một hồ sơ để tiếp tục hành trình đọc sách của gia đình.
-            </span>
-          </p>
-        </div>
-      </Card>
-
-      {state.children.length === 0 ? (
-        <EmptyState
-          action={
-            <ButtonLink className="max-w-80" href="/children/new">
-              <Plus aria-hidden="true" className="size-5" />
-              Tạo hồ sơ đầu tiên
-            </ButtonLink>
-          }
-          description="Tạo hồ sơ đầu tiên để bé bắt đầu đọc sách nhé."
-          icon={
-            <UsersRound aria-hidden="true" className="size-10 text-primary" />
-          }
-          title="Gia đình mình chưa có hồ sơ bé"
+    <section className="family-dashboard">
+      <header className="family-title">
+        <h1 className="book-title">{t("parent.dashboard.familyTitle")}</h1>
+        <Link href="/children" className="family-inline-link min-h-12">
+          <UsersRound aria-hidden="true" size={17} />{" "}
+          {t("parent.dashboard.manageProfiles")}
+        </Link>
+      </header>
+      <div className="family-spread">
+        <FamilyReadingDesk
+          key={selectedChild?.id ?? "family"}
+          child={selectedChild}
+          hasProfiles={children.length > 0}
+          isLoadingProfiles={isLoading}
+          latestSession={latestSessionForSelected}
+          summarySource={summarySource}
+          onChooseBook={() => handleReadingAction("/books")}
         />
-      ) : (
-        <div className="flex flex-col gap-7">
-          <section
-            aria-labelledby="child-selection-title"
-            className={
-              "mx-auto flex w-full max-w-[744px] scroll-mt-8 flex-col gap-4 rounded-card p-2 transition-shadow focus:outline-none " +
-              (selectionRequired
-                ? "ring-4 ring-warning motion-safe:animate-pulse"
-                : "")
-            }
-            id="child-selection"
-            ref={selectionSectionRef}
-            tabIndex={-1}
-          >
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h2
-                  className="text-2xl font-extrabold leading-[1.4] text-ink"
-                  id="child-selection-title"
-                >
-                  Chọn hồ sơ trẻ
-                </h2>
-                <p className="text-body text-muted">
-                  Chỉ hiển thị hồ sơ thuộc tài khoản hiện tại.
-                </p>
-              </div>
-              <Link
-                className="inline-flex min-h-11 w-fit items-center rounded-md px-1 text-label font-bold text-primary underline-offset-4 hover:underline focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary"
-                href="/children"
-              >
-                Quản lý hồ sơ
-              </Link>
-            </div>
-
-            {selectionRequired ? (
-              <div
-                aria-live="polite"
-                className="flex items-start gap-3 rounded-card border border-warning bg-warning-surface p-4"
-              >
-                <ArrowDown
-                  aria-hidden="true"
-                  className="mt-1 size-5 shrink-0 text-warning"
-                />
-                <div>
-                  <p className="font-extrabold text-warning-ink">
-                    {invalidSelection
-                      ? "Hồ sơ đã thay đổi hoặc không còn khả dụng. Vui lòng chọn lại hồ sơ trẻ."
-                      : "Vui lòng chọn hồ sơ trẻ trước khi bắt đầu đọc sách."}
-                  </p>
-                  <p className="mt-1 text-sm text-ink">
-                    Chạm vào hồ sơ của bé bên dưới để chọn người sẽ đọc.
-                  </p>
-                </div>
-              </div>
-            ) : null}
-
-            <div className="grid w-full gap-6 sm:grid-cols-2">
-              {state.children.map((child) => (
-                <ChildProfileCard
-                  child={child}
-                  key={child.id}
-                  onSelect={() => {
-                    selectChild(child.id);
-                    setSelectionPrompt(false);
-                    replace("/dashboard");
-                  }}
-                  selected={selectedChildId === child.id}
-                />
-              ))}
-            </div>
-
-            <ButtonLink
-              className="sm:max-w-72"
-              href="/children/new"
-              variant="secondary"
+        <section
+          id="child-selection"
+          ref={selectionSectionRef}
+          tabIndex={-1}
+          aria-labelledby="child-selection-title"
+          aria-busy={isLoading ? "true" : undefined}
+          className={
+            "family-profiles order-1 md:order-2" +
+            (selectionRequired ? " family-profiles-prompt" : "")
+          }
+        >
+          <h2 id="child-selection-title">
+            {t("parent.dashboard.selectChildHeading")}
+          </h2>
+          {selectionRequired && children.length > 0 ? (
+            <p role="status" className="family-selection-notice">
+              {invalidSelection
+                ? t("parent.dashboard.invalidSelectionNotice")
+                : t("parent.dashboard.missingSelectionNotice")}
+            </p>
+          ) : null}
+          {isLoading ? (
+            <div
+              className="family-profile-list"
+              aria-label={t("parent.dashboard.loadingChildrenAria")}
             >
-              <Plus aria-hidden="true" className="size-5" />
-              Tạo hồ sơ bé
-            </ButtonLink>
-          </section>
+              <span className="sr-only" role="status">
+                {t("common.states.loading")}
+              </span>
+              <Skeleton className="h-[68px] w-full rounded-control" />
+              <Skeleton className="h-[68px] w-full rounded-control" />
+            </div>
+          ) : children.length ? (
+            <>
+              <div className="family-profile-list">
+                {visibleChildren.map((child) => (
+                  <ChildProfileCard
+                    key={child.id}
+                    child={child}
+                    selected={selectedChild?.id === child.id}
+                    onSelect={() => {
+                      handleSelectChild(child);
+                      setChildPageState({
+                        forSelectedId: child.id,
+                        page: safeChildrenPage,
+                      });
+                    }}
+                  />
+                ))}
+              </div>
+              <PaginationBar
+                compact
+                itemLabel={t("parent.dashboard.childProfilesTitle")}
+                onPageChange={(nextPage) =>
+                  setChildPageState({
+                    forSelectedId: pageSyncKey,
+                    page: nextPage,
+                  })
+                }
+                page={safeChildrenPage}
+                pageSize={DASHBOARD_CHILDREN_PAGE_SIZE}
+                total={children.length}
+              />
+              <Link
+                href="/children/new"
+                className="family-inline-link min-h-12"
+              >
+                <Plus aria-hidden="true" size={17} />{" "}
+                {t("parent.dashboard.createChildLink")}
+              </Link>
+            </>
+          ) : (
+            <p className="text-body text-muted">
+              {t("parent.dashboard.emptyChildrenDescription")}
+            </p>
+          )}
+        </section>
+      </div>
+
+      {!isLoading && selectedChild ? (
+        <div className="mt-5">
+          <FiveMinuteTrainCtaCard
+            childAlias={selectedChild.alias}
+            childId={selectedChild.id}
+            sourceSurface="dashboard"
+          />
+        </div>
+      ) : null}
+
+      <ParentVoiceSettings
+        selectedChild={selectedChild ?? null}
+        onChildSettingsUpdated={handleChildSettingsUpdated}
+      />
+
+      {!isLoading && children.length > 0 ? (
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-2.5 md:hidden">
+            <Link
+              className="flex min-h-12 items-center gap-2 rounded-card border border-border bg-white px-3 py-3 text-sm font-bold text-ink shadow-xs transition-colors hover:bg-sky/40 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              href={
+                selectedChild
+                  ? `/reports?childId=${encodeURIComponent(selectedChild.id)}`
+                  : "/reports"
+              }
+            >
+              <BarChart3
+                aria-hidden="true"
+                className="size-5 shrink-0 text-primary"
+              />
+              <span className="truncate">
+                {t("parent.dashboard.recentProgressLink")}
+              </span>
+            </Link>
+            <Link
+              className="flex min-h-12 items-center gap-2 rounded-card border border-border bg-white px-3 py-3 text-sm font-bold text-ink shadow-xs transition-colors hover:bg-warning-surface/50 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              href={
+                selectedChild
+                  ? `/reports/difficult-words?childId=${encodeURIComponent(selectedChild.id)}`
+                  : "/reports/difficult-words"
+              }
+            >
+              <Volume2
+                aria-hidden="true"
+                className="size-5 shrink-0 text-warning"
+              />
+              <span className="truncate">
+                {t("parent.dashboard.difficultWordsLink")}
+              </span>
+            </Link>
+          </div>
 
           <section
             aria-labelledby="reading-actions-title"
-            className="mx-auto flex w-full max-w-[744px] flex-col gap-4 rounded-card border border-line bg-cream p-4 sm:p-6"
+            className="family-tools"
           >
-            <div>
-              <h2
-                className="text-2xl font-extrabold leading-[1.4] text-ink"
-                id="reading-actions-title"
-              >
-                Hoạt động đọc sách
+            <div className="family-tools-heading">
+              <h2 id="reading-actions-title">
+                {t("parent.dashboard.readingActionsTitle")}
               </h2>
-              {selectedChild ? (
-                <>
-                  <p className="mt-1 text-body font-bold text-primary">
-                    Đang chọn: {selectedChild.alias} – Lớp {selectedChild.grade}
-                  </p>
-                  <p className="mt-2 text-body text-muted">
-                    Bạn muốn cho bé bắt đầu bằng cách nào?
-                  </p>
-                </>
-              ) : (
-                <p className="mt-2 text-body text-muted">
-                  Chọn hồ sơ trẻ trước khi mở sách hoặc quét trang sách.
-                </p>
-              )}
+              <Link
+                href={
+                  selectedChild
+                    ? `/sessions?childId=${encodeURIComponent(selectedChild.id)}`
+                    : "/sessions"
+                }
+                className="family-inline-link min-h-12"
+              >
+                <History aria-hidden="true" size={16} />{" "}
+                {t("parent.dashboard.readingHistoryLink")}
+              </Link>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Button
-                className="w-full"
+            <div className="family-tool-list">
+              <button
+                type="button"
+                aria-label={t("parent.dashboard.scanBookTitle")}
                 onClick={() => handleReadingAction("/book-scanner")}
               >
-                <Camera aria-hidden="true" className="size-5" />
-                Quét sách
-              </Button>
-              <Button
-                className="w-full"
-                onClick={() => handleReadingAction("/books")}
-                variant="secondary"
+                <Camera aria-hidden="true" />
+                <span className="min-w-0">
+                  <strong>{t("parent.dashboard.scanBookTitle")}</strong>
+                  <small>{t("parent.dashboard.scanBookDesc")}</small>
+                </span>
+                <ArrowUpRight aria-hidden="true" className="viread-rtl-flip" />
+              </button>
+              <button
+                type="button"
+                aria-label={t("parent.dashboard.entertainmentTitle")}
+                onClick={() => handleReadingAction("/entertainment")}
               >
-                <BookOpenText aria-hidden="true" className="size-5" />
-                Chọn sách
-              </Button>
+                <Music2 aria-hidden="true" />
+                <span className="min-w-0">
+                  <strong>{t("parent.dashboard.entertainmentTitle")}</strong>
+                  <small>{t("parent.dashboard.entertainmentDesc")}</small>
+                </span>
+                <ArrowUpRight aria-hidden="true" className="viread-rtl-flip" />
+              </button>
+              <Link
+                href={
+                  selectedChild
+                    ? `/reports?childId=${encodeURIComponent(selectedChild.id)}`
+                    : "/reports"
+                }
+              >
+                <BarChart3 aria-hidden="true" />
+                <span className="min-w-0">
+                  <strong>{t("parent.dashboard.progressTitle")}</strong>
+                  <small>{t("parent.dashboard.progressDesc")}</small>
+                </span>
+                <ArrowUpRight aria-hidden="true" className="viread-rtl-flip" />
+              </Link>
             </div>
           </section>
-
-          <div className="mx-auto grid w-full max-w-[744px] gap-3 sm:grid-cols-2">
-            <ButtonLink
-              href={
-                selectedChildId
-                  ? `/reports?childId=${encodeURIComponent(selectedChildId)}`
-                  : "/reports"
-              }
-              variant="secondary"
-            >
-              <BarChart3 aria-hidden="true" className="size-5" />
-              Xem tiến bộ
-            </ButtonLink>
-            <ButtonLink
-              href={
-                selectedChildId
-                  ? `/sessions?childId=${encodeURIComponent(selectedChildId)}`
-                  : "/sessions"
-              }
-              variant="secondary"
-            >
-              <History aria-hidden="true" className="size-5" />
-              Lịch sử đọc
-            </ButtonLink>
-          </div>
-        </div>
-      )}
+        </>
+      ) : null}
     </section>
   );
 }

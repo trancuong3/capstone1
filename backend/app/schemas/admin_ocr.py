@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+import unicodedata
+from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from uuid import UUID
 
@@ -70,7 +72,75 @@ class AdminOcrCreateDraftRequest(BaseModel):
     expected_source_revision_id: UUID
 
 
+class AdminOcrProofreadSuggestionInput(BaseModel):
+    word_index: int = Field(ge=0)
+    original: str = Field(min_length=1, max_length=500)
+    proposed: str = Field(min_length=1, max_length=500)
+    decision: Literal["ACCEPTED", "REJECTED"]
+
+
+class AdminOcrProofreadAuditInput(BaseModel):
+    mode: Literal["AI_CHECKED", "AI_AUTO_VERIFIED", "MANUAL_FALLBACK", "ADMIN_EDITED"]
+    checked_text: str = Field(min_length=1, max_length=500_000)
+    suggestions: list[AdminOcrProofreadSuggestionInput] = Field(max_length=30_000)
+    reason_code: Literal["AI_CHECK_UNAVAILABLE"] | None = None
+
+    @field_validator("checked_text")
+    @classmethod
+    def checked_text_must_not_be_blank(cls, value: str) -> str:
+        normalized = unicodedata.normalize("NFC", value).strip()
+        if not normalized:
+            raise ValueError("checked_text must not be blank")
+        return normalized
+
+    @model_validator(mode="after")
+    def validate_mode(self):
+        if self.mode in ("AI_CHECKED", "AI_AUTO_VERIFIED", "ADMIN_EDITED") and self.reason_code is not None:
+            raise ValueError("AI-checked modes must not include a manual fallback reason")
+        if self.mode == "ADMIN_EDITED" and self.suggestions:
+            raise ValueError("admin-edited audit must not claim AI suggestion decisions")
+        if self.mode == "MANUAL_FALLBACK" and (
+            self.reason_code != "AI_CHECK_UNAVAILABLE" or self.suggestions
+        ):
+            raise ValueError("manual fallback requires AI_CHECK_UNAVAILABLE and no AI suggestions")
+        return self
+
+
 class AdminOcrVerifyRequest(BaseModel):
     page_revision_id: UUID
+    workflow_id: UUID | None = None
+    expected_image_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    expected_rights_version: int | None = Field(default=None, ge=1)
     corrected_text: str = Field(min_length=1, max_length=500_000)
     words: list[AdminOcrWordInput] = Field(min_length=1, max_length=30_000)
+    proofread_audit: AdminOcrProofreadAuditInput
+
+
+class AdminPageVerificationBlocker(BaseModel):
+    code: str
+    stage: Literal["PROOFREADING", "CHILD_SAFETY", "IMAGE_SAFETY", "RIGHTS", "REVISION"]
+    message: str
+
+
+class AdminPageVerificationReadinessRead(BaseModel):
+    page_id: UUID
+    page_revision_id: UUID
+    workflow_id: UUID | None = None
+    ready_to_verify: bool
+    blockers: list[AdminPageVerificationBlocker] = Field(default_factory=list)
+    proofreading_status: str
+    uncertain_word_count: int = 0
+    uncertain_resolved: bool = True
+    child_safety_status: str
+    child_safety_scope: str = "TEXT"
+    child_safety_coverage_complete: bool = False
+    image_safety_status: str = "NOT_REVIEWED"
+    image_safety_required: bool = False
+    page_content_type: Literal["CONTENT", "COVER_OR_IMAGE_ONLY"] = "CONTENT"
+    rights_status: Literal["NOT_ASSESSED", "MISSING_EVIDENCE", "CONCERNS_FOUND", "REVIEWED"] = "NOT_ASSESSED"
+    rights_scope: Literal["BOOK", "PAGE_OVERRIDE"] | None = None
+    rights_profile_version: int | None = None
+
+
+class AdminPageContentTypeUpdate(BaseModel):
+    content_type: Literal["CONTENT", "COVER_OR_IMAGE_ONLY"]

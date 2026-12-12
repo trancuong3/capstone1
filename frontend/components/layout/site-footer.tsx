@@ -1,123 +1,111 @@
-import { Mail, MapPin, Phone } from "lucide-react";
+"use client";
+
 import Link from "next/link";
 
 import { ViReadLogo } from "@/components/common/viread-logo";
-import { cn } from "@/lib/utils/cn";
+import { useTranslations } from "@/hooks/use-i18n";
 import { VIREAD_SUPPORT_EMAIL } from "@/lib/config/contact";
+import { cn } from "@/lib/utils/cn";
 
 interface SiteFooterProps {
   readonly className?: string;
-  readonly variant?: "public" | "admin" | "parent";
+  readonly variant?: "public" | "admin" | "admin-login" | "parent";
 }
 
-const parentLinks = [
-  { href: "/dashboard", label: "Tổng quan" },
-  { href: "/reports", label: "Tiến bộ" },
-  { href: "/sessions", label: "Lịch sử đọc" },
-  { href: "/children", label: "Hồ sơ bé" },
-  { href: "/profile", label: "Hồ sơ phụ huynh" },
-  { href: "/help-support", label: "Trợ giúp & hỗ trợ" },
-] as const;
+const linkClass =
+  "underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
 
-/** Keep this in document flow, outside main; the hosting layout sizes the page. */
 export function SiteFooter({ className, variant = "public" }: SiteFooterProps) {
+  const tCommon = useTranslations("common");
+  const tNav = useTranslations("navigation");
   const isParent = variant === "parent";
-  const isAdmin = variant === "admin";
+  const isAdminLogin = variant === "admin-login";
+  const isAdmin = variant === "admin" || isAdminLogin;
+
+  const parentLinks = [
+    { href: "/dashboard", label: tNav("parent.dashboard") },
+    { href: "/reports", label: tNav("parent.reports") },
+    { href: "/sessions", label: tNav("parent.sessionsLong") },
+    { href: "/children", label: tNav("parent.children") },
+    { href: "/profile", label: tNav("parent.parentProfileLong") },
+    { href: "/help-support", label: tNav("parent.helpSupport") },
+  ] as const;
 
   return (
     <footer
-      aria-label={isParent ? "Thông tin ViRead" : "Thông tin ViRead"}
+      aria-label={tNav("footer.ariaLabel")}
       className={cn(
-        "mt-auto w-full shrink-0 border-t border-border bg-white",
+        "site-colophon mt-auto w-full shrink-0 border-t border-border bg-white",
         className,
       )}
     >
-      {isParent ? (
-        <>
-          <div className="mx-auto grid w-full max-w-[1376px] gap-8 px-4 py-8 sm:px-8 md:grid-cols-2 md:gap-10 lg:grid-cols-[1.2fr_1fr_0.8fr] lg:py-10">
-            <section aria-labelledby="footer-viread-brand" className="min-w-0">
-              <h2 className="sr-only" id="footer-viread-brand">
-                Thương hiệu ViRead
+      <div
+        className={cn(
+          "mx-auto flex w-full max-w-[1440px] px-4 sm:px-8 xl:px-16",
+          isParent || isAdmin
+            ? "flex-col gap-4 py-6"
+            : "flex-row flex-wrap items-center justify-between gap-2 py-3 sm:flex-col sm:items-start sm:gap-4 sm:py-6",
+        )}
+      >
+        <ViReadLogo
+          ariaLabel={
+            isParent
+              ? tNav("footer.logoDashboardAria")
+              : tNav("footer.logoHomeAria")
+          }
+          href={
+            isParent
+              ? "/dashboard"
+              : isAdminLogin
+                ? "/admin/login"
+                : isAdmin
+                  ? "/admin/parents"
+                  : "/login"
+          }
+          prefetch={isAdminLogin ? false : undefined}
+        />
+        {isParent ? (
+          <div className="grid gap-6 md:grid-cols-3 md:gap-8">
+            <section aria-labelledby="footer-viread-brand">
+              <h2 className="font-bold text-ink" id="footer-viread-brand">
+                {tCommon("brand.name")}
               </h2>
-              <ViReadLogo
-                ariaLabel="ViRead - về tổng quan"
-                href="/dashboard"
-                size="md"
-              />
-              <p className="mt-3 max-w-md text-sm leading-6 text-muted">
-                Nền tảng đồng hành cùng ba mẹ, hỗ trợ trẻ phát triển kỹ năng đọc
-                sách và theo dõi quá trình học tập.
+              <p className="mt-2 max-w-md text-sm leading-[1.4] text-muted">
+                {tCommon("footer.parentDescription")}
               </p>
             </section>
-
             <section
               aria-labelledby="footer-viread-contact"
               className="min-w-0"
             >
-              <h2
-                className="text-sm font-extrabold uppercase tracking-wide text-ink"
-                id="footer-viread-contact"
-              >
-                Thông tin liên hệ
+              <h2 className="font-bold text-ink" id="footer-viread-contact">
+                {tCommon("footer.contactHeading")}
               </h2>
-              <address className="mt-4 flex flex-col gap-3 text-sm not-italic leading-6 text-muted">
-                <p className="flex items-start gap-3">
-                  <MapPin
-                    aria-hidden="true"
-                    className="mt-1 size-4 shrink-0 text-primary"
-                  />
-                  <span>
-                    <span className="font-bold text-ink">Địa chỉ: </span>
-                    Đại học Duy Tân
-                  </span>
+              <address className="mt-2 space-y-1 text-sm not-italic text-muted">
+                <p>{tCommon("footer.organization")}</p>
+                <p>
+                  <a
+                    className={cn(linkClass, "break-all")}
+                    href={"mailto:" + VIREAD_SUPPORT_EMAIL}
+                  >
+                    {VIREAD_SUPPORT_EMAIL}
+                  </a>
                 </p>
-                <p className="flex items-start gap-3">
-                  <Mail
-                    aria-hidden="true"
-                    className="mt-1 size-4 shrink-0 text-primary"
-                  />
-                  <span>
-                    <span className="font-bold text-ink">Email: </span>
-                    <a
-                      className="break-words underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                      href={"mailto:" + VIREAD_SUPPORT_EMAIL}
-                    >
-                      {VIREAD_SUPPORT_EMAIL}
-                    </a>
-                  </span>
-                </p>
-                <p className="flex items-start gap-3">
-                  <Phone
-                    aria-hidden="true"
-                    className="mt-1 size-4 shrink-0 text-primary"
-                  />
-                  <span>
-                    <span className="font-bold text-ink">Số điện thoại: </span>
-                    <a
-                      className="underline-offset-4 hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                      href="tel:0905373633"
-                    >
-                      0905373633
-                    </a>
-                  </span>
+                <p>
+                  <a className={linkClass} href="tel:0905373633">
+                    {tCommon("footer.contactPhone")}
+                  </a>
                 </p>
               </address>
             </section>
-
-            <nav aria-labelledby="footer-viread-links" className="min-w-0">
-              <h2
-                className="text-sm font-extrabold uppercase tracking-wide text-ink"
-                id="footer-viread-links"
-              >
-                Truy cập nhanh
+            <nav aria-labelledby="footer-viread-links">
+              <h2 className="font-bold text-ink" id="footer-viread-links">
+                {tCommon("footer.quickLinksHeading")}
               </h2>
-              <ul className="mt-4 flex flex-col items-start gap-2.5 text-sm">
+              <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-2 text-sm text-muted">
                 {parentLinks.map(({ href, label }) => (
                   <li key={href}>
-                    <Link
-                      className="text-muted underline-offset-4 transition-colors hover:text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                      href={href}
-                    >
+                    <Link className={linkClass} href={href}>
                       {label}
                     </Link>
                   </li>
@@ -125,31 +113,24 @@ export function SiteFooter({ className, variant = "public" }: SiteFooterProps) {
               </ul>
             </nav>
           </div>
-          <div className="border-t border-border bg-canvas">
-            <p className="mx-auto w-full max-w-[1376px] px-4 py-4 text-sm leading-6 text-muted sm:px-8">
-              © 2026 ViRead. Bảo lưu mọi quyền.
-            </p>
-          </div>
-        </>
-      ) : (
-        <div className="mx-auto flex w-full max-w-[1376px] flex-col gap-3 px-4 py-6 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:px-8">
-          <div className="min-w-0 space-y-2">
-            <ViReadLogo
-              ariaLabel="ViRead - về trang chủ"
-              href={isAdmin ? "/admin/parents" : "/login"}
-              size="md"
-            />
-            <p className="text-sm leading-relaxed text-muted">
-              {isAdmin
-                ? "Khu vực quản trị ViRead."
-                : "Đồng hành cùng bé trên hành trình đọc sách."}
-            </p>
-          </div>
-          <p className="text-sm leading-relaxed text-muted sm:shrink-0">
-            © 2026 ViRead.
-          </p>
-        </div>
-      )}
+        ) : isAdmin ? (
+          <p className="text-sm text-muted">{tCommon("footer.adminNotice")}</p>
+        ) : null}
+        <p
+          className={cn(
+            "leading-[1.4] text-muted",
+            isParent
+              ? "mt-4 text-sm"
+              : isAdmin
+                ? "text-sm"
+                : "text-xs sm:text-sm",
+          )}
+        >
+          {isAdmin
+            ? tCommon("footer.adminCopyright", { year: 2026 })
+            : tCommon("footer.copyright", { year: 2026 })}
+        </p>
+      </div>
     </footer>
   );
 }

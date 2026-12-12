@@ -4,6 +4,7 @@ import {
   createContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -13,12 +14,26 @@ import {
   type AuthFailureReason,
   type AuthService,
 } from "@/lib/api/auth-service";
+import { dispatchI18nAuthSync } from "@/components/i18n/i18n-provider";
+import { clearPrivateMediaMemoryCache } from "@/lib/api/api-client";
+import {
+  broadcastActorSwitch,
+  clearGlobalTasksMemoryCache,
+} from "@/lib/api/global-tasks-service";
+import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
+import { clearStoredScanJobIds } from "@/lib/cache/scan-job-storage";
+import { clearPersistedSelectedChild } from "@/lib/cache/selected-child-storage";
+import { clearUserCache } from "@/lib/cache/user-query-cache";
+import { wipeOfflineAccountData } from "@/lib/offline/offline-hygiene";
+import { registerOfflineServiceWorker } from "@/lib/offline/register-offline-sw";
 import { createSupabaseAuthService } from "@/lib/supabase/auth-service";
 import type { AuthSessionSnapshot, AuthStateEvent } from "@/types/auth";
 
 export const AuthServiceContext = createContext<AuthService | null>(null);
 
 export interface AuthRuntimeState {
+  hasProvider?: boolean;
+  initialUserId?: string | null;
   initializationFailure: AuthFailureReason | null;
   isPasswordRecovery: boolean;
   lastEvent: AuthStateEvent | null;
@@ -28,6 +43,8 @@ export interface AuthRuntimeState {
 }
 
 const defaultAuthRuntimeState: AuthRuntimeState = {
+  hasProvider: false,
+  initialUserId: null,
   initializationFailure: null,
   isPasswordRecovery: false,
   lastEvent: null,
@@ -42,6 +59,7 @@ export const AuthRuntimeContext = createContext<AuthRuntimeState>(
 
 interface AuthServiceProviderProps {
   children: ReactNode;
+  initialUserId?: string | null;
 
   /*
    * Giữ lại các props này để tương thích
@@ -54,11 +72,21 @@ interface AuthServiceProviderProps {
   scenario: string;
 }
 
-export function AuthServiceProvider({ children }: AuthServiceProviderProps) {
+/**
+ * Cấp AuthService và trạng thái phiên cho các màn hình con.
+ * Khi đăng xuất hoặc đổi tài khoản, xóa cache dữ liệu riêng và hồ sơ bé đang chọn.
+ */
+export function AuthServiceProvider({
+  children,
+  initialUserId = null,
+}: AuthServiceProviderProps) {
   const service = useMemo<AuthService>(() => createSupabaseAuthService(), []);
+  const lastUserIdRef = useRef<string | null>(initialUserId);
 
   const [runtime, setRuntime] = useState<AuthRuntimeState>(() => ({
     ...defaultAuthRuntimeState,
+    hasProvider: true,
+    initialUserId,
     mode: "supabase",
     status: "initializing",
   }));
@@ -69,8 +97,53 @@ export function AuthServiceProvider({ children }: AuthServiceProviderProps) {
     const unsubscribe = service.onAuthStateChange((event, session) => {
       if (!isActive) return;
 
+      const nextUserId = session?.user?.id ?? null;
+      // Xóa dữ liệu tài khoản cũ trước khi các màn hình đọc trạng thái phiên mới.
+      if (event === "SIGNED_OUT" || !nextUserId) {
+        const previousUserId = lastUserIdRef.current;
+        const hadPreviousUser = previousUserId !== null;
+        void wipeOfflineAccountData({
+          parentAccountId: previousUserId,
+          reason: event === "SIGNED_OUT" ? "logout" : "auth_clear",
+        }).catch(() => undefined);
+        clearUserCache();
+        clearPersistedSelectedChild();
+        clearStoredScanJobIds();
+        clearGlobalTasksMemoryCache();
+        clearPrivateMediaMemoryCache();
+        resetApiReadCacheForActorSwitch();
+        if (hadPreviousUser || event === "SIGNED_OUT") {
+          broadcastActorSwitch();
+        }
+        lastUserIdRef.current = null;
+        if (event === "SIGNED_OUT") {
+          dispatchI18nAuthSync({ userId: null, preferredLocale: null });
+        }
+      } else if (
+        lastUserIdRef.current &&
+        lastUserIdRef.current !== nextUserId
+      ) {
+        void wipeOfflineAccountData({
+          parentAccountId: lastUserIdRef.current,
+          reason: "account_switch",
+        }).catch(() => undefined);
+        clearUserCache(lastUserIdRef.current);
+        clearPersistedSelectedChild(nextUserId);
+        clearStoredScanJobIds(nextUserId);
+        clearGlobalTasksMemoryCache();
+        clearPrivateMediaMemoryCache();
+        resetApiReadCacheForActorSwitch();
+        broadcastActorSwitch();
+        lastUserIdRef.current = nextUserId;
+        void registerOfflineServiceWorker();
+      } else {
+        lastUserIdRef.current = nextUserId;
+        void registerOfflineServiceWorker();
+      }
+
       setRuntime((current) => ({
         ...current,
+        initialUserId: nextUserId,
 
         isPasswordRecovery:
           event === "PASSWORD_RECOVERY"

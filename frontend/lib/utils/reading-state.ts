@@ -44,5 +44,9 @@ export function isEvidenceSuspended(state: ReadingUiState): boolean {
     "microphone-denied",
     "page-confidence-low",
     "page-turn",
+    "finishing",
+    "preparing-questions",
+    "question-empty",
+    "question-error",
   ].includes(state);
 }

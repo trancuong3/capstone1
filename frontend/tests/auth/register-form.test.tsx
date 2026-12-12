@@ -1,4 +1,10 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RegisterForm } from "@/components/auth/register-form";
@@ -16,6 +22,7 @@ const { confirmationMock, refreshMock, replaceMock } = vi.hoisted(() => ({
   replaceMock: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({
+  usePathname: () => "/register",
   useRouter: () => ({ refresh: refreshMock, replace: replaceMock }),
 }));
 const safeRegistrationError =
@@ -39,6 +46,7 @@ async function fillValidRegistration(user: ReturnType<typeof userEvent.setup>) {
     "minhanh@example.com",
   );
   await user.type(screen.getByLabelText("Mật khẩu"), "matkhau123");
+  await user.type(screen.getByLabelText("Nhập lại mật khẩu mới"), "matkhau123");
 }
 
 describe("RegisterForm", () => {
@@ -84,6 +92,20 @@ describe("RegisterForm", () => {
     expect(refreshMock).toHaveBeenCalledOnce();
   });
 
+  it("keeps mismatched passwords on the form before contacting Auth", async () => {
+    const user = userEvent.setup();
+    const service = createAuthServiceFixture();
+    renderRegisterForm(service);
+    await fillValidRegistration(user);
+    await user.type(screen.getByLabelText("Nhập lại mật khẩu mới"), "x");
+    await user.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
+    expect(screen.getByLabelText("Nhập lại mật khẩu mới")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(service.registerParent).not.toHaveBeenCalled();
+  });
+
   it("uses a safe message for a provider failure", async () => {
     const service = createAuthServiceFixture();
     service.registerParent.mockRejectedValue(
@@ -99,9 +121,9 @@ describe("RegisterForm", () => {
     expect(replaceMock).not.toHaveBeenCalled();
   });
 
-  it("does not treat a confirmed duplicate rejection as a confirmation success", async () => {
+  it("does not show confirmation for an unexpected provider rejection", async () => {
     const service = createAuthServiceFixture();
-    // The SDK adapter already maps a confirmed duplicate to this safe failure.
+    // Lỗi vận chuyển/nhà cung cấp vẫn cần cho phép thử lại.
     service.registerParent.mockRejectedValue(
       new AuthServiceError(
         "unexpected",
@@ -182,7 +204,13 @@ describe("RegisterForm", () => {
     const user = userEvent.setup();
     renderRegisterForm(service);
     await fillValidRegistration(user);
-    await user.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
+    const form = screen
+      .getByRole("button", { name: "Tạo tài khoản" })
+      .closest("form")!;
+    await act(async () => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
     expect(
       screen.getByRole("button", { name: "Đang tạo tài khoản…" }),
     ).toBeDisabled();

@@ -1,11 +1,17 @@
 import "server-only";
 
 import { cache } from "react";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { readProfileRole } from "@/lib/auth/profile-role";
 import { readPlaywrightAuthFixture } from "@/lib/auth/playwright-auth-fixture";
-import { getRoleHome } from "@/lib/auth/route-policy";
+import { buildLoginRedirectPath, getRoleHome } from "@/lib/auth/route-policy";
+import {
+  computeSupabaseAuthCookieFingerprint,
+  verifySsrAuthHeader,
+  VIREAD_SSR_AUTH_HEADER,
+} from "@/lib/auth/ssr-auth-cache";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import type { ParentRole, UUID } from "@/types/profile";
 
@@ -14,16 +20,10 @@ export interface AppIdentity {
   readonly role: ParentRole;
 }
 
-function readProfileRole(profile: unknown): ParentRole | null {
-  if (typeof profile !== "object" || profile === null || !("role" in profile)) {
-    return null;
-  }
-
-  return profile.role === "parent" || profile.role === "admin"
-    ? profile.role
-    : null;
-}
-
+/**
+ * Xác định danh tính trên server trong phạm vi một request.
+ * Kiểm tra dữ liệu SSR đã ký, phiên Supabase và hồ sơ đang hoạt động trước khi trả ID/role.
+ */
 export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
   const requestHeaders = await headers();
   const fixtureRole = readPlaywrightAuthFixture(requestHeaders);
@@ -38,18 +38,40 @@ export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
     };
   }
 
-  const supabase = await createServerSupabaseClient();
-  const { data: claimsData, error: claimsError } =
-    await supabase.auth.getClaims();
-  const subject = claimsData?.claims.sub;
-
-  if (claimsError || typeof subject !== "string" || !subject) {
-    return null;
+  const cookieStore = await cookies();
+  const cookieHash = computeSupabaseAuthCookieFingerprint(cookieStore.getAll());
+  const verifiedHeader = verifySsrAuthHeader(
+    requestHeaders.get(VIREAD_SSR_AUTH_HEADER),
+    cookieHash,
+  );
+  if (verifiedHeader?.role) {
+    return {
+      id: verifiedHeader.userId,
+      role: verifiedHeader.role,
+    };
   }
 
-  const { data: profile, error: profileError } = await supabase
+  let subject = verifiedHeader?.userId ?? null;
+  let supabase: Awaited<ReturnType<typeof createServerSupabaseClient>> | null =
+    null;
+
+  if (!subject) {
+    supabase = await createServerSupabaseClient();
+    const { data: claimsData, error: claimsError } =
+      await supabase.auth.getClaims();
+    const claimsSubject = claimsData?.claims.sub;
+
+    if (claimsError || typeof claimsSubject !== "string" || !claimsSubject) {
+      return null;
+    }
+    subject = claimsSubject;
+  }
+
+  // Thiếu bàn giao quyền của request này thì phải đọc lại hồ sơ từ database.
+  const client = supabase ?? (await createServerSupabaseClient());
+  const { data: profile, error: profileError } = await client
     .from("profiles")
-    .select("role")
+    .select("role, active")
     .eq("id", subject)
     .maybeSingle();
   const role = readProfileRole(profile);
@@ -59,11 +81,25 @@ export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
   return { id: subject, role };
 });
 
-export async function requireAppRole(requiredRole: ParentRole) {
+/**
+ * Kiểm tra quyền truy cập trang trên server bằng danh tính đã xác minh.
+ * Thiếu phiên thì về đăng nhập; sai vai trò thì về khu vực được cấp quyền.
+ * @param requiredRole Vai trò cần có để mở trang: parent hoặc admin.
+ * @param nextPath Đường dẫn nội bộ để quay lại sau khi đăng nhập.
+ * @returns Danh tính hiện tại nếu đủ quyền; các trường hợp khác được chuyển hướng.
+ */
+export async function requireAppRole(
+  requiredRole: ParentRole,
+  nextPath?: string,
+) {
   const identity = await getAppIdentity();
 
   if (!identity) {
-    redirect(requiredRole === "admin" ? "/admin/login" : "/login");
+    const requestHeaders = await headers();
+    const resolvedNext =
+      nextPath ?? requestHeaders.get("x-viread-next") ?? undefined;
+    const loginPath = requiredRole === "admin" ? "/admin/login" : "/login";
+    redirect(buildLoginRedirectPath(loginPath, resolvedNext));
   }
 
   if (identity.role !== requiredRole) {

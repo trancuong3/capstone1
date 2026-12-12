@@ -1,9 +1,9 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
-import { AppStoreProvider } from "@/components/providers/app-store-provider";
-import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
+import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { SessionHistoryScreen } from "@/components/reports/session-history-screen";
 import { SessionDetailScreen } from "@/components/reports/session-detail-screen";
 import {
@@ -16,18 +16,11 @@ import {
   TEST_SESSION_ID,
 } from "@/test/fixtures/report-data-fixture";
 
-const navigation = vi.hoisted(() => ({
-  push: vi.fn(),
-  replace: vi.fn(),
-  query: "",
-}));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), query: "" }));
 vi.mock("next/navigation", () => ({
   usePathname: () => "/sessions",
   useSearchParams: () => new URLSearchParams(navigation.query),
-  useRouter: () => ({
-    push: navigation.push,
-    replace: navigation.replace,
-  }),
+  useRouter: () => ({ push: navigation.push }),
 }));
 vi.mock("@/lib/supabase/client", () => ({
   createBrowserSupabaseClient: () => ({
@@ -49,6 +42,39 @@ const secondChild = {
   id: TEST_FOREIGN_CHILD_ID,
   alias: "Bé thứ hai",
 };
+
+function historyForValidatedChild(
+  child: typeof childFixture,
+  page = 1,
+  screenContent = <SessionHistoryScreen page={page} />,
+) {
+  return (
+    <AuthRuntimeContext.Provider
+      value={{
+        initialUserId: childFixture.parent_id,
+        initializationFailure: null,
+        isPasswordRecovery: false,
+        lastEvent: null,
+        mode: "supabase",
+        session: null,
+        status: "ready",
+      }}
+    >
+      <AppStoreContext.Provider
+        value={{
+          selectedChildId: child.id,
+          validatedSelectedChild: child,
+          selectChild: vi.fn(),
+          clearSelectedChild: vi.fn(),
+          setValidatedSelectedChild: vi.fn(),
+        }}
+      >
+        <AppServicesProvider>{screenContent}</AppServicesProvider>
+      </AppStoreContext.Provider>
+    </AuthRuntimeContext.Provider>
+  );
+}
+
 let currentDetail = sessionDetailFixture;
 const fetchMock = vi.fn();
 function respond(url: string) {
@@ -72,7 +98,6 @@ function respond(url: string) {
 beforeEach(() => {
   currentDetail = sessionDetailFixture;
   navigation.push.mockReset();
-  navigation.replace.mockReset();
   navigation.query = "";
   fetchMock.mockReset();
   fetchMock.mockImplementation(async (url: string) => respond(url));
@@ -80,16 +105,44 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function withSelectedChild(childId: string, content: React.ReactNode) {
-  return (
-    <WithSelectedChild childId={childId}>
-      <AppServicesProvider>{content}</AppServicesProvider>
-    </WithSelectedChild>
-  );
-}
-
 describe("Reading history list", () => {
-  it("uses the server next cursor and preserves page context on detail links", async () => {
+  it("starts history for a validated child before the profiles request finishes", async () => {
+    const children = Promise.withResolvers<Response>();
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/profiles/children") return children.promise;
+      if (path === "/reading/history") {
+        return Response.json({
+          sessions: [{ ...sessionSummaryFixture, book: bookFixture }],
+          next_cursor: null,
+        });
+      }
+      return respond(url);
+    });
+    render(historyForValidatedChild(childFixture, 3));
+
+    try {
+      await waitFor(() => {
+        expect(
+          fetchMock.mock.calls.map(([url]) => new URL(url).pathname),
+        ).toEqual(["/profiles/children", "/reading/history"]);
+      });
+      expect(
+        new URL(fetchMock.mock.calls[1][0]).searchParams.get("cursor"),
+      ).toBe("page-3");
+      expect(
+        screen.queryByRole("heading", { name: bookFixture.title }),
+      ).not.toBeInTheDocument();
+    } finally {
+      children.resolve(Response.json([childFixture, secondChild]));
+    }
+    expect(
+      await screen.findByRole("heading", { name: bookFixture.title }),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the server next cursor and preserves child/page on detail links", async () => {
     fetchMock.mockImplementation(async (url: string) =>
       new URL(url).pathname === "/reading/history"
         ? Response.json({
@@ -98,33 +151,41 @@ describe("Reading history list", () => {
           })
         : respond(url),
     );
-    render(withSelectedChild(TEST_CHILD_ID, <SessionHistoryScreen page={3} />));
+    render(
+      <AppServicesProvider>
+        <SessionHistoryScreen page={3} requestedChildId={TEST_CHILD_ID} />
+      </AppServicesProvider>,
+    );
     await screen.findByRole("heading", { name: bookFixture.title });
     expect(screen.getByRole("link", { name: "Trang sau" })).toHaveAttribute(
       "href",
-      "/sessions?page=5",
+      `/sessions?childId=${TEST_CHILD_ID}&page=5`,
     );
     expect(screen.getByRole("link", { name: "Trang trước" })).toHaveAttribute(
       "href",
-      "/sessions?page=2",
+      `/sessions?childId=${TEST_CHILD_ID}&page=2`,
     );
     expect(screen.getByRole("link", { name: "Xem chi tiết" })).toHaveAttribute(
       "href",
-      `/sessions/${TEST_SESSION_ID}?page=3`,
+      `/sessions/${TEST_SESSION_ID}?childId=${TEST_CHILD_ID}&page=3`,
     );
   });
-  it("does not offer a duplicate child selector and links to Dashboard to change child", async () => {
-    render(withSelectedChild(TEST_CHILD_ID, <SessionHistoryScreen page={1} />));
+  it("reset page when selecting another child", async () => {
+    navigation.query = `childId=${TEST_CHILD_ID}&page=3`;
+    render(
+      <AppServicesProvider>
+        <SessionHistoryScreen page={3} />
+      </AppServicesProvider>,
+    );
     await screen.findByRole("heading", { name: bookFixture.title });
-    expect(
-      screen.queryByRole("combobox", { name: "Chọn hồ sơ bé để xem dữ liệu" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Đổi hồ sơ" })).toHaveAttribute(
-      "href",
-      "/dashboard?focus=child-selection",
+    await userEvent
+      .setup()
+      .selectOptions(screen.getByRole("combobox"), TEST_FOREIGN_CHILD_ID);
+    expect(navigation.push).toHaveBeenCalledWith(
+      `/sessions?childId=${TEST_FOREIGN_CHILD_ID}`,
     );
   });
-  it("ignores late data from the previously selected child", async () => {
+  it("ignores late prefetched history from the previously selected child", async () => {
     let resolveFirst!: (response: Response) => void;
     const first = new Promise<Response>((resolve) => {
       resolveFirst = resolve;
@@ -135,9 +196,7 @@ describe("Reading history list", () => {
         ? first
         : Response.json({ sessions: [], next_cursor: null });
     });
-    const historyTree = (selectedChildId: string) =>
-      withSelectedChild(selectedChildId, <SessionHistoryScreen page={1} />);
-    const view = render(historyTree(TEST_CHILD_ID));
+    const view = render(historyForValidatedChild(childFixture));
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
@@ -146,39 +205,36 @@ describe("Reading history list", () => {
         ),
       ).toBe(true),
     );
-    view.rerender(historyTree(TEST_FOREIGN_CHILD_ID));
+    view.rerender(historyForValidatedChild(secondChild));
     await screen.findByRole("heading", { name: "Chưa có buổi đọc" });
     await act(async () => {
       resolveFirst(
         Response.json({ sessions: [sessionSummaryFixture], next_cursor: null }),
       );
     });
-    expect(screen.getByText("Bé thứ hai")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("combobox", { name: "Chọn hồ sơ bé để xem dữ liệu" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox")).toHaveValue(TEST_FOREIGN_CHILD_ID);
     expect(
       screen.queryByRole("heading", { name: bookFixture.title }),
     ).not.toBeInTheDocument();
-  });
-  it("redirects to Dashboard when no child is selected before requesting history", async () => {
-    render(
-      <AppStoreProvider>
-        <AppServicesProvider>
-          <SessionHistoryScreen page={1} />
-        </AppServicesProvider>
-      </AppStoreProvider>,
-    );
-    await waitFor(() =>
-      expect(navigation.replace).toHaveBeenCalledWith(
-        "/dashboard?focus=child-selection&reason=missing",
-      ),
-    );
     expect(
-      fetchMock.mock.calls.some(
-        ([url]) => new URL(String(url)).pathname === "/reading/history",
+      fetchMock.mock.calls.some(([url]) =>
+        new URL(String(url)).pathname.endsWith("/book"),
       ),
     ).toBe(false);
+  });
+  it("no children means no history request", async () => {
+    fetchMock.mockResolvedValue(Response.json([]));
+    render(
+      <AppServicesProvider>
+        <SessionHistoryScreen page={1} />
+      </AppServicesProvider>,
+    );
+    await screen.findByRole("heading", { name: "Chưa có hồ sơ bé" });
+    expect(
+      fetchMock.mock.calls.every(
+        ([url]) => new URL(String(url)).pathname === "/profiles/children",
+      ),
+    ).toBe(true);
   });
   it("empty later page still allows returning to the previous page", async () => {
     fetchMock.mockImplementation(async (url: string) =>
@@ -186,13 +242,17 @@ describe("Reading history list", () => {
         ? Response.json({ sessions: [], next_cursor: null })
         : respond(url),
     );
-    render(withSelectedChild(TEST_CHILD_ID, <SessionHistoryScreen page={2} />));
+    render(
+      <AppServicesProvider>
+        <SessionHistoryScreen page={2} />
+      </AppServicesProvider>,
+    );
     await screen.findByRole("heading", {
       name: "Không còn buổi đọc ở trang này",
     });
     expect(screen.getByRole("link", { name: "Trang trước" })).toHaveAttribute(
       "href",
-      "/sessions?page=1",
+      `/sessions?childId=${TEST_CHILD_ID}&page=1`,
     );
     expect(
       screen.queryByRole("link", { name: "Trang sau" }),
@@ -207,7 +267,9 @@ describe("Reading history list", () => {
           : respond(url),
       );
       render(
-        withSelectedChild(TEST_CHILD_ID, <SessionHistoryScreen page={1} />),
+        <AppServicesProvider>
+          <SessionHistoryScreen page={1} />
+        </AppServicesProvider>,
       );
       await screen.findByText("Chưa tải được lịch sử");
       expect(screen.queryByText("Chưa có buổi đọc")).not.toBeInTheDocument();
@@ -219,6 +281,62 @@ describe("Reading history list", () => {
       await screen.findByRole("heading", { name: bookFixture.title });
     },
   );
+  it("deduplicates /book requests by book_id across multiple sessions on the same page", async () => {
+    const secondBookId = "33000000-0000-4000-8000-000000000099";
+    const secondBook = {
+      ...bookFixture,
+      id: secondBookId,
+      title: "Cuốn sách thứ hai",
+    };
+    const sessions = [
+      {
+        ...sessionSummaryFixture,
+        id: "12000000-0000-4000-8000-000000000101",
+        started_at: "2026-10-02T03:00:00Z",
+      },
+      {
+        ...sessionSummaryFixture,
+        id: "12000000-0000-4000-8000-000000000102",
+        started_at: "2026-10-02T01:00:00Z",
+      },
+      {
+        ...sessionSummaryFixture,
+        id: "12000000-0000-4000-8000-000000000103",
+        book_id: secondBookId,
+        started_at: "2026-10-01T01:00:00Z",
+      },
+    ];
+    fetchMock.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/reading/history") {
+        return Response.json({ sessions, next_cursor: null });
+      }
+      if (
+        path === "/reading/history/12000000-0000-4000-8000-000000000103/book"
+      ) {
+        return Response.json(secondBook);
+      }
+      return respond(url);
+    });
+
+    render(
+      <AppServicesProvider>
+        <SessionHistoryScreen page={1} requestedChildId={TEST_CHILD_ID} />
+      </AppServicesProvider>,
+    );
+
+    expect(
+      await screen.findAllByRole("heading", { name: bookFixture.title }),
+    ).toHaveLength(2);
+    expect(
+      screen.getByRole("heading", { name: secondBook.title }),
+    ).toBeInTheDocument();
+    const bookRequests = fetchMock.mock.calls.filter(([url]) =>
+      new URL(String(url)).pathname.endsWith("/book"),
+    );
+    // 3 sessions sharing 2 unique books -> only 2 /book requests!
+    expect(bookRequests).toHaveLength(2);
+  });
 });
 
 describe("Reading history detail", () => {
@@ -237,10 +355,9 @@ describe("Reading history detail", () => {
       },
     };
     render(
-      withSelectedChild(
-        TEST_CHILD_ID,
-        <SessionDetailScreen sessionId={TEST_SESSION_ID} />,
-      ),
+      <AppServicesProvider>
+        <SessionDetailScreen sessionId={TEST_SESSION_ID} />
+      </AppServicesProvider>,
     );
     await screen.findByRole("heading", { name: "Buổi đọc đã hoàn thành" });
     expect(screen.getByText("80", { exact: true })).toBeInTheDocument();
@@ -254,10 +371,13 @@ describe("Reading history detail", () => {
       duration_ms: null,
     };
     render(
-      withSelectedChild(
-        TEST_CHILD_ID,
-        <SessionDetailScreen sessionId={TEST_SESSION_ID} page={3} />,
-      ),
+      <AppServicesProvider>
+        <SessionDetailScreen
+          sessionId={TEST_SESSION_ID}
+          requestedChildId={TEST_CHILD_ID}
+          page={3}
+        />
+      </AppServicesProvider>,
     );
     await screen.findByRole("heading", { name: "Buổi đọc đã hoàn thành" });
     expect(screen.getByText("Chưa có dữ liệu thời lượng")).toBeInTheDocument();
@@ -265,26 +385,23 @@ describe("Reading history detail", () => {
     expect(screen.queryByText("Dữ liệu đang dở dang")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Lịch sử" })).toHaveAttribute(
       "href",
-      "/sessions?page=3",
+      `/sessions?childId=${TEST_CHILD_ID}&page=3`,
     );
   });
-  it("does not expose a detail belonging to another child selected from Dashboard", async () => {
+  it("direct links or foreign navigation context do not choose another child's history", async () => {
     render(
-      withSelectedChild(
-        TEST_FOREIGN_CHILD_ID,
-        <SessionDetailScreen sessionId={TEST_SESSION_ID} page={3} />,
-      ),
+      <AppServicesProvider>
+        <SessionDetailScreen
+          sessionId={TEST_SESSION_ID}
+          requestedChildId={TEST_FOREIGN_CHILD_ID}
+          page={3}
+        />
+      </AppServicesProvider>,
     );
-    await screen.findByRole("heading", { name: "Không tìm thấy buổi đọc" });
-    expect(
-      screen.queryByRole("heading", { name: "Buổi đọc đã hoàn thành" }),
-    ).not.toBeInTheDocument();
-    expect(
-      fetchMock.mock.calls.some(([url]) => String(url).endsWith("/book")),
-    ).toBe(false);
-    expect(screen.getByRole("link", { name: "Về lịch sử" })).toHaveAttribute(
+    await screen.findByRole("heading", { name: "Buổi đọc đã hoàn thành" });
+    expect(screen.getByRole("link", { name: "Lịch sử" })).toHaveAttribute(
       "href",
-      "/sessions",
+      `/sessions?childId=${TEST_CHILD_ID}`,
     );
   });
   it("shows actual detected events without calling them confirmed errors", async () => {
@@ -299,10 +416,9 @@ describe("Reading history detail", () => {
       ],
     };
     render(
-      withSelectedChild(
-        TEST_CHILD_ID,
-        <SessionDetailScreen sessionId={TEST_SESSION_ID} />,
-      ),
+      <AppServicesProvider>
+        <SessionDetailScreen sessionId={TEST_SESSION_ID} />
+      </AppServicesProvider>,
     );
     await screen.findByText("Ghi nhận phát âm");
     expect(screen.getByText("Đã phát hiện, chưa xác nhận")).toBeInTheDocument();
@@ -322,10 +438,9 @@ describe("Reading history detail", () => {
       },
     };
     render(
-      withSelectedChild(
-        TEST_CHILD_ID,
-        <SessionDetailScreen sessionId={TEST_SESSION_ID} />,
-      ),
+      <AppServicesProvider>
+        <SessionDetailScreen sessionId={TEST_SESSION_ID} />
+      </AppServicesProvider>,
     );
     await screen.findByRole("heading", { name: "Buổi đọc đã hoàn thành" });
     expect(screen.getByText(/Có sự kiện đã lưu/)).toBeInTheDocument();
@@ -369,10 +484,9 @@ describe("Reading history detail", () => {
       },
     };
     render(
-      withSelectedChild(
-        TEST_CHILD_ID,
-        <SessionDetailScreen sessionId={TEST_SESSION_ID} />,
-      ),
+      <AppServicesProvider>
+        <SessionDetailScreen sessionId={TEST_SESSION_ID} />
+      </AppServicesProvider>,
     );
     await screen.findByText("Câu hỏi đã lưu");
     expect(screen.getByText("Độ khó đã lưu: EASY")).toBeInTheDocument();
@@ -403,29 +517,122 @@ describe("Reading history detail", () => {
       },
     };
     render(
-      withSelectedChild(
-        TEST_CHILD_ID,
-        <SessionDetailScreen sessionId={TEST_SESSION_ID} />,
-      ),
+      <AppServicesProvider>
+        <SessionDetailScreen sessionId={TEST_SESSION_ID} />
+      </AppServicesProvider>,
     );
     await screen.findByText(
       "Đã lưu câu trả lời nhưng định dạng chưa được hỗ trợ.",
     );
     expect(screen.queryByText("Chưa có câu trả lời")).not.toBeInTheDocument();
   });
-  it("foreign session has a safe not-found state", async () => {
-    fetchMock.mockImplementation(async (url: string) =>
-      new URL(url).pathname === `/reading/history/${TEST_SESSION_ID}`
-        ? Response.json({ detail: "private" }, { status: 404 })
-        : respond(url),
-    );
+  it("does not load the book or profile for a different dashboard child", async () => {
     render(
-      withSelectedChild(
-        TEST_CHILD_ID,
-        <SessionDetailScreen sessionId={TEST_SESSION_ID} />,
+      historyForValidatedChild(
+        secondChild,
+        1,
+        <SessionDetailScreen
+          sessionId={TEST_SESSION_ID}
+          requestedChildId={TEST_CHILD_ID}
+        />,
       ),
     );
     await screen.findByRole("heading", { name: "Không tìm thấy buổi đọc" });
     expect(screen.queryByText(bookFixture.title)).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([url]) => {
+        const path = new URL(String(url)).pathname;
+        return (
+          path.endsWith("/book") ||
+            path === `/profiles/children/${TEST_CHILD_ID}`
+        );
+      }),
+    ).toBe(false);
+  });
+
+  it("foreign session has a safe not-found state", async () => {
+    fetchMock.mockResolvedValue(
+      Response.json({ detail: "private" }, { status: 404 }),
+    );
+    render(
+      <AppServicesProvider>
+        <SessionDetailScreen sessionId={TEST_SESSION_ID} />
+      </AppServicesProvider>,
+    );
+    await screen.findByRole("heading", { name: "Không tìm thấy buổi đọc" });
+    expect(screen.queryByText(bookFixture.title)).not.toBeInTheDocument();
+  });
+
+  it("paginates comprehension questions (6 per page) and session events (8 per page)", async () => {
+    const user = userEvent.setup();
+    currentDetail = {
+      ...sessionDetailFixture,
+      comprehension: Array.from({ length: 8 }, (_, idx) => {
+        const suffix = String(idx + 1).padStart(2, "0");
+        const qId = `60000000-0000-4000-8000-0000000000${suffix}`;
+        return {
+          question: {
+            id: qId,
+            type: "FACTUAL" as const,
+            prompt: `Câu hỏi đọc hiểu số ${idx + 1}`,
+            page_revision_id: bookFixture.id,
+            source_span: null,
+            difficulty: "EASY",
+            answered: true,
+          },
+          answer: {
+            answer_id: `70000000-0000-4000-8000-0000000000${suffix}`,
+            question_id: qId,
+            submitted_answer: `Đáp án ${idx + 1}`,
+            is_correct: true,
+            score: 1,
+            feedback_code: null,
+          },
+        };
+      }),
+      events: Array.from({ length: 10 }, (_, idx) => ({
+        ...sessionDetailFixture.events[0],
+        id: `80000000-0000-4000-8000-0000000000${String(idx + 1).padStart(2, "0")}`,
+        start_ms: (idx + 1) * 1000,
+        end_ms: (idx + 1) * 1000 + 500,
+      })),
+      availability: {
+        ...sessionDetailFixture.availability,
+        comprehension: "available",
+      },
+    };
+
+    render(
+      <AppServicesProvider>
+        <SessionDetailScreen sessionId={TEST_SESSION_ID} />
+      </AppServicesProvider>,
+    );
+
+    await screen.findByText("Câu hỏi đọc hiểu số 1");
+    expect(screen.getByText("Câu hỏi đọc hiểu số 6")).toBeInTheDocument();
+    expect(screen.queryByText("Câu hỏi đọc hiểu số 7")).not.toBeInTheDocument();
+
+    const qNav = screen.getByRole("navigation", {
+      name: "Phân trang câu hỏi đọc hiểu",
+    });
+    await user.click(
+      Array.from(qNav.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Tiếp"),
+      )!,
+    );
+    expect(screen.getByText("Câu hỏi đọc hiểu số 7")).toBeInTheDocument();
+    expect(screen.getByText("Câu hỏi đọc hiểu số 8")).toBeInTheDocument();
+    expect(screen.queryByText("Câu hỏi đọc hiểu số 1")).not.toBeInTheDocument();
+
+    const evNav = screen.getByRole("navigation", {
+      name: "Phân trang sự kiện trong buổi đọc",
+    });
+    expect(evNav).toHaveTextContent("Trang 1 / 2");
+    await user.click(
+      Array.from(evNav.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Tiếp"),
+      )!,
+    );
+    expect(evNav).toHaveTextContent("Trang 2 / 2");
   });
 });

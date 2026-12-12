@@ -6,7 +6,7 @@ ALTER TABLE public.childprofiles
     ADD COLUMN IF NOT EXISTS avatar_path TEXT;
 
 COMMENT ON COLUMN public.profiles.avatar_path IS
-    'Private Supabase Storage object path for the parent's ViRead avatar.';
+    'Private Supabase Storage object path for the parent''s ViRead avatar.';
 
 COMMENT ON COLUMN public.childprofiles.avatar_path IS
     'Private Supabase Storage object path for the child profile avatar.';
@@ -31,6 +31,8 @@ SET
     public = FALSE,
     file_size_limit = EXCLUDED.file_size_limit,
     allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+DROP POLICY IF EXISTS viread_avatars_service_role_only ON storage.objects;
 
 CREATE POLICY viread_avatars_service_role_only
     ON storage.objects

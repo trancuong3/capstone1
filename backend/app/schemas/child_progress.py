@@ -10,6 +10,17 @@ from pydantic import BaseModel, ConfigDict, Field
 
 ComponentKey = Literal["ACCURACY", "FLUENCY", "COMPREHENSION", "CONSISTENCY"]
 Grade = Literal["EXCELLENT", "GOOD", "FAIR", "NEEDS_SUPPORT"]
+AiFallbackReason = Literal[
+    "AI_DISABLED",
+    "AI_NOT_CONFIGURED",
+    "PROVIDER_AUTHENTICATION",
+    "PROVIDER_QUOTA",
+    "MODEL_UNAVAILABLE",
+    "PROVIDER_TIMEOUT",
+    "PROVIDER_UNAVAILABLE",
+    "INVALID_CONTENT",
+    "UNKNOWN",
+]
 
 
 class AssessmentRequest(BaseModel):
@@ -18,6 +29,7 @@ class AssessmentRequest(BaseModel):
     days: int = Field(default=30, ge=7, le=90)
     # Ask the AI for a new comment even when the data did not change.
     refresh: bool = False
+    teacher_gender: Literal["female", "male"] | None = None
 
 
 class ScoreComponentRead(BaseModel):
@@ -28,6 +40,8 @@ class ScoreComponentRead(BaseModel):
     detail: str
 
 
+# Trả điểm kỳ hiện tại, kỳ trước và thành phần chi tiết với giá trị trống cho phần chưa đủ bằng
+# chứng.
 class ScoreRead(BaseModel):
     overall: int | None = Field(default=None, ge=0, le=100)
     previous_overall: int | None = Field(default=None, ge=0, le=100)
@@ -43,7 +57,12 @@ class ComprehensionTypeRead(BaseModel):
     first_try_correct: int = Field(ge=0)
 
 
+from app.schemas.reading import ReadingAssessmentMetrics
+
+
+# Định nghĩa chỉ số từ những phiên và lượt luyện nằm trong kỳ đánh giá.
 class ProgressMetricsRead(BaseModel):
+    reading_assessment: ReadingAssessmentMetrics | None = None
     sessions: int = Field(ge=0)
     active_days: int = Field(ge=0)
     reading_minutes: int = Field(ge=0)
@@ -76,6 +95,35 @@ class DifficultWordStatRead(BaseModel):
     word: str
     times: int = Field(ge=1)
     heard_as: str | None = None
+
+
+class ConfusionExampleRead(BaseModel):
+    expected_word: str
+    spoken_word: str
+    occurrences: int = Field(ge=1)
+
+
+class MinimalPairExerciseRead(BaseModel):
+    pattern_key: str | None = None
+    word_a: str
+    word_b: str
+    target_word: str
+    contrast_word: str
+    hint_vi: str
+    origin: Literal["CHILD_HISTORY", "CURATED_GRADE1"] = "CURATED_GRADE1"
+
+
+class PhonologicalPatternRead(BaseModel):
+    pattern_key: str
+    category: Literal["TONE", "ONSET", "CODA"]
+    unit_a: str
+    unit_b: str
+    title_vi: str
+    summary_vi: str
+    occurrences: int = Field(ge=1)
+    distinct_sessions: int = Field(ge=1)
+    examples: list[ConfusionExampleRead] = Field(default_factory=list)
+    minimal_pairs: list[MinimalPairExerciseRead] = Field(default_factory=list)
 
 
 class WeaknessRead(BaseModel):
@@ -112,5 +160,7 @@ class ChildProgressAssessmentRead(BaseModel):
     metrics: ProgressMetricsRead
     weekly: list[WeeklyPointRead]
     difficult_words: list[DifficultWordStatRead]
+    phonological_patterns: list[PhonologicalPatternRead] = Field(default_factory=list)
     assessment: AssessmentTextRead
     ai_cached: bool
+    ai_fallback_reason: AiFallbackReason | None = None

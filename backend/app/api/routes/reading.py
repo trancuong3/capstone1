@@ -1,10 +1,23 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+import asyncio
+from dataclasses import dataclass
+import inspect
+from io import BytesIO
+import logging
+import math
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from typing import List
 from uuid import UUID
-from app.api.deps import get_db, get_current_parent_id
+
+from PIL import Image, UnidentifiedImageError
+
+from app.api.deps import get_current_parent_id, get_db
 from app.models import (
+    Book,
+    BookPage,
+    PageRevision,
     ReadingSession,
     ReadingEvent,
     FluencyAssessment,
@@ -19,25 +32,90 @@ from app.schemas.reading import (
     CompareReadingRequest,
     ReadingComparisonReportRead,
     ReadingSessionReportsRead,
+    ReadingPracticeStateRead,
 )
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from app.repositories.reading_content_repository import ReadingContentRepository
+from app.repositories.reading_presence_repository import ReadingPresenceRepository
+from app.repositories.book_repository import CatalogRepository
 from app.services.reading_content_service import ReadingContentService
 from app.services.reading_comparison_service import ReadingComparisonService
+from app.services.reading_presence_service import ReadingPresenceService
+from app.services.local_ocr_scan_service import MAX_SCAN_IMAGE_BYTES
+from app.services.rate_limiter import rate_limit
 from app.schemas.reading import (
     ReadingPageDTO, ReadingCompletionSummaryDTO,
     SessionSummaryRead, ReadingPageNavigationCreate,
     ReadingSessionPageProgressDTO,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+
+
+async def _release_db(db: AsyncSession | None) -> None:
+    """End an open read transaction so no DB permit is held during slow I/O or CPU work."""
+    rollback = getattr(db, "rollback", None)
+    if callable(rollback):
+        res = rollback()
+        if inspect.isawaitable(res):
+            await res
+
+
+@dataclass(frozen=True, slots=True)
+class _CameraCandidatePage:
+    Id: UUID
+    BookId: UUID
+    PageNumber: int
+    ImagePath: str | None
+    CurrentVerifiedRevisionId: UUID | None
+    Width: int | None
+    Height: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class _CameraCandidateBook:
+    VisibilityScope: str | None
+
+
+def _snapshot_camera_candidates(rows) -> list[tuple[_CameraCandidatePage, _CameraCandidateBook]]:
+    """Snapshot ORM scalars before db.rollback() so Storage/OpenCV never hits expired attributes."""
+    snapshots: list[tuple[_CameraCandidatePage, _CameraCandidateBook]] = []
+    for page_orm, book_row in rows:
+        snapshots.append(
+            (
+                _CameraCandidatePage(
+                    Id=page_orm.Id,
+                    BookId=page_orm.BookId,
+                    PageNumber=page_orm.PageNumber,
+                    ImagePath=page_orm.ImagePath,
+                    CurrentVerifiedRevisionId=page_orm.CurrentVerifiedRevisionId,
+                    Width=getattr(page_orm, "Width", None),
+                    Height=getattr(page_orm, "Height", None),
+                ),
+                _CameraCandidateBook(
+                    VisibilityScope=getattr(book_row, "VisibilityScope", "CATALOG"),
+                ),
+            )
+        )
+    return snapshots
 
 @router.get("/sessions", response_model=List[ReadingSessionResponse])
 async def get_sessions(
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
-    return await ReadingContentService(ReadingContentRepository(db)).list_sessions(actor_id)
+    limit = limit if isinstance(limit, int) and not isinstance(limit, bool) else None
+    offset = offset if isinstance(offset, int) and not isinstance(offset, bool) else 0
+    sessions = await ReadingContentService(ReadingContentRepository(db)).list_sessions(actor_id)
+    safe_offset = offset if offset > 0 else 0
+    safe_limit = limit if limit is not None and limit > 0 else None
+    if safe_offset == 0 and safe_limit is None:
+        return sessions
+    return sessions[safe_offset : (safe_offset + safe_limit if safe_limit is not None else None)]
 
 @router.post("/sessions", response_model=ReadingSessionResponse)
 async def create_session(
@@ -65,11 +143,15 @@ async def get_session(
 @router.get("/sessions/{session_id}/page", response_model=ReadingPageDTO)
 async def get_session_current_page(
     session_id: UUID,
+    request: Request,
+    response: Response,
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Vary"] = "Authorization"
     return await ReadingContentService(ReadingContentRepository(db)).get_session_page(
-        session_id, actor_id
+        session_id, actor_id, base_url=str(request.base_url)
     )
 
 
@@ -120,13 +202,18 @@ async def navigate_session_page(
 @router.get("/pages/{page_id}", response_model=ReadingPageDTO)
 async def get_reading_page(
     page_id: UUID,
+    request: Request,
+    response: Response,
     session_id: UUID = Query(...),
     revision_id: UUID | None = Query(None),
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    revision_id = revision_id if isinstance(revision_id, (UUID, str)) else None
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Vary"] = "Authorization"
     return await ReadingContentService(ReadingContentRepository(db)).get_page(
-        page_id, session_id, actor_id, revision_id=revision_id
+        page_id, session_id, actor_id, revision_id=revision_id, base_url=str(request.base_url)
     )
 
 
@@ -136,9 +223,22 @@ async def finish_session(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
-    return await ReadingContentService(ReadingContentRepository(db)).finish_session(
+    summary = await ReadingContentService(ReadingContentRepository(db)).finish_session(
         session_id, actor_id
     )
+    try:
+        await ReadingPresenceService(
+            ReadingPresenceRepository(db)
+        ).cancel_for_session(session_id, reason="SESSION_ENDED")
+    except Exception as exc:
+        logger.warning(
+            "reading_presence_cancel_on_finish_failed: %s", type(exc).__name__
+        )
+        try:
+            await _release_db(db)
+        except Exception:
+            pass
+    return summary
 
 
 @router.get("/sessions/{session_id}/completion-summary", response_model=ReadingCompletionSummaryDTO)
@@ -161,12 +261,25 @@ async def create_reading_event(
         actor_id, event_in
     )
 
+
+@router.get("/sessions/{session_id}/practice-state", response_model=ReadingPracticeStateRead)
+async def get_reading_practice_state(
+    session_id: UUID,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    return await ReadingContentService(ReadingContentRepository(db)).get_practice_state(session_id, actor_id)
+
 @router.post("/fluency", response_model=FluencyAssessmentResponse)
 async def create_fluency_assessment(
     assessment_in: FluencyAssessmentCreate,
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    if assessment_in.Score is not None and not math.isfinite(assessment_in.Score):
+        raise HTTPException(status_code=422, detail="Score must be a finite number")
+    if assessment_in.Uncertainty is not None and not math.isfinite(assessment_in.Uncertainty):
+        raise HTTPException(status_code=422, detail="Uncertainty must be a finite number")
     return await ReadingContentService(ReadingContentRepository(db)).create_fluency_assessment(
         actor_id, assessment_in
     )
@@ -175,7 +288,7 @@ async def create_fluency_assessment(
 import re
 from math import isfinite
 from pydantic import ValidationError
-from app.models import Book, ChildProfile, Profile, ComprehensionQuestion, ComprehensionAnswer
+from app.models import ChildProfile, Profile, ComprehensionQuestion, ComprehensionAnswer
 from app.schemas.book import CatalogBookResponse
 from app.schemas.reading import (
     HistorySessionSummaryRead, SessionHistoryRead, SessionDetailRead, HistoryEventRead,
@@ -184,16 +297,26 @@ from app.schemas.reading import (
 )
 
 
+# Truy vấn lịch sử trong phạm vi phụ huynh sở hữu hồ sơ bé. Các truy vấn phụ theo mã phiên được dùng
+# sau khi đã xác minh phiên.
 class HistoryRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    async def comparison_reports(self, session_id: UUID):
+        from app.repositories.reading_comparison_repository import ReadingComparisonRepository
+        return await ReadingComparisonRepository(self.db).list_for_session(session_id)
+
     async def role(self, actor_id: UUID):
-        return await self.db.scalar(select(Profile.Role).where(Profile.Id == actor_id))
+        from app.database.role_cache import get_cached_profile_role
+
+        return await get_cached_profile_role(self.db, actor_id)
 
     async def owned_child(self, child_id: UUID, actor_id: UUID):
         return await self.db.scalar(select(ChildProfile.Id).where(ChildProfile.Id == child_id, ChildProfile.ParentId == actor_id))
 
+    # Dùng mã phiên để phân định các phiên trùng thời điểm bắt đầu. Đọc thêm một dòng để biết còn
+    # trang kế tiếp.
     async def sessions(self, child_id: UUID, actor_id: UUID, offset: int, limit: int):
         result = await self.db.execute(
             select(ReadingSession).join(ChildProfile, ReadingSession.ChildId == ChildProfile.Id)
@@ -209,12 +332,42 @@ class HistoryRepository:
             .where(ReadingSession.Id == session_id, ChildProfile.ParentId == actor_id)
         )
 
+    async def books_by_ids(self, book_ids: list[UUID], actor_id: UUID) -> dict[UUID, Book]:
+        """Batch-load accessible historical books for a page of sessions (eliminates N+1)."""
+        unique_ids = list(dict.fromkeys(book_ids))
+        if not unique_ids:
+            return {}
+        result = await self.db.execute(
+            select(Book).where(
+                Book.Id.in_(unique_ids),
+                or_(
+                    Book.VisibilityScope == "CATALOG",
+                    and_(
+                        Book.VisibilityScope == "PARENT_PRIVATE",
+                        Book.OwnerParentId == actor_id,
+                    ),
+                ),
+            )
+        )
+        return {row.Id: row for row in result.scalars().all()}
+
     async def session_book(self, session_id: UUID, actor_id: UUID):
-        # Historical metadata must not depend on current catalog eligibility.
+        # Historical metadata must not depend on current catalog eligibility,
+        # but private books must always belong to the authenticated parent.
         return await self.db.scalar(
             select(Book).join(ReadingSession, ReadingSession.BookId == Book.Id)
             .join(ChildProfile, ReadingSession.ChildId == ChildProfile.Id)
-            .where(ReadingSession.Id == session_id, ChildProfile.ParentId == actor_id)
+            .where(
+                ReadingSession.Id == session_id,
+                ChildProfile.ParentId == actor_id,
+                or_(
+                    Book.VisibilityScope == "CATALOG",
+                    and_(
+                        Book.VisibilityScope == "PARENT_PRIVATE",
+                        Book.OwnerParentId == actor_id,
+                    ),
+                ),
+            )
         )
 
     async def events(self, session_id: UUID):
@@ -239,7 +392,27 @@ class HistoryRepository:
     async def answer(self, question_id: UUID):
         return await self.db.scalar(select(ComprehensionAnswer).where(ComprehensionAnswer.QuestionId == question_id).order_by(ComprehensionAnswer.CreatedAt.desc(), ComprehensionAnswer.Id.desc()).limit(1))
 
+    # Lấy lần trả lời mới nhất theo thứ tự tạo ổn định của từng câu hỏi trong phiên.
+    async def answers_for_questions(self, question_ids: list[UUID]) -> dict[UUID, ComprehensionAnswer]:
+        """Batch-load the newest comprehension answer for each question ID."""
+        if not question_ids:
+            return {}
+        result = await self.db.execute(
+            select(ComprehensionAnswer)
+            .where(ComprehensionAnswer.QuestionId.in_(question_ids))
+            .order_by(
+                ComprehensionAnswer.QuestionId,
+                ComprehensionAnswer.CreatedAt.desc(),
+                ComprehensionAnswer.Id.desc(),
+            )
+        )
+        answers: dict[UUID, ComprehensionAnswer] = {}
+        for row in result.scalars().all():
+            answers.setdefault(row.QuestionId, row)
+        return answers
 
+
+# Chuyển phiên đọc đã lưu thành dữ liệu cho màn lịch sử và kiểm tra quyền trước khi đọc chi tiết.
 class HistoryService:
     def __init__(self, repository: HistoryRepository):
         self.repository = repository
@@ -248,21 +421,44 @@ class HistoryService:
         if await self.repository.role(actor_id) != "parent":
             raise HTTPException(status_code=403, detail="Access denied")
 
+    # Áp dụng cùng quy tắc sở hữu cho lịch sử và tiến độ. Dùng 404 khi hồ sơ nằm ngoài phạm vi tài
+    # khoản.
     async def require_child(self, child_id: UUID, actor_id: UUID):
         await self.require_parent(actor_id)
         if await self.repository.owned_child(child_id, actor_id) is None:
             raise HTTPException(status_code=404, detail="Resource not found")
 
+    # Chuyển trạng thái phiên đã hoàn tất sang nhãn giao diện. Thời lượng còn trống khi phiên chưa
+    # có thời điểm kết thúc.
     @staticmethod
-    def summary(row):
+    def summary(row, book: CatalogBookResponse | None = None):
+        from app.services.child_progress.metrics import MAX_SESSION_MINUTES
+
         duration = None
         try:
             if row.EndedAt is not None:
-                duration = int((row.EndedAt - row.StartedAt).total_seconds() * 1000)
+                start_dt = row.StartedAt
+                end_dt = row.EndedAt
+                if (
+                    start_dt is not None
+                    and start_dt.tzinfo is not None
+                    and end_dt.tzinfo is not None
+                ):
+                    start_dt = start_dt.astimezone(timezone.utc)
+                    end_dt = end_dt.astimezone(timezone.utc)
+                raw_ms = (end_dt - start_dt) // timedelta(milliseconds=1)
+                # Preserve negative-duration validation errors (501); only cap absurd
+                # positive wall-clock spans from abandoned/resumed sessions.
+                duration = (
+                    min(raw_ms, MAX_SESSION_MINUTES * 60 * 1000)
+                    if raw_ms >= 0
+                    else raw_ms
+                )
             return HistorySessionSummaryRead(
                 id=row.Id, child_id=row.ChildId, book_id=row.BookId,
                 state="FINISHED" if row.State == "COMPLETED" else row.State,
                 started_at=row.StartedAt, ended_at=row.EndedAt, duration_ms=duration,
+                book=book,
             )
         except (ValidationError, TypeError, ValueError):
             # Unknown states and invalid timelines must never be guessed.
@@ -280,6 +476,16 @@ class HistoryService:
         if type(attempt) is int and 1 <= attempt <= 10000:
             result["retry_attempt"] = attempt
 
+        incorrect_count = source.get("incorrect_retry_count")
+        if type(incorrect_count) is int and 0 <= incorrect_count <= 3:
+            result["incorrect_retry_count"] = incorrect_count
+
+        resolution_status = source.get("resolution_status")
+        if isinstance(resolution_status, str) and resolution_status in (
+            "RETRYING", "SELF_CORRECTED", "UNRESOLVED",
+        ):
+            result["resolution_status"] = resolution_status
+
         original_status = source.get("original_status")
         if isinstance(original_status, str) and original_status in (
             "OMISSION",
@@ -294,9 +500,13 @@ class HistoryService:
         recognized_text = source.get("recognized_text")
         if isinstance(recognized_text, str) and recognized_text.strip():
             result["recognized_text"] = recognized_text.strip()[:200]
+        if source.get("skip_reason") == "TECHNICAL_OR_MANUAL":
+            result["skip_reason"] = "TECHNICAL_OR_MANUAL"
 
         return result
 
+    # Kiểm tra con trỏ phân trang và gom metadata sách theo trang để mỗi phiên dùng đúng dữ liệu của
+    # cuốn đã đọc.
     async def list(self, child_id: UUID, actor_id: UUID, cursor: str | None, limit: int):
         await self.require_child(child_id, actor_id)
         page = 1
@@ -308,11 +518,24 @@ class HistoryService:
             if not 1 <= page <= 100000:
                 raise HTTPException(status_code=422, detail="Invalid cursor")
         rows = await self.repository.sessions(child_id, actor_id, (page - 1) * limit, limit)
+        page_rows = rows[:limit]
+        books_map: dict[UUID, CatalogBookResponse] = {}
+        batch_loader = getattr(self.repository, "books_by_ids", None)
+        if inspect.iscoroutinefunction(batch_loader) and page_rows:
+            raw_books = await batch_loader([row.BookId for row in page_rows], actor_id)
+            if isinstance(raw_books, dict):
+                for bid, book_row in raw_books.items():
+                    try:
+                        books_map[bid] = CatalogBookResponse.model_validate(book_row)
+                    except ValidationError:
+                        continue
         return SessionHistoryRead(
-            sessions=[self.summary(row) for row in rows[:limit]],
+            sessions=[self.summary(row, book=books_map.get(row.BookId)) for row in page_rows],
             next_cursor=f"page-{page + 1}" if len(rows) > limit and page < 100000 else None,
         )
 
+    # Tổng hợp sự kiện, độ lưu loát và câu hỏi của đúng phiên. Báo riêng phần dữ liệu thiếu hoặc
+    # chưa đọc được để giao diện hiển thị chính xác.
     async def get(self, session_id: UUID, actor_id: UUID):
         await self.require_parent(actor_id)
         row = await self.repository.session(session_id, actor_id)
@@ -354,8 +577,17 @@ class HistoryService:
 
         comprehension = []
         question_partial = False
+        answers_by_question: dict[UUID, ComprehensionAnswer] | None = None
+        if isinstance(HistoryRepository, type) and isinstance(self.repository, HistoryRepository):
+            answers_by_question = await self.repository.answers_for_questions(
+                [question.Id for question in questions]
+            )
         for question in questions:
-            answer = await self.repository.answer(question.Id)
+            answer = (
+                answers_by_question.get(question.Id)
+                if answers_by_question is not None
+                else await self.repository.answer(question.Id)
+            )
             source_span = None
             try:
                 source_span = SessionSourceSpanRead.model_validate(question.SourceSpan)
@@ -391,6 +623,7 @@ class HistoryService:
             except ValidationError:
                 continue
 
+        # Phân biệt phần chưa được ghi nhận với phần chỉ đọc được một số bản ghi hợp lệ.
         def section_status(total, readable, partial=False):
             if total == 0:
                 return "absent"
@@ -398,8 +631,41 @@ class HistoryService:
                 return "unsupported"
             return "partial" if readable < total or partial else "available"
 
+        from app.services.child_progress.metrics import SessionRow, session_minutes
+        from app.services.reading_assessment import aggregate_assessment
+
+        reports = await self.repository.comparison_reports(session_id)
+        assessment_bundle = aggregate_assessment(session_id, reports, events)
+        assessment_metrics = assessment_bundle["assessment"]
+        summary_data = summary.model_dump()
+        if row.EndedAt is not None and row.StartedAt is not None:
+            activity_ts = [
+                ts
+                for ts in (
+                    *(getattr(rep, "CreatedAt", None) for rep in reports),
+                    *(getattr(ev, "CreatedAt", None) for ev in events),
+                    *(getattr(pg, "StartedAt", None) for pg in page_rows),
+                    *(getattr(pg, "CompletedAt", None) for pg in page_rows),
+                )
+                if ts is not None
+            ]
+            if activity_ts:
+                active_min = session_minutes(
+                    SessionRow(
+                        id=row.Id,
+                        book_id=row.BookId,
+                        state=row.State,
+                        started_at=row.StartedAt,
+                        ended_at=row.EndedAt,
+                    ),
+                    activity_timestamps=activity_ts,
+                    words_read=int(assessment_bundle.get("practiced_words") or 0),
+                    pages_compared=len(reports),
+                )
+                summary_data["duration_ms"] = max(0, int(round(active_min * 60 * 1000)))
         return SessionDetailRead(
-            **summary.model_dump(),
+            **summary_data,
+            assessment=assessment_metrics,
             selected_range_pages=len(page_rows) if page_rows else None,
             pages_completed=(
                 sum(1 for page_row in page_rows if page_row.Status == "COMPLETED")
@@ -432,6 +698,7 @@ class HistoryService:
             raise HTTPException(status_code=501, detail="Book metadata is not available yet") from None
 
 
+# Trả lịch sử của một hồ sơ bé theo từng trang bằng con trỏ do API cấp.
 @router.get("/history", response_model=SessionHistoryRead)
 async def get_owned_history(
     child_id: UUID,
@@ -440,9 +707,12 @@ async def get_owned_history(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    cursor = cursor if isinstance(cursor, str) else None
+    limit = limit if isinstance(limit, int) and not isinstance(limit, bool) else 20
     return await HistoryService(HistoryRepository(db)).list(child_id, actor_id, cursor, limit)
 
 
+# Tải chi tiết từ mã phiên đã lưu để phụ huynh có thể mở lại trực tiếp.
 @router.get("/history/{session_id}", response_model=SessionDetailRead)
 async def get_owned_session_detail(
     session_id: UUID,
@@ -452,6 +722,7 @@ async def get_owned_session_detail(
     return await HistoryService(HistoryRepository(db)).get(session_id, actor_id)
 
 
+# Cấp metadata sách trong phạm vi phiên cũ và quyền truy cập hiện tại của phụ huynh.
 @router.get("/history/{session_id}/book", response_model=CatalogBookResponse)
 async def get_owned_session_book(
     session_id: UUID,
@@ -502,30 +773,116 @@ async def delete_reading_report(
 
 
 #Kadepham
-import os
-import httpx
 from fastapi import UploadFile, File
-from app.models.book import BookPage, PageRevision, PageRevisionWord
+from sqlalchemy.orm import load_only
+from app.models.book import PageRevisionWord
 from app.schemas.reading import CameraPageMatchRead, ReadingPageRead, ReadingPageWordRead
-from app.services.storage_service import download_object
+from app.services.storage_service import download_object, download_object_async
 from app.services.vision_page_matcher import vision_page_matcher
 
+_ORIGINAL_DOWNLOAD_OBJECT = download_object
 
-async def _fetch_stored_page_bytes(image_path: str) -> bytes | None:
-    """Đọc ảnh gốc của trang sách từ Supabase Storage, URL hoặc file local."""
-    if not image_path:
-        return None
+MAX_CAMERA_FRAME_BYTES = 8 * 1024 * 1024
+MAX_CAMERA_FRAME_PIXELS = 40_000_000
+MAX_CAMERA_CANDIDATE_PAGES = 100
+MAX_CAMERA_STORAGE_CONCURRENCY = 8
+_CAMERA_READ_CHUNK_BYTES = 256 * 1024
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _is_safe_storage_object_path(image_path: str) -> bool:
+    """Allow only relative storage object keys; block URLs, local paths, and traversal."""
+    if not isinstance(image_path, str):
+        return False
+    stripped = image_path.strip()
+    if not stripped:
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in stripped):
+        return False
+    lowered = stripped.lower()
+    if lowered.startswith(("http://", "https://", "file:", "ftp:", "data:")) or "://" in lowered:
+        return False
+    if stripped.startswith(("/", "\\")) or "\\" in stripped or _WINDOWS_DRIVE_RE.match(stripped):
+        return False
+    segments = [seg for seg in stripped.split("/") if seg]
+    if not segments or any(seg in (".", "..") for seg in segments):
+        return False
+    return True
+
+
+async def _read_and_validate_camera_frame(file: UploadFile) -> bytes:
+    """Chunk-read uploaded camera image up to 8 MB and verify valid image dimensions."""
+    chunks: list[bytes] = []
+    total_bytes = 0
     try:
-        if image_path.startswith(("http://", "https://")):
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.get(image_path)
-                return resp.content if resp.status_code == 200 else None
-        if os.path.exists(image_path):
-            with open(image_path, "rb") as f:
-                return f.read()
-        return download_object(image_path)
+        while True:
+            chunk = await file.read(_CAMERA_READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > MAX_CAMERA_FRAME_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Uploaded camera frame exceeds the 8 MB limit",
+                )
+            chunks.append(chunk)
+    finally:
+        await file.close()
+
+    data = b"".join(chunks)
+    if not data:
+        raise HTTPException(status_code=422, detail="Uploaded camera frame is empty")
+
+    try:
+        with Image.open(BytesIO(data)) as image:
+            if image.width <= 0 or image.height <= 0 or image.width * image.height > MAX_CAMERA_FRAME_PIXELS:
+                raise HTTPException(status_code=422, detail="Uploaded image dimensions exceed allowed bounds")
+            image.verify()
+        with Image.open(BytesIO(data)) as verified_image:
+            verified_image.load()
+    except HTTPException:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(status_code=422, detail="Invalid or corrupt camera image") from None
+
+    return data
+
+
+async def _fetch_stored_page_bytes(
+    image_path: str, *, bucket_name: str | None = None
+) -> bytes | None:
+    """Read stored page image strictly from Supabase Storage using validated object keys."""
+    if not _is_safe_storage_object_path(image_path):
+        return None
+    cleaned_path = image_path.strip()
+    try:
+        if download_object is not _ORIGINAL_DOWNLOAD_OBJECT:
+            return await asyncio.to_thread(
+                download_object, cleaned_path, bucket_name=bucket_name
+            )
+        return await download_object_async(cleaned_path, bucket_name=bucket_name)
     except Exception:
         return None
+
+
+async def _fetch_candidate_pages(rows) -> list[dict]:
+    """Fetch bounded stored page images with a concurrency cap."""
+    from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
+    from app.policies.book_access import is_book_private
+
+    bounded_rows = list(rows)[:MAX_CAMERA_CANDIDATE_PAGES]
+    semaphore = asyncio.Semaphore(MAX_CAMERA_STORAGE_CONCURRENCY)
+
+    async def _load_one(page_orm, book_row):
+        bucket = SUPABASE_PRIVATE_BOOKS_BUCKET if is_book_private(book_row) else None
+        async with semaphore:
+            img_bytes = await _fetch_stored_page_bytes(page_orm.ImagePath, bucket_name=bucket)
+        if not img_bytes:
+            return None
+        return {"page_orm": page_orm, "image_bytes": img_bytes}
+
+    loaded = await asyncio.gather(*(_load_one(p, b) for p, b in bounded_rows))
+    return [item for item in loaded if item is not None]
 
 
 def _normalize_bbox_tuple(raw_bbox: object) -> tuple[float, float, float, float]:
@@ -547,21 +904,132 @@ def _normalize_bbox_tuple(raw_bbox: object) -> tuple[float, float, float, float]
     return (0.0, 0.0, 0.1, 0.05)
 
 
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+MAX_MATCH_PAGE_BOOK_CANDIDATES = 120
+MAX_MATCH_PAGE_GLOBAL_CANDIDATES = 60
+
+
+def _bounded_match_limit(default_limit: int) -> int:
+    import os
+
+    raw = (os.getenv("VIREAD_MAX_MATCH_PAGE_CANDIDATES") or "").strip()
+    if raw:
+        try:
+            return max(1, min(200, int(raw)))
+        except ValueError:
+            pass
+    return default_limit
+
+
+async def _read_upload_bounded(
+    file: UploadFile,
+    *,
+    max_bytes: int = MAX_SCAN_IMAGE_BYTES,
+) -> bytes:
+    """Read an uploaded image in bounded chunks and fail fast with HTTP 413 above limit."""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while True:
+            chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Image exceeds the 12 MB limit",
+                )
+            chunks.append(chunk)
+    finally:
+        try:
+            await file.close()
+        except Exception:
+            pass
+    return b"".join(chunks)
+
+
+async def _build_match_candidates(
+    rows: list[tuple[BookPage, Book]],
+) -> list[dict[str, object]]:
+    """Resolve candidate page ORB descriptors using the bounded LRU cache before hitting Storage."""
+    import asyncio
+
+    from app.database.config import SUPABASE_PRIVATE_BOOKS_BUCKET
+    from app.policies.book_access import is_book_private
+
+    candidates: list[dict[str, object]] = []
+    missing: list[tuple[BookPage, str | None, tuple[str, str]]] = []
+    for p, book_row in rows:
+        cache_key = (str(p.Id), str(p.ImagePath or ""))
+        cached = vision_page_matcher.get_cached_features(cache_key)
+        if cached is not None:
+            candidates.append(
+                {
+                    "page_orm": p,
+                    "features": cached,
+                    "cache_key": cache_key,
+                }
+            )
+            continue
+        bucket = SUPABASE_PRIVATE_BOOKS_BUCKET if is_book_private(book_row) else None
+        missing.append((p, bucket, cache_key))
+
+    if missing:
+        sem = asyncio.Semaphore(4)
+
+        async def _load_one(
+            page_orm: BookPage, bucket_name: str | None, key: tuple[str, str]
+        ) -> dict[str, object] | None:
+            async with sem:
+                img_bytes = await _fetch_stored_page_bytes(
+                    page_orm.ImagePath, bucket_name=bucket_name
+                )
+                if not img_bytes:
+                    return None
+                features = await asyncio.to_thread(
+                    vision_page_matcher.compute_and_cache_features, key, img_bytes
+                )
+                del img_bytes
+            if features is None:
+                return None
+            return {
+                "page_orm": page_orm,
+                "features": features,
+                "cache_key": key,
+            }
+
+        loaded = await asyncio.gather(
+            *(_load_one(p, bucket, key) for p, bucket, key in missing)
+        )
+        for item in loaded:
+            if item is not None:
+                candidates.append(item)
+
+    return candidates
+
+
 @router.post("/books/{book_id}/match-page", response_model=CameraPageMatchRead)
 async def match_book_page_from_camera(
     book_id: UUID,
     file: UploadFile = File(...),
     actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("reading_match", default_max=60, default_window=60.0)
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Nhận frame ảnh từ Camera của trẻ, kiểm tra sách đã đặt đúng khung chưa,
     sau đó nhận diện xem đó là trang số mấy trong cuốn sách `book_id`.
     """
-    await HistoryService(HistoryRepository(db)).require_parent(actor_id)
+    import asyncio
 
-    camera_bytes = await file.read()
-    framing = vision_page_matcher.check_framing(camera_bytes)
+    await HistoryService(HistoryRepository(db)).require_parent(actor_id)
+    await _release_db(db)
+
+    camera_bytes = await _read_and_validate_camera_frame(file)
+    framing = await asyncio.to_thread(vision_page_matcher.check_framing, camera_bytes)
 
     if not framing["framing_valid"]:
         return CameraPageMatchRead(
@@ -573,27 +1041,50 @@ async def match_book_page_from_camera(
             matched_page=None,
         )
 
-    # Lấy các trang ACTIVE của cuốn sách
-    pages_result = await db.execute(
-        select(BookPage)
-        .where(BookPage.BookId == book_id, BookPage.LifecycleStatus == "ACTIVE")
-        .order_by(BookPage.PageNumber)
+    # Lấy các trang ACTIVE của cuốn sách (catalog hợp lệ hoặc sách riêng đã sẵn sàng của actor)
+    from app.policies.book_access import (
+        is_private_book,
+        is_private_page_readable,
     )
-    pages = pages_result.scalars().all()
 
-    if not pages:
+    max_candidates = _bounded_match_limit(MAX_MATCH_PAGE_BOOK_CANDIDATES)
+    pages_result = await db.execute(
+        select(BookPage, Book)
+        .options(
+            load_only(
+                BookPage.Id,
+                BookPage.BookId,
+                BookPage.PageNumber,
+                BookPage.ImagePath,
+                BookPage.CurrentVerifiedRevisionId,
+                BookPage.Width,
+                BookPage.Height,
+            ),
+            load_only(Book.Id, Book.VisibilityScope),
+        )
+        .join(Book, Book.Id == BookPage.BookId)
+        .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+        .where(
+            BookPage.BookId == book_id,
+            BookPage.LifecycleStatus == "ACTIVE",
+            BookPage.CurrentVerifiedRevisionId.is_not(None),
+            CatalogRepository.readable_book(actor_id),
+            or_(
+                ~is_private_book(),
+                is_private_page_readable(),
+            ),
+        )
+        .order_by(BookPage.PageNumber)
+        .limit(max_candidates)
+    )
+    rows = pages_result.all()[:max_candidates]
+    candidate_rows = _snapshot_camera_candidates(rows)
+    await _release_db(db)
+
+    if not candidate_rows:
         raise HTTPException(status_code=404, detail="Resource not found")
 
-    candidate_pages = []
-    for p in pages:
-        img_bytes = await _fetch_stored_page_bytes(p.ImagePath)
-        if img_bytes:
-            candidate_pages.append(
-                {
-                    "page_orm": p,
-                    "image_bytes": img_bytes,
-                }
-            )
+    candidate_pages = await _build_match_candidates(candidate_rows)
 
     if not candidate_pages:
         raise HTTPException(
@@ -601,7 +1092,9 @@ async def match_book_page_from_camera(
             detail="Could not read the image from Supabase Storage",
         )
 
-    match_res = vision_page_matcher.match_page(camera_bytes, candidate_pages)
+    match_res = await asyncio.to_thread(
+        vision_page_matcher.match_page, camera_bytes, candidate_pages
+    )
 
     if not match_res["matched"]:
         return CameraPageMatchRead(
@@ -615,14 +1108,6 @@ async def match_book_page_from_camera(
 
     matched_orm: BookPage = match_res["page"]["page_orm"]
     revision_id = matched_orm.CurrentVerifiedRevisionId
-
-    if revision_id is None:
-        revision_id = await db.scalar(
-            select(PageRevision.Id)
-            .where(PageRevision.PageId == matched_orm.Id)
-            .order_by(PageRevision.CreatedAt.desc())
-            .limit(1)
-        )
 
     if revision_id is None:
         raise HTTPException(status_code=404, detail="Resource not found")
@@ -640,9 +1125,19 @@ async def match_book_page_from_camera(
             word_index=w.WordIndex,
             text=w.Text,
             bbox=_normalize_bbox_tuple(w.BoundingBox),
+            line_index=max(0, int(getattr(w, "LineIndex", 0) or 0)),
         )
         for w in words_orm
     ]
+
+    from app.services.vision_page_matcher import project_page_lines_to_camera
+
+    spotlight_proj = project_page_lines_to_camera(
+        match_res.get("homography_cam_to_db"),
+        cam_size=match_res.get("cam_resized_size"),
+        db_size=match_res.get("db_resized_size"),
+        words=[w.model_dump() for w in words_dto],
+    )
 
     page_dto = ReadingPageRead(
         page_id=matched_orm.Id,
@@ -662,22 +1157,31 @@ async def match_book_page_from_camera(
         message=f"Tuyệt vời! ViRead Vision đã nhận ra Trang {matched_orm.PageNumber}.",
         confidence=match_res["confidence"],
         matched_page=page_dto,
+        homography_matrix=spotlight_proj["homography_matrix"],
+        page_quad=spotlight_proj["page_quad"],
+        spotlight_lines=spotlight_proj["spotlight_lines"],
     )
 
 @router.post("/match-page", response_model=CameraPageMatchRead)
 async def match_page_global_from_camera(
     file: UploadFile = File(...),
     actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("reading_match", default_max=60, default_window=60.0)
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Nhận diện sách và trang toàn cục từ Camera (dành cho Dashboard).
-    So khớp frame ảnh với toàn bộ các trang sách ACTIVE trong hệ thống để tìm cuốn sách và trang tương ứng.
+    So khớp frame ảnh với các trang sách ACTIVE trong phạm vi tối đa cho phép để tìm cuốn sách và trang tương ứng.
     """
-    await HistoryService(HistoryRepository(db)).require_parent(actor_id)
+    import asyncio
 
-    camera_bytes = await file.read()
-    framing = vision_page_matcher.check_framing(camera_bytes)
+    await HistoryService(HistoryRepository(db)).require_parent(actor_id)
+    await _release_db(db)
+
+    camera_bytes = await _read_and_validate_camera_frame(file)
+    framing = await asyncio.to_thread(vision_page_matcher.check_framing, camera_bytes)
 
     if not framing["framing_valid"]:
         return CameraPageMatchRead(
@@ -690,27 +1194,49 @@ async def match_page_global_from_camera(
             matched_page=None,
         )
 
-    # Lấy toàn bộ các trang sách ACTIVE của tất cả các đầu sách
-    pages_result = await db.execute(
-        select(BookPage)
-        .where(BookPage.LifecycleStatus == "ACTIVE")
-        .order_by(BookPage.BookId, BookPage.PageNumber)
+    # Lấy tập ứng viên giới hạn các trang sách ACTIVE của các sách mà actor được phép đọc
+    from app.policies.book_access import (
+        is_private_book,
+        is_private_page_readable,
     )
-    pages = pages_result.scalars().all()
 
-    if not pages:
+    max_candidates = _bounded_match_limit(MAX_MATCH_PAGE_GLOBAL_CANDIDATES)
+    pages_result = await db.execute(
+        select(BookPage, Book)
+        .options(
+            load_only(
+                BookPage.Id,
+                BookPage.BookId,
+                BookPage.PageNumber,
+                BookPage.ImagePath,
+                BookPage.CurrentVerifiedRevisionId,
+                BookPage.Width,
+                BookPage.Height,
+            ),
+            load_only(Book.Id, Book.VisibilityScope),
+        )
+        .join(Book, Book.Id == BookPage.BookId)
+        .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+        .where(
+            BookPage.LifecycleStatus == "ACTIVE",
+            BookPage.CurrentVerifiedRevisionId.is_not(None),
+            CatalogRepository.readable_book(actor_id),
+            or_(
+                ~is_private_book(),
+                is_private_page_readable(),
+            ),
+        )
+        .order_by(BookPage.BookId, BookPage.PageNumber)
+        .limit(max_candidates)
+    )
+    rows = pages_result.all()[:max_candidates]
+    candidate_rows = _snapshot_camera_candidates(rows)
+    await _release_db(db)
+
+    if not candidate_rows:
         raise HTTPException(status_code=404, detail="No active books or pages found")
 
-    candidate_pages = []
-    for p in pages:
-        img_bytes = await _fetch_stored_page_bytes(p.ImagePath)
-        if img_bytes:
-            candidate_pages.append(
-                {
-                    "page_orm": p,
-                    "image_bytes": img_bytes,
-                }
-            )
+    candidate_pages = await _build_match_candidates(candidate_rows)
 
     if not candidate_pages:
         raise HTTPException(
@@ -718,7 +1244,9 @@ async def match_page_global_from_camera(
             detail="Could not read the image from Supabase Storage",
         )
 
-    match_res = vision_page_matcher.match_page(camera_bytes, candidate_pages)
+    match_res = await asyncio.to_thread(
+        vision_page_matcher.match_page, camera_bytes, candidate_pages
+    )
 
     if not match_res["matched"]:
         return CameraPageMatchRead(
@@ -733,14 +1261,6 @@ async def match_page_global_from_camera(
 
     matched_orm: BookPage = match_res["page"]["page_orm"]
     revision_id = matched_orm.CurrentVerifiedRevisionId
-
-    if revision_id is None:
-        revision_id = await db.scalar(
-            select(PageRevision.Id)
-            .where(PageRevision.PageId == matched_orm.Id)
-            .order_by(PageRevision.CreatedAt.desc())
-            .limit(1)
-        )
 
     if revision_id is None:
         raise HTTPException(status_code=404, detail="Resource not found")
@@ -758,9 +1278,19 @@ async def match_page_global_from_camera(
             word_index=w.WordIndex,
             text=w.Text,
             bbox=_normalize_bbox_tuple(w.BoundingBox),
+            line_index=max(0, int(getattr(w, "LineIndex", 0) or 0)),
         )
         for w in words_orm
     ]
+
+    from app.services.vision_page_matcher import project_page_lines_to_camera
+
+    spotlight_proj = project_page_lines_to_camera(
+        match_res.get("homography_cam_to_db"),
+        cam_size=match_res.get("cam_resized_size"),
+        db_size=match_res.get("db_resized_size"),
+        words=[w.model_dump() for w in words_dto],
+    )
 
     page_dto = ReadingPageRead(
         page_id=matched_orm.Id,
@@ -780,5 +1310,192 @@ async def match_page_global_from_camera(
         message=f"Tuyệt vời! ViRead Vision đã nhận ra Trang {matched_orm.PageNumber}.",
         confidence=match_res["confidence"],
         matched_page=page_dto,
+        homography_matrix=spotlight_proj["homography_matrix"],
+        page_quad=spotlight_proj["page_quad"],
+        spotlight_lines=spotlight_proj["spotlight_lines"],
     )
+
+
+from app.schemas.reading import (
+    OfflineReadingPackResponse,
+    OfflineReadingSyncRequest,
+    OfflineReadingSyncResponse,
+)
+from app.services.offline_reading_service import OfflineReadingService
+
+
+@router.get("/books/{book_id}/offline-pack", response_model=OfflineReadingPackResponse)
+async def get_book_offline_reading_pack(
+    book_id: UUID,
+    request: Request,
+    response: Response,
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("reading_offline_pack", default_max=20, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Build a self-contained offline reading pack for all verified pages of a readable book."""
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Vary"] = "Authorization"
+    base_url = str(getattr(request, "base_url", "") or "") or None
+    return await OfflineReadingService(db).build_offline_pack(
+        actor_id, book_id, base_url=base_url
+    )
+
+
+@router.post("/offline-sync", response_model=OfflineReadingSyncResponse)
+async def sync_offline_reading_session(
+    payload: OfflineReadingSyncRequest,
+    response: Response,
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("reading_offline_sync", default_max=30, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Idempotently synchronize a deferred offline reading session via deterministic uuid5 PK."""
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    return await OfflineReadingService(db).sync_offline_session(actor_id, payload)
+
+
+from fastapi import Form, Header, Request
+from app.repositories.local_ocr_scan_repository import LocalOcrScanRepository
+from app.schemas.reading import (
+    LocalOcrPageScanJobListRead,
+    LocalOcrPageScanJobRead,
+    LocalOcrPageScanRead,
+)
+from app.services.local_ocr_scan_service import LocalOcrScanService
+
+
+@router.post("/scan-page-ocr", response_model=LocalOcrPageScanRead)
+async def scan_page_with_local_ocr(
+    request: Request,
+    file: UploadFile = File(...),
+    book_id: UUID | None = Form(default=None),
+    child_id: UUID | None = Form(default=None),
+    idempotency_key: UUID | None = Form(default=None),
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("reading_ocr", default_max=20, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Run local Vietnamese OCR on an uploaded/photographed book page and match verified catalog pages."""
+    book_id = book_id if isinstance(book_id, (UUID, str)) else None
+    child_id = child_id if isinstance(child_id, (UUID, str)) else None
+    idempotency_key = (
+        idempotency_key if isinstance(idempotency_key, (UUID, str)) else None
+    )
+    request_id = str(getattr(request.state, "request_id", ""))
+    return await LocalOcrScanService(LocalOcrScanRepository(db)).scan_page(
+        actor_id,
+        file,
+        request_id=request_id,
+        book_id=book_id,
+        child_id=child_id,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post(
+    "/scan-page-ocr/jobs",
+    response_model=LocalOcrPageScanJobRead,
+    status_code=202,
+)
+async def enqueue_scan_page_ocr_job(
+    request: Request,
+    file: UploadFile = File(...),
+    book_id: UUID | None = Form(default=None),
+    child_id: UUID | None = Form(default=None),
+    idempotency_key: UUID | None = Form(default=None),
+    idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("reading_ocr", default_max=20, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Enqueue an asynchronous Vietnamese OCR page scan job (safe even while remote worker is offline)."""
+    book_id = book_id if isinstance(book_id, (UUID, str)) else None
+    child_id = child_id if isinstance(child_id, (UUID, str)) else None
+    idempotency_key = (
+        idempotency_key if isinstance(idempotency_key, (UUID, str)) else None
+    )
+    idempotency_key_header = (
+        idempotency_key_header if isinstance(idempotency_key_header, str) else None
+    )
+    request_id = str(getattr(request.state, "request_id", ""))
+    return await LocalOcrScanService(LocalOcrScanRepository(db)).enqueue_scan_page_job(
+        actor_id,
+        file,
+        request_id=request_id,
+        book_id=book_id,
+        child_id=child_id,
+        idempotency_key=idempotency_key,
+        idempotency_key_raw=idempotency_key_header,
+    )
+
+
+@router.get(
+    "/scan-page-ocr/jobs",
+    response_model=LocalOcrPageScanJobListRead,
+)
+async def list_scan_page_ocr_jobs(
+    request: Request,
+    active_only: bool = Query(default=True),
+    limit: int = Query(default=10, ge=1, le=20),
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """List authenticated parent's own queued/recent async page scan OCR jobs."""
+    active_only = active_only if isinstance(active_only, bool) else True
+    limit = limit if isinstance(limit, int) and not isinstance(limit, bool) else 10
+    request_id = str(getattr(request.state, "request_id", ""))
+    return await LocalOcrScanService(LocalOcrScanRepository(db)).list_scan_page_jobs(
+        actor_id,
+        request_id=request_id,
+        active_only=active_only,
+        limit=limit,
+    )
+
+
+@router.get(
+    "/scan-page-ocr/jobs/{job_id}",
+    response_model=LocalOcrPageScanJobRead,
+)
+async def get_scan_page_ocr_job(
+    job_id: UUID,
+    request: Request,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Poll owner-scoped status and final result for an async page scan OCR job."""
+    request_id = str(getattr(request.state, "request_id", ""))
+    return await LocalOcrScanService(LocalOcrScanRepository(db)).get_scan_page_job(
+        actor_id,
+        job_id,
+        request_id=request_id,
+    )
+
+
+@router.delete(
+    "/scan-page-ocr/jobs/{job_id}",
+    response_model=LocalOcrPageScanJobRead,
+)
+async def cancel_scan_page_ocr_job(
+    job_id: UUID,
+    request: Request,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Cancel an active owner-scoped async page scan OCR job and clean its temp image."""
+    request_id = str(getattr(request.state, "request_id", ""))
+    return await LocalOcrScanService(LocalOcrScanRepository(db)).cancel_scan_page_job(
+        actor_id,
+        job_id,
+        request_id=request_id,
+    )
+
 

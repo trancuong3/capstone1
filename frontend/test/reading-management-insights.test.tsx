@@ -3,7 +3,6 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
-import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
 import {
   GoalInsights,
   PlanInsights,
@@ -24,11 +23,6 @@ import type {
   ReadingGoalDTO,
   ReadingPlanDTO,
 } from "@/types/reading-management";
-
-const { replaceMock } = vi.hoisted(() => ({ replaceMock: vi.fn() }));
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: replaceMock, push: vi.fn() }),
-}));
 
 vi.mock("@/lib/supabase/client", () => ({
   createBrowserSupabaseClient: () => ({
@@ -280,7 +274,7 @@ describe("TodaySummary", () => {
       />,
     );
     expect(
-      screen.getByText(/Chưa có kế hoạch hoặc mục tiêu hằng ngày/),
+      screen.getByText("Chưa có lịch hoặc mục tiêu hôm nay."),
     ).toBeInTheDocument();
   });
 
@@ -300,6 +294,52 @@ describe("TodaySummary", () => {
     expect(
       screen.getByText(/Buổi tiếp theo: Thứ tư, 11\/11 \(Đọc buổi tối\)/),
     ).toBeInTheDocument();
+  });
+
+  it("paginates combined today plans and daily goals at 4 per page and clamps if items shrink", async () => {
+    const user = userEvent.setup();
+    const sixPlans = Array.from({ length: 4 }, (_, i) =>
+      plan({
+        id: `44444444-4444-4444-8444-${String(i + 1).padStart(12, "0")}`,
+        title: `Kế hoạch hôm nay ${i + 1}`,
+      }),
+    );
+    const twoGoals = Array.from({ length: 2 }, (_, i) =>
+      goal({
+        id: `33333333-3333-4333-8333-${String(i + 1).padStart(12, "0")}`,
+        target_value: 25 + i * 10,
+      }),
+    );
+    const { rerender } = render(
+      <TodaySummary childName="Bé An" plans={sixPlans} goals={twoGoals} />,
+    );
+
+    const region = screen.getByRole("region", { name: "Hôm nay" });
+    expect(within(region).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(region).getByText("Kế hoạch hôm nay 1")).toBeInTheDocument();
+    expect(within(region).queryByText(/25 phút/)).not.toBeInTheDocument();
+
+    const nav = within(region).getByRole("navigation");
+    expect(nav).toHaveTextContent("Trang 1 / 2");
+
+    await user.click(within(nav).getByRole("button", { name: /Tiếp/ }));
+    expect(within(region).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(region).getByText(/25 phút/)).toBeInTheDocument();
+    expect(
+      within(region).queryByText("Kế hoạch hôm nay 1"),
+    ).not.toBeInTheDocument();
+
+    // Clamps cleanly when items shrink to 2
+    rerender(
+      <TodaySummary
+        childName="Bé An"
+        plans={sixPlans.slice(0, 2)}
+        goals={[]}
+      />,
+    );
+    expect(within(region).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(region).getByText("Kế hoạch hôm nay 1")).toBeInTheDocument();
+    expect(within(region).queryByRole("navigation")).not.toBeInTheDocument();
   });
 });
 
@@ -339,13 +379,12 @@ describe("ReadingManagementScreen with derived data", () => {
   beforeEach(() => {
     goalRows = [];
     planRows = [];
-    replaceMock.mockReset();
     fetchMock.mockReset();
     fetchMock.mockImplementation(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input));
-        if (url.pathname === `/profiles/children/${CHILD}`)
-          return Response.json(child);
+        if (url.pathname === "/profiles/children")
+          return Response.json([child]);
         if (url.pathname === "/books/catalog") return Response.json([]);
         if (
           url.pathname === "/reading-management/goals" &&
@@ -374,11 +413,9 @@ describe("ReadingManagementScreen with derived data", () => {
 
   function renderScreen() {
     return render(
-      <WithSelectedChild childId={CHILD}>
-        <AppServicesProvider>
-          <ReadingManagementScreen />
-        </AppServicesProvider>
-      </WithSelectedChild>,
+      <AppServicesProvider>
+        <ReadingManagementScreen />
+      </AppServicesProvider>,
     );
   }
 
@@ -431,7 +468,7 @@ describe("ReadingManagementScreen with derived data", () => {
       name: "Tổng quan thói quen đọc",
     });
     const running = within(overview)
-      .getByText("Mục tiêu đang chạy")
+      .getByText("Mục tiêu đang thực hiện")
       .closest("article");
     expect(running).toHaveTextContent("1");
     expect(screen.getByText(/ngày liên tiếp đạt mục tiêu/)).toHaveTextContent(
@@ -446,6 +483,7 @@ describe("ReadingManagementScreen with derived data", () => {
     const user = userEvent.setup();
     renderScreen();
     await screen.findByRole("heading", { name: "Mục tiêu đọc" });
+    await user.click(screen.getByRole("button", { name: "Thêm mục tiêu" }));
     await user.click(screen.getByRole("button", { name: "Tạo mục tiêu" }));
     expect(
       await screen.findByText(/đã có mục tiêu cùng loại và cùng chu kỳ/i),

@@ -9,17 +9,19 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ChildProfile, Profile
+from app.database.role_cache import invalidate_cached_role
 
 
+# Truy vấn danh bạ phụ huynh và cập nhật trạng thái hoạt động cho service quản trị.
 class AdminParentRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    # Đọc vai trò đang hoạt động của người thực hiện để service xác nhận quyền admin.
     async def role(self, actor_id: UUID) -> str | None:
         """Return the persisted role of an authenticated actor."""
-        return await self.db.scalar(
-            select(Profile.Role).where(Profile.Id == actor_id)
-        )
+        from app.database.role_cache import get_cached_profile_role
+        return await get_cached_profile_role(self.db, actor_id)
 
     async def get_parent_record(self, parent_id: UUID) -> dict[str, Any] | None:
         """Return only the profile fields supported by the current schema."""
@@ -175,6 +177,7 @@ class AdminParentRepository:
         await self.db.commit()
         return True
 
+    # Đổi Active của hồ sơ parent thay vì xóa lịch sử của phụ huynh và trẻ.
     async def soft_delete_parent(self, parent_id: UUID) -> bool:
         """Soft-delete an active Parent without deleting its profile or linked history."""
         result = await self.db.execute(
@@ -191,4 +194,5 @@ class AdminParentRepository:
             await self.db.rollback()
             return False
         await self.db.commit()
+        invalidate_cached_role(parent_id)
         return True

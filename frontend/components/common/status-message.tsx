@@ -27,13 +27,16 @@ const toneIcons: Record<StatusTone, LucideIcon> = {
 
 interface StatusMessageProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
+  compact?: boolean;
   title?: string;
   tone?: StatusTone;
 }
 
+/** Hiển thị trạng thái và lỗi theo mức độ với thuộc tính hỗ trợ tiếp cận cho các luồng xác thực và karaoke. */
 export function StatusMessage({
   children,
   className,
+  compact = false,
   title,
   tone = "info",
   ...props
@@ -45,7 +48,8 @@ export function StatusMessage({
     <div
       aria-live={tone === "error" ? "assertive" : "polite"}
       className={cn(
-        "flex w-full items-start gap-3 rounded-control p-4",
+        "flex w-full items-start rounded-control",
+        compact ? "gap-2.5 p-3" : "gap-3 p-4",
         toneClasses[tone],
         className,
       )}
@@ -54,7 +58,7 @@ export function StatusMessage({
     >
       <Icon aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
       <div className="min-w-0 text-label">
-        {title ? <p className="font-extrabold">{title}</p> : null}
+        {title ? <p className="font-semibold">{title}</p> : null}
         <div className={cn(title && "mt-1")}>{children}</div>
       </div>
     </div>

@@ -1,27 +1,29 @@
 "use client";
 
-import {
-  CalendarDays,
-  Mail,
-  Pencil,
-  Phone,
-  RefreshCw,
-  ShieldCheck,
-} from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { ChildProfileCard } from "@/components/children/child-profile-card";
 import { Button } from "@/components/common/button";
 import { Card } from "@/components/common/card";
+import { InformationField } from "@/components/common/information-field";
+import { PageHeader } from "@/components/common/page-header";
 import {
   ProfileAvatar,
   resolveDisplayName,
 } from "@/components/common/profile-avatar";
-import { PageHeader } from "@/components/common/page-header";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
+import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import {
+  MobileParentProfile,
+  MobileParentProfileError,
+  MobileParentProfileLoading,
+} from "@/components/profile/mobile-parent-profile";
 import { ParentProfileForm } from "@/components/profile/parent-profile-form";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
+import { useI18n } from "@/hooks/use-i18n";
 import { useProfileService } from "@/hooks/use-profile-service";
 import type { ParentProfileDTO } from "@/types/profile";
 
@@ -30,65 +32,17 @@ type ProfileState =
   | { status: "ready"; profile: ParentProfileDTO }
   | { status: "error" };
 
-function formatCreatedDate(value: string): string {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return "Chưa có thông tin";
-  }
-
-  return new Intl.DateTimeFormat("vi-VN", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  }).format(date);
-}
-
-function getRoleLabel(role: ParentProfileDTO["role"]): string {
-  return role === "admin" ? "Quản trị viên" : "Phụ huynh";
-}
-
-function contactValue(
-  value: string | null,
-  status: ParentProfileDTO["contact_info_status"],
-): string {
-  if (value) return value;
-
-  switch (status) {
-    case "not_configured":
-      return "Chưa thể tải email từ Supabase Auth";
-    case "user_not_found":
-      return "Không tìm thấy tài khoản xác thực";
-    case "lookup_failed":
-      return "Chưa tải được email";
-    default:
-      return "Chưa cập nhật";
-  }
-}
-
-function emailVerificationLabel(
-  value: string | null,
-  verified: boolean | null,
-  status: ParentProfileDTO["contact_info_status"],
-): string {
-  if (status !== "available") {
-    return "Chưa thể kiểm tra trạng thái xác minh";
-  }
-  if (!value) return "Chưa có email";
-  if (verified === true) return "Đã xác minh";
-  if (verified === false) return "Chưa xác minh";
-  return "Chưa có thông tin xác minh";
-}
-
 function ParentProfileLoadingState() {
+  const { t } = useI18n();
+
   return (
     <section
       aria-busy="true"
-      aria-label="Đang tải hồ sơ ba mẹ"
-      className="mx-auto flex w-full max-w-[800px] flex-col gap-6"
+      aria-label={t("parent.profile.loadingAria")}
+      className="mx-auto flex w-full max-w-[1120px] flex-col gap-6"
     >
       <span className="sr-only" role="status">
-        Đang tải…
+        {t("common.states.loading")}
       </span>
       <Skeleton className="h-11 w-2/3" />
       <Skeleton className="h-7 w-full" />
@@ -103,8 +57,10 @@ function ParentProfileLoadingState() {
 }
 
 export function ParentProfileScreen() {
+  const { t, formatDate } = useI18n();
   const profileService = useProfileService();
   const authRuntime = useAuthRuntime();
+  const isMobile = useIsMobileViewport();
   const [requestKey, setRequestKey] = useState(0);
   const [state, setState] = useState<ProfileState>({ status: "loading" });
   const [isEditing, setIsEditing] = useState(false);
@@ -131,15 +87,68 @@ export function ParentProfileScreen() {
     };
   }, [profileService, requestKey]);
 
+  function getRoleLabel(role: ParentProfileDTO["role"]): string {
+    return role === "admin"
+      ? t("parent.profile.roleAdmin")
+      : t("parent.profile.roleParent");
+  }
+
+  function contactValue(
+    value: string | null,
+    status: ParentProfileDTO["contact_info_status"],
+  ): string {
+    if (value) return value;
+
+    switch (status) {
+      case "not_configured":
+        return t("parent.profile.contactNotConfigured");
+      case "user_not_found":
+        return t("parent.profile.contactUserNotFound");
+      case "lookup_failed":
+        return t("parent.profile.contactLookupFailed");
+      default:
+        return t("parent.profile.notUpdated");
+    }
+  }
+
+  function emailVerificationLabel(
+    value: string | null,
+    verified: boolean | null,
+    status: ParentProfileDTO["contact_info_status"],
+  ): string {
+    if (status !== "available") {
+      return t("parent.profile.verifyUnavailable");
+    }
+    if (!value) return t("parent.profile.verifyNoEmail");
+    if (verified === true) return t("parent.profile.verified");
+    if (verified === false) return t("parent.profile.unverified");
+    return t("parent.profile.verifyUnknown");
+  }
+
   if (state.status === "loading") {
-    return <ParentProfileLoadingState />;
+    return isMobile ? (
+      <MobileParentProfileLoading
+        loadingAriaLabel={t("parent.profile.loadingAria")}
+        loadingStatusText={t("common.states.loading")}
+      />
+    ) : (
+      <ParentProfileLoadingState />
+    );
   }
 
   if (state.status === "error") {
+    if (isMobile) {
+      return (
+        <MobileParentProfileError
+          onRetry={() => setRequestKey((key) => key + 1)}
+        />
+      );
+    }
+
     return (
-      <section className="mx-auto flex w-full max-w-[800px] flex-col gap-4">
-        <StatusMessage title="Chưa tải được hồ sơ ba mẹ" tone="error">
-          Có lỗi xảy ra. Ba mẹ vui lòng thử lại sau.
+      <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-6 pb-4">
+        <StatusMessage title={t("parent.profile.loadErrorTitle")} tone="error">
+          {t("auth.errors.generic")}
         </StatusMessage>
         <Button
           className="sm:w-auto sm:self-start sm:px-8"
@@ -147,7 +156,7 @@ export function ParentProfileScreen() {
           variant="secondary"
         >
           <RefreshCw aria-hidden="true" className="size-5" />
-          Thử lại
+          {t("common.actions.retry")}
         </Button>
       </section>
     );
@@ -175,23 +184,47 @@ export function ParentProfileScreen() {
     setState({ status: "ready", profile: updatedProfile });
   }
 
-  return (
-    <section className="mx-auto flex w-full max-w-[800px] flex-col gap-6">
-      <PageHeader
-        className="mb-0 gap-4"
-        description="Xem và cập nhật thông tin liên hệ cùng các hồ sơ trẻ đã liên kết với ViRead."
-        eyebrow="Hồ sơ ba mẹ"
-        title="Thông tin tài khoản"
+  const emailText = contactValue(profile.email, profile.contact_info_status);
+  const roleLabel = getRoleLabel(profile.role);
+  const verificationLabel = emailVerificationLabel(
+    profile.email,
+    profile.email_verified,
+    profile.contact_info_status,
+  );
+
+  if (isMobile) {
+    return (
+      <MobileParentProfile
+        displayName={displayName}
+        emailText={emailText}
+        isEditing={isEditing}
+        onCancelEdit={() => setIsEditing(false)}
+        onPartialSaved={handlePartialSaved}
+        onSaved={handleSaved}
+        onStartEdit={() => {
+          setSaveNotice(null);
+          setIsEditing(true);
+        }}
+        profile={profile}
+        roleLabel={roleLabel}
+        saveNotice={saveNotice}
+        verificationLabel={verificationLabel}
       />
+    );
+  }
 
-      {saveNotice ? (
-        <StatusMessage tone="success" role="status">
-          {saveNotice}
-        </StatusMessage>
-      ) : null}
-
-      <Card className="sm:p-10">
-        {isEditing ? (
+  if (isEditing) {
+    return (
+      <section className="mx-auto flex w-full max-w-[744px] flex-col gap-6 pb-4">
+        <PageHeader
+          className="mb-0"
+          eyebrow={t("parent.profile.editEyebrow")}
+          title={t("parent.profile.editTitle")}
+        />
+        <div className="flex w-full flex-col gap-4 overflow-hidden rounded-card border border-border bg-white px-8 py-8">
+          <h2 className="text-2xl font-extrabold text-ink">
+            {t("parent.profile.personalInfoHeading")}
+          </h2>
           <ParentProfileForm
             displayName={displayName ?? ""}
             onCancel={() => setIsEditing(false)}
@@ -199,149 +232,118 @@ export function ParentProfileScreen() {
             onSaved={handleSaved}
             profile={profile}
           />
-        ) : (
-          <>
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-              <ProfileAvatar
-                ariaLabel={`Ảnh đại diện của ${displayName ?? "ba mẹ"}`}
-                displayName={displayName}
-                imageUrl={profile.avatar_url}
-                size="lg"
-              />
-              <div className="min-w-0 flex-1">
-                <h2 className="break-words text-2xl font-extrabold leading-[1.4] text-ink">
-                  {displayName || "Chưa cập nhật tên hiển thị"}
-                </h2>
-                <p className="mt-1 text-body text-muted">
-                  {getRoleLabel(profile.role)}
-                </p>
-              </div>
-              <Button
-                className="sm:w-auto sm:px-6"
-                onClick={() => {
-                  setSaveNotice(null);
-                  setIsEditing(true);
-                }}
-                type="button"
-                variant="secondary"
-              >
-                <Pencil aria-hidden="true" className="size-5" />
-                Chỉnh sửa
-              </Button>
-            </div>
+        </div>
+      </section>
+    );
+  }
 
-            <dl className="mt-8 grid gap-4 sm:grid-cols-2">
-              <div className="min-w-0 rounded-control bg-white p-4">
-                <dt className="flex items-center gap-2 text-label font-bold text-muted">
-                  <Mail aria-hidden="true" className="size-5" />
-                  Email
-                </dt>
-                <dd className="mt-2 break-words text-body font-bold text-ink">
-                  {contactValue(profile.email, profile.contact_info_status)}
-                </dd>
-                <p className="mt-1 text-label text-muted">
-                  {emailVerificationLabel(
-                    profile.email,
-                    profile.email_verified,
-                    profile.contact_info_status,
-                  )}
-                </p>
-                {profile.pending_email ? (
-                  <p className="mt-2 break-words text-sm text-amber-800">
-                    Đang chờ xác minh email mới:{" "}
-                    <strong>{profile.pending_email}</strong>
-                  </p>
-                ) : null}
-              </div>
-
-              <div className="min-w-0 rounded-control bg-white p-4">
-                <dt className="flex items-center gap-2 text-label font-bold text-muted">
-                  <Phone aria-hidden="true" className="size-5" />
-                  Số điện thoại liên hệ
-                </dt>
-                <dd className="mt-2 break-words text-body font-bold text-ink">
-                  {profile.contact_phone || "Chưa cập nhật"}
-                </dd>
-              </div>
-
-              <div className="rounded-control bg-white p-4">
-                <dt className="flex items-center gap-2 text-label font-bold text-muted">
-                  <ShieldCheck aria-hidden="true" className="size-5" />
-                  Vai trò
-                </dt>
-                <dd className="mt-2 text-body font-bold text-ink">
-                  {getRoleLabel(profile.role)}
-                </dd>
-              </div>
-
-              <div className="rounded-control bg-white p-4">
-                <dt className="flex items-center gap-2 text-label font-bold text-muted">
-                  <CalendarDays aria-hidden="true" className="size-5" />
-                  Ngày tạo tài khoản
-                </dt>
-                <dd className="mt-2 text-body font-bold text-ink">
-                  {formatCreatedDate(profile.created_at)}
-                </dd>
-              </div>
-            </dl>
-          </>
-        )}
-      </Card>
-
+  return (
+    <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-6 pb-4">
+      <PageHeader
+        className="mb-0"
+        description={t("parent.profile.viewDescription")}
+        eyebrow={t("parent.profile.accountEyebrow")}
+        title={t("parent.profile.viewTitle")}
+      />
+      {saveNotice ? (
+        <StatusMessage role="status" tone="success">
+          {saveNotice}
+        </StatusMessage>
+      ) : null}
+      <div className="flex w-full flex-col gap-4 overflow-hidden rounded-card border border-border bg-white px-8 py-6">
+        <div className="flex flex-row items-start gap-6">
+          <div className="shrink-0">
+            <ProfileAvatar
+              ariaLabel={t("parent.profile.avatarAria", {
+                name: displayName ?? t("parent.profile.parentFallback"),
+              })}
+              displayName={displayName}
+              imageUrl={profile.avatar_url}
+              size="lg"
+            />
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col items-start gap-3">
+            <h2 className="max-w-full break-words text-2xl font-extrabold text-ink">
+              {displayName || t("parent.profile.noDisplayName")}
+            </h2>
+            <p className="break-all text-sm leading-relaxed text-muted">
+              {emailText} · {roleLabel}
+            </p>
+            <p
+              className={`rounded-control px-3 py-2 text-sm font-bold ${profile.email_verified === true ? "bg-success-surface text-success-ink" : "bg-sky text-primary"}`}
+            >
+              {verificationLabel}
+            </p>
+          </div>
+        </div>
+        <Button
+          className="sm:max-w-80"
+          onClick={() => {
+            setSaveNotice(null);
+            setIsEditing(true);
+          }}
+          variant="secondary"
+        >
+          {t("parent.profile.editButton")}
+        </Button>
+        <dl className="grid gap-4 sm:grid-cols-2">
+          <InformationField label={t("parent.profile.emailLabel")}>
+            {emailText}
+            {profile.pending_email ? (
+              <p className="mt-2 text-sm text-warning">
+                {t("parent.profile.pendingEmailPrefix")}{" "}
+                <strong>{profile.pending_email}</strong>
+              </p>
+            ) : null}
+          </InformationField>
+          <InformationField label={t("parent.profile.contactPhoneLabel")}>
+            {profile.contact_phone || t("parent.profile.notUpdated")}
+          </InformationField>
+          <InformationField label={t("parent.profile.createdAtLabel")}>
+            {formatDate(profile.created_at, {
+              day: "2-digit",
+              month: "2-digit",
+              year: "numeric",
+              fallback: t("parent.profile.noInfo"),
+            })}
+          </InformationField>
+          <InformationField label={t("parent.profile.roleLabel")}>
+            {roleLabel}
+          </InformationField>
+        </dl>
+      </div>
       <section
         aria-labelledby="parent-children-heading"
         className="flex flex-col gap-4"
       >
-        <header className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="text-label font-bold text-primary">GIA ĐÌNH</p>
-            <h2
-              className="mt-1 text-xl font-extrabold text-ink"
-              id="parent-children-heading"
-            >
-              Hồ sơ của trẻ
-            </h2>
-            <p className="mt-1 text-body text-muted">
-              {profile.children.length} hồ sơ trẻ đang liên kết với tài khoản.
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2
+            className="text-2xl font-extrabold text-ink"
+            id="parent-children-heading"
+          >
+            {t("parent.profile.linkedChildrenHeading")}
+          </h2>
           <Link
-            className="text-body font-bold text-primary underline-offset-4 hover:underline"
+            className="inline-flex min-h-11 items-center text-label font-bold text-primary hover:underline"
             href="/children"
           >
-            Quản lý hồ sơ trẻ
+            {t("parent.profile.manageChildrenLink")}
           </Link>
-        </header>
-
+        </div>
         {profile.children.length > 0 ? (
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-6 sm:grid-cols-2">
             {profile.children.map((child) => (
-              <Card className="gap-3" key={child.id}>
-                <div className="flex items-start gap-3">
-                  <ProfileAvatar
-                    ariaLabel={`Ảnh đại diện của ${child.alias}`}
-                    displayName={child.alias}
-                    imageUrl={child.avatar_url}
-                    size="md"
-                  />
-                  <div className="min-w-0">
-                    <h3 className="break-words text-lg font-extrabold text-ink">
-                      {child.alias}
-                    </h3>
-                    <p className="mt-1 text-body text-muted">
-                      Lớp {child.grade}
-                    </p>
-                    <p className="mt-1 text-label text-muted">
-                      Tạo ngày {formatCreatedDate(child.created_at)}
-                    </p>
-                  </div>
-                </div>
-              </Card>
+              <ChildProfileCard
+                key={child.id}
+                child={child}
+                href={`/children/${encodeURIComponent(child.id)}`}
+                showEditAction
+              />
             ))}
           </div>
         ) : (
           <StatusMessage tone="info">
-            Chưa có hồ sơ trẻ nào được liên kết với tài khoản.
+            {t("parent.profile.noLinkedChildren")}
           </StatusMessage>
         )}
       </section>
