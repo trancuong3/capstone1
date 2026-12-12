@@ -85,6 +85,39 @@ async function installSafeSupabaseAndApiRoutes(
 }
 
 test.describe("[harness] Vercel production smoke & invariants", () => {
+  test("only downloads the login illustration when the desktop panel is visible", async ({
+    page,
+  }) => {
+    await installSafeSupabaseAndApiRoutes(page);
+    const illustrationRequests: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      const source = url.searchParams.get("url") ?? url.pathname;
+      if (source === "/images/reading-studio.webp") {
+        illustrationRequests.push(source);
+      }
+    });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/login");
+    const illustration = page.locator('main img[src*="reading-studio"]');
+    await expect(illustration).toHaveCount(1);
+    await expect(illustration).toBeHidden();
+    await expect(
+      page.getByRole("heading", { name: "Đăng nhập" }),
+    ).toBeVisible();
+    expect(illustrationRequests).toHaveLength(0);
+
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await expect(illustration).toBeVisible();
+    await expect
+      .poll(() =>
+        illustration.evaluate((image: HTMLImageElement) => image.naturalWidth),
+      )
+      .toBeGreaterThan(0);
+    expect(illustrationRequests).toHaveLength(1);
+  });
+
   test("/login and /register render cleanly with zero console errors, zero real Supabase traffic, and zero overflow on desktop & mobile", async ({
     page,
   }) => {

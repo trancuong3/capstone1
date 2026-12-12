@@ -889,7 +889,9 @@ test.describe("[M3-target] Authenticated catalog concurrency, scoped cache & res
       `/reports?childId=${CHILD_ID}&period_start=2026-11-01&period_end=2026-11-15`,
       { waitUntil: "domcontentloaded" },
     );
-    await expect(page.getByText("Tiến bộ của Bé An")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Tiến bộ của Bé An", exact: true }),
+    ).toBeVisible();
 
     const events = tracker.getEvents();
     const periodsStart = events.find(

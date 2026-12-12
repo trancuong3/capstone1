@@ -845,18 +845,28 @@ describe("E2 [M4-target]: (app) route group hygiene & tsconfig .next-* exclusion
     );
   });
 
-  it("tsconfig.json excludes .next-* directories instead of hardcoding .next-e2e types", () => {
+  it("TypeScript excludes alternate Next.js build directories from compilation", () => {
     const tsconfig = JSON.parse(readFrontendFile("tsconfig.json"));
     const exclude = Array.isArray(tsconfig.exclude) ? tsconfig.exclude : [];
-    const include = Array.isArray(tsconfig.include) ? tsconfig.include : [];
+    // Next adds its distDir to include. Check the files TypeScript actually compiles.
+    const parsed = ts.parseJsonConfigFileContent(
+      tsconfig,
+      ts.sys,
+      frontendRoot,
+    );
+    assert.deepEqual(
+      parsed.errors.map((error) => error.code),
+      [],
+    );
+    assert.ok(parsed.fileNames.length > 0);
     assert.ok(
       exclude.some((item) => String(item).includes(".next-")),
       `Expected tsconfig.json exclude to cover .next-*, got ${JSON.stringify(exclude)}`,
     );
     assert.equal(
-      include.some((item) => String(item).includes(".next-e2e")),
+      parsed.fileNames.some((file) => /[\\/]\.next-[^\\/]+[\\/]/.test(file)),
       false,
-      "tsconfig.json include should not list .next-e2e",
+      "Generated types from alternate builds leaked into typecheck",
     );
   });
 });
@@ -927,31 +937,15 @@ describe("E3 [harness]: /api/cron/parent-emails runtime contract & retry", () =>
     const routeMod = await import("../../app/api/cron/parent-emails/route.ts");
     assert.equal(routeMod.maxDuration, 60);
     const source = readFrontendFile("app/api/cron/parent-emails/route.ts");
-    const totalMatch = /TOTAL_BUDGET_MS\s*=\s*([\d_]+)/.exec(source);
+    const totalMatch = /TOTAL_DISPATCH_BUDGET_MS\s*=\s*([\d_]+)/.exec(source);
     const firstMatch = /FIRST_ATTEMPT_TIMEOUT_MS\s*=\s*([\d_]+)/.exec(source);
-    const retryMatch = /RETRY_ATTEMPT_TIMEOUT_MS\s*=\s*([\d_]+)/.exec(source);
-
-    if (totalMatch && firstMatch) {
-      const totalBudgetMs = Number(totalMatch[1].replaceAll("_", ""));
-      const firstAttemptMs = Number(firstMatch[1].replaceAll("_", ""));
-      assert.ok(
-        totalBudgetMs > 0 && totalBudgetMs <= 60_000,
-        `TOTAL_BUDGET_MS (${totalBudgetMs}ms) exceeds maxDuration 60s`,
-      );
-      assert.ok(
-        firstAttemptMs > 0 && firstAttemptMs <= totalBudgetMs,
-        `FIRST_ATTEMPT_TIMEOUT_MS (${firstAttemptMs}ms) exceeds TOTAL_BUDGET_MS`,
-      );
-    } else {
-      assert.ok(firstMatch && retryMatch, "Missing timeout budget constants");
-      const totalMs =
-        Number(firstMatch[1].replaceAll("_", "")) +
-        Number(retryMatch[1].replaceAll("_", ""));
-      assert.ok(
-        totalMs <= 60_000,
-        `Combined cron timeout budget (${totalMs}ms) exceeds maxDuration 60s`,
-      );
-    }
+    assert.ok(totalMatch && firstMatch, "Missing dispatch timeout budget");
+    const totalBudgetMs = Number(totalMatch[1].replaceAll("_", ""));
+    const firstAttemptMs = Number(firstMatch[1].replaceAll("_", ""));
+    assert.ok(
+      totalBudgetMs > 0 && totalBudgetMs <= routeMod.maxDuration * 1000,
+    );
+    assert.ok(firstAttemptMs > 0 && firstAttemptMs <= totalBudgetMs);
   });
 
   it("returns 503 when CRON_SECRET is missing or too short", async () => {
@@ -1281,7 +1275,10 @@ describe("E4 [M3-target]: api-client scoped cache, bounded GET retry & service t
       if (method === "GET") {
         getAttempts += 1;
         if (getAttempts === 1) {
-          return new Response(JSON.stringify({ detail: "cold start" }), {
+          return new Response("Gateway unavailable", { status: 503 });
+        }
+        if (getAttempts > 2) {
+          return new Response(JSON.stringify({ detail: "Database busy" }), {
             status: 503,
             headers: { "Content-Type": "application/json" },
           });
@@ -1306,6 +1303,14 @@ describe("E4 [M3-target]: api-client scoped cache, bounded GET retry & service t
       });
       assert.deepEqual(getResult, { ok: true });
       assert.equal(getAttempts, 2);
+      await assert.rejects(
+        () =>
+          requestApi("/books/catalog", schema, undefined, {
+            bypassCache: true,
+          }),
+        { status: 503 },
+      );
+      assert.equal(getAttempts, 3, "A structured API 503 must not be retried");
 
       for (const method of ["POST", "PATCH", "DELETE"]) {
         await assert.rejects(() =>
@@ -1705,7 +1710,7 @@ describe("E5 [M3-target]: client fetch waterfall elimination", () => {
     );
   });
 
-  it("ProgressReportScreen parallelizes reportService.listPeriods() and reportService.get() inside Promise.all without sequential await", () => {
+  it("ProgressReportScreen starts report and period reads before awaiting either", () => {
     const ast = parseTsAst("components/reports/progress-report-screen.tsx");
 
     const loadEffect = collectCallNodes(ast).find((call) => {
@@ -1829,9 +1834,28 @@ describe("E5 [M3-target]: client fetch waterfall elimination", () => {
       );
     });
 
+    // Both child-selection branches can start adjacent promises and then return
+    // early on empty periods without waiting on the report request.
+    const periodCalls = collectCallNodes(ast, loadScope).filter((call) =>
+      isMethodCall(ast, call, "reportService", "listPeriods"),
+    );
+    const eagerPairs =
+      periodCalls.length > 0 &&
+      periodCalls.every((call) => {
+        const first = ts.findAncestor(call, ts.isVariableStatement);
+        if (!first || !ts.isBlock(first.parent)) return false;
+        const statements = first.parent.statements;
+        const second = statements[statements.indexOf(first) + 1];
+        return (
+          second &&
+          ts.isVariableStatement(second) &&
+          exprTargetsMethod(first, "reportService", "listPeriods", new Map()) &&
+          exprTargetsMethod(second, "reportService", "get", new Map())
+        );
+      });
     assert.ok(
-      hasGenuineParallelPair,
-      "ProgressReportScreen must pass both reportService.listPeriods() and reportService.get() into Promise.all([...]) / Promise.allSettled([...])",
+      hasGenuineParallelPair || eagerPairs,
+      "Report reads must start in parallel",
     );
   });
 
