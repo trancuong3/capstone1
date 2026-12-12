@@ -527,6 +527,7 @@ function SubmissionCheckingProgressBar({
 interface ParentPrivateBookManagerProps {
   bookId: string;
   returnPage?: number;
+  taskTarget?: string;
 }
 
 // Mở màn quản lý cho tài khoản đang đăng nhập và đặt lại trạng thái riêng khi thay đổi phiên người
@@ -534,6 +535,7 @@ interface ParentPrivateBookManagerProps {
 export function ParentPrivateBookManager({
   bookId,
   returnPage = 1,
+  taskTarget,
 }: ParentPrivateBookManagerProps) {
   const authRuntime = useAuthRuntime();
   const currentUserId = authRuntime.session?.user?.id ?? "";
@@ -551,6 +553,7 @@ export function ParentPrivateBookManager({
       bookId={bookId}
       currentUserId={currentUserId}
       returnPage={returnPage}
+      taskTarget={taskTarget}
     />
   );
 }
@@ -559,6 +562,7 @@ function ParentPrivateBookManagerContent({
   bookId,
   currentUserId,
   returnPage = 1,
+  taskTarget,
 }: ParentPrivateBookManagerProps & { currentUserId: string }) {
   const { formatNumber } = useI18n();
   const t = useTranslations("books");
@@ -590,6 +594,54 @@ function ParentPrivateBookManagerContent({
   const [overviewPage, setOverviewPage] = useState(1);
   const [submissionsPage, setSubmissionsPage] = useState(1);
   const [committedPage, setCommittedPage] = useState(1);
+  const taskTargetRef = useRef<HTMLElement>(null);
+  const lastFocusedTask = useRef<string | null>(null);
+
+  // Jump once per task link, after the private book has loaded and its target is mounted.
+  // Background refreshes and manual pagination must never take the user back to that card.
+  useEffect(() => {
+    if (!taskTarget) {
+      lastFocusedTask.current = null;
+      return;
+    }
+    if (
+      loading ||
+      !detail ||
+      loadError ||
+      lastFocusedTask.current === taskTarget
+    )
+      return;
+    const submission = taskTarget.startsWith("submission-");
+    const index = submission
+      ? detail.submissions
+          .filter((item) => item.workflow_status !== "CANCELLED")
+          .findIndex((item) => `submission-${item.id}` === taskTarget)
+      : detail.pages.findIndex((page) => `page-${page.page_id}` === taskTarget);
+    if (index < 0) return;
+
+    const frame = requestAnimationFrame(() => {
+      const target = taskTargetRef.current;
+      if (target) {
+        lastFocusedTask.current = taskTarget;
+        target.focus({ preventScroll: true });
+        target.scrollIntoView?.({ block: "start" });
+      } else if (submission) {
+        setStatusFilter("ALL");
+        setSubmissionsPage(Math.floor(index / SUBMISSIONS_PAGE_SIZE) + 1);
+      } else {
+        setCommittedPage(Math.floor(index / COMMITTED_PAGES_PAGE_SIZE) + 1);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [
+    committedPage,
+    detail,
+    loadError,
+    loading,
+    statusFilter,
+    submissionsPage,
+    taskTarget,
+  ]);
 
   // Upload form state
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -2615,9 +2667,15 @@ function ParentPrivateBookManagerContent({
                 return (
                   <article
                     key={sub.id}
+                    ref={
+                      taskTarget === `submission-${sub.id}`
+                        ? taskTargetRef
+                        : undefined
+                    }
+                    tabIndex={-1}
                     data-submission-id={sub.id}
                     data-workflow-status={sub.workflow_status}
-                    className="flex flex-col gap-4 rounded-card border border-border bg-white p-5 shadow-sm"
+                    className="flex scroll-mt-24 flex-col gap-4 rounded-card border border-border bg-white p-5 shadow-sm focus:outline-2 focus:outline-offset-2 focus:outline-primary"
                   >
                     <div className="flex flex-col gap-4 lg:flex-row">
                       {/* Private Authenticated Page Preview */}
@@ -3268,8 +3326,14 @@ function ParentPrivateBookManagerContent({
                 return (
                   <article
                     key={page.page_id}
+                    ref={
+                      taskTarget === `page-${page.page_id}`
+                        ? taskTargetRef
+                        : undefined
+                    }
+                    tabIndex={-1}
                     data-committed-page-id={page.page_id}
-                    className="flex flex-col gap-2.5 rounded-card border border-border bg-white p-3.5 shadow-sm sm:gap-3 sm:p-4"
+                    className="flex scroll-mt-24 flex-col gap-2.5 rounded-card border border-border bg-white p-3.5 shadow-sm focus:outline-2 focus:outline-offset-2 focus:outline-primary sm:gap-3 sm:p-4"
                   >
                     <div className="h-32 w-full overflow-hidden rounded-control bg-cream sm:h-40">
                       <AuthenticatedImage

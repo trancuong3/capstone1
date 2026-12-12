@@ -182,6 +182,16 @@
     "liveAdminBadge": "Live-Systemkennzahlen"
   },
   "taskCenter": {
+    "pin": "Zum Verfolgen anheften",
+    "unpin": "Lösen",
+    "pillPending": "Wartend ({count})",
+    "attention": "Prüfen",
+    "processing": "In Arbeit",
+    "estimated": "Geschätzt",
+    "search": "Nach Aufgabe, Buch oder Seite suchen",
+    "clearSearch": "Suche löschen",
+    "resetFilters": "Filter zurücksetzen",
+    "resultCount": "Gefundene Aufgaben: {count}",
     "backgroundProcessing": "Hintergrundverarbeitung läuft…",
     "closeAria": "KI-Aufgabenzentrum schließen",
     "defaultBookLabel": "Buch",

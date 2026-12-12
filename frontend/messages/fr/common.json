@@ -182,6 +182,16 @@
     "liveAdminBadge": "Mesures système en direct"
   },
   "taskCenter": {
+    "pin": "Épingler pour suivre",
+    "unpin": "Détacher",
+    "pillPending": "En attente ({count})",
+    "attention": "À vérifier",
+    "processing": "En cours",
+    "estimated": "Estimation",
+    "search": "Rechercher une tâche, un livre ou une page",
+    "clearSearch": "Effacer la recherche",
+    "resetFilters": "Réinitialiser les filtres",
+    "resultCount": "Tâches trouvées : {count}",
     "backgroundProcessing": "Traitement en arrière-plan…",
     "closeAria": "Fermer le centre de tâches IA",
     "defaultBookLabel": "Livre",

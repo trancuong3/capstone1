@@ -23,7 +23,9 @@ import { Button } from "@/components/common/button";
 import { Card } from "@/components/common/card";
 import { StatusMessage } from "@/components/common/status-message";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
-import { TaskProgressView } from "@/components/tasks/global-task-center";
+import { TaskProgressView } from "@/components/tasks/task-progress-view";
+import { TaskSearchField } from "@/components/tasks/task-search-field";
+import { useTaskClock } from "@/components/tasks/use-task-progress";
 import { useTranslations } from "@/hooks/use-i18n";
 import {
   buildTaskActorCacheKey,
@@ -32,8 +34,15 @@ import {
   STUDIO_TASKS_CHANGED_EVENT,
   type GlobalTasksService,
 } from "@/lib/api/global-tasks-service";
-import type { TranslateFn } from "@/lib/i18n/types";
 import { acknowledgeTaskAlerts } from "@/lib/tasks/task-alert-acknowledgment";
+import {
+  prioritizeTasks,
+  searchTasks,
+  taskBookHref,
+  taskDuration,
+  taskPageHref,
+  taskResultHref,
+} from "@/lib/tasks/task-presentation";
 import { cn } from "@/lib/utils/cn";
 import {
   ACTIVE_GLOBAL_TASK_STATUSES,
@@ -89,66 +98,6 @@ function matchesStatusFilter(
   return status === "CANCELLED" || status === "STALE";
 }
 
-function formatElapsed(
-  startedIso: string | null,
-  createdIso: string,
-  nowMs: number,
-  t: TranslateFn,
-): string {
-  const parsed = Date.parse(startedIso ?? createdIso);
-  if (!Number.isFinite(parsed)) return "";
-  const elapsedSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
-  if (elapsedSec < 60) {
-    return t(
-      "taskCenter.elapsedSeconds",
-      { seconds: elapsedSec },
-      "{seconds} giây",
-    );
-  }
-  const minutes = Math.floor(elapsedSec / 60);
-  const seconds = elapsedSec % 60;
-  if (minutes < 60) {
-    return seconds > 0
-      ? t(
-          "taskCenter.elapsedMinutesSeconds",
-          { minutes, seconds },
-          "{minutes} phút {seconds} giây",
-        )
-      : t("taskCenter.elapsedMinutes", { minutes }, "{minutes} phút");
-  }
-  const hours = Math.floor(minutes / 60);
-  const remMinutes = minutes % 60;
-  return remMinutes > 0
-    ? t(
-        "taskCenter.elapsedHoursMinutes",
-        { hours, minutes: remMinutes },
-        "{hours} giờ {minutes} phút",
-      )
-    : t("taskCenter.elapsedHours", { hours }, "{hours} giờ");
-}
-
-function buildBookHref(
-  task: GlobalTaskItem,
-  viewMode: GlobalTaskActorRole,
-): string | null {
-  if (!task.book_id) return null;
-  if (viewMode === "admin") {
-    return `/admin/books/${encodeURIComponent(task.book_id)}`;
-  }
-  return `/my-books?bookId=${encodeURIComponent(task.book_id)}`;
-}
-
-function buildPageHref(
-  task: GlobalTaskItem,
-  viewMode: GlobalTaskActorRole,
-): string | null {
-  if (!task.book_id || !task.book_page_id) return null;
-  if (viewMode === "admin") {
-    return `/admin/books/${encodeURIComponent(task.book_id)}/pages/${encodeURIComponent(task.book_page_id)}`;
-  }
-  return `/my-books?bookId=${encodeURIComponent(task.book_id)}#page-${encodeURIComponent(task.book_page_id)}`;
-}
-
 function filterTasksForPortal(
   items: readonly GlobalTaskItem[],
   viewMode: GlobalTaskActorRole,
@@ -164,7 +113,12 @@ function filterTasksForPortal(
   });
 }
 
-export function StudioTasksPageScreen({
+export function StudioTasksPageScreen(props: StudioTasksPageScreenProps) {
+  const center = useOptionalAiTaskCenter();
+  return <TaskWorkspace key={center?.scopeKey ?? props.viewMode} {...props} />;
+}
+
+function TaskWorkspace({
   viewMode = "parent",
   service: injectedService,
 }: StudioTasksPageScreenProps) {
@@ -191,8 +145,11 @@ export function StudioTasksPageScreen({
   );
   const [statusFilter, setStatusFilter] =
     useState<StudioTaskStatusFilter>("ALL");
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [clockMs, setClockMs] = useState<number>(() => Date.now());
+  const [query, setQuery] = useState("");
+  const [actionNotice, setActionNotice] = useState<{
+    message: string;
+    tone: "info" | "error";
+  } | null>(null);
 
   const loadLocalFeed = useCallback(
     async (signal?: AbortSignal) => {
@@ -217,13 +174,11 @@ export function StudioTasksPageScreen({
         if (signal?.aborted) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
         setLocalError(
-          err instanceof Error && err.message
-            ? err.message
-            : t(
-                "taskCenter.loadError",
-                undefined,
-                "Chưa tải được danh sách tác vụ AI.",
-              ),
+          t(
+            "taskCenter.loadError",
+            undefined,
+            "Chưa tải được danh sách tác vụ AI.",
+          ),
         );
       } finally {
         if (!signal?.aborted) {
@@ -282,13 +237,11 @@ export function StudioTasksPageScreen({
           if (!active || controller.signal.aborted) return;
           if (err instanceof DOMException && err.name === "AbortError") return;
           setLocalError(
-            err instanceof Error && err.message
-              ? err.message
-              : t(
-                  "taskCenter.loadError",
-                  undefined,
-                  "Chưa tải được danh sách tác vụ AI.",
-                ),
+            t(
+              "taskCenter.loadError",
+              undefined,
+              "Chưa tải được danh sách tác vụ AI.",
+            ),
           );
           setLocalLoading(false);
         });
@@ -428,13 +381,7 @@ export function StudioTasksPageScreen({
     [effectiveAckActorId, effectiveAckActorRole, effectiveAckScopeKey],
   );
 
-  useEffect(() => {
-    if (activeCount <= 0) return;
-    const id = setInterval(() => {
-      setClockMs(Date.now());
-    }, 1000);
-    return () => clearInterval(id);
-  }, [activeCount]);
+  const clockMs = useTaskClock(activeCount > 0);
 
   const handleRefresh = useCallback(async () => {
     setActionNotice(null);
@@ -445,160 +392,107 @@ export function StudioTasksPageScreen({
     }
   }, [loadLocalFeed, taskCenter, useProviderData]);
 
-  const handleRetry = useCallback(
-    async (jobId: string) => {
-      setActionNotice(null);
-      const targetTask = tasks.find((item) => item.id === jobId);
-      if (targetTask) {
-        acknowledgeSingleTask(targetTask);
-      }
+  async function handleAction(
+    task: GlobalTaskItem,
+    action: "retry" | "cancel",
+  ) {
+    setActionNotice(null);
+    acknowledgeSingleTask(task);
+    if (!useProviderData) setLocalBusyIds((prev) => new Set(prev).add(task.id));
+    try {
       if (useProviderData && taskCenter) {
-        await taskCenter.retryTask(jobId);
-        setActionNotice(
-          t(
-            "taskCenter.retryNotice",
-            undefined,
-            "Đã xếp lịch thử lại tác vụ từ điểm lưu gần nhất.",
-          ),
-        );
-        return;
-      }
-      setLocalBusyIds((prev) => new Set(prev).add(jobId));
-      try {
-        const res = await fallbackService.retryTask(jobId, {
-          portal: viewMode,
+        await (action === "retry"
+          ? taskCenter.retryTask(task.id)
+          : taskCenter.cancelTask(task.id));
+        setActionNotice({
+          tone: "info",
+          message:
+            action === "retry"
+              ? t(
+                  "taskCenter.retryNotice",
+                  undefined,
+                  "Đã xếp lịch thử lại tác vụ từ điểm lưu gần nhất.",
+                )
+              : t(
+                  "taskCenter.cancelNotice",
+                  undefined,
+                  "Đã gửi yêu cầu hủy tác vụ an toàn.",
+                ),
         });
-        setActionNotice(res.message_vi);
+      } else {
+        const result = await (action === "retry"
+          ? fallbackService.retryTask(task.id, { portal: viewMode })
+          : fallbackService.cancelTask(task.id, { portal: viewMode }));
+        setActionNotice({ tone: "info", message: result.message_vi });
         emitStudioTasksChanged({ portal: viewMode });
         await loadLocalFeed();
-      } catch (err) {
-        setLocalError(
-          err instanceof Error && err.message
-            ? err.message
-            : t(
+      }
+    } catch {
+      setActionNotice({
+        tone: "error",
+        message:
+          action === "retry"
+            ? t(
                 "taskCenter.retryError",
                 undefined,
                 "Không thể thử lại tác vụ lúc này.",
-              ),
-        );
-      } finally {
-        setLocalBusyIds((prev) => {
-          const next = new Set(prev);
-          next.delete(jobId);
-          return next;
-        });
-      }
-    },
-    [
-      acknowledgeSingleTask,
-      fallbackService,
-      loadLocalFeed,
-      t,
-      taskCenter,
-      tasks,
-      useProviderData,
-      viewMode,
-    ],
-  );
-
-  const handleCancel = useCallback(
-    async (jobId: string) => {
-      setActionNotice(null);
-      const targetTask = tasks.find((item) => item.id === jobId);
-      if (targetTask) {
-        acknowledgeSingleTask(targetTask);
-      }
-      if (useProviderData && taskCenter) {
-        await taskCenter.cancelTask(jobId);
-        setActionNotice(
-          t(
-            "taskCenter.cancelNotice",
-            undefined,
-            "Đã gửi yêu cầu hủy tác vụ an toàn.",
-          ),
-        );
-        return;
-      }
-      setLocalBusyIds((prev) => new Set(prev).add(jobId));
-      try {
-        const res = await fallbackService.cancelTask(jobId, {
-          portal: viewMode,
-        });
-        setActionNotice(res.message_vi);
-        emitStudioTasksChanged({ portal: viewMode });
-        await loadLocalFeed();
-      } catch (err) {
-        setLocalError(
-          err instanceof Error && err.message
-            ? err.message
+              )
             : t(
                 "taskCenter.cancelError",
                 undefined,
                 "Không thể hủy tác vụ lúc này.",
               ),
-        );
-      } finally {
+      });
+    } finally {
+      if (!useProviderData) {
         setLocalBusyIds((prev) => {
           const next = new Set(prev);
-          next.delete(jobId);
+          next.delete(task.id);
           return next;
         });
       }
-    },
-    [
-      acknowledgeSingleTask,
-      fallbackService,
-      loadLocalFeed,
-      t,
-      taskCenter,
-      tasks,
-      useProviderData,
-      viewMode,
-    ],
-  );
+    }
+  }
 
+  const matchingTasks = useMemo(
+    () => prioritizeTasks(searchTasks(tasks, query, t)),
+    [tasks, query, t],
+  );
   const filteredTasks = useMemo(
     () =>
-      tasks.filter((task) => matchesStatusFilter(task.status, statusFilter)),
-    [statusFilter, tasks],
+      matchingTasks.filter((task) =>
+        matchesStatusFilter(task.status, statusFilter),
+      ),
+    [statusFilter, matchingTasks],
   );
 
   const statusFilterOptions: ReadonlyArray<{
     readonly value: StudioTaskStatusFilter;
     readonly label: string;
-    readonly count: number;
   }> = [
     {
       value: "ALL",
       label: t("taskCenter.filters.all", undefined, "Tất cả"),
-      count: tasks.length,
     },
     {
       value: "ACTIVE",
-      label: t("taskCenter.filters.active", undefined, "Đang chạy"),
-      count: activeCount,
+      label: t("taskCenter.processing", undefined, "Đang xử lý"),
     },
     {
       value: "WAITING_FOR_REVIEW",
       label: t("taskCenter.filters.waitingReview", undefined, "Cần xác minh"),
-      count: waitingReviewCount,
     },
     {
       value: "FAILED",
       label: t("taskCenter.filters.failed", undefined, "Thất bại"),
-      count: failedCount,
     },
     {
       value: "SUCCEEDED",
       label: t("taskCenter.filters.succeeded", undefined, "Hoàn tất"),
-      count: completedCount,
     },
     {
       value: "OTHER",
       label: t("taskCenter.filters.other", undefined, "Đã hủy / Cũ"),
-      count: tasks.filter(
-        (item) => item.status === "CANCELLED" || item.status === "STALE",
-      ).length,
     },
   ];
 
@@ -696,7 +590,7 @@ export function StudioTasksPageScreen({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Card className="bg-white p-4">
           <p className="text-xs font-semibold text-muted">
-            {t("taskCenter.metrics.active", undefined, "Đang chạy")}
+            {t("taskCenter.processing", undefined, "Đang xử lý")}
           </p>
           <p className="mt-1 text-2xl font-black tabular-nums text-primary">
             {activeCount}
@@ -760,15 +654,17 @@ export function StudioTasksPageScreen({
       ) : null}
 
       {actionNotice ? (
-        <StatusMessage tone="info">{actionNotice}</StatusMessage>
+        <StatusMessage tone={actionNotice.tone}>
+          {actionNotice.message}
+        </StatusMessage>
       ) : null}
 
       {errorMessage ? (
         <StatusMessage tone="error">{errorMessage}</StatusMessage>
       ) : null}
 
-      {/* Status-only Filter Bar (strictly isolated per portal — NO cross-role filter!) */}
       <Card className="flex flex-col gap-3 bg-white p-4">
+        <TaskSearchField value={query} onChange={setQuery} />
         <div
           aria-label={t(
             "taskCenter.filterAria",
@@ -802,7 +698,11 @@ export function StudioTasksPageScreen({
                       : "bg-canvas text-muted",
                   )}
                 >
-                  {option.count}
+                  {
+                    matchingTasks.filter((task) =>
+                      matchesStatusFilter(task.status, option.value),
+                    ).length
+                  }
                 </span>
               </button>
             );
@@ -855,24 +755,31 @@ export function StudioTasksPageScreen({
                   "Hãy chọn bộ lọc khác hoặc bấm Làm mới để cập nhật danh sách mới nhất.",
                 )}
           </p>
+          {query || statusFilter !== "ALL" ? (
+            <button
+              className="mt-2 min-h-12 rounded-control px-4 text-xs font-bold text-primary hover:bg-sky focus-visible:outline-2 focus-visible:outline-primary"
+              onClick={() => {
+                setQuery("");
+                setStatusFilter("ALL");
+              }}
+              type="button"
+            >
+              {t("taskCenter.resetFilters", undefined, "Xóa bộ lọc")}
+            </button>
+          ) : null}
         </Card>
       ) : (
         <div className="grid gap-3">
           {filteredTasks.map((task) => {
             const isBusy = pendingActionIds.has(task.id);
-            const isActive = ACTIVE_GLOBAL_TASK_STATUSES.has(task.status);
-            const elapsedText = formatElapsed(
-              task.started_at,
-              task.created_at,
-              clockMs,
-              t,
-            );
-            const bookHref = buildBookHref(task, viewMode);
-            const pageHref = buildPageHref(task, viewMode);
+            const elapsedText = taskDuration(task, clockMs, t);
+            const bookHref = taskBookHref(task, viewMode);
+            const pageHref = taskPageHref(task, viewMode);
+            const resultHref = taskResultHref(task, viewMode);
 
             return (
               <article
-                className="rounded-card border border-border bg-white p-4 shadow-xs"
+                className="min-w-0 rounded-card border border-border bg-white p-4 shadow-xs wrap-anywhere"
                 data-testid={`studio-task-row-${task.id}`}
                 key={`${task.source}-${task.id}`}
               >
@@ -897,7 +804,7 @@ export function StudioTasksPageScreen({
                   </div>
                   <span
                     className={cn(
-                      "shrink-0 rounded-full border px-3 py-1 text-xs font-bold",
+                      "max-w-full rounded-full border px-3 py-1 text-xs font-bold",
                       statusBadgeTone(task.status),
                     )}
                   >
@@ -907,10 +814,10 @@ export function StudioTasksPageScreen({
 
                 <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
                   <span className="inline-flex items-center gap-1">
-                    {isActive ? (
+                    {task.status === "RUNNING" ? (
                       <Loader2
                         aria-hidden="true"
-                        className="size-3.5 animate-spin text-primary"
+                        className="size-3.5 motion-safe:animate-spin text-primary"
                       />
                     ) : task.status === "FAILED" ? (
                       <AlertCircle
@@ -927,7 +834,7 @@ export function StudioTasksPageScreen({
                   {elapsedText ? (
                     <span className="inline-flex items-center gap-1 tabular-nums">
                       <Clock aria-hidden="true" className="size-3.5" />
-                      {isActive
+                      {task.status === "RUNNING"
                         ? t(
                             "taskCenter.elapsedRunning",
                             { elapsed: elapsedText },
@@ -963,7 +870,7 @@ export function StudioTasksPageScreen({
                     <button
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-control border border-primary/40 bg-sky px-3.5 text-xs font-bold text-primary-hover transition-colors hover:bg-sky/80 disabled:opacity-50"
                       disabled={isBusy}
-                      onClick={() => void handleRetry(task.id)}
+                      onClick={() => void handleAction(task, "retry")}
                       type="button"
                     >
                       <RotateCcw aria-hidden="true" className="size-4" />
@@ -975,7 +882,7 @@ export function StudioTasksPageScreen({
                     <button
                       className="inline-flex min-h-11 items-center gap-1.5 rounded-control border border-border bg-white px-3.5 text-xs font-bold text-ink transition-colors hover:bg-canvas disabled:opacity-50"
                       disabled={isBusy}
-                      onClick={() => void handleCancel(task.id)}
+                      onClick={() => void handleAction(task, "cancel")}
                       type="button"
                     >
                       <XCircle aria-hidden="true" className="size-4" />
@@ -1005,13 +912,10 @@ export function StudioTasksPageScreen({
                     </Link>
                   ) : null}
 
-                  {task.result_href &&
-                  (task.status === "SUCCEEDED" ||
-                    task.status === "PARTIAL_SUCCESS" ||
-                    task.status === "WAITING_FOR_REVIEW") ? (
+                  {resultHref ? (
                     <Link
                       className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-control bg-primary px-3.5 text-xs font-bold text-white transition-colors hover:bg-primary-hover sm:ms-auto sm:w-auto"
-                      href={task.result_href}
+                      href={resultHref}
                       onClick={() => acknowledgeSingleTask(task)}
                     >
                       {t(
