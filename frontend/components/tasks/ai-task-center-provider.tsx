@@ -517,7 +517,9 @@ export function AiTaskCenterProvider({
           isRefreshing: false,
         }));
       } finally {
-        if (activeAbortRef.current === controller) activeAbortRef.current = null;
+        if (activeAbortRef.current === controller) {
+          activeAbortRef.current = null;
+        }
       }
     },
     [consumePendingSyncAcks, dropPendingSyncAcksBefore, resolvedService],
@@ -685,12 +687,13 @@ export function AiTaskCenterProvider({
         ) {
           return;
         }
-        void fetchTasksForScope(
+        const poll = fetchTasksForScope(
           targetScope,
           targetActorId,
           targetRole,
           true,
-        ).finally(() => {
+        );
+        void poll.finally(() => {
           if (!disposed) {
             scheduleNext();
           }
