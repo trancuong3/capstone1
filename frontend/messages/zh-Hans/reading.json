@@ -367,14 +367,11 @@
     "enableVoice": "开启语音监听",
     "pauseVoice": "暂停监听",
     "correctPraise": "对了，记性真好。",
-    "tryAgainHint": "快对了，再试一次吧。",
     "readingOptionsStatus": "老师正在为你朗读问题和选项……",
     "voicePromptStatus": "请说出选项 A、B、C，或点击你喜欢的选项。",
     "noRushHint": "别着急，慢慢想。",
     "finish": "已完成",
     "nextQuestion": "下一题",
-    "chosenCorrectFeedback": "你选择了 {label}。{hint}",
-    "chosenWrongFeedback": "你选择了 {label}。不对哦，回想一下阅读内容再选一次吧！",
     "skipToReport": "跳过并查看结果",
     "listeningBadge": "正在聆听",
     "readingBadge": "正在朗读",
@@ -384,7 +381,8 @@
     "choiceStateWrong": "还不太对",
     "heardTranscript": "你刚才说：“{transcript}”",
     "voiceHintChip": "点击答案，说出 A、B、C，或朗读选项内容",
-    "tapCorrectToContinue": "正确答案已用绿色标出。点击或说出正确答案即可继续！"
+    "skipQuestion": "跳过这道题",
+    "correctAnswerFeedback": "正确答案是{answer}。"
   },
   "automation": {
     "sectionTitle": "阅读时自动开启",

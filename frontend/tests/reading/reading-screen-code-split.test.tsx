@@ -166,6 +166,7 @@ function createReadingFixtures(): ReadingServices {
       removeAvatar: vi.fn(),
     },
     comprehensionService: {
+      skipQuestion: vi.fn().mockResolvedValue(undefined),
       getQuestion: vi.fn().mockResolvedValue({
         question: {
           id: "80000000-0000-4000-8000-000000000001",
@@ -296,6 +297,34 @@ describe("M4-B ReadingScreen code-splitting", () => {
     );
   });
 
+  it("can leave a slow question preparation and cancels the pending request", async () => {
+    const services = createReadingFixtures();
+    const prepareQuestions = vi
+      .fn<
+        NonNullable<ReadingServices["comprehensionService"]["prepareQuestions"]>
+      >()
+      .mockReturnValue(new Promise<never>(() => {}));
+    services.comprehensionService.prepareQuestions = prepareQuestions;
+    servicesHook.mockReturnValue(services);
+    const user = userEvent.setup();
+    render(
+      <ReadingScreen
+        initialUiState="preparing-questions"
+        reconnectMode="recover"
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Bỏ qua và xem kết quả" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Buổi đọc đã hoàn thành" }),
+    ).toBeInTheDocument();
+    expect(prepareQuestions.mock.calls.at(-1)?.[1]?.aborted).toBe(true);
+    expect(services.comprehensionService.getQuestion).not.toHaveBeenCalled();
+  });
+
   it("renders dynamically split ComprehensionQuestion when initialUiState is question", async () => {
     render(
       <ReadingScreen
@@ -360,9 +389,10 @@ describe("M4-B ReadingScreen code-splitting", () => {
         screen.queryByLabelText("Đang chuẩn bị buổi đọc"),
       ).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Thử lại" })).toBeEnabled();
-      expect(
-        screen.queryByRole("button", { name: "Bỏ qua và xem kết quả" }),
-      ).not.toBeInTheDocument();
+      const skip = screen.getByRole("button", {
+        name: "Bỏ qua và xem kết quả",
+      });
+      expect(skip).toBeEnabled();
       expect(
         screen.queryByRole("heading", { name: "Buổi đọc đã hoàn thành" }),
       ).not.toBeInTheDocument();
@@ -370,6 +400,10 @@ describe("M4-B ReadingScreen code-splitting", () => {
         "href",
         "/books",
       );
+      await userEvent.setup().click(skip);
+      expect(
+        await screen.findByRole("heading", { name: "Buổi đọc đã hoàn thành" }),
+      ).toBeInTheDocument();
     } finally {
       vi.doUnmock("@/components/reading/comprehension-question");
       vi.resetModules();

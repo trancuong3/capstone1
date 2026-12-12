@@ -204,6 +204,7 @@ function createReadingFixtures() {
         .mockRejectedValue(new Error("Unused test write")),
     },
     comprehensionService: {
+      skipQuestion: vi.fn().mockResolvedValue(undefined),
       getQuestion: vi
         .fn<ReadingServices["comprehensionService"]["getQuestion"]>()
         .mockResolvedValue({
@@ -1099,7 +1100,10 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       );
       expect(screen.getByRole("button", { name: "mèo" })).toHaveAttribute(
         "data-reading-state",
-        timed ? "hesitation" : "correct",
+        "correct",
+      );
+      expect(screen.getByRole("button", { name: "mèo" })).toHaveClass(
+        "bg-success-surface",
       );
       expect(screen.getByRole("button", { name: "nhỏ" })).not.toHaveClass(
         "bg-orange-200",
@@ -2979,7 +2983,7 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     );
   });
 
-  it("locates a supported pause and repetition on the reading page", async () => {
+  it("keeps a correct word green after a pause and still marks a separate repetition", async () => {
     speechServiceMock.transcribe.mockResolvedValue({
       text: "Bé Bé mèo nhỏ",
       words: [
@@ -3008,11 +3012,10 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     );
     expect(screen.getByRole("button", { name: "nhỏ" })).toHaveAttribute(
       "data-reading-state",
-      "hesitation",
+      "correct",
     );
     expect(screen.getByRole("button", { name: "nhỏ" })).toHaveClass(
-      "bg-purple-200",
-      "border-dotted",
+      "bg-success-surface",
     );
     expect(screen.getByRole("button", { name: "mèo" })).toHaveAttribute(
       "data-reading-state",
@@ -3358,44 +3361,52 @@ describe("ReadingScreen presentation with typed test-local service responses", (
     expect(page.querySelector('[data-word-id$="000000000403"]')).toBeNull();
   });
 
-  it("displays question results from service responses without exposing an expected answer", async () => {
-    const result = {
+  it("reveals the saved answer only after grading and finishes without a second attempt", async () => {
+    services.comprehensionService.submitAnswer.mockResolvedValueOnce({
       answer_id: "90000000-0000-4000-8000-000000000001",
       question_id: TEST_QUESTION_ID,
       submitted_answer: "Trên bàn",
       is_correct: false,
       score: 0,
-      feedback_code: null,
-    };
-    services.comprehensionService.submitAnswer
-      .mockResolvedValueOnce(result)
-      .mockResolvedValueOnce({
-        ...result,
-        submitted_answer: "Bên cửa sổ",
-        is_correct: true,
-        score: 1,
-      });
-    const user = userEvent.setup();
+      feedback_code: "TRY_AGAIN",
+      correct_answer: "Bên cửa sổ",
+    });
     renderReading("question");
-    await screen.findByRole(
-      "heading",
-      { name: "Mình cùng trả lời nhé" },
+    const wrong = await screen.findByRole(
+      "button",
+      { name: /Trên bàn/ },
       { timeout: 5000 },
     );
+    const right = screen.getByRole("button", { name: /Bên cửa sổ/ });
     expect(document.body.textContent).not.toContain("expected_answer");
-    await user.click(await screen.findByRole("button", { name: /Trên bàn/ }));
+    expect(right).toHaveAttribute("data-choice-state", "default");
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(wrong);
+      expect(wrong).toHaveAttribute("data-choice-state", "checking");
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(wrong).toHaveAttribute("data-choice-state", "wrong");
+      expect(right).toHaveAttribute("data-choice-state", "correct");
+      expect(right).toBeDisabled();
+      fireEvent.click(right);
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(
+        services.comprehensionService.submitAnswer,
+      ).toHaveBeenCalledExactlyOnceWith(
+        TEST_SESSION_ID,
+        TEST_QUESTION_ID,
+        "Trên bàn",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
     expect(
-      await screen.findByText("Gần đúng rồi, thử lại nhé."),
+      await screen.findByRole(
+        "heading",
+        { name: "Buổi đọc đã hoàn thành" },
+        { timeout: 5_000 },
+      ),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Bên cửa sổ/ }));
-    expect(
-      await screen.findByText("Đúng rồi. Bé nhớ rất tốt."),
-    ).toBeInTheDocument();
-    expect(services.comprehensionService.submitAnswer).toHaveBeenLastCalledWith(
-      TEST_SESSION_ID,
-      TEST_QUESTION_ID,
-      "Bên cửa sổ",
-    );
   });
 
   it("renders safe not-found when the service rejects an inaccessible session", async () => {

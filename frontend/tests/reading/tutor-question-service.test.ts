@@ -67,6 +67,15 @@ const nextBody = {
 };
 
 describe("AI tutor question service", () => {
+  it("skips just the requested question without grading it", async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    await createComprehensionService().skipQuestion(SESSION_ID, QUESTION_ID);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `http://127.0.0.1:8000/tutor/sessions/${SESSION_ID}/questions/${QUESTION_ID}/skip`,
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
   it("asks the backend to generate questions for a finished session", async () => {
     fetchMock.mockResolvedValue(
       json({ session_id: SESSION_ID, total: 3, source: "AI", created: true }),

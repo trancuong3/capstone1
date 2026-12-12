@@ -367,14 +367,11 @@
     "enableVoice": "הפעל האזנה קולית",
     "pauseVoice": "השהה האזנה",
     "correctPraise": "נכון מאוד. זיכרון מצוין.",
-    "tryAgainHint": "כמעט, נסו שוב.",
     "readingOptionsStatus": "הורה קורא את השאלה והאפשרויות…",
     "voicePromptStatus": "אמרו את התשובה A, B או C, או הקישו על הבחירה המועדפת.",
     "noRushHint": "אין למהר. קחו רגע לחשוב.",
     "finish": "הושלם",
     "nextQuestion": "השאלה הבאה",
-    "chosenCorrectFeedback": "בחרת ב-{label}. {hint}",
-    "chosenWrongFeedback": "בחרת ב-{label}. לא מדויק. בואו ניזכר בפרטים מטקסט הקריאה וננסה שוב!",
     "skipToReport": "דלג והצג תוצאות",
     "listeningBadge": "מקשיב עכשיו",
     "readingBadge": "מקריא את השאלה",
@@ -384,7 +381,8 @@
     "choiceStateWrong": "לא ממש",
     "heardTranscript": "אמרת: “{transcript}”",
     "voiceHintChip": "הקש על תשובה, אמור A, B, C או קרא את האפשרות בקול",
-    "tapCorrectToContinue": "התשובה הנכונה מסומנת בירוק. הקש עליה או אמור אותה כדי להמשיך!"
+    "skipQuestion": "דילוג על השאלה הזאת",
+    "correctAnswerFeedback": "התשובה הנכונה היא {answer}."
   },
   "automation": {
     "sectionTitle": "אוטומטי בזמן קריאה",

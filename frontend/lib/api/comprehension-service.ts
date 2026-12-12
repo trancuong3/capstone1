@@ -28,6 +28,7 @@ export interface ComprehensionService {
     sessionId: string,
     signal?: AbortSignal,
   ): Promise<ComprehensionPreparation>;
+  skipQuestion(sessionId: string, questionId: string): Promise<void>;
   skipRemaining?(sessionId: string): Promise<void>;
   getQuestion(sessionId: string): Promise<ComprehensionQuestionViewModelUI>;
   submitAnswer(

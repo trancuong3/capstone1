@@ -218,18 +218,18 @@ export function wordStateForPage(props: PageWordEvidence) {
       (props.readOnly || props.uncertainWordIds?.has(id))
     )
       return "uncertain";
-    if (props.readOnly && (status === "CORRECT" || status === "MATCH"))
-      return "correct";
-    if (props.repeatedWordIds?.has(id) || lookups?.repeats.has(index))
-      return "repeated";
-    if (props.hesitationWordIds?.has(id) || lookups?.pauses.has(index))
-      return "hesitation";
-    if (
+    const confirmed =
       status === "CORRECT" ||
       status === "MATCH" ||
-      props.correctWordIds?.has(id)
-    )
-      return "correct";
+      props.correctWordIds?.has(id);
+    const hesitated =
+      props.hesitationWordIds?.has(id) || lookups?.pauses.has(index);
+    // A confirmed word stays green after a pause, even if it was repeated.
+    if (confirmed && (props.readOnly || hesitated)) return "correct";
+    if (props.repeatedWordIds?.has(id) || lookups?.repeats.has(index))
+      return "repeated";
+    if (confirmed) return "correct";
+    if (hesitated) return "hesitation";
     if (props.uncertainWordIds?.has(id)) return "uncertain";
     if (previewSnapshot?.previewMatchedWordIds.has(id))
       return "preview-correct";

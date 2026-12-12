@@ -214,7 +214,7 @@ test.describe("Cluster 4 - F-11: Comprehension & AI Tutor", () => {
     }
   });
 
-  test("[T1-F11-02] First-try correct answer unlocks next/finish and transitions to SessionComplete", async ({
+  test("[T1-F11-02] Correct answer automatically opens SessionComplete", async ({
     browser,
   }) => {
     const context = await createRoleContext(browser, "parent", {
@@ -264,12 +264,7 @@ test.describe("Cluster 4 - F-11: Comprehension & AI Tutor", () => {
         .getByRole("button", { name: "Một giỏ dâu rừng đỏ mọng" })
         .click();
 
-      const advanceBtn = page.getByRole("button", {
-        name: /Câu tiếp theo|Hoàn thành/,
-      });
-      await expect(advanceBtn).toBeVisible();
-      await advanceBtn.click();
-
+      await expect(page.locator('[data-choice-state="correct"]')).toBeVisible();
       await expect(
         page.getByRole("button", { name: "Bỏ qua và xem kết quả" }),
       ).toBeHidden();
@@ -279,7 +274,7 @@ test.describe("Cluster 4 - F-11: Comprehension & AI Tutor", () => {
     }
   });
 
-  test("[T1-F11-03] Three-step anti-stuck ladder shows hint, eliminates wrong choice, then unlocks skip/next", async ({
+  test("[T1-F11-03] One wrong choice reveals the answer and automatically ends a one-question quiz", async ({
     browser,
   }) => {
     const context = await createRoleContext(browser, "parent", {
@@ -292,6 +287,19 @@ test.describe("Cluster 4 - F-11: Comprehension & AI Tutor", () => {
       await installCluster4ParentMocks(page, {
         customRoutes: [
           (ctx: ApiMockRequestContext): ApiMockResponse | null => {
+            if (
+              ctx.method === "GET" &&
+              ctx.pathname.endsWith("/questions/next")
+            ) {
+              return {
+                status: 200,
+                body: makeTutorNextQuestion({
+                  progress_label: "Câu 1/1",
+                  position: 1,
+                  total: 1,
+                }),
+              };
+            }
             if (ctx.method === "POST" && ctx.pathname.endsWith("/answer")) {
               answerCount += 1;
               return {
@@ -300,7 +308,8 @@ test.describe("Cluster 4 - F-11: Comprehension & AI Tutor", () => {
                   is_correct: false,
                   score: 0,
                   feedback_code: "TRY_AGAIN",
-                  story_hint: "Hãy nhìn lại đoạn đầu trang truyện bên bờ suối.",
+                  submitted_answer: "Một chiếc lá vàng",
+                  correct_answer: "Một giỏ dâu rừng đỏ mọng",
                 }),
               };
             }
@@ -315,26 +324,25 @@ test.describe("Cluster 4 - F-11: Comprehension & AI Tutor", () => {
         name: "Một chiếc lá vàng",
       });
       await wrongChoice.click();
-      await expect(
-        page.getByText("Hãy nhìn lại đoạn đầu trang truyện bên bờ suối."),
-      ).toBeVisible();
-
-      const secondWrong = page.getByRole("button", {
-        name: "Một viên sỏi trắng",
-      });
-      await secondWrong.click();
-      await expect(
-        page.locator('[data-eliminated-choice="true"]').first(),
-      ).toBeDisabled();
-
+      await expect(wrongChoice).toHaveAttribute(
+        "data-choice-state",
+        "checking",
+      );
+      await expect(wrongChoice).toHaveAttribute("data-choice-state", "wrong");
       const correctChoice = page.getByRole("button", {
         name: "Một giỏ dâu rừng đỏ mọng",
       });
-      await correctChoice.click();
-      expect(answerCount).toBe(3);
+      await expect(correctChoice).toHaveAttribute(
+        "data-choice-state",
+        "correct",
+      );
+      await expect(correctChoice).toBeDisabled();
       await expect(
-        page.getByRole("button", { name: /Câu tiếp theo|Hoàn thành/ }),
+        page.getByRole("heading", {
+          name: /Buổi đọc đã hoàn thành|Đã lưu tiến độ đọc/,
+        }),
       ).toBeVisible();
+      expect(answerCount).toBe(1);
       assertNoUnexpectedPageErrors(errors);
     } finally {
       await context.close();

@@ -181,6 +181,7 @@ describe("QA Audit Scenarios A & C — Short-word 'một' retry, green sync, imm
         removeAvatar: vi.fn(),
       },
       comprehensionService: {
+        skipQuestion: vi.fn().mockResolvedValue(undefined),
         getQuestion: vi.fn().mockRejectedValue(new Error("none")),
         submitAnswer: vi.fn(),
       },

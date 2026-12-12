@@ -367,14 +367,11 @@
     "enableVoice": "음성 듣기 켜기",
     "pauseVoice": "듣기 일시 중지",
     "correctPraise": "맞았어요. 기억력이 아주 좋아요.",
-    "tryAgainHint": "거의 다 되었어요, 다시 시도해 보세요.",
     "readingOptionsStatus": "선생님이 질문과 보기들을 읽어주고 있어요…",
     "voicePromptStatus": "보기 A, B, C 중 하나를 말하거나 좋아하는 보기를 터치하세요.",
     "noRushHint": "서두르지 않아도 돼요. 잠시 생각해 봐요.",
     "finish": "완료",
     "nextQuestion": "다음 질문",
-    "chosenCorrectFeedback": "콘이 {label}을(를) 선택했습니다. {hint}",
-    "chosenWrongFeedback": "콘이 {label}을(를) 선택했습니다. 정답이 아니에요. 읽은 내용의 세부 사항을 떠올리고 다시 선택해 봐요!",
     "skipToReport": "건너뛰고 결과 보기",
     "listeningBadge": "듣는 중",
     "readingBadge": "질문 읽는 중",
@@ -384,7 +381,8 @@
     "choiceStateWrong": "아직 아니에요",
     "heardTranscript": "방금 말한 내용: “{transcript}”",
     "voiceHintChip": "답을 누르거나 A, B, C 또는 보기 내용을 말해 보세요",
-    "tapCorrectToContinue": "정답이 초록색으로 표시되었어요. 정답을 누르거나 말해서 계속해 봐요!"
+    "skipQuestion": "이 문제 건너뛰기",
+    "correctAnswerFeedback": "정답은 {answer}입니다."
   },
   "automation": {
     "sectionTitle": "읽을 때 자동으로",
