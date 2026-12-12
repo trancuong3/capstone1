@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { compareReadingPage } from "./reading-comparison-fixture";
 import {
   ids,
   installApiFixture,
@@ -53,7 +54,7 @@ interface AutopilotHarness {
   completeCalls: string[];
   finishCalls: () => number;
   generationCalls: () => number;
-  compareCalls: () => number;
+  comparedPageIds: string[];
   retryEvents: Array<Record<string, unknown>>;
   presenceSettingsUpdates: boolean[];
   ttsRequests: string[];
@@ -96,7 +97,7 @@ async function installAutopilotSession(
   const completeCalls: string[] = [];
   let finishCalls = 0;
   let generationCalls = 0;
-  let compareCalls = 0;
+  const comparedPageIds: string[] = [];
   const retryEvents: Array<Record<string, unknown>> = [];
   const presenceSettingsUpdates: boolean[] = [];
   const ttsRequests: string[] = [];
@@ -352,23 +353,11 @@ async function installAutopilotSession(
       });
     }
     if (path === base + "/compare") {
-      compareCalls += 1;
-      return json(route, {
-        session_id: ids.session,
-        page_id: pages[currentIndex].page_id,
-        page_revision_id: pages[currentIndex].page_revision_id,
-        distance: 0,
-        alignment: [],
-        summary: {
-          missing_words: [],
-          extra_words: [],
-          substitutions: [],
-          repeated_count: 0,
-          repeated_words: [],
-          hesitations: [],
-          hesitation_seconds: null,
-        },
-      });
+      const result = compareReadingPage(route.request(), pages);
+      if (!result)
+        return json(route, { detail: "Page revision not found" }, 404);
+      comparedPageIds.push(result.page_id);
+      return json(route, result);
     }
     if (path === "/reading/events") {
       const body = route.request().postDataJSON() as Record<string, unknown>;
@@ -804,7 +793,7 @@ async function installAutopilotSession(
     completeCalls,
     finishCalls: () => finishCalls,
     generationCalls: () => generationCalls,
-    compareCalls: () => compareCalls,
+    comparedPageIds,
     retryEvents,
     presenceSettingsUpdates,
     ttsRequests,
@@ -1614,7 +1603,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       timeout: 25_000,
     });
     expect(harnessA.completeCalls).toHaveLength(2);
-    expect(harnessA.compareCalls()).toBeGreaterThanOrEqual(1);
+    expect(harnessA.comparedPageIds).toEqual([PAGE_1_ID, PAGE_2_ID]);
     expect(harnessA.finishCalls()).toBe(1);
     expect(harnessA.generationCalls()).toBe(1);
 
@@ -1673,6 +1662,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
       timeout: 15_000,
     });
+    expect(harnessB.comparedPageIds).toEqual([PAGE_1_ID, PAGE_2_ID]);
     expect(harnessB.retryEvents).toHaveLength(1);
     expect(harnessB.retryEvents[0].Status).toBe("CONFIRMED");
     expect(harnessB.finishCalls()).toBe(1);

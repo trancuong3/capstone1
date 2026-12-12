@@ -1,5 +1,11 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { ids, installApiFixture, readyVoiceStatus } from "./real-data-fixture";
+import { compareReadingPage } from "./reading-comparison-fixture";
+import {
+  ids,
+  installApiFixture,
+  PLAYWRIGHT_ORIGIN,
+  readyVoiceStatus,
+} from "./real-data-fixture";
 
 const PAGE_1_ID = ids.page;
 const PAGE_1_REV = ids.revision;
@@ -150,7 +156,7 @@ async function installFullGoldenPathFixture(page: Page) {
   ];
 
   const corsHeaders = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers": "authorization,content-type,accept",
     "access-control-allow-methods": "GET,POST,PUT,OPTIONS",
   };
@@ -243,22 +249,12 @@ async function installFullGoldenPathFixture(page: Page) {
       return json(route, progress());
     }
     if (path === base + "/compare") {
-      return json(route, {
-        session_id: ids.session,
-        page_id: pages[currentIndex].page_id,
-        page_revision_id: pages[currentIndex].page_revision_id,
-        distance: 1,
-        alignment: [],
-        summary: {
-          missing_words: ["mèo"],
-          extra_words: [],
-          substitutions: [],
-          repeated_count: 0,
-          repeated_words: [],
-          hesitations: [],
-          hesitation_seconds: null,
-        },
+      const result = compareReadingPage(route.request(), pages, {
+        [PAGE_1_ID]: ["mèo"],
       });
+      return result
+        ? json(route, result)
+        : json(route, { detail: "Page revision not found" }, 404);
     }
     if (path === "/reading/events") {
       const body = route.request().postDataJSON() as Record<string, unknown>;
