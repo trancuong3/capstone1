@@ -1787,7 +1787,6 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
             top = int(result["top"][index])
             w = int(result["width"][index])
             h = int(result["height"][index])
-            conf = float(result["conf"][index])
             block_num = max(0, int(result.get("block_num", [0] * (index + 1))[index]))
             par_num = max(0, int(result.get("par_num", [0] * (index + 1))[index]))
             line_num = max(0, int(result["line_num"][index]))
@@ -1807,7 +1806,17 @@ def _extract_text_and_boxes_tesseract(image_bytes: bytes) -> dict[str, object]:
             line_index_map[line_key] = len(line_index_map)
         seq_line_index = line_index_map[line_key]
 
-        confidence = conf / 100.0 if (math.isfinite(conf) and 0 <= conf <= 100) else None
+        # A missing score must not discard a recognized word or shift its box.
+        try:
+            raw_score = result["conf"][index]
+            conf = None if isinstance(raw_score, bool) else float(raw_score)
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+            conf = None
+        confidence = (
+            conf / 100.0
+            if conf is not None and math.isfinite(conf) and 0 <= conf <= 100
+            else None
+        )
         words.append({
             "word_index": len(words),
             "line_index": seq_line_index,
