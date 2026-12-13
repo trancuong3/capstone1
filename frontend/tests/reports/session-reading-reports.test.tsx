@@ -274,8 +274,31 @@ describe("SessionReadingReports", () => {
     });
     render(<SessionReadingReports sessionId={SESSION_ID} />);
     expect(
-      await screen.findByText("Chưa có báo cáo cho buổi đọc này."),
+      await screen.findByText("Buổi này chưa có kết quả từng từ."),
     ).toBeInTheDocument();
+  });
+
+  it("keeps the first-pass result without an empty warning when only the summary survives", async () => {
+    comparisonApi.getSessionReports.mockResolvedValueOnce({
+      session_id: SESSION_ID,
+      total: 0,
+      reports: [],
+      assessment: {
+        first_pass_correct: 4,
+        first_pass_incorrect: 1,
+        self_corrected_words: 1,
+        unresolved_words: 0,
+        retry_attempts: 1,
+        skipped_after_retry_limit: 0,
+        recognition_uncertain: 0,
+      },
+    });
+    render(<SessionReadingReports sessionId={SESSION_ID} />);
+    expect(await screen.findByText("80% (4/5 từ)")).toBeVisible();
+    expect(
+      screen.queryByText("Buổi này chưa có kết quả từng từ."),
+    ).not.toBeInTheDocument();
+    expect(comparisonApi.getReadingPage).not.toHaveBeenCalled();
   });
 
   it("keeps reports visible when historical page text is only partially available", async () => {

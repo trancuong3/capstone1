@@ -1752,6 +1752,16 @@ describe("E5 [M3-target]: client fetch waterfall elimination", () => {
         if (ts.isBlock(curr)) {
           for (const stmt of curr.statements) {
             if (stmt.pos >= node.pos) break;
+            if (
+              ts.isFunctionDeclaration(stmt) &&
+              stmt.name &&
+              stmt.body?.statements.length === 1
+            ) {
+              const [result] = stmt.body.statements;
+              if (ts.isReturnStatement(result) && result.expression) {
+                vars.set(stmt.name.text, result.expression);
+              }
+            }
             if (ts.isVariableStatement(stmt)) {
               for (const decl of stmt.declarationList.declarations) {
                 if (ts.isIdentifier(decl.name) && decl.initializer) {
@@ -1842,6 +1852,26 @@ describe("E5 [M3-target]: client fetch waterfall elimination", () => {
     const eagerPairs =
       periodCalls.length > 0 &&
       periodCalls.every((call) => {
+        const pair = ts.findAncestor(call, ts.isObjectLiteralExpression);
+        if (pair && ts.isReturnStatement(pair.parent)) {
+          const [periods, report] = pair.properties;
+          const vars = resolveBlockVars(call);
+          return (
+            periods &&
+            report &&
+            ts.isPropertyAssignment(periods) &&
+            ts.isPropertyAssignment(report) &&
+            ts.isCallExpression(periods.initializer) &&
+            ts.isCallExpression(report.initializer) &&
+            exprTargetsMethod(
+              periods.initializer,
+              "reportService",
+              "listPeriods",
+              vars,
+            ) &&
+            exprTargetsMethod(report.initializer, "reportService", "get", vars)
+          );
+        }
         const first = ts.findAncestor(call, ts.isVariableStatement);
         if (!first || !ts.isBlock(first.parent)) return false;
         const statements = first.parent.statements;

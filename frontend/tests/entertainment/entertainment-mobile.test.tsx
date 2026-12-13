@@ -271,7 +271,7 @@ describe("Entertainment Hub & Subgames Mobile UI (< 768px)", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders mobile-native Entertainment Hub (44px+ controls, min-h-12 selector, <ul> zones without .activity-library > div > article or max-sm:! hacks) and preserves desktop", async () => {
+  it("keeps the same four activities, profile and guide across mobile and desktop", async () => {
     const media = installMatchMediaController(true);
     const immersive = captureImmersiveEvents();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -306,35 +306,34 @@ describe("Entertainment Hub & Subgames Mobile UI (< 768px)", () => {
     expect(section?.className).toContain("pb-4");
     expect(section?.className).not.toContain("pb-24");
 
-    // Header sensory + guide buttons use >= 44px size="touch" with fullWidth={false}, no min-h-10
-    for (const label of [
-      "Âm thanh dịu",
-      "Giảm chuyển động",
-      "Hướng dẫn chơi",
-    ]) {
-      const btn = screen.getByRole("button", { name: label });
-      expect(btn.className).toContain("min-h-11");
-      expect(btn.className).toContain("w-auto");
-      expect(btn.className).not.toContain("min-h-10");
+    expect(
+      screen.getByRole("button", { name: "Hướng dẫn chơi" }),
+    ).toBeVisible();
+    expect(
+      screen.getByTestId("hub-open-vocabulary-notebook-btn"),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", {
+        name: /âm thanh dịu|giảm chuyển động|tự động chơi/i,
+      }),
+    ).not.toBeInTheDocument();
+    const activities = screen.getAllByRole("article");
+    expect(activities).toHaveLength(4);
+    for (const card of activities) {
+      expect(card.querySelector("h2")).toBeVisible();
+      expect(card.querySelectorAll("a")).toHaveLength(1);
     }
-
-    // Mobile renders 4 zones inside <ul>/<li> bypassing unlayered .activity-library > div > article CSS
-    const zoneList = section?.querySelector("ul");
-    expect(zoneList).not.toBeNull();
-    expect(zoneList?.querySelectorAll("li")).toHaveLength(4);
-    expect(section?.querySelectorAll(":scope > div > article")).toHaveLength(0);
-    expect(container.innerHTML).not.toContain("max-sm:");
 
     // Hub stays inside AppShell (never triggers active immersive mode)
     expect(immersive.events.some((active) => active === true)).toBe(false);
 
-    // Switching to desktop restores .activity-library > div > article layout
+    // Resizing shouldn't remount the controls or discard keyboard focus.
+    selector.focus();
     act(() => {
       media.setMobile(false);
     });
-    expect(section?.querySelector("ul")).toBeNull();
-    expect(section?.querySelectorAll(":scope > div > article")).toHaveLength(4);
-    expect(container.innerHTML).not.toContain("max-sm:");
+    expect(selector).toHaveFocus();
+    expect(screen.getAllByRole("article")).toEqual(activities);
 
     immersive.cleanup();
   });

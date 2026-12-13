@@ -58,6 +58,7 @@ from app.schemas.parent_private_book import (
     ParentOcrContributionUpdateRequest,
     SourceUsageType,
 )
+from app.services.document_rasterizer_service import limit_page_memory
 from app.services.storage_service import download_object
 from app.services.viread_flow2_hygiene import (
     MIN_LINE_ASPECT_RATIO,
@@ -67,6 +68,7 @@ from app.services.viread_flow2_hygiene import (
     MIN_LINE_WIDTH_PX,
     compute_line_crop_box,
     detect_vietnamese_pii_strict,
+    line_geometry_rejection,
     open_image_exif_safe,
     sanitize_and_validate_vietocr_label,
     validate_flow2_line_crop,
@@ -119,6 +121,7 @@ def evaluate_line_crop_quality(
     return validate_flow2_line_crop(crop_rgb, label=label, page_height=page_height)
 
 
+@limit_page_memory
 def extract_line_crops_with_boxes(
     image_bytes: bytes,
     words: list[dict[str, Any]],
@@ -188,6 +191,15 @@ def extract_line_crops_with_boxes(
             except ValueError:
                 continue
 
+            reason = line_geometry_rejection(
+                crop_box[2] - crop_box[0], crop_box[3] - crop_box[1], page.height
+            )
+            if reason:
+                results.append({
+                    "line_index": line_index, "eligible": False,
+                    "reject_reason": reason, "quality_metrics": {},
+                })
+                continue
             cropped = page.crop(tuple(crop_box))
             try:
                 quality_ok, quality_metrics, quality_reject = evaluate_line_crop_quality(
@@ -453,9 +465,15 @@ class ParentFlow2ContributionService:
                     image_bytes = await asyncio.to_thread(
                         download_object, src_path, bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET
                     )
-                    preloaded_crops[key] = await asyncio.to_thread(
+                    lines = await asyncio.to_thread(
                         extract_line_crops_with_boxes, image_bytes, word_dicts
                     )
+                    # Phase 3 only consumes hashes and metadata. Holding every
+                    # PNG until all pages finish would grow RAM with book size.
+                    for line in lines:
+                        line.pop("png_bytes", None)
+                    preloaded_crops[key] = lines
+                    del image_bytes
                 except Exception as exc:
                     logger.warning(
                         "Failed to download private page image for Flow 2 recruitment: %s",
@@ -1052,6 +1070,7 @@ class ParentFlow2ContributionService:
             download_object, source_image_path, bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET
         )
 
+        @limit_page_memory
         def _render_crop() -> bytes:
             rgb = open_image_exif_safe(image_bytes)
             try:

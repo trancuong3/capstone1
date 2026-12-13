@@ -88,6 +88,27 @@ describe("per-session reading report page", () => {
     expect(api.getSessionReports).toHaveBeenCalledWith(sessionId);
   });
 
+  it("shows the saved assessment when no individual page reports are available", async () => {
+    api.getSessionReports.mockResolvedValueOnce({
+      ...reportsResponse([]),
+      assessment: {
+        first_pass_correct: 4,
+        first_pass_incorrect: 1,
+        self_corrected_words: 1,
+        unresolved_words: 0,
+        retry_attempts: 1,
+        skipped_after_retry_limit: 0,
+        recognition_uncertain: 0,
+      },
+    });
+
+    render(<ReadingReportPage />);
+
+    expect(await screen.findByText("80% (4/5 từ)")).toBeVisible();
+    expect(screen.queryByText(/Đã lưu buổi đọc/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Kiểm tra lại" })).toBeVisible();
+  });
+
   it("distinguishes a real empty report list and retries it", async () => {
     const user = userEvent.setup();
     api.getSessionReports

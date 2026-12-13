@@ -367,14 +367,11 @@
     "enableVoice": "Enable voice listening",
     "pauseVoice": "Pause listening",
     "correctPraise": "That's right. Great memory.",
-    "tryAgainHint": "Almost there, try again.",
     "readingOptionsStatus": "Reading the question and options…",
     "voicePromptStatus": "Say A, B, or C, or tap the option you like.",
     "noRushHint": "No rush. Take a moment to think.",
     "finish": "Completed",
     "nextQuestion": "Next question",
-    "chosenCorrectFeedback": "You chose {label}. {hint}",
-    "chosenWrongFeedback": "You chose {label}. That's not quite right. Let's recall the details from the reading and try again!",
     "skipToReport": "Skip and view results",
     "listeningBadge": "Listening",
     "readingBadge": "Reading aloud",
@@ -384,7 +381,8 @@
     "choiceStateWrong": "Not quite",
     "heardTranscript": "You said: “{transcript}”",
     "voiceHintChip": "Tap an answer, say A, B, C, or read the option aloud",
-    "tapCorrectToContinue": "The right answer is highlighted in green. Tap or say it to continue!"
+    "skipQuestion": "Skip this question",
+    "correctAnswerFeedback": "The correct answer is {answer}."
   },
   "automation": {
     "sectionTitle": "Automatic during reading",

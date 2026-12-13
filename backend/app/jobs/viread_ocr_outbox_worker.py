@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime
 import hashlib
 from io import BytesIO
@@ -25,6 +26,7 @@ from app.services.parent_flow2_contribution_service import (
     evaluate_line_crop_quality,
     normalize_and_validate_ocr_label,
 )
+from app.services.document_rasterizer_service import limit_page_memory
 from app.services.storage_service import download_object
 from app.services.training_storage import (
     DriveAuthError,
@@ -37,6 +39,7 @@ from app.services.viread_drive_connection_service import VireadDriveConnectionSe
 from app.services.viread_flow2_hygiene import (
     compute_line_crop_box,
     detect_vietnamese_pii_strict,
+    line_geometry_rejection,
     open_image_exif_safe,
     sanitize_and_validate_vietocr_label,
     validate_flow2_line_crop,
@@ -144,6 +147,7 @@ async def _claim_one() -> dict[str, Any] | None:
         return dict(row) if row else None
 
 
+@limit_page_memory
 def _line_crops(
     image_bytes: bytes,
     words: list[dict[str, Any]],
@@ -154,6 +158,15 @@ def _line_crops(
         page = open_image_exif_safe(image_bytes)
     except Exception as exc:
         raise ValueError("verified OCR source page image is corrupted or unreadable") from exc
+    with closing(page):
+        return _crop_loaded_page(page, words, rejected_lines)
+
+
+def _crop_loaded_page(
+    page: Image.Image,
+    words: list[dict[str, Any]],
+    rejected_lines: list[dict[str, Any]] | None,
+) -> list[tuple[int, bytes, str, str]]:
     if page.width <= 0 or page.height <= 0:
         raise ValueError("verified OCR source page image has invalid dimensions")
 
@@ -211,18 +224,21 @@ def _line_crops(
         if pii_flags:
             rejections.append({"line_index": line_index, "reason": f"PII_DETECTED:{','.join(pii_flags)}"})
             continue
-        cropped_img = page.crop(crop_box)
-        quality_ok, _metrics, quality_reason = validate_flow2_line_crop(
-            cropped_img,
-            label=label,
-            page_height=page.height,
+        reason = line_geometry_rejection(
+            crop_box[2] - crop_box[0], crop_box[3] - crop_box[1], page.height
         )
-        if not quality_ok:
-            rejections.append({"line_index": line_index, "reason": quality_reason or "IMAGE_QUALITY_REJECTED"})
+        if reason:
+            rejections.append({"line_index": line_index, "reason": reason})
             continue
-        output = BytesIO()
-        cropped_img.save(output, format="PNG", optimize=True)
-        data = output.getvalue()
+        with closing(page.crop(crop_box)) as cropped_img, BytesIO() as output:
+            quality_ok, _metrics, quality_reason = validate_flow2_line_crop(
+                cropped_img, label=label, page_height=page.height
+            )
+            if not quality_ok:
+                rejections.append({"line_index": line_index, "reason": quality_reason or "IMAGE_QUALITY_REJECTED"})
+                continue
+            cropped_img.save(output, format="PNG", optimize=True)
+            data = output.getvalue()
         if not data:
             rejections.append({"line_index": line_index, "reason": "EMPTY_PNG_OUTPUT"})
             continue
@@ -438,24 +454,26 @@ async def _process_parent_contribution_candidate(event: dict[str, Any]) -> None:
         download_object, source_image_path, bucket_name=SUPABASE_PRIVATE_BOOKS_BUCKET
     )
 
+    @limit_page_memory
     def _crop_and_verify() -> bytes:
-        rgb = open_image_exif_safe(page_bytes)
-        cropped = rgb.crop((int(crop_box[0]), int(crop_box[1]), int(crop_box[2]), int(crop_box[3])))
-        q_ok, _metrics, q_reason = evaluate_line_crop_quality(
-            cropped,
-            label=verified_label,
-            page_height=rgb.height,
-        )
-        if not q_ok:
+        box = tuple(int(v) for v in crop_box)
+        with closing(open_image_exif_safe(page_bytes)) as rgb:
+            reason = line_geometry_rejection(box[2] - box[0], box[3] - box[1], rgb.height)
+            if not reason:
+                with closing(rgb.crop(box)) as cropped, BytesIO() as buf:
+                    ok, _, reason = evaluate_line_crop_quality(
+                        cropped, label=verified_label, page_height=rgb.height
+                    )
+                    if ok:
+                        cropped.save(buf, format="PNG", optimize=True)
+                        return buf.getvalue()
             raise OutboxEventSkipped(
-                f"CROP_QUALITY_FAILED:{q_reason}",
-                f"Parent contribution crop failed quality gate: {q_reason}",
+                f"CROP_QUALITY_FAILED:{reason}",
+                f"Parent contribution crop failed quality gate: {reason}",
             )
-        buf = BytesIO()
-        cropped.save(buf, format="PNG", optimize=True)
-        return buf.getvalue()
 
     crop_bytes = await asyncio.to_thread(_crop_and_verify)
+    del page_bytes
     image_sha = hashlib.sha256(crop_bytes).hexdigest()
     if image_sha != str(cand["image_sha256"]):
         async with AsyncSessionLocal() as db:
@@ -773,6 +791,7 @@ async def _process(event: dict[str, Any]) -> None:
     crops = await asyncio.to_thread(
         _line_crops, image_bytes, words, rejected_lines=rejected_lines
     )
+    del image_bytes
     if rejected_lines:
         log_diagnostic(
             logger,

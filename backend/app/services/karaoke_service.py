@@ -31,7 +31,7 @@ from app.schemas.karaoke_processing_types import ProcessingReviewRead, Processin
 
 logger = logging.getLogger(__name__)
 RECOMMENDATION_WINDOW = 200
-ADMIN_COVER_SIGNING_CONCURRENCY = 4
+COVER_SIGNING_CONCURRENCY = 4
 META = ("title", "author", "min_grade", "max_grade", "source_note", "usage_note")
 ASSETS = ("audio_path", "cover_path", "audio_sha256", "timed_audio_sha256",
           "audio_size_bytes", "duration_ms", "lyrics", "reference_audio_path",
@@ -312,7 +312,7 @@ class KaraokeService:
                 item = self._summary(state)
                 item.processing_summary = self._processing_summary(summaries.get(state.song.id))
                 items.append(item)
-        cover_signing_slots = asyncio.Semaphore(ADMIN_COVER_SIGNING_CONCURRENCY)
+        cover_signing_slots = asyncio.Semaphore(COVER_SIGNING_CONCURRENCY)
 
         async def sign_cover(state, item):
             version = state.draft or state.published
@@ -738,10 +738,18 @@ class KaraokeService:
             # Rank a fixed prefix so a song just beyond it cannot displace one already seen.
             sliced[:RECOMMENDATION_WINDOW] = sorted(sliced[:RECOMMENDATION_WINDOW], key=lambda pair: -len(pair[1]))
             sliced = sliced[offset:offset + limit]
+        # Sign only the visible page, outside the DB transaction. gather()
+        # preserves recommendation order even when storage replies out of order.
+        slots = asyncio.Semaphore(COVER_SIGNING_CONCURRENCY)
+
+        async def sign_cover(state):
+            async with slots:
+                return await self._cover_url(state.song.id, state.published.cover_path)
+
+        urls = await asyncio.gather(*(sign_cover(state) for state, _ in sliced))
         items = []
-        for state, matched_words in sliced:
+        for (state, matched_words), cover_url in zip(sliced, urls):
             version = state.published
-            cover_url = await self._cover_url(state.song.id, version.cover_path)
             items.append(SongCard(song_id=state.song.id, version_id=version.id,
                                   title=version.title, author=version.author,
                                   min_grade=version.min_grade, max_grade=version.max_grade,

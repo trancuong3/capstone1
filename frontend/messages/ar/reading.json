@@ -367,14 +367,11 @@
     "enableVoice": "تفعيل الاستماع الصوتي",
     "pauseVoice": "إيقاف الاستماع مؤقتاً",
     "correctPraise": "هذا صحيح. ذاكرة طفلك ممتازة.",
-    "tryAgainHint": "قريب جداً من الصواب، حاول مرة أخرى.",
     "readingOptionsStatus": "المعلمة تقرأ السؤال والخيارات للطفل...",
     "voicePromptStatus": "قل الإجابة A أو B أو C أو انقر فوق الخيار الذي تفضله.",
     "noRushHint": "لا داعي للعجلة. خذ وقتاً للتفكير.",
     "finish": "مكتمل",
     "nextQuestion": "السؤال التالي",
-    "chosenCorrectFeedback": "لقد اخترت للتو {label}. {hint}",
-    "chosenWrongFeedback": "لقد اخترت للتو {label}. الإجابة ليست صحيحة تماماً، تذكر التفاصيل من نص القراءة ثم اختر مرة أخرى!",
     "skipToReport": "تخطّ وعرض النتائج",
     "listeningBadge": "جارٍ الاستماع",
     "readingBadge": "جارٍ قراءة السؤال",
@@ -384,7 +381,8 @@
     "choiceStateWrong": "ليست صحيحة بعد",
     "heardTranscript": "قلت للتو: «{transcript}»",
     "voiceHintChip": "انقر على إجابة، أو قل A أو B أو C، أو اقرأ الخيار بصوت عالٍ",
-    "tapCorrectToContinue": "الإجابة الصحيحة مظللة باللون الأخضر. انقر عليها أو قلها للمتابعة!"
+    "skipQuestion": "تخطَّ هذا السؤال",
+    "correctAnswerFeedback": "الإجابة الصحيحة هي {answer}."
   },
   "automation": {
     "sectionTitle": "تلقائي أثناء القراءة",

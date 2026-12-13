@@ -154,10 +154,7 @@ def _build_fake_repo(
     repo.get_owned_child = AsyncMock(return_value=child)  # type: ignore[method-assign]
     repo.list_difficult_word_attempts = AsyncMock(return_value=list(word_attempts or []))  # type: ignore[method-assign]
     repo.list_skill_evidence = AsyncMock(return_value=[])  # type: ignore[method-assign]
-    repo.list_picture_sessions = AsyncMock(return_value=[])  # type: ignore[method-assign]
-    repo.list_shooter_sessions = AsyncMock(return_value=[])  # type: ignore[method-assign]
-    repo.list_karaoke_sessions = AsyncMock(return_value=[])  # type: ignore[method-assign]
-    repo.list_memory_sessions = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    repo.list_game_sessions = AsyncMock(return_value=[[], [], [], []])  # type: ignore[method-assign]
     return repo
 
 

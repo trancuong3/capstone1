@@ -208,13 +208,13 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     assertCleanHarness(turnState, turnErrors);
   });
 
-  test("Gap 3: Male teacher persona keeps story_hint characters ('Cô Tấm', 'cô tiên') verbatim on comprehension mistake", async ({
+  test("Gap 3: Male teacher persona keeps correct answer characters ('Cô Tấm', 'cô tiên') verbatim on comprehension mistake", async ({
     page,
   }) => {
-    const verbatimHint = "Cô Tấm bước ra từ quả thị và gặp cô tiên.";
+    const verbatimAnswer = "Cô Tấm và cô tiên";
     const state = await installE2eSuiteFixture(page, {
       seedChildId: ids.child1,
-      comprehensionStoryHint: verbatimHint,
+      comprehensionCorrectAnswer: verbatimAnswer,
     });
     const errors = attachPageErrorCollector(page);
 
@@ -237,7 +237,12 @@ test.describe("Tier 5: Adversarial Geometry, State, Persona & Modal Hardening", 
     ).toBeVisible();
     await page.getByRole("button", { name: /Chú voi/ }).click();
 
-    await expect(page.getByText(verbatimHint)).toBeVisible();
+    await expect(
+      page.getByText(`Đáp án đúng là ${verbatimAnswer}.`),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Cô Tấm và cô tiên/ }),
+    ).toBeDisabled();
     await expect(page.getByText(/Thầy Tấm|thầy tiên/)).toHaveCount(0);
 
     assertCleanHarness(state, errors);

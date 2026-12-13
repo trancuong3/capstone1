@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { filterSpeedInsight } from "@/components/common/production-speed-insights";
+import { filterSpeedInsight } from "@/components/common/site-speed-insights";
 
 const origin = "https://viread-frontend.vercel.app";
 
@@ -41,6 +41,9 @@ describe("production speed measurements", () => {
   it.each([
     "/login?code=private",
     "/login#access_token=private",
+    "/books?childId=private",
+    "/dashboard#private",
+    "/admin",
     "/auth/callback?code=private",
     "/reset-password",
     "/children/private-id",

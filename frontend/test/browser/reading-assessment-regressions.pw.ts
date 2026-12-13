@@ -3,7 +3,7 @@ import {
   installReadingExperience,
   readingWords,
 } from "./reading-experience-fixture";
-import { ids } from "./real-data-fixture";
+import { ids, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
 // Native MediaRecorder receives the fixture's oscillator, never a microphone.
 // These tests check the application's submitted evidence. Report aggregation
@@ -32,7 +32,7 @@ async function installSecondPage(page: Page) {
   const secondRevision = "66666666-6666-4666-8666-666666666667";
   let index = 0;
   const headers = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers": "authorization,content-type,accept",
     "access-control-allow-methods": "GET,POST,OPTIONS",
   };
@@ -173,6 +173,13 @@ test("A repeated correct word remains correct in the saved first pass", async ({
     sttTexts: ["Bé mèo mèo đọc"],
   });
   await capture(page);
+  const pausedWord = page.getByRole("button", { name: "đọc", exact: true });
+  await expect(pausedWord).toHaveAttribute("data-reading-state", "correct");
+  await expect(pausedWord).toHaveAttribute("data-reading-tier", "confirmed");
+  const mode = await page.getByRole("article").getAttribute("data-render-mode");
+  await expect(pausedWord).toHaveClass(
+    mode === "image-overlay" ? /bg-green-300\/25/ : /bg-success-surface/,
+  );
   await save(page);
   await expect.poll(() => fixture.comparisons.length).toBe(1);
   expect(fixture.comparisons[0]).toMatchObject({

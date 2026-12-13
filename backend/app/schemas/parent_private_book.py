@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+import re
+from typing import Annotated, Any, Literal
+import unicodedata
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -364,22 +366,70 @@ class ParentPrivateBookSummaryRead(BaseModel):
     created_at: datetime
 
 
+class ParentStoryweaverDraft(BaseModel):
+    """The client can return this exact, time-limited, server-reviewed draft."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    draft_id: UUID
+    title: str = Field(min_length=1, max_length=180)
+    pages: list[Annotated[str, Field(min_length=1, max_length=650)]] = Field(min_length=3, max_length=4)
+    target_words_used: list[Annotated[str, Field(max_length=40)]] = Field(max_length=6)
+    expires_at: int = Field(gt=0)
+    signature: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ParentStoryweaverRequest(BaseModel):
     child_id: UUID | None = None
     title: str | None = Field(default=None, max_length=180)
-    theme: str = Field(default="khu vườn nhỏ", min_length=2, max_length=120)
+    theme: str = Field(min_length=2, max_length=360)
     page_count: int = Field(default=3, ge=3, le=4)
     target_grade: int | None = Field(default=None, ge=1, le=5)
     style_mode: Literal["PROSE", "DUET_DIALOGUE", "POEM"] = "DUET_DIALOGUE"
-    custom_words: list[str] = Field(default_factory=list, max_length=8)
+    custom_words: list[str] = Field(default_factory=list, max_length=6)
+    draft: ParentStoryweaverDraft | None = None
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("theme", "title", mode="before")
+    @classmethod
+    def normalize_story_text(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return " ".join(unicodedata.normalize("NFC", value).split())
+
+    @field_validator("theme")
+    @classmethod
+    def check_theme(cls, value: str) -> str:
+        if not any(char.isalpha() for char in value):
+            raise ValueError("Ý tưởng cần có ít nhất một từ.")
+        return value
+
+    @field_validator("custom_words", mode="before")
+    @classmethod
+    def normalize_practice_words(cls, values: Any) -> Any:
+        if not isinstance(values, list) or not all(isinstance(word, str) for word in values):
+            return values
+        result: dict[str, str] = {}
+        for value in values:
+            word = " ".join(unicodedata.normalize("NFC", value).split())
+            if not word:
+                continue
+            if len(word) > 40 or not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,4}", word):
+                raise ValueError("Mỗi từ luyện đọc cần có 1–5 tiếng và tối đa 40 ký tự.")
+            result.setdefault(word.casefold(), word)
+        return list(result.values())
+
+
+class ParentStoryweaverPreviewResponse(BaseModel):
+    draft: ParentStoryweaverDraft
+    readability: VietnameseReadabilityRead
 
 
 class ParentStoryweaverResponse(BaseModel):
     book_detail: "ParentPrivateBookDetailRead"
     target_words_used: list[str] = Field(default_factory=list)
-    generation_source: Literal["AI", "DETERMINISTIC_TEMPLATE"] = "DETERMINISTIC_TEMPLATE"
+    generation_source: Literal["AI"] = "AI"
     readability: VietnameseReadabilityRead
 
 

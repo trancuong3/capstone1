@@ -45,7 +45,7 @@ class TutorQuestionSetRead(BaseModel):
 
 
 class TutorNextQuestionRead(BaseModel):
-    """The next question the child has not answered correctly yet."""
+    """The next question the child has not answered or skipped."""
 
     question: TutorQuestionRead | None
     choices: list[TutorChoiceRead]

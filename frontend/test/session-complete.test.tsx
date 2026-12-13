@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -235,9 +235,16 @@ describe("SessionComplete component", () => {
         />,
       );
 
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("session-primary-reading-report"),
+        ).not.toBeInTheDocument(),
+      );
+      expect(spy).toHaveBeenCalledWith(TEST_SESSION_ID);
       expect(
-        await screen.findByText("Chưa có báo cáo cho buổi đọc này."),
-      ).toBeInTheDocument();
+        screen.queryByText("Buổi này chưa có kết quả từng từ."),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("86% (12/14 từ)")).toBeVisible();
       expect(
         screen.getAllByRole("region", {
           name: "Kết quả lượt đầu và luyện lại",

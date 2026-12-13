@@ -398,9 +398,7 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
     });
   });
 
-  it("propagates Hub reducedMotion and calmSound preferences across Picture Description, Sentence Shooter, and Memory Game", async () => {
-    const user = userEvent.setup();
-
+  it("honors saved motion and sound settings in the hub and all three games", async () => {
     const { container } = render(
       <AppServicesProvider>
         <WithSelectedChild childId={CHILD_TWO_ID}>
@@ -420,15 +418,9 @@ describe("P2-4: Entertainment preferences, multi-child selection & propagation",
     await screen.findByTestId("hub-child-selector");
     await screen.findByTestId("memory-game-screen");
 
-    const reduceMotionBtn = screen.getByRole("button", {
-      name: /Giảm chuyển động/i,
+    act(() => {
+      setEntertainmentPreferences({ reducedMotion: true, calmSound: false });
     });
-    const calmSoundBtns = screen.getAllByRole("button", {
-      name: /Âm thanh dịu/i,
-    });
-
-    await user.click(reduceMotionBtn);
-    await user.click(calmSoundBtns[0]);
 
     await waitFor(() => {
       const reducedSections = container.querySelectorAll(

@@ -49,6 +49,7 @@ from app.schemas.parent_private_book import (
     ParentRequestAdminReviewRequest,
     ParentRetrySubmissionRequest,
     ParentSaveFromScanResponse,
+    ParentStoryweaverPreviewResponse,
     ParentStoryweaverRequest,
     ParentStoryweaverResponse,
     ParentSubmissionEditRequest,
@@ -194,6 +195,23 @@ async def save_my_private_book_from_scan(
         ) from exc
     finally:
         await image.close()
+
+
+@router.post(
+    "/my-books/storyweaver/preview",
+    response_model=ParentStoryweaverPreviewResponse,
+    dependencies=[Depends(rate_limit("parent_storyweaver", default_max=15, default_window=60.0))],
+)
+async def preview_storyweaver_private_book(
+    payload: ParentStoryweaverRequest,
+    response: Response,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    _apply_no_store(response)
+    from app.services.family_storyweaver_service import FamilyStoryweaverService
+
+    return await FamilyStoryweaverService(db).preview_storyweaver_book(actor_id, payload)
 
 
 @router.post(

@@ -337,9 +337,13 @@ export default function ReadingReportPage() {
     return (
       <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-4">
         {reportHeading}
-        <StatusMessage tone="info">
-          {t("sessions.readingReports.emptySavedNote")}
-        </StatusMessage>
+        {assessment ? (
+          <ReadingAssessmentSummary assessment={assessment} />
+        ) : (
+          <StatusMessage tone="info">
+            {t("sessions.readingReports.emptySavedNote")}
+          </StatusMessage>
+        )}
         <Button
           className="sm:w-auto sm:self-start"
           onClick={() => setReloadKey((key) => key + 1)}

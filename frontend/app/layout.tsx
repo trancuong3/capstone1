@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { ViReadAssistantWidget } from "@/components/assistant/viread-assistant-widget";
 
 import { PreconnectResources } from "@/components/common/preconnect-resources";
-import { ProductionSpeedInsights } from "@/components/common/production-speed-insights";
+import { SiteSpeedInsights } from "@/components/common/site-speed-insights";
 // cấp full loại ngôn ngữ
 import { I18nProvider } from "@/components/i18n/i18n-provider";
 import { translateMessage } from "@/lib/i18n/formatter";
@@ -80,7 +80,7 @@ export default async function RootLayout({
           {children}
           <ViReadAssistantWidget />
         </I18nProvider>
-        {process.env.VERCEL_ENV === "production" && <ProductionSpeedInsights />}
+        {process.env.VERCEL_ENV === "production" && <SiteSpeedInsights />}
       </body>
     </html>
   );

@@ -454,7 +454,7 @@ test.beforeAll(async ({ request }) => {
   }
 });
 
-test("Flow 1: Entertainment Hub V4 (4 zones, mascot, multi-child selector, onboarding, sensory toggles)", async ({
+test("Flow 1: Entertainment Hub (four aligned activities, child selector and optional shortcuts)", async ({
   page,
 }, testInfo) => {
   const base = await installApiFixture(page);
@@ -556,7 +556,7 @@ test("Flow 1: Entertainment Hub V4 (4 zones, mascot, multi-child selector, onboa
     page.getByRole("link", { name: /Khám phá trí nhớ/i }),
   ];
 
-  // V4.1 Hub checks: misread-word chips, 1-tap Cú Mèo quick-play, 4 "Vào nhanh" links, hub-autopilot-toggle
+  // The first view prioritizes the four activities and a single suggestion.
   const misreadWordChips = page.getByTestId("hub-misread-word-chips");
   await expect(misreadWordChips).toBeVisible();
   await expect(misreadWordChips).toContainText("mèo mướp");
@@ -570,12 +570,64 @@ test("Flow 1: Entertainment Hub V4 (4 zones, mascot, multi-child selector, onboa
   );
   await expect(owlQuickPlay).toContainText("Chơi ngay cùng Cú Mèo");
 
+  const hubSection = page.locator("section.activity-library");
+  const cards = hubSection.getByRole("article");
+  await expect(cards).toHaveCount(4);
+  await expect(
+    hubSection.getByRole("button", {
+      name: /âm thanh dịu|giảm chuyển động|tự động chơi/i,
+    }),
+  ).toHaveCount(0);
+  await expect(page.getByTestId("hub-autopilot-cta")).toHaveCount(0);
+  const title = hubSection.getByRole("heading", { level: 1 });
+  expect(
+    await title.evaluate(
+      (el) =>
+        el.getBoundingClientRect().height /
+        parseFloat(getComputedStyle(el).lineHeight),
+    ),
+  ).toBeLessThan(1.1);
+  for (const card of await cards.all()) {
+    await expect(card.getByRole("link")).toHaveCount(1);
+  }
+  const boxes = await cards.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const card = node.getBoundingClientRect();
+      const link = node.querySelector("a")!.getBoundingClientRect();
+      return {
+        x: card.x,
+        y: card.y,
+        bottom: card.bottom,
+        actionBottom: link.bottom,
+      };
+    }),
+  );
+  if (testInfo.project.name === "desktop") {
+    for (const i of [0, 2]) {
+      expect(Math.abs(boxes[i].y - boxes[i + 1].y)).toBeLessThan(2);
+      expect(Math.abs(boxes[i].bottom - boxes[i + 1].bottom)).toBeLessThan(2);
+      expect(
+        Math.abs(boxes[i].actionBottom - boxes[i + 1].actionBottom),
+      ).toBeLessThan(2);
+    }
+  } else {
+    for (let i = 1; i < boxes.length; i++) {
+      expect(boxes[i].x).toBe(boxes[0].x);
+      expect(boxes[i].y).toBeGreaterThan(boxes[i - 1].bottom);
+    }
+  }
+  const shortcuts = hubSection.getByText("Vào nhanh", { exact: true });
   const quickPlayLinks = [
     page.getByTestId("quick-play-picture-description"),
     page.getByTestId("quick-play-sentence-shooter"),
     page.getByTestId("quick-play-karaoke"),
     page.getByTestId("quick-play-memory-game"),
   ];
+  await expect(quickPlayLinks[0]).toBeHidden();
+  await shortcuts.press("Enter");
+  await expect(shortcuts).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(quickPlayLinks[0]).toBeFocused();
   await expect(quickPlayLinks[0]).toHaveAttribute(
     "href",
     "/entertainment/picture-description?autoplay=1",
@@ -592,18 +644,20 @@ test("Flow 1: Entertainment Hub V4 (4 zones, mascot, multi-child selector, onboa
     "href",
     "/entertainment/memory-game?autoplay=1",
   );
-  await expect(page.getByText("Vào nhanh", { exact: true })).toHaveCount(4);
+  await assertViewportHealth(page, "quick play", quickPlayLinks);
+  await shortcuts.press("Space");
+  await expect(quickPlayLinks[0]).toBeHidden();
 
-  const autoPlayToggle = page.getByTestId("hub-autopilot-toggle");
-  await expect(autoPlayToggle).toHaveAttribute("aria-pressed", "true");
-
-  // Verify first-visit onboarding is non-blocking (quick-play links stay enabled underneath) then dismiss (3 steps -> Done)
+  // Help is available on demand and never blocks a game.
+  const guideButton = page.getByRole("button", { name: "Hướng dẫn chơi" });
+  await expect(guideButton).toHaveAttribute("aria-expanded", "false");
+  await guideButton.click();
   const onboarding = page.getByRole("complementary", {
     name: "Hướng dẫn làm quen khu vực Giải trí",
   });
   await expect(onboarding).toBeVisible();
   await expect(owlQuickPlay).toBeEnabled();
-  await expect(quickPlayLinks[1]).toBeEnabled();
+  await expect(zoneLinks[1]).toBeEnabled();
   await expect(onboarding).toContainText("Hướng dẫn nhanh (1/3)");
   await onboarding.getByRole("button", { name: "Tiếp theo" }).click();
   await expect(onboarding).toContainText("Hướng dẫn nhanh (2/3)");
@@ -632,46 +686,48 @@ test("Flow 1: Entertainment Hub V4 (4 zones, mascot, multi-child selector, onboa
   await assertViewportHealth(page, `hub-${testInfo.project.name}`, [
     childSelector,
     owlQuickPlay,
-    autoPlayToggle,
-    ...quickPlayLinks,
+    guideButton,
+    shortcuts,
     ...zoneLinks,
   ]);
+  const initialSize = page.viewportSize()!;
+  // Keep the fixed mobile navigation at the bottom of the full-page capture.
+  if (testInfo.project.name === "mobile") {
+    const height = await page.evaluate(
+      () => document.documentElement.scrollHeight,
+    );
+    await page.setViewportSize({ ...initialSize, height });
+  }
   await saveAfterScreenshot(page, testInfo.project.name, "hub");
+  // Check the smallest phone and widths where the layout switches to two columns.
+  for (const width of testInfo.project.name === "desktop"
+    ? [740, 768, 1024]
+    : [320, 360]) {
+    await page.setViewportSize({ width, height: initialSize.height });
+    await assertViewportHealth(page, `hub-${width}`, [
+      childSelector,
+      guideButton,
+      ...zoneLinks,
+    ]);
+    const cardsFit = await cards.evaluateAll((items) =>
+      items.every((item) => {
+        const card = item.getBoundingClientRect();
+        const link = item.querySelector("a")!.getBoundingClientRect();
+        return (
+          link.left >= card.left &&
+          link.right <= card.right &&
+          link.bottom <= card.bottom
+        );
+      }),
+    );
+    expect(cardsFit).toBe(true);
+  }
+  await page.setViewportSize(initialSize);
 
-  // Sensory toggles (reducedMotion, calmSound, autoPlayFlow) + persistence across reload
-  const hubSection = page.locator("section.activity-library");
-  await expect(hubSection).toHaveAttribute("data-reduced-motion", "false");
-  await expect(hubSection).toHaveAttribute("data-calm-sound", "true");
-  await expect(hubSection).toHaveAttribute("data-auto-play-flow", "true");
-
-  await autoPlayToggle.click();
-  await expect(autoPlayToggle).toHaveAttribute("aria-pressed", "false");
-  await expect(hubSection).toHaveAttribute("data-auto-play-flow", "false");
-
-  const motionBtn = page.getByRole("button", { name: "Giảm chuyển động" });
-  await motionBtn.click();
-  await expect(
-    page.getByRole("button", { name: "Đã giảm chuyển động" }),
-  ).toHaveAttribute("aria-pressed", "true");
+  // OS motion preferences remain respected without a separate switch on this page.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(hubSection).toHaveAttribute("data-reduced-motion", "true");
-
-  const soundBtn = page.getByRole("button", { name: "Âm thanh dịu" });
-  await soundBtn.click();
-  await expect(
-    page.getByRole("button", { name: "Đang tắt tiếng" }),
-  ).toHaveAttribute("aria-pressed", "true");
-  await expect(hubSection).toHaveAttribute("data-calm-sound", "false");
-  await expect(hubSection).toHaveAttribute("data-sound-muted", "true");
-
-  await page.reload();
-  await expect(hubSection).toHaveAttribute("data-reduced-motion", "true");
-  await expect(hubSection).toHaveAttribute("data-calm-sound", "false");
-  await expect(hubSection).toHaveAttribute("data-auto-play-flow", "false");
-  await expect(page.getByTestId("hub-autopilot-toggle")).toHaveAttribute(
-    "aria-pressed",
-    "false",
-  );
-
+  await expect(page.getByTestId("hub-autopilot-toggle")).toHaveCount(0);
   expect(pageErrors).toEqual([]);
   expect(base.unexpected).toEqual([]);
 });
@@ -2461,7 +2517,7 @@ test("Flow 7: Parent Progress Report with non-diagnostic EntertainmentLearningSu
   expect(base.unexpected).toEqual([]);
 });
 
-test("Flow 8: Sentence Shooter V4.1 Autopilot (1-tap Hub launch, 0-click auto_select_book, TTS + 2.5s auto-advance, stop cancel)", async ({
+test("Flow 8: Sentence Shooter V4.1 Autopilot (Hub shortcut, automatic book selection, TTS + 2.5s auto-advance, stop cancel)", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -2695,12 +2751,16 @@ test("Flow 8: Sentence Shooter V4.1 Autopilot (1-tap Hub launch, 0-click auto_se
 
   await selectChildAndEnterEntertainment(page);
 
-  // Non-blocking onboarding visible, yet 1-tap "Vào nhanh" works immediately (1 tap from Hub -> 0 setup taps!)
+  // Opening the optional guide must not block the quick-play shortcuts.
+  const guide = page.getByRole("button", { name: "Hướng dẫn chơi" });
+  await expect(guide).toHaveAttribute("aria-expanded", "false");
+  await guide.click();
   await expect(
     page.getByRole("complementary", {
       name: "Hướng dẫn làm quen khu vực Giải trí",
     }),
   ).toBeVisible();
+  await page.getByText("Vào nhanh", { exact: true }).click();
   await page.getByTestId("quick-play-sentence-shooter").click();
   await expect(page).toHaveURL(
     /\/entertainment\/sentence-shooter\?autoplay=1/,
@@ -2981,7 +3041,7 @@ test("Flow 9: AI Teacher V4.1 Autopilot (1-tap hub-owl-quick-play -> auto_select
   expect(base.unexpected).toEqual([]);
 });
 
-test("Flow 10: Memory Game V4.1 Autopilot (1-tap Hub launch, ?autoplay=1 auto-theme, post-render timer, voice recall -> REVEAL practiced words)", async ({
+test("Flow 10: Memory Game V4.1 Autopilot (Hub shortcut, ?autoplay=1 auto-theme, post-render timer, voice recall -> REVEAL practiced words)", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -3199,6 +3259,7 @@ test("Flow 10: Memory Game V4.1 Autopilot (1-tap Hub launch, ?autoplay=1 auto-th
     });
 
   await selectChildAndEnterEntertainment(page);
+  await page.getByText("Vào nhanh", { exact: true }).click();
   await page.getByTestId("quick-play-memory-game").click();
   await expect(page).toHaveURL(/\/entertainment\/memory-game\?autoplay=1/, {
     timeout: 30_000,
@@ -3583,6 +3644,7 @@ test("Flow 11: Karaoke V4.1 (Ôn từ khó + 1-tap Hát ngay ?autoplay=1&scored=
   // 2) Hub Quick Play (/karaoke?autoplay=1) skips the library and enters the top recommended song directly (0 extra taps)
   await page.goBack();
   await expect(page).toHaveURL(/\/entertainment/, { timeout: 30_000 });
+  await page.getByText("Vào nhanh", { exact: true }).click();
   await page.getByTestId("quick-play-karaoke").click();
   await expect(page).toHaveURL(
     new RegExp(`/karaoke/${songId}\\?version=${versionId}&autoplay=1&scored=0`),

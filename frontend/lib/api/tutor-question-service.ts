@@ -130,6 +130,15 @@ export function createComprehensionService(): ComprehensionService {
       };
     },
 
+    async skipQuestion(sessionId, questionId) {
+      await requestApi(
+        `${sessionPath(sessionId)}/${encodeURIComponent(questionId)}/skip`,
+        z.void(),
+        undefined,
+        { method: "POST" },
+      );
+    },
+
     async skipRemaining(sessionId) {
       await requestApi(`${sessionPath(sessionId)}/skip`, z.void(), undefined, {
         method: "POST",
