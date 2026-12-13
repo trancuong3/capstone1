@@ -607,7 +607,7 @@
     "queuedOfflineNotice": "Đã lưu phiên đọc trên thiết bị — ViRead sẽ tự đồng bộ ngay khi có mạng.",
     "readerHeaderBadge": "Chế độ ngoại tuyến · Trang {page}/{total}",
     "listenCachedAudio": "Nghe mẫu",
-    "tapWordsHint": "Chạm vào từng tiếng bé vừa đọc đúng để đánh dấu tiến độ ngoại tuyến:",
+    "tapWordsHint": "Chạm vào từng tiếng bé đã đọc. ViRead chỉ lưu tiến độ từng trang, không chấm giọng đọc. Đánh dấu đủ các tiếng để hoàn thành trang.",
     "prevPage": "Trang trước",
     "nextPage": "Trang tiếp",
     "finishAndQueueSync": "Hoàn tất & Lưu đồng bộ"

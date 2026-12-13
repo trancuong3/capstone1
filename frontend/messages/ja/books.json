@@ -607,7 +607,7 @@
     "queuedOfflineNotice": "読書記録を端末に保存しました。オンライン時に自動同期されます。",
     "readerHeaderBadge": "オフラインモード · {page}/{total}ページ",
     "listenCachedAudio": "お手本を聞く",
-    "tapWordsHint": "正しく読めた単語をタップしてオフライン学習を記録しましょう：",
+    "tapWordsHint": "読んだ単語をタップしてください。ページごとの進捗だけを保存し、音声は採点しません。すべての単語を選ぶとページが完了します。",
     "prevPage": "前のページ",
     "nextPage": "次のページ",
     "finishAndQueueSync": "完了して同期予約"

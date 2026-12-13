@@ -607,7 +607,7 @@
     "queuedOfflineNotice": "기기에 읽기 기록을 저장했습니다. 온라인 연결 시 자동 동기화됩니다.",
     "readerHeaderBadge": "오프라인 모드 · {page}/{total}쪽",
     "listenCachedAudio": "예시 듣기",
-    "tapWordsHint": "아이가 정확히 읽은 단어를 눌러 오프라인 진도를 기록하세요:",
+    "tapWordsHint": "읽은 단어를 하나씩 누르세요. 페이지별 진도만 저장하며 발음은 채점하지 않습니다. 모든 단어를 표시하면 페이지가 완료됩니다.",
     "prevPage": "이전 쪽",
     "nextPage": "다음 쪽",
     "finishAndQueueSync": "완료 및 동기화 예약"
