@@ -814,6 +814,30 @@ describe("regional voice sync & instant WASM TTS routing", () => {
     await shortPunctuatedPromise;
     expect(clauseTexts).toEqual(["Chào con,", "hôm nay đọc nhé!"]);
 
+    // The short lead must not force 48-character cuts on the next sentence.
+    clauseTexts.length = 0;
+    const preview = player.play(
+      "Chào con, hôm nay cô trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
+    );
+    await vi.runAllTimersAsync();
+    await preview;
+    expect(clauseTexts.at(-1)).toBe(
+      "hôm nay cô trò mình cùng đọc sách bài Hai mươi mốt bông hoa nhé.",
+    );
+
+    clauseTexts.length = 0;
+    const sample = player.playWithWordTimings(
+      "Cuối tuần, bé Na theo ông nội ra mảnh vườn nhỏ nằm bên hiên nhà. Ông xới đất tơi xốp rồi trao cho Na những hạt giống hoa hướng dương căng tròn.".split(
+        " ",
+      ),
+      { deviceOnly: true },
+    );
+    await vi.runAllTimersAsync();
+    await sample;
+    expect(clauseTexts).toContain(
+      "Ông xới đất tơi xốp rồi trao cho Na những hạt giống hoa hướng dương căng tròn.",
+    );
+
     // The streamed WAV contains its own pedagogical gap.
     const streamSpy = vi
       .spyOn(

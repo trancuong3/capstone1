@@ -91,7 +91,7 @@
     "femaleTeacherQuickBtn": "Maîtresse IA (Femme)",
     "maleTeacherQuickBtn": "Maître IA (Homme)",
     "volumeLabel": "Volume de la voix",
-    "offlineWasmVoiceNote": "Le mode hors ligne sur l’appareil (WASM) utilise 2 voix standard par genre (Femme / Homme) avec réglage de prononciation régionale ; l’aperçu et la lecture utilisent la même voix."
+    "offlineWasmVoiceNote": "Sur cet appareil, ViRead utilise une voix vietnamienne féminine et une voix masculine. Le choix de la région ne modifie pas l’accent local. L’aperçu et la lecture utilisent la même voix."
   },
   "engineBadge": {
     "ariaLabel": "État vocal : Écoute {stt}, Lecture {tts}",

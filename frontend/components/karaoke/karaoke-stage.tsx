@@ -264,7 +264,9 @@ const MusicalSummaryPanel = memo(function MusicalSummaryPanel({
         </>
       ) : (
         <p className="text-sm font-semibold text-amber-900">
-          {t("karaoke.stage.musicalSummary.insufficientHint")}
+          {evaluation.practiceMode === "RHYTHM_TAP"
+            ? evaluation.guidanceVi
+            : t("karaoke.stage.musicalSummary.insufficientHint")}
         </p>
       )}
 
@@ -1367,17 +1369,13 @@ export function KaraokeStage({
       pauseMic();
       const nextMode = options?.mode ?? "LINE_PRACTICE";
       const nextLoop = options?.loop ?? repeat;
+      // Replaying a tap-only result must not arm the singing microphone.
+      if (practiceMode === "RHYTHM_TAP") setScoredMode(false);
       if (options?.rate) player.setRate(options.rate);
       if (options?.loop !== undefined) setRepeat(options.loop);
       setPracticeMode(nextMode);
       setPracticeId(line.id);
-      prepare(
-        line.start_ms,
-        line.end_ms,
-        nextLoop,
-        scoredMode && nextMode !== ("RHYTHM_TAP" as string),
-        line.id,
-      );
+      prepare(line.start_ms, line.end_ms, nextLoop, microphoneScoring, line.id);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -1389,7 +1387,8 @@ export function KaraokeStage({
       player,
       pauseMic,
       repeat,
-      scoredMode,
+      practiceMode,
+      microphoneScoring,
     ],
   );
 
@@ -1503,7 +1502,7 @@ export function KaraokeStage({
     player.seek(practiceReturnMs);
     player.setRate(1);
     setPracticeId(null);
-    setPracticeMode("FULL_SONG");
+    setPracticeMode(rhythmTapResult ? "RHYTHM_TAP" : "FULL_SONG");
     setRepeat(false);
   }
   async function toggleExpanded() {

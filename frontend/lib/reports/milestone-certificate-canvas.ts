@@ -17,7 +17,7 @@ function wrapCanvasText(
   text: string,
   maxWidth: number,
 ): string[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
+  const words = text.normalize("NFC").trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
   const lines: string[] = [];
   let current = words[0]!;
@@ -52,6 +52,11 @@ export async function downloadMilestoneCertificatePng(
 
   const ctx = canvas.getContext("2d");
   if (!ctx) return false;
+  // Some Windows serif fonts split Vietnamese tone marks from the base glyph.
+  const fontFamily = 'system-ui, "Segoe UI", Arial, sans-serif';
+  const drawLine = (text: string, y: number, maxWidth = width - 220) => {
+    ctx.fillText(text.normalize("NFC"), width / 2, y, maxWidth);
+  };
 
   // Warm parchment paper background
   ctx.fillStyle = "#fdfaf3";
@@ -67,25 +72,32 @@ export async function downloadMilestoneCertificatePng(
   ctx.strokeRect(64, 64, width - 128, height - 128);
 
   // Top seal pill
+  ctx.font = `700 24px ${fontFamily}`;
+  const sealWidth = Math.min(
+    width - 240,
+    Math.max(
+      380,
+      Math.ceil(ctx.measureText(input.brandLabel.normalize("NFC")).width) + 56,
+    ),
+  );
   ctx.fillStyle = "#ecfdf5";
-  ctx.fillRect(width / 2 - 190, 108, 380, 54);
+  ctx.fillRect((width - sealWidth) / 2, 108, sealWidth, 54);
   ctx.strokeStyle = "#0f766e";
   ctx.lineWidth = 2;
-  ctx.strokeRect(width / 2 - 190, 108, 380, 54);
+  ctx.strokeRect((width - sealWidth) / 2, 108, sealWidth, 54);
 
   ctx.fillStyle = "#0f766e";
   ctx.textAlign = "center";
-  ctx.font = "700 24px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(input.brandLabel, width / 2, 144);
+  drawLine(input.brandLabel, 144, sealWidth - 56);
 
   // Main certificate heading
   ctx.fillStyle = "#16302b";
-  ctx.font = "800 54px Georgia, Times New Roman, serif";
-  ctx.fillText(input.heading, width / 2, 250);
+  ctx.font = `800 54px ${fontFamily}`;
+  drawLine(input.heading, 250);
 
   ctx.fillStyle = "#526661";
-  ctx.font = "600 26px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(input.subtitle, width / 2, 302);
+  ctx.font = `600 26px ${fontFamily}`;
+  drawLine(input.subtitle, 302);
 
   // Decorative divider
   ctx.strokeStyle = "#d97706";
@@ -97,16 +109,16 @@ export async function downloadMilestoneCertificatePng(
 
   // Awarded to label + Child Name
   ctx.fillStyle = "#526661";
-  ctx.font = "600 26px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(input.awardedToLabel, width / 2, 405);
+  ctx.font = `600 26px ${fontFamily}`;
+  drawLine(input.awardedToLabel, 405);
 
   ctx.fillStyle = "#0f766e";
-  ctx.font = "800 68px Georgia, Times New Roman, serif";
-  ctx.fillText(input.childName, width / 2, 492);
+  ctx.font = `800 68px ${fontFamily}`;
+  drawLine(input.childName, 492);
 
   ctx.fillStyle = "#b45309";
-  ctx.font = "700 28px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(input.gradeLabel, width / 2, 542);
+  ctx.font = `700 28px ${fontFamily}`;
+  drawLine(input.gradeLabel, 542);
 
   // Achievement highlight box
   ctx.fillStyle = "#fffbeb";
@@ -116,35 +128,35 @@ export async function downloadMilestoneCertificatePng(
   ctx.strokeRect(190, 590, width - 380, 210);
 
   ctx.fillStyle = "#16302b";
-  ctx.font = "700 32px system-ui, -apple-system, Segoe UI, sans-serif";
+  ctx.font = `700 32px ${fontFamily}`;
   const achievementLines = wrapCanvasText(
     ctx,
     input.achievementLine,
     width - 460,
   ).slice(0, 2);
   achievementLines.forEach((line, idx) => {
-    ctx.fillText(line, width / 2, 655 + idx * 44);
+    drawLine(line, 655 + idx * 44, width - 460);
   });
 
   ctx.fillStyle = "#0f766e";
-  ctx.font = "700 26px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(input.statsLine, width / 2, 762);
+  ctx.font = `700 26px ${fontFamily}`;
+  drawLine(input.statsLine, 762, width - 460);
 
   // Encouragement quote & date footer
   ctx.fillStyle = "#334e48";
-  ctx.font = "italic 25px Georgia, Times New Roman, serif";
+  ctx.font = `italic 25px ${fontFamily}`;
   const footerLines = wrapCanvasText(
     ctx,
     input.encouragementFooter,
     width - 360,
   ).slice(0, 2);
   footerLines.forEach((line, idx) => {
-    ctx.fillText(line, width / 2, 875 + idx * 36);
+    drawLine(line, 875 + idx * 36, width - 360);
   });
 
   ctx.fillStyle = "#526661";
-  ctx.font = "600 22px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(input.issuedDateLabel, width / 2, 1005);
+  ctx.font = `600 22px ${fontFamily}`;
+  drawLine(input.issuedDateLabel, 1005);
 
   const safeSlug =
     (input.fileNameSlug ?? input.childName)

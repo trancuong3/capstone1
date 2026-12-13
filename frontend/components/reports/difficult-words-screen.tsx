@@ -61,6 +61,9 @@ type WordsState =
       readonly children: readonly ChildProfileDTO[];
       readonly child: ChildProfileDTO;
       readonly words: readonly DifficultWordDTO[];
+      readonly userId: string | null;
+      readonly periodDays: number;
+      readonly fromCache: boolean;
     }
   | { readonly status: "no-children" }
   | { readonly status: "not-found" }
@@ -165,6 +168,26 @@ export function DifficultWordsScreen({
   const [state, setState] = useState<WordsState>({ status: "loading" });
   const activeChild = state.status === "ready" ? state.child : null;
 
+  // Persist server-confirmed changes, including practice results and silent
+  // refreshes. Reading a cached list must not extend its expiration.
+  useEffect(() => {
+    if (
+      state.status !== "ready" ||
+      state.fromCache ||
+      !userId ||
+      state.userId !== userId ||
+      state.periodDays !== periodDays ||
+      process.env.NODE_ENV === "test"
+    )
+      return;
+    writeUserCache<CachedDifficultWordsPayload>(
+      userId,
+      `difficult-words:${state.child.id}:d${state.periodDays}`,
+      { child: sanitizeChildProfileForCache(state.child), words: state.words },
+      { persist: "session" },
+    );
+  }, [state, userId, periodDays]);
+
   useEffect(() => {
     if (activeChild) {
       hydrateTeacherVoiceFromChildProfile(activeChild);
@@ -223,13 +246,20 @@ export function DifficultWordsScreen({
               DEFAULT_USER_CACHE_TTL_MS,
               PERSISTENT_USER_CACHE_MAX_STALE_MS,
             )?.data;
-          if (cachedWords && active && requestId === loadRequestIdRef.current) {
+          if (
+            cachedWords?.child?.id === cachedChild.id &&
+            active &&
+            requestId === loadRequestIdRef.current
+          ) {
             hydratedFromCache = true;
             setState({
               status: "ready",
               children: cachedChildren,
               child: cachedWords.child,
               words: cachedWords.words,
+              userId,
+              periodDays,
+              fromCache: true,
             });
           }
         }
@@ -270,7 +300,15 @@ export function DifficultWordsScreen({
             difficultWordService,
           };
           setBookGroupPage(1);
-          setState({ status: "ready", children, child, words });
+          setState({
+            status: "ready",
+            children,
+            child,
+            words,
+            userId,
+            periodDays,
+            fromCache: false,
+          });
           appStoreRef.current?.selectChild?.(child.id);
           appStoreRef.current?.setValidatedSelectedChild?.(child);
           if (canUseSwrCache && userId) {
@@ -278,15 +316,6 @@ export function DifficultWordsScreen({
               userId,
               "children",
               children.map((entry) => sanitizeChildProfileForCache(entry)),
-              { persist: "session" },
-            );
-            writeUserCache<CachedDifficultWordsPayload>(
-              userId,
-              `difficult-words:${child.id}:d${periodDays}`,
-              {
-                child: sanitizeChildProfileForCache(child),
-                words,
-              },
               { persist: "session" },
             );
           }
@@ -325,10 +354,20 @@ export function DifficultWordsScreen({
 
   const applyAttemptToLocalState = useCallback(
     (attempt: DifficultWordPracticeAttemptDTO) => {
+      if (attempt.child_id !== activeChild?.id) return;
+      // A list requested before this evaluation may still contain the old count.
+      loadRequestIdRef.current += 1;
       setState((current) => {
-        if (current.status !== "ready") return current;
+        if (
+          current.status !== "ready" ||
+          current.child.id !== attempt.child_id ||
+          current.userId !== userId ||
+          current.periodDays !== periodDays
+        )
+          return current;
         return {
           ...current,
+          fromCache: false,
           words: current.words.map((item) =>
             item.normalized_word === attempt.normalized_word
               ? {
@@ -353,11 +392,16 @@ export function DifficultWordsScreen({
         };
       });
     },
-    [],
+    [activeChild?.id, periodDays, userId],
   );
 
   const refreshWordsSilently = useCallback(async () => {
-    if (state.status !== "ready") return;
+    if (
+      state.status !== "ready" ||
+      state.userId !== userId ||
+      state.periodDays !== periodDays
+    )
+      return;
     const childId = state.child.id;
     const requestId = ++loadRequestIdRef.current;
     try {
@@ -367,14 +411,17 @@ export function DifficultWordsScreen({
       );
       if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
       setState((current) =>
-        current.status === "ready" && current.child.id === childId
-          ? { ...current, words }
+        current.status === "ready" &&
+        current.child.id === childId &&
+        current.userId === userId &&
+        current.periodDays === periodDays
+          ? { ...current, words, fromCache: false }
           : current,
       );
     } catch {
       // Giữ nguyên state hiện tại nếu background refresh tạm gián đoạn.
     }
-  }, [difficultWordService, periodDays, state]);
+  }, [difficultWordService, periodDays, state, userId]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<StatusFilterValue, number> = {

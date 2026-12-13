@@ -398,7 +398,7 @@ export function HelpSupportScreen() {
             [
               { key: "1", href: "/children" },
               { key: "2", href: "/my-books" },
-              { key: "3", href: "/device-permissions" },
+              { key: "3", href: "/device-permissions/check" },
               { key: "4", href: "/reports/difficult-words" },
               { key: "5", href: "/reading-management" },
             ] as const

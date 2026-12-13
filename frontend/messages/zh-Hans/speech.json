@@ -91,7 +91,7 @@
     "femaleTeacherQuickBtn": "AI 女老师（女声）",
     "maleTeacherQuickBtn": "AI 男老师（男声）",
     "volumeLabel": "朗读音量",
-    "offlineWasmVoiceNote": "本地离线模式（WASM）采用按性别区分的 2 种标准音色（女声 / 男声）并结合地区发音微调，试听与正文朗读均使用同一离线音色。"
+    "offlineWasmVoiceNote": "ViRead 在本机提供一种越南语女声和一种男声。切换地区不会改变本机语音的口音。试听和朗读使用相同的声音。"
   },
   "engineBadge": {
     "ariaLabel": "语音状态：听读 {stt}，朗读 {tts}",

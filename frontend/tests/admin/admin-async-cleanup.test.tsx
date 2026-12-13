@@ -49,6 +49,23 @@ describe("Admin async cleanup", () => {
     }
   });
 
+  it("handles both OCR reads rejecting when an admin session ends", async () => {
+    const services = createAdminServiceFixture();
+    services.books.get.mockRejectedValueOnce(new Error("session ended"));
+    services.pages.list.mockRejectedValueOnce(new Error("session ended"));
+    render(
+      withAdminFixture(
+        <AdminOcrReviewScreen bookId={ADMIN_BOOK_ID} pageId={ADMIN_PAGE_ID} />,
+        services,
+      ),
+    );
+    expect(
+      await screen.findByRole("button", { name: /Thử lại/i }),
+    ).toBeEnabled();
+    expect(services.revisions.list).not.toHaveBeenCalled();
+    expect(services.pages.getImage).not.toHaveBeenCalled();
+  });
+
   it("ignores a delayed historical revision response after unmount without starting mutations", async () => {
     const services = createAdminServiceFixture();
     const view = render(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -15,6 +15,11 @@ import {
 import { useParams } from "next/navigation";
 
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import { useReportServices } from "@/hooks/use-report-services";
+import {
+  loadSessionCertificateReader,
+  sessionCertificateStats,
+} from "@/lib/reports/session-certificate";
 import {
   downloadMilestoneCertificatePng,
   triggerPrintA4Report,
@@ -38,6 +43,7 @@ import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
+import { ReportAccountBoundary } from "@/components/reports/report-account-boundary";
 import type { ReadingAssessmentMetricsDTO } from "@/types/reading";
 
 const REPORTS_PER_PAGE = 5;
@@ -77,13 +83,37 @@ function buildVisiblePageSlots(total: number, activeIndex: number): PageSlot[] {
 // Mở báo cáo của phiên từ mã trên URL và tải lại dữ liệu để phụ huynh xem chi tiết sau khi đọc.
 export default function ReadingReportPage() {
   const { sessionId } = useParams<{ sessionId: string }>();
-  return <ReadingReportContent key={sessionId} sessionId={sessionId} />;
+  return (
+    <ReportAccountBoundary>
+      {(parentId) => (
+        <ReadingReportContent
+          key={sessionId}
+          sessionId={sessionId}
+          parentId={parentId}
+        />
+      )}
+    </ReportAccountBoundary>
+  );
 }
 
-function ReadingReportContent({ sessionId }: { readonly sessionId: string }) {
+function ReadingReportContent({
+  sessionId,
+  parentId,
+}: {
+  readonly sessionId: string;
+  readonly parentId: string | null;
+}) {
   const t = useTranslations("reports");
+  const tChild = useTranslations("child");
+  const tErrors = useTranslations("errors");
+  const { sessionService, childService } = useReportServices();
   const { formatDateTime } = useI18n();
   const isMobile = useIsMobileViewport();
+  const certificateRequest = useRef<AbortController | null>(null);
+  const [certificateState, setCertificateState] = useState<
+    "idle" | "loading" | "error"
+  >("idle");
+  useEffect(() => () => certificateRequest.current?.abort(), []);
 
   const [reports, setReports] = useState<SavedReadingReport[]>([]);
   const [loading, setLoading] = useState(true);
@@ -101,6 +131,51 @@ function ReadingReportContent({ sessionId }: { readonly sessionId: string }) {
     () => groupSessionReportsByPageRevision(reports),
     [reports],
   );
+
+  async function downloadCertificate() {
+    if (certificateRequest.current) return;
+    const request = new AbortController();
+    certificateRequest.current = request;
+    setCertificateState("loading");
+    try {
+      const reader = await loadSessionCertificateReader(
+        sessionId,
+        parentId,
+        sessionService,
+        childService,
+        request.signal,
+      );
+      if (request.signal.aborted) return;
+      if (!reader) {
+        setCertificateState("error");
+        return;
+      }
+      const saved = await downloadMilestoneCertificatePng({
+        brandLabel: "VIREAD · CHỨNG NHẬN PHIÊN ĐỌC",
+        heading: t("printCertificate.certificateHeading"),
+        subtitle: t("printCertificate.certificateSubtitle"),
+        awardedToLabel: t("printCertificate.awardedTo"),
+        childName: reader.alias || t("printCertificate.sessionReaderFallback"),
+        gradeLabel: tChild("switcher.gradeLabel", { grade: reader.grade }),
+        achievementLine: t(reader.achievementKey),
+        statsLine: t(
+          "printCertificate.sessionStatsLine",
+          sessionCertificateStats(pageGroups),
+        ),
+        issuedDateLabel: t("printCertificate.issuedOn", {
+          date: new Intl.DateTimeFormat("vi-VN").format(new Date()),
+        }),
+        encouragementFooter: t("printCertificate.encouragementFooter"),
+        fileNameSlug: sessionId.slice(0, 8),
+      });
+      if (!request.signal.aborted)
+        setCertificateState(saved ? "idle" : "error");
+    } catch {
+      if (!request.signal.aborted) setCertificateState("error");
+    } finally {
+      certificateRequest.current = null;
+    }
+  }
 
   async function confirmDeleteReport() {
     if (!pendingDeleteId || deletingId) return;
@@ -308,6 +383,7 @@ function ReadingReportContent({ sessionId }: { readonly sessionId: string }) {
           ? "mx-auto flex w-full max-w-[1120px] flex-col gap-4 pb-2"
           : "mx-auto flex w-full max-w-[1120px] flex-col gap-3.5 pb-4"
       }
+      data-print-report="session"
       data-testid="standalone-session-report"
     >
       {reportHeading}
@@ -558,46 +634,8 @@ function ReadingReportContent({ sessionId }: { readonly sessionId: string }) {
               className="w-auto"
               data-testid="download-session-certificate-btn"
               fullWidth={false}
-              onClick={() => {
-                let bestAccuracy = 0;
-                let totalWords = 0;
-                for (const r of reports) {
-                  const bookWordRows = r.alignment.filter(
-                    (item) => item.book_word !== null,
-                  );
-                  const matchedRows = bookWordRows.filter(
-                    (item) => item.status === "MATCH",
-                  );
-                  totalWords += bookWordRows.length;
-                  if (bookWordRows.length > 0) {
-                    const pct = Math.round(
-                      (matchedRows.length / bookWordRows.length) * 100,
-                    );
-                    if (pct > bestAccuracy) bestAccuracy = pct;
-                  }
-                }
-                void downloadMilestoneCertificatePng({
-                  brandLabel: "VIREAD · CHỨNG NHẬN PHIÊN ĐỌC",
-                  heading: t("printCertificate.certificateHeading"),
-                  subtitle: t("printCertificate.certificateSubtitle"),
-                  awardedToLabel: t("printCertificate.awardedTo"),
-                  childName: t("printCertificate.sessionReaderFallback"),
-                  gradeLabel: t("sessions.readingReports.pageHeading"),
-                  achievementLine: t("printCertificate.sessionAchievement"),
-                  statsLine: t("printCertificate.sessionStatsLine", {
-                    pages: reports.length,
-                    words: totalWords,
-                    accuracy: `${bestAccuracy}%`,
-                  }),
-                  issuedDateLabel: t("printCertificate.issuedOn", {
-                    date: new Intl.DateTimeFormat("vi-VN").format(new Date()),
-                  }),
-                  encouragementFooter: t(
-                    "printCertificate.encouragementFooter",
-                  ),
-                  fileNameSlug: sessionId.slice(0, 8),
-                });
-              }}
+              isLoading={certificateState === "loading"}
+              onClick={() => void downloadCertificate()}
               size="compact"
               type="button"
               variant="secondary"
@@ -605,6 +643,11 @@ function ReadingReportContent({ sessionId }: { readonly sessionId: string }) {
               <Award aria-hidden="true" className="size-4" />
               {t("printCertificate.downloadCertificateAction")}
             </Button>
+            {certificateState === "error" ? (
+              <span role="alert" className="text-sm text-danger">
+                {tErrors("loadFailed")}
+              </span>
+            ) : null}
           </div>
         </div>
       ) : null}

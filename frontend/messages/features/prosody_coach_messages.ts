@@ -28,6 +28,8 @@ export const prosodyCoachVi = {
   gradeBandGood: "Tốt",
   gradeBandDeveloping: "Đang tiến bộ",
   gradeBandNeedsPractice: "Cần luyện thêm",
+  insufficientAudio:
+    "Chưa đủ dữ liệu âm thanh để chấm ngữ điệu. Con có thể xem cách ngắt nghỉ theo dấu câu bên dưới.",
   sessionCardHeading: "Nhịp đọc của bé",
   sessionCardPrompt: "Xem cách bé ngắt hơi và lên xuống giọng.",
   runSampleAction: "Xem nhịp đọc",
@@ -65,6 +67,8 @@ export const prosodyCoachEn = {
   gradeBandGood: "Good",
   gradeBandDeveloping: "Developing",
   gradeBandNeedsPractice: "Needs practice",
+  insufficientAudio:
+    "There isn’t enough audio to score your intonation. Open the guide below to practice pauses at punctuation.",
   sessionCardHeading: "Expressive Reading & Punctuation Rhythm",
   sessionCardPrompt:
     "Check gentle feedback on comma pauses, period breaths, and sentence intonation.",

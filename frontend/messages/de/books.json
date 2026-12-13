@@ -607,7 +607,7 @@
     "queuedOfflineNotice": "Sitzung lokal gespeichert — automatische Synchronisierung sobald online.",
     "readerHeaderBadge": "Offline-Modus · Seite {page}/{total}",
     "listenCachedAudio": "Beispiel hoeren",
-    "tapWordsHint": "Tippen Sie auf geuebte Woerter, um den Offline-Lernfortschritt festzuhalten:",
+    "tapWordsHint": "Tippen Sie jedes gelesene Wort an. Nur der Seitenfortschritt wird gespeichert. Die Aussprache wird nicht bewertet. Markieren Sie alle Wörter, um die Seite abzuschließen.",
     "prevPage": "Vorherige Seite",
     "nextPage": "Naechste Seite",
     "finishAndQueueSync": "Fertig & Synchronisieren"

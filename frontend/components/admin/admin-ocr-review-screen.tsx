@@ -1133,13 +1133,16 @@ export function AdminOcrReviewScreen({
     setNotice(null);
     revisionChoiceRequestIdRef.current += 1;
     try {
-      const bookPromise = books.get(bookId);
+      // Logout can cancel both reads before the page membership check completes.
+      const bookPromise = books.get(bookId).then(
+        (value) => ({ ok: true as const, value }),
+        (cause: unknown) => ({ ok: false as const, cause }),
+      );
       const bookPages = await pages.list(bookId);
       const belongsToBook = bookPages.some(
         (item) => item.processing.page_id === pageId,
       );
       if (!belongsToBook) {
-        void bookPromise.catch(() => {});
         if (requestId === requestIdRef.current) setError("not-found");
         return;
       }
@@ -1161,10 +1164,12 @@ export function AdminOcrReviewScreen({
           ])
         : null;
 
-      const [nextBook, nextHistory] = await Promise.all([
+      const [bookResult, nextHistory] = await Promise.all([
         bookPromise,
         historyPromise,
       ]);
+      if (!bookResult.ok) throw bookResult.cause;
+      const nextBook = bookResult.value;
       const active = nextHistory[0];
       if (!active) {
         if (requestId === requestIdRef.current) setError("unavailable");

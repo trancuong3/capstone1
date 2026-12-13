@@ -1211,7 +1211,7 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
 
     await waitFor(() => {
       expect(speechPlayerPlayMock).toHaveBeenCalledWith(
-        "Hoan hô con đã đọc hết bài! Con có muốn đọc lại mấy từ vừa vấp không?",
+        "Cô khen con chăm chỉ! Mình ôn lại từng từ một nào!",
         {
           coaching: true,
           cacheScope: "COACHING",

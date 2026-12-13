@@ -2114,8 +2114,17 @@ self.onmessage = async (event) => {
           } else if (/^[,;:–—]+$/u.test(punc)) {
             pauseSec = 0.28;
           }
+          // With a trailing comma the female model can substitute a filler
+          // for a one-syllable cue. Keep the original pause above, but give
+          // the phonemizer a complete short utterance instead.
+          const spokenPunctuation =
+            gender === "female" &&
+            /^[,;:–—]+$/u.test(punc) &&
+            body.split(/\s+/u).length <= 2
+              ? "."
+              : punc;
           lineParts.push({
-            text: punc ? `${body}${punc}` : body,
+            text: body + spokenPunctuation,
             pauseSec,
           });
         }

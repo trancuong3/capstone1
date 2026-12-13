@@ -235,15 +235,25 @@ describe("Feature #3: Regional Phonetic Profile & 30s Tai Thính Miệng Xinh Tr
       screen.getByTestId("regional-phonetic-profile-card"),
     ).toBeInTheDocument();
 
-    // Default STRICT_SGK shows equal strict and regional scores (43% / 43%)
+    // Four of the seven reference words match exactly, including the last word.
     await waitFor(() => {
       expect(screen.getByTestId("dual-score-strict-sgk")).toHaveTextContent(
-        "43%",
+        "57%",
       );
       expect(
         screen.getByTestId("dual-score-regional-tolerant"),
-      ).toHaveTextContent("43%");
+      ).toHaveTextContent("57%");
     });
+
+    await user.click(
+      screen.getByTestId("phonetic-profile-option-NORTH_TOLERANT"),
+    );
+    expect(screen.getByTestId("dual-score-strict-sgk")).toHaveTextContent(
+      "57%",
+    );
+    expect(
+      screen.getByTestId("dual-score-regional-tolerant"),
+    ).toHaveTextContent("86%");
 
     // Select CENTRAL_TOLERANT -> side-by-side 50% Chuẩn chính tả SGK vs 88% Khoan dung vùng miền
     await user.click(

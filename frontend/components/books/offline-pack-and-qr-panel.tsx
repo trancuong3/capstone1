@@ -28,6 +28,7 @@ import {
   removeStoredOfflineReadingPack,
   subscribeOfflinePackChanges,
   syncPendingOfflineSessions,
+  type OfflineSyncPageEntry,
   type StoredOfflineReadingPack,
 } from "@/lib/offline/offline-reading-pack";
 import type { BookDetailDTO } from "@/types/book";
@@ -48,7 +49,7 @@ export function OfflinePackAndQrPanel({
 }: OfflinePackAndQrPanelProps) {
   const t = useTranslations("books");
   const tCommon = useTranslations("common");
-  const { formatNumber } = useI18n();
+  const { formatNumber, t: tRoot } = useI18n();
   const speechPlayer = useSpeechPlayer();
   const stopSpeech = speechPlayer.stop;
 
@@ -67,8 +68,11 @@ export function OfflinePackAndQrPanel({
   const [offlineReaderOpen, setOfflineReaderOpen] = useState(false);
   const [readerPageIndex, setReaderPageIndex] = useState(0);
   const [practicedByPage, setPracticedByPage] = useState<
-    Record<string, string[]>
+    Record<string, Record<string, string>>
   >({});
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const saveGuard = useRef(false);
   const readerStartedAtRef = useRef<string>(new Date().toISOString());
   useEffect(
     () => () => stopSpeech(),
@@ -180,53 +184,59 @@ export function OfflinePackAndQrPanel({
       : 0;
     setReaderPageIndex(targetIdx >= 0 ? targetIdx : 0);
     setPracticedByPage({});
+    saveGuard.current = false;
+    setSaveFailed(false);
     readerStartedAtRef.current = new Date().toISOString();
     setOfflineReaderOpen(true);
   }, [startPageId, storedPack]);
 
   const handleFinishOfflineSession = useCallback(async () => {
-    if (!storedPack || !userId.trim()) return;
+    if (!storedPack || !userId.trim() || saveGuard.current) return;
+    // A tap records manual page progress. It provides no speech evidence.
+    const pages: OfflineSyncPageEntry[] = [];
+    for (const page of storedPack.pack.pages) {
+      const marked = practicedByPage[page.page_revision_id];
+      if (!marked) continue;
+      const timestamps = page.words
+        .map((word) => marked[word.word_id])
+        .filter((time): time is string => Boolean(time))
+        .sort();
+      if (!timestamps.length) continue;
+      const completed = timestamps.length === page.words.length;
+      pages.push({
+        page_id: page.page_id,
+        page_revision_id: page.page_revision_id,
+        completed,
+        started_at: timestamps[0],
+        completed_at: completed ? timestamps.at(-1) : null,
+      });
+    }
+    if (!pages.length) return;
+    saveGuard.current = true;
+    setSaving(true);
+    setSaveFailed(false);
     stopSpeech();
-    const pagesPayload = storedPack.pack.pages.map((p) => {
-      const clickedIds = new Set(practicedByPage[p.page_id] ?? []);
-      const spokenTokens =
-        clickedIds.size > 0
-          ? p.words.filter((w) => clickedIds.has(w.word_id)).map((w) => w.text)
-          : p.words.map((w) => w.text);
-      return {
-        page_id: p.page_id,
-        page_revision_id: p.page_revision_id,
-        completed: true,
-        transcript: spokenTokens.join(" "),
-        started_at: readerStartedAtRef.current,
-        completed_at: new Date().toISOString(),
-      };
-    });
-    const eventsPayload = storedPack.pack.pages.flatMap((p) =>
-      (practicedByPage[p.page_id] ?? []).map((wordId, idx) => ({
-        page_id: p.page_id,
-        page_revision_id: p.page_revision_id,
-        word_id: wordId,
-        type: "WORD_RETRY" as const,
-        status: "CONFIRMED" as const,
-        start_ms: idx * 400,
-        end_ms: idx * 400 + 320,
-      })),
-    );
-
-    await enqueueOfflineReadingSession(userId, {
-      childId: child.id,
-      bookId: book.id,
-      startedAt: readerStartedAtRef.current,
-      endedAt: new Date().toISOString(),
-      pages: pagesPayload,
-      events: eventsPayload,
-    });
+    try {
+      await enqueueOfflineReadingSession(userId, {
+        childId: child.id,
+        bookId: book.id,
+        startedAt: readerStartedAtRef.current,
+        endedAt: new Date().toISOString(),
+        pages,
+        requireDurableStorage: true,
+      });
+    } catch {
+      saveGuard.current = false;
+      setSaveFailed(true);
+      return;
+    } finally {
+      setSaving(false);
+    }
     setOfflineReaderOpen(false);
 
     if (typeof navigator === "undefined" || navigator.onLine !== false) {
-      const res = await syncPendingOfflineSessions(userId);
-      if (res.syncedCount > 0) {
+      const res = await syncPendingOfflineSessions(userId).catch(() => null);
+      if (res && res.failedCount === 0 && res.syncedCount > 0) {
         setStatusBanner({
           tone: "info",
           text: t("offlinePack.syncedNotice", {
@@ -450,6 +460,7 @@ export function OfflinePackAndQrPanel({
                 ) : null}
                 <Button
                   className="w-auto"
+                  disabled={saving}
                   fullWidth={false}
                   onClick={() => {
                     stopSpeech();
@@ -475,11 +486,14 @@ export function OfflinePackAndQrPanel({
                 lang="vi"
               >
                 {activeOfflinePage.words.map((word) => {
-                  const practiced = (
-                    practicedByPage[activeOfflinePage.page_id] ?? []
-                  ).includes(word.word_id);
+                  const revision = activeOfflinePage.page_revision_id;
+                  const practiced = Boolean(
+                    practicedByPage[revision]?.[word.word_id],
+                  );
                   return (
                     <button
+                      aria-pressed={practiced}
+                      disabled={saving}
                       className={`rounded-control border-b-4 px-2.5 py-1 transition-colors ${
                         practiced
                           ? "border-emerald-600 bg-emerald-100 text-emerald-950"
@@ -487,15 +501,16 @@ export function OfflinePackAndQrPanel({
                       }`}
                       key={word.word_id}
                       onClick={() => {
+                        const tappedAt = new Date().toISOString();
                         setPracticedByPage((prev) => {
-                          const existing =
-                            prev[activeOfflinePage.page_id] ?? [];
-                          const next = existing.includes(word.word_id)
-                            ? existing
-                            : [...existing, word.word_id];
+                          const existing = prev[revision] ?? {};
+                          if (existing[word.word_id]) return prev;
                           return {
                             ...prev,
-                            [activeOfflinePage.page_id]: next,
+                            [revision]: {
+                              ...existing,
+                              [word.word_id]: tappedAt,
+                            },
                           };
                         });
                       }}
@@ -508,6 +523,11 @@ export function OfflinePackAndQrPanel({
               </p>
             </div>
 
+            {saveFailed ? (
+              <StatusMessage tone="error">
+                {tRoot("parent.profile.saveError")}
+              </StatusMessage>
+            ) : null}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
               <div className="flex items-center gap-2">
                 <Button
@@ -548,6 +568,8 @@ export function OfflinePackAndQrPanel({
               <Button
                 className="w-auto"
                 data-testid="finish-offline-session-btn"
+                disabled={saving || Object.keys(practicedByPage).length === 0}
+                isLoading={saving}
                 fullWidth={false}
                 onClick={() => void handleFinishOfflineSession()}
                 size="compact"

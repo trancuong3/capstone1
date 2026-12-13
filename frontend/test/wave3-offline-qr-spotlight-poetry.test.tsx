@@ -1,5 +1,5 @@
 import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BookPageViewer } from "@/components/reading/book-page-viewer";
 import { CameraSpotlightOverlay } from "@/components/reading/camera-preview";
@@ -122,6 +122,25 @@ describe("Wave 3 — Offline Packs, Printable QR, Spotlight & Lục Bát Cadence
     expect(svg).toContain("<svg");
     expect(svg).toContain("<title>Ca dao Lục Bát</title>");
     expect(svg).toContain('<path d="M');
+  });
+
+  it("does not mark an offline session as saved when durable storage is unavailable", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    try {
+      await expect(
+        enqueueOfflineReadingSession("parent", {
+          childId: "child",
+          bookId: "book",
+          startedAt: "2026-12-14T04:00:00Z",
+          endedAt: "2026-12-14T04:01:00Z",
+          pages: [{ page_id: "p1", page_revision_id: "r1", completed: false }],
+          requireDurableStorage: true,
+        }),
+      ).rejects.toThrow("Offline session storage unavailable");
+      expect(await listPendingOfflineSessions("parent")).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("strictly isolates offline session outbox by userId and wipes cleanly on actor switch", async () => {

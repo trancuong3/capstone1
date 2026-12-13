@@ -804,6 +804,12 @@ export function evaluateMusicalPerformance(
 
   // Special path: Rhythm Tap practice mode (no microphone required!).
   if (practiceMode === "RHYTHM_TAP") {
+    const tapLabel = translateRuntime(
+      "entertainment.karaoke.musicalScoring.modes.RHYTHM_TAP",
+    );
+    const tapHint = translateRuntime(
+      "entertainment.karaoke.musicalScoring.rhythmTap.insufficientTip",
+    );
     const beatTargets = profile?.beatGridMs?.length
       ? profile.beatGridMs.filter(
           (t) =>
@@ -819,7 +825,7 @@ export function evaluateMusicalPerformance(
     ) {
       return {
         scoringMode: "INSUFFICIENT_EVIDENCE",
-        scoringModeLabelVi: SCORING_MODE_LABELS_VI.INSUFFICIENT_EVIDENCE,
+        scoringModeLabelVi: tapLabel,
         practiceMode,
         pitchBasis: "UNAVAILABLE",
         pitchBasisLabelVi: PITCH_BASIS_LABELS_VI.UNAVAILABLE,
@@ -840,7 +846,7 @@ export function evaluateMusicalPerformance(
         guidanceVi: translateRuntime(
           "entertainment.karaoke.musicalScoring.rhythmTap.insufficientGuidance",
         ),
-        encouragementVi: encouragementForScore(null, "INSUFFICIENT_EVIDENCE"),
+        encouragementVi: tapHint,
         segments: linesInScope.map((entry) => ({
           lineIndex: entry.lineIndex,
           lineId: entry.line.id,
@@ -853,20 +859,20 @@ export function evaluateMusicalPerformance(
           vocalCoverage: 0,
           lineOverallScore: null,
           status: "PRACTICE",
-          tipVi: translateRuntime(
-            "entertainment.karaoke.musicalScoring.rhythmTap.insufficientTip",
-          ),
+          tipVi: tapHint,
         })),
         weakestSegment: null,
       };
     }
 
     const rhythmEval = evaluateRhythmAgainstTargets(beatTargets, tapList, null);
+    const attemptedLines = new Set<number>();
     const segments: MusicalSegmentReport[] = linesInScope.map((entry) => {
       const lineTargets = expectedOnsetsForLine(entry.line);
       const lineTaps = tapList.filter(
         (t) => t >= entry.startMs - 300 && t <= entry.endMs + 300,
       );
+      if (lineTaps.length) attemptedLines.add(entry.lineIndex);
       const lineRhythm = evaluateRhythmAgainstTargets(
         lineTargets,
         lineTaps,
@@ -894,14 +900,12 @@ export function evaluateMusicalPerformance(
         vocalCoverage: Number(cov.toFixed(3)),
         lineOverallScore: lineScore,
         status,
-        tipVi: buildLineTipVi({
-          status,
-          vocalCoverage: cov,
-          rhythmScore: lineScore,
-          pitchScore: null,
-          lyricsScore: null,
-          meanSignedOffsetMs: lineRhythm.meanSignedOffsetMs,
-        }),
+        tipVi:
+          status === "GREAT"
+            ? translateRuntime("entertainment.karaoke.rhythmTap.perfect")
+            : status === "GOOD"
+              ? translateRuntime("entertainment.karaoke.rhythmTap.good")
+              : tapHint,
       };
     });
 
@@ -913,13 +917,14 @@ export function evaluateMusicalPerformance(
     );
     const rhythmScore = rhythmEval.score ?? 0;
     const overallScore = roundScore(0.85 * rhythmScore + 0.15 * fluencyScore);
-    const weakestSegment = pickWeakestSegment(segments);
+    // Keep the full-song score, but only recommend a line the child attempted.
+    const weakestSegment = pickWeakestSegment(
+      segments.filter((segment) => attemptedLines.has(segment.lineIndex)),
+    );
 
     return {
       scoringMode: "RHYTHM_AND_LYRICS",
-      scoringModeLabelVi: translateRuntime(
-        "entertainment.karaoke.musicalScoring.modes.RHYTHM_TAP",
-      ),
+      scoringModeLabelVi: tapLabel,
       practiceMode,
       pitchBasis: "UNAVAILABLE",
       pitchBasisLabelVi: PITCH_BASIS_LABELS_VI.UNAVAILABLE,
@@ -944,7 +949,10 @@ export function evaluateMusicalPerformance(
       guidanceVi: translateRuntime(
         "entertainment.karaoke.musicalScoring.rhythmTap.okGuidance",
       ),
-      encouragementVi: encouragementForScore(overallScore, "RHYTHM_AND_LYRICS"),
+      encouragementVi:
+        overallScore >= 80
+          ? translateRuntime("entertainment.karaoke.rhythmTap.steady")
+          : tapHint,
       segments,
       weakestSegment,
     };

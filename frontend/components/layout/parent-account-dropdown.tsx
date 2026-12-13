@@ -72,7 +72,7 @@ export interface ParentAccountDropdownProps {
 const GUIDE_STEPS = [
   { key: "1", href: "/children" },
   { key: "2", href: "/my-books" },
-  { key: "3", href: "/device-permissions" },
+  { key: "3", href: "/device-permissions/check" },
   { key: "4", href: "/reports/difficult-words" },
   { key: "5", href: "/reading-management" },
 ] as const;
@@ -747,7 +747,7 @@ export function ParentAccountDropdown({
                           devicePermissionsActive ? "page" : undefined
                         }
                         className={menuItemClass(devicePermissionsActive)}
-                        href="/device-permissions"
+                        href="/device-permissions/check"
                         onClick={closeMenu}
                         role="menuitem"
                         tabIndex={0}

@@ -12,7 +12,13 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { clearAdminBookAiBatchSessions } from "@/components/admin/admin-book-ai-batch-review";
 import { Button, ButtonSizeContext } from "@/components/common/button";
@@ -31,6 +37,7 @@ import { useTranslations } from "@/hooks/use-i18n";
 import { clearAdminBookUploadSessions } from "@/lib/admin/admin-book-upload-session";
 import { clearPrivateMediaMemoryCache } from "@/lib/api/api-client";
 import {
+  ACTOR_SWITCH_BROADCAST_KEY,
   broadcastActorSwitch,
   clearGlobalTasksMemoryCache,
 } from "@/lib/api/global-tasks-service";
@@ -107,6 +114,9 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const activeNavigationRef = useRef<HTMLAnchorElement>(null);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [hasSignOutError, setHasSignOutError] = useState(false);
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const endingSession = useRef(false);
+  const clearTasks = taskCenter?.clearForLogout;
   const [isDesktopSidebar, setIsDesktopSidebar] = useState(false);
 
   useEffect(() => {
@@ -137,27 +147,45 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     activeLink.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [pathname]);
 
-  /**
-   * Dọn trạng thái tác vụ và cache riêng trước khi đăng xuất rồi chuyển về trang đăng nhập admin.
-   * Giữ thông báo lỗi để người dùng thử lại nếu chưa hoàn tất đăng xuất.
-   */
+  // Unmount private screens immediately, even while the login route is loading.
+  const endSession = useCallback(() => {
+    if (endingSession.current) return;
+    endingSession.current = true;
+    setSessionEnded(true);
+    clearTasks?.();
+    clearGlobalTasksMemoryCache();
+    clearAdminBookUploadSessions();
+    clearAdminBookAiBatchSessions();
+    clearPrivateMediaMemoryCache();
+    clearUserCache();
+    resetApiReadCacheForActorSwitch();
+    router.replace("/admin/login");
+    router.refresh();
+  }, [clearTasks, router]);
+
+  useEffect(() => {
+    const unsubscribe = auth.onSignedOut?.(endSession);
+    function onStorage(event: StorageEvent) {
+      if (event.key === ACTOR_SWITCH_BROADCAST_KEY && event.newValue)
+        endSession();
+    }
+    window.addEventListener("storage", onStorage);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [auth, endSession]);
+
+  // Only notify other tabs after a successful local logout.
   async function handleSignOut() {
     if (isSigningOut) return;
 
     setHasSignOutError(false);
     setIsSigningOut(true);
     try {
-      taskCenter?.clearForLogout();
-      clearGlobalTasksMemoryCache();
-      clearAdminBookUploadSessions();
-      clearAdminBookAiBatchSessions();
-      clearPrivateMediaMemoryCache();
-      clearUserCache();
-      resetApiReadCacheForActorSwitch();
-      broadcastActorSwitch();
       await auth.signOut();
-      router.replace("/admin/login");
-      router.refresh();
+      broadcastActorSwitch();
+      endSession();
     } catch {
       setHasSignOutError(true);
     } finally {
@@ -165,6 +193,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     }
   }
 
+  if (sessionEnded) return null;
   if (pathname === "/admin/login") return <>{children}</>;
 
   return (

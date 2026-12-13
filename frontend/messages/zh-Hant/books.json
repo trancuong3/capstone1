@@ -607,7 +607,7 @@
     "queuedOfflineNotice": "閱讀紀錄已儲存在本機，恢復連線後將自動同步。",
     "readerHeaderBadge": "離線模式 · 第 {page}/{total} 頁",
     "listenCachedAudio": "聽示範",
-    "tapWordsHint": "點選孩子已讀準的詞語以記錄離線學習進度：",
+    "tapWordsHint": "點選孩子讀過的每個詞。只儲存每頁的進度，不為朗讀評分。標記所有詞語即可完成本頁。",
     "prevPage": "上一頁",
     "nextPage": "下一頁",
     "finishAndQueueSync": "完成並排程同步"

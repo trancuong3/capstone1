@@ -153,7 +153,7 @@ describe("shared header and footer", () => {
     );
     expect(
       screen.getByRole("menuitem", { name: "Kiểm tra Micro & Camera" }),
-    ).toHaveAttribute("href", "/device-permissions");
+    ).toHaveAttribute("href", "/device-permissions/check");
     expect(screen.getByRole("menuitem", { name: "Cài đặt" })).toHaveAttribute(
       "href",
       "/settings",

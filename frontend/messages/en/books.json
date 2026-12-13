@@ -607,7 +607,7 @@
     "queuedOfflineNotice": "Session saved locally — ViRead will sync automatically once online.",
     "readerHeaderBadge": "Offline mode · Page {page}/{total}",
     "listenCachedAudio": "Play sample",
-    "tapWordsHint": "Tap words your child practiced accurately to record offline progress:",
+    "tapWordsHint": "Tap each word your child has read. Only page progress is saved. Speech is not scored. Mark every word to complete a page.",
     "prevPage": "Previous page",
     "nextPage": "Next page",
     "finishAndQueueSync": "Finish & Queue Sync"

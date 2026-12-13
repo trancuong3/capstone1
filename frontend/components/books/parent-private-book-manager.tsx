@@ -625,10 +625,19 @@ function ParentPrivateBookManagerContent({
   const [uploadIdempotencyKey, setUploadIdempotencyKey] = useState<string>(() =>
     generateClientKey(),
   );
-  const [uploadSourceType, setUploadSourceType] = useState<SourceUsageType>(
-    "OWNED_PHYSICAL_BOOK",
+  // Follow the book declaration until the parent overrides a field for this upload.
+  const bookSource = parseBookSourceDeclaration(
+    detail?.book.source_declaration ?? null,
   );
-  const [uploadSourceNote, setUploadSourceNote] = useState("");
+  const [sourceTypeOverride, setUploadSourceType] =
+    useState<SourceUsageType | null>(null);
+  const [sourceNoteOverride, setUploadSourceNote] = useState<string | null>(
+    null,
+  );
+  const uploadSourceType = sourceTypeOverride ?? bookSource.sourceType;
+  const uploadSourceNote =
+    sourceNoteOverride ??
+    (uploadSourceType === bookSource.sourceType ? bookSource.sourceNote : "");
   const [uploading, setUploading] = useState(false);
   const uploadProgressStages = useMemo(
     () => [

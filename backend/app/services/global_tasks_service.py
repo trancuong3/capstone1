@@ -246,6 +246,22 @@ WAITING_FOR_OCR_WORKER_SUBSTATUS_VI = (
 )
 
 
+def _with_available_book(item: GlobalTaskItem, book_titles: dict[UUID, str]) -> GlobalTaskItem:
+    """Retain task history after deletion without sending links to an unavailable book."""
+    if item.book_id is None or item.book_id in book_titles:
+        return item
+    return item.model_copy(
+        update={
+            "book_id": None,
+            "book_page_id": None,
+            "page_number": None,
+            "source_revision_id": None,
+            "result_href": None,
+            "can_retry": False,
+        }
+    )
+
+
 def _build_result_href(
     *,
     actor_role: ActorRole,
@@ -1244,7 +1260,7 @@ class GlobalTasksService:
         )
         created_at = job.CreatedAt or datetime.now(timezone.utc)
         updated_at = job.UpdatedAt or created_at
-        return GlobalTaskItem(
+        item = GlobalTaskItem(
             id=job.Id,
             source="smart_studio_job",
             job_type=job.JobType,
@@ -1290,6 +1306,7 @@ class GlobalTasksService:
             started_at=job.StartedAt,
             completed_at=job.CompletedAt,
         )
+        return _with_available_book(item, book_titles)
 
     def _map_ocr_job(
         self,
@@ -1332,7 +1349,7 @@ class GlobalTasksService:
         )
         created_at = job.CreatedAt or datetime.now(timezone.utc)
         updated_at = job.UpdatedAt or created_at
-        return GlobalTaskItem(
+        item = GlobalTaskItem(
             id=job.Id,
             source="ocr_inference_job",
             job_type=str(job.JobKind),
@@ -1374,6 +1391,7 @@ class GlobalTasksService:
             started_at=job.ClaimedAt,
             completed_at=job.CompletedAt,
         )
+        return _with_available_book(item, book_titles)
 
     def _map_admin_workflow(
         self,
@@ -1415,7 +1433,7 @@ class GlobalTasksService:
         )
         created_at = wf.CreatedAt or datetime.now(timezone.utc)
         updated_at = wf.UpdatedAt or created_at
-        return GlobalTaskItem(
+        item = GlobalTaskItem(
             id=wf.Id,
             source="admin_ai_workflow",
             job_type="ADMIN_AI_WORKFLOW",
@@ -1453,6 +1471,7 @@ class GlobalTasksService:
             updated_at=updated_at,
             completed_at=wf.OcrApprovedAt,
         )
+        return _with_available_book(item, book_titles)
 
     def _map_parent_submission(
         self,
@@ -1530,6 +1549,8 @@ class GlobalTasksService:
             if mapped_status == "WAITING_FOR_WORKER"
             else (phase_label or _stage_label(stage))
         )
+        if mapped_status == "CANCELLED":
+            stage_label_vi = _status_label(mapped_status, "PARENT_PAGE_PIPELINE")
         created_at = sub.CreatedAt or datetime.now(timezone.utc)
         updated_at = sub.UpdatedAt or created_at
         if linked_ocr_job is not None and linked_ocr_job.UpdatedAt and linked_ocr_job.UpdatedAt > updated_at:
@@ -1540,7 +1561,7 @@ class GlobalTasksService:
             result_ref["linked_ocr_job_id"] = str(linked_ocr_job.Id)
             if linked_worker_phase:
                 result_ref["worker_phase"] = linked_worker_phase
-        return GlobalTaskItem(
+        item = GlobalTaskItem(
             id=sub.Id,
             source="parent_submission",
             job_type="PARENT_PAGE_PIPELINE",
@@ -1579,6 +1600,7 @@ class GlobalTasksService:
             updated_at=updated_at,
             completed_at=sub.CommittedAt or sub.ToolCheckCompletedAt,
         )
+        return _with_available_book(item, book_titles)
 
 
 async def _execute_ocr_extract_job(

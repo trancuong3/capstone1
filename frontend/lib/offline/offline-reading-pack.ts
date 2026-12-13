@@ -406,6 +406,7 @@ export async function enqueueOfflineReadingSession(
   userId: string,
   input: {
     readonly clientSyncId?: string;
+    readonly requireDurableStorage?: boolean;
     readonly childId: string;
     readonly bookId: string;
     readonly startedAt: string;
@@ -426,11 +427,12 @@ export async function enqueueOfflineReadingSession(
     events: input.events ?? [],
     created_at: new Date().toISOString(),
   };
-  memoryOutbox.set(record.client_sync_id, record);
-
   const db = await openOfflineDb();
+  if (!db && input.requireDurableStorage) {
+    throw new Error("Offline session storage unavailable");
+  }
   if (db) {
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
       try {
         const tx = db.transaction(STORE_OUTBOX, "readwrite");
         tx.objectStore(STORE_OUTBOX).put(record);
@@ -438,16 +440,17 @@ export async function enqueueOfflineReadingSession(
           db.close();
           resolve();
         };
-        tx.onerror = () => {
+        tx.onabort = tx.onerror = () => {
           db.close();
-          resolve();
+          reject(tx.error ?? new Error("Offline session storage failed"));
         };
-      } catch {
+      } catch (error) {
         db.close();
-        resolve();
+        reject(error);
       }
     });
   }
+  memoryOutbox.set(record.client_sync_id, record);
   emitOfflineChange();
   return record;
 }

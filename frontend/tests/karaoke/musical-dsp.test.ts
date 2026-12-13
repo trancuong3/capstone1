@@ -393,6 +393,24 @@ describe("Practice modes, beat grid derivation & non-conflated scoring modes", (
     expect(result.overallScore).toBeGreaterThanOrEqual(90);
   });
 
+  it("gives only rhythm feedback and never recommends an unattempted line as the weakest tap", () => {
+    const result = evaluateMusicalPerformance({
+      lyrics: sampleLyrics,
+      practiceMode: "RHYTHM_TAP",
+      rhythmTapsMs: [1020, 1500],
+    });
+    expect(result.rhythmScore).not.toBeNull();
+    expect(result.pitchScore).toBeNull();
+    expect(result.lyricsScore).toBeNull();
+    expect(result.segments).toHaveLength(2);
+    expect(result.weakestSegment?.lineIndex).toBe(0);
+    expect(result.segments[1].tipVi).toMatch(/gõ nhịp/i);
+    expect(result.segments.map((line) => line.tipVi).join(" ")).not.toMatch(
+      /hát|micro/i,
+    );
+    expect(result.encouragementVi).not.toMatch(/hát|micro/i);
+  });
+
   it("returns LYRICS_ONLY without fabricating pitch or rhythm when DSP is unavailable", () => {
     const result = evaluateMusicalPerformance({
       lyrics: sampleLyrics,

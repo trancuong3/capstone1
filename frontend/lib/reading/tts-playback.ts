@@ -1446,14 +1446,12 @@ function splitSpokenIntoStreamingClauses(
     let cursor = 0;
     while (cursor < words.length) {
       const isFirst = clauses.length === 0;
-      const minWords = isFirst ? 2 : 5;
-      const maxWords = isFirst ? 6 : 14;
-      let end = Math.min(words.length, cursor + maxWords);
-      for (
-        let probe = cursor + minWords - 1;
-        probe < end && probe < words.length;
-        probe += 1
-      ) {
+      // Prefer a nearby breath over cutting a Vietnamese compound (e.g.
+      // "hướng dương") or leaving the last few words in their own clip.
+      const limit = isFirst ? 6 : 14;
+      const lookahead = Math.min(words.length, cursor + limit + 4);
+      let end = words.length <= lookahead ? words.length : cursor + limit;
+      for (let probe = cursor + 1; probe < lookahead; probe += 1) {
         if (CLAUSE_END_RE.test(words[probe].trim())) {
           end = probe + 1;
           break;
@@ -1496,8 +1494,14 @@ function splitSpokenIntoStreamingClauses(
     const pushOversized = (segment: string, maxChars: number) => {
       const tokens = segment.split(/\s+/).filter(Boolean);
       let part = "";
-      for (const tok of tokens) {
-        if (part && part.length + 1 + tok.length > maxChars) {
+      for (const [index, tok] of tokens.entries()) {
+        const limit = clauses.length === 0 ? maxChars : 115;
+        const remaining = tokens.length - index;
+        if (
+          part &&
+          part.length + 1 + tok.length > limit &&
+          (remaining > 3 || part.length + 1 + tok.length > limit + 28)
+        ) {
           clauses.push({
             text: part,
             wordStartIndex: 0,
@@ -1517,7 +1521,9 @@ function splitSpokenIntoStreamingClauses(
       }
     };
     for (const seg of sentences) {
-      const maxChars = clauses.length === 0 ? 48 : 115;
+      // A buffered greeting already supplies a fast first clip. Give the
+      // next sentence its normal budget, including multi-word numbers.
+      const maxChars = clauses.length === 0 && !buffer ? 48 : 115;
       const mergeMaxChars = clauses.length === 0 ? 22 : 115;
       if (seg.length > maxChars) {
         pushBuffer();

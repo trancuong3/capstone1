@@ -1018,7 +1018,7 @@ export class BrowserWasmTtsClient {
     if (!caps.supported) {
       throw new Error("Browser WASM TTS is not supported on this device");
     }
-    const worker = new Worker("/workers/sherpa-tts-worker.js?v=3");
+    const worker = new Worker("/workers/sherpa-tts-worker.js?v=4");
     worker.onmessage = (event: MessageEvent) => {
       const msg = event.data as {
         type?: string;

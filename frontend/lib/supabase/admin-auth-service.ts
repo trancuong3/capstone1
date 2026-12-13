@@ -132,6 +132,13 @@ export function createSupabaseAdminAuthService(
       };
     },
 
+    onSignedOut(listener) {
+      const { data } = supabase.auth.onAuthStateChange((event) => {
+        if (event === "SIGNED_OUT") listener();
+      });
+      return () => data.subscription.unsubscribe();
+    },
+
     async signOut() {
       await ensureInitialized();
 

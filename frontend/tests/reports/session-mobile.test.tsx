@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import ReadingReportPage from "@/app/(app)/sessions/[sessionId]/report/page";
@@ -6,6 +12,7 @@ import { AppServicesProvider } from "@/components/providers/app-services-provide
 import { SessionDetailScreen } from "@/components/reports/session-detail-screen";
 import { SessionHistoryScreen } from "@/components/reports/session-history-screen";
 import { SessionReadingReports } from "@/components/reports/session-reading-reports";
+import * as certificate from "@/lib/reports/milestone-certificate-canvas";
 import type {
   ReadingPage,
   SavedReadingReport,
@@ -190,6 +197,7 @@ describe("F12 Mobile Sessions & Session Reports (< 768px)", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("renders MobileSessionHistory without .history-entry or .pb-24 and restores .history-entry on desktop", async () => {
@@ -417,7 +425,7 @@ describe("F12 Mobile Sessions & Session Reports (< 768px)", () => {
       reports: [sampleReport, page2Report],
     });
 
-    render(<ReadingReportPage />);
+    render(<ReadingReportPage />, { wrapper: AppServicesProvider });
 
     expect(
       await screen.findByTestId("standalone-session-report"),
@@ -440,5 +448,59 @@ describe("F12 Mobile Sessions & Session Reports (< 768px)", () => {
     expect(
       screen.getAllByRole("heading", { name: "Báo cáo đọc" }),
     ).toHaveLength(1);
+  });
+
+  it("downloads the saved session's certificate using the reader from the history API", async () => {
+    installMatchMediaController(true);
+    const download = vi
+      .spyOn(certificate, "downloadMilestoneCertificatePng")
+      .mockResolvedValue(true);
+    const report: SavedReadingReport = {
+      ...sampleReport,
+      alignment: [
+        {
+          book_word: "Bé",
+          spoken_word: "Bé",
+          book_index: 0,
+          spoken_index: 0,
+          status: "MATCH",
+        },
+        {
+          book_word: "Na",
+          spoken_word: "nai",
+          book_index: 1,
+          spoken_index: 1,
+          status: "SUBSTITUTE",
+        },
+      ],
+    };
+    comparisonApi.getSessionReports.mockResolvedValueOnce({
+      session_id: TEST_SESSION_ID,
+      total: 2,
+      reports: [report, { ...report, report_id: "retry" }],
+    });
+    render(<ReadingReportPage />, { wrapper: AppServicesProvider });
+    const button = await screen.findByRole("button", {
+      name: "Tải chứng nhận",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(
+      fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname),
+    ).toEqual([
+      `/reading/history/${TEST_SESSION_ID}`,
+      `/profiles/children/${TEST_CHILD_ID}`,
+    ]);
+    expect(download).toHaveBeenCalledWith(
+      expect.objectContaining({
+        childName: childFixture.alias,
+        gradeLabel: `Lớp ${childFixture.grade}`,
+        achievementLine: "Đã hoàn thành phiên luyện đọc rõ ràng và tự tin!",
+        statsLine:
+          "Số trang đã đọc: 1 · Tổng số từ: 2 · Độ chính xác cao nhất: 50%",
+      }),
+    );
+    expect(button).toBeEnabled();
   });
 });

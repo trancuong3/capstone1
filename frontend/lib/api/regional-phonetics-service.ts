@@ -138,8 +138,8 @@ export const DIALECT_PREVIEW_SAMPLES: Readonly<
     spokenText: "Mùa núa chín chim xẻ vang",
     fallbackEvaluation: {
       phonetic_profile: "STRICT_SGK",
-      strict_sgk_accuracy: 0.4286,
-      regional_tolerant_accuracy: 0.4286,
+      strict_sgk_accuracy: 4 / 7,
+      regional_tolerant_accuracy: 4 / 7,
       total_reference_words: 7,
       regional_variant_matches: [],
       true_error_words: ["lúa", "sẻ", "hót"],
@@ -151,8 +151,8 @@ export const DIALECT_PREVIEW_SAMPLES: Readonly<
     spokenText: "Mùa núa chín chim xẻ vang",
     fallbackEvaluation: {
       phonetic_profile: "NORTH_TOLERANT",
-      strict_sgk_accuracy: 0.4286,
-      regional_tolerant_accuracy: 0.7143,
+      strict_sgk_accuracy: 4 / 7,
+      regional_tolerant_accuracy: 6 / 7,
       total_reference_words: 7,
       regional_variant_matches: [
         {

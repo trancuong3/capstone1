@@ -38,6 +38,7 @@ import { AiTaskCenterProvider } from "@/components/tasks/ai-task-center-provider
 import { GlobalTaskCenter } from "@/components/tasks/global-task-center";
 import {
   ParentPinModal,
+  ParentPinSettingsContext,
   type ParentPinModalMode,
 } from "@/components/security/parent-pin-modal";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
@@ -463,6 +464,7 @@ export function AppShell({ children }: AppShellProps) {
   const [pinState, setPinState] = useState<{
     readonly userId: string;
     readonly hasPin: boolean;
+    readonly childModeDefault?: boolean;
   } | null>(null);
   const hasParentPin = Boolean(
     userId && pinState?.userId === userId && pinState.hasPin,
@@ -481,6 +483,22 @@ export function AppShell({ children }: AppShellProps) {
   );
   const isProtectedByChildLock =
     isChildModeLocked && isParentProtectedRoute(pathname);
+
+  const openPinSettings = useCallback(async () => {
+    if (!userId || isChildModeLockedForUser(userId)) return;
+    const status = await familyPedagogyService.getPinStatus();
+    if (
+      previousUserIdRef.current !== userId ||
+      isChildModeLockedForUser(userId)
+    )
+      return;
+    setPinState({
+      userId,
+      hasPin: status.has_pin,
+      childModeDefault: status.child_mode_default,
+    });
+    setPinModalMode(status.has_pin ? "manage" : "setup");
+  }, [familyPedagogyService, userId]);
 
   const handleChildModeToggle = useCallback(() => {
     if (!userId) return;
@@ -932,13 +950,18 @@ export function AppShell({ children }: AppShellProps) {
                 </div>
               </section>
             ) : (
-              children
+              <ParentPinSettingsContext.Provider
+                value={userId ? openPinSettings : null}
+              >
+                {children}
+              </ParentPinSettingsContext.Provider>
             )}
           </ButtonSizeContext.Provider>
         </main>
 
         <ParentPinModal
           hasExistingPin={hasParentPin}
+          initialChildModeDefault={hasParentPin && pinState?.childModeDefault}
           isOpen={pinModalMode !== null || isProtectedByChildLock}
           mode={isProtectedByChildLock ? "unlock" : (pinModalMode ?? "setup")}
           onClose={() => {

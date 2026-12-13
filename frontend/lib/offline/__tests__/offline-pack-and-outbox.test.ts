@@ -731,6 +731,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
       bookId: "book-ui-1",
     });
 
+    const openOffline = vi.fn();
     const plans: ReadingPlanDTO[] = [
       {
         id: "plan-1",
@@ -770,6 +771,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
         null,
         React.createElement(OfflinePackControls, {
           bookId: "book-ui-1",
+          onOpenOffline: openOffline,
           parentAccountId: PARENT_A,
           childProfileId: CHILD_A1,
           fetchManifest: async () => manifest,
@@ -809,6 +811,28 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
         screen.getAllByTestId("offline-pack-delete-btn").length,
       ).toBeGreaterThan(0);
     });
+
+    // After losing connectivity the existing view must receive a fully
+    // resolvable session, without the router requesting a new page.
+    setNavigatorOnline(false);
+    window.dispatchEvent(new Event("offline"));
+    await user.click(await screen.findByTestId("offline-pack-open-reader-btn"));
+    await waitFor(() => expect(openOffline).toHaveBeenCalledTimes(1));
+    const offline = openOffline.mock.calls[0][0];
+    expect(offline).toMatchObject({
+      sessionId: expect.stringMatching(/^offline-/),
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+      bookId: "book-ui-1",
+    });
+    const bootstrap = await resolveOfflineReadingSessionFallback({
+      sessionId: offline.sessionId,
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+    });
+    expect(bootstrap?.currentPage.page_id).toBe(manifest.pages[0].page_id);
+    setNavigatorOnline(true);
+    window.dispatchEvent(new Event("online"));
 
     // Drain outbox -> pill updates to "Đã đồng bộ xong"
     await drainOfflineSessionOutbox({

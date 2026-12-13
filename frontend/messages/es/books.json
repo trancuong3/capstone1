@@ -607,7 +607,7 @@
     "queuedOfflineNotice": "Sesion guardada en el dispositivo: se sincronizara al recuperar conexion.",
     "readerHeaderBadge": "Modo sin conexion · Pagina {page}/{total}",
     "listenCachedAudio": "Escuchar muestra",
-    "tapWordsHint": "Toque las palabras practicadas para registrar el avance sin conexion:",
+    "tapWordsHint": "Toca cada palabra leída. Solo se guarda el progreso por página, sin evaluar la voz. Marca todas las palabras para completar la página.",
     "prevPage": "Pagina anterior",
     "nextPage": "Pagina siguiente",
     "finishAndQueueSync": "Finalizar y Sincronizar"

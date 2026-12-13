@@ -607,7 +607,7 @@
     "queuedOfflineNotice": "Session enregistree localement — synchronisation automatique au retour du reseau.",
     "readerHeaderBadge": "Mode hors ligne · Page {page}/{total}",
     "listenCachedAudio": "Ecouter l'exemple",
-    "tapWordsHint": "Touchez les mots lus correctement pour noter la progression hors ligne :",
+    "tapWordsHint": "Touchez chaque mot lu. Seule la progression par page est enregistrée, sans évaluer la voix. Marquez tous les mots pour terminer une page.",
     "prevPage": "Page precedente",
     "nextPage": "Page suivante",
     "finishAndQueueSync": "Terminer et Synchroniser"

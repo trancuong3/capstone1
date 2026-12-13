@@ -23,6 +23,7 @@ import {
 } from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
+import { listenToTrainReading } from "@/components/adaptive/train-voice-turn";
 import { EmptyState } from "@/components/common/empty-state";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
@@ -61,7 +62,7 @@ export interface FiveMinuteReadingTrainProps {
   readonly adaptiveServiceOverride?: AdaptiveLearningService;
   readonly childServiceOverride?: Pick<ChildService, "list">;
   readonly speechPlayerOverride?: Pick<SpeechPlayer, "play" | "stop">;
-  /** Optional hook for deterministic mic availability/permission testing. */
+  /** Test double for an entire assessed voice turn. */
   readonly requestMicrophoneTurn?: () => Promise<boolean>;
 }
 
@@ -73,7 +74,7 @@ function splitIntoRhythmPhrases(text: string): string[] {
     .map((part) => part.trim())
     .filter(Boolean);
   if (clauses.length >= 2) {
-    return clauses.slice(0, 4);
+    return clauses;
   }
   const words = cleaned.split(/\s+/u).filter(Boolean);
   if (words.length <= 5) return [cleaned];
@@ -83,6 +84,16 @@ function splitIntoRhythmPhrases(text: string): string[] {
     chunks.push(words.slice(idx, idx + chunkSize).join(" "));
   }
   return chunks;
+}
+
+function trainCompletionId(
+  trainId: string,
+  mode: TrainInteractionMode,
+): string {
+  // The API stores only 48 characters. Keep the child UUID and the full
+  // calendar date, so a retry is stable and tomorrow's lesson stays distinct.
+  const planKey = trainId.replaceAll("-", "").slice(-46);
+  return `${mode[0]}:${planKey}`;
 }
 
 function deterministicTokenPool(
@@ -97,25 +108,6 @@ function deterministicTokenPool(
   const evens = combined.filter((_, idx) => idx % 2 === 0);
   const odds = combined.filter((_, idx) => idx % 2 === 1);
   return [...odds, ...evens];
-}
-
-async function defaultProbeMicrophoneTurn(): Promise<boolean> {
-  if (
-    typeof navigator === "undefined" ||
-    !navigator.mediaDevices ||
-    typeof navigator.mediaDevices.getUserMedia !== "function"
-  ) {
-    return false;
-  }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    for (const track of stream.getTracks()) {
-      track.stop();
-    }
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function FiveMinuteReadingTrain({
@@ -192,6 +184,18 @@ export function FiveMinuteReadingTrain({
   const [usedVoiceStep, setUsedVoiceStep] = useState(false);
   const [usedTouchStep, setUsedTouchStep] = useState(false);
   const [recordingWordKey, setRecordingWordKey] = useState<string | null>(null);
+  const [retryWordKey, setRetryWordKey] = useState<string | null>(null);
+  const voiceTurn = useRef<{
+    controller: AbortController;
+    stop: () => void;
+  } | null>(null);
+  const cancelVoiceTurn = useCallback(() => {
+    voiceTurn.current?.controller.abort();
+    voiceTurn.current = null;
+    setRecordingWordKey(null);
+    setRetryWordKey(null);
+  }, []);
+  useEffect(() => () => voiceTurn.current?.controller.abort(), []);
 
   // Car 1 state
   const [practicedWords, setPracticedWords] = useState<Record<string, boolean>>(
@@ -213,6 +217,9 @@ export function FiveMinuteReadingTrain({
     useState<DailyFiveMinuteTrainCompleteResponseDTO | null>(null);
 
   const resetJourneyState = useCallback(() => {
+    cancelVoiceTurn();
+    setUsedVoiceStep(false);
+    setUsedTouchStep(false);
     startedAtMsRef.current = Date.now();
     setStage("CAR_1");
     setPracticedWords({});
@@ -223,7 +230,7 @@ export function FiveMinuteReadingTrain({
     setCar3VoiceDone(false);
     setCompletionError(false);
     setCompletionResult(null);
-  }, []);
+  }, [cancelVoiceTurn]);
 
   // Preload offline STT & TTS WASM engines immediately on /learning-train mount.
   useEffect(() => {
@@ -339,22 +346,42 @@ export function FiveMinuteReadingTrain({
 
   const speakSafely = useCallback(
     (text: string, speedScale?: number) => {
+      cancelVoiceTurn();
       const cleaned = text.trim();
       if (!cleaned) return;
       void speechPlayer
         .play(cleaned, speedScale !== undefined ? { speedScale } : {})
         .catch(() => undefined);
     },
-    [speechPlayer],
+    [cancelVoiceTurn, speechPlayer],
   );
 
   const runVoiceTurnOrAutoFallback = useCallback(
-    async (key: string, onSuccess: () => void) => {
+    async (key: string, target: string, onSuccess: () => void) => {
+      if (voiceTurn.current) {
+        voiceTurn.current.stop();
+        return;
+      }
+      speechRef.current.stop();
+      const controller = new AbortController();
+      const turn = { controller, stop: () => controller.abort() };
+      voiceTurn.current = turn;
+      setRetryWordKey(null);
       setRecordingWordKey(key);
       try {
-        const probe = requestMicrophoneTurn ?? defaultProbeMicrophoneTurn;
-        const ok = await probe();
-        if (!ok) {
+        const result = requestMicrophoneTurn
+          ? (await requestMicrophoneTurn())
+            ? "matched"
+            : "unavailable"
+          : await listenToTrainReading(target, controller.signal, (stop) => {
+              turn.stop = stop;
+            });
+        if (controller.signal.aborted || result === "cancelled") return;
+        if (result === "retry") {
+          setRetryWordKey(key);
+          return;
+        }
+        if (result === "unavailable") {
           setNoMicMode(true);
           setAutoNoMicReason(true);
           return;
@@ -362,16 +389,21 @@ export function FiveMinuteReadingTrain({
         setUsedVoiceStep(true);
         onSuccess();
       } catch {
+        if (controller.signal.aborted) return;
         setNoMicMode(true);
         setAutoNoMicReason(true);
       } finally {
-        setRecordingWordKey(null);
+        if (voiceTurn.current === turn) {
+          voiceTurn.current = null;
+          setRecordingWordKey(null);
+        }
       }
     },
     [requestMicrophoneTurn],
   );
 
   const handleToggleNoMic = () => {
+    cancelVoiceTurn();
     setAutoNoMicReason(false);
     setNoMicMode((prev) => !prev);
   };
@@ -458,7 +490,7 @@ export function FiveMinuteReadingTrain({
         plan.child_id,
         {
           train_id: plan.train_id,
-          client_completion_id: `${plan.train_id}-${mode.toLowerCase()}`,
+          client_completion_id: trainCompletionId(plan.train_id, mode),
           interaction_mode: mode,
           duration_seconds: elapsedSeconds,
           practiced_words: plan.car_1_warmup.target_words.map(
@@ -628,6 +660,7 @@ export function FiveMinuteReadingTrain({
                 className="min-h-12 cursor-pointer rounded-control border border-border bg-white px-3 text-sm font-bold text-ink"
                 id={childSelectId}
                 onChange={(e) => {
+                  cancelVoiceTurn();
                   const nextId = e.target.value;
                   setActiveChildId(nextId);
                   appStore?.selectChild(nextId);
@@ -656,6 +689,7 @@ export function FiveMinuteReadingTrain({
                 : defaultSpeechPlayer.isPlaying && !defaultSpeechPlayer.isPaused
             }
             onPreview={(sample) => {
+              cancelVoiceTurn();
               speechPlayer.stop();
               return speechPlayer.play(sample, {
                 coaching: true,
@@ -910,10 +944,11 @@ export function FiveMinuteReadingTrain({
                       <Button
                         className="min-h-12"
                         data-testid={`car1-voice-practice-${item.normalized_word}`}
-                        disabled={done || isRec}
+                        disabled={done || (recordingWordKey !== null && !isRec)}
                         onClick={() =>
                           void runVoiceTurnOrAutoFallback(
                             item.normalized_word,
+                            item.display_text,
                             () =>
                               setPracticedWords((prev) => ({
                                 ...prev,
@@ -932,6 +967,14 @@ export function FiveMinuteReadingTrain({
                             : t("fiveMinTrain.car1.speakWord")}
                       </Button>
                     )}
+                    {retryWordKey === item.normalized_word ? (
+                      <p
+                        role="status"
+                        className="text-sm font-semibold text-amber-900"
+                      >
+                        {t("fiveMinTrain.car1.retryReading")}
+                      </p>
+                    ) : null}
                   </div>
                 </article>
               );
@@ -1207,10 +1250,12 @@ export function FiveMinuteReadingTrain({
               <Button
                 className="min-h-12 sm:w-auto"
                 data-testid="car3-voice-practice"
-                disabled={car3VoiceDone || recordingWordKey === "car3"}
+                disabled={car3VoiceDone || isCompleting}
                 onClick={() =>
-                  void runVoiceTurnOrAutoFallback("car3", () =>
-                    setCar3VoiceDone(true),
+                  void runVoiceTurnOrAutoFallback(
+                    "car3",
+                    plan.car_3_fluency.text_vi,
+                    () => setCar3VoiceDone(true),
                   )
                 }
                 size="compact"
@@ -1226,6 +1271,11 @@ export function FiveMinuteReadingTrain({
             ) : null}
           </div>
 
+          {retryWordKey === "car3" ? (
+            <p role="status" className="text-sm font-semibold text-amber-900">
+              {t("fiveMinTrain.car1.retryReading")}
+            </p>
+          ) : null}
           {/* Listen & Tap rhythm beats (always available in No-Mic Mode and as calm companion) */}
           <div className="space-y-2">
             <p className="text-xs font-semibold text-muted">
@@ -1274,10 +1324,10 @@ export function FiveMinuteReadingTrain({
 
           {completionError ? (
             <StatusMessage
-              title={t("fiveMinTrain.states.errorTitle")}
+              title={t("fiveMinTrain.states.saveErrorTitle")}
               tone="error"
             >
-              {t("fiveMinTrain.states.errorDescription")}
+              {t("fiveMinTrain.states.saveErrorDescription")}
             </StatusMessage>
           ) : null}
 
@@ -1285,7 +1335,7 @@ export function FiveMinuteReadingTrain({
             <Button
               className="min-h-12 sm:w-auto"
               data-testid="complete-five-minute-train-btn"
-              disabled={!car3Ready || isCompleting}
+              disabled={!car3Ready || isCompleting || recordingWordKey !== null}
               onClick={() => void handleFinishTrain()}
               type="button"
             >

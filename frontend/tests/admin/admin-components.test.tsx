@@ -20,6 +20,7 @@ import {
 } from "@/components/admin/admin-ui";
 import { Button, ButtonLink } from "@/components/common/button";
 import { AdminAuthError } from "@/lib/api/admin-auth-service";
+import { ACTOR_SWITCH_BROADCAST_KEY } from "@/lib/api/global-tasks-service";
 import {
   adminBookListItemFixture,
   createAdminServiceFixture,
@@ -189,8 +190,69 @@ describe("admin components", () => {
     expect(navigationMock.refresh).toHaveBeenCalledOnce();
   });
 
+  it("hides private content immediately on a remote logout without signing out again", () => {
+    const services = createAdminServiceFixture();
+    const view = render(
+      withAdminFixture(
+        <AdminLayout>
+          <p>Hồ sơ riêng</p>
+        </AdminLayout>,
+        services,
+      ),
+    );
+    const send = (key: string) =>
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, newValue: "changed" }),
+      );
+    act(() => {
+      send("unrelated");
+    });
+    expect(screen.getByText("Hồ sơ riêng")).toBeInTheDocument();
+    act(() => {
+      send(ACTOR_SWITCH_BROADCAST_KEY);
+      send(ACTOR_SWITCH_BROADCAST_KEY);
+    });
+    expect(screen.queryByText("Hồ sơ riêng")).not.toBeInTheDocument();
+    expect(services.auth.signOut).not.toHaveBeenCalled();
+    expect(navigationMock.replace).toHaveBeenCalledExactlyOnceWith(
+      "/admin/login",
+    );
+    expect(navigationMock.refresh).toHaveBeenCalledOnce();
+    view.unmount();
+    act(() => {
+      send(ACTOR_SWITCH_BROADCAST_KEY);
+    });
+    expect(navigationMock.replace).toHaveBeenCalledOnce();
+  });
+
+  it("also locks on a provider sign-out when storage events are unavailable", () => {
+    const services = createAdminServiceFixture();
+    const unsubscribe = vi.fn();
+    let notify = () => {};
+    Object.assign(services.auth, {
+      onSignedOut: (callback: () => void) => {
+        notify = callback;
+        return unsubscribe;
+      },
+    });
+    const view = render(
+      withAdminFixture(
+        <AdminLayout>
+          <p>Hồ sơ riêng</p>
+        </AdminLayout>,
+        services,
+      ),
+    );
+    act(() => notify());
+    expect(screen.queryByText("Hồ sơ riêng")).not.toBeInTheDocument();
+    expect(navigationMock.replace).toHaveBeenCalledWith("/admin/login");
+    view.unmount();
+    expect(unsubscribe).toHaveBeenCalled();
+  });
+
   it("keeps the protected route visible when admin sign-out fails", async () => {
     const services = createAdminServiceFixture();
+    const previousBroadcast = localStorage.getItem(ACTOR_SWITCH_BROADCAST_KEY);
     services.auth.signOut.mockRejectedValueOnce(
       new Error("provider unavailable"),
     );
@@ -207,6 +269,9 @@ describe("admin components", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Chưa thể đăng xuất lúc này");
     expect(alert).not.toHaveTextContent("provider unavailable");
+    expect(localStorage.getItem(ACTOR_SWITCH_BROADCAST_KEY)).toBe(
+      previousBroadcast,
+    );
     expect(navigationMock.replace).not.toHaveBeenCalled();
     expect(navigationMock.refresh).not.toHaveBeenCalled();
   });
