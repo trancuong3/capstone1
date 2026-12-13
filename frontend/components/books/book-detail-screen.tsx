@@ -17,6 +17,8 @@ import { BookPageThumbnail } from "@/components/books/book-page-thumbnail";
 import { BookContentReportDialog } from "@/components/books/book-content-report-dialog";
 import { OfflinePackAndQrPanel } from "@/components/books/offline-pack-and-qr-panel";
 import { PrintableBookQr } from "@/components/books/printable-book-qr";
+import { ReadingScreen } from "@/components/reading/reading-screen";
+import type { OfflineSessionDescriptor } from "@/lib/offline/reading-pack-store";
 import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -74,6 +76,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     ? targetConfidenceValue
     : null;
 
+  const [offlineSession, setOfflineSession] =
+    useState<OfflineSessionDescriptor | null>(null);
   const [requestKey, setRequestKey] = useState(0);
   const [state, setState] = useState<DetailState>({ status: "loading" });
   const [selectedPage, setSelectedPage] = useState<BookPagePreviewDTO | null>(
@@ -383,6 +387,35 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   }
 
   const { book, child, pages, previewUnavailable } = state;
+  // Keep the reader in the book bundle so opening a downloaded pack does
+  // not need a network navigation or a cached copy of authenticated HTML.
+  if (
+    offlineSession &&
+    offlineSession.parentAccountId ===
+      (currentUserId || authRuntime.initialUserId) &&
+    offlineSession.childProfileId === child.id &&
+    offlineSession.bookId === book.id &&
+    book.id === bookId
+  ) {
+    return (
+      <div data-testid="inline-offline-book">
+        <Button
+          type="button"
+          variant="quiet"
+          fullWidth={false}
+          onClick={() => setOfflineSession(null)}
+        >
+          <ArrowLeft aria-hidden="true" className="size-4" />
+          {book.title}
+        </Button>
+        <ReadingScreen
+          initialUiState="reading"
+          reconnectMode="recover"
+          sessionId={offlineSession.sessionId}
+        />
+      </div>
+    );
+  }
   const selectedEndPage =
     pages.find((candidate) => candidate.page_id === selectedEndPageId) ?? null;
   const selectedRangePages =
@@ -880,6 +913,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           </div>
 
           <OfflinePackControls
+            onOpenOffline={setOfflineSession}
             bookId={book.id}
             bookTitle={book.title}
             estimatedPageCount={pages.length || 4}

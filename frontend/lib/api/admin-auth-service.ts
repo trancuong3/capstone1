@@ -19,4 +19,5 @@ export function isAdminAuthError(error: unknown): error is AdminAuthError {
 export interface AdminAuthService {
   signIn(request: AdminLoginRequest): Promise<AdminSessionUI>;
   signOut(): Promise<void>;
+  onSignedOut?(listener: () => void): () => void;
 }

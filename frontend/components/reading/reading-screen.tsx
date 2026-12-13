@@ -10283,7 +10283,6 @@ function ReadingSessionScreen({
             sessionId={sessionId}
             summary={sessionSummary ?? completion}
             referenceText={page.text || page.words.map((w) => w.text).join(" ")}
-            autoAnalyzeProsody={!isOfflinePackMode && reportState === "saved"}
             reportState={reportState}
           />
         </ReadingSubpanelErrorBoundary>

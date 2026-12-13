@@ -9,7 +9,6 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/common/button";
@@ -34,6 +33,7 @@ import {
   subscribeOfflinePackStore,
   type DownloadOfflineBookPackOptions,
   type StoredOfflineBookPackSummary,
+  type OfflineSessionDescriptor,
 } from "@/lib/offline/reading-pack-store";
 import { registerOfflineServiceWorker } from "@/lib/offline/register-offline-sw";
 import {
@@ -58,6 +58,7 @@ export interface OfflinePackSingleProps {
   readonly bookTitle?: string;
   readonly estimatedPageCount?: number;
   readonly compact?: boolean;
+  readonly onOpenOffline?: (session: OfflineSessionDescriptor) => void;
   readonly parentAccountId?: string | null;
   readonly childProfileId?: string | null;
   readonly child?: ChildProfileDTO | null;
@@ -170,7 +171,6 @@ export function OfflineOutboxStatusPill({
 
 export function OfflinePackControls(props: OfflinePackControlsProps) {
   const { t } = useI18n();
-  const router = useRouter();
   const authRuntime = useAuthRuntime();
   const appStore = useContext(AppStoreContext);
 
@@ -536,7 +536,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       settings: {},
       created_at: new Date().toISOString(),
     };
-    await saveOfflineSessionDescriptor({
+    const session = await saveOfflineSessionDescriptor({
       parentAccountId: effectiveParentId,
       childProfileId: effectiveChildId,
       sessionId: sessionRouteId,
@@ -547,9 +547,9 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       endPageId: null,
       currentPageId: null,
     });
-    router.push(
-      `/reading/${encodeURIComponent(sessionRouteId)}?state=reading&bookId=${encodeURIComponent(props.bookId)}`,
-    );
+    // A new dynamic Next route would require a server payload even though
+    // this device already has every page. Keep the authenticated view mounted.
+    props.onOpenOffline?.(session);
   };
 
   if (props.compact) {
@@ -708,11 +708,15 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
               : t("offlinePack.controls.downloadSingle")}
         </Button>
 
-        {currentPack && isOfflineNow ? (
+        {currentPack && isOfflineNow && props.onOpenOffline ? (
           <Button
             data-testid="offline-pack-open-reader-btn"
             variant="primary"
-            onClick={() => void handleOpenOfflineReader()}
+            onClick={() =>
+              void handleOpenOfflineReader().catch(() =>
+                setErrorText(t("common.states.error")),
+              )
+            }
             className="min-h-12 w-full sm:w-auto"
           >
             {t("offlinePack.controls.openOfflineNow")}

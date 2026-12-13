@@ -91,7 +91,7 @@
     "femaleTeacherQuickBtn": "女性のAI先生",
     "maleTeacherQuickBtn": "男性のAI先生",
     "volumeLabel": "音声の音量",
-    "offlineWasmVoiceNote": "オフライン端末モード（WASM）では性別ごとの標準音声2種類（女性・男性）に地域発音調整を組み合わせて使用し、試聴と読み上げが同じオフライン音声になります。"
+    "offlineWasmVoiceNote": "端末ではベトナム語の女性と男性の音声を各1種類使用します。地域を変更しても端末の発音は変わりません。試聴と読み上げには同じ音声を使用します。"
   },
   "engineBadge": {
     "ariaLabel": "音声状態: 聞き取り {stt}、読み上げ {tts}",

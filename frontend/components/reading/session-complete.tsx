@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -21,21 +21,17 @@ import {
 import Image from "next/image";
 
 import { BookChildHeader } from "@/components/books/book-child-header";
-import { Button, ButtonLink } from "@/components/common/button";
+import { ButtonLink } from "@/components/common/button";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { ReadingPassportPanel } from "@/components/dashboard/reading-passport-panel";
 import { ProsodyAssessmentCard } from "@/components/reading/prosody-assessment-card";
+import { ProsodyBreathingCuesBar } from "@/components/reading/prosody-breathing-cues-bar";
 import { SessionReadingReports } from "@/components/reports/session-reading-reports";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
 import { StatusMessage } from "@/components/common/status-message";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
-import {
-  analyzeProsody,
-  buildSampleSessionWordTimings,
-  type ProsodyAnalysisResponse,
-  type WordTiming,
-} from "@/lib/api/fluency-prosody-service";
+import type { ProsodyAnalysisResponse } from "@/lib/api/fluency-prosody-service";
 import { isAndroidNativeSpeechAvailable } from "@/lib/reading/native-speech-bridge";
 import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
@@ -55,8 +51,7 @@ interface SessionCompleteProps {
   summary: ReadingCompletionSummaryUI;
   prosodyResult?: ProsodyAnalysisResponse | null;
   referenceText?: string | null;
-  wordTimings?: readonly WordTiming[] | null;
-  autoAnalyzeProsody?: boolean;
+
   reportState?: "saved" | "no-speech";
 }
 
@@ -69,10 +64,8 @@ export function SessionComplete({
   child,
   sessionId,
   summary,
-  prosodyResult: initialProsodyResult = null,
+  prosodyResult = null,
   referenceText = null,
-  wordTimings = null,
-  autoAnalyzeProsody = false,
   reportState = "saved",
 }: SessionCompleteProps) {
   const { formatNumber } = useI18n();
@@ -98,11 +91,19 @@ export function SessionComplete({
   const [mispronouncedWordsPage, setMispronouncedWordsPage] = useState(1);
   const [skippedWordsPage, setSkippedWordsPage] = useState(1);
   const [transcriptsPage, setTranscriptsPage] = useState(1);
-  const [prosodyData, setProsodyData] =
-    useState<ProsodyAnalysisResponse | null>(initialProsodyResult);
-  const [isAnalyzingProsody, setIsAnalyzingProsody] = useState(false);
-  const [prosodyError, setProsodyError] = useState<string | null>(null);
-  const autoProsodyTriggeredRef = useRef(false);
+  // A transcript alone cannot measure pauses or pitch. Never submit an
+  // estimated timeline to the endpoint that persists a child's assessment.
+  const prosodyData =
+    reportState === "saved" &&
+    prosodyResult?.child_id === child.id &&
+    prosodyResult.session_id === sessionId &&
+    prosodyResult.audio_analyzed &&
+    prosodyResult.clauses.some((c) => c.intonation_score !== null) &&
+    prosodyResult.clauses.some(
+      (c) => c.observed_pause_ms !== null && c.punctuation_kind !== "NONE",
+    )
+      ? prosodyResult
+      : null;
 
   const WORDS_PAGE_SIZE = 24;
   const ISSUE_WORDS_PAGE_SIZE = 18;
@@ -122,65 +123,19 @@ export function SessionComplete({
   const mispronouncedWords = summary.mispronounced_words ?? [];
   const skippedWords = summary.skipped_words ?? [];
   const difficultWordsHref = `/reports/difficult-words?childId=${encodeURIComponent(child.id)}`;
-  const prosodySourceText = (
-    referenceText?.trim() ||
-    (transcripts.length > 0 ? `${transcripts.join(". ")}.` : "") ||
-    (spokenWords.length > 0 ? `${spokenWords.join(" ")}.` : "")
-  ).trim();
-
-  const runProsodyAnalysis = useCallback(async () => {
-    if (!prosodySourceText || isAnalyzingProsody) return;
-    setIsAnalyzingProsody(true);
-    setProsodyError(null);
-    try {
-      const timings =
-        wordTimings && wordTimings.length > 0
-          ? wordTimings
-          : buildSampleSessionWordTimings(
-              prosodySourceText,
-              summary.duration_minutes,
-            );
-      const res = await analyzeProsody({
-        childId: child.id,
-        sessionId,
-        referenceText: prosodySourceText,
-        wordTimings: timings,
-      });
-      setProsodyData(res);
-    } catch {
-      setProsodyError(tp("errorNotice"));
-    } finally {
-      setIsAnalyzingProsody(false);
-    }
-  }, [
-    child.id,
-    isAnalyzingProsody,
-    prosodySourceText,
-    sessionId,
-    summary.duration_minutes,
-    tp,
-    wordTimings,
-  ]);
-
-  useEffect(() => {
-    if (
-      !autoAnalyzeProsody ||
-      autoProsodyTriggeredRef.current ||
-      prosodyData ||
-      !prosodySourceText
-    ) {
-      return;
-    }
-    autoProsodyTriggeredRef.current = true;
-    void runProsodyAnalysis();
-  }, [autoAnalyzeProsody, prosodyData, prosodySourceText, runProsodyAnalysis]);
+  const prosodySourceText = referenceText?.trim();
   const hasDifficultWords = summary.assessment
     ? summary.assessment.unresolved_words > 0 ||
       summary.assessment.skipped_after_retry_limit > 0
     : mispronouncedWords.length > 0 || skippedWords.length > 0;
 
   useEffect(() => {
-    if (!hasDifficultWords || offeredVoiceRef.current) return;
+    if (
+      reportState !== "saved" ||
+      !hasDifficultWords ||
+      offeredVoiceRef.current
+    )
+      return;
     if (typeof window === "undefined") return;
     const hasVoiceApi =
       typeof window.AudioContext === "function" ||
@@ -190,7 +145,7 @@ export function SessionComplete({
     if (!hasVoiceApi) return;
     offeredVoiceRef.current = true;
     const offerText = adaptTextToTeacherPersona(
-      "Hoan hô con đã đọc hết bài! Con có muốn đọc lại mấy từ vừa vấp không?",
+      "Cô khen con chăm chỉ! Mình ôn lại từng từ một nào!",
       getEffectiveTeacherPersona().gender,
     );
     void speechPlayerRef.current
@@ -199,7 +154,7 @@ export function SessionComplete({
         cacheScope: "COACHING",
       })
       .catch(() => undefined);
-  }, [hasDifficultWords]);
+  }, [hasDifficultWords, reportState]);
   const scoredWordCount =
     correctWords.length + mispronouncedWords.length + skippedWords.length;
   const hasWordAssessment =
@@ -744,36 +699,9 @@ export function SessionComplete({
         {prosodyData ? (
           <ProsodyAssessmentCard result={prosodyData} />
         ) : prosodySourceText ? (
-          <div
-            data-testid="session-prosody-coach-trigger"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-violet-200 bg-violet-50/60 px-4 py-3.5"
-          >
-            <div className="min-w-0 flex-1">
-              <p className="flex items-center gap-1.5 text-base font-bold text-ink">
-                <Mic
-                  className="size-4 shrink-0 text-violet-700"
-                  aria-hidden="true"
-                />
-                <span>{tp("sessionCardHeading")}</span>
-              </p>
-              <p className="mt-1 text-base text-muted">
-                {prosodyError ?? tp("sessionCardPrompt")}
-              </p>
-            </div>
-            <Button
-              className="min-h-11 w-auto px-3.5 py-2"
-              disabled={isAnalyzingProsody}
-              onClick={() => void runProsodyAnalysis()}
-              size="compact"
-              variant="secondary"
-            >
-              <Sparkles aria-hidden="true" className="size-4 shrink-0" />
-              {isAnalyzingProsody
-                ? tp("analyzingAction")
-                : prosodyError
-                  ? tp("retryAction")
-                  : tp("runSampleAction")}
-            </Button>
+          <div data-testid="session-prosody-guide" className="space-y-2">
+            <p className="text-sm text-muted">{tp("insufficientAudio")}</p>
+            <ProsodyBreathingCuesBar text={prosodySourceText} />
           </div>
         ) : null}
 

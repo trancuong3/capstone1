@@ -91,7 +91,7 @@
     "femaleTeacherQuickBtn": "Female AI Teacher",
     "maleTeacherQuickBtn": "Male AI Teacher",
     "volumeLabel": "Voice volume",
-    "offlineWasmVoiceNote": "On-device offline mode (WASM) uses 2 gender-matched voices (Female / Male) with regional pronunciation tuning; previews and reading share the same offline voice."
+    "offlineWasmVoiceNote": "On this device, ViRead uses one Vietnamese female voice and one male voice. Selecting a different region does not change the on-device accent. Previews and books use the same voice."
   },
   "engineBadge": {
     "ariaLabel": "Voice status: Listen {stt}, Speak {tts}",

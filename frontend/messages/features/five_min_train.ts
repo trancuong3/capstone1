@@ -42,7 +42,9 @@ export const fiveMinTrainVi: MessageTree = {
   car1: {
     listenWord: "Nghe mẫu",
     speakWord: "Đọc cùng AI",
-    recordingWord: "Đang lắng nghe...",
+    recordingWord: "Đang nghe · Bấm để dừng",
+    retryReading:
+      "Chưa nghe rõ phần bé đọc. Bé thử đọc lại hoặc chọn chế độ Nghe và Chạm nhé.",
     tapConfirmWord: "Đã nghe & chạm đọc từ này",
     wordPracticed: "Đã khởi động xong",
     sampleSentenceLabel: "Câu mẫu:",
@@ -96,6 +98,9 @@ export const fiveMinTrainVi: MessageTree = {
     createChildAction: "Tạo hồ sơ bé",
     errorTitle: "Chưa tải được chuyến tàu hôm nay",
     errorDescription: "Vui lòng kiểm tra kết nối và thử tải lại nhẹ nhàng.",
+    saveErrorTitle: "Chưa lưu được kết quả chuyến tàu",
+    saveErrorDescription:
+      "Kết quả vẫn còn trên màn hình này. Bé nhấn nút bên dưới để thử lưu lại nhé.",
     retryAction: "Thử lại",
   },
 };
@@ -144,7 +149,9 @@ export const fiveMinTrainEn: MessageTree = {
   car1: {
     listenWord: "Listen",
     speakWord: "Read aloud",
-    recordingWord: "Listening...",
+    recordingWord: "Listening · Press to stop",
+    retryReading:
+      "We could not match your reading yet. Try again or switch to Listen and Tap.",
     tapConfirmWord: "Listened & practiced this word",
     wordPracticed: "Warmed up",
     sampleSentenceLabel: "Sample sentence:",
@@ -198,6 +205,9 @@ export const fiveMinTrainEn: MessageTree = {
     createChildAction: "Create child profile",
     errorTitle: "Could not load today's reading train",
     errorDescription: "Please check your connection and try again calmly.",
+    saveErrorTitle: "Could not save your reading train results",
+    saveErrorDescription:
+      "Your progress is still on this screen. Press the button below to try saving again.",
     retryAction: "Retry",
   },
 };

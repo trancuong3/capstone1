@@ -190,6 +190,11 @@ describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
     expect(advanceCar2Btn).toBeDisabled();
 
     fireEvent.click(screen.getByTestId("car1-voice-practice-chim se"));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("car1-voice-practice-trong treo"),
+      ).not.toBeDisabled();
+    });
     fireEvent.click(screen.getByTestId("car1-voice-practice-trong treo"));
 
     await waitFor(() => {
@@ -254,8 +259,19 @@ describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
   });
 
   it("supports manual 'Tạm không tiện bật mic' toggle and automatic fallback when mic is denied", async () => {
-    const { service, completeDailyFiveMinuteTrain } =
+    const { service, getDailyFiveMinuteTrain, completeDailyFiveMinuteTrain } =
       createMockAdaptiveService("NO_MIC_TOUCH");
+    const passage =
+      "Buổi chiều yên ả, ánh nắng dịu nhẹ trải trên bàn học nhỏ. Em đọc chậm rãi, rõ ràng từng câu văn có từ trong trẻo và rực rỡ, giữ nhịp ngắt nghỉ tự nhiên theo dấu câu.";
+    getDailyFiveMinuteTrain.mockResolvedValue({
+      ...MOCK_TRAIN_PLAN,
+      car_3_fluency: {
+        ...MOCK_TRAIN_PLAN.car_3_fluency,
+        finish_mode: "SHORT_PASSAGE",
+        text_vi: passage,
+      },
+    });
+    completeDailyFiveMinuteTrain.mockRejectedValueOnce(new Error("timeout"));
 
     render(
       <FiveMinuteReadingTrain
@@ -308,7 +324,18 @@ describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
     fireEvent.click(screen.getByTestId("car3-rhythm-phrase-2"));
 
     const finishBtn = screen.getByTestId("complete-five-minute-train-btn");
+    fireEvent.click(screen.getByTestId("car3-rhythm-phrase-3"));
+    expect(finishBtn).toBeDisabled();
+    const lastPhrase = screen.getByTestId("car3-rhythm-phrase-4");
+    expect(lastPhrase).toHaveTextContent(
+      "giữ nhịp ngắt nghỉ tự nhiên theo dấu câu.",
+    );
+    fireEvent.click(lastPhrase);
     expect(finishBtn).not.toBeDisabled();
+    fireEvent.click(finishBtn);
+    expect(
+      await screen.findByText("Chưa lưu được kết quả chuyến tàu"),
+    ).toBeInTheDocument();
     fireEvent.click(finishBtn);
 
     expect(
@@ -318,8 +345,16 @@ describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
       MOCK_CHILD.id,
       expect.objectContaining({
         interaction_mode: "NO_MIC_TOUCH",
+        train_id: MOCK_TRAIN_PLAN.train_id,
       }),
     );
+    const [first, retry] = completeDailyFiveMinuteTrain.mock.calls;
+    const key = first[1].client_completion_id;
+    expect(key).toBeTruthy();
+    expect(key.length).toBeLessThanOrEqual(48);
+    expect(key).toContain(MOCK_CHILD.id.replaceAll("-", ""));
+    expect(key).toContain("20261128");
+    expect(retry[1].client_completion_id).toBe(key);
   });
 
   it("renders cold-start starter badge when child has zero prior attempts and supports dashboard/entertainment CTAs", async () => {

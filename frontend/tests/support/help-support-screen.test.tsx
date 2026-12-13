@@ -32,6 +32,13 @@ describe("HelpSupportScreen", () => {
     vi.unstubAllGlobals();
   });
 
+  it("opens device checks instead of the legacy child selection redirect", () => {
+    render(withAuthFixture(<HelpSupportScreen />, createAuthServiceFixture()));
+    expect(
+      screen.getByRole("link", { name: "Kiểm tra thiết bị" }),
+    ).toHaveAttribute("href", "/device-permissions/check");
+  });
+
   it("prefills the parent's email and clears the message after an accepted submission", async () => {
     const user = userEvent.setup();
     submitFeedbackMock.mockResolvedValue({

@@ -125,6 +125,55 @@ afterEach(() => {
 });
 
 describe("BookScannerScreen local OCR photo upload", () => {
+  it("counts spoken words instead of punctuation tokens in the original OCR result", async () => {
+    const user = userEvent.setup();
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/profiles/children/${TEST_CHILD_ID}`) {
+        return Response.json(childFixture);
+      }
+      if (path === "/reading/scan-page-ocr/jobs") {
+        return Response.json(
+          {
+            job_id: ocrSuccessPayload.scan_job_id,
+            status: "SUCCEEDED",
+            worker_online: true,
+            created_at: "2026-12-14T04:00:00Z",
+            updated_at: "2026-12-14T04:00:02Z",
+            result: {
+              ...ocrSuccessPayload,
+              matched: false,
+              matched_book_id: null,
+              matched_book_title: null,
+              matched_page: null,
+              match_confidence: 0,
+              ocr_text: "- Con thích đọc sách không?\n- Có ạ!",
+              word_count: 9,
+            },
+          },
+          { status: 202 },
+        );
+      }
+      if (path === "/books/my-books") return Response.json([]);
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    renderScanner();
+    await user.upload(
+      await screen.findByTestId("local-ocr-file-input"),
+      makePageFile(),
+    );
+    expect(await screen.findByTestId("local-ocr-result")).toHaveTextContent(
+      "7 từ",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Lưu vào Sách của tôi" }),
+    );
+    expect(
+      await screen.findByText(/trang-1\.png.*\(7 từ\)/),
+    ).toBeInTheDocument();
+  });
+
   it("uploads a selected image, renders Vietnamese OCR text + provenance, and navigates to matched page", async () => {
     const user = userEvent.setup();
     apiFetchFixture.mockImplementation(async (input) => {

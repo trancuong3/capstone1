@@ -1627,9 +1627,9 @@ export function BookScannerScreen({ bookId }: BookScannerScreenProps) {
             const isOcrTextEdited =
               editedOcrText !== null &&
               editedOcrText.trim() !== ocrState.result.ocr_text.trim();
-            const displayWordCount = isOcrTextEdited
-              ? tokenizeScannedTextToWords(effectiveOcrText).length
-              : ocrState.result.word_count;
+            // Use the same spoken words as read-along and the private book dialog.
+            const displayWordCount =
+              tokenizeScannedTextToWords(effectiveOcrText).length;
 
             return (
               <>

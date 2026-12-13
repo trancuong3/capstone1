@@ -31,6 +31,7 @@ import {
   type ParentEmailPreferencesPersistedState,
 } from "@/components/settings/parent-email-preferences-card";
 import { PasswordField } from "@/components/settings/password-field";
+import { ParentPinSettingsButton } from "@/components/security/parent-pin-modal";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useI18n } from "@/hooks/use-i18n";
 import { useOptionalProfileService } from "@/hooks/use-profile-service";
@@ -581,6 +582,7 @@ export function AccountSettingsScreen() {
         {t("settings.account.changePassword")}
       </Button>
 
+      <ParentPinSettingsButton />
       <ParentEmailPreferencesCard
         emailVerified={profile.email_verified}
         onPersistedStateChange={setEmailPreferencesState}

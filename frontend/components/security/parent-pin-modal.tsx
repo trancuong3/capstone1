@@ -1,7 +1,13 @@
 "use client";
 
 import { Lock, ShieldCheck, Unlock } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useState,
+  type FormEvent,
+} from "react";
 
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
@@ -12,10 +18,49 @@ import { createFamilyPedagogyService } from "@/lib/api/family-pedagogy-service";
 
 export type ParentPinModalMode = "setup" | "unlock" | "manage";
 
+export const ParentPinSettingsContext = createContext<
+  (() => Promise<void>) | null
+>(null);
+
+export function ParentPinSettingsButton() {
+  const open = useContext(ParentPinSettingsContext);
+  const t = useTranslations("parent");
+  const [checking, setChecking] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!open) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <Button
+        className="min-h-11 sm:max-w-72"
+        disabled={checking}
+        isLoading={checking}
+        onClick={() => {
+          setChecking(true);
+          setFailed(false);
+          void open()
+            .catch(() => setFailed(true))
+            .finally(() => setChecking(false));
+        }}
+        type="button"
+        variant="secondary"
+      >
+        <ShieldCheck aria-hidden="true" className="size-4" />
+        {t("childModePin.manageTitle")}
+      </Button>
+      {failed ? (
+        <p className="text-sm text-danger" role="alert">
+          {t("childModePin.requestFailed")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 interface ParentPinModalProps {
   readonly isOpen: boolean;
   readonly mode: ParentPinModalMode;
   readonly hasExistingPin?: boolean;
+  readonly initialChildModeDefault?: boolean;
   readonly onClose: () => void;
   readonly onPinConfigured?: (childModeDefault: boolean) => void;
   readonly onPinVerified?: () => void;
@@ -25,6 +70,7 @@ interface ParentPinModalProps {
 function ParentPinForm({
   mode,
   hasExistingPin = false,
+  initialChildModeDefault = false,
   onClose,
   onPinConfigured,
   onPinVerified,
@@ -36,7 +82,9 @@ function ParentPinForm({
 
   const [pin, setPin] = useState("");
   const [currentPin, setCurrentPin] = useState("");
-  const [childModeDefault, setChildModeDefault] = useState(false);
+  const [childModeDefault, setChildModeDefault] = useState(
+    initialChildModeDefault,
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -243,6 +291,7 @@ export function ParentPinModal({
   isOpen,
   mode,
   hasExistingPin = false,
+  initialChildModeDefault = false,
   onClose,
   onPinConfigured,
   onPinVerified,
@@ -261,6 +310,7 @@ export function ParentPinModal({
       {isOpen ? (
         <ParentPinForm
           hasExistingPin={hasExistingPin}
+          initialChildModeDefault={initialChildModeDefault}
           key={`${mode}:${hasExistingPin ? "existing" : "new"}`}
           mode={mode}
           onClose={onClose}

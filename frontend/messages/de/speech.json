@@ -91,7 +91,7 @@
     "femaleTeacherQuickBtn": "KI-Lehrerin (Weiblich)",
     "maleTeacherQuickBtn": "KI-Lehrer (Männlich)",
     "volumeLabel": "Sprachlautstärke",
-    "offlineWasmVoiceNote": "Der Offline-Modus auf dem Gerät (WASM) nutzt 2 geschlechtsspezifische Standardstimmen (Weiblich / Männlich) mit regionaler Ausspracheanpassung; Vorschau und Vorlesen teilen dieselbe Stimme."
+    "offlineWasmVoiceNote": "Auf diesem Gerät verwendet ViRead eine weibliche und eine männliche vietnamesische Stimme. Die Regionswahl ändert den lokalen Akzent nicht. Vorschau und Vorlesen verwenden dieselbe Stimme."
   },
   "engineBadge": {
     "ariaLabel": "Sprachstatus: Hören {stt}, Sprechen {tts}",

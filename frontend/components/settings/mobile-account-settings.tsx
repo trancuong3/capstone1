@@ -20,6 +20,7 @@ import {
   type ParentEmailPreferencesPersistedState,
 } from "@/components/settings/parent-email-preferences-card";
 import { PasswordField } from "@/components/settings/password-field";
+import { ParentPinSettingsButton } from "@/components/security/parent-pin-modal";
 import { useI18n } from "@/hooks/use-i18n";
 import { getLocaleMetadata, type SupportedLocale } from "@/lib/i18n/locales";
 import type { ParentProfileDTO } from "@/types/profile";
@@ -411,6 +412,7 @@ export function MobileAccountSettings(props: MobileAccountSettingsProps) {
       </div>
 
       {props.aiTeacherVoiceCard}
+      <ParentPinSettingsButton />
 
       <ParentEmailPreferencesCard
         emailVerified={profile.email_verified}

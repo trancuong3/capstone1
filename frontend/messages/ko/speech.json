@@ -91,7 +91,7 @@
     "femaleTeacherQuickBtn": "AI 여선생님 (여성)",
     "maleTeacherQuickBtn": "AI 남선생님 (남성)",
     "volumeLabel": "음성 크기",
-    "offlineWasmVoiceNote": "기기 오프라인 모드(WASM)는 성별별 표준 음성 2종(여성/남성)과 지역 발음 보정을 함께 사용하며, 미리듣기와 읽기가 동일한 오프라인 음성을 사용합니다."
+    "offlineWasmVoiceNote": "이 기기에서 ViRead는 베트남어 여성 음성과 남성 음성을 각각 하나씩 사용합니다. 지역을 변경해도 기기의 억양은 바뀌지 않습니다. 미리 듣기와 책 읽기에는 같은 음성을 사용합니다."
   },
   "engineBadge": {
     "ariaLabel": "음성 상태: 듣기 {stt}, 읽기 {tts}",

@@ -184,10 +184,10 @@ export const INTERACTIVE_PROMPT_BANKS: Readonly<
     "Giỏi quá, con đọc rõ từng chữ một luôn!",
   ],
   postReadingWrongWordsAsk: [
-    "Con đọc xong bài rồi! Con có muốn cùng cô đọc lại vài từ khó không? Nói có hoặc không nhé!",
-    "Chúc mừng con hoàn thành bài! Con muốn ôn lại vài từ khó hay qua phần câu hỏi nhé?",
-    "Hoan hô con đã đọc hết bài! Con có muốn đọc lại mấy từ vừa vấp không?",
-    "Tuyệt vời, con xong cả bài rồi! Con có muốn luyện lại các từ khó một chút không?",
+    "Con có muốn cùng cô đọc lại vài từ khó không? Nói có hoặc không nhé!",
+    "Mình cùng ôn lại những từ còn khó nhé? Con nói có hoặc không nha!",
+    "Con có muốn đọc lại mấy từ vừa vấp không?",
+    "Con có muốn luyện lại các từ khó một chút không?",
   ],
   postReadingAcceptReview: [
     "Tuyệt vời! Mình cùng đọc lại từng từ khó cho chuẩn nhé!",

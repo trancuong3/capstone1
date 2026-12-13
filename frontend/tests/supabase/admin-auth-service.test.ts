@@ -131,6 +131,31 @@ describe("SupabaseAdminAuthService", () => {
     ).rejects.toMatchObject({ reason: "invalid-credentials" });
   });
 
+  it("observes only verified sign-out events and unsubscribes", () => {
+    const harness = createHarness();
+    const unsubscribe = vi.fn();
+    const onAuthStateChange = vi
+      .fn<
+        (notify: (event: string) => void) => {
+          data: { subscription: { unsubscribe: () => void } };
+        }
+      >()
+      .mockReturnValue({ data: { subscription: { unsubscribe } } });
+    Object.assign(harness.client.auth, { onAuthStateChange });
+    const listener = vi.fn();
+    const stop = createSupabaseAdminAuthService(harness.client).onSignedOut?.(
+      listener,
+    );
+    const notify = onAuthStateChange.mock.calls[0][0];
+    notify("INITIAL_SESSION");
+    notify("TOKEN_REFRESHED");
+    expect(listener).not.toHaveBeenCalled();
+    notify("SIGNED_OUT");
+    expect(listener).toHaveBeenCalledOnce();
+    stop?.();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it("uses local sign-out scope", async () => {
     const harness = createHarness();
 

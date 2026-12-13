@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -156,46 +156,108 @@ describe("Feature #5 Prosody Coach & Breathing Cues", () => {
     );
   });
 
-  it("runs prosody sample analysis inside SessionComplete and displays ProsodyAssessmentCard", async () => {
-    const user = userEvent.setup();
-    const analyzeSpy = vi
+  const sessionProps = {
+    booksHref: "/books",
+    bookId: TEST_SESSION_ID,
+    child: childFixture,
+    referenceText: "Mẹ ơi, hôm nay con vui không? Con thích đọc sách lắm.",
+    sessionId: TEST_SESSION_ID,
+    summary: {
+      duration_minutes: 4,
+      pages_explored: 1,
+      practiced_words: 49,
+      correct_words: Array(10).fill("đọc"),
+      skipped_words: Array(39).fill("sách"),
+      transcripts: ["Mẹ ơi, hôm nay"],
+    },
+  };
+
+  it("keeps 10/49 accuracy and offers only local breathing cues without recording a fabricated score", async () => {
+    const analyze = vi
       .spyOn(prosodyService, "analyzeProsody")
-      .mockResolvedValueOnce(SAMPLE_PROSODY_RESPONSE);
-
+      .mockResolvedValue(SAMPLE_PROSODY_RESPONSE);
     try {
-      render(
-        <SessionComplete
-          booksHref="/books"
-          bookId={TEST_SESSION_ID}
-          child={childFixture}
-          referenceText="Mẹ ơi, hôm nay con vui không? Con thích đọc sách lắm."
-          sessionId={TEST_SESSION_ID}
-          summary={{
-            duration_minutes: 4,
-            pages_explored: 2,
-            practiced_words: 12,
-            spoken_words: ["Mẹ", "ơi", "hôm", "nay"],
-            transcripts: ["Mẹ ơi, hôm nay con vui không?"],
-          }}
-        />,
+      render(<SessionComplete {...sessionProps} />);
+      expect(screen.getByText(/Đúng 10\/49 từ/)).toBeVisible();
+      expect(screen.getByText("20%")).toBeVisible();
+      expect(screen.getByText(/Chưa đủ dữ liệu âm thanh/)).toBeVisible();
+      await userEvent
+        .setup()
+        .click(screen.getByTestId("prosody-breathing-cues-toggle"));
+      expect(screen.getByTestId("prosody-annotated-preview")).toHaveTextContent(
+        "Mẹ ơi, •",
       );
-
-      const triggerBox = screen.getByTestId("session-prosody-coach-trigger");
-      expect(triggerBox).toBeInTheDocument();
-
-      await user.click(screen.getByRole("button", { name: "Xem nhịp đọc" }));
-
-      await waitFor(() => {
-        expect(
-          screen.getByTestId("prosody-assessment-card"),
-        ).toBeInTheDocument();
-      });
-      expect(analyzeSpy).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId("prosody-grade-verdict")).toHaveTextContent(
-        "Xuất sắc",
-      );
+      expect(
+        screen.queryByTestId("prosody-assessment-card"),
+      ).not.toBeInTheDocument();
+      expect(analyze).not.toHaveBeenCalled();
     } finally {
-      analyzeSpy.mockRestore();
+      analyze.mockRestore();
     }
+  });
+
+  it("rejects old synthetic results, other sessions and measurements missing a pitch contour", () => {
+    const { rerender } = render(
+      <SessionComplete
+        {...sessionProps}
+        prosodyResult={{ ...SAMPLE_PROSODY_RESPONSE, audio_analyzed: false }}
+      />,
+    );
+    expect(
+      screen.queryByTestId("prosody-grade-verdict"),
+    ).not.toBeInTheDocument();
+    rerender(
+      <SessionComplete
+        {...sessionProps}
+        prosodyResult={{
+          ...SAMPLE_PROSODY_RESPONSE,
+          session_id: "another-session",
+        }}
+      />,
+    );
+    expect(
+      screen.queryByTestId("prosody-grade-verdict"),
+    ).not.toBeInTheDocument();
+    rerender(
+      <SessionComplete
+        {...sessionProps}
+        prosodyResult={{
+          ...SAMPLE_PROSODY_RESPONSE,
+          clauses: SAMPLE_PROSODY_RESPONSE.clauses.map((clause) => ({
+            ...clause,
+            intonation_score: null,
+          })),
+        }}
+      />,
+    );
+    expect(
+      screen.queryByTestId("prosody-grade-verdict"),
+    ).not.toBeInTheDocument();
+    rerender(
+      <SessionComplete
+        {...sessionProps}
+        reportState="no-speech"
+        prosodyResult={SAMPLE_PROSODY_RESPONSE}
+      />,
+    );
+    expect(
+      screen.queryByTestId("prosody-grade-verdict"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps genuine measured pauses and intonation for the matching session", () => {
+    render(
+      <SessionComplete
+        {...sessionProps}
+        summary={{ ...sessionProps.summary, skipped_words: [] }}
+        prosodyResult={SAMPLE_PROSODY_RESPONSE}
+      />,
+    );
+    expect(screen.getByTestId("prosody-overall-score")).toHaveTextContent(
+      "91/100",
+    );
+    expect(screen.getByTestId("prosody-grade-verdict")).toHaveTextContent(
+      "Xuất sắc",
+    );
   });
 });

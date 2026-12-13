@@ -1118,6 +1118,34 @@ describe("sherpa-tts-worker.js phonics LRU cache, streaming, and interruptible w
     expect(probeCalls).not.toContain("final");
   });
 
+  it("keeps short female vocatives and tone drills audible without trailing comma phonemes", async () => {
+    const h = createWorkerHarness();
+    await h.dispatch({ type: "init", id: "short-init", gender: "female" });
+    await h.waitForMessage((m) => m.type === "ready" && m.id === "short-init");
+    const offset = h.generatedCalls.length;
+    await h.dispatch({
+      type: "synthesize",
+      id: "short",
+      gender: "female",
+      speed: 0.9,
+      text: "Bà ơi, nghe nhé! Ma, má, mà, mả, mã, mạ.",
+    });
+    const result = await h.waitForMessage(
+      (m) => m.type === "result" && m.id === "short",
+    );
+    expect(h.generatedCalls.slice(offset).map((c) => c.text)).toEqual([
+      "Bà ơi.",
+      "nghe nhé!",
+      "Ma.",
+      "má.",
+      "mà.",
+      "mả.",
+      "mã.",
+      "mạ.",
+    ]);
+    expect(Number(result.durationSeconds)).toBeGreaterThan(2);
+  });
+
   it("splits story text at Vietnamese punctuation & line breaks with child-friendly pauses and pacing", async () => {
     const harness = createWorkerHarness();
 
