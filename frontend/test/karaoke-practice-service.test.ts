@@ -36,6 +36,25 @@ afterEach(() => {
 });
 
 describe("karaoke practice API", () => {
+  it.each([
+    { child_id: versionId, song_id: songId },
+    { child_id: lineId, song_id: versionId },
+  ])("rejects a different practice history scope: %o", async (scope) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        ...scope,
+        total_sessions: 0,
+        best_full_song_score: null,
+        best_full_song_stars: 0,
+        items: [],
+      }),
+    );
+    await expect(
+      createKaraokePracticeService().listPracticeSessions(lineId, songId),
+    ).rejects.toBeInstanceOf(ServiceError);
+  });
+
   it("rejects musical timing from the newer version even when the server ignores the expected version", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     fetchMock.mockResolvedValueOnce(
@@ -64,6 +83,51 @@ describe("karaoke practice API", () => {
         "expected_version_id",
       ),
     ).toBe(versionId);
+  });
+
+  it("accepts the requested practice history and checks the scope of every row", async () => {
+    const row = {
+      id: versionId,
+      child_id: lineId,
+      song_id: songId,
+      song_version_id: versionId,
+      practice_mode: "FULL_SONG",
+      scoring_mode: "LYRICS_ONLY",
+      playback_rate: 1,
+      headphone_mode: false,
+      overall_score: 78,
+      rhythm_score: null,
+      pitch_score: null,
+      lyrics_score: 78,
+      fluency_score: null,
+      stars: 2,
+      segment_start_ms: null,
+      segment_end_ms: null,
+      created_at: stamp,
+    };
+    const history = {
+      child_id: lineId,
+      song_id: songId,
+      best_full_song_score: 78,
+      best_full_song_stars: 2,
+      total_sessions: 1,
+      items: [row],
+    };
+    const service = createKaraokePracticeService();
+    fetchMock.mockResolvedValueOnce(Response.json(history));
+    await expect(
+      service.listPracticeSessions(lineId, songId),
+    ).resolves.toMatchObject(history);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        ...history,
+        items: [{ ...row, child_id: versionId }],
+      }),
+    );
+    await expect(
+      service.listPracticeSessions(lineId, songId),
+    ).rejects.toBeInstanceOf(ServiceError);
   });
 
   it("reuses the caller's attempt ID and exposes a response that could not be stored", async () => {

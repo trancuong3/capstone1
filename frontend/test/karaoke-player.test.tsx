@@ -248,6 +248,84 @@ describe("karaoke single native-audio clock", () => {
     expect(instances[0].play).not.toHaveBeenCalled();
     expect(result.current.error).toContain("hết hạn");
   });
+  it("resumes immediately after cancelling a pending play without a late pause", async () => {
+    const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
+    loaded();
+    const audio = instances[0];
+    const first = Promise.withResolvers<void>();
+    audio.play.mockReturnValueOnce(first.promise);
+    let oldPlay!: Promise<void>;
+    act(() => {
+      oldPlay = result.current.play();
+      result.current.pause();
+    });
+    await act(() => result.current.play());
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    act(() => audio.dispatchEvent(new Event("pause")));
+    await act(async () => {
+      first.resolve();
+      await oldPlay;
+    });
+    expect(audio.paused).toBe(false);
+    expect(result.current.playing).toBe(true);
+  });
+
+  it("does not let a retired source release the new source's pending play", async () => {
+    const { result, rerender } = renderHook(
+      (src) => useKaraokePlayer(src, 20000, expiry),
+      { initialProps: url },
+    );
+    loaded();
+    const old = Promise.withResolvers<void>();
+    instances[0].play.mockReturnValueOnce(old.promise);
+    let oldPlay!: Promise<void>;
+    act(() => {
+      oldPlay = result.current.play();
+    });
+    rerender(url + "?renewed");
+    loaded(instances[1]);
+    const next = Promise.withResolvers<void>();
+    instances[1].play.mockReturnValueOnce(next.promise);
+    let nextPlay!: Promise<void>;
+    act(() => {
+      nextPlay = result.current.play();
+    });
+    await act(async () => {
+      old.resolve();
+      await oldPlay;
+    });
+    await act(() => result.current.play());
+    expect(instances[1].play).toHaveBeenCalledOnce();
+    await act(async () => {
+      next.resolve();
+      await nextPlay;
+    });
+  });
+
+  it("suspends the animation clock while buffering and restarts on playback", async () => {
+    const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
+    loaded();
+    await act(() => result.current.play());
+    expect(frames.size).toBe(1);
+    act(() => instances[0].dispatchEvent(new Event("waiting")));
+    expect(frames.size).toBe(0);
+    act(() => instances[0].dispatchEvent(new Event("playing")));
+    expect(frames.size).toBe(1);
+    expect(result.current.waiting).toBe(false);
+  });
+
+  it("recovers when a provisional infinite duration becomes the expected duration", async () => {
+    const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
+    instances[0].duration = Infinity;
+    loaded();
+    expect(result.current.ready).toBe(false);
+    instances[0].duration = 20;
+    act(() => instances[0].dispatchEvent(new Event("durationchange")));
+    expect(result.current.ready).toBe(true);
+    expect(result.current.error).toBe("");
+    await act(() => result.current.play());
+    expect(instances[0].play).toHaveBeenCalledOnce();
+  });
   it("blocks materially different native duration rather than stretching lyrics", async () => {
     const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
     instances[0].duration = 40;
@@ -261,6 +339,8 @@ describe("karaoke single native-audio clock", () => {
       useKaraokePlayer(url, 20000, expiry),
     );
     act(() => instances[0].dispatchEvent(new Event("error")));
+    act(() => instances[0].dispatchEvent(new Event("durationchange")));
+    expect(result.current.ready).toBe(false);
     expect(result.current.error).toContain("Không tải được nhạc");
     unmount();
     act(() => instances[0].dispatchEvent(new Event("playing")));

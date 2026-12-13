@@ -199,9 +199,17 @@ describe("child karaoke stage", () => {
   });
 
   it.each([
-    ["retries with the same attempt after a storage failure", false],
-    ["keeps the result visible after a publication conflict", true],
-  ] as const)("%s", async (_, conflict) => {
+    ["retries with the same attempt after a storage failure", false, false],
+    ["keeps the result visible after a publication conflict", true, false],
+    ["saves and retries without randomUUID on older WebViews", false, true],
+  ] as const)("%s", async (_, conflict, fallback) => {
+    if (fallback) {
+      vi.stubGlobal("crypto", {
+        getRandomValues: globalThis.crypto.getRandomValues.bind(
+          globalThis.crypto,
+        ),
+      });
+    }
     const save = vi.fn().mockResolvedValue({ persisted: true });
     if (conflict) {
       save.mockRejectedValueOnce(
@@ -242,6 +250,9 @@ describe("child karaoke stage", () => {
     clickButton("Kết thúc & chấm điểm");
     await act(async () => {});
     expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][1].attemptId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
     expect(screen.getByText(/Kết quả vẫn ở đây/)).toBeVisible();
     if (conflict) {
       expect(screen.queryByRole("button", { name: "Thử lưu lại" })).toBeNull();

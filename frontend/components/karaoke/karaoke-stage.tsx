@@ -71,6 +71,7 @@ import {
 } from "@/lib/karaoke/reference-melody-synth";
 import type { KaraokeLine, KaraokePreview } from "@/types/karaoke";
 import { createCountdownSound } from "@/lib/karaoke/countdown-sound";
+import { createSpeechCaptureId as createPracticeAttemptId } from "@/lib/reading/speech-capture-id";
 import styles from "./karaoke-stage.module.css";
 
 const MIC_LATENCY_STORAGE_KEY = "viread.karaoke-mic-latency.v1";
@@ -887,7 +888,7 @@ export function KaraokeStage({
       void savePractice({
         evaluation: completedMusicalEval,
         meta: {
-          attemptId: crypto.randomUUID(),
+          attemptId: createPracticeAttemptId(),
           playbackRate: player.rate,
           headphoneMode: headphones,
           segmentStartMs: segmentRange?.startMs ?? null,

@@ -200,13 +200,24 @@ export function createKaraokePracticeService() {
     ): Promise<KaraokePracticeHistoryDTO> {
       z.guid().parse(childId);
       if (songId) z.guid().parse(songId);
+      const expectedChild = childId.toLowerCase();
+      const expectedSong = songId?.toLowerCase();
       return requestApi(
         `/karaoke/practice-sessions${apiQuery({
           child_id: childId,
           song_id: songId,
           limit,
         })}`,
-        karaokePracticeHistorySchema,
+        karaokePracticeHistorySchema.refine(
+          (history) =>
+            history.child_id === expectedChild &&
+            (!expectedSong || history.song_id === expectedSong) &&
+            history.items.every(
+              (session) =>
+                session.child_id === expectedChild &&
+                (!expectedSong || session.song_id === expectedSong),
+            ),
+        ),
         signal,
       );
     },
