@@ -139,8 +139,7 @@ function makeMockAssetsService(
       book_id: BOOK_ID,
       removed_count: 1,
       metadata_fallback: makeSummary().metadata_fallback,
-      message_vi:
-        "Đã gỡ ảnh bìa hiện tại và chuyển về bìa chữ tiếng Việt tự động.",
+      message_vi: "Đã gỡ ảnh bìa hiện tại và chuyển về bìa minh họa tự động.",
     }),
     generateAiCover: vi.fn().mockResolvedValue({
       status: "BLOCKED_NO_IMAGE_PROVIDER",
@@ -148,7 +147,7 @@ function makeMockAssetsService(
       provider_name: null,
       model_id: null,
       message_vi:
-        "Chưa cấu hình nhà cung cấp tạo ảnh AI miễn phí. Hệ thống giữ bìa chữ tiếng Việt tự động.",
+        "Chưa cấu hình nhà cung cấp tạo ảnh AI miễn phí. Hệ thống giữ bìa minh họa tự động.",
       cover: null,
       metadata_fallback: makeSummary().metadata_fallback,
       style_bible: null,
@@ -198,6 +197,86 @@ describe("BookCover V2 (Unified Cover & Metadata Fallback)", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ["CHÚ MÈO MUN ĐI HỌC", "school-cat"],
+    ["Khu Vườn Nhỏ Của Bé Na", "garden"],
+    ["Chiếc đèn lồng Ánh Sao", "lantern"],
+    ["Hành trình của giọt sương mai", "dew"],
+    ["Người gác hải đăng đảo xa", "lighthouse"],
+    ["Dế Mèn phiêu lưu ký", "cricket"],
+    ["Cổ tích – Cây khế", "starfruit"],
+    ["Tấm Cám", "tam-cam"],
+    ["Rùa & Thỏ", "race"],
+    ["Chú thỏ và bạn rùa", "race"],
+    ["Meo con di hoc", "school-cat"],
+    ["Meo", "cat"],
+    ["Voi", "elephant"],
+    ["Chu cho nho", "dog"],
+    ["Truyen co tich cho be", "fairy"],
+    ["Vũ trụ trong mắt em", "space"],
+    ["Câu chuyện của cá voi", "whale"],
+    ["Bông hoa trong vườn", "flowers"],
+    ["Bé đến trường", "school"],
+    ["Những người khốn khổ", "paris"],
+    ["Bà tiên và điều ước", "fairy"],
+    ["Cô bé và chú voi", "elephant"],
+    ["Bé đến trường với mẹ", "mother"],
+    ["Cung em di hoc voi ban", "school"],
+    ["Thơ cho bé", "poetry"],
+    ["Ca dao Việt Nam", "poetry"],
+    ["Chuyện kể của Ông", "storybook"],
+    ["Đường đến nhà ga", "train"],
+    ["Thánh Gióng về trời", "giong"],
+    ["Truyện cổ tích Sọ Dừa", "coconut"],
+    ["Sự tích quả dưa hấu", "watermelon"],
+    ["Chú Cuội ngồi gốc cây đa", "cuoi"],
+    ["Ba chú heo con và chó sói", "piglets"],
+    ["Cậu bé chăn cừu", "sheep"],
+    ["Khám phá hệ Mặt Trời", "space"],
+    ["Chu tho trang", "rabbit"],
+    ["Nàng tiên cá", "fairy"],
+    ["Chú ong chăm chỉ", "bee"],
+    ["Bé học toán cùng những con số", "math"],
+    ["Hoàng tử bé", "space"],
+    ["An toàn giao thông", "traffic"],
+    ["Bé học về môi trường", "forest"],
+    ["Chuyến thăm nhà máy", "science"],
+    ["Truyện ngụ ngôn cho bé", "storybook"],
+    ["Xứ sở các loài chim", "bird"],
+  ])("selects the illustrated subject of %s", (title, scene) => {
+    const { container } = render(
+      <BookCover
+        book={{ ...sampleBook, title }}
+        showTitle={false}
+        size="medium"
+      />,
+    );
+    const cover = container.firstElementChild;
+    expect(cover).toHaveAttribute("data-cover-scene", scene);
+    expect(
+      cover?.querySelector('[data-cover-part="art"]')?.getAttribute("style"),
+    ).toContain(`/images/book-covers/${scene}.webp`);
+    expect(cover).not.toHaveTextContent(title.normalize("NFC"));
+  });
+
+  it("keeps the same art after a draft gets an ID, and reselects on rename", () => {
+    const book = { ...sampleBook, title: "Trong veo", author: "Mẹ Gấu" };
+    const { container, rerender } = render(<BookCover book={book} />);
+    const firstScene =
+      container.firstElementChild?.getAttribute("data-cover-scene");
+    expect(["reading", "storybook", "balloon"]).toContain(firstScene);
+    rerender(<BookCover book={{ ...book, id: "new-id" }} hero />);
+    expect(container.firstElementChild).toHaveAttribute(
+      "data-cover-scene",
+      firstScene,
+    );
+    rerender(<BookCover book={{ ...book, title: "Gấu con" }} hero />);
+    expect(container.firstElementChild).toHaveAttribute(
+      "data-cover-scene",
+      "bear",
+    );
+  });
+
   it("renders a crisp Vietnamese Unicode metadata cover without duplicating the title or claiming AI", () => {
     const { container } = render(
       <BookCover author="Nguyễn Nhật Ánh" book={sampleBook} grade="Lớp 1–3" />,
@@ -231,6 +310,36 @@ describe("BookCover V2 (Unified Cover & Metadata Fallback)", () => {
         hero.container.querySelector(`[data-cover-part="${part}"]`),
       ).not.toBeNull();
     }
+  });
+
+  it("typesets text-free AI art, keeps uploads intact, and removes the AI mark when art fails", () => {
+    const book = {
+      ...sampleBook,
+      cover_url: "https://example.test/kitten.webp",
+    };
+    const { container, rerender } = render(
+      <BookCover book={{ ...book, cover_source_type: "AI_GENERATED" }} />,
+    );
+    expect(
+      container.querySelector('[data-cover-part="art"] img'),
+    ).toHaveAttribute("src", book.cover_url);
+    expect(screen.getByTestId("book-cover-ai-badge")).toBeInTheDocument();
+    expect(screen.getByText(book.title)).toBeInTheDocument();
+    rerender(
+      <BookCover book={{ ...book, cover_source_type: "USER_UPLOAD" }} />,
+    );
+    expect(screen.queryByText(book.title)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("book-cover-ai-badge")).not.toBeInTheDocument();
+    rerender(
+      <BookCover book={{ ...book, cover_source_type: "AI_GENERATED" }} />,
+    );
+    fireEvent.error(container.querySelector("img")!);
+    expect(container.firstElementChild).toHaveAttribute(
+      "data-cover-source",
+      "METADATA_RENDER",
+    );
+    expect(screen.queryByTestId("book-cover-ai-badge")).not.toBeInTheDocument();
+    expect(screen.getByText(book.title)).toBeInTheDocument();
   });
 
   it("loads authenticated /studio/assets/.../media cover with Bearer token and revokes blob on unmount", async () => {
@@ -278,6 +387,10 @@ describe("BookCover V2 (Unified Cover & Metadata Fallback)", () => {
       name: `Ảnh bìa sách ${sampleBook.title}`,
     });
     fireEvent.error(img);
+    expect(container.firstElementChild).toHaveAttribute(
+      "data-cover-scene",
+      "cat",
+    );
     expect(container.firstElementChild).toHaveAttribute(
       "data-cover-source",
       "METADATA_RENDER",
@@ -361,6 +474,7 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
         bookTitle={sampleBook.title}
         maxGrade={3}
         minGrade={1}
+        initialCoverUrl="https://example.test/previous.webp"
         onCoverUpdated={onCoverUpdated}
         service={service}
       />,
@@ -374,7 +488,7 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
       );
     });
     expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
-      "Bìa chữ tiếng Việt tự động",
+      "Bìa minh họa tự động",
     );
 
     // Verify dual Android-friendly inputs
@@ -423,7 +537,15 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
       expect(service.deleteCover).toHaveBeenCalledWith(BOOK_ID);
     });
     expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
-      "Bìa chữ tiếng Việt tự động",
+      "Bìa minh họa tự động",
+    );
+
+    expect(
+      screen.queryByRole("img", { name: /Ảnh bìa sách/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Gợi ý cảnh cho bìa AI")).toHaveAttribute(
+      "maxlength",
+      "280",
     );
 
     // Click "Tạo bìa bằng AI" -> shows honest BLOCKED_NO_IMAGE_PROVIDER message (never fakes AI cover!)
@@ -433,8 +555,53 @@ describe("BookCoverStudio (Admin & Parent, Android Capture, Crop/Rotate, Honest 
       /Chưa cấu hình nhà cung cấp tạo ảnh AI miễn phí/,
     );
     expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
-      "Bìa chữ tiếng Việt tự động",
+      "Bìa minh họa tự động",
     );
+  });
+
+  it("keeps a more recent cover when the first Studio request finishes late", async () => {
+    const pending = Promise.withResolvers<BookAssetsSummaryDTO>();
+    const service = makeMockAssetsService({
+      getBookAssets: vi.fn(() => pending.promise),
+      generateAiCover: vi.fn(async () => ({
+        job_id: null,
+        provider_name: "test",
+        model_id: null,
+        style_bible: null,
+        status: "SUCCEEDED" as const,
+        message_vi: "Đã tạo tranh",
+        honest_ai_generated: true,
+        metadata_fallback: makeSummary().metadata_fallback,
+        cover: makeAsset({
+          source_type: "AI_GENERATED",
+          media_url: "https://example.test/new.webp",
+        }),
+      })),
+    });
+    render(
+      <BookCoverStudio
+        actorRole="parent"
+        bookId={BOOK_ID}
+        bookTitle={sampleBook.title}
+        minGrade={1}
+        maxGrade={2}
+        service={service}
+      />,
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Tạo bìa bằng AI" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
+        "Ảnh bìa tạo bằng AI",
+      ),
+    );
+    pending.resolve(makeSummary());
+    await screen.findByText("Chưa cấu hình nhà cung cấp tạo ảnh AI");
+    expect(screen.getByTestId("cover-source-badge")).toHaveTextContent(
+      "Ảnh bìa tạo bằng AI",
+    );
+    expect(screen.getByText(sampleBook.title)).toBeInTheDocument();
   });
 
   it("opens Cover Studio cleanly inside AdminBookEditorScreen without modifying book metadata", async () => {

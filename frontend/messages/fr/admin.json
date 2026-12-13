@@ -542,7 +542,7 @@
         "gradeOrder": "Le niveau minimum ne peut pas être supérieur au niveau maximum."
       },
       "authorPlaceholder": "ex. : Charles Perrault",
-      "livePreviewDesc": "Lorsqu'aucune couverture personnalisée n'est téléversée, ViRead génère automatiquement une couverture typographique nette à partir du titre, de l'auteur et des niveaux.",
+      "livePreviewDesc": "ViRead choisit une illustration en fonction du titre et compose la couverture. Votre image est prioritaire si vous en importez une.",
       "livePreviewHeading": "Aperçu de la couverture",
       "livePreviewTitleFallback": "Titre du nouveau livre",
       "namePlaceholder": "ex. : Le Chat botté (nom interne du catalogue)",

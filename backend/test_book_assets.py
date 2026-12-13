@@ -50,6 +50,7 @@ from app.services.book_illustration_service import (
     extract_clean_illustration_from_bytes,
     verify_illustration_text_free,
 )
+from app.services.book_service import _resolve_cover_map
 from app.services.book_style_bible import (
     BookStyleBibleService,
     analyze_book_style_deterministic,
@@ -652,6 +653,55 @@ class OpenCvIllustrationPipelineTests(unittest.TestCase):
 class BookStyleBibleTests(unittest.IsolatedAsyncioTestCase):
     """Style Bible deterministic analyzer, context_hash cache hit/invalidation & private cloud gate."""
 
+    def test_title_drives_scene_before_sample_and_author_is_not_a_character(self):
+        bible = analyze_book_style_deterministic(
+            title="Người gác hải đăng đảo xa",
+            author="Bà Hoa",
+            min_grade=3,
+            max_grade=5,
+            sample_texts=["Ngày xưa có một khu vườn với rất nhiều cây."],
+        )
+        self.assertIn("Phiêu lưu", bible.genre)
+        self.assertIn("hải đăng", bible.settings[0].lower())
+        self.assertNotIn("Bà", [c.name for c in bible.characters])
+
+    def test_style_requires_whole_words_and_uses_samples_when_title_is_abstract(self):
+        neutral = analyze_book_style_deterministic(
+            title="Trong cánh cửa", author="Hoa", min_grade=1, max_grade=2,
+        )
+        self.assertNotIn("loài vật", neutral.genre)
+        self.assertNotIn("vườn", neutral.settings[0])
+        inferred = analyze_book_style_deterministic(
+            title="Điều kỳ diệu", author=None, min_grade=1, max_grade=2,
+            sample_texts=["Mèo con chơi trong khu vườn."],
+        )
+        self.assertIn("vườn", inferred.settings[0])
+        self.assertIn("Mèo con", [c.name for c in inferred.characters])
+
+    def test_covers_follow_the_title_across_saved_copies(self):
+        book = InMemoryBookAssetsStore().books[CATALOG_BOOK_ID]
+        for title, motif in (
+            ("Chú Mèo Mun Đi Học", "school-cat"),
+            ("Khu Vườn Nhỏ Của Bé Na", "garden"),
+            ("Chiếc Đèn Lồng Ánh Sao", "lantern"),
+            ("Hành trình của giọt sương mai", "dew"),
+            ("Người gác hải đăng đảo xa", "lighthouse"),
+            ("Dế Mèn Phiêu Lưu Ký", "cricket"),
+            ("Câu chuyện của Thỏ và Rùa", "race"),
+            ("Meo", "cat"),
+            ("Chu cho nho", "dog"),
+            ("Truyen co tich cho be", "fairy"),
+            ("Voi", "elephant"),
+            ("Cá voi nhỏ", "whale"),
+            ("Vũ trụ trong mắt em", "space"),
+        ):
+            with self.subTest(title=title):
+                book.Title = title
+                cover = build_metadata_cover_fallback(book)
+                self.assertEqual(cover.motif, motif)
+                book.Id = uuid4()
+                self.assertEqual(cover, build_metadata_cover_fallback(book))
+
     def test_deterministic_vietnamese_style_bible_extracts_all_required_fields(self):
         bible = analyze_book_style_deterministic(
             title="Cây khế và chú chim phượng hoàng",
@@ -979,7 +1029,10 @@ class BookAssetsHttpApiAndSecurityTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(quota_res.cover)
 
             # 4) On Catalog Book, real provider returns valid PNG -> AI_GENERATED APPROVED cover
+            prompts = []
+
             async def transport_ok(_prov: ImageProviderAvailability, _prompt: str):
+                prompts.append(_prompt)
                 return 200, _make_image_bytes("PNG", (768, 1024), color=(110, 190, 220))
 
             svc_ok = BookCoverService(self.db, image_transport=transport_ok)
@@ -991,6 +1044,14 @@ class BookAssetsHttpApiAndSecurityTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(ok_res.cover)
             self.assertEqual(ok_res.cover.source_type, "AI_GENERATED")  # type: ignore[union-attr]
             self.assertEqual(ok_res.provider_name, "cloudflare_workers_ai")
+            self.assertEqual(len(prompts), 1)
+            self.assertIn("kitten", prompts[0][:180].lower())
+            self.assertIn("garden", prompts[0][:180].lower())
+            self.assertIn("Nắng sớm", prompts[0][:240])
+            self.assertIn("3:4", prompts[0])
+            self.assertIn("NO text", prompts[0])
+            self.assertNotIn("Nguyễn Nhật Ánh", prompts[0])
+            self.assertNotIn(self.store.book_samples[CATALOG_BOOK_ID][0], prompts[0])
 
     async def test_page_illustration_extract_moderation_and_flow_isolation(self):
         page_png, word_bboxes, canonical_text = _make_storybook_page_png()
@@ -1073,6 +1134,37 @@ class BookAssetsHttpApiAndSecurityTests(unittest.IsolatedAsyncioTestCase):
                 body["metadata_fallback"]["palette_id"],
                 build_metadata_cover_fallback(self.store.books[CATALOG_BOOK_ID]).palette_id,
             )
+
+    async def test_legacy_seed_art_uses_live_illustrations_but_an_upload_always_wins(self):
+        from app.services.children_books_catalog import CHILDREN_BOOKS_PACK
+
+        spec = CHILDREN_BOOKS_PACK[0]
+        book_id = spec.deterministic_book_id
+        seed = BookPresentationAsset(
+            Id=spec.deterministic_cover_asset_id, BookId=book_id, AssetRole="COVER",
+            SourceType="USER_UPLOAD", ModerationStatus="APPROVED", IsActive=True,
+            AssetVersion=1, MetadataJson={"pack_slug": spec.slug, "grade": spec.grade},
+        )
+        self.store.assets[seed.Id] = seed
+        svc = BookCoverService(self.db)
+        self.db.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: [seed]))
+        self.assertEqual(await _resolve_cover_map(self.db, [book_id], require_begin_nested=False), {})
+        self.assertEqual(await svc._resolve_effective_cover(book_id), (None, "METADATA_RENDER", False))
+        self.assertFalse(await svc.repo.has_active_user_uploaded_cover(book_id))
+        self.assertTrue(seed.IsActive)
+
+        # An uploaded image cannot become a default by copying the metadata.
+        upload = BookPresentationAsset(
+            Id=uuid4(), BookId=book_id, AssetRole="COVER", SourceType="USER_UPLOAD",
+            ModerationStatus="APPROVED", IsActive=True, AssetVersion=2,
+            MetadataJson=dict(seed.MetadataJson),
+        )
+        self.store.assets[upload.Id] = upload
+        self.db.scalars = AsyncMock(return_value=SimpleNamespace(all=lambda: [seed, upload]))
+        self.assertTrue(await svc.repo.has_active_user_uploaded_cover(book_id))
+        self.assertEqual(await svc._resolve_effective_cover(book_id), (upload, "USER_UPLOAD", False))
+        result = await _resolve_cover_map(self.db, [book_id], require_begin_nested=False)
+        self.assertEqual(result[book_id], (f"/studio/assets/{upload.Id}/media", "USER_UPLOAD"))
 
     async def test_cover_priority_order_user_upload_over_ai_generated_over_metadata_render(self):
         now = datetime.now(timezone.utc)

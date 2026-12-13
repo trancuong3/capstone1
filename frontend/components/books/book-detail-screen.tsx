@@ -16,6 +16,7 @@ import { BookCover } from "@/components/books/book-cover";
 import { BookPageThumbnail } from "@/components/books/book-page-thumbnail";
 import { BookContentReportDialog } from "@/components/books/book-content-report-dialog";
 import { OfflinePackAndQrPanel } from "@/components/books/offline-pack-and-qr-panel";
+import { PrintableBookQr } from "@/components/books/printable-book-qr";
 import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -54,7 +55,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const { formatPercent } = useI18n();
   const t = useTranslations("books");
   const tc = useTranslations("child");
-  const isMobile = useIsMobileViewport();
+  const mobileViewport = useIsMobileViewport();
+  // Printing from a phone switches matchMedia to the paper width. Keep the
+  // originating layout mounted until the dialog closes, including its focus.
+  const [qrLayout, setQrLayout] = useState<"mobile" | "desktop" | null>(null);
+  const isMobile = qrLayout === null ? mobileViewport : qrLayout === "mobile";
   const authRuntime = useAuthRuntime();
   const currentUserId = authRuntime.session?.user?.id ?? "";
   const bookService = useBookService();
@@ -411,6 +416,18 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           title: book.title.toLocaleLowerCase("vi"),
         });
 
+  const printableQr = (
+    <PrintableBookQr
+      book={book}
+      open={qrLayout !== null}
+      onOpenChange={(open) =>
+        setQrLayout(open ? (isMobile ? "mobile" : "desktop") : null)
+      }
+      pages={pages}
+      startPageId={selectedPage?.page_id ?? null}
+    />
+  );
+
   if (isMobile) {
     return (
       <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-3.5 pt-0 pb-28">
@@ -633,6 +650,10 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
         </div>
 
         <div className="rounded-card border border-border bg-white p-4 shadow-xs">
+          {printableQr}
+        </div>
+
+        <div className="rounded-card border border-border bg-white p-4 shadow-xs">
           {book.visibility_scope === "PARENT_PRIVATE" ? (
             <ButtonLink
               href={`/my-books/${encodeURIComponent(book.id)}`}
@@ -730,7 +751,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
 
       <div className="mx-auto flex w-full max-w-[1130px] flex-col gap-4 sm:flex-row sm:items-start sm:gap-12">
         <article className="flex w-full shrink-0 flex-col gap-3 rounded-card border border-border bg-white p-4 sm:w-[306px]">
-          <BookCover book={book} className="h-64 max-w-none p-4" />
+          <BookCover book={book} className="aspect-[3/4] h-auto max-w-none" />
           <p className="text-sm font-medium text-muted">
             {book.author ? (
               <span className="viread-learning-content" dir="ltr" lang="vi">
@@ -743,6 +764,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           <p className="text-sm font-semibold text-primary">
             {formatGradeRange(book, t)}
           </p>
+          <div className="border-t border-border pt-4">{printableQr}</div>
         </article>
 
         <div className="flex min-w-0 flex-1 flex-col gap-4">

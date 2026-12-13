@@ -1,7 +1,13 @@
+import json
+from pathlib import Path
 import unittest
+from unittest.mock import patch
+
+from PIL import Image
 
 from app.models.karaoke import KaraokeSongVersion, utcnow
 from app.schemas.karaoke import MelodyProfileRead
+from app.services.book_cover_direction import cover_scene, preview_catalog
 from app.services.book_illustration_service import (
     _build_default_ocr_check_fn,
     verify_illustration_text_free,
@@ -10,6 +16,7 @@ from app.services.children_books_catalog import (
     CHILDREN_BOOKS_PACK,
     _decode_webp_to_bgr,
     build_complete_book_bundle,
+    render_book_cover_webp,
 )
 from app.services.karaoke_children_catalog import (
     ALL_CHILDREN_KARAOKE_SONGS,
@@ -24,6 +31,37 @@ from app.services.word_box_geometry import has_verified_geometry
 
 
 class ChildrenBooksAndMusicSeedTests(unittest.TestCase):
+    def test_preview_catalog_and_artwork_match_image_worker_rules(self) -> None:
+        frontend = Path(__file__).resolve().parents[1] / "frontend"
+        config = json.loads((frontend / "lib/books/cover-catalog.json").read_text(encoding="utf-8"))
+        self.assertEqual(config, preview_catalog(), "Run scripts/export_book_cover_catalog.py")
+        images = frontend / "public/images/book-covers"
+        self.assertEqual(set(config["palettes"]), {p.stem for p in images.glob("*.webp")})
+        for name in config["palettes"]:
+            with self.subTest(scene=name):
+                path = images / f"{name}.webp"
+                self.assertLessEqual(path.stat().st_size, 100 * 1024)
+                with Image.open(path) as art:
+                    self.assertEqual(art.width * 4, art.height * 3)
+                    self.assertEqual(art.format, "WEBP")
+                    art.verify()
+        for title, scene in (
+            ("Thánh Gióng", "giong"), ("Sọ Dừa", "coconut"), ("Sự tích dưa hấu", "watermelon"),
+            ("Chú Cuội", "cuoi"), ("Ba chú heo con", "piglets"), ("Cậu bé chăn cừu", "sheep"),
+            ("Rùa và Thỏ", "race"), ("Hai chú mèo đến trường", "school-cat"),
+            ("Thơ cho bé", "poetry"), ("Cung em di hoc voi ban", "school"),
+        ):
+            self.assertEqual(cover_scene(title)[0], scene, title)
+
+    def test_seed_uses_illustrated_three_by_four_covers_in_the_full_checkout(self) -> None:
+        with patch("app.services.children_books_catalog._paint_soft_storybook_scene", side_effect=AssertionError):
+            for spec in CHILDREN_BOOKS_PACK:
+                data, width, height, digest = render_book_cover_webp(spec)
+                self.assertEqual(width * 4, height * 3)
+                self.assertLessEqual(len(data), 300 * 1024)
+                self.assertEqual(len(digest), 64)
+                self.assertEqual(data[8:12], b"WEBP")
+
     def test_grade_1_to_5_books_have_one_book_per_grade_and_three_pages_each(self) -> None:
         self.assertEqual(len(CHILDREN_BOOKS_PACK), 5)
         self.assertEqual([b.grade for b in CHILDREN_BOOKS_PACK], [1, 2, 3, 4, 5])

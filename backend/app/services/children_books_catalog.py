@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from app.services.book_cover_direction import COVER_COLORS, cover_palette, cover_scene
 from app.services.book_cover_service import (
     _encode_optimized_webp,
     validate_and_process_cover_image,
@@ -561,75 +562,44 @@ def _wrap_tokens_to_lines(
 
 
 def render_book_cover_webp(spec: ChildrenBookSpec) -> tuple[bytes, int, int, str]:
-    """Render a 900x1200 3:4 Vietnamese storybook cover and process via `validate_and_process_cover_image`."""
+    """Typeset the print/export cover over the same art used by the live library."""
     w, h = 900, 1200
-    base = _paint_soft_storybook_scene(w, h, palette=spec.palette, motif=spec.cover_motif)
+    scene, _ = cover_scene(spec.title)
+    art = Path(__file__).resolve().parents[3] / "frontend" / "public" / "images" / "book-covers" / f"{scene}.webp"
+    if art.is_file():
+        with Image.open(art) as image:
+            base = image.convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
+    else:
+        # Standalone backend installations can still export the offline pack.
+        base = _paint_soft_storybook_scene(w, h, palette=spec.palette, motif=spec.cover_motif)
+
+    paper, ink, _ = COVER_COLORS[cover_palette(scene)]
+    # Clear space for Vietnamese diacritics without obscuring the main character.
+    wash = Image.linear_gradient("L").resize((w, h // 3)).point(lambda value: int(225 - value * .88))
+    base.paste(paper, (0, 0, w, h // 3), wash)
+    shade = Image.linear_gradient("L").resize((w, h // 6)).point(lambda value: int(value * .68))
+    base.paste("#101927", (0, h - h // 6, w, h), shade)
     draw = ImageDraw.Draw(base)
-    reg_path, bold_path = _resolve_vietnamese_font_paths()
-    badge_font = _load_font(bold_path, 34)
-    title_font = _load_font(bold_path, 58)
-    author_font = _load_font(reg_path, 28)
+    _, bold = _resolve_vietnamese_font_paths()
+    words = spec.title.split()
+    # Keep both lines balanced and size to the longer line, not just a character count.
+    def balance(split: int) -> int:
+        return abs(len(" ".join(words[:split])) - len(" ".join(words[split:])))
 
-    bg, mid, accent = spec.palette
-
-    # Clean cream title card at top
-    card_margin = 64
-    draw.rounded_rectangle(
-        (card_margin, 72, w - card_margin, 430),
-        radius=36,
-        fill=(255, 253, 248),
-        outline=mid,
-        width=6,
-    )
-    # Grade pill badge
-    pill_w, pill_h = 210, 58
-    px0 = (w - pill_w) // 2
-    draw.rounded_rectangle(
-        (px0, 100, px0 + pill_w, 100 + pill_h),
-        radius=29,
-        fill=accent,
-    )
-    grade_text = f"LỚP {spec.grade}"
-    gb = draw.textbbox((0, 0), grade_text, font=badge_font)
-    draw.text(
-        ((w - (gb[2] - gb[0])) // 2, 100 + (pill_h - (gb[3] - gb[1])) // 2 - 4),
-        grade_text,
-        fill=(255, 255, 255),
-        font=badge_font,
-    )
-
-    # Wrapped Book Title
-    title_lines = _wrap_tokens_to_lines(
-        draw, spec.title.split(), title_font, w - card_margin * 2 - 64
-    )
-    ty = 188
-    for ln in title_lines[:3]:
-        line_str = " ".join(ln)
-        tb = draw.textbbox((0, 0), line_str, font=title_font)
+    split = min(range(1, len(words)), key=balance, default=len(words))
+    lines = [" ".join(part) for part in (words[:split], words[split:]) if part]
+    for size in range(94, 29, -2):
+        title_font = _load_font(bold, size)
+        if all(draw.textlength(line, font=title_font) <= w * .88 for line in lines):
+            break
+    for index, line in enumerate(lines):
         draw.text(
-            ((w - (tb[2] - tb[0])) // 2, ty),
-            line_str,
-            fill=accent,
-            font=title_font,
+            (w // 2, 96 + index * int(size * 1.16)), line, anchor="mm",
+            fill=ink, font=title_font, stroke_width=2, stroke_fill=paper,
         )
-        ty += 72
-
-    # Bottom author ribbon
-    draw.rounded_rectangle(
-        (140, h - 126, w - 140, h - 58),
-        radius=24,
-        fill=(255, 253, 248),
-        outline=mid,
-        width=3,
-    )
-    author_label = "Tủ sách Thiếu nhi ViRead · 3 trang"
-    ab = draw.textbbox((0, 0), author_label, font=author_font)
-    draw.text(
-        ((w - (ab[2] - ab[0])) // 2, h - 110),
-        author_label,
-        fill=accent,
-        font=author_font,
-    )
+    imprint = _load_font(bold, 38)
+    draw.text((58, h - 62), "ViRead", anchor="lm", fill="white", font=imprint)
+    draw.text((w - 58, h - 62), f"Lớp {spec.grade}", anchor="rm", fill="white", font=imprint)
 
     png_buf = BytesIO()
     base.save(png_buf, format="PNG")

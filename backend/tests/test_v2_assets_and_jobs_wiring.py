@@ -498,7 +498,9 @@ class BookAssetsV2WiringAndTextFreeGateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.store.assets), 0)
                 gen_mock.assert_awaited_once()
                 req_arg = gen_mock.await_args.args[0]
-                self.assertEqual((req_arg.width, req_arg.height, req_arg.steps), (512, 768, 4))
+                self.assertEqual((req_arg.width, req_arg.height, req_arg.steps), (576, 768, 4))
+                self.assertEqual(req_arg.width * 4, req_arg.height * 3)
+                self.assertIn("kitten", req_arg.prompt[:180].lower())
                 self.assertEqual(scheduler.get_status()["total_completed"], 1)
 
             # 2) Clean visual cover + OCR callback reporting text overlap -> ALSO REJECTED!
@@ -1183,12 +1185,15 @@ class LocalImageGenSidecarContractTests(unittest.TestCase):
             content = py_file.read_text(encoding="utf-8", errors="ignore")
             self.assertNotIn("local_image_gen_worker", content, str(py_file))
 
-        # Verify PowerShell launcher pins HF_HOME / TMP / TEMP strictly to Drive F:
+        # The launcher supports a runtime override and a workspace-relative
+        # default. In both cases the model and temp files belong under it.
         start_text = start_ps1.read_text(encoding="utf-8")
-        self.assertIn(r"F:\c1\tools\image-gen-runtime", start_text)
-        self.assertIn("HF_HOME", start_text)
-        self.assertIn('"TMP"', start_text)
-        self.assertIn('"TEMP"', start_text)
+        self.assertIn("$env:VIREAD_IMAGE_GEN_RUNTIME_DIR", start_text)
+        self.assertIn(r'Join-Path $workspaceParent "tools\image-gen-runtime"', start_text)
+        self.assertIn('$hfCacheDir = Join-Path $RuntimeDir "hf-cache"', start_text)
+        self.assertIn('$tmpDir = Join-Path $RuntimeDir "tmp"', start_text)
+        for key, directory in (("HF_HOME", "$hfCacheDir"), ("TMP", "$tmpDir"), ("TEMP", "$tmpDir")):
+            self.assertIn(f'SetEnvironmentVariable("{key}", {directory}, "Process")', start_text)
         self.assertIn("DATABASE_URL", start_text)
 
         # Load sidecar module in isolation and test FastAPI contract with a CPU-only fake runtime
@@ -1198,7 +1203,7 @@ class LocalImageGenSidecarContractTests(unittest.TestCase):
         sys.modules[spec.name] = mod
         spec.loader.exec_module(mod)
 
-        clean_png = _make_image_bytes("PNG", (512, 768))
+        clean_png = _make_image_bytes("PNG", (576, 768))
 
         class _FakeRuntime:
             model_id = "Lykon/dreamshaper-8+latent-consistency/lcm-lora-sdv1-5"
@@ -1232,7 +1237,7 @@ class LocalImageGenSidecarContractTests(unittest.TestCase):
             json={
                 "prompt": "Warm watercolor Vietnamese village garden",
                 "negative_prompt": "text, watermark",
-                "width": 512,
+                "width": 576,
                 "height": 768,
                 "steps": 4,
                 "seed": 42,
@@ -1242,7 +1247,7 @@ class LocalImageGenSidecarContractTests(unittest.TestCase):
         g_body = gen_json.json()
         self.assertEqual(base64.b64decode(g_body["image_base64"]), clean_png)
         self.assertEqual(g_body["mime_type"], "image/png")
-        self.assertEqual((g_body["width"], g_body["height"]), (512, 768))
+        self.assertEqual((g_body["width"], g_body["height"]), (576, 768))
 
         # Unsafe prompt rejected fail-closed with 422
         unsafe = client.post("/generate", json={"prompt": "blood and gore scene"})

@@ -206,6 +206,7 @@
     "createFormTitle": "新建私人图书信息",
     "titleLabel": "书名 *",
     "titlePlaceholder": "例如：安安喜欢的童话故事",
+    "coverPreview": "ViRead 会根据书名选择插画。修改书名即可预览新封面。",
     "authorLabel": "作者（可选）",
     "authorPlaceholder": "例如：安安的家庭",
     "minGradeLabel": "适合从年级",
@@ -596,8 +597,8 @@
     "phonicsScore": "拼读适读度 {score}%"
   },
   "offlinePack": {
-    "heading": "离线阅读包与可打印二维码卡",
-    "description": "将已核验页面保存到本设备以便无网共读，或打印二维码书签夹入纸质书中。",
+    "heading": "离线阅读",
+    "description": "将本书保存在此设备上，断网时也能阅读。",
     "readyBadge": "已保存（{count}页）",
     "downloadButton": "下载离线阅读包",
     "openOfflineReader": "立即离线阅读",
@@ -619,10 +620,19 @@
     "finishAndQueueSync": "完成并排队同步"
   },
   "qrCard": {
-    "openButton": "打印二维码卡",
-    "modalTitle": "ViRead 可打印二维码阅读卡",
+    "openButton": "制作二维码书签",
+    "modalTitle": "预览二维码书签",
     "eyebrow": "纸质书二维码书签",
-    "scanInstruction": "使用手机相机扫描此二维码，即可在 ViRead 中直接打开本书。",
-    "printButton": "打印二维码卡"
+    "description": "将打印好的书签夹在书里。扫码即可在 ViRead 打开本书或预选起始页。",
+    "destination": "扫码后打开哪里？",
+    "wholeBook": "整本书",
+    "bookOnlyInstruction": "用手机相机扫码，在 ViRead 中查看图书详情。如有提示，请登录并选择孩子的档案。",
+    "scanInstruction": "用手机相机扫码。如有提示，请登录并选择孩子的档案，然后点按“{action}”。",
+    "printHelp": "选择打印机或另存为 PDF。沿虚线剪下书签，夹到书中。",
+    "testLink": "测试链接",
+    "printButton": "打印或保存 PDF",
+    "localWarning": "此地址仅在当前设备上有效。打印前，请使用手机可以访问的网址打开 ViRead。",
+    "generationError": "无法生成二维码。请选择整本书或重新打开本书。",
+    "printError": "无法打开打印对话框。请尝试使用浏览器菜单中的打印功能。"
   }
 }
