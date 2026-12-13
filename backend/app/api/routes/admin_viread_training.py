@@ -147,6 +147,20 @@ async def get_viread_training_overview(
     return await VireadOcrTrainingService(db).overview(actor_id)
 
 
+@router.post("/admin/viread-training/flow1/trigger")
+async def trigger_viread_flow1_training(
+    dataset_version_id: UUID,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """Queue only the requested external + TRDG version, using the usual scheduling gates."""
+    await VireadOcrTrainingService(db)._admin(actor_id)
+    await db.rollback()
+    from app.jobs.viread_ocr_training_auto_worker import trigger_flow1_schedule_once
+
+    return await trigger_flow1_schedule_once(actor_id=actor_id, dataset_version_id=dataset_version_id)
+
+
 @router.post("/admin/viread-training/flow2/trigger")
 async def trigger_viread_flow2_training(
     actor_id: UUID = Depends(get_current_parent_id),
@@ -154,6 +168,7 @@ async def trigger_viread_flow2_training(
 ):
     """Trigger Flow 2 snapshot materialization and enqueue a Colab training job immediately."""
     await VireadOcrTrainingService(db)._admin(actor_id)
+    await db.rollback()
     from app.jobs.viread_ocr_training_auto_worker import trigger_flow2_schedule_once
 
     return await trigger_flow2_schedule_once(actor_id=actor_id)
@@ -950,13 +965,25 @@ async def claim_viread_colab_training_job(
               "locked_sha": job["locked_test_manifest_sha256"]})
         locked_row = locked.mappings().first()
     dataset = await db.execute(text("""
-        SELECT source_flow, version_sha256, sample_count, is_locked_test, manifest_storage_path
+        SELECT source_flow, version_sha256, sample_count, is_locked_test, manifest_storage_path,
+               COALESCE(to_jsonb(viread_ocr_dataset_versions)->>'dataset_status', 'ACTIVE') AS dataset_status
         FROM public.viread_ocr_dataset_versions WHERE id=:id
     """), {"id": job["dataset_version_id"]})
     dataset_row = dataset.mappings().first()
     if not dataset_row or dataset_row["version_sha256"] != job["manifest_sha256"] or dataset_row["is_locked_test"]:
         await db.rollback()
         raise HTTPException(status_code=409, detail="Training dataset is missing or its registered hash changed")
+    if str(dataset_row.get("dataset_status") or "ACTIVE").upper() != "ACTIVE":
+        # A fallback or expired lease may outlive the consent that created it.
+        # Retire it so the next claim can reach other eligible jobs.
+        await db.execute(text("""
+            UPDATE public.viread_ocr_training_jobs
+            SET status='FAILED', worker_id=NULL, lease_expires_at=NULL,
+                last_error_code='DATASET_CONSENT_REVOKED', updated_at=now()
+            WHERE id=:id AND worker_id=:worker_id AND status='COLAB_RUNNING'
+        """), {"id": job["id"], "worker_id": payload.worker_id})
+        await db.commit()
+        raise HTTPException(status_code=409, detail="DATASET_CONSENT_REVOKED")
     service = VireadOcrTrainingService(db)
     if not job["created_by"]:
         await db.rollback()
@@ -1155,8 +1182,10 @@ async def stream_viread_colab_job_artifact(
     job = await service.repo.one("""
         SELECT id, target, status, worker_id, lease_expires_at,
                dataset_version_id, locked_test_version_id,
-               parent_checkpoint_sha256, run_id
-        FROM public.viread_ocr_training_jobs
+               parent_checkpoint_sha256, run_id,
+               (SELECT COALESCE(to_jsonb(dv)->>'dataset_status', 'ACTIVE')
+                  FROM public.viread_ocr_dataset_versions dv WHERE dv.id=j.dataset_version_id) AS dataset_status
+        FROM public.viread_ocr_training_jobs j
         WHERE id = :id
     """, {"id": job_id})
     if (
@@ -1169,6 +1198,9 @@ async def stream_viread_colab_job_artifact(
     ):
         await db.rollback()
         raise HTTPException(status_code=409, detail="Training job lease is no longer active for artifact streaming")
+    if job.get("dataset_status", "ACTIVE") != "ACTIVE":
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="DATASET_CONSENT_REVOKED")
 
     authorized = await service.repo.one("""
         SELECT (
@@ -1284,9 +1316,10 @@ async def create_viread_colab_job_run(
     await service._admin(UUID(str(job["created_by"])))
     if (payload.profile != job["profile"] or payload.dataset_version_id != job["dataset_version_id"]
             or payload.manifest_sha256 != job["manifest_sha256"]
+            or payload.config_sha256 != job["config_sha256"]
             or payload.parent_checkpoint_sha256 != job["parent_checkpoint_sha256"]):
         await db.rollback()
-        raise HTTPException(status_code=422, detail="Run lineage does not match its claimed Flow 2 job")
+        raise HTTPException(status_code=422, detail="Run lineage does not match its claimed training job")
     if job["run_id"]:
         run = await service.repo.one("""
             SELECT id AS run_id, status, profile, parent_checkpoint_sha256,
@@ -1301,7 +1334,8 @@ async def create_viread_colab_job_run(
             raise HTTPException(status_code=409, detail="Existing job run has different training lineage")
         await db.commit()
         return run
-    created = await service.create_run(UUID(str(job["created_by"])), payload)
+    # Keep the lease row locked until the new run and its job link commit together.
+    created = await service.create_run(UUID(str(job["created_by"])), payload, commit=False)
     await db.execute(text("""
         UPDATE public.viread_ocr_training_jobs SET run_id=:run_id,
             progress='{"stage":"candidate_upload"}'::jsonb, updated_at=now()

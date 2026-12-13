@@ -1024,6 +1024,9 @@ class ColabWorkerTests(unittest.TestCase):
 
             # LocalDriveJobStateStore continues to sync before upload and before benchmark
             from .colab_state_store import LocalDriveJobStateStore
+            # The completed remote job cleaned its per-run weights. Restore this
+            # fixture for the independent local case so it never contacts vocr.vn.
+            orig_file.write_bytes(b"orig")
             events.clear()
             sync_calls[0] = 0
             local_worker = ColabWorker("https://viread.example", "t" * 48, temp_dir, drive_root=Path(temp_dir) / "drive")
@@ -1036,6 +1039,7 @@ class ColabWorkerTests(unittest.TestCase):
                 with (
                     patch.object(LocalDriveJobStateStore, "restore", return_value={}),
                     patch.object(LocalDriveJobStateStore, "sync", local_sync),
+                    patch.object(local_worker, "download") as original_download,
                     patch.object(local_worker, "assert_runtime_capacity", return_value={"device": "Tesla T4"}),
                     patch.object(local_worker, "heartbeat_loop"),
                     patch.object(local_worker, "dataset", side_effect=fake_dataset),
@@ -1055,6 +1059,7 @@ class ColabWorkerTests(unittest.TestCase):
                     ),
                 ):
                     local_worker.process_job(job)
+                original_download.assert_not_called()
                 self.assertEqual(
                     events,
                     [

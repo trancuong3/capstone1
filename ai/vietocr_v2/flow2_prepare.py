@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -45,19 +46,27 @@ def match_external_annotations(
     target = Path(output_dir)
     target.mkdir(parents=True, exist_ok=True)
     grouped: dict[str, list[dict[str, Any]]] = {}
+    seen_ids: set[str] = set()
     for annotation in annotations:
-        image = str(annotation.get("image", "")).strip()
-        if not image or not annotation.get("annotation_id") or not annotation.get("group_id"):
+        image = str(annotation.get("image") or "").strip()
+        annotation_id = str(annotation.get("annotation_id", "")).strip() if annotation.get("annotation_id") is not None else ""
+        group_id = str(annotation.get("group_id", "")).strip() if annotation.get("group_id") is not None else ""
+        if not image or not annotation_id or not group_id:
             raise ValueError("each external annotation needs image, annotation_id, and group_id")
+        if annotation_id in seen_ids:
+            raise ValueError("external annotations require unique annotation IDs")
+        seen_ids.add(annotation_id)
         if not annotation.get("verified") is True:
             raise ValueError("external ground truth must be explicitly human-verified")
         bbox = annotation.get("bbox")
         if not isinstance(bbox, list) or len(bbox) != 4:
             raise ValueError("external line annotations require an explicit [x1,y1,x2,y2] box")
-        label = unicodedata.normalize("NFC", str(annotation.get("label", "")).strip())
-        if not label:
-            raise ValueError("external annotation label is blank")
-        grouped.setdefault(image, []).append({**annotation, "bbox": [float(v) for v in bbox], "label": label})
+        label = annotation.get("label")
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("external annotation label must be non-blank text")
+        label = unicodedata.normalize("NFC", label.strip())
+        grouped.setdefault(image, []).append({**annotation, "annotation_id": annotation_id, "group_id": group_id,
+                                              "bbox": [float(v) for v in bbox], "label": label})
 
     rows: list[DatasetRow] = []
     review: list[dict[str, Any]] = []
@@ -106,7 +115,10 @@ def match_external_annotations(
                                    "reason": "invalid_dbnet_crop"})
                     continue
                 crop = page.crop(crop_box)
-                crop_path = target / "flow1_external" / annotation["annotation_id"] / "line.png"
+                # Source IDs may contain slashes, colons or case-only differences on Windows.
+                # Keep the original identifier in the manifest and use a stable folder per ID.
+                crop_key = hashlib.sha256(annotation["annotation_id"].encode("utf-8")).hexdigest()
+                crop_path = target / "flow1_external" / crop_key / "line.png"
                 crop_path.parent.mkdir(parents=True, exist_ok=True)
                 crop.save(crop_path, format="PNG")
                 relative = crop_path.resolve().as_posix()
@@ -129,8 +141,10 @@ def _load_dbnet_detector() -> Callable[[str], list[Any]]:
 
     def detect(path: str) -> list[Any]:
         import cv2
+        import numpy as np
 
-        image = cv2.imread(path)
+        encoded = np.frombuffer(Path(path).read_bytes(), dtype=np.uint8)
+        image = cv2.imdecode(encoded, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION) if encoded.size else None
         if image is None:
             raise ValueError(f"could not read image: {path}")
         boxes, _ = engine.text_detector(image)

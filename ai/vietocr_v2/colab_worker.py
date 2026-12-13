@@ -9,6 +9,7 @@ polling entrypoint is retained for explicitly managed runtimes only.
 import concurrent.futures
 import gc
 import hashlib
+import io
 import json
 import logging
 import os
@@ -24,9 +25,12 @@ from typing import Any, Callable
 import requests
 from requests.adapters import HTTPAdapter
 
-from .artifact_store import assemble_shards, shard_file
+from .artifact_store import assemble_shards
 from .colab_state_store import LocalDriveJobStateStore, RemoteBackendJobStateStore
-from .contracts import DatasetRow, ORIGINAL_CHECKPOINT_SHA256, canonical_sha256, sha256_file, write_jsonl
+from .contracts import (
+    ORIGINAL_CHECKPOINT_SHA256, canonical_sha256, sha256_file, training_row_from_sample,
+    verified_external_annotations, write_jsonl,
+)
 
 logger = logging.getLogger("viread.vietocr.colab_worker")
 API_PREFIX = "/books/admin/viread-training/worker"
@@ -469,22 +473,42 @@ class ColabWorker:
             except Exception as exc:  # never log a request URL or secret-bearing headers
                 logger.warning("Colab heartbeat unavailable (%s)", type(exc).__name__)
 
-    def dataset(self, job_id: str, *, locked_test: bool = False) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    def _dataset_page(self, job_id: str, locked_test: bool, offset: int) -> dict[str, Any]:
         endpoint = "locked-test" if locked_test else "dataset"
+        return self.call("GET", f"{API_PREFIX}/jobs/{job_id}/{endpoint}", params={
+            "worker_id": self.worker_id, "limit": 200, "offset": offset,
+        })
+
+    @staticmethod
+    def _check_dataset_version(expected: dict[str, Any], current: dict[str, Any] | None) -> None:
+        if current is None or any(
+            current.get(key) != expected.get(key) for key in ("id", "version_sha256", "sample_count")
+        ):
+            raise ValueError("DATASET_CHANGED_DURING_PAGINATION")
+
+    def dataset(self, job_id: str, *, locked_test: bool = False) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         items: list[dict[str, Any]] = []
         offset = 0
         dataset = None
         while True:
-            page = self.call("GET", f"{API_PREFIX}/jobs/{job_id}/{endpoint}", params={
-                "worker_id": self.worker_id, "limit": 200, "offset": offset,
-            })
-            if page.get("dataset") is None:
+            page = self._dataset_page(job_id, locked_test, offset)
+            current = page.get("dataset")
+            if dataset is not None:
+                self._check_dataset_version(dataset, current)
+            if current is None:
                 return None, []
-            dataset = page["dataset"]
-            items.extend(page.get("items", []))
+            dataset = current
+            batch = page.get("items", [])
+            # Retain the original offset even when holdout and packed samples are
+            # filtered out later. Expired URLs only require re-signing this page.
+            items.extend({**item, "_page_offset": offset} for item in batch)
             next_offset = page.get("next_offset")
             if next_offset is None:
+                if dataset.get("sample_count") is not None and len(items) != int(dataset["sample_count"]):
+                    raise ValueError("DATASET_SAMPLE_COUNT_MISMATCH")
                 break
+            if not batch or int(next_offset) != len(items):
+                raise ValueError("DATASET_INVALID_NEXT_OFFSET")
             offset = int(next_offset)
         return dataset, items
 
@@ -656,6 +680,11 @@ class ColabWorker:
             dataset["version_sha256"],
             local_drive_candidates=manifest_candidates,
         )
+        if not locked_test:
+            # The full signed snapshot includes holdout for Flow 1 volume checks.
+            # Only fetch and materialize the two splits used by the trainer.
+            items = [item for item in items if item["split"] != "holdout"]
+            annotations = verified_external_annotations(json.loads(receipt_path.read_bytes()))
         image_root = run_dir / f"{prefix}-images"
         workers = max(1, int(self.artifact_download_workers))
         raw_pack_shards = dataset.get("pack_shards")
@@ -767,12 +796,17 @@ class ColabWorker:
         completed_count = [0]
         refresh_lock = threading.Lock()
         refreshed_urls: dict[tuple[str, str], str] = {}
-        refresh_generation = [0]
+        refresh_generation: dict[int, int] = {}
 
-        def _refresh_image_urls(observed_gen: int, item_sample_id: str, item_sha: str) -> str | None:
+        def _refresh_image_urls(page_offset: int, observed_gen: int, item_sample_id: str, item_sha: str) -> str | None:
             with refresh_lock:
-                if refresh_generation[0] == observed_gen:
-                    _, fresh_items = self.dataset(job_id, locked_test=locked_test)
+                if refresh_generation.get(page_offset, 0) == observed_gen:
+                    if page_offset < 0:
+                        fresh_dataset, fresh_items = self.dataset(job_id, locked_test=locked_test)
+                    else:
+                        page = self._dataset_page(job_id, locked_test, page_offset)
+                        fresh_dataset, fresh_items = page.get("dataset"), page.get("items", [])
+                    self._check_dataset_version(dataset, fresh_dataset)
                     for fresh in fresh_items:
                         fresh_url = fresh.get("image_url")
                         if not fresh_url:
@@ -780,8 +814,8 @@ class ColabWorker:
                         f_sha = str(fresh.get("image_sha256") or "")
                         f_sid = str(fresh.get("sample_id") or "")
                         refreshed_urls[(f_sid, f_sha)] = str(fresh_url)
-                        refreshed_urls.setdefault(("", f_sha), str(fresh_url))
-                    refresh_generation[0] += 1
+                        refreshed_urls[("", f_sha)] = str(fresh_url)
+                    refresh_generation[page_offset] = observed_gen + 1
                 return refreshed_urls.get((item_sample_id, item_sha)) or refreshed_urls.get(("", item_sha))
 
         def _download_item(item: dict[str, Any]) -> None:
@@ -797,8 +831,9 @@ class ColabWorker:
             item_sample_id = str(item.get("sample_id") or "")
             item_sha = str(item.get("image_sha256") or "")
             current_url = item.get("image_url")
+            page_offset = int(item.get("_page_offset", -1))
             with refresh_lock:
-                observed_gen = refresh_generation[0]
+                observed_gen = refresh_generation.get(page_offset, 0)
                 cached_fresh = refreshed_urls.get((item_sample_id, item_sha)) or refreshed_urls.get(("", item_sha))
                 if cached_fresh:
                     current_url = cached_fresh
@@ -815,9 +850,9 @@ class ColabWorker:
                     status_code = getattr(getattr(exc, "response", None), "status_code", None)
                     if status_code != 403 or refresh_cycle >= 2:
                         raise
-                    fresh_url = _refresh_image_urls(observed_gen, item_sample_id, item_sha)
+                    fresh_url = _refresh_image_urls(page_offset, observed_gen, item_sample_id, item_sha)
                     with refresh_lock:
-                        observed_gen = refresh_generation[0]
+                        observed_gen = refresh_generation.get(page_offset, 0)
                     if not fresh_url or fresh_url == current_url:
                         raise
                     current_url = fresh_url
@@ -845,12 +880,7 @@ class ColabWorker:
                              "group_id": item["group_id"], "reference": item["label"],
                              "image": image_path.as_posix(), "image_sha256": item["image_sha256"]})
             else:
-                rows.append(DatasetRow(
-                    image=image_path.as_posix(), label=item["label"], group_id=item["group_id"],
-                    source_flow=item["source_flow"], split=item["split"],
-                    image_sha256=item["image_sha256"], verified=item["source_flow"] == "FLOW1_VERIFIED",
-                    annotation_id=item.get("source_annotation_id") or item["sample_id"],
-                ))
+                rows.append(training_row_from_sample(item, image_path, annotations))
         manifest_path = run_dir / f"{prefix}.jsonl"
         if locked_test:
             # The sealed receipt remains the benchmark manifest. The JSONL is only a trace of fetched rows.
@@ -858,8 +888,8 @@ class ColabWorker:
             if not trace.exists():
                 trace.write_text(json.dumps(rows, ensure_ascii=False, sort_keys=True), encoding="utf-8")
             return receipt_path, receipt_path, image_root
-        if not manifest_path.exists():
-            write_jsonl(manifest_path, rows)
+        # Rebuild the local view on retry, including paths after a runtime change.
+        write_jsonl(manifest_path, rows)
         return manifest_path, receipt_path, image_root
 
     def materialize_parent(self, job: dict[str, Any], run_dir: Path) -> Path:
@@ -923,21 +953,19 @@ class ColabWorker:
         # Keep multipart bodies well below reverse-proxy request limits. The
         # storage API accepts larger objects, but Render may reject 40 MiB
         # multipart requests before FastAPI can read them.
-        chunks_root = run_dir / "upload-shards-8mib"
-        manifest_path = chunks_root / "shards.manifest.json"
-        if manifest_path.exists():
-            shard_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if shard_manifest["sha256"] != candidate["checkpoint_sha256"]:
-                raise ValueError("CACHED_CANDIDATE_SHARDS_MISMATCH")
-        else:
-            shard_manifest = shard_file(stable_candidate, chunks_root, chunk_bytes=8 * 1024 * 1024)
-        total_shards = len(shard_manifest["chunks"])
-        for chunk in shard_manifest["chunks"]:
-            with (chunks_root / chunk["name"]).open("rb") as stream:
-                self.call("POST", f"{API_PREFIX}/jobs/{job_id}/runs/{run_id}/chunks",
-                          data={"worker_id": self.worker_id, "chunk_index": str(chunk["index"])},
-                          files={"file": (chunk["name"], stream, "application/octet-stream")})
-            print(f"Uploaded candidate shard {int(chunk['index']) + 1}/{total_shards}", flush=True)
+        # Read directly from the verified checkpoint. A previous interruption
+        # may have left incomplete shard files with no committed manifest.
+        chunk_size = 8 * 1024 * 1024
+        total_shards = (stable_candidate.stat().st_size + chunk_size - 1) // chunk_size
+        with stable_candidate.open("rb") as source:
+            for index in range(total_shards):
+                block = source.read(chunk_size)
+                name = f"part-{index:04d}-{hashlib.sha256(block).hexdigest()[:12]}.bin"
+                with io.BytesIO(block) as stream:
+                    self.call("POST", f"{API_PREFIX}/jobs/{job_id}/runs/{run_id}/chunks",
+                              data={"worker_id": self.worker_id, "chunk_index": str(index)},
+                              files={"file": (name, stream, "application/octet-stream")})
+                print(f"Uploaded candidate shard {index + 1}/{total_shards}", flush=True)
         self.call("POST", f"{API_PREFIX}/jobs/{job_id}/runs/{run_id}/complete",
                   params={"worker_id": self.worker_id}, timeout=600, json={
                       "profile": candidate["profile"],

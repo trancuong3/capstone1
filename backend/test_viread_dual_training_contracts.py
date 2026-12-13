@@ -23,8 +23,10 @@ from app.api.routes import admin_viread_training
 from app.schemas.viread_ocr_training import (
     BenchmarkCreate,
     BenchmarkOutput,
+    DatasetImport,
     ModelDecisionRequest,
     TrainingWorkerFinish,
+    TrainingRunCreate,
 )
 from app.services.training_storage import StorageProvider, StoredArtifact
 from app.services.viread_ocr_training_service import (
@@ -43,6 +45,18 @@ from app.services.viread_ocr_training_service import (
 
 
 class VireadDualTrainingContracts(unittest.TestCase):
+    def test_benchmark_can_cover_every_sample_of_a_large_sealed_dataset(self):
+        # The worker sends one complete report. The service still checks exact IDs and groups.
+        limit = DatasetImport.model_json_schema()["properties"]["samples"]["maxItems"]
+        self.assertEqual(BenchmarkCreate.model_json_schema()["properties"]["outputs"]["maxItems"], limit)
+        outputs = [
+            {"sample_id": str(i), "group_id": f"book-{i % 40}", "original": "Bé", "candidate": "Bé"}
+            for i in range(10_001)
+        ]
+        report = BenchmarkCreate(run_id=uuid4(), locked_test_version_id=uuid4(),
+                                 locked_test_manifest_sha256="a" * 64, outputs=outputs)
+        self.assertEqual(len(report.outputs), 10_001)
+
     def test_public_profiles_keep_the_two_training_flows_disjoint(self):
         flow1 = TRAINING_PROFILES["FLOW1_EXTERNAL_TRDG"]
         flow2 = TRAINING_PROFILES["FLOW2_ADMIN_VERIFIED"]
@@ -287,6 +301,155 @@ class VireadDualTrainingContracts(unittest.TestCase):
         self.assertEqual(reg_gate["reason"], "non_regression_limit_exceeded")
         self.assertEqual(reg_gate["failing_checks"][0]["baseline"], "active")
         self.assertEqual(reg_gate["failing_checks"][0]["metric"], "cer")
+
+
+class TrainingDatasetHandoffTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stream_refuses_a_previously_signed_link_after_snapshot_archival(self):
+        from datetime import datetime, timedelta, timezone
+
+        job_id, worker_id = uuid4(), "worker-fixture"
+        service = MagicMock()
+        service.repo.one = AsyncMock(side_effect=[{
+            "id": job_id, "worker_id": worker_id, "lease_expires_at": datetime.now(timezone.utc) + timedelta(minutes=1),
+            "target": "COLAB", "status": "COLAB_RUNNING", "dataset_status": "ARCHIVED",
+            "dataset_version_id": uuid4(), "locked_test_version_id": None,
+            "parent_checkpoint_sha256": "a" * 64, "run_id": None,
+        }, AssertionError("must stop before resolving an archived reference")])
+        with (
+            patch.object(admin_viread_training, "VireadOcrTrainingService", return_value=service),
+            patch.object(admin_viread_training, "verify_worker_artifact_token",
+                         return_value=SimpleNamespace(reference="gdrive://drv_fixture_001")),
+        ):
+            with self.assertRaises(HTTPException) as exc:
+                await admin_viread_training.stream_viread_colab_job_artifact(
+                    job_id=job_id, worker_id=worker_id, token="test", db=AsyncMock(),
+                )
+        self.assertEqual(exc.exception.status_code, 409)
+        self.assertIn("DATASET_CONSENT_REVOKED", str(exc.exception.detail))
+        self.assertIn("dataset_status", service.repo.one.await_args.args[0])
+
+    async def test_worker_stops_pagination_if_snapshot_was_archived_after_claim(self):
+        service = VireadOcrTrainingService(MagicMock())
+        service._admin = AsyncMock()
+        service.repo = SimpleNamespace(
+            one=AsyncMock(return_value={"dataset_status": "ARCHIVED", "sample_count": 400}),
+            all=AsyncMock(side_effect=AssertionError("must not disclose archived samples")), rollback=AsyncMock(),
+        )
+        with self.assertRaises(HTTPException) as exc:
+            await service.dataset_samples(uuid4(), uuid4(), limit=200, offset=200, job_id=uuid4(), worker_id="test")
+        self.assertEqual(exc.exception.status_code, 409)
+        self.assertIn("DATASET_CONSENT_REVOKED", str(exc.exception.detail))
+        self.assertIn("dataset_status", service.repo.one.await_args.args[0])
+        service.repo.all.assert_not_awaited()
+
+    async def test_colab_registers_only_pinned_config_and_attaches_run_before_commit(self):
+        actor_id, dataset_id, job_id = uuid4(), uuid4(), uuid4()
+        payload = TrainingRunCreate(
+            profile="FLOW2_ADMIN_VERIFIED", dataset_version_id=dataset_id,
+            parent_checkpoint_sha256="a" * 64, config_sha256="b" * 64,
+            manifest_sha256="c" * 64, architecture_sha256="d" * 64, vocabulary_sha256="e" * 64,
+        )
+        job = {**payload.model_dump(), "created_by": actor_id, "run_id": None}
+        db = AsyncMock()
+        service = SimpleNamespace(_admin=AsyncMock(), create_run=AsyncMock(return_value={"run_id": uuid4()}))
+        with (
+            patch.object(admin_viread_training, "_leased_colab_job", AsyncMock(return_value=job)),
+            patch.object(admin_viread_training, "VireadOcrTrainingService", return_value=service),
+        ):
+            with self.assertRaises(HTTPException) as exc:
+                await admin_viread_training.create_viread_colab_job_run(
+                    job_id, "worker", payload.model_copy(update={"config_sha256": "f" * 64}), db=db,
+                )
+            self.assertEqual(exc.exception.status_code, 422)
+            service.create_run.assert_not_awaited()
+            db.commit.assert_not_awaited()
+            await admin_viread_training.create_viread_colab_job_run(job_id, "worker", payload, db=db)
+            service.create_run.assert_awaited_once_with(actor_id, payload, commit=False)
+            db.commit.assert_awaited_once()
+            self.assertIn("SET run_id=:run_id", str(db.execute.await_args.args[0]))
+
+    async def test_overview_needs_train_validation_and_an_available_locked_test(self):
+        service = VireadOcrTrainingService(object())
+        service._admin = AsyncMock()
+        async def get_row(sql, params=None):
+            if "AS total_verified_count" in sql:
+                return {"train_count": 40, "validation_count": 12}
+            return None
+
+        service.repo = SimpleNamespace(one=get_row, all=AsyncMock(return_value=[]))
+        for status, expected in (("NEEDS_DATA", False), ("READY_TO_CREATE", True), ("READY", True)):
+            with self.subTest(status=status):
+                service._locked_test_readiness = AsyncMock(return_value={"status": status})
+                result = await service.overview(uuid4())
+                self.assertEqual(result["storage_summary"]["dataset_ready_for_training"], expected)
+
+    async def test_batch_signs_only_training_images_and_keeps_drive_job_binding(self):
+        from app.services import viread_ocr_training_service as module
+
+        service = VireadOcrTrainingService(MagicMock())
+        service._admin = AsyncMock()
+        version_id, job_id = uuid4(), uuid4()
+        refs = ["ocr-training/flow1/external/first.png", "gdrive://drv_fixture_001",
+                "ocr-training/flow1/trdg/holdout.png", "ocr-training/flow1/trdg/last.png"]
+        items = [{"image_storage_path": path, "image_sha256": str(index) * 64,
+                  "split": "holdout" if index == 2 else "train"} for index, path in enumerate(refs)]
+        service.repo = SimpleNamespace(
+            one=AsyncMock(return_value={"manifest_storage_path": "ocr-training/manifests/version.json",
+                                        "version_sha256": "f" * 64, "sample_count": 4}),
+            all=AsyncMock(return_value=items), rollback=AsyncMock(),
+        )
+        def sign_batch(paths):
+            service.repo.rollback.assert_awaited_once()
+            self.assertEqual(paths, [refs[0], refs[3]])
+            return ["signed-first", "signed-last"]
+        with (
+            patch.object(module, "create_signed_image_urls", side_effect=sign_batch, create=True) as batch,
+            patch.object(module, "create_signed_image_url", return_value="signed-manifest") as single,
+            patch.object(module, "sign_worker_artifact_token", return_value="fixture") as sign_drive,
+        ):
+            result = await service.dataset_samples(uuid4(), version_id, limit=200, offset=0,
+                                                   job_id=job_id, worker_id="worker")
+        batch.assert_called_once()
+        single.assert_called_once_with("ocr-training/manifests/version.json")
+        sign_drive.assert_called_once_with(job_id=str(job_id), worker_id="worker",
+                                           reference=refs[1], expected_sha256="1" * 64)
+        urls = [item["image_url"] for item in result["items"]]
+        self.assertEqual(urls[0], "signed-first")
+        self.assertIn("/artifact-stream?", urls[1])
+        self.assertIsNone(urls[2])
+        self.assertEqual(urls[3], "signed-last")
+
+    async def test_locked_import_keeps_verified_annotation_identity_across_seal_and_db(self):
+        from app.services import viread_ocr_training_service as module
+
+        service = VireadOcrTrainingService(MagicMock())
+        service._admin = AsyncMock()
+        service.repo = SimpleNamespace(one=AsyncMock(side_effect=[None, {"id": uuid4()}]),
+                                       execute=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock())
+        sample = {"sample_id": "row-001", "annotation_id": "verified-123", "verified": True,
+                  "label": "Bé học bài", "group_id": "book-001", "split": "locked_test",
+                  "image_sha256": "a" * 64, "image_storage_path": "ocr-training/locked-test/first.png"}
+        with (
+            patch.object(module, "ensure_database_capacity", AsyncMock()),
+            patch.object(module, "ensure_storage_capacity", AsyncMock()),
+            patch.object(module, "upload_object") as upload,
+        ):
+            await service.register_dataset(
+                uuid4(), DatasetImport(source_flow="LOCKED_TEST", samples=[sample]),
+                preverified_storage_refs={(sample["image_storage_path"], sample["image_sha256"])},
+            )
+        sealed = json.loads(upload.call_args.args[1])["samples"][0]
+        inserted = service.repo.execute.call_args.args[1][0]
+        self.assertEqual(sealed["sample_id"], "verified-123")
+        self.assertEqual(sealed["provenance"]["source_sample_id"], "row-001")
+        self.assertEqual(inserted["sample_id"], sealed["sample_id"])
+        self.assertEqual(json.loads(inserted["provenance"])["annotation_id"], inserted["sample_id"])
+        duplicate = {**sample, "sample_id": "row-002", "image_sha256": "b" * 64}
+        with self.assertRaises(HTTPException) as error:
+            await service.register_dataset(
+                uuid4(), DatasetImport(source_flow="LOCKED_TEST", samples=[sample, duplicate]),
+            )
+        self.assertEqual(error.exception.status_code, 422)
 
 
 class BenchmarkAndDecisionReliabilityTests(unittest.IsolatedAsyncioTestCase):
