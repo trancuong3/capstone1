@@ -83,6 +83,45 @@ async function finishPreparation() {
 }
 
 describe("child karaoke stage", () => {
+  it("guides a rhythm-only attempt with too few taps without asking for microphone access", async () => {
+    stage();
+    clickButton("Gõ nhịp theo bài hát");
+    clickButton("Bắt đầu hát");
+    await finishPreparation();
+    clickButton("Kết thúc & chấm điểm");
+    const summary = screen.getByTestId("karaoke-musical-summary");
+    expect(summary).toHaveTextContent("Chấm gõ nhịp theo bài hát");
+    expect(summary).toHaveTextContent(/nhấn nút Gõ nhịp/);
+    expect(summary).not.toHaveTextContent(/micro|tín hiệu giọng hát/i);
+  });
+
+  it("returns to the same rhythm results after practising a slow passage", async () => {
+    stage();
+    clickButton("Gõ nhịp theo bài hát");
+    clickButton("Bắt đầu hát");
+    await finishPreparation();
+    for (const seconds of [1.12, 1.94]) {
+      act(() => {
+        audios[0].currentTime = seconds;
+        audios[0].dispatchEvent(new Event("timeupdate"));
+      });
+      clickButton("Gõ nhịp theo bài hát (Phím Cách)");
+    }
+    clickButton("Kết thúc & chấm điểm");
+    const summary = screen.getByTestId("karaoke-musical-summary");
+    expect(summary).toHaveTextContent("Nhịp điệu");
+    const resultText = summary.textContent;
+    fireEvent.click(screen.getByTestId("karaoke-practice-weakest-btn"));
+    await finishPreparation();
+    clickButton("Về kết quả bài hát");
+    expect(screen.getByTestId("karaoke-musical-summary").textContent).toBe(
+      resultText,
+    );
+    expect(
+      screen.getByRole("button", { name: "Gõ nhịp theo bài hát" }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("keeps essentials visible with practice controls folded by default", () => {
     stage(undefined, false);
     expect(screen.getByRole("button", { name: "Bắt đầu hát" })).toBeVisible();
