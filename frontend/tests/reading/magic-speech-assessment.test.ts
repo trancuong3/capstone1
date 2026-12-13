@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
 import type { SpeechService } from "@/lib/api/speech-service";
+import {
+  AudioQualityMonitor,
+  type AudioQualitySnapshot,
+} from "@/lib/reading/audio-quality";
 import { getBrowserWasmSttClient } from "@/lib/reading/browser-wasm-stt";
 import { EchoGuard } from "@/lib/reading/echo-guard";
 import {
@@ -71,15 +75,26 @@ function scenario(serverReady: boolean) {
   const audio = Object.assign(new Blob(["fixture"], { type: "audio/wav" }), {
     pcm16k,
   });
-  const run = () =>
+  const run = (
+    quality?: AudioQualitySnapshot,
+    recording: Blob | null = audio,
+  ) =>
     assessMagicSpeech(target, {
-      audio,
+      audio: recording,
+      quality,
       startedAt: Date.now() - 1600,
       endedAt: Date.now(),
       requestId: "one-attempt",
       signal: controller.signal,
     });
   return { run, controller, target, decode, pcm16k, transcribe };
+}
+
+function silentMeter() {
+  const monitor = new AudioQualityMonitor({ mode: "short-word" });
+  const silence = new Float32Array(2048);
+  monitor.addFrame(silence, 0);
+  return monitor.addFrame(silence, 3500);
 }
 
 describe("Magic activity recognition routing", () => {
@@ -96,6 +111,61 @@ describe("Magic activity recognition routing", () => {
     vi.unstubAllGlobals();
     resetVoiceEngineStatus();
     resetVoiceLockAndPolicyForTests();
+  });
+  it("uses the conditioned recording when the live meter missed a short word", async () => {
+    const { run, decode, pcm16k, transcribe } = scenario(false);
+    const meter = silentMeter();
+    expect(meter.status).toBe("SILENCE");
+    await expect(run(meter)).resolves.toMatchObject({
+      verdict: "CORRECT",
+      heard: "thức",
+    });
+    expect(decode).toHaveBeenCalledWith(
+      pcm16k,
+      expect.objectContaining({ voicedDurationMs: undefined }),
+    );
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+  it("does not forward a stale silence label or a zero duration to word practice", async () => {
+    const { run, target, decode } = scenario(true);
+    target.source = "magic_rhythm_chant";
+    const evaluate = vi.fn().mockResolvedValue({
+      assessment_status: "INCORRECT",
+      spoken_transcript: "thực",
+    });
+    target.evaluatePracticeWord = evaluate;
+    await expect(run(silentMeter())).resolves.toMatchObject({
+      verdict: "INCORRECT",
+      heard: "thực",
+    });
+    expect(evaluate).toHaveBeenCalledOnce();
+    expect(evaluate.mock.calls[0][1]).toMatchObject({
+      audio: expect.any(Blob),
+      audio_quality_status: null,
+      audio_duration_ms: null,
+    });
+    expect(decode).not.toHaveBeenCalled();
+  });
+  it("never sends undecodable silent audio or a failed capture for scoring", async () => {
+    const { run, decode, transcribe } = scenario(true);
+    const meter = silentMeter();
+    const unsupported = new Blob(["unreadable"], { type: "audio/webm" });
+    for (const blob of [unsupported, new Blob(), null]) {
+      await expect(run(meter, blob)).resolves.toMatchObject({
+        verdict: "NO_CLEAR_AUDIO",
+      });
+    }
+    for (const status of [
+      "INVALID_AUDIO",
+      "NO_AUDIO",
+      "AUDIO_TOO_SHORT",
+    ] as const) {
+      await expect(run({ ...meter, status })).resolves.toMatchObject({
+        verdict: "NO_CLEAR_AUDIO",
+      });
+    }
+    expect(decode).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
   });
   it("starts a cold on-device decoder with a deadline when server STT is down", async () => {
     const { run, decode, pcm16k, transcribe, controller } = scenario(false);
