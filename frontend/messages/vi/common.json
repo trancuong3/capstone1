@@ -182,6 +182,16 @@
     "liveAdminBadge": "Thống kê hệ thống trực tiếp"
   },
   "taskCenter": {
+    "pin": "Ghim theo dõi",
+    "unpin": "Bỏ ghim",
+    "pillPending": "Đang chờ ({count})",
+    "attention": "Cần xem",
+    "processing": "Đang xử lý",
+    "estimated": "Ước tính",
+    "search": "Tìm tác vụ, tên sách hoặc số trang",
+    "clearSearch": "Xóa từ khóa",
+    "resetFilters": "Xóa bộ lọc",
+    "resultCount": "{count} tác vụ",
     "backgroundProcessing": "Đang xử lý nền…",
     "closeAria": "Đóng trung tâm tác vụ AI",
     "defaultBookLabel": "Sách",

@@ -182,6 +182,16 @@
     "liveAdminBadge": "Live system metrics"
   },
   "taskCenter": {
+    "pin": "Pin to track",
+    "unpin": "Unpin",
+    "pillPending": "Pending ({count})",
+    "attention": "Needs attention",
+    "processing": "In progress",
+    "estimated": "Estimated",
+    "search": "Search tasks, books or page numbers",
+    "clearSearch": "Clear search",
+    "resetFilters": "Reset filters",
+    "resultCount": "Tasks found: {count}",
     "backgroundProcessing": "Processing in background…",
     "closeAria": "Close AI Task Center",
     "defaultBookLabel": "Book",

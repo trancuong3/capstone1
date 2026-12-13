@@ -12,11 +12,13 @@ import {
   type ReactNode,
 } from "react";
 
+import { useTranslations } from "@/hooks/use-i18n";
 import {
   ACTOR_SWITCH_BROADCAST_KEY,
   buildTaskActorCacheKey,
   clearGlobalTasksMemoryCache,
   createGlobalTasksService,
+  emitStudioTasksChanged,
   getCachedGlobalTasksSnapshot,
   setCachedGlobalTasksSnapshot,
   STUDIO_TASKS_CHANGED_EVENT,
@@ -123,7 +125,7 @@ export const AiTaskCenterContext =
 interface FeedState {
   readonly scopeKey: string | null;
   readonly data: GlobalTaskListResponse | null;
-  readonly error: string | null;
+  readonly loadFailed: boolean;
   readonly isRefreshing: boolean;
 }
 
@@ -239,6 +241,7 @@ export function AiTaskCenterProvider({
   autoSyncOnMount = true,
   children,
 }: AiTaskCenterProviderProps) {
+  const t = useTranslations("common");
   const resolvedService = useMemo(
     () => service ?? createGlobalTasksService(),
     [service],
@@ -258,7 +261,7 @@ export function AiTaskCenterProvider({
   const [feedState, setFeedState] = useState<FeedState>({
     scopeKey: null,
     data: null,
-    error: null,
+    loadFailed: false,
     isRefreshing: false,
   });
   const [panelState, setPanelState] = useState<PanelState>({
@@ -268,6 +271,14 @@ export function AiTaskCenterProvider({
   const [pendingActionIds, setPendingActionIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+
+  // Old action promises must never refresh or clear a newer account's jobs.
+  const currentActions = useRef(new Set<string>());
+  const invalidateActions = useCallback(() => {
+    if (currentActions.current.size === 0) return;
+    currentActions.current = new Set();
+    setPendingActionIds(new Set());
+  }, []);
 
   const prevScopeKeyRef = useRef<string | null>(scopeKey);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -403,6 +414,7 @@ export function AiTaskCenterProvider({
       }
       prevScopeKeyRef.current = scopeKey;
       const resetPanelOnScopeChange = () => {
+        invalidateActions();
         setPanelState((prev) =>
           prev.open || prev.scopeKey !== null
             ? { scopeKey: null, open: false }
@@ -411,13 +423,17 @@ export function AiTaskCenterProvider({
       };
       resetPanelOnScopeChange();
     }
-  }, [scopeKey]);
+    return () => {
+      latestScopeRef.current = null;
+    };
+  }, [invalidateActions, scopeKey]);
 
   // Cross-tab logout / actor switch listener: immediately clear in-memory task feed.
   useEffect(() => {
     if (typeof window === "undefined") return;
     function handleStorage(event: StorageEvent) {
       if (event.key !== ACTOR_SWITCH_BROADCAST_KEY) return;
+      invalidateActions();
       activeAbortRef.current?.abort();
       activeAbortRef.current = null;
       isPanelOpenRef.current = false;
@@ -427,14 +443,14 @@ export function AiTaskCenterProvider({
       setFeedState({
         scopeKey: null,
         data: null,
-        error: null,
+        loadFailed: false,
         isRefreshing: false,
       });
       setPanelState({ scopeKey: null, open: false });
     }
     window.addEventListener("storage", handleStorage);
     return () => window.removeEventListener("storage", handleStorage);
-  }, []);
+  }, [invalidateActions]);
 
   const fetchTasksForScope = useCallback(
     async (
@@ -476,7 +492,7 @@ export function AiTaskCenterProvider({
           setFeedState({
             scopeKey: targetScope,
             data: null,
-            error: null,
+            loadFailed: false,
             isRefreshing: false,
           });
           return;
@@ -492,7 +508,7 @@ export function AiTaskCenterProvider({
         setFeedState({
           scopeKey: targetScope,
           data: sanitized,
-          error: null,
+          loadFailed: false,
           isRefreshing: false,
         });
       } catch (err) {
@@ -506,14 +522,10 @@ export function AiTaskCenterProvider({
           return;
         }
         dropPendingSyncAcksBefore(targetScope, requestSeq);
-        const message =
-          err instanceof Error && err.message
-            ? err.message
-            : "Chưa tải được danh sách tác vụ AI.";
         setFeedState((prev) => ({
           scopeKey: targetScope,
           data: prev.scopeKey === targetScope ? prev.data : null,
-          error: message,
+          loadFailed: true,
           isRefreshing: false,
         }));
       } finally {
@@ -654,8 +666,8 @@ export function AiTaskCenterProvider({
   }, [
     actorRole,
     autoSyncOnMount,
-    fetchTasksForScope,
     effectiveActorId,
+    fetchTasksForScope,
     scopeKey,
   ]);
 
@@ -871,7 +883,7 @@ export function AiTaskCenterProvider({
             setFeedState((prev) => ({
               scopeKey,
               data: nextFeed,
-              error: prev.scopeKey === scopeKey ? prev.error : null,
+              loadFailed: prev.scopeKey === scopeKey && prev.loadFailed,
               isRefreshing:
                 prev.scopeKey === scopeKey ? prev.isRefreshing : false,
             }));
@@ -978,40 +990,42 @@ export function AiTaskCenterProvider({
     setFeedState((prev) => ({
       scopeKey,
       data: prev.scopeKey === scopeKey ? prev.data : scopedData,
-      error: null,
+      loadFailed: false,
       isRefreshing: true,
     }));
     await fetchTasksForScope(scopeKey, effectiveActorId, actorRole);
   }, [actorRole, effectiveActorId, fetchTasksForScope, scopeKey, scopedData]);
 
-  const retryTask = useCallback(
-    async (jobId: string) => {
-      if (!scopeKey || !effectiveActorId || !actorRole) return;
+  const performAction = useCallback(
+    async (jobId: string, action: "retryTask" | "cancelTask") => {
+      if (
+        !scopeKey ||
+        !effectiveActorId ||
+        !actorRole ||
+        latestScopeRef.current !== scopeKey
+      )
+        return;
+      const pending = currentActions.current;
+      if (pending.has(jobId)) return;
+      pending.add(jobId);
       markTaskAlertSeen(jobId);
-      setPendingActionIds((prev) => new Set(prev).add(jobId));
+      setPendingActionIds(new Set(pending));
+      const stillCurrent = () =>
+        currentActions.current === pending &&
+        latestScopeRef.current === scopeKey;
       try {
-        await resolvedService.retryTask(jobId, { portal: actorRole });
+        await resolvedService[action](jobId, { portal: actorRole });
+        if (!stillCurrent()) return;
         await fetchTasksForScope(scopeKey, effectiveActorId, actorRole);
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent<StudioTasksChangedDetail>(
-              STUDIO_TASKS_CHANGED_EVENT,
-              {
-                detail: {
-                  source: "ai-task-center-provider",
-                  actorId: effectiveActorId,
-                  portal: actorRole,
-                },
-              },
-            ),
-          );
-        }
-      } finally {
-        setPendingActionIds((prev) => {
-          const next = new Set(prev);
-          next.delete(jobId);
-          return next;
+        if (!stillCurrent()) return;
+        emitStudioTasksChanged({
+          source: "ai-task-center-provider",
+          actorId: effectiveActorId,
+          portal: actorRole,
         });
+      } finally {
+        pending.delete(jobId);
+        if (stillCurrent()) setPendingActionIds(new Set(pending));
       }
     },
     [
@@ -1024,44 +1038,13 @@ export function AiTaskCenterProvider({
     ],
   );
 
+  const retryTask = useCallback(
+    (jobId: string) => performAction(jobId, "retryTask"),
+    [performAction],
+  );
   const cancelTask = useCallback(
-    async (jobId: string) => {
-      if (!scopeKey || !effectiveActorId || !actorRole) return;
-      markTaskAlertSeen(jobId);
-      setPendingActionIds((prev) => new Set(prev).add(jobId));
-      try {
-        await resolvedService.cancelTask(jobId, { portal: actorRole });
-        await fetchTasksForScope(scopeKey, effectiveActorId, actorRole);
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent<StudioTasksChangedDetail>(
-              STUDIO_TASKS_CHANGED_EVENT,
-              {
-                detail: {
-                  source: "ai-task-center-provider",
-                  actorId: effectiveActorId,
-                  portal: actorRole,
-                },
-              },
-            ),
-          );
-        }
-      } finally {
-        setPendingActionIds((prev) => {
-          const next = new Set(prev);
-          next.delete(jobId);
-          return next;
-        });
-      }
-    },
-    [
-      actorRole,
-      effectiveActorId,
-      fetchTasksForScope,
-      markTaskAlertSeen,
-      resolvedService,
-      scopeKey,
-    ],
+    (jobId: string) => performAction(jobId, "cancelTask"),
+    [performAction],
   );
 
   const openPanel = useCallback(() => {
@@ -1074,16 +1057,8 @@ export function AiTaskCenterProvider({
     }
     isPanelOpenRef.current = true;
     setPanelState({ scopeKey, open: true });
-    if (effectiveActorId && actorRole) {
-      void fetchTasksForScope(scopeKey, effectiveActorId, actorRole);
-    }
-  }, [
-    actorRole,
-    effectiveActorId,
-    fetchTasksForScope,
-    markAllAlertsSeen,
-    scopeKey,
-  ]);
+    void refresh();
+  }, [markAllAlertsSeen, refresh, scopeKey]);
 
   const closePanel = useCallback(() => {
     if (
@@ -1096,30 +1071,10 @@ export function AiTaskCenterProvider({
     setPanelState({ scopeKey, open: false });
   }, [markAllAlertsSeen, scopeKey]);
 
-  const togglePanel = useCallback(() => {
-    if (!scopeKey) return;
-    const nextOpen = !isOpen;
-    if (
-      typeof document === "undefined" ||
-      document.visibilityState !== "hidden"
-    ) {
-      markAllAlertsSeen();
-    }
-    isPanelOpenRef.current = nextOpen;
-    setPanelState({ scopeKey, open: nextOpen });
-    if (nextOpen && effectiveActorId && actorRole) {
-      void fetchTasksForScope(scopeKey, effectiveActorId, actorRole);
-    }
-  }, [
-    actorRole,
-    effectiveActorId,
-    fetchTasksForScope,
-    isOpen,
-    markAllAlertsSeen,
-    scopeKey,
-  ]);
+  const togglePanel = isOpen ? closePanel : openPanel;
 
   const clearForLogout = useCallback(() => {
+    invalidateActions();
     activeAbortRef.current?.abort();
     activeAbortRef.current = null;
     isPanelOpenRef.current = false;
@@ -1129,14 +1084,20 @@ export function AiTaskCenterProvider({
     setFeedState({
       scopeKey: null,
       data: null,
-      error: null,
+      loadFailed: false,
       isRefreshing: false,
     });
     setPanelState({ scopeKey: null, open: false });
-  }, []);
+  }, [invalidateActions]);
 
   const errorMessage =
-    scopeKey && feedState.scopeKey === scopeKey ? feedState.error : null;
+    scopeKey && feedState.scopeKey === scopeKey && feedState.loadFailed
+      ? t(
+          "taskCenter.loadError",
+          undefined,
+          "Chưa tải được danh sách tác vụ AI.",
+        )
+      : null;
   const isRefreshing = Boolean(
     scopeKey && feedState.scopeKey === scopeKey && feedState.isRefreshing,
   );

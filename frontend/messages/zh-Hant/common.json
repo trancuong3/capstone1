@@ -182,6 +182,16 @@
     "liveAdminBadge": "系統即時指標"
   },
   "taskCenter": {
+    "pin": "釘選並追蹤",
+    "unpin": "取消釘選",
+    "pillPending": "等候中（{count}）",
+    "attention": "待處理",
+    "processing": "處理中",
+    "estimated": "預估",
+    "search": "搜尋任務、書名或頁碼",
+    "clearSearch": "清除搜尋",
+    "resetFilters": "重設篩選條件",
+    "resultCount": "找到 {count} 項任務",
     "backgroundProcessing": "正在背景處理…",
     "closeAria": "關閉 AI 任務中心",
     "defaultBookLabel": "圖書",

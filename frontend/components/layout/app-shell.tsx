@@ -861,7 +861,7 @@ export function AppShell({ children }: AppShellProps) {
                 avatarUrl={profile?.avatar_url}
                 displayName={displayName}
                 email={email}
-                hideAiTasks={isChildOnboarding}
+                hideAiTasks={isChildOnboarding || isChildModeLocked}
                 isSigningOut={isSigningOut}
                 onBeforeOpen={() => setChildSwitcherOpenForPath(null)}
                 onSignOut={handleSignOut}

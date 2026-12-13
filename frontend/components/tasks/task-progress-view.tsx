@@ -1,7 +1,9 @@
 "use client";
 
+import { Clock } from "lucide-react";
+
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
-import { useAiProgress } from "@/hooks/use-ai-progress";
+import { useTaskProgress } from "@/components/tasks/use-task-progress";
 import type { TranslateFn } from "@/lib/i18n/types";
 import {
   ACTIVE_GLOBAL_TASK_STATUSES,
@@ -15,119 +17,54 @@ export function TaskProgressView({
   readonly task: GlobalTaskItem;
   readonly t: TranslateFn;
 }) {
-  const isActive = ACTIVE_GLOBAL_TASK_STATUSES.has(task.status);
-  const isWaitingForWorker =
-    task.status === "WAITING_FOR_WORKER" || task.status === "WAITING_FOR_QUOTA";
-  const hasMeasuredCounts =
-    task.progress_completed !== null &&
-    task.progress_total !== null &&
-    task.progress_total > 0;
-  const resolvedMode: "measured" | "staged" =
-    task.progress_mode ??
-    (!task.is_indeterminate && hasMeasuredCounts ? "measured" : "staged");
-  const isCompleted =
-    task.status === "SUCCEEDED" || task.status === "WAITING_FOR_REVIEW";
-  const isFailed = task.status === "FAILED";
+  const { percent, estimated, hasCounts } = useTaskProgress(task);
+  if (task.status === "CANCELLED" || task.status === "STALE") return null;
 
-  const progress = useAiProgress({
-    active: isActive && !isWaitingForWorker,
-    realPercent: task.progress_pct,
-    progressMode: resolvedMode,
-    completed: isCompleted,
-    failed: isFailed,
-    floorPct: task.status === "QUEUED" ? 5 : 8,
-    ceilingPct: 94,
-    expectedDurationMs: 18_000,
-    resetKey: task.id,
-  });
+  const waiting =
+    ACTIVE_GLOBAL_TASK_STATUSES.has(task.status) && task.status !== "RUNNING";
+  const label =
+    task.stage_label_vi ||
+    task.status_label_vi ||
+    t("taskCenter.progressAria", { title: task.title_vi }, "Tiến độ {title}");
 
-  if (task.status === "CANCELLED" || task.status === "STALE") {
-    return null;
-  }
-
-  if (isWaitingForWorker) {
-    const waitingPct =
-      typeof task.progress_pct === "number" &&
-      Number.isFinite(task.progress_pct)
-        ? Math.max(2, Math.min(10, task.progress_pct))
-        : 2;
+  if (waiting && !percent) {
     return (
       <div
-        className="mt-2.5 space-y-1.5 rounded-control border border-amber-200 bg-amber-50/75 px-2.5 py-2"
+        className="mt-2.5 flex items-start gap-2 rounded-control bg-amber-50 px-2.5 py-2 text-xs font-semibold text-amber-900"
         data-testid={`task-queued-offline-${task.id}`}
       >
-        <AiProgressBar
-          active={false}
-          label={
-            task.stage_label_vi ||
-            t(
-              "aiProgress.waitingWorker",
-              undefined,
-              "Đang chờ máy xử lý AI kết nối lại…",
-            )
-          }
-          percent={waitingPct}
-          size="sm"
-          testId={`task-progress-${task.id}`}
-          tone="warning"
-        />
+        <Clock aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+        <span className="min-w-0 wrap-anywhere">{label}</span>
       </div>
     );
   }
+  if (percent === null) return null;
 
-  const isPartialSuccess = task.status === "PARTIAL_SUCCESS";
-  if (
-    !isActive &&
-    !isCompleted &&
-    !isFailed &&
-    !isPartialSuccess &&
-    task.progress_pct === null
-  ) {
-    return null;
-  }
-
-  const detail = hasMeasuredCounts
+  const detail = hasCounts
     ? `${task.progress_completed}/${task.progress_total}${task.progress_unit ? ` ${task.progress_unit}` : ""}`
     : undefined;
-  const displayPercent = isFailed
-    ? typeof task.progress_pct === "number" &&
-      Number.isFinite(task.progress_pct)
-      ? Math.max(0, Math.min(100, task.progress_pct))
-      : 0
-    : isCompleted
-      ? 100
-      : isPartialSuccess
-        ? typeof task.progress_pct === "number" &&
-          Number.isFinite(task.progress_pct)
-          ? Math.max(0, Math.min(100, task.progress_pct))
-          : 90
-        : progress.percent;
-
-  const tone: "primary" | "success" | "warning" | "danger" = isFailed
-    ? "danger"
-    : isCompleted
-      ? "success"
-      : isPartialSuccess
+  const tone =
+    task.status === "FAILED"
+      ? "danger"
+      : waiting || task.status === "PARTIAL_SUCCESS"
         ? "warning"
-        : "primary";
+        : task.status === "SUCCEEDED" || task.status === "WAITING_FOR_REVIEW"
+          ? "success"
+          : "primary";
 
   return (
-    <AiProgressBar
-      active={isActive}
-      className="mt-2.5"
-      detail={detail}
-      label={
-        task.stage_label_vi ||
-        t(
-          "taskCenter.progressAria",
-          { title: task.title_vi },
-          "Tiến độ {title}",
-        )
-      }
-      percent={displayPercent}
-      size="sm"
-      testId={`task-progress-${task.id}`}
-      tone={tone}
-    />
+    <div data-testid={waiting ? `task-queued-offline-${task.id}` : undefined}>
+      <AiProgressBar
+        active={task.status === "RUNNING"}
+        className="mt-2.5"
+        detail={detail}
+        estimated={estimated}
+        label={label}
+        percent={percent}
+        size="sm"
+        testId={`task-progress-${task.id}`}
+        tone={tone}
+      />
+    </div>
   );
 }

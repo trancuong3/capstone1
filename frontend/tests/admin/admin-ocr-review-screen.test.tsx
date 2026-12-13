@@ -2386,7 +2386,7 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
       );
 
       // Restore tab visibility and edit the draft text -> debounced updateWorkflowCandidate
-      // clears the stale warning and transitions GlobalTaskCenter to active running state!
+      // clears the stale warning. QUEUED is pending until the worker actually starts.
       Object.defineProperty(document, "visibilityState", {
         configurable: true,
         value: "visible",
@@ -2400,9 +2400,9 @@ describe("AdminOcrReviewScreen safety boundaries", () => {
           expect(services.ocr.updateWorkflowCandidate).toHaveBeenCalledTimes(1),
         { timeout: 2500 },
       );
-      await waitFor(() =>
-        expect(trigger).toHaveTextContent("AI đang chạy (1)"),
-      );
+      await waitFor(() => expect(trigger).toHaveTextContent("Đang chờ (1)"));
+      expect(trigger).not.toHaveTextContent("AI đang chạy");
+      expect(trigger).not.toHaveTextContent("%");
       expect(trigger).not.toHaveTextContent("Cần xác minh");
     } finally {
       if (prevVisibilityDescriptor) {

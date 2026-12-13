@@ -35,7 +35,10 @@ export default async function MyBookDetailPage({
   searchParams,
 }: {
   params: Promise<{ bookId: string }>;
-  searchParams?: Promise<{ fromPage?: string | string[] }>;
+  searchParams?: Promise<{
+    fromPage?: string | string[];
+    task?: string | string[];
+  }>;
 }) {
   const [{ bookId }, query] = await Promise.all([
     params,
@@ -45,6 +48,7 @@ export default async function MyBookDetailPage({
     <ParentPrivateBookManager
       bookId={bookId}
       returnPage={parsePositivePage(query?.fromPage)}
+      taskTarget={typeof query?.task === "string" ? query.task : undefined}
     />
   );
 }

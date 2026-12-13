@@ -136,6 +136,162 @@ function attachPageErrorMonitor(page: Page) {
 }
 
 test.describe("AI Task Center portal isolation & percentage progress bars", () => {
+  test("Task drawer prioritizes review, filters locally and stays usable on narrow screens", async ({
+    context,
+    page,
+  }, testInfo) => {
+    await context.setExtraHTTPHeaders(authFixtureHeaders("admin"));
+    await seedBrowserSession(context, "admin", ADMIN_ID);
+    const monitor = attachPageErrorMonitor(page);
+    const started = new Date(Date.now() - 34000).toISOString();
+    const startedAt = {
+      created_at: started,
+      started_at: started,
+      updated_at: started,
+    };
+    const tasks = [
+      makeTask({
+        ...startedAt,
+        id: "queue",
+        book_title: "Dế Mèn phiêu lưu ký",
+        status: "WAITING_FOR_QUOTA",
+        status_label_vi: "Chờ hạn mức AI",
+        stage_label_vi: "Đã lưu trong hàng chờ",
+        progress_pct: 0,
+        progress_completed: null,
+        progress_total: null,
+      }),
+      makeTask({
+        ...startedAt,
+        id: "import",
+        title_vi: "Nhập nhiều trang sách",
+        job_type: "BATCH_BOOK_IMPORT",
+        book_title: "Bầu trời trong quả trứng",
+        page_number: null,
+        progress_pct: 65,
+        progress_completed: 13,
+      }),
+      makeTask({
+        ...startedAt,
+        id: "review",
+        source: "admin_ai_workflow",
+        job_type: "ADMIN_AI_WORKFLOW",
+        title_vi: "Kiểm tra nội dung trang sách",
+        book_title: "Đôi cánh của ngựa trắng",
+        page_number: 8,
+        status: "WAITING_FOR_REVIEW",
+        status_label_vi: "Cần xác minh",
+        progress_pct: 100,
+        can_cancel: false,
+        completed_at: new Date(Date.now() - 12000).toISOString(),
+      }),
+      makeTask({
+        ...startedAt,
+        id: "cover",
+        title_vi: "Tạo bìa sách AI",
+        job_type: "COVER_GENERATE",
+        book_title: "Sự tích cây khế",
+        page_number: null,
+        status: "SUCCEEDED",
+        status_label_vi: "Đã hoàn tất",
+        progress_pct: 100,
+        can_cancel: false,
+        completed_at: new Date(Date.now() - 7000).toISOString(),
+      }),
+    ];
+    await context.route(`${API_BASE}/**`, (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const response =
+        path === "/studio/admin/tasks"
+          ? {
+              actor_id: ADMIN_ID,
+              actor_role: "admin",
+              portal: "admin",
+              worker_online: true,
+              recommended_poll_ms: 15000,
+              tasks,
+            }
+          : path === "/books/admin/catalog"
+            ? []
+            : {};
+      return route.fulfill({ json: response });
+    });
+    await page.goto("/admin/tasks");
+    const trigger = page.getByTestId("global-task-center-trigger");
+    await expect(trigger).toContainText("65%");
+    await trigger.click();
+    const panel = page.getByTestId("global-task-center-panel");
+    await expect(panel.getByRole("article").first()).toContainText(
+      "Đôi cánh của ngựa trắng",
+    );
+    await expect(panel.getByRole("article")).toHaveCount(4);
+    await expect(panel.getByTestId("task-progress-import")).toContainText(
+      "13/20 trang",
+    );
+    await expect(panel.getByTestId("task-card-queue")).not.toContainText("%");
+    await expect(
+      panel.getByTestId("global-task-center-full-page-link"),
+    ).toBeInViewport();
+    expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    await panel.screenshot({
+      path: testInfo.outputPath("task-center.png"),
+      animations: "disabled",
+    });
+    const input = panel.getByRole("searchbox");
+    await input.fill("doi canh 8");
+    await expect(panel.getByRole("article")).toHaveCount(1);
+    await input.press("Escape");
+    await expect(input).toHaveValue("");
+    await panel.getByRole("button", { name: /Cần xem/ }).click();
+    await expect(panel.getByRole("article")).toHaveCount(1);
+    await panel.getByRole("button", { name: /Đang xử lý/ }).click();
+    await expect(panel.getByRole("article")).toHaveCount(2);
+    await expect(panel.getByTestId("task-card-import")).toBeInViewport();
+    await panel
+      .getByTestId("task-card-import")
+      .getByRole("button", { name: /Ghim theo dõi/ })
+      .click();
+    const tracker = page.getByTestId("tracked-ai-task");
+    await expect(tracker).toBeInViewport();
+    await expect(tracker).toContainText("65%");
+    await expect(tracker).toContainText("Bầu trời trong quả trứng");
+    await tracker.screenshot({
+      path: testInfo.outputPath("tracked-task.png"),
+      animations: "disabled",
+    });
+    await tracker.getByRole("button", { name: /Bầu trời/ }).click();
+    await expect(panel.getByRole("article").first()).toContainText(
+      "Bầu trời trong quả trứng",
+    );
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await tracker.getByRole("button", { name: "Bỏ ghim" }).click();
+    await expect(tracker).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    const fullPage = page.getByTestId("studio-tasks-page");
+    await fullPage.getByRole("searchbox").fill("de men");
+    await expect(fullPage.getByRole("article")).toHaveCount(1);
+    await expect(fullPage.getByRole("article")).toContainText("Dế Mèn");
+    await page.setViewportSize({ width: 320, height: 420 });
+    await trigger.click();
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole("searchbox")).toBeInViewport();
+    await panel
+      .getByTestId("global-task-center-full-page-link")
+      .scrollIntoViewIfNeeded();
+    await expect(
+      panel.getByTestId("global-task-center-full-page-link"),
+    ).toBeInViewport();
+    expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    monitor.assertNoErrors();
+  });
+
   test("Admin portal uses /studio/admin/tasks exclusively, strips leaked parent tasks, shows % progress bars, and has zero cross-role filters", async ({
     browser,
     baseURL,
@@ -333,9 +489,12 @@ test.describe("AI Task Center portal isolation & percentage progress bars", () =
   test("Parent portal uses /studio/parent/tasks exclusively, strips Admin & Parent B leaks, shows % progress bars, and has zero /admin links", async ({
     browser,
     baseURL,
-  }) => {
+  }, testInfo) => {
     const context = await browser.newContext({
       baseURL,
+      viewport: testInfo.project.use.viewport,
+      isMobile: testInfo.project.use.isMobile,
+      hasTouch: testInfo.project.use.hasTouch,
       extraHTTPHeaders: authFixtureHeaders("parent"),
     });
     await seedBrowserSession(context, "parent", PARENT_A_ID);
@@ -368,6 +527,7 @@ test.describe("AI Task Center portal isolation & percentage progress bars", () =
                 id: "88888888-8888-4888-8888-888888888801",
                 job_type: "OCR_EXTRACT",
                 title_vi: "Kiểm tra trang sách gia đình A",
+                started_at: new Date(Date.now() - 48000).toISOString(),
                 book_id: PARENT_BOOK_ID,
                 book_page_id: null,
                 book_title: "Nhật Ký Mèo Con Gia Đình A",
@@ -520,6 +680,7 @@ test.describe("AI Task Center portal isolation & percentage progress bars", () =
     await accountMenuTrigger.click();
     const menuTaskTrigger = page.getByTestId("menu-ai-tasks-trigger");
     await expect(menuTaskTrigger).toBeVisible();
+    await expect(menuTaskTrigger).toContainText("60%");
     await menuTaskTrigger.click();
 
     const drawer = page.getByTestId("global-task-center-panel");
@@ -533,6 +694,17 @@ test.describe("AI Task Center portal isolation & percentage progress bars", () =
     await expect(
       drawer.getByTestId("global-task-center-full-page-link"),
     ).toHaveAttribute("href", "/studio/tasks");
+    await drawer.screenshot({
+      path: testInfo.outputPath("family-task-center.png"),
+      animations: "disabled",
+    });
+    await drawer.getByRole("button", { name: /Ghim theo dõi/ }).click();
+    const tracker = page.getByTestId("tracked-ai-task");
+    await expect(tracker).toContainText("60%");
+    await expect(tracker).toBeInViewport();
+    await expect(tracker).not.toContainText("Gia Đình B");
+    await tracker.getByRole("button", { name: "Bỏ ghim" }).click();
+    await expect(accountMenuTrigger).toBeFocused();
 
     expect(
       studioUrls.filter((u) => u === "/studio/parent/tasks").length,
@@ -1401,6 +1573,31 @@ test.describe("AI Task Center portal isolation & percentage progress bars", () =
     ];
     await page.reload();
     await expect(page.getByTestId("avatar-notification-dot")).toBeVisible();
+
+    // 8) Older feed links should take the parent directly to the right card in this book.
+    for (const { id, target, selector } of [
+      {
+        id: subReadyId,
+        target: `page-${committedPageId}`,
+        selector: `[data-committed-page-id="${committedPageId}"]`,
+      },
+      {
+        id: subFailId,
+        target: `submission-${subFailId}`,
+        selector: `[data-submission-id="${subFailId}"]`,
+      },
+    ]) {
+      await accountMenuTrigger.click();
+      await page.getByTestId("menu-ai-tasks-trigger").click();
+      const link = drawer.getByTestId(`task-card-${id}`).getByRole("link");
+      const destination = `/my-books/${PARENT_BOOK_ID}?task=${target}`;
+      await expect(link).toHaveAttribute("href", destination);
+      await link.click();
+      await expect(drawer).toHaveCount(0);
+      await expect(page).toHaveURL(destination);
+      await expect(page.locator(selector)).toBeFocused();
+      await expect(page.locator(selector)).toBeInViewport();
+    }
 
     monitor.assertNoErrors();
     await context.close();
