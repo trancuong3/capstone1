@@ -54,6 +54,7 @@ export async function installReadingExperience(
   page: Page,
   options: {
     openReader?: boolean;
+    useLocalPostgres?: boolean;
     image?: "valid" | "missing" | "broken" | "bad-boxes" | "untrusted-boxes";
     restored?: boolean;
     terminal?: "correct" | "unresolved";
@@ -602,6 +603,25 @@ export async function installReadingExperience(
       silent: options.silentMicrophone ?? false,
     },
   );
+  if (options.useLocalPostgres) {
+    // The disposable API owns the session. Enable the tutor fixture only
+    // after it has actually committed the finish, just like the mock flow.
+    page.on("response", (response) => {
+      if (
+        response.request().method() === "POST" &&
+        response.url() === `http://127.0.0.1:8000${base}/finish` &&
+        response.ok()
+      ) {
+        finished = true;
+      }
+    });
+    await page.route("http://127.0.0.1:8000/reading/**", (route) =>
+      route.continue(),
+    );
+    await page.route("http://127.0.0.1:8000/voice/speech-to-text", (route) =>
+      route.continue(),
+    );
+  }
   if (options.openReader !== false) {
     await page.goto(`/reading/${ids.session}?state=reading`);
     await expect(

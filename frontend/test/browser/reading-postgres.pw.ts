@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installReadingExperience } from "./reading-experience-fixture";
+import {
+  completeReadingReview,
+  installReadingExperience,
+} from "./reading-experience-fixture";
 
 test.describe.configure({ mode: "serial" });
 
@@ -15,14 +18,7 @@ async function openScenario(page: Page, scenario = "single") {
       })
     ).ok(),
   ).toBe(true);
-  await installReadingExperience(page);
-  await page.route("http://127.0.0.1:8000/reading/**", (route) =>
-    route.continue(),
-  );
-  await page.route("http://127.0.0.1:8000/voice/speech-to-text", (route) =>
-    route.continue(),
-  );
-  await page.reload();
+  await installReadingExperience(page, { useLocalPostgres: true });
 }
 async function capture(page: Page) {
   await page
@@ -52,36 +48,10 @@ async function evidence(page: Page) {
 test("Phase 7: native capture, real reading API and PostgreSQL preserve the first pass across retry and reload", async ({
   page,
 }) => {
-  test.skip(
-    process.env.VIREAD_PHASE7_POSTGRES_E2E !== "1",
-    "Requires the disposable Phase 7 backend/PostgreSQL harness",
-  );
-  const reset = await page.request.post("http://127.0.0.1:8000/phase7/reset");
-  expect(reset.ok()).toBe(true);
-  await installReadingExperience(page);
-  await page.route("http://127.0.0.1:8000/reading/**", (route) =>
-    route.continue(),
-  );
-  await page.route("http://127.0.0.1:8000/voice/speech-to-text", (route) =>
-    route.continue(),
-  );
-  await page.reload();
-  await page
-    .getByRole("button", { name: "Bé đọc với nhận diện giọng nói" })
-    .click();
-  await expect(
-    page.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
-  ).toBeVisible();
-  await page.waitForTimeout(3300);
-  await page.getByRole("button", { name: "Dừng nhận diện giọng nói" }).click();
-  await page.getByRole("button", { name: "Kết thúc buổi đọc" }).click();
-  await page.getByRole("button", { name: "Lưu và dừng", exact: true }).click();
-  await expect(
-    page.getByRole("dialog", { name: "Mình đọc lại những từ này nhé?" }),
-  ).toBeVisible();
-  const before = await (
-    await page.request.get("http://127.0.0.1:8000/phase7/evidence")
-  ).json();
+  await openScenario(page);
+  await capture(page);
+  await save(page);
+  const before = await evidence(page);
   expect(before.reports).toHaveLength(1);
   expect(before.reports[0].transcript).toBe("Bé chó đọc");
   expect(before.reports[0].summary.initial_assessment[1].status).toBe(
@@ -89,12 +59,11 @@ test("Phase 7: native capture, real reading API and PostgreSQL preserve the firs
   );
   expect(before.events).toEqual([]);
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
+  await completeReadingReview(page);
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
-  const after = await (
-    await page.request.get("http://127.0.0.1:8000/phase7/evidence")
-  ).json();
+  const after = await evidence(page);
   expect(after.reports).toEqual(before.reports);
   expect(after.events).toHaveLength(1);
   expect(after.events[0]).toMatchObject({
@@ -112,9 +81,7 @@ test("Phase 7: native capture, real reading API and PostgreSQL preserve the firs
   expect(after.stt_calls).toBe(2);
   await page.reload();
   await expect(page.getByText("67%", { exact: true })).toBeVisible();
-  const reloaded = await (
-    await page.request.get("http://127.0.0.1:8000/phase7/evidence")
-  ).json();
+  const reloaded = await evidence(page);
   expect(reloaded).toEqual(after);
   expect(
     await page.evaluate(() => {
@@ -144,6 +111,7 @@ test("Phase 7: three original errors keep separate ordered retry identities in P
     ),
   ).toEqual(["MISPRONUNCIATION", "MISPRONUNCIATION", "MISPRONUNCIATION"]);
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
+  await completeReadingReview(page);
   await expect(page.getByText("0%", { exact: true })).toBeVisible({
     timeout: 60_000,
   });
@@ -197,6 +165,7 @@ test("Phase 7: offline recovery replays a committed retry without duplicating th
   expect((await evidence(page)).events).toHaveLength(1);
   await page.context().setOffline(false);
   await page.getByRole("button", { name: "Thử lưu lại", exact: true }).click();
+  await completeReadingReview(page);
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
