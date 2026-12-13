@@ -179,7 +179,7 @@ export function hasShortWordSpeechActivity(
   input: ShortWordSpeechActivityInput,
 ): boolean {
   const normalizedAudioLevel =
-    input.audioLevel > 1 ? input.audioLevel / 500 : input.audioLevel;
+    input.audioLevel >= 1 ? input.audioLevel / 500 : input.audioLevel;
   const liveRms =
     input.speechObserved && input.audioLevel > 0
       ? normalizedAudioLevel

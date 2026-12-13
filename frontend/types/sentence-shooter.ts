@@ -13,6 +13,8 @@ export interface SentenceShooterBookDTO {
   readonly min_grade: number;
   readonly max_grade: number;
   readonly available_rounds: number;
+  readonly suggested_difficulty?: SentenceShooterDifficulty | null;
+  readonly visibility_scope?: "CATALOG" | "PARENT_PRIVATE";
   readonly difficult_word_count?: number;
   readonly matched_difficult_words?: readonly string[];
 }

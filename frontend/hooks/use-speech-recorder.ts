@@ -40,6 +40,7 @@ const preferredMimeTypes = PREFERRED_RECORDER_MIME_TYPES;
 const MAX_RECORDING_BYTES = 20 * 1024 * 1024;
 const MAX_RECORDING_MS = 5 * 60 * 1000;
 const STOP_TIMEOUT_MS = 3000;
+const PASSAGE_MIC_PERMISSION_MS = 15_000;
 const AUDIO_LEVEL_UI_INTERVAL_MS = 200;
 const AUDIO_LEVEL_UI_DELTA = 4;
 
@@ -221,7 +222,7 @@ export function useSpeechRecorder(
     [finish],
   );
 
-  const prepare = useCallback(async () => {
+  const prepare = useCallback(async (mode?: AudioQualityMode) => {
     if (
       streamRef.current
         ?.getTracks()
@@ -236,7 +237,8 @@ export function useSpeechRecorder(
 
     if (prepareRef.current) return prepareRef.current;
     const generation = streamGenerationRef.current;
-    const pending = (async () => {
+    let expired = false;
+    const request = (async () => {
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia(
@@ -244,6 +246,7 @@ export function useSpeechRecorder(
         );
       } catch (error) {
         if (
+          expired ||
           generation !== streamGenerationRef.current ||
           !(error instanceof DOMException) ||
           error.name !== "OverconstrainedError"
@@ -251,17 +254,43 @@ export function useSpeechRecorder(
           throw error;
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
-      if (generation !== streamGenerationRef.current) {
+      if (expired || generation !== streamGenerationRef.current) {
         stopTracks(stream);
         throw new DOMException("Microphone start was cancelled.", "AbortError");
       }
       streamRef.current = stream;
       settingsRef.current = stream.getTracks()[0]?.getSettings?.() ?? null;
     })();
+    // The permission prompt can stay open indefinitely. A late grant must
+    // release its own tracks without touching a subsequent recording.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const pending =
+      mode === "child-passage"
+        ? Promise.race([
+            request,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                expired = true;
+                reject(
+                  generation === streamGenerationRef.current
+                    ? new DOMException(
+                        "Microphone access timed out.",
+                        "TimeoutError",
+                      )
+                    : new DOMException(
+                        "Microphone start was cancelled.",
+                        "AbortError",
+                      ),
+                );
+              }, PASSAGE_MIC_PERMISSION_MS);
+            }),
+          ])
+        : request;
     prepareRef.current = pending;
     try {
       await pending;
     } finally {
+      clearTimeout(timer);
       if (prepareRef.current === pending) prepareRef.current = null;
     }
   }, []);
@@ -290,7 +319,7 @@ export function useSpeechRecorder(
       qualityRef.current = new AudioQualityMonitor({ mode: options?.mode });
 
       try {
-        await prepare();
+        await prepare(options?.mode);
         if (generation !== streamGenerationRef.current) {
           const error = new Error("Microphone start was cancelled.");
           error.name = "AbortError";
@@ -410,14 +439,19 @@ export function useSpeechRecorder(
                 const nextLevel = Math.min(100, Math.round(quality.rms * 500));
                 audioLevelRef.current = nextLevel;
                 const levelDelta = Math.abs(nextLevel - lastUiLevel);
-                const crossedZero =
-                  (nextLevel === 0 && lastUiLevel !== 0) ||
-                  (lastUiLevel <= 0 && nextLevel > 0);
+                // Keep a brief syllable visible for one UI interval. Detection
+                // and auto-stop still use the uncapped frame level above.
+                const canRefresh =
+                  now - lastUiLevelAt >= AUDIO_LEVEL_UI_INTERVAL_MS;
+                const onset = lastUiLevel <= 0 && nextLevel > 0;
+                const silence =
+                  nextLevel === 0 &&
+                  (options?.mode !== "short-word" || canRefresh);
                 if (
                   lastUiLevel !== nextLevel &&
-                  (crossedZero ||
-                    (now - lastUiLevelAt >= AUDIO_LEVEL_UI_INTERVAL_MS &&
-                      levelDelta >= AUDIO_LEVEL_UI_DELTA))
+                  (onset ||
+                    silence ||
+                    (canRefresh && levelDelta >= AUDIO_LEVEL_UI_DELTA))
                 ) {
                   lastUiLevel = nextLevel;
                   lastUiLevelAt = now;

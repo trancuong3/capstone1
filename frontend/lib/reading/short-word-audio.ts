@@ -1,4 +1,4 @@
-async function decodeAudio(blob: Blob, sampleRate: number) {
+async function decodeAudio(blob: Blob, sampleRate: number, forSpeech = false) {
   if (typeof OfflineAudioContext === "undefined") return null;
   let decoded: AudioBuffer;
   try {
@@ -10,12 +10,36 @@ async function decodeAudio(blob: Blob, sampleRate: number) {
   }
 
   let peak = 0;
+  let bestScore = -1;
   let samples = decoded.getChannelData(0);
   for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
     const signal = decoded.getChannelData(channel);
-    for (const sample of signal) {
-      if (Math.abs(sample) <= peak) continue;
-      peak = Math.abs(sample);
+    let channelPeak = 0;
+    const levels: number[] = [];
+    const frame = sampleRate / 50;
+    let power = 0;
+    for (let i = 0; i < signal.length; i++) {
+      const sample = signal[i];
+      channelPeak = Math.max(channelPeak, Math.abs(sample));
+      if (forSpeech && decoded.numberOfChannels > 1) {
+        power += sample * sample;
+        if ((i + 1) % frame === 0) {
+          levels.push(Math.sqrt(power / frame));
+          power = 0;
+        }
+      }
+    }
+    if (!Number.isFinite(channelPeak)) continue;
+    // A tap in one stereo channel can be louder than all the speech in the
+    // other. Compare sustained 20 ms frames above the room noise instead.
+    let score = channelPeak;
+    if (levels.length >= 3) {
+      levels.sort((a, b) => b - a);
+      score = levels[2] - levels[Math.floor(levels.length * 0.85)];
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      peak = channelPeak;
       samples = signal;
     }
   }
@@ -106,7 +130,7 @@ export async function prepareShortWordAudio(
   blob: Blob,
 ): Promise<PreparedShortWordAudio | null> {
   const sampleRate = 16_000;
-  const audio = await decodeAudio(blob, sampleRate);
+  const audio = await decodeAudio(blob, sampleRate, true);
   if (!audio) return attachShortWordAudioMeta(blob, null);
   if (audio.peak < 0.00015) return null;
 
@@ -134,10 +158,18 @@ export async function prepareShortWordAudio(
   }
 
   const sortedDesc = [...frameRms].sort((a, b) => b - a);
-  const refLevel = sortedDesc[Math.min(1, sortedDesc.length - 1)] ?? 0;
-  if (refLevel < 0.00015) return null;
+  // A single click can straddle two frames. Require at least 60 ms of
+  // energy, and only lower the threshold when the room is genuinely quiet.
+  const refLevel = sortedDesc[2] ?? 0;
+  const floor = sortedDesc[Math.floor(sortedDesc.length * 0.85)] ?? 0;
+  if (refLevel < 0.0006 || (refLevel < 0.003 && refLevel < floor * 1.8))
+    return null;
 
-  const activeThresh = Math.max(0.002, refLevel * 0.15);
+  const activeThresh = Math.max(
+    0.0006,
+    Math.min(0.002, floor * 1.8),
+    refLevel * 0.15,
+  );
   const activeIndices: number[] = [];
   const voicedLevels: number[] = [];
   for (let idx = 0; idx < frameRms.length; idx++) {
@@ -147,7 +179,7 @@ export async function prepareShortWordAudio(
     }
   }
 
-  if (voicedLevels.length === 0) return null;
+  if (voicedLevels.length < 3) return null;
   voicedLevels.sort((a, b) => a - b);
   const speechLevel =
     voicedLevels[Math.floor((voicedLevels.length - 1) * 0.9)] ?? 0;

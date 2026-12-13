@@ -211,6 +211,13 @@ class InMemoryPracticeRepo:
 
 
 class VietnameseNormalizationTests(unittest.TestCase):
+    def test_incomplete_matching_phrase_is_uncertain_and_keeps_vietnamese_tones(self):
+        for fragment in ("lung", "linh", "lung [tiếng nhạc]"):
+            with self.subTest(fragment=fragment):
+                self.assertEqual(classify_practice_transcript("lung linh", fragment), "UNCERTAIN")
+        self.assertEqual(classify_practice_transcript("lung linh", "lưng linh"), "INCORRECT")
+        self.assertEqual(classify_practice_transcript("lung linh", "lung linh"), "CORRECT")
+
     def test_preserves_tones_and_d_and_compound_words(self):
         self.assertEqual(normalize_vietnamese_practice_word("Mèo!"), "mèo")
         self.assertNotEqual(
@@ -629,6 +636,50 @@ class DifficultWordsAggregationAndPracticeTests(unittest.IsolatedAsyncioTestCase
                 completion_request_id=uuid4(), audio_bytes=b"bad", filename="p.txt", content_type="text/plain",
             )
         self.assertEqual(mime_exc.exception.status_code, 415)
+
+    async def test_ephemeral_game_never_prompts_the_decoder_with_the_missing_syllable(self):
+        for partial in ("lung", "linh", ""):
+            with self.subTest(partial=partial):
+                voice = MagicMock()
+                voice.transcribe = AsyncMock(side_effect=[
+                    Transcription(text=partial, language_code="vi", language_probability=None, words=[]),
+                    Transcription(text="lung linh", language_code="vi", language_probability=None, words=[
+                        {"text": "lung", "logprob": -0.1}, {"text": "linh", "logprob": -0.1},
+                    ]),
+                ])
+                service = DifficultWordsService(InMemoryPracticeRepo(), make_access(), voice_provider=voice)
+                result = await service.evaluate_word_direct(
+                    CHILD_A, ACTOR, request_id=uuid4(), normalized_word="lung linh",
+                    audio_bytes=b"audio", filename="game.wav", content_type="audio/wav",
+                    audio_quality_status="SPEECH_DETECTED", ephemeral_transcript=True,
+                    include_next_recommended=False,
+                )
+                self.assertIn(result.assessment_status, {"UNCERTAIN", "NO_CLEAR_AUDIO"})
+                self.assertNotEqual(result.word_progress.practice_status, "COMPLETED")
+                voice.transcribe.assert_awaited_once()
+                self.assertNotIn("keyterms", voice.transcribe.await_args.kwargs)
+
+    async def test_ephemeral_game_returns_live_feedback_but_persists_only_progress(self):
+        for storage_ready in (True, False):
+            with self.subTest(storage_ready=storage_ready):
+                repo = InMemoryPracticeRepo(storage_ready=storage_ready)
+                session, report, events = self._sample_evidence()
+                repo.sessions_rows, repo.reports_rows, repo.event_rows = [session], [report], events
+                service = DifficultWordsService(repo, make_access(), voice_provider=MagicMock())
+                spoken = "Bé có một bông hoa."
+                result = await service.evaluate_word_direct(
+                    CHILD_A, ACTOR, request_id=uuid4(), normalized_word="một",
+                    browser_transcript=spoken, audio_quality_status="BROWSER_WASM_VERIFIED",
+                    context_phrase=spoken, include_next_recommended=False, ephemeral_transcript=True,
+                )
+                self.assertEqual(result.assessment_status, "CORRECT")
+                self.assertEqual(result.spoken_transcript, spoken)
+                self.assertEqual(result.word_progress.practice_status, "COMPLETED")
+                self.assertEqual(len(repo.attempts), int(storage_ready))
+                self.assertEqual(len(repo.retry_events), 1)
+                self.assertTrue(all(a.SpokenTranscript is None for a in repo.attempts))
+                self.assertIsNone(repo.retry_events[0].Metadata.get("recognized_text"))
+                self.assertNotIn(spoken, str(repo.retry_events[0].Metadata))
 
     async def test_unmigrated_storage_falls_back_to_reading_events_without_503(self):
         repo = InMemoryPracticeRepo(storage_ready=False)
@@ -1452,10 +1503,12 @@ class ReadingComparisonSelfCorrectedTests(unittest.IsolatedAsyncioTestCase):
                         "browser_transcript": "mèo",
                         "audio_quality_status": "BROWSER_WASM_VERIFIED",
                         "include_next_recommended": "false",
+                        "ephemeral_transcript": "true",
                     },
                 )
                 self.assertEqual(r1.status_code, 200)
                 self.assertIs(captured["direct"]["include_next_recommended"], False)
+                self.assertIs(captured["direct"]["ephemeral_transcript"], True)
                 self.assertEqual(captured["direct"]["policy"].source, "difficult_word_practice")
 
                 r2 = client.post(

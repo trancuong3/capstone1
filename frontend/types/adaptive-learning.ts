@@ -267,6 +267,7 @@ export interface CreateMagicWordQuestInput {
   focus_words?: string[];
   teacher_gender?: "female" | "male";
   refresh?: boolean;
+  replay_index?: number;
 }
 
 export interface CompleteMagicWordQuestInput {
@@ -329,6 +330,7 @@ export interface CreateMagicRhythmChantInput {
   focus_words?: string[];
   teacher_gender?: "female" | "male";
   refresh?: boolean;
+  replay_index?: number;
 }
 
 export interface CompleteMagicRhythmChantInput {

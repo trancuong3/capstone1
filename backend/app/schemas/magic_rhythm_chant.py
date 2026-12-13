@@ -16,6 +16,7 @@ class MagicRhythmChantGenerateRequest(BaseModel):
     focus_words: list[str] = Field(default_factory=list, max_length=12)
     teacher_gender: Literal["female", "male"] | None = None
     refresh: bool = False
+    replay_index: int = Field(default=0, ge=0, le=60)
 
     model_config = ConfigDict(extra="forbid")
 

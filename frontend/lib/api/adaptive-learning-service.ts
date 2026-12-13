@@ -467,6 +467,9 @@ export function createAdaptiveLearningService(): AdaptiveLearningService {
           ? { teacher_gender: input.teacher_gender }
           : {}),
         ...(input.refresh !== undefined ? { refresh: input.refresh } : {}),
+        ...(input.replay_index !== undefined
+          ? { replay_index: input.replay_index }
+          : {}),
       };
       return requestApi(
         `/learning/children/${encodeURIComponent(normalizedChildId)}/magic-word-quest`,
@@ -508,6 +511,9 @@ export function createAdaptiveLearningService(): AdaptiveLearningService {
           ? { teacher_gender: input.teacher_gender }
           : {}),
         ...(input.refresh !== undefined ? { refresh: input.refresh } : {}),
+        ...(input.replay_index !== undefined
+          ? { replay_index: input.replay_index }
+          : {}),
       };
       return requestApi(
         `/learning/children/${encodeURIComponent(normalizedChildId)}/magic-rhythm-chant`,

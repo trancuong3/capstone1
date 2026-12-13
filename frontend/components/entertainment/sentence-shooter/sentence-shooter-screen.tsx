@@ -29,7 +29,6 @@ import { BookChildHeader } from "@/components/books/book-child-header";
 import { BookCover } from "@/components/books/book-cover";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
-import { EmptyState } from "@/components/common/empty-state";
 import { Modal } from "@/components/common/modal";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
@@ -211,6 +210,16 @@ function toBookCover(book: SentenceShooterBookDTO): BookListItemDTO {
     min_grade: book.min_grade,
     max_grade: book.max_grade,
     lifecycle_status: "ACTIVE",
+    visibility_scope: book.visibility_scope,
+  };
+}
+
+function bookVoiceOptions(book: SentenceShooterBookDTO | undefined) {
+  const isPrivateBook = book?.visibility_scope === "PARENT_PRIVATE";
+  return {
+    bookId: book?.id ?? null,
+    isPrivateBook,
+    cacheScope: isPrivateBook ? ("PRIVATE" as const) : ("CATALOG" as const),
   };
 }
 
@@ -258,7 +267,6 @@ function SentenceShooterResultView({
     ],
     expectedDurationMs: 4_000,
   });
-  const summaryBookId = result?.book.id ?? session?.book.id ?? null;
   const summaryBookTitle = result?.book.title ?? session?.book.title ?? "";
   const summaryCompletedRounds =
     result?.completed_rounds ?? session?.completed_rounds ?? 0;
@@ -282,8 +290,7 @@ function SentenceShooterResultView({
     speechPlayer.stop();
     void speechPlayer
       .play(finalSentence, {
-        bookId: summaryBookId,
-        cacheScope: "CATALOG",
+        ...bookVoiceOptions(result?.book ?? session?.book),
         utteranceKind: "game_sample",
       })
       .catch(() => undefined);
@@ -554,18 +561,21 @@ export function SentenceShooterScreen({
   const isInitialMagicQuestMode =
     initialMode === "magic-quest" || hasUrlMagicQuestMode;
 
-  const [difficulty, setDifficulty] = useState<SentenceShooterDifficulty>(
-    () => resolvedInitialDifficulty ?? "easy",
-  );
+  const [chosenDifficulty, setDifficulty] = useState(resolvedInitialDifficulty);
+  const difficulty =
+    chosenDifficulty ??
+    (autoPlayRequested && autoPlayFlow
+      ? resolveAdaptiveDifficultyForGrade(child?.grade)
+      : "easy");
   const [learningMode, setLearningMode] = useState<SentenceShooterLearningMode>(
     () => resolvedInitialLearningMode ?? "WORD_ORDER",
   );
-  const [totalRounds, setTotalRounds] = useState<3 | 5>(3);
+  const [totalRounds, setTotalRounds] = useState(3);
   const [bookState, setBookState] = useState<BookLoadState>({
     status: "loading",
   });
   const [selectedBookId, setSelectedBookId] = useState("");
-  const [booksPage, setBooksPage] = useState(1);
+  const [booksPage, setBooksPage] = useState<number | null>(null);
   const SHOOTER_BOOKS_PAGE_SIZE = 6;
   const [hasManuallySelectedBook, setHasManuallySelectedBook] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -688,7 +698,7 @@ export function SentenceShooterScreen({
   );
   const shotSfxTimersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
   const sessionEpochRef = useRef(0);
-  const sessionBookIdRef = useRef<string | null>(initialBookId ?? null);
+  const sessionBookRef = useRef<SentenceShooterBookDTO | undefined>(undefined);
   const controlAbortRef = useRef<AbortController | null>(null);
   const shooterServiceRef = useRef(shooterService);
   const speechPlayerRef = useRef(speechPlayer);
@@ -826,6 +836,7 @@ export function SentenceShooterScreen({
             speechPlayerRef.current.stop();
             void speechPlayerRef.current
               .play(shot.token.text.trim(), {
+                ...bookVoiceOptions(sessionBookRef.current),
                 wordSample: true,
               })
               .catch(() => undefined);
@@ -955,7 +966,14 @@ export function SentenceShooterScreen({
   }, [clearAutoAdvanceTimer, layoutCache]);
 
   useEffect(() => {
-    if (!childId) return;
+    if (!childId || mode !== "lobby") return;
+    if (
+      isInitialMagicQuestMode &&
+      autoPlayRequested &&
+      autoPlayFlow &&
+      !autoStartedRef.current
+    )
+      return;
     const selectedChildId = childId;
     const controller = new AbortController();
     let active = true;
@@ -963,7 +981,6 @@ export function SentenceShooterScreen({
       setBookState((current) =>
         current.status === "loading" ? current : { status: "loading" },
       );
-      setSelectedBookId((current) => (current === "" ? current : ""));
       try {
         const books = await shooterService.listBooks(
           selectedChildId,
@@ -972,14 +989,8 @@ export function SentenceShooterScreen({
           controller.signal,
         );
         if (!active) return;
-        const initialBookIdx = initialBookId
-          ? books.findIndex((book) => book.id === initialBookId)
-          : -1;
-        setBooksPage(
-          initialBookIdx >= 0
-            ? Math.floor(initialBookIdx / SHOOTER_BOOKS_PAGE_SIZE) + 1
-            : 1,
-        );
+        // A refreshed list may reorder books. Follow the current selection.
+        setBooksPage(null);
         setBookState({ status: "ready", books });
       } catch {
         if (!active || controller.signal.aborted) return;
@@ -992,59 +1003,58 @@ export function SentenceShooterScreen({
       controller.abort();
     };
   }, [
+    autoPlayFlow,
+    autoPlayRequested,
     childId,
     difficulty,
-    initialBookId,
+    isInitialMagicQuestMode,
+    mode,
     reloadKey,
     shooterService,
     totalRounds,
   ]);
 
   const effectiveSelectedBookId = (() => {
-    if (hasManuallySelectedBook) {
+    if (
+      hasManuallySelectedBook &&
+      (selectedBookId === MAGIC_QUEST_BOOK_ID ||
+        (bookState.status === "ready" &&
+          bookState.books.some((book) => book.id === selectedBookId)))
+    ) {
       return selectedBookId;
     }
-    if (isInitialMagicQuestMode) {
+    if (isInitialMagicQuestMode && !hasManuallySelectedBook) {
       return MAGIC_QUEST_BOOK_ID;
     }
-    if (initialBookId) {
-      if (bookState.status !== "ready") return selectedBookId;
+    if (initialBookId && !hasManuallySelectedBook) {
+      if (bookState.status !== "ready") return "";
       if (bookState.books.some((book) => book.id === initialBookId)) {
         return initialBookId;
       }
-      return readingSessionId ? selectedBookId : MAGIC_QUEST_BOOK_ID;
+      return readingSessionId ? "" : MAGIC_QUEST_BOOK_ID;
     }
-    if (!selectedBookId && bookState.status === "ready") {
+    if (bookState.status === "ready") {
       if (bookState.books.length === 0) {
         return MAGIC_QUEST_BOOK_ID;
       }
-      if (
-        (bookState.books[0]?.difficult_word_count ?? 0) === 0 &&
-        urlFocusWords.length > 0
-      ) {
-        return MAGIC_QUEST_BOOK_ID;
-      }
+      // The Hub includes focus words on ordinary book links too. They are
+      // a preference for sentence selection, not a request for the instant deck.
       return bookState.books[0]?.id ?? "";
     }
-    return selectedBookId;
+    return "";
   })();
 
   const isMagicQuestSelected = effectiveSelectedBookId === MAGIC_QUEST_BOOK_ID;
 
+  function selectBook(id: string) {
+    setError("");
+    setHasManuallySelectedBook(true);
+    setSelectedBookId(id);
+  }
+
   useEffect(() => {
-    sessionBookIdRef.current =
-      session?.book.id ??
-      result?.book.id ??
-      (effectiveSelectedBookId &&
-      effectiveSelectedBookId !== MAGIC_QUEST_BOOK_ID
-        ? effectiveSelectedBookId
-        : (initialBookId ?? null));
-  }, [
-    effectiveSelectedBookId,
-    initialBookId,
-    result?.book.id,
-    session?.book.id,
-  ]);
+    sessionBookRef.current = session?.book;
+  }, [session?.book]);
 
   const selectedBook = useMemo(
     () =>
@@ -1055,6 +1065,19 @@ export function SentenceShooterScreen({
         : null,
     [bookState, effectiveSelectedBookId],
   );
+
+  function playableConfig(book: SentenceShooterBookDTO) {
+    const level = book.suggested_difficulty ?? difficulty;
+    const rounds = Math.min(totalRounds, book.available_rounds);
+    const label = t(`sentenceShooter.difficulties.${level}Title`);
+    return {
+      level,
+      rounds,
+      adjusted: level !== difficulty || rounds !== totalRounds,
+      label: `${label} · ${t("sentenceShooter.roundsCount", { count: rounds })}`,
+    };
+  }
+  const selectedPlan = selectedBook ? playableConfig(selectedBook) : null;
 
   const placedTokenIds = useMemo(
     () => new Set(placedTokens.map((token) => token.id)),
@@ -1161,8 +1184,6 @@ export function SentenceShooterScreen({
   async function startGame(options?: {
     autoSelectBook?: boolean;
     bookIdOverride?: string;
-    difficultyOverride?: SentenceShooterDifficulty;
-    learningModeOverride?: SentenceShooterLearningMode;
     fallbackOnInsufficientContent?: boolean;
   }) {
     if (!child || isStartingSession) return;
@@ -1176,11 +1197,11 @@ export function SentenceShooterScreen({
     }
     const resolvedBookId = options?.bookIdOverride ?? selectedBook?.id;
     if (!autoSelectBook && !resolvedBookId) return;
-    const targetDifficulty = options?.difficultyOverride ?? difficulty;
-    const targetLearningMode = options?.learningModeOverride ?? learningMode;
-    if (options?.learningModeOverride) {
-      setLearningMode(options.learningModeOverride);
-    }
+    const plan =
+      !autoSelectBook && selectedBook?.id === resolvedBookId
+        ? selectedPlan
+        : null;
+    const targetDifficulty = plan?.level ?? difficulty;
     sessionEpochRef.current += 1;
     const epoch = sessionEpochRef.current;
     shotQueueRef.current?.resetEpoch();
@@ -1216,8 +1237,8 @@ export function SentenceShooterScreen({
                       : {}),
                   }),
               difficulty: candidateDiff,
-              total_rounds: totalRounds,
-              learning_mode: targetLearningMode,
+              total_rounds: plan?.rounds ?? totalRounds,
+              learning_mode: learningMode,
               ...(urlFocusWords.length > 0
                 ? { focus_words: urlFocusWords }
                 : {}),
@@ -1264,9 +1285,23 @@ export function SentenceShooterScreen({
       setCannonAngle(0);
       setMode("playing");
       setIsPaused(false);
-    } catch {
+    } catch (startError) {
       if (epoch === sessionEpochRef.current && !controller.signal.aborted) {
-        setError(gameError);
+        if (
+          isInsufficientContentError(startError) ||
+          (resolvedBookId &&
+            isServiceError(startError) &&
+            startError.status === 404)
+        ) {
+          // Invalidate the offer in the same render that releases the start
+          // button. Otherwise the old round count can be played again before
+          // the refresh effect runs.
+          setBookState({ status: "loading" });
+          setReloadKey((key) => key + 1);
+          setError(t("sentenceShooter.contentChanged"));
+        } else {
+          setError(gameError);
+        }
       }
     } finally {
       if (controlAbortRef.current === controller) {
@@ -1488,11 +1523,9 @@ export function SentenceShooterScreen({
     speechPlayer.stop();
     void speechPlayer
       .play(text, {
-        bookId:
-          session?.book.id ??
-          result?.book.id ??
-          (effectiveSelectedBookId || initialBookId || null),
-        cacheScope: "CATALOG",
+        ...bookVoiceOptions(
+          session?.book ?? result?.book ?? selectedBook ?? undefined,
+        ),
         utteranceKind: "game_sample",
       })
       .catch(() => undefined);
@@ -1507,12 +1540,13 @@ export function SentenceShooterScreen({
     continueToNextRoundRef.current = continueToNextRound;
   });
 
-  // V4.1 ?autoplay=1: immediately auto-start with adaptive/URL difficulty & best book (0 setup clicks),
-  // while respecting autoPlayFlow=false and waiting for bookState when an explicit book_id is supplied.
+  // Wait for the playable count before opening a session. The instant deck
+  // needs no library query and never creates a regular book session.
   useEffect(() => {
     if (
       !autoPlayRequested ||
       !child ||
+      hasManuallySelectedBook ||
       mode !== "lobby" ||
       autoStartedRef.current
     ) {
@@ -1522,40 +1556,38 @@ export function SentenceShooterScreen({
       autoStartedRef.current = true;
       return;
     }
-    const targetDifficulty =
-      resolvedInitialDifficulty ??
-      resolveAdaptiveDifficultyForGrade(child.grade);
-    const targetLearningMode = resolvedInitialLearningMode ?? learningMode;
-    let targetBookId: string | undefined;
-    if (initialBookId) {
-      if (bookState.status === "loading") {
-        return;
-      }
-      if (bookState.status !== "ready") {
-        autoStartedRef.current = true;
-        return;
-      }
-      if (selectedBook) {
-        targetBookId = selectedBook.id;
-      } else if (targetDifficulty !== "easy") {
-        // When `?book_id=<uuid>&difficulty=challenge|medium` is requested, `listBooks` filters out
-        // books with < total_rounds sentences at that harder difficulty; allow `createSession`'s
-        // 409 step-down fallback (`challenge -> medium -> easy`) to open the requested book cleanly.
-        targetBookId = initialBookId;
-      } else {
-        autoStartedRef.current = true;
-        return;
-      }
+    if (!isInitialMagicQuestMode && bookState.status !== "ready") return;
+    const openMagic =
+      isInitialMagicQuestMode || (!initialBookId && isMagicQuestSelected);
+    if (
+      !openMagic &&
+      ((initialBookId &&
+        !selectedBook &&
+        (readingSessionId || difficulty === "easy")) ||
+        (selectedBook?.suggested_difficulty &&
+          VALID_DIFFICULTIES.indexOf(selectedBook.suggested_difficulty) >
+            VALID_DIFFICULTIES.indexOf(difficulty)))
+    ) {
+      // Let the child decide whether to switch books or increase difficulty.
+      autoStartedRef.current = true;
+      return;
     }
     let active = true;
     void Promise.resolve().then(() => {
       if (!active || autoStartedRef.current) return;
       autoStartedRef.current = true;
+      if (openMagic) {
+        void startGameRef.current();
+        return;
+      }
+      const adjusted =
+        selectedBook &&
+        (selectedBook.suggested_difficulty ||
+          selectedBook.available_rounds < totalRounds);
       void startGameRef.current({
-        autoSelectBook: !initialBookId,
-        bookIdOverride: targetBookId,
-        difficultyOverride: targetDifficulty,
-        learningModeOverride: targetLearningMode,
+        autoSelectBook: !initialBookId && !adjusted,
+        bookIdOverride:
+          initialBookId ?? (adjusted ? selectedBook.id : undefined),
         fallbackOnInsufficientContent: true,
       });
     });
@@ -1567,12 +1599,16 @@ export function SentenceShooterScreen({
     autoPlayRequested,
     bookState.status,
     child,
+    difficulty,
+    hasManuallySelectedBook,
     initialBookId,
+    isInitialMagicQuestMode,
+    isMagicQuestSelected,
     learningMode,
     mode,
-    resolvedInitialDifficulty,
-    resolvedInitialLearningMode,
+    readingSessionId,
     selectedBook,
+    totalRounds,
   ]);
 
   const isRoundCompletedReady =
@@ -1644,7 +1680,7 @@ export function SentenceShooterScreen({
       autoAdvanceTtsRoundKeyRef.current = roundKey;
       speechPlayerRef.current.stop();
       void speechPlayerRef.current
-        .play(completedRoundDisplaySentence)
+        .play(completedRoundDisplaySentence, bookVoiceOptions(session.book))
         .catch(() => undefined)
         .finally(() => {
           beginCountdown();
@@ -1794,6 +1830,9 @@ export function SentenceShooterScreen({
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-sky px-2.5 py-0.5 text-xs font-extrabold text-primary">
                 {t(LEARNING_MODE_LABEL_KEYS[activeLearningMode])}
+              </span>
+              <span className="text-sm font-bold text-muted">
+                {t(`sentenceShooter.difficulties.${session.difficulty}Title`)}
               </span>
               {activePracticedWords.length > 0 ? (
                 <span
@@ -2439,10 +2478,6 @@ export function SentenceShooterScreen({
     );
   }
 
-  const selectedDifficultyOption = difficulties.find(
-    (option) => option.value === difficulty,
-  );
-
   return (
     <section
       className={cn(
@@ -2531,7 +2566,11 @@ export function SentenceShooterScreen({
         >
           <div className="min-w-0 space-y-1.5">
             <p className="text-xs font-extrabold tracking-wide text-primary uppercase">
-              {t("sentenceShooter.quickStartHeading")}
+              {t(
+                selectedPlan?.adjusted
+                  ? "wordPlay.suggestion"
+                  : "sentenceShooter.quickStartHeading",
+              )}
             </p>
             <h2
               className="viread-learning-content text-xl font-extrabold text-ink"
@@ -2540,6 +2579,9 @@ export function SentenceShooterScreen({
             >
               {selectedBook.title}
             </h2>
+            <p className="text-sm font-bold text-primary">
+              {selectedPlan?.label}
+            </p>
             {(selectedBook.matched_difficult_words?.length ?? 0) > 0 ? (
               <span
                 className="inline-flex flex-wrap items-center gap-1.5 rounded-full bg-warning-surface px-3 py-1 text-xs font-extrabold text-warning"
@@ -2567,7 +2609,8 @@ export function SentenceShooterScreen({
         </div>
       ) : null}
 
-      {initialBookId &&
+      {!error &&
+      initialBookId &&
       bookState.status === "ready" &&
       !hasManuallySelectedBook &&
       !bookState.books.some((book) => book.id === initialBookId) ? (
@@ -2579,110 +2622,11 @@ export function SentenceShooterScreen({
         </StatusMessage>
       ) : null}
 
-      <fieldset>
-        <legend className="mb-3 text-lg font-extrabold text-ink">
-          {t("sentenceShooter.chooseLearningMode")}
-        </legend>
-        <div className="grid gap-3 sm:grid-cols-3">
-          {learningModes.map((option) => (
-            <button
-              aria-pressed={learningMode === option.value}
-              className={[
-                "min-h-24 rounded-card border-2 p-4 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
-                learningMode === option.value
-                  ? "border-primary bg-sky"
-                  : "border-border bg-white hover:bg-sky/50",
-              ].join(" ")}
-              key={option.value}
-              onClick={() => setLearningMode(option.value)}
-              type="button"
-            >
-              <span className="flex items-center justify-between font-extrabold text-ink">
-                {t(option.titleKey)}
-                {learningMode === option.value ? (
-                  <Check aria-hidden="true" className="size-5 text-primary" />
-                ) : null}
-              </span>
-              <span className="mt-1 block text-sm font-semibold text-muted">
-                {t(option.descKey)}
-              </span>
-            </button>
-          ))}
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend className="mb-3 text-lg font-extrabold text-ink">
-          {t("sentenceShooter.chooseDifficulty")}
-        </legend>
-        <div className="grid gap-3 sm:grid-cols-3">
-          {difficulties.map((option) => (
-            <button
-              aria-pressed={difficulty === option.value}
-              className={[
-                "min-h-24 rounded-card border-2 p-4 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
-                difficulty === option.value
-                  ? "border-primary bg-sky"
-                  : "border-border bg-white hover:bg-sky/50",
-              ].join(" ")}
-              key={option.value}
-              onClick={() => setDifficulty(option.value)}
-              type="button"
-            >
-              <span className="flex items-center justify-between font-extrabold text-ink">
-                {t(option.titleKey)}
-                {difficulty === option.value ? (
-                  <Check aria-hidden="true" className="size-5 text-primary" />
-                ) : null}
-              </span>
-              <span className="mt-1 block text-sm font-semibold text-muted">
-                {t(option.descKey)}
-              </span>
-            </button>
-          ))}
-        </div>
-      </fieldset>
-
-      <fieldset>
-        <legend className="mb-3 text-lg font-extrabold text-ink">
-          {t("sentenceShooter.roundsPerGame")}
-        </legend>
-        <div className="flex gap-3">
-          {([3, 5] as const).map((count) => (
-            <button
-              aria-pressed={totalRounds === count}
-              className={[
-                "min-h-12 rounded-control border-2 px-5 font-bold",
-                totalRounds === count
-                  ? "border-primary bg-sky text-primary"
-                  : "border-border bg-white text-ink hover:bg-sky/50",
-              ].join(" ")}
-              key={count}
-              onClick={() => setTotalRounds(count)}
-              type="button"
-            >
-              {t("sentenceShooter.roundsCount", { count })}
-            </button>
-          ))}
-        </div>
-      </fieldset>
-
       <div>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-extrabold text-ink">
             {t("sentenceShooter.chooseBook")}
           </h2>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-semibold text-muted">
-              {t("sentenceShooter.selectedConfigWithMode", {
-                mode: t(LEARNING_MODE_LABEL_KEYS[learningMode]),
-                difficulty: selectedDifficultyOption
-                  ? t(selectedDifficultyOption.titleKey)
-                  : "",
-                rounds: totalRounds,
-              })}
-            </span>
-          </div>
         </div>
         {isMagicQuestSelected && !hasManuallySelectedBook ? (
           <p
@@ -2718,6 +2662,60 @@ export function SentenceShooterScreen({
             </strong>
           </p>
         ) : null}
+        <div className="mb-4">
+          <button
+            aria-pressed={isMagicQuestSelected}
+            className={cn(
+              "flex min-h-28 w-full items-center gap-4 rounded-control border-2 bg-gradient-to-r from-amber-50/90 via-white to-sky/70 p-4 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
+              isMagicQuestSelected
+                ? "border-primary ring-2 ring-primary/25"
+                : "border-amber-300 hover:border-primary/70",
+            )}
+            data-testid="magic-quest-deck-card"
+            disabled={isStartingSession}
+            onClick={() => selectBook(MAGIC_QUEST_BOOK_ID)}
+            type="button"
+          >
+            <span
+              aria-hidden="true"
+              className="grid size-16 shrink-0 place-items-center rounded-2xl bg-amber-100 text-3xl shadow-2xs"
+            >
+              🦉
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-950">
+                {t("sentenceShooter.magicQuest.deckBadge")}
+              </span>
+              <span className="mt-1 block text-base font-extrabold text-ink sm:text-lg">
+                {t("sentenceShooter.magicQuest.deckTitle")}
+              </span>
+              <span className="mt-0.5 block text-sm font-semibold text-muted">
+                {urlFocusWords.length > 0
+                  ? t("sentenceShooter.magicQuest.deckSubtitle")
+                  : t("sentenceShooter.magicQuest.deckStarterSubtitle")}
+              </span>
+              <span className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="inline-block rounded-full bg-success-surface px-3 py-1 text-xs font-extrabold text-success-ink">
+                  {t("sentenceShooter.magicQuest.deckReadyBadge")}
+                </span>
+                {urlFocusWords.length > 0 ? (
+                  <span className="inline-block rounded-full bg-amber-100 px-2.5 py-1 text-xs font-extrabold text-amber-950">
+                    ⭐{" "}
+                    {t("sentenceShooter.magicQuest.deckWordsBadge", {
+                      count: urlFocusWords.length,
+                    })}
+                  </span>
+                ) : null}
+              </span>
+            </span>
+          </button>
+        </div>
+        {isMagicQuestSelected ? (
+          <Button className="mb-4 sm:max-w-sm" onClick={() => void startGame()}>
+            <Play aria-hidden="true" className="size-5" />
+            {t("sentenceShooter.startPlaying")}
+          </Button>
+        ) : null}
         {bookState.status === "loading" ? (
           <div
             aria-busy="true"
@@ -2749,79 +2747,21 @@ export function SentenceShooterScreen({
             </Button>
           </div>
         ) : null}
-        {bookState.status === "ready" ||
-        bookState.status === "error" ||
-        isInitialMagicQuestMode ? (
-          <div className="mb-4">
-            <button
-              aria-pressed={isMagicQuestSelected}
-              className={cn(
-                "flex min-h-28 w-full items-center gap-4 rounded-control border-2 bg-gradient-to-r from-amber-50/90 via-white to-sky/70 p-4 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
-                isMagicQuestSelected
-                  ? "border-primary ring-2 ring-primary/25"
-                  : "border-amber-300 hover:border-primary/70",
-              )}
-              data-testid="magic-quest-deck-card"
-              onClick={() => {
-                setHasManuallySelectedBook(true);
-                setSelectedBookId(MAGIC_QUEST_BOOK_ID);
-              }}
-              type="button"
-            >
-              <span
-                aria-hidden="true"
-                className="grid size-16 shrink-0 place-items-center rounded-2xl bg-amber-100 text-3xl shadow-2xs"
-              >
-                🦉
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-950">
-                  {t("sentenceShooter.magicQuest.deckBadge")}
-                </span>
-                <span className="mt-1 block text-base font-extrabold text-ink sm:text-lg">
-                  {t("sentenceShooter.magicQuest.deckTitle")}
-                </span>
-                <span className="mt-0.5 block text-sm font-semibold text-muted">
-                  {urlFocusWords.length > 0
-                    ? t("sentenceShooter.magicQuest.deckSubtitle")
-                    : t("sentenceShooter.magicQuest.deckStarterSubtitle")}
-                </span>
-                <span className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="inline-block rounded-full bg-success-surface px-3 py-1 text-xs font-extrabold text-success-ink">
-                    {t("sentenceShooter.magicQuest.deckReadyBadge")}
-                  </span>
-                  {urlFocusWords.length > 0 ? (
-                    <span className="inline-block rounded-full bg-amber-100 px-2.5 py-1 text-xs font-extrabold text-amber-950">
-                      ⭐{" "}
-                      {t("sentenceShooter.magicQuest.deckWordsBadge", {
-                        count: urlFocusWords.length,
-                      })}
-                    </span>
-                  ) : null}
-                </span>
-              </span>
-            </button>
-          </div>
-        ) : null}
-        {bookState.status === "ready" && bookState.books.length === 0 ? (
-          <EmptyState
-            description={t("sentenceShooter.emptyBooksDesc")}
-            icon={
-              <span aria-hidden="true" className="text-4xl">
-                📚
-              </span>
-            }
-            title={t("sentenceShooter.emptyBooksTitle")}
-          />
-        ) : null}
         {bookState.status === "ready" && bookState.books.length > 0
           ? (() => {
               const totalBooksPages = Math.max(
                 1,
                 Math.ceil(bookState.books.length / SHOOTER_BOOKS_PAGE_SIZE),
               );
+              const selectedIndex = bookState.books.findIndex(
+                (book) => book.id === effectiveSelectedBookId,
+              );
               const safeBooksPage = Math.min(
-                Math.max(1, booksPage),
+                Math.max(
+                  1,
+                  booksPage ??
+                    Math.floor(selectedIndex / SHOOTER_BOOKS_PAGE_SIZE) + 1,
+                ),
                 totalBooksPages,
               );
               const visibleBooks = bookState.books.slice(
@@ -2843,10 +2783,8 @@ export function SentenceShooterScreen({
                               : "border-border hover:border-primary/60",
                           ].join(" ")}
                           key={book.id}
-                          onClick={() => {
-                            setHasManuallySelectedBook(true);
-                            setSelectedBookId(book.id);
-                          }}
+                          disabled={isStartingSession}
+                          onClick={() => selectBook(book.id)}
                           type="button"
                         >
                           <BookCover book={toBookCover(book)} size="small" />
@@ -2878,9 +2816,11 @@ export function SentenceShooterScreen({
                             </span>
                             <span className="mt-3 flex flex-wrap items-center gap-1.5">
                               <span className="inline-block rounded-full bg-success-surface px-3 py-1 text-xs font-extrabold text-success-ink">
-                                {t("sentenceShooter.readyRoundsBadge", {
-                                  count: book.available_rounds,
-                                })}
+                                {book.suggested_difficulty
+                                  ? playableConfig(book).label
+                                  : t("sentenceShooter.readyRoundsBadge", {
+                                      count: book.available_rounds,
+                                    })}
                               </span>
                               {(book.difficult_word_count ?? 0) > 0 ? (
                                 <span
@@ -2932,6 +2872,124 @@ export function SentenceShooterScreen({
           : null}
       </div>
 
+      <div hidden={isMagicQuestSelected} className="space-y-5">
+        <fieldset disabled={isStartingSession}>
+          <legend className="mb-3 text-lg font-extrabold text-ink">
+            {t("sentenceShooter.chooseLearningMode")}
+          </legend>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {learningModes.map((option) => (
+              <button
+                aria-pressed={learningMode === option.value}
+                className={[
+                  "min-h-24 rounded-card border-2 p-4 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
+                  learningMode === option.value
+                    ? "border-primary bg-sky"
+                    : "border-border bg-white hover:bg-sky/50",
+                ].join(" ")}
+                key={option.value}
+                onClick={() => setLearningMode(option.value)}
+                type="button"
+              >
+                <span className="flex items-center justify-between font-extrabold text-ink">
+                  {t(option.titleKey)}
+                  {learningMode === option.value ? (
+                    <Check aria-hidden="true" className="size-5 text-primary" />
+                  ) : null}
+                </span>
+                <span className="mt-1 block text-sm font-semibold text-muted">
+                  {t(option.descKey)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset disabled={isStartingSession}>
+          <legend className="mb-3 text-lg font-extrabold text-ink">
+            {t("sentenceShooter.chooseDifficulty")}
+          </legend>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {difficulties.map((option) => (
+              <button
+                aria-pressed={difficulty === option.value}
+                className={[
+                  "min-h-24 rounded-card border-2 p-4 text-start transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
+                  difficulty === option.value
+                    ? "border-primary bg-sky"
+                    : "border-border bg-white hover:bg-sky/50",
+                ].join(" ")}
+                key={option.value}
+                onClick={() => {
+                  setError("");
+                  setDifficulty(option.value);
+                }}
+                type="button"
+              >
+                <span className="flex items-center justify-between font-extrabold text-ink">
+                  {t(option.titleKey)}
+                  {difficulty === option.value ? (
+                    <Check aria-hidden="true" className="size-5 text-primary" />
+                  ) : null}
+                </span>
+                <span className="mt-1 block text-sm font-semibold text-muted">
+                  {t(option.descKey)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset disabled={isStartingSession}>
+          <legend className="mb-3 text-lg font-extrabold text-ink">
+            {t("sentenceShooter.roundsPerGame")}
+          </legend>
+          <div className="grid grid-cols-5 gap-1.5 sm:flex sm:gap-3">
+            {[1, 2, 3, 4, 5].map((count) => (
+              <button
+                aria-pressed={totalRounds === count}
+                className={[
+                  "min-h-12 rounded-control border-2 px-1 text-sm font-bold sm:px-5 sm:text-base",
+                  totalRounds === count
+                    ? "border-primary bg-sky text-primary"
+                    : "border-border bg-white text-ink hover:bg-sky/50",
+                ].join(" ")}
+                key={count}
+                onClick={() => {
+                  setError("");
+                  setTotalRounds(count);
+                }}
+                type="button"
+              >
+                {t("sentenceShooter.roundsCount", { count })}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <p
+          className="rounded-control bg-sky/40 px-4 py-3 text-sm font-bold text-ink"
+          data-testid="shooter-selected-config"
+          role="status"
+        >
+          {selectedBook ? (
+            <strong
+              className="viread-learning-content me-2"
+              dir="ltr"
+              lang="vi"
+            >
+              {selectedBook.title}
+            </strong>
+          ) : null}
+          {t("sentenceShooter.selectedConfigWithMode", {
+            mode: t(LEARNING_MODE_LABEL_KEYS[learningMode]),
+            difficulty: t(
+              `sentenceShooter.difficulties.${selectedPlan?.level ?? difficulty}Title`,
+            ),
+            rounds: selectedPlan?.rounds ?? totalRounds,
+          })}
+        </p>
+      </div>
+
       <div className="flex flex-col-reverse gap-3 border-t border-border pt-5 sm:flex-row sm:justify-between">
         <Link
           className="flex min-h-14 items-center justify-center gap-2 rounded-control px-5 font-bold text-primary hover:bg-sky"
@@ -2940,19 +2998,17 @@ export function SentenceShooterScreen({
           <ArrowLeft aria-hidden="true" className="viread-rtl-flip size-5" />{" "}
           {t("sentenceShooter.backToEntertainment")}
         </Link>
-        <Button
-          className="sm:max-w-sm"
-          disabled={
-            (!selectedBook && !isMagicQuestSelected) ||
-            isStartingSession ||
-            (!isMagicQuestSelected && bookState.status !== "ready")
-          }
-          isLoading={isStartingSession}
-          onClick={() => void startGame()}
-        >
-          <Play aria-hidden="true" className="size-5" />{" "}
-          {t("sentenceShooter.startPlaying")}
-        </Button>
+        {!isMagicQuestSelected ? (
+          <Button
+            className="sm:max-w-sm"
+            disabled={!selectedBook || isStartingSession}
+            isLoading={isStartingSession}
+            onClick={() => void startGame()}
+          >
+            <Play aria-hidden="true" className="size-5" />{" "}
+            {t("sentenceShooter.startPlaying")}
+          </Button>
+        ) : null}
       </div>
       {isStartingSession ? (
         <div className="mx-auto w-full max-w-md">
@@ -2967,9 +3023,11 @@ export function SentenceShooterScreen({
           />
         </div>
       ) : null}
-      <p className="text-center text-sm font-semibold text-muted">
-        {t("sentenceShooter.duplicateTokenNote")}
-      </p>
+      {!isMagicQuestSelected && (
+        <p className="text-center text-sm font-semibold text-muted">
+          {t("sentenceShooter.duplicateTokenNote")}
+        </p>
+      )}
     </section>
   );
 }

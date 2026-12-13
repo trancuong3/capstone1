@@ -29,6 +29,10 @@ import {
 } from "@/lib/api/adaptive-learning-service";
 import type { DifficultWordService } from "@/lib/api/difficult-word-service";
 import {
+  resetAndroidNativeSpeechBridgeForTests,
+  type ViReadNativeSpeechPort,
+} from "@/lib/reading/native-speech-bridge";
+import {
   childFixture,
   TEST_CHILD_ID,
 } from "@/test/fixtures/report-data-fixture";
@@ -294,6 +298,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   });
 
   afterEach(() => {
+    resetAndroidNativeSpeechBridgeForTests();
     vi.useRealTimers();
     vi.restoreAllMocks();
     window.sessionStorage.clear();
@@ -434,6 +439,55 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
       ).not.toBeInTheDocument();
     });
   });
+
+  it.each([true, false])(
+    "opens the instant deck directly on autoplay when requested or the library is empty (explicit=%s)",
+    async (explicit) => {
+      const created = vi.fn();
+      const sampleQuest = buildSampleQuest();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input) => {
+          const url = new URL(String(input));
+          if (url.pathname === `/profiles/children/${TEST_CHILD_ID}`)
+            return Response.json({ ...childFixture, id: TEST_CHILD_ID });
+          if (url.pathname.endsWith("/books"))
+            return Response.json(
+              explicit
+                ? [
+                    {
+                      id: "33333333-3333-4333-8333-333333333333",
+                      title: "Truyện nhỏ",
+                      name: null,
+                      author: null,
+                      available_rounds: 3,
+                      min_grade: 1,
+                      max_grade: 5,
+                    },
+                  ]
+                : [],
+            );
+          if (url.pathname.endsWith("/sessions")) created();
+          if (url.pathname.endsWith("/magic-word-quest"))
+            return Response.json(sampleQuest);
+          return new Response("Not found", { status: 404 });
+        }),
+      );
+      render(
+        <AppServicesProvider>
+          <WithSelectedChild childId={TEST_CHILD_ID}>
+            <SentenceShooterScreen
+              autoPlay
+              initialMode={explicit ? "magic-quest" : undefined}
+            />
+          </WithSelectedChild>
+        </AppServicesProvider>,
+      );
+      await screen.findByTestId("magic-word-quest-panel");
+      expect(created).not.toHaveBeenCalled();
+      expect(recorderMock.start).not.toHaveBeenCalled();
+    },
+  );
 
   it("unblocks SentenceShooterScreen when 0 suitable library books exist by auto-selecting MAGIC_QUEST_BOOK_ID", async () => {
     const user = userEvent.setup();
@@ -669,8 +723,8 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
     await user.click(await screen.findByTestId("magic-stop-speak-btn"));
     await waitFor(() => expect(evaluate).toHaveBeenCalledOnce());
     expect(evaluate.mock.calls[0][1]).toMatchObject({
-      audio: conditioned,
-      filename: "magic-quest-word.wav",
+      audio: null,
+      ephemeralTranscript: true,
       browser_transcript: "lung linh",
       audio_quality_status: "BROWSER_WASM_VERIFIED",
     });
@@ -890,6 +944,354 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
     ).toBe("INCORRECT");
   });
 
+  async function openQuestMic() {
+    const evaluate = vi.fn<
+      NonNullable<DifficultWordService["evaluatePracticeWord"]>
+    >(async () => buildPracticeAttempt("CORRECT"));
+    const player = makeMockSpeechPlayer();
+    const props = {
+      child: { ...childFixture, id: TEST_CHILD_ID },
+      adaptiveService: {
+        createMagicWordQuest: vi.fn(async () => buildSampleQuest()),
+        completeMagicWordQuest: vi.fn(),
+      },
+      difficultWordService: { evaluatePracticeWord: evaluate },
+      speechPlayer: player,
+      calmSound: true,
+      reducedMotion: true,
+      autopilotEnabled: false,
+      onExitToLobby: vi.fn(),
+    };
+    const view = render(<MagicWordQuestPanel {...props} />);
+    await screen.findByTestId("magic-word-quest-panel");
+    fireEvent.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    return { props, view, player, evaluate };
+  }
+
+  it("clears the temporary quest without promising saved progress while completion is pending or fails", async () => {
+    const { props } = await openQuestMic();
+    const complete = props.adaptiveService.completeMagicWordQuest;
+    let rejectCompletion: (error: Error) => void = () => undefined;
+    complete.mockReturnValueOnce(
+      new Promise<never>((_, reject) => {
+        rejectCompletion = reject;
+      }),
+    );
+    fireEvent.click(screen.getByTestId("magic-nomic-toggle"));
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) {
+        const choice = i === 1 ? CHOICE_IDS.r2Target : CHOICE_IDS.r3Target;
+        fireEvent.click(screen.getByTestId(`magic-choice-${choice}`));
+      }
+      fireEvent.click(await screen.findByTestId("magic-fire-nomic-btn"));
+      fireEvent.click(await screen.findByTestId("magic-next-round-btn"));
+    }
+    expect(complete).toHaveBeenCalledOnce();
+    expect(
+      window.sessionStorage.getItem(
+        getMagicQuestSessionStorageKey(TEST_CHILD_ID),
+      ),
+    ).toBeNull();
+    fireEvent.click(await screen.findByTestId("magic-dissolve-btn"));
+    const card = screen.getByTestId("magic-dissolved-card");
+    expect(card).not.toHaveTextContent(/giữ lại tiến bộ/i);
+    await act(async () => rejectCompletion(new Error("offline")));
+    expect(screen.getByTestId("magic-practice-notice")).toHaveTextContent(
+      /chưa xác nhận/i,
+    );
+    expect(card).not.toHaveTextContent(/giữ lại tiến bộ/i);
+    fireEvent.click(screen.getByTestId("magic-play-another-btn"));
+    await screen.findByTestId("magic-word-quest-panel");
+    expect(
+      screen.queryByTestId("magic-practice-notice"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows what was heard and continues locally when weak-word scoring has no STT", async () => {
+    const { evaluate } = await openQuestMic();
+    evaluate.mockResolvedValueOnce({
+      ...buildPracticeAttempt("NO_CLEAR_AUDIO"),
+      spoken_transcript: null,
+      assessment_status: "ENGINE_ERROR",
+    });
+    shortWordMock.warm
+      .mockResolvedValueOnce({ handled: false, text: "" })
+      .mockResolvedValue({ handled: true, text: "lung linh" });
+    fireEvent.click(screen.getByTestId("magic-speak-btn"));
+    fireEvent.click(await screen.findByTestId("magic-stop-speak-btn"));
+    await screen.findByTestId("magic-round-cleared");
+    expect(screen.getByTestId("magic-heard")).toHaveTextContent("lung linh");
+    expect(screen.getByTestId("magic-practice-notice")).toHaveTextContent(
+      /chưa xác nhận/i,
+    );
+    fireEvent.click(screen.getByTestId("magic-next-round-btn"));
+    expect(screen.queryByTestId("magic-heard")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r2Target}`));
+    fireEvent.click(screen.getByTestId("magic-speak-btn"));
+    fireEvent.click(await screen.findByTestId("magic-stop-speak-btn"));
+    await screen.findByTestId("magic-round-cleared");
+    expect(evaluate).toHaveBeenCalledOnce();
+  });
+
+  it("reuses only the same normalized focus list and stops live capture when the exercise changes", async () => {
+    const { props, view } = await openQuestMic();
+    const create = props.adaptiveService.createMagicWordQuest;
+    await act(async () =>
+      fireEvent.click(screen.getByTestId("magic-speak-btn")),
+    );
+    recorderMock.cancel.mockClear();
+    view.rerender(
+      <MagicWordQuestPanel {...props} focusWords={[" nắng   sớm "]} />,
+    );
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(recorderMock.cancel).toHaveBeenCalled();
+    expect(create).toHaveBeenLastCalledWith(
+      TEST_CHILD_ID,
+      expect.objectContaining({ focus_words: ["nắng sớm"] }),
+      expect.any(AbortSignal),
+    );
+    view.rerender(<MagicWordQuestPanel {...props} focusWords={["nắng sớm"]} />);
+    expect(create).toHaveBeenCalledTimes(2);
+    view.unmount();
+    render(<MagicWordQuestPanel {...props} focusWords={["chăm chỉ"]} />);
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(3));
+  });
+
+  it("evicts expired content while the game stays open and never reopens the microphone on its own", async () => {
+    const { props, view } = await openQuestMic();
+    view.unmount();
+    window.sessionStorage.clear();
+    vi.useFakeTimers();
+    props.adaptiveService.createMagicWordQuest.mockResolvedValueOnce(
+      buildSampleQuest({
+        quest_exp: Math.floor(Date.now() / 1000) + 2,
+      }),
+    );
+    await act(async () => {
+      render(<MagicWordQuestPanel {...props} />);
+    });
+    fireEvent.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await act(async () =>
+      fireEvent.click(screen.getByTestId("magic-speak-btn")),
+    );
+    expect(recorderMock.start).toHaveBeenCalledOnce();
+    recorderMock.cancel.mockClear();
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(
+      window.sessionStorage.getItem(
+        getMagicQuestSessionStorageKey(TEST_CHILD_ID),
+      ),
+    ).toBeNull();
+    expect(recorderMock.cancel).toHaveBeenCalled();
+    expect(screen.getByTestId("magic-play-another-btn")).toBeEnabled();
+    expect(recorderMock.start).toHaveBeenCalledOnce();
+  });
+
+  it("cycles through new exercises on replay without keeping old content", async () => {
+    const { props, view } = await openQuestMic();
+    view.unmount();
+    window.sessionStorage.clear();
+    const create = props.adaptiveService.createMagicWordQuest;
+    create.mockClear();
+    render(<MagicWordQuestPanel {...props} />);
+    await screen.findByTestId("magic-word-quest-panel");
+    fireEvent.click(screen.getByTestId("magic-nomic-toggle"));
+    for (let i = 1; i <= 2; i++) {
+      for (const id of [
+        CHOICE_IDS.r1Target,
+        CHOICE_IDS.r2Target,
+        CHOICE_IDS.r3Target,
+      ]) {
+        fireEvent.click(await screen.findByTestId(`magic-choice-${id}`));
+        fireEvent.click(await screen.findByTestId("magic-fire-nomic-btn"));
+        fireEvent.click(await screen.findByTestId("magic-next-round-btn"));
+      }
+      fireEvent.click(await screen.findByTestId("magic-dissolve-btn"));
+      expect(
+        sessionStorage.getItem(getMagicQuestSessionStorageKey(TEST_CHILD_ID)),
+      ).toBeNull();
+      fireEvent.click(screen.getByTestId("magic-play-another-btn"));
+      await screen.findByTestId("magic-word-quest-panel");
+      expect(create).toHaveBeenLastCalledWith(
+        TEST_CHILD_ID,
+        expect.objectContaining({ refresh: true, replay_index: i }),
+        expect.any(AbortSignal),
+      );
+    }
+  });
+
+  it("removes untouched session content at expiry after leaving the panel", async () => {
+    const { props, view } = await openQuestMic();
+    view.unmount();
+    window.sessionStorage.clear();
+    vi.useFakeTimers();
+    props.adaptiveService.createMagicWordQuest.mockResolvedValueOnce(
+      buildSampleQuest({ quest_exp: Math.floor(Date.now() / 1000) + 3 }),
+    );
+    const key = getMagicQuestSessionStorageKey(TEST_CHILD_ID);
+    const game = render(<MagicWordQuestPanel {...props} />);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    game.unmount();
+    expect(sessionStorage.getItem(key)).not.toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(3100));
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it("does not let an old session timer delete a newer story", async () => {
+    const { props, view } = await openQuestMic();
+    view.unmount();
+    window.sessionStorage.clear();
+    vi.useFakeTimers();
+    props.adaptiveService.createMagicWordQuest.mockResolvedValueOnce(
+      buildSampleQuest({ quest_exp: Math.floor(Date.now() / 1000) + 2 }),
+    );
+    const game = render(<MagicWordQuestPanel {...props} />);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    game.unmount();
+    const key = getMagicQuestSessionStorageKey(TEST_CHILD_ID);
+    const newer = JSON.stringify(buildSampleQuest());
+    sessionStorage.setItem(key, newer);
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(sessionStorage.getItem(key)).toBe(newer);
+  });
+
+  it("cancels the countdown permanently when hands-free mode is switched off", async () => {
+    const { props, view } = await openQuestMic();
+    view.unmount();
+    const panel = render(<MagicWordQuestPanel {...props} autopilotEnabled />);
+    await screen.findByTestId("magic-word-quest-panel");
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await act(async () => vi.advanceTimersByTimeAsync(1300));
+    panel.rerender(<MagicWordQuestPanel {...props} />);
+    expect(
+      screen.queryByTestId("magic-automic-countdown"),
+    ).not.toBeInTheDocument();
+    panel.rerender(<MagicWordQuestPanel {...props} autopilotEnabled />);
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(recorderMock.start).not.toHaveBeenCalled();
+  });
+
+  it("waits three real seconds and lets the child cancel automatic capture by listening to the word", async () => {
+    const { props, view } = await openQuestMic();
+    view.unmount();
+    render(<MagicWordQuestPanel {...props} autopilotEnabled />);
+    await screen.findByTestId("magic-word-quest-panel");
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByTestId(`magic-choice-${CHOICE_IDS.r1Target}`));
+    await act(async () => vi.advanceTimersByTimeAsync(1800));
+    expect(recorderMock.start).not.toHaveBeenCalled();
+    await act(async () =>
+      fireEvent.click(screen.getByTestId("magic-listen-slow-btn")),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(3500));
+    expect(
+      screen.queryByTestId("magic-automic-countdown"),
+    ).not.toBeInTheDocument();
+    expect(recorderMock.start).not.toHaveBeenCalled();
+  });
+
+  it("allows a pause between two syllables, shows live mic feedback and stops once after the final syllable", async () => {
+    const { evaluate } = await openQuestMic();
+    const snapshot = recorderMock.getQuality();
+    // speechDurationMs is cumulative. RMS represents the current (quiet) frame.
+    recorderMock.getQuality.mockReturnValue({ ...snapshot, rms: 0.001 });
+    vi.useFakeTimers();
+    await act(async () =>
+      fireEvent.click(screen.getByTestId("magic-speak-btn")),
+    );
+    expect(screen.getByRole("meter")).toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTimeAsync(660));
+    expect(recorderMock.stop).not.toHaveBeenCalled();
+    recorderMock.getIsSpeaking.mockReturnValue(true);
+    await act(async () => vi.advanceTimersByTimeAsync(360));
+    recorderMock.getIsSpeaking.mockReturnValue(false);
+    await act(async () => vi.advanceTimersByTimeAsync(1200));
+    recorderMock.getQuality.mockReturnValue(snapshot);
+    expect(recorderMock.stop).toHaveBeenCalledOnce();
+    expect(evaluate).toHaveBeenCalledOnce();
+    expect(recorderMock.start).toHaveBeenCalledWith(
+      expect.objectContaining({ retainStream: false }),
+    );
+    expect(screen.getByTestId("magic-round-cleared")).toBeInTheDocument();
+  });
+
+  it("does not stop an active game when the player's state snapshot changes", async () => {
+    const { props, view, player } = await openQuestMic();
+    recorderMock.cancel.mockClear();
+    vi.mocked(player.stop).mockClear();
+    view.rerender(
+      <MagicWordQuestPanel
+        {...props}
+        speechPlayer={{ ...player, state: "playing", isPlaying: true }}
+      />,
+    );
+    expect(player.stop).not.toHaveBeenCalled();
+    expect(recorderMock.cancel).not.toHaveBeenCalled();
+  });
+
+  it("cancels pending playback and the open microphone on a child change", async () => {
+    const { props, view, player } = await openQuestMic();
+    await act(async () =>
+      fireEvent.click(screen.getByTestId("magic-speak-btn")),
+    );
+    recorderMock.cancel.mockClear();
+    vi.mocked(player.stop).mockClear();
+    view.rerender(
+      <MagicWordQuestPanel
+        {...props}
+        child={{ ...props.child, id: "20000000-0000-4000-8000-000000000002" }}
+      />,
+    );
+    expect(recorderMock.cancel).toHaveBeenCalledWith({ retainStream: false });
+    expect(player.stop).toHaveBeenCalled();
+    expect(
+      window.sessionStorage.getItem(
+        getMagicQuestSessionStorageKey(TEST_CHILD_ID),
+      ),
+    ).toBeNull();
+  });
+
+  it("uses Android native recognition exclusively and grades only a real final result", async () => {
+    const sent: { action: string; requestId: string }[] = [];
+    const port: ViReadNativeSpeechPort = {
+      postMessage: (raw: string) => {
+        sent.push(JSON.parse(raw));
+      },
+    };
+    const { evaluate } = await openQuestMic();
+    vi.stubGlobal("ViReadNativeSpeech", port);
+    await act(async () =>
+      fireEvent.click(screen.getByTestId("magic-speak-btn")),
+    );
+    const start = sent.find((entry) => entry.action === "startStt");
+    expect(start).toBeDefined();
+    expect(recorderMock.start).not.toHaveBeenCalled();
+    const emit = (type: string, transcript = "") =>
+      port.onmessage?.({
+        data: JSON.stringify({ type, transcript, requestId: start!.requestId }),
+      });
+    act(() => {
+      emit("stt_ready");
+      emit("stt_partial", "lung");
+    });
+    expect(evaluate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("magic-stop-speak-btn"));
+    expect(sent.some(({ action }) => action === "stopStt")).toBe(true);
+    await act(async () => {
+      emit("stt_final", "lung linh");
+      emit("stt_end");
+    });
+    expect(evaluate).toHaveBeenCalledOnce();
+    expect(evaluate.mock.calls[0][1]).toMatchObject({
+      browser_transcript: "lung linh",
+      audio_quality_status: "ANDROID_NATIVE_STT",
+    });
+    expect(evaluate.mock.calls[0][1].audio).toBeFalsy();
+    expect(evaluate.mock.calls[0][1].browser_confidence).toBeUndefined();
+    expect(screen.getByTestId("magic-round-cleared")).toBeInTheDocument();
+  });
+
   it("does not reuse an assessment request after remounting the same cached activity", async () => {
     const user = userEvent.setup();
     const evaluate = vi
@@ -1039,6 +1441,7 @@ describe("Magic Word Quest ('Nhiệm vụ Phép Thuật 60s của Cú Mèo')", (
   it("handles 0-strike NO_CLEAR_AUDIO, Strike-2 PhonicsLessonCard, Strike-3 Owl Effort Star, and 1-star floor", async () => {
     const user = userEvent.setup();
     const singleTargetQuest = buildSampleQuest({
+      child_grade: 1,
       source_kind: "STARTER_FALLBACK",
       rounds: buildSampleQuest().rounds.map((r) => ({
         ...r,

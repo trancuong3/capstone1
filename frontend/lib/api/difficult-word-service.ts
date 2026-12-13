@@ -29,6 +29,8 @@ export interface DifficultWordEvaluateAudioRequestInput extends DifficultWordEva
 
 export interface DifficultWordEvaluateDirectRequestInput extends DifficultWordEvaluateDirectInput {
   readonly includeNextRecommended?: boolean;
+  /** Return feedback for this take without saving its words to practice history. */
+  readonly ephemeralTranscript?: boolean;
   readonly include_next_recommended?: boolean;
   readonly timeoutMs?: number;
 }
@@ -343,6 +345,9 @@ export function createDifficultWordService(): DifficultWordService {
       }
       if (input.context_phrase) {
         form.append("context_phrase", input.context_phrase);
+      }
+      if (input.ephemeralTranscript) {
+        form.append("ephemeral_transcript", "true");
       }
       if (input.audio && input.audio.size > 0) {
         const mimeType = input.audio.type || "audio/webm";

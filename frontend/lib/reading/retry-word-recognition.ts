@@ -696,6 +696,11 @@ export function classifyPracticePhraseTranscript(
   if (containsContiguousTokenSubslice(expectedTokens, reducedTokens)) {
     return "CORRECT";
   }
+  // A clipped recording can contain only the beginning or end of a compound.
+  // Require another take without awarding a correct word or spending a strike.
+  if (containsContiguousTokenSubslice(reducedTokens, expectedTokens)) {
+    return "UNCERTAIN";
+  }
   if (
     expectedCursor < expectedTokens.length &&
     isPhonicsInProgress(

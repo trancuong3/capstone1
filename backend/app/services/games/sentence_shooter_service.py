@@ -244,6 +244,7 @@ class SentenceShooterService:
         book: Book,
         available_rounds: int,
         matched_difficult_words: list[str] | None = None,
+        suggested_difficulty: Difficulty | None = None,
     ) -> SentenceShooterBookRead:
         cleaned_matched = list(matched_difficult_words or [])[:8]
         return SentenceShooterBookRead(
@@ -254,6 +255,8 @@ class SentenceShooterService:
             min_grade=book.MinGrade,
             max_grade=book.MaxGrade,
             available_rounds=available_rounds,
+            visibility_scope=getattr(book, "VisibilityScope", None) or "CATALOG",
+            suggested_difficulty=suggested_difficulty,
             difficult_word_count=len(cleaned_matched),
             matched_difficult_words=cleaned_matched,
         )
@@ -261,11 +264,11 @@ class SentenceShooterService:
     def _sentences(
         self,
         sources: list[_PageSource],
-        difficulty: Difficulty,
+        difficulty: Difficulty | None,
     ) -> list[tuple[_PageSource, ExtractedSentence]]:
-        minimum, maximum = DIFFICULTY_LENGTHS[difficulty]
+        minimum, maximum = DIFFICULTY_LENGTHS[difficulty] if difficulty else (3, 14)
         candidates: list[tuple[_PageSource, ExtractedSentence]] = []
-        seen_sentences: set[tuple[str, ...]] = set()
+        seen_sentences: dict[UUID, set[tuple[str, ...]]] = defaultdict(set)
         for source in sources:
             sentences = extract_verified_sentences(
                 source.revision.VerifiedText,
@@ -275,9 +278,9 @@ class SentenceShooterService:
             )
             for sentence in sentences:
                 key = tuple(normalize_token(token.text) for token in sentence.tokens)
-                if key in seen_sentences:
+                if key in seen_sentences[source.book.Id]:
                     continue
-                seen_sentences.add(key)
+                seen_sentences[source.book.Id].add(key)
                 candidates.append((source, sentence))
         return candidates
 
@@ -742,6 +745,8 @@ class SentenceShooterService:
         child_id: UUID,
         difficulty: Difficulty,
         total_rounds: int = 3,
+        *,
+        include_alternatives: bool = False,
     ) -> list[SentenceShooterBookRead]:
         await self._require_parent(actor_id)
         child = await self._owned_child(actor_id, child_id)
@@ -756,36 +761,51 @@ class SentenceShooterService:
         )
         focus_set, focus_phrases = self._build_focus_sets(difficult_words)
 
-        rows = await self.repository.verified_word_rows(child_grade_val)
+        rows = await self.repository.verified_word_rows(child_grade_val, parent_id=actor_id)
         sources = self._group_page_sources(rows)
-        by_book: dict[UUID, tuple[Book, int, list[str], set[str]]] = {}
-        seen_by_book: dict[UUID, set[tuple[str, ...]]] = defaultdict(set)
-        for source in sources:
-            book_id = source.book.Id
-            book_obj, count, matched_list, matched_seen = by_book.get(
-                book_id, (source.book, 0, [], set())
+        # Extract once for all levels. The lobby may offer a shorter game or
+        # another level, while legacy callers still get only exact matches.
+        books: dict[UUID, Book] = {}
+        by_level: dict[UUID, dict[Difficulty, list[ExtractedSentence]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        for source, sentence in self._sentences(sources, None if include_alternatives else difficulty):
+            books[source.book.Id] = source.book
+            level = next(
+                key for key, (minimum, maximum) in DIFFICULTY_LENGTHS.items()
+                if minimum <= len(sentence.tokens) <= maximum
             )
-            for _, sentence in self._sentences([source], difficulty):
-                key = tuple(normalize_token(token.text) for token in sentence.tokens)
-                if key in seen_by_book[book_id]:
-                    continue
-                seen_by_book[book_id].add(key)
-                count += 1
+            by_level[source.book.Id][level].append(sentence)
+
+        def level_preference(level: Difficulty) -> tuple[int, int]:
+            rank = DIFFICULTY_LEVEL_MAP[level]
+            return abs(rank - DIFFICULTY_LEVEL_MAP[difficulty]), rank
+
+        result = []
+        for book_id, levels in by_level.items():
+            # Stay at the chosen level if possible. At equal distance prefer
+            # the easier option, never pad a session with repeated sentences.
+            level = min(levels, key=level_preference)
+            count = len(levels[level])
+            exact = level == difficulty and count >= total_rounds
+            if not exact and not include_alternatives:
+                continue
+            matched_list: list[str] = []
+            matched_seen: set[str] = set()
+            for sentence in levels[level]:
                 for word in self._matched_difficult_words(sentence, focus_set, focus_phrases):
                     norm = normalize_token(word)
                     if norm and norm not in matched_seen and len(matched_list) < 8:
                         matched_seen.add(norm)
                         matched_list.append(word)
-            by_book[book_id] = (book_obj, count, matched_list, matched_seen)
-
-        result = [
-            self._book_read(book, count, matched_list)
-            for book, count, matched_list, _ in by_book.values()
-            if count >= total_rounds
-        ]
+            result.append(self._book_read(
+                books[book_id], count, matched_list, None if exact else level,
+            ))
         return sorted(
             result,
             key=lambda item: (
+                item.suggested_difficulty is not None,
+                level_preference(item.suggested_difficulty or difficulty),
                 -item.difficult_word_count,
                 0 if item.id in history_book_ids else 1,
                 item.title.casefold(),
@@ -813,29 +833,15 @@ class SentenceShooterService:
             [*payload.focus_words, *repo_difficult_words]
         )
 
-        supports_parent_rows = hasattr(self.repository.verified_word_rows, "__code__") and (
-            "parent_id" in self.repository.verified_word_rows.__code__.co_varnames
+        choose_book = payload.book_id is None or payload.auto_select_book
+        rows = await self.repository.verified_word_rows(
+            child_grade, None if choose_book else payload.book_id, parent_id=actor_id
         )
-        supports_parent_book = hasattr(self.repository.book_for_session, "__code__") and (
-            "parent_id" in self.repository.book_for_session.__code__.co_varnames
-        )
-
-        if payload.book_id is not None and not payload.auto_select_book:
-            if supports_parent_rows:
-                rows = await self.repository.verified_word_rows(
-                    child_grade, payload.book_id, parent_id=actor_id
-                )
-            else:
-                rows = await self.repository.verified_word_rows(child_grade, payload.book_id)
-            sources = self._group_page_sources(rows)
-            candidates = self._sentences(sources, payload.difficulty)
+        sources = self._group_page_sources(rows)
+        candidates = self._sentences(sources, payload.difficulty)
+        if not choose_book:
             if not candidates:
-                if supports_parent_book:
-                    book = await self.repository.book_for_session(
-                        payload.book_id, parent_id=actor_id
-                    )
-                else:
-                    book = await self.repository.book_for_session(payload.book_id)
+                book = await self.repository.book_for_session(payload.book_id, parent_id=actor_id)
                 if (
                     book is None
                     or book.LifecycleStatus != "ACTIVE"
@@ -851,16 +857,8 @@ class SentenceShooterService:
             if len(candidates) < payload.total_rounds:
                 raise HTTPException(status_code=409, detail="INSUFFICIENT_CONTENT")
         else:
-            if supports_parent_rows:
-                rows = await self.repository.verified_word_rows(
-                    child_grade, None, parent_id=actor_id
-                )
-            else:
-                rows = await self.repository.verified_word_rows(child_grade, None)
-            sources = self._group_page_sources(rows)
-            all_candidates = self._sentences(sources, payload.difficulty)
             by_book: dict[UUID, list[tuple[_PageSource, ExtractedSentence]]] = defaultdict(list)
-            for item in all_candidates:
+            for item in candidates:
                 by_book[item[0].book.Id].append(item)
             eligible_books = [
                 (bid, book_cands)

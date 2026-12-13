@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildContrastiveKeyterms,
+  classifyPracticePhraseTranscript,
   classifyRetryTranscript,
   hasConfusableNasalEnding,
   hasConfusableShortCoda,
@@ -11,6 +12,19 @@ import {
 import { shouldAutoStopShortWordCapture } from "@/lib/reading/word-practice-engine";
 
 describe("Vietnamese retry recognition", () => {
+  it("requests another take for a clipped phrase without awarding or penalizing a single matching part", () => {
+    for (const fragment of ["lung", "linh", "lung [tiếng nhạc]"]) {
+      expect(classifyPracticePhraseTranscript("lung linh", fragment)).toBe(
+        "UNCERTAIN",
+      );
+    }
+    expect(classifyPracticePhraseTranscript("lung linh", "lưng linh")).toBe(
+      "INCORRECT",
+    );
+    expect(classifyPracticePhraseTranscript("lung linh", "lung linh")).toBe(
+      "CORRECT",
+    );
+  });
   it("accepts a bare digit from ASR without merging different sounds", () => {
     expect(classifyRetryTranscript("một", "1.")).toBe("CORRECT");
     expect(classifyRetryTranscript("một", "2.")).toBe("INCORRECT");

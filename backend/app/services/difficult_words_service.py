@@ -613,6 +613,11 @@ def classify_practice_transcript(
     if _contains_subslice(expected_tokens, reduced_tokens):
         return "CORRECT"
 
+    # A matching fragment can be an interrupted capture. Keep the same
+    # no-strike verdict as the on-device Vietnamese phrase classifier.
+    if _contains_subslice(reduced_tokens, expected_tokens):
+        return "UNCERTAIN"
+
     if expected_cursor < len(expected_tokens) and is_phonics_in_progress(
         actual_tokens[expected_cursor:], expected_tokens[expected_cursor]
     ):
@@ -1763,6 +1768,7 @@ class DifficultWordsService:
         browser_confidence: float | None = None,
         context_phrase: str | None = None,
         policy: VoicePolicyContext | None = None,
+        allow_keyterm_retry: bool = True,
     ) -> tuple[
         PracticeAssessmentStatusLiteral,
         PracticeRecognitionSourceLiteral,
@@ -1967,7 +1973,8 @@ class DifficultWordsService:
             corroborated = browser_status == "CORRECT"
             speech_detected = audio_quality_status == "SPEECH_DETECTED"
             should_retry_with_keyterm = (
-                not has_non_speech_tag_only
+                allow_keyterm_retry
+                and not has_non_speech_tag_only
                 and (
                     (first_status == "UNCERTAIN" and (corroborated or primary_matches or speech_detected))
                     or (first_status == "NO_CLEAR_AUDIO" and (corroborated or speech_detected))
@@ -2595,6 +2602,7 @@ class DifficultWordsService:
         page_revision_id: UUID | None = None,
         word_id: UUID | None = None,
         context_phrase: str | None = None,
+        ephemeral_transcript: bool = False,
         policy: VoicePolicyContext | None = None,
         include_next_recommended: bool = True,
     ) -> DifficultWordPracticeAttemptRead:
@@ -2732,6 +2740,9 @@ class DifficultWordsService:
             browser_confidence=browser_confidence,
             context_phrase=context_phrase,
             policy=policy,
+            # In a temporary game the child can repeat without losing a turn.
+            # Do not turn a partial syllable into a match by supplying the answer.
+            allow_keyterm_retry=not ephemeral_transcript,
         )
 
         # Acquire per-request advisory lock only for the short persistence phase
@@ -2775,6 +2786,9 @@ class DifficultWordsService:
                         resolved_in_session=matching.AssessmentStatus == "CORRECT",
                     )
 
+        # Games can return the just-heard phrase to the child without copying a
+        # generated story or lyric into either practice history store.
+        stored_transcript = None if ephemeral_transcript else spoken_transcript
         now = datetime.now(timezone.utc)
         attempt_obj: DifficultWordPracticeAttempt | None = None
         if storage_ready:
@@ -2790,7 +2804,7 @@ class DifficultWordsService:
                 State="COMPLETED",
                 AssessmentStatus=resolved_status,
                 RecognitionSource=resolved_source,
-                SpokenTranscript=spoken_transcript,
+                SpokenTranscript=stored_transcript,
                 Confidence=calibrated_confidence,
                 AudioDurationMs=audio_duration_ms,
                 AssessmentVersion=1,
@@ -2846,7 +2860,7 @@ class DifficultWordsService:
                     "incorrect_retry_count": incorrect_count,
                     "resolution_status": resolution_status,
                     "target_word": clean_display[:100],
-                    "recognized_text": spoken_transcript[:200] if spoken_transcript else None,
+                    "recognized_text": stored_transcript[:200] if stored_transcript else None,
                     "practice_origin": "DIFFICULT_WORDS_REPORT",
                     "practice_assessment_status": resolved_status,
                     "recognition_source": resolved_source,
@@ -2937,13 +2951,16 @@ class DifficultWordsService:
                 PageRevisionId=saved_event_row.PageRevisionId,
                 WordId=saved_event_row.WordId,
             )
-        return self._to_attempt_read(
+        response = self._to_attempt_read(
             primary_record,
             word_attempts,
             next_word,
             persistence_backend=backend_label,
             resolved_in_session=bool(saved_event_row is not None and resolved_status == "CORRECT"),
         )
+        if ephemeral_transcript:
+            return response.model_copy(update={"spoken_transcript": spoken_transcript})
+        return response
 
     async def practice_history(
         self,

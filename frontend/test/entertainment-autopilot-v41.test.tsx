@@ -157,7 +157,7 @@ class FakeSpeechRecognition {
   onerror: ((event?: unknown) => void) | null = null;
   onend: (() => void) | null = null;
   start = vi.fn();
-  stop = vi.fn();
+  stop = vi.fn(() => this.onend?.());
   abort = vi.fn();
 
   constructor() {
@@ -673,6 +673,82 @@ describe("Child Autopilot UX V4.1", () => {
     expect(metricCard).toHaveTextContent("6");
   });
 
+  it("auto-starts a short book once with the playable number of sentences and the grade-based level", async () => {
+    const session = makeShooterSession();
+    const book = {
+      ...session.book,
+      available_rounds: 1,
+      suggested_difficulty: "medium" as const,
+    };
+    vi.mocked(shooterServiceMock.listBooks).mockResolvedValue([book]);
+    vi.mocked(shooterServiceMock.createSession).mockResolvedValue({
+      ...session,
+      book,
+      total_rounds: 1,
+    });
+    render(
+      <StrictMode>
+        <SentenceShooterScreen autoPlay initialLearningMode="FILL_BLANK" />
+      </StrictMode>,
+    );
+    await screen.findByRole("button", { name: "con mèo" });
+    expect(shooterServiceMock.listBooks).toHaveBeenCalledWith(
+      CHILD_ID,
+      "medium",
+      3,
+      expect.any(AbortSignal),
+    );
+    expect(shooterServiceMock.createSession).toHaveBeenCalledOnce();
+    expect(shooterServiceMock.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        book_id: BOOK_ID,
+        difficulty: "medium",
+        total_rounds: 1,
+        learning_mode: "FILL_BLANK",
+      }),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("offers an explicitly harder alternative for confirmation instead of auto-starting it", async () => {
+    const session = makeShooterSession();
+    vi.mocked(shooterServiceMock.listBooks).mockResolvedValue([
+      { ...session.book, suggested_difficulty: "medium" },
+    ]);
+    vi.mocked(shooterServiceMock.createSession).mockResolvedValue(session);
+    render(<SentenceShooterScreen autoPlay initialDifficulty="easy" />);
+    expect(
+      await screen.findByTestId("shooter-quick-start-card"),
+    ).toHaveTextContent("Gợi ý cho sách này");
+    expect(screen.getByTestId("shooter-selected-config")).toHaveTextContent(
+      "Trung bình · 3 câu",
+    );
+    expect(shooterServiceMock.createSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("shooter-quick-start-btn"));
+    await screen.findByRole("button", { name: "con mèo" });
+    expect(shooterServiceMock.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ book_id: BOOK_ID, difficulty: "medium" }),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("does not replace or retry a missing reading-completion book with another book", async () => {
+    const session = makeShooterSession();
+    vi.mocked(shooterServiceMock.listBooks).mockResolvedValue([session.book]);
+    vi.mocked(shooterServiceMock.createSession).mockResolvedValue(session);
+    render(
+      <SentenceShooterScreen
+        autoPlay
+        initialDifficulty="challenge"
+        initialBookId="missing"
+        readingSessionId="reading"
+      />,
+    );
+    await screen.findByText(/Cuốn sách bé vừa đọc chưa có đủ câu phù hợp/);
+    expect(shooterServiceMock.createSession).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Bắt đầu chơi" })).toBeDisabled();
+  });
+
   it("Sentence Shooter auto-starts on ?autoplay=1 with auto_select_book=true, speaks completed sentence, and auto-advances after 2.5s (cancelable)", async () => {
     const book: SentenceShooterBookDTO = {
       id: BOOK_ID,
@@ -739,7 +815,10 @@ describe("Child Autopilot UX V4.1", () => {
 
     const advanceBar = screen.getByTestId("shooter-auto-advance-bar");
     expect(advanceBar).toHaveTextContent("Tự sang câu tiếp theo sau");
-    expect(speechPlayMock).toHaveBeenCalledWith("Con mèo nhỏ.");
+    expect(speechPlayMock).toHaveBeenCalledWith(
+      "Con mèo nhỏ.",
+      expect.objectContaining({ cacheScope: "CATALOG", isPrivateBook: false }),
+    );
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2600);
@@ -888,6 +967,77 @@ describe("Child Autopilot UX V4.1", () => {
       expect.stringContaining("Bé tả câu rất rõ ràng và tự nhiên!"),
       expect.objectContaining({ utteranceKind: "game_coaching" }),
     );
+  });
+
+  it.each(["prompt", "cooldown"])(
+    "does not open the picture microphone after typing during the %s",
+    async (phase) => {
+      vi.useFakeTimers();
+      vi.stubGlobal("SpeechRecognition", FakeSpeechRecognition);
+      vi.mocked(pictureServiceMock.getCatalog).mockResolvedValue(
+        makePictureCatalog(),
+      );
+      vi.mocked(pictureServiceMock.listSessions).mockResolvedValue([]);
+      vi.mocked(pictureServiceMock.createSession).mockResolvedValue(
+        makePictureSession(),
+      );
+      let finishPrompt = () => {};
+      if (phase === "prompt") {
+        speechPlayMock.mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              finishPrompt = resolve;
+            }),
+        );
+      }
+      render(<PictureDescriptionScreen autoPlay />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(speechPlayMock).toHaveBeenCalledOnce();
+      const draft = screen.getByLabelText("Nội dung bé mô tả bức tranh");
+      fireEvent.change(draft, { target: { value: "Bé chọn gõ chữ" } });
+      await act(async () => {
+        finishPrompt();
+        await vi.advanceTimersByTimeAsync(1200);
+      });
+      expect(recorderStartMock).not.toHaveBeenCalled();
+      expect(draft).toHaveValue("Bé chọn gõ chữ");
+      expect(screen.queryByText(/đợi giọng đọc dừng/i)).not.toBeInTheDocument();
+      expect(pictureServiceMock.evaluate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not open the memory microphone after typing during the recall prompt", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("SpeechRecognition", FakeSpeechRecognition);
+    const service = createMemoryServiceMock(makeMemorySession(2));
+    let finishPrompt = () => {};
+    await act(async () => {
+      render(<MemoryGameScreen autoPlay service={service} />);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    speechPlayMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishPrompt = resolve;
+        }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2200);
+    });
+    const draft = screen.getByTestId("recall-textarea");
+    expect(speechPlayMock).toHaveBeenCalledTimes(2);
+    fireEvent.change(draft, { target: { value: "Con mèo của bé" } });
+    await act(async () => {
+      finishPrompt();
+      await vi.advanceTimersByTimeAsync(3500);
+    });
+    expect(FakeSpeechRecognition.instances).toHaveLength(0);
+    expect(draft).toHaveValue("Con mèo của bé");
+    expect(service.submitAttemptMock).not.toHaveBeenCalled();
   });
 
   it("Picture Description gracefully falls back when browser blocks auto-mic and cancels silence timer on pause/background", async () => {
@@ -1056,6 +1206,85 @@ describe("Child Autopilot UX V4.1", () => {
     });
     expect(memoryMock.createSessionMock).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["final", "edit", "interim", "background"])(
+    "keeps hands-free recall safe when the native recognizer ends on its own (%s)",
+    async (outcome) => {
+      vi.stubGlobal("SpeechRecognition", FakeSpeechRecognition);
+      const session = makeMemorySession(2);
+      const service = createMemoryServiceMock(session);
+      vi.useFakeTimers();
+      await act(async () => {
+        render(<MemoryGameScreen autoPlay service={service} />);
+      });
+      for (const ms of [50, 2200, 350]) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      }
+      const mic = FakeSpeechRecognition.instances[0]!;
+      const phrase = "con mèo vàng đang ngủ";
+      await act(async () => {
+        mic.onresult?.({
+          resultIndex: 0,
+          results: [
+            {
+              isFinal: outcome !== "interim",
+              0: { transcript: phrase, confidence: 0.9 },
+            },
+          ],
+        });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(700);
+        mic.onend?.();
+      });
+      const draft = screen.getByTestId("recall-textarea");
+      expect(draft).toHaveValue(phrase);
+      expect(screen.getByTestId("recall-voice-btn")).not.toHaveTextContent(
+        "Dừng nói",
+      );
+      const timer = screen.queryByTestId("memory-recall-auto-submit-bar");
+      if (outcome === "interim") {
+        expect(timer).not.toBeInTheDocument();
+        expect(screen.getByTestId("memory-voice-notice")).toHaveTextContent(
+          /đọc lại/i,
+        );
+      } else {
+        expect(timer).toBeInTheDocument();
+      }
+      if (outcome === "edit") {
+        fireEvent.change(draft, { target: { value: "Bé tự sửa câu" } });
+        expect(draft).toHaveValue("Bé tự sửa câu");
+      } else if (outcome === "background") {
+        act(() =>
+          document.dispatchEvent(new Event("viread:android-background")),
+        );
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1700);
+      });
+      expect(service.submitAttemptMock).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      if (outcome === "final") {
+        expect(service.submitAttemptMock).toHaveBeenCalledExactlyOnceWith(
+          session.id,
+          expect.objectContaining({
+            stage: "RECALL",
+            input_mode: "VOICE",
+            response_text: phrase,
+          }),
+        );
+      } else {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(4000);
+        });
+        expect(service.submitAttemptMock).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("Memory Game SETUP card displays Chơi ngay (Ôn từ khó) CTA and handles blocked/missing SpeechRecognition calmly", async () => {
     vi.stubGlobal("SpeechRecognition", undefined);
@@ -1539,7 +1768,10 @@ describe("Child Autopilot UX V4.1", () => {
       await vi.advanceTimersByTimeAsync(300);
       await Promise.resolve();
     });
-    expect(recorderStartMock).toHaveBeenCalledWith({ mode: "child-passage" });
+    expect(recorderStartMock).toHaveBeenCalledWith({
+      mode: "child-passage",
+      retainStream: false,
+    });
 
     // Stop initial autopilot mic, pre-populate draft while idle, then re-arm mic
     speechTranscribeMock.mockResolvedValue({

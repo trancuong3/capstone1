@@ -1100,11 +1100,24 @@ export async function tryTranscribeWithWarmWasm(
   audioBlob: Blob,
   options: {
     readonly signal?: AbortSignal;
+    /** Already conditioned 16 kHz mono samples. Skip a second codec decode. */
+    readonly pcm16k?: Float32Array | null;
     readonly voicedDurationMs?: number;
+    /** Longer dictation may take more time to decode than one practice word. */
+    readonly timeoutMs?: number;
     readonly allowEmptyBypass?: boolean;
+    /** A failed/offline server cannot be the fallback. Allow bounded cold startup. */
+    readonly deviceOnly?: boolean;
+    readonly onDeviceLoading?: () => void;
   } = {},
 ): Promise<{ readonly handled: boolean; readonly text: string }> {
-  if (!shouldPreferWarmWasmBatchStt()) {
+  options.signal?.throwIfAborted();
+  if (
+    options.deviceOnly
+      ? !detectBrowserWasmSttSupport().supported ||
+        isAndroidNativeSpeechAvailable()
+      : !shouldPreferWarmWasmBatchStt()
+  ) {
     return { handled: false, text: "" };
   }
   const health = getVoiceEngineHealthForRouting();
@@ -1119,12 +1132,21 @@ export async function tryTranscribeWithWarmWasm(
       (health?.elevenlabs?.stt_configured && !health.elevenlabs.stt_cooldown)),
   );
   try {
-    const res = await getBrowserWasmSttClient().transcribeBlob(audioBlob, {
+    const client = getBrowserWasmSttClient();
+    const coldFallback = options.deviceOnly && !client.isReady();
+    if (coldFallback) options.onDeviceLoading?.();
+    const decodeOptions = {
       signal: options.signal,
-      initTimeoutMs: 4_000,
-      timeoutMs: 8_000,
+      // Cold initialization includes verification and loading of the 34 MB model.
+      // Keep the short budget when another engine is still available.
+      initTimeoutMs: coldFallback ? 20_000 : 4_000,
+      timeoutMs: options.timeoutMs ?? 8_000,
       voicedDurationMs: options.voicedDurationMs,
-    });
+    };
+    const res = options.pcm16k?.length
+      ? await client.transcribeSamples(options.pcm16k, decodeOptions)
+      : await client.transcribeBlob(audioBlob, decodeOptions);
+    options.signal?.throwIfAborted();
     const text = res.text.normalize("NFC").trim();
     if (text) {
       recordSttEngineUsage({
@@ -1140,12 +1162,15 @@ export async function tryTranscribeWithWarmWasm(
     }
     if (
       options.allowEmptyBypass !== false &&
-      (permanentlyUnconfigured || (isHostedBrowserOrigin() && !hasLiveCloud))
+      (options.deviceOnly ||
+        permanentlyUnconfigured ||
+        (isHostedBrowserOrigin() && !hasLiveCloud))
     ) {
       return { handled: true, text: "" };
     }
   } catch {
-    // Fall back to caller's backend STT when WASM decode errors or aborts.
+    options.signal?.throwIfAborted();
+    // Only an unavailable decoder can fall through to the caller's other engine.
   }
   return { handled: false, text: "" };
 }

@@ -90,7 +90,7 @@ class FakeSentenceShooterRepository:
             return self.child
         return None
 
-    async def verified_word_rows(self, grade, book_id=None):
+    async def verified_word_rows(self, grade, book_id=None, *, parent_id=None):
         if book_id is not None and book_id != BOOK_ID:
             return []
         return self.rows if 1 <= grade <= 5 else []
@@ -98,7 +98,7 @@ class FakeSentenceShooterRepository:
     async def book(self, book_id):
         return self.book_record if book_id == BOOK_ID else None
 
-    async def book_for_session(self, book_id):
+    async def book_for_session(self, book_id, *, parent_id=None):
         return self.book_record if book_id == BOOK_ID else None
 
     async def session_for_parent(self, session_id, parent_id, *, lock=False):
@@ -224,10 +224,60 @@ class SentenceExtractionTests(unittest.TestCase):
             [],
         )
 
+    def test_dialogue_and_detached_punctuation_are_not_game_words(self):
+        text = "– Bé đọc sách !\n“ Mèo con ngủ … ”"
+        for rows_text in (text, "Bé đọc sách Mèo con ngủ"):
+            with self.subTest(rows_text=rows_text):
+                words = self.make_words(rows_text)
+                result = extract_verified_sentences(text, words, min_tokens=3, max_tokens=3)
+                self.assertEqual(len(result), 2)
+                self.assertEqual([len(s.tokens) for s in result], [3, 3])
+                self.assertEqual(result[0].text, "– Bé đọc sách!")
+                self.assertEqual(result[1].text, "“Mèo con ngủ…”")
+                self.assertEqual(
+                    [t.token_id for s in result for t in s.tokens],
+                    [row.Id for row in words if any(c.isalpha() for c in row.Text)],
+                )
+
+    def test_only_the_unaligned_sentence_is_excluded(self):
+        text = "Bé đi học. Mẹ tưới hoa. Chim hót vang."
+        for bad_sentence in ("Mẹ hoa.", "Mẹ tưới lá.", "Mẹ đang tưới hoa."):
+            with self.subTest(bad_sentence=bad_sentence):
+                words = self.make_words(f"Bé đi học. {bad_sentence} Chim hót vang.")
+                result = extract_verified_sentences(text, words)
+                self.assertEqual([s.text for s in result], ["Bé đi học.", "Chim hót vang."])
+                self.assertEqual(result[1].tokens[0].token_id, words[-3].Id)
+
+    def test_never_accept_duplicate_row_ids_or_unverified_words(self):
+        words = self.make_words("Hoa hồng nở.")
+        words[1].Id = words[0].Id
+        self.assertEqual(extract_verified_sentences("Hoa hồng nở.", words), [])
+        self.assertEqual(extract_verified_sentences("Hoa hồng nở.", self.make_words("Hoa hông nở.")), [])
+
     def test_newline_is_a_fallback_boundary_without_sentence_punctuation(self):
         text = "Bé đang đọc sách\nBé thích xem truyện"
         sentences = extract_verified_sentences(text, self.make_words(text))
         self.assertEqual(len(sentences), 2)
+
+    def test_verified_word_index_takes_precedence_over_noisy_line_geometry(self):
+        text = "Bé ôm mèo. Mẹ đọc sách."
+        words = self.make_words(text)
+        for row, line in zip(words, [0, 2, 0, 1, 3, 1], strict=True):
+            row.LineIndex = line
+        sentences = extract_verified_sentences(text, reversed(words))
+        self.assertEqual([s.text for s in sentences], ["Bé ôm mèo.", "Mẹ đọc sách."])
+        self.assertEqual(
+            [token.token_id for sentence in sentences for token in sentence.tokens],
+            [row.Id for row in words],
+        )
+
+    def test_legacy_line_relative_word_indices_still_follow_line_order(self):
+        text = "Bé ôm mèo. Mẹ đọc sách."
+        words = self.make_words(text)
+        for index, row in enumerate(words):
+            row.LineIndex, row.WordIndex = divmod(index, 3)
+        sentences = extract_verified_sentences(text, reversed(words))
+        self.assertEqual([s.text for s in sentences], ["Bé ôm mèo.", "Mẹ đọc sách."])
 
     def test_shuffle_preserves_every_unique_token_and_changes_order(self):
         class NoOpRandom:
@@ -281,6 +331,89 @@ class SentenceShooterServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(books[0].available_rounds, 2)
         self.assertEqual(unavailable, [])
 
+    async def test_owned_books_are_visible_from_lobby_through_result(self):
+        service, repo = self.make_service()
+        repo.book_record.VisibilityScope = "PARENT_PRIVATE"
+
+        async def owned_rows(grade, book_id=None, *, parent_id=None):
+            return repo.rows if parent_id == PARENT_ID and grade == 2 else []
+
+        repo.verified_word_rows = owned_rows
+        books = await service.list_books(PARENT_ID, CHILD_ID, "easy", 1)
+        self.assertEqual([book.id for book in books], [BOOK_ID])
+        self.assertEqual(books[0].visibility_scope, "PARENT_PRIVATE")
+        session = await self.start(service, total_rounds=1)
+        self.assertEqual(session.book.visibility_scope, "PARENT_PRIVATE")
+        result = await service.result(PARENT_ID, session.session_id)
+        self.assertEqual(result.book.visibility_scope, "PARENT_PRIVATE")
+
+    async def test_opt_in_shorter_game_or_another_difficulty_is_actually_playable(self):
+        service, repo = self.make_service()
+        for requested in ("easy", "medium", "challenge"):
+            options = await service.list_books(
+                PARENT_ID, CHILD_ID, requested, 3, include_alternatives=True
+            )
+            self.assertEqual(len(options), 1)
+            option = options[0]
+            self.assertEqual((option.suggested_difficulty, option.available_rounds), ("easy", 2))
+            session = await service.create_session(PARENT_ID, SentenceShooterSessionCreate(
+                child_id=CHILD_ID, book_id=option.id, difficulty=option.suggested_difficulty,
+                total_rounds=min(3, option.available_rounds),
+            ))
+            self.assertEqual(session.total_rounds, 2)
+        repo.rows = []
+        self.assertEqual(await service.list_books(
+            PARENT_ID, CHILD_ID, "easy", 3, include_alternatives=True
+        ), [])
+
+    async def test_lobby_prioritizes_the_closest_level_and_prefers_easier_books_on_a_tie(self):
+        service, repo = self.make_service()
+        repo.book_record.Title = "Z"
+
+        def add_book(title, sentence):
+            book, page, revision, _ = source_rows()
+            book.Title = title
+            book.Id = page.BookId = uuid4()
+            page.Id = revision.PageId = uuid4()
+            revision.Id = uuid4()
+            revision.VerifiedText = sentence
+            repo.rows.extend(
+                (book, page, revision, SimpleNamespace(
+                    Id=uuid4(), WordIndex=i, LineIndex=0, Text=token,
+                ))
+                for i, token in enumerate(sentence.split())
+            )
+
+        add_book("A", "Bé đang đọc một cuốn sách rất hay ở trong vườn.")
+        offers = await service.list_books(
+            PARENT_ID, CHILD_ID, "medium", 3, include_alternatives=True
+        )
+        self.assertEqual([book.suggested_difficulty for book in offers], ["easy", "challenge"])
+
+        add_book("M", "Bé cùng mẹ đi dạo công viên.")
+        for requested, expected in (
+            ("easy", ["easy", "medium", "challenge"]),
+            ("medium", ["medium", "easy", "challenge"]),
+            ("challenge", ["challenge", "medium", "easy"]),
+        ):
+            offers = await service.list_books(
+                PARENT_ID, CHILD_ID, requested, 3, include_alternatives=True
+            )
+            self.assertEqual([book.suggested_difficulty for book in offers], expected)
+
+    async def test_shared_sentences_in_distinct_books_remain_selectable_by_autoplay(self):
+        service, repo = self.make_service()
+        other_book, other_page, other_revision, words = source_rows()
+        other_book.Id = other_page.BookId = uuid4()
+        other_page.Id = other_revision.PageId = uuid4()
+        other_revision.Id = uuid4()
+        repo.rows.extend((other_book, other_page, other_revision, word) for word in words)
+        session = await service.create_session(PARENT_ID, SentenceShooterSessionCreate(
+            child_id=CHILD_ID, book_id=other_book.Id, auto_select_book=True,
+            difficulty="easy", total_rounds=2,
+        ))
+        self.assertEqual(session.book.id, other_book.Id)
+
     async def test_start_returns_shuffled_tokens_without_answer_order(self):
         service, repository = self.make_service()
 
@@ -319,7 +452,7 @@ class SentenceShooterServiceTests(unittest.IsolatedAsyncioTestCase):
         child = ExpiringChild()
         repository.child = child
 
-        async def rows_after_rollback(_grade, book_id=None):
+        async def rows_after_rollback(_grade, book_id=None, *, parent_id=None):
             child.expired = True
             return repository.rows if book_id == BOOK_ID else []
 
@@ -385,7 +518,7 @@ class SentenceShooterServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_create_session_rejects_grade_inconsistent_with_verified_rows(self):
         service, repository = self.make_service()
         repository.book_record.MinGrade = 3
-        repository.verified_word_rows = lambda _grade, _book_id=None: asyncio.sleep(0, result=[])
+        repository.verified_word_rows = lambda _grade, _book_id=None, **kwargs: asyncio.sleep(0, result=[])
 
         with self.assertRaises(HTTPException) as raised:
             await self.start(service)
@@ -394,7 +527,7 @@ class SentenceShooterServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_create_session_rejects_unknown_book(self):
         service, repository = self.make_service()
-        repository.verified_word_rows = lambda _grade, _book_id=None: asyncio.sleep(0, result=[])
+        repository.verified_word_rows = lambda _grade, _book_id=None, **kwargs: asyncio.sleep(0, result=[])
         payload = SentenceShooterSessionCreate(
             child_id=CHILD_ID,
             book_id=OTHER_CHILD_ID,
@@ -409,7 +542,7 @@ class SentenceShooterServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_create_session_returns_conflict_for_valid_book_without_content(self):
         service, repository = self.make_service()
-        repository.verified_word_rows = lambda _grade, _book_id=None: asyncio.sleep(0, result=[])
+        repository.verified_word_rows = lambda _grade, _book_id=None, **kwargs: asyncio.sleep(0, result=[])
 
         with self.assertRaises(HTTPException) as raised:
             await self.start(service)
@@ -588,6 +721,30 @@ def make_api_client(actor_id: UUID = PARENT_ID) -> TestClient:
 
 
 class SentenceShooterApiTests(unittest.TestCase):
+    def test_lobby_can_opt_into_a_shorter_private_book_and_play_its_exact_offer(self):
+        repo = FakeSentenceShooterRepository()
+        repo.book_record.VisibilityScope = "PARENT_PRIVATE"
+        service = SentenceShooterService(repo)
+        params = {"child_id": str(CHILD_ID), "difficulty": "challenge", "total_rounds": 5}
+        with patch.object(sentence_shooter_routes, "build_service", return_value=service), make_api_client() as client:
+            path = "/games/sentence-shooter/books"
+            self.assertEqual(client.get(path, params=params).json(), [])
+            response = client.get(path, params={**params, "include_alternatives": "true"})
+            self.assertEqual(response.status_code, 200)
+            offer, = response.json()
+            self.assertEqual(offer["available_rounds"], 2)
+            self.assertEqual(offer["suggested_difficulty"], "easy")
+            self.assertEqual(offer["visibility_scope"], "PARENT_PRIVATE")
+            played = client.post("/games/sentence-shooter/sessions", json={
+                "child_id": str(CHILD_ID),
+                "book_id": offer["id"],
+                "difficulty": offer["suggested_difficulty"],
+                "total_rounds": offer["available_rounds"],
+            })
+            self.assertEqual(played.status_code, 201)
+            self.assertEqual(played.json()["book"]["visibility_scope"], "PARENT_PRIVATE")
+            self.assertEqual(played.json()["total_rounds"], 2)
+
     def test_create_session_api_does_not_expose_expected_token_order(self):
         service = SentenceShooterService(FakeSentenceShooterRepository())
         with patch.object(
@@ -739,6 +896,7 @@ class SentenceShooterRepositoryTests(unittest.IsolatedAsyncioTestCase):
                     MinGrade=1,
                     MaxGrade=5,
                     LifecycleStatus="ACTIVE",
+                    VisibilityScope="CATALOG",
                 )
 
         class FakeDatabase:
@@ -775,6 +933,7 @@ class SentenceShooterRepositoryTests(unittest.IsolatedAsyncioTestCase):
             1,
             5,
             "ACTIVE",
+            "CATALOG",
             page_id,
             book_id,
             1,
@@ -882,6 +1041,36 @@ class SentenceShooterLatencyBundleTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SentenceShooterV4LearningModesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_privatized_game_queries_keep_owner_moderation_and_page_restrictions(self):
+        from unittest.mock import AsyncMock, MagicMock
+
+        db = MagicMock()
+        db.execute = AsyncMock(return_value=SimpleNamespace(all=lambda: [], first=lambda: None))
+        db.scalar = AsyncMock(return_value=None)
+        db.rollback = AsyncMock()
+        repo = SentenceShooterRepository(db)
+        await repo.verified_word_rows(2, parent_id=PARENT_ID)
+        await repo.session_for_parent(uuid4(), PARENT_ID)
+        await repo.load_shot_bundle(PARENT_ID, uuid4(), uuid4(), uuid4())
+        await repo.load_result_bundle(PARENT_ID, uuid4())
+        queries = [call.args[0] for call in [*db.execute.await_args_list, *db.scalar.await_args_list]]
+        self.assertEqual(len(queries), 4)
+        for query in queries:
+            compiled = query.compile(dialect=postgresql.dialect())
+            sql = str(compiled).lower()
+            self.assertIn("books.owner_parent_id =", sql)
+            self.assertIn("books.moderation_status =", sql)
+            self.assertIn("books.is_deleted is false", sql)
+            self.assertIn(PARENT_ID, compiled.params.values())
+            if "gamesessions" in sql:
+                # A second, still readable page must not authorize a snapshot
+                # of a private page that has since been withdrawn.
+                self.assertIn("bookpages.id = gamerounds.bookpageid", sql)
+                self.assertIn("pagerevisions.id = gamerounds.pagerevisionid", sql)
+        # The book-level condition alone does not exclude a second page from a held batch.
+        self.assertGreaterEqual(str(queries[0]).count("parent_submission_batch_id") +
+                                str(queries[0]).count("batch_total_pages"), 2)
+
     def make_rich_repository(
         self,
         text: str = (
@@ -1257,7 +1446,7 @@ class SentenceShooterV41DifficultWordTests(unittest.IsolatedAsyncioTestCase):
                 self.all_rows = [*rows_a, *rows_b]
                 self.evidence_records = []
 
-            async def verified_word_rows(self, grade, book_id=None):
+            async def verified_word_rows(self, grade, book_id=None, *, parent_id=None):
                 if book_id is not None:
                     return [r for r in self.all_rows if r[0].Id == book_id]
                 return list(self.all_rows) if 1 <= grade <= 5 else []
@@ -1265,7 +1454,7 @@ class SentenceShooterV41DifficultWordTests(unittest.IsolatedAsyncioTestCase):
             async def book(self, book_id):
                 return self.books_map.get(book_id)
 
-            async def book_for_session(self, book_id):
+            async def book_for_session(self, book_id, *, parent_id=None):
                 return self.books_map.get(book_id)
 
             async def active_difficult_words(self, _child_id, _parent_id=None, *, limit=12):

@@ -2056,6 +2056,28 @@ function getSubOffsets(
   ];
 }
 
+/** Reuse the scene's actual sprite and colors for the post-recall vocabulary activity. */
+export function MemoryWordIllustration({
+  object,
+}: {
+  object: SceneObjectSpecDTO;
+}) {
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-24 shrink-0 sm:size-28"
+      viewBox="-5 -5 110 110"
+      data-sprite-key={object.sprite_key}
+    >
+      {renderSpriteArtwork(object.sprite_key, {
+        fill: object.color_hex,
+        stroke: object.color_stroke_hex,
+        light: object.color_light_hex,
+      })}
+    </svg>
+  );
+}
+
 export function MemorySceneCanvas({
   sceneSpec,
   mode,

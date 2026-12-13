@@ -28,7 +28,16 @@ import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer, type SpeechPlayer } from "@/hooks/use-speech-player";
-import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
+import {
+  useMagicMicCountdown,
+  useMagicVoiceCapture,
+} from "@/hooks/use-magic-voice-capture";
+import {
+  MagicHeard,
+  MagicPracticeNotice,
+  MagicVoiceFeedback,
+  useMagicStageVisibility,
+} from "@/components/entertainment/magic-voice-feedback";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import {
   createAdaptiveLearningService,
@@ -43,32 +52,18 @@ import {
   createSpeechService,
   type SpeechService,
 } from "@/lib/api/speech-service";
-import { EchoGuard } from "@/lib/reading/echo-guard";
-import { hasShortWordBlockingAudioIssue } from "@/lib/reading/audio-quality";
-import { createSpeechCaptureId } from "@/lib/reading/speech-capture-id";
-import { traceSpeechAssessment } from "@/lib/reading/speech-assessment-trace";
+import { useMagicActivitySession } from "@/hooks/use-magic-activity-session";
+import { useMagicPlayback } from "@/hooks/use-magic-playback";
 import {
   buildPhonicsLesson,
   type PhonicsLessonPlan,
 } from "@/lib/reading/phonics-lesson";
-import {
-  classifyPracticePhraseTranscript,
-  stripNonSpeechAnnotations,
-} from "@/lib/reading/retry-word-recognition";
-import { hasUsableTranscript } from "@/lib/reading/recognition-evidence";
-import { prepareShortWordAudio } from "@/lib/reading/short-word-audio";
+import { evaluateMagicTranscript } from "@/lib/reading/magic-speech-assessment";
 import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
-import {
-  preloadReadingVoiceEngines,
-  tryTranscribeWithWarmWasm,
-} from "@/lib/reading/voice-preloader";
-import {
-  hasShortWordSpeechActivity,
-  SHORT_WORD_CAPTURE_CONFIG,
-  shouldAutoStopShortWordCapture,
-} from "@/lib/reading/word-practice-engine";
+import { preloadReadingVoiceEngines } from "@/lib/reading/voice-preloader";
+import { SHORT_WORD_CAPTURE_CONFIG } from "@/lib/reading/word-practice-engine";
 import { cn } from "@/lib/utils/cn";
 import type {
   MagicQuestChoiceTokenDTO,
@@ -79,9 +74,6 @@ import type {
 import type { ChildProfileDTO } from "@/types/child";
 
 const MAGIC_QUEST_STORAGE_PREFIX = "viread:magic-quest:";
-// Longer than EchoGuard's 800ms onset-overlap window. Once listening opens,
-// a child repeating the sample must not be mistaken for the speaker's echo.
-const POST_TTS_COOLDOWN_MS = 900;
 
 export function getMagicQuestSessionStorageKey(
   childId: string,
@@ -179,7 +171,6 @@ export function buildDeterministicQuestAttemptUuid(
   return `${p0}-${timeMid}-${versionAndHi}-${variantAndSeq}-${node}`;
 }
 
-type QuestPhase = "LOADING" | "ERROR" | "PLAYING" | "FINALE" | "DISSOLVED";
 type RoundStep =
   | "TAP_CHOICE"
   | "READY_TO_SPEAK"
@@ -210,31 +201,7 @@ export interface MagicWordQuestPanelProps {
   readonly speechPlayer?: SpeechPlayer;
 }
 
-function interpolateDissolveMessage(
-  template: string,
-  alias: string,
-  count: number,
-): string {
-  return template
-    .replace(/\{alias\}/gu, alias)
-    .replace(/\{count\}/gu, String(count));
-}
-
-export function evaluateTranscriptAgainstTarget(
-  targetWord: string,
-  sentenceText: string,
-  rawTranscript: string,
-): "CORRECT" | "INCORRECT" | "UNCERTAIN" | "NO_CLEAR_AUDIO" {
-  const cleaned = stripNonSpeechAnnotations(rawTranscript).trim();
-  if (!cleaned) return "NO_CLEAR_AUDIO";
-
-  const phraseVerdict = classifyPracticePhraseTranscript(targetWord, cleaned, {
-    contextPhrase: sentenceText,
-  });
-  // Keep the shared token/diacritic/spelling decision. Substring matching can
-  // turn a genuinely incorrect word into a false success ("linhx" vs "linh").
-  return phraseVerdict === "NOT_RECOGNIZED" ? "NO_CLEAR_AUDIO" : phraseVerdict;
-}
+export const evaluateTranscriptAgainstTarget = evaluateMagicTranscript;
 
 export function MagicWordQuestPanel({
   child,
@@ -251,9 +218,19 @@ export function MagicWordQuestPanel({
 }: MagicWordQuestPanelProps) {
   const t = useTranslations("games");
   const tCommon = useTranslations("common");
+  const tPractice = useTranslations("difficultWords");
+  const tReading = useTranslations("reading");
   const teacherPersona = useTeacherPersona();
   const internalSpeechPlayer = useSpeechPlayer();
   const speechPlayer = speechPlayerProp ?? internalSpeechPlayer;
+  const {
+    beginCapture,
+    cancelCapture,
+    stopAndEvaluateRecording,
+    heard,
+    audioLevel,
+    isSpeaking,
+  } = useMagicVoiceCapture();
 
   const resolvedAdaptiveService = useMemo(
     () => adaptiveServiceProp ?? createAdaptiveLearningService(),
@@ -268,14 +245,9 @@ export function MagicWordQuestPanel({
     [speechServiceProp],
   );
 
-  const [phase, setPhase] = useState<QuestPhase>("LOADING");
-  const [quest, setQuest] = useState<MagicWordQuestDTO | null>(null);
-  const [expiredReloadBanner, setExpiredReloadBanner] = useState(false);
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const forceFreshRef = useRef(false);
-
   const [roundIndex, setRoundIndex] = useState(0);
   const [roundStep, setRoundStep] = useState<RoundStep>("TAP_CHOICE");
+  const stageRef = useMagicStageVisibility(roundStep);
   const [roundClearKind, setRoundClearKind] = useState<RoundClearKind | null>(
     null,
   );
@@ -285,11 +257,9 @@ export function MagicWordQuestPanel({
   const [statusMessage, setStatusMessage] = useState("");
   const [micMode, setMicMode] = useState<MagicQuestMicMode>("VOICE");
   const [micFallbackBanner, setMicFallbackBanner] = useState(false);
+  const [practiceUnconfirmed, setPracticeUnconfirmed] = useState(false);
+  const [completionConfirmed, setCompletionConfirmed] = useState(false);
   const [autoMicSeconds, setAutoMicSeconds] = useState<number | null>(null);
-  const [activePhonicsStep, setActivePhonicsStep] = useState<number | null>(
-    null,
-  );
-  const [isPlayingPhonics, setIsPlayingPhonics] = useState(false);
 
   const [tapCorrectCount, setTapCorrectCount] = useState(0);
   const [tapMistakeCount, setTapMistakeCount] = useState(0);
@@ -301,58 +271,72 @@ export function MagicWordQuestPanel({
   const startedAtMsRef = useRef<number>(0);
   const evaluatedWeakWordsRef = useRef<Set<string>>(new Set());
   const completionSentForQuestRef = useRef<string | null>(null);
-  const echoGuardRef = useRef(new EchoGuard());
-  const lastTtsEndedAtRef = useRef(0);
-  const playbackSeqRef = useRef(0);
-  const captureGenerationRef = useRef(0);
-  const captureAbortRef = useRef<AbortController | null>(null);
-  const captureRequestIdRef = useRef<string | null>(null);
-  const captureStartedAtRef = useRef<number | null>(null);
-  const captureEvaluatingRef = useRef(false);
-  const activeAbortRef = useRef<AbortController | null>(null);
-  const autoMicTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const turnRef = useRef(0);
   const autoNextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const capturePollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const previousChildIdRef = useRef<string>(child.id);
 
   const clearTimers = useCallback(() => {
-    captureGenerationRef.current += 1;
-    captureAbortRef.current?.abort();
-    captureAbortRef.current = null;
-    captureRequestIdRef.current = null;
-    captureStartedAtRef.current = null;
-    captureEvaluatingRef.current = false;
-    if (autoMicTimerRef.current !== null) {
-      clearTimeout(autoMicTimerRef.current);
-      autoMicTimerRef.current = null;
-    }
+    turnRef.current += 1;
+    cancelCapture();
     if (autoNextTimerRef.current !== null) {
       clearTimeout(autoNextTimerRef.current);
       autoNextTimerRef.current = null;
     }
-    if (capturePollRef.current !== null) {
-      clearInterval(capturePollRef.current);
-      capturePollRef.current = null;
-    }
     setAutoMicSeconds(null);
-  }, []);
+  }, [cancelCapture]);
 
-  const recorder = useSpeechRecorder((err) => {
-    const name = err?.name ?? "";
-    if (
-      name === "NotAllowedError" ||
-      name === "NotFoundError" ||
-      name === "NotReadableError" ||
-      name === "SecurityError"
-    ) {
-      setMicMode("NO_MIC_FALLBACK");
-      setMicFallbackBanner(true);
-    }
+  const {
+    activePhonicsStep,
+    isPlayingPhonics,
+    playEphemeralSpeech,
+    playCurrentPhonics,
+    stopPlayback,
+    resetPlayback,
+    echoGuardRef,
+    prepareMicrophone,
+  } = useMagicPlayback(speechPlayer, calmSound, setAutoMicSeconds);
+
+  const {
+    activity: quest,
+    phase,
+    expiredReloadBanner,
+    dissolvedText,
+    discard,
+    showFinale,
+    refresh,
+  } = useMagicActivitySession<MagicWordQuestDTO>({
+    child,
+    focusWords,
+    gender: teacherPersona.gender,
+    storageKey: getMagicQuestSessionStorageKey(child.id, teacherPersona.gender),
+    schema: magicWordQuestSchema,
+    create: resolvedAdaptiveService.createMagicWordQuest,
+    onReset() {
+      clearTimers();
+      resetPlayback();
+      setMicFallbackBanner(false);
+      setPracticeUnconfirmed(false);
+      setCompletionConfirmed(false);
+      setEarnedStars(3);
+
+      setRoundIndex(0);
+      setRoundStep("TAP_CHOICE");
+      setRoundClearKind(null);
+      setWobbleChoiceId("");
+      setCannonAngle(0);
+      setStrikeCount(0);
+      setStatusMessage("");
+      setTapCorrectCount(0);
+      setTapMistakeCount(0);
+      setSpokenCorrectCount(0);
+      setEffortRescuedCount(0);
+      setUsedPhonicsHint(false);
+      evaluatedWeakWordsRef.current = new Set();
+      completionSentForQuestRef.current = null;
+
+      startedAtMsRef.current = Date.now();
+    },
   });
-  const recorderRef = useRef(recorder);
-  useEffect(() => {
-    recorderRef.current = recorder;
-  }, [recorder]);
 
   const loadingProgress = useAiProgress({
     active: phase === "LOADING",
@@ -363,16 +347,6 @@ export function MagicWordQuestPanel({
     ],
     expectedDurationMs: 2_800,
   });
-
-  // Set ephemeral context on speechPlayer while MagicWordQuestPanel is mounted.
-  useEffect(() => {
-    speechPlayer.setCacheContext?.({
-      ephemeral: true,
-    });
-    return () => {
-      speechPlayer.setCacheContext?.(null);
-    };
-  }, [speechPlayer]);
 
   // Child-switch purge: immediately wipe any previous/other child's ephemeral quest.
   useEffect(() => {
@@ -392,10 +366,8 @@ export function MagicWordQuestPanel({
   useEffect(() => {
     const pauseEverything = () => {
       clearTimers();
-      recorderRef.current.cancel({ retainStream: false });
-      speechPlayer.stop();
-      setIsPlayingPhonics(false);
-      setActivePhonicsStep(null);
+      stopPlayback();
+      setStatusMessage("");
       suspendShooterAudio();
       setRoundStep((prev) =>
         prev === "PREPARING" || prev === "LISTENING" || prev === "EVALUATING"
@@ -410,154 +382,24 @@ export function MagicWordQuestPanel({
     };
     document.addEventListener("viread:android-background", pauseEverything);
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", pauseEverything);
     return () => {
       document.removeEventListener(
         "viread:android-background",
         pauseEverything,
       );
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", pauseEverything);
       clearTimers();
-      activeAbortRef.current?.abort();
-      recorderRef.current.cancel({ retainStream: false });
-      speechPlayer.stop();
+      completionSentForQuestRef.current = null;
+      stopPlayback();
     };
-  }, [clearTimers, speechPlayer]);
-
-  const playEphemeralSpeech = useCallback(
-    async (
-      text: string,
-      opts?: {
-        readonly wordSample?: boolean;
-        readonly speedScale?: number;
-        readonly coaching?: boolean;
-      },
-    ) => {
-      if (!calmSound || !text.trim()) return;
-      speechPlayer.stop();
-      setIsPlayingPhonics(false);
-      setActivePhonicsStep(null);
-      playbackSeqRef.current += 1;
-      const playId = `mq-tts-${playbackSeqRef.current}`;
-      echoGuardRef.current.playbackStarted(playId, text, Date.now());
-      try {
-        await speechPlayer.play(text, {
-          ephemeral: true,
-          wordSample: opts?.wordSample,
-          speedScale: opts?.speedScale,
-          coaching: opts?.coaching,
-          utteranceKind: opts?.wordSample ? "word_sample" : "game_sample",
-        });
-      } catch {
-        echoGuardRef.current.discardPlayback(playId);
-      } finally {
-        const now = Date.now();
-        lastTtsEndedAtRef.current = now;
-        echoGuardRef.current.playbackEnded(playId, now);
-      }
-    },
-    [calmSound, speechPlayer],
-  );
+  }, [clearTimers, stopPlayback, child.id, teacherPersona.gender]);
 
   // Warm offline STT/TTS WASM immediately when entering Magic Word Quest.
   useEffect(() => {
     preloadReadingVoiceEngines();
   }, []);
-
-  // Load or hydrate quest on mount / reload.
-  useEffect(() => {
-    const controller = new AbortController();
-    activeAbortRef.current?.abort();
-    activeAbortRef.current = controller;
-    let active = true;
-
-    async function loadQuest() {
-      clearTimers();
-      setPhase("LOADING");
-      setRoundIndex(0);
-      setRoundStep("TAP_CHOICE");
-      setRoundClearKind(null);
-      setWobbleChoiceId("");
-      setCannonAngle(0);
-      setStrikeCount(0);
-      setStatusMessage("");
-      setTapCorrectCount(0);
-      setTapMistakeCount(0);
-      setSpokenCorrectCount(0);
-      setEffortRescuedCount(0);
-      setUsedPhonicsHint(false);
-      evaluatedWeakWordsRef.current = new Set();
-      completionSentForQuestRef.current = null;
-      startedAtMsRef.current = Date.now();
-
-      const storageKey = getMagicQuestSessionStorageKey(
-        child.id,
-        teacherPersona.gender,
-      );
-      let hadExpiredCachedQuest = false;
-
-      if (!forceFreshRef.current && typeof window !== "undefined") {
-        try {
-          const cachedRaw = window.sessionStorage.getItem(storageKey);
-          if (cachedRaw) {
-            const parsed = magicWordQuestSchema.safeParse(
-              JSON.parse(cachedRaw),
-            );
-            const nowSec = Math.floor(Date.now() / 1000);
-            if (parsed.success && parsed.data.child_id === child.id) {
-              if (parsed.data.quest_exp > nowSec) {
-                if (!active) return;
-                setQuest(parsed.data);
-                setPhase("PLAYING");
-                return;
-              }
-              hadExpiredCachedQuest = true;
-            }
-            window.sessionStorage.removeItem(storageKey);
-          }
-        } catch {
-          purgeMagicQuestSessionStorage(child.id);
-        }
-      }
-
-      const shouldRefresh = forceFreshRef.current || hadExpiredCachedQuest;
-      forceFreshRef.current = false;
-      if (hadExpiredCachedQuest && active) {
-        setExpiredReloadBanner(true);
-      }
-
-      try {
-        const created = await resolvedAdaptiveService.createMagicWordQuest(
-          child.id,
-          {
-            focus_words: focusWords.slice(0, 6),
-            teacher_gender: teacherPersona.gender,
-            refresh: shouldRefresh,
-          },
-          controller.signal,
-        );
-        if (!active || controller.signal.aborted) return;
-        if (typeof window !== "undefined") {
-          try {
-            window.sessionStorage.setItem(storageKey, JSON.stringify(created));
-          } catch {
-            // Storage quota / private mode is non-blocking.
-          }
-        }
-        setQuest(created);
-        setPhase("PLAYING");
-      } catch {
-        if (!active || controller.signal.aborted) return;
-        setPhase("ERROR");
-      }
-    }
-
-    void loadQuest();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [child.id, reloadNonce, resolvedAdaptiveService, teacherPersona.gender]);
 
   const currentRound: MagicWordQuestRoundDTO | null = useMemo(
     () => (quest ? (quest.rounds[roundIndex] ?? null) : null),
@@ -568,37 +410,6 @@ export function MagicWordQuestPanel({
     if (!currentRound || strikeCount < 2) return null;
     return buildPhonicsLesson(currentRound.target_word);
   }, [currentRound, strikeCount]);
-
-  const playCurrentPhonics = useCallback(
-    async (lesson: PhonicsLessonPlan) => {
-      if (!calmSound || !lesson.supported) return;
-      speechPlayer.stop();
-      setIsPlayingPhonics(true);
-      setActivePhonicsStep(0);
-      playbackSeqRef.current += 1;
-      const playId = `mq-phonics-${playbackSeqRef.current}`;
-      echoGuardRef.current.playbackStarted(
-        playId,
-        lesson.cleanPhrase || lesson.focusSyllable,
-        Date.now(),
-      );
-      try {
-        await speechPlayer.playPhonicsLesson(lesson, {
-          ephemeral: true,
-          onStepChange: (idx) => setActivePhonicsStep(idx),
-        });
-      } catch {
-        echoGuardRef.current.discardPlayback(playId);
-      } finally {
-        const now = Date.now();
-        lastTtsEndedAtRef.current = now;
-        echoGuardRef.current.playbackEnded(playId, now);
-        setIsPlayingPhonics(false);
-        setActivePhonicsStep(null);
-      }
-    },
-    [calmSound, speechPlayer],
-  );
 
   const computeFinalStars = useCallback(
     (
@@ -638,8 +449,7 @@ export function MagicWordQuestPanel({
     }) => {
       if (!quest) return;
       clearTimers();
-      recorderRef.current.cancel({ retainStream: false });
-      speechPlayer.stop();
+      stopPlayback();
 
       const finalSpoken = overrides?.spokenCorrect ?? spokenCorrectCount;
       const finalRescued = overrides?.effortRescued ?? effortRescuedCount;
@@ -656,7 +466,7 @@ export function MagicWordQuestPanel({
         finalMicMode,
       );
       setEarnedStars(stars);
-      setPhase("FINALE");
+      showFinale();
       playShooterSound("celebrate", calmSound, { reducedMotion, calmSound });
 
       // Ephemeral purge immediately on quest completion ("chơi xong rồi xóa").
@@ -703,9 +513,21 @@ export function MagicWordQuestPanel({
             duration_seconds: durationSeconds,
           },
         );
+        if (completionSentForQuestRef.current !== quest.quest_id) return;
+        if (
+          res.quest_id !== quest.quest_id ||
+          res.child_id !== child.id ||
+          !res.ephemeral_cleared
+        ) {
+          setPracticeUnconfirmed(true);
+          return;
+        }
+        setCompletionConfirmed(true);
         setEarnedStars(Math.max(1, Math.min(3, res.stars_earned)));
       } catch {
-        // Non-blocking: local celebration & weak-word mastery attempts already succeeded.
+        if (completionSentForQuestRef.current === quest.quest_id) {
+          setPracticeUnconfirmed(true);
+        }
       }
     },
     [
@@ -718,7 +540,8 @@ export function MagicWordQuestPanel({
       quest,
       reducedMotion,
       resolvedAdaptiveService,
-      speechPlayer,
+      showFinale,
+      stopPlayback,
       spokenCorrectCount,
       tapCorrectCount,
       tapMistakeCount,
@@ -734,9 +557,7 @@ export function MagicWordQuestPanel({
     }) => {
       if (!quest) return;
       clearTimers();
-      speechPlayer.stop();
-      setIsPlayingPhonics(false);
-      setActivePhonicsStep(null);
+      stopPlayback();
 
       if (roundIndex + 1 >= quest.rounds.length) {
         void enterFinale(overrides);
@@ -751,389 +572,174 @@ export function MagicWordQuestPanel({
       setStrikeCount(0);
       setStatusMessage("");
     },
-    [clearTimers, enterFinale, quest, roundIndex, speechPlayer],
+    [clearTimers, enterFinale, quest, roundIndex, stopPlayback],
   );
 
-  const stopAndEvaluateRecording = useCallback(async () => {
-    if (!quest || !currentRound) return;
-    const controller = captureAbortRef.current;
-    const generation = captureGenerationRef.current;
-    const requestId = captureRequestIdRef.current;
-    if (!controller || !requestId || captureEvaluatingRef.current) return;
-    captureEvaluatingRef.current = true;
-    const captureStartedAt = captureStartedAtRef.current;
-    const isCurrent = () =>
-      !controller.signal.aborted &&
-      controller === captureAbortRef.current &&
-      generation === captureGenerationRef.current;
-    if (capturePollRef.current !== null) {
-      clearInterval(capturePollRef.current);
-      capturePollRef.current = null;
-    }
-
-    let qualitySnapshot = recorderRef.current.getQuality?.();
-    setRoundStep("EVALUATING");
-    setStatusMessage(t("sentenceShooter.magicQuest.evaluatingStatus"));
-
-    let audioBlob: Blob | null = null;
-    try {
-      audioBlob = await recorderRef.current.stop();
-      qualitySnapshot = recorderRef.current.getQuality?.() ?? qualitySnapshot;
-    } catch {
-      audioBlob = null;
-    }
-
-    if (!isCurrent()) return;
-    if (
-      !audioBlob ||
-      audioBlob.size === 0 ||
-      hasShortWordBlockingAudioIssue(qualitySnapshot)
-    ) {
-      traceSpeechAssessment({
-        source: "magic_word_quest",
-        expected: currentRound.target_word,
-        heard: "",
-        verdict: "NO_CLEAR_AUDIO",
-        reason: audioBlob?.size ? "unusable_capture" : "empty_capture",
-        audioBytes: audioBlob?.size ?? 0,
-        quality: qualitySnapshot?.status,
-      });
-      setRoundStep("READY_TO_SPEAK");
-      setStatusMessage(
-        t("sentenceShooter.magicQuest.unclearVoiceRetry", {
-          word: currentRound.target_word,
-        }),
-      );
-      return;
-    }
+  const startVoiceCapture = useCallback(() => {
+    if (!quest || !currentRound || micMode !== "VOICE") return;
+    clearTimers();
+    const cooldownMs = prepareMicrophone();
+    suspendShooterAudio();
+    setMicFallbackBanner(false);
+    setRoundStep("PREPARING");
+    setStatusMessage(tPractice("practice.promptPreparing"));
 
     const normTarget =
       currentRound.normalized_word ||
       normalizeVietnameseWord(currentRound.target_word);
-    const shouldEvaluateDurableWeakWord =
+    const isDue =
       quest.source_kind === "WEAK_WORDS" &&
       currentRound.is_weak_target !== false &&
-      !evaluatedWeakWordsRef.current.has(normTarget) &&
-      typeof resolvedDifficultWordService.evaluatePracticeWord === "function";
-
-    const receivedAt = Date.now();
-    let heardText = "";
-    let failureReason: string | undefined;
-    let verdict: "CORRECT" | "INCORRECT" | "UNCERTAIN" | "NO_CLEAR_AUDIO" =
-      "UNCERTAIN";
-
-    try {
-      // Use the same gentle gain and onset/coda padding as difficult-word
-      // practice. Raw WebM bypassed this conditioning in generated quests.
-      const recording = await prepareShortWordAudio(audioBlob);
-      if (!isCurrent()) return;
-      const filename = recording?.type.includes("wav")
-        ? "magic-quest-word.wav"
-        : "magic-quest-word.webm";
-      const wasmAttempt = recording
-        ? await tryTranscribeWithWarmWasm(recording, {
-            voicedDurationMs: qualitySnapshot?.speechDurationMs,
-            signal: controller.signal,
-          })
-        : { handled: true, text: "" };
-      if (!isCurrent()) return;
-      const deviceText = stripNonSpeechAnnotations(wasmAttempt.text).trim();
-      const checkEcho = (text: string) =>
-        echoGuardRef.current.evaluate({
-          text,
-          receivedAt,
-          // Capture only opens after the echo cooldown. Retain that evidence
-          // instead of rejecting every matching word received within 1.5s.
-          onsetAt: captureStartedAt,
-          audioEndedAt: receivedAt,
-        }).accept;
-      if (!recording || (wasmAttempt.handled && !deviceText)) {
-        verdict = "NO_CLEAR_AUDIO";
-        failureReason = "no_speech_transcript";
-      } else if (deviceText && !checkEcho(deviceText)) {
-        verdict = "NO_CLEAR_AUDIO";
-        failureReason = "tts_echo";
-      } else if (shouldEvaluateDurableWeakWord) {
-        // Persist real on-device recognition through the existing assessment
-        // contract. Never substitute the expected word or invent confidence.
-        const attempt =
-          await resolvedDifficultWordService.evaluatePracticeWord!(
-            child.id,
-            {
-              request_id: requestId,
-              normalized_word: normTarget,
-              display_text: currentRound.target_word,
-              context_phrase: currentRound.sentence_text,
-              audio: recording,
-              filename,
-              audio_duration_ms: qualitySnapshot?.speechDurationMs ?? null,
-              audio_quality_status: deviceText
-                ? "BROWSER_WASM_VERIFIED"
-                : (qualitySnapshot?.status ?? null),
-              browser_transcript: deviceText || undefined,
-              book_id: undefined,
-            },
-            controller?.signal,
-          );
-        const spokenText = attempt.spoken_transcript ?? "";
-        heardText = spokenText;
-        if (spokenText) {
-          if (!checkEcho(spokenText)) {
-            verdict = "NO_CLEAR_AUDIO";
-          }
-        }
-        if (verdict !== "NO_CLEAR_AUDIO") {
-          if (attempt.assessment_status === "CORRECT") {
-            verdict = "CORRECT";
-            evaluatedWeakWordsRef.current.add(normTarget);
-          } else if (attempt.assessment_status === "INCORRECT") {
-            verdict = "INCORRECT";
-            if (strikeCount + 1 >= 3) {
-              evaluatedWeakWordsRef.current.add(normTarget);
-            }
-          } else {
-            verdict = "NO_CLEAR_AUDIO";
-          }
-        }
-      } else {
-        // SRS Hygiene (Correction #3): Starter words, confidence filler words, or a
-        // 2nd contextual round of an already-evaluated weak word use lightweight STT
-        // without creating synthetic `difficult_word_practice_attempts` rows.
-        let rawText = deviceText;
-        if (!wasmAttempt.handled) {
-          const result = await resolvedSpeechService.transcribe(recording, {
-            filename,
-            languageCode: "vi",
-            source: "magic_word_quest",
-            signal: controller.signal,
-          });
-          // The expected word is a comparison target, not transcription evidence.
-          rawText = hasUsableTranscript(result) ? result.text : "";
-        }
-        heardText = rawText;
-        if (!checkEcho(rawText)) {
-          verdict = "NO_CLEAR_AUDIO";
-        } else {
-          verdict = evaluateTranscriptAgainstTarget(
-            currentRound.target_word,
-            currentRound.sentence_text,
-            rawText,
-          );
-        }
-      }
-    } catch (error) {
-      verdict = "NO_CLEAR_AUDIO";
-      failureReason =
-        error instanceof Error ? error.name : "recognition_failed";
-    }
-
-    if (!isCurrent()) return;
-    traceSpeechAssessment({
+      !evaluatedWeakWordsRef.current.has(normTarget);
+    void beginCapture({
       source: "magic_word_quest",
-      expected: currentRound.target_word,
-      heard: heardText,
-      verdict,
-      reason: failureReason,
-      audioBytes: audioBlob.size,
-      quality: qualitySnapshot?.status,
+      childId: child.id,
+      target: currentRound.target_word,
+      normalizedWord: normTarget,
+      context: currentRound.sentence_text,
+      echoGuard: echoGuardRef.current,
+      speechService: resolvedSpeechService,
+      evaluatePracticeWord: isDue
+        ? resolvedDifficultWordService.evaluatePracticeWord
+        : undefined,
+      cooldownMs,
+      spelling: strikeCount >= 2,
+      onListening: () => {
+        setRoundStep("LISTENING");
+        setStatusMessage(t("sentenceShooter.magicQuest.listeningStatus"));
+      },
+      onEvaluating: () => {
+        setRoundStep("EVALUATING");
+        setStatusMessage(t("sentenceShooter.magicQuest.evaluatingStatus"));
+      },
+      onDeviceLoading: () =>
+        setStatusMessage(tCommon("aiProgress.downloadingSpeechModel")),
+      onUnavailable: () => {
+        setMicMode("NO_MIC_FALLBACK");
+        setMicFallbackBanner(true);
+        setRoundStep("READY_TO_SPEAK");
+        setStatusMessage(t("sentenceShooter.magicQuest.step2NoMicPrompt"));
+      },
+      onResult: ({ verdict, reason, practiceUnconfirmed: unconfirmed }) => {
+        if (unconfirmed) setPracticeUnconfirmed(true);
+        if (
+          isDue &&
+          (unconfirmed ||
+            verdict === "CORRECT" ||
+            (verdict === "INCORRECT" && strikeCount >= 2))
+        ) {
+          evaluatedWeakWordsRef.current.add(normTarget);
+        }
+        if (verdict === "ENGINE_ERROR" || reason === "mic_interrupted") {
+          setRoundStep("READY_TO_SPEAK");
+          setStatusMessage(
+            tReading(
+              reason === "mic_interrupted"
+                ? "session.micInterruptedNotice"
+                : "session.retrySttOffline",
+            ),
+          );
+          return;
+        }
+        if (verdict === "CORRECT") {
+          const nextSpoken = spokenCorrectCount + 1;
+          setSpokenCorrectCount(nextSpoken);
+          setRoundClearKind("SPOKEN");
+          setRoundStep("ROUND_CLEARED");
+          setStatusMessage(
+            t("sentenceShooter.magicQuest.spokenPraise", {
+              word: currentRound.target_word,
+            }),
+          );
+          playShooterSound("correct", calmSound, { reducedMotion, calmSound });
+          if (autopilotEnabled) {
+            autoNextTimerRef.current = setTimeout(() => {
+              advanceToNextRoundOrFinale({ spokenCorrect: nextSpoken });
+            }, SHORT_WORD_CAPTURE_CONFIG.autoAdvanceCorrectMs);
+          }
+          return;
+        }
+
+        if (verdict === "NO_CLEAR_AUDIO" || verdict === "UNCERTAIN") {
+          // Zero strikes consumed on silence, noise, or TTS echo bleed.
+          setRoundStep("READY_TO_SPEAK");
+          setStatusMessage(
+            t("sentenceShooter.magicQuest.unclearVoiceRetry", {
+              word: currentRound.target_word,
+            }),
+          );
+          return;
+        }
+
+        // Gentle 3-Strike Ladder on genuine mispronunciation (`INCORRECT`).
+        const nextStrike = strikeCount + 1;
+        setStrikeCount(nextStrike);
+        setRoundStep("READY_TO_SPEAK");
+
+        if (nextStrike === 1) {
+          setStatusMessage(
+            t("sentenceShooter.magicQuest.strike1Gentle", {
+              word: currentRound.target_word,
+            }),
+          );
+          void playEphemeralSpeech(currentRound.target_word, {
+            wordSample: true,
+            speedScale: 0.88,
+          });
+          return;
+        }
+
+        if (nextStrike === 2) {
+          setUsedPhonicsHint(true);
+          setStatusMessage(
+            t("sentenceShooter.magicQuest.strike2Phonics", {
+              word: currentRound.target_word,
+            }),
+          );
+          const lesson = buildPhonicsLesson(currentRound.target_word);
+          if (lesson.supported) {
+            void playCurrentPhonics(lesson);
+          } else {
+            void playEphemeralSpeech(currentRound.target_word, {
+              wordSample: true,
+            });
+          }
+          return;
+        }
+
+        setStatusMessage(t("sentenceShooter.magicQuest.strike3RescueReady"));
+      },
     });
-    if (verdict === "CORRECT") {
-      const nextSpoken = spokenCorrectCount + 1;
-      setSpokenCorrectCount(nextSpoken);
-      setRoundClearKind("SPOKEN");
-      setRoundStep("ROUND_CLEARED");
-      setStatusMessage(
-        t("sentenceShooter.magicQuest.spokenPraise", {
-          word: currentRound.target_word,
-        }),
-      );
-      playShooterSound("correct", calmSound, { reducedMotion, calmSound });
-      if (autopilotEnabled) {
-        autoNextTimerRef.current = setTimeout(() => {
-          advanceToNextRoundOrFinale({ spokenCorrect: nextSpoken });
-        }, SHORT_WORD_CAPTURE_CONFIG.autoAdvanceCorrectMs);
-      }
-      return;
-    }
-
-    if (verdict === "NO_CLEAR_AUDIO" || verdict === "UNCERTAIN") {
-      // Zero strikes consumed on silence, noise, or TTS echo bleed.
-      setRoundStep("READY_TO_SPEAK");
-      setStatusMessage(
-        t("sentenceShooter.magicQuest.unclearVoiceRetry", {
-          word: currentRound.target_word,
-        }),
-      );
-      return;
-    }
-
-    // Gentle 3-Strike Ladder on genuine mispronunciation (`INCORRECT`).
-    const nextStrike = strikeCount + 1;
-    setStrikeCount(nextStrike);
-    setRoundStep("READY_TO_SPEAK");
-
-    if (nextStrike === 1) {
-      setStatusMessage(
-        t("sentenceShooter.magicQuest.strike1Gentle", {
-          word: currentRound.target_word,
-        }),
-      );
-      void playEphemeralSpeech(currentRound.target_word, {
-        wordSample: true,
-        speedScale: 0.88,
-      });
-      return;
-    }
-
-    if (nextStrike === 2) {
-      setUsedPhonicsHint(true);
-      setStatusMessage(
-        t("sentenceShooter.magicQuest.strike2Phonics", {
-          word: currentRound.target_word,
-        }),
-      );
-      const lesson = buildPhonicsLesson(currentRound.target_word);
-      if (lesson.supported) {
-        void playCurrentPhonics(lesson);
-      } else {
-        void playEphemeralSpeech(currentRound.target_word, {
-          wordSample: true,
-        });
-      }
-      return;
-    }
-
-    setStatusMessage(t("sentenceShooter.magicQuest.strike3RescueReady"));
   }, [
     advanceToNextRoundOrFinale,
     autopilotEnabled,
+    beginCapture,
     calmSound,
     child.id,
+    clearTimers,
     currentRound,
+    micMode,
     playCurrentPhonics,
     playEphemeralSpeech,
     quest,
     reducedMotion,
     resolvedDifficultWordService,
     resolvedSpeechService,
+    echoGuardRef,
+    prepareMicrophone,
     spokenCorrectCount,
     strikeCount,
     t,
+    tCommon,
+    tPractice,
+    tReading,
   ]);
 
-  const startVoiceCapture = useCallback(async () => {
-    if (!currentRound) return;
-    clearTimers();
-    setRoundStep("PREPARING");
-    setStatusMessage(
-      t("sentenceShooter.magicQuest.autoMicCountdown", { seconds: 1 }),
-    );
-    const controller = new AbortController();
-    captureAbortRef.current = controller;
-    const generation = captureGenerationRef.current;
-    const isCurrent = () =>
-      !controller.signal.aborted &&
-      controller === captureAbortRef.current &&
-      generation === captureGenerationRef.current;
-    const wasPlaying = echoGuardRef.current.isPlaying();
-    speechPlayer.stop();
-    setIsPlayingPhonics(false);
-    setActivePhonicsStep(null);
-
-    const sinceTtsEnd = Date.now() - lastTtsEndedAtRef.current;
-    if (wasPlaying || sinceTtsEnd < POST_TTS_COOLDOWN_MS) {
-      await new Promise<void>((resolve) => {
-        setTimeout(
-          resolve,
-          wasPlaying
-            ? POST_TTS_COOLDOWN_MS
-            : Math.max(60, POST_TTS_COOLDOWN_MS - Math.max(0, sinceTtsEnd)),
-        );
-      });
-    }
-
-    if (!isCurrent()) return;
-    try {
-      captureRequestIdRef.current = createSpeechCaptureId();
-      await recorderRef.current.start({
-        retainStream: true,
-        mode: "short-word",
-      });
-    } catch {
-      if (!isCurrent()) return;
-      setMicMode("NO_MIC_FALLBACK");
-      setMicFallbackBanner(true);
-      setRoundStep("READY_TO_SPEAK");
-      setStatusMessage(t("sentenceShooter.magicQuest.step2NoMicPrompt"));
-      return;
-    }
-
-    if (!isCurrent()) {
-      if (!captureAbortRef.current)
-        recorderRef.current.cancel({ retainStream: false });
-      return;
-    }
-    captureStartedAtRef.current = Date.now();
-    setRoundStep("LISTENING");
-    setStatusMessage(t("sentenceShooter.magicQuest.listeningStatus"));
-
-    const startedAt = Date.now();
-    let speechObserved = false;
-    let lastSpeechAt = startedAt;
-    let prevSpeechDur = 0;
-    let consecutiveEnergy = 0;
-
-    capturePollRef.current = setInterval(() => {
-      const now = Date.now();
-      const elapsed = now - startedAt;
-      if (elapsed < SHORT_WORD_CAPTURE_CONFIG.acousticSettleMs) return;
-
-      const quality = recorderRef.current.getQuality?.();
-      const level = recorderRef.current.getAudioLevel?.() ?? 0;
-      const activeSpeech = hasShortWordSpeechActivity({
-        isSpeakingNow: recorderRef.current.getIsSpeaking(),
-        audioLevel: level,
-        quality,
-        hasLiveBrowserSpeech: false,
-        speechObserved,
-        previousSpeechDurationMs: prevSpeechDur,
-        consecutiveEnergyPolls: consecutiveEnergy,
-      });
-      prevSpeechDur = quality?.speechDurationMs ?? prevSpeechDur;
-      if (activeSpeech) {
-        speechObserved = true;
-        lastSpeechAt = now;
-        consecutiveEnergy += 1;
-      } else {
-        consecutiveEnergy = 0;
-      }
-
-      if (
-        shouldAutoStopShortWordCapture({
-          elapsedMs: elapsed,
-          speechObserved,
-          silenceElapsedMs: speechObserved ? now - lastSpeechAt : elapsed,
-        })
-      ) {
-        void stopAndEvaluateRecording();
-      }
-    }, SHORT_WORD_CAPTURE_CONFIG.pollIntervalMs);
-  }, [clearTimers, currentRound, speechPlayer, stopAndEvaluateRecording, t]);
-
-  const scheduleAutoMicCountdown = useCallback(() => {
-    clearTimers();
-    setAutoMicSeconds(3);
-    const tick = (remaining: number) => {
-      setAutoMicSeconds(remaining);
-      if (remaining <= 0) {
-        setAutoMicSeconds(null);
-        void startVoiceCapture();
-        return;
-      }
-      autoMicTimerRef.current = setTimeout(() => tick(remaining - 1), 420);
-    };
-    autoMicTimerRef.current = setTimeout(() => tick(2), 420);
-  }, [clearTimers, startVoiceCapture]);
+  useMagicMicCountdown(
+    autopilotEnabled && autoMicSeconds !== null,
+    setAutoMicSeconds,
+    startVoiceCapture,
+  );
 
   const handleSelectChoice = (
     choice: MagicQuestChoiceTokenDTO,
@@ -1170,7 +776,7 @@ export function MagicWordQuestPanel({
       }),
     );
     if (autopilotEnabled) {
-      scheduleAutoMicCountdown();
+      setAutoMicSeconds(3);
     }
   };
 
@@ -1193,7 +799,9 @@ export function MagicWordQuestPanel({
   const handleNoMicFire = async () => {
     if (!currentRound) return;
     clearTimers();
+    const turn = turnRef.current;
     await playEphemeralSpeech(currentRound.target_word, { wordSample: true });
+    if (turn !== turnRef.current) return;
     setRoundClearKind("NO_MIC");
     setRoundStep("ROUND_CLEARED");
     setStatusMessage(
@@ -1209,35 +817,26 @@ export function MagicWordQuestPanel({
     }
   };
 
-  const handleExit = () => {
-    clearTimers();
-    recorderRef.current.cancel({ retainStream: false });
-    speechPlayer.stop();
-    suspendShooterAudio();
-    purgeMagicQuestSessionStorage(child.id, {
-      purgeAllForActiveChild: true,
-    });
-    onExitToLobby();
-  };
-
   const handleDissolveScroll = () => {
     clearTimers();
-    speechPlayer.stop();
-    purgeMagicQuestSessionStorage(child.id, {
-      purgeAllForActiveChild: true,
-    });
-    setPhase("DISSOLVED");
+    resetPlayback();
+    suspendShooterAudio();
+    // Keep only the request identity until the save settles or a new game starts.
+    evaluatedWeakWordsRef.current.clear();
+    setStatusMessage("");
+    purgeMagicQuestSessionStorage(child.id, { purgeAllForActiveChild: true });
+    discard();
+  };
+
+  const handleExit = () => {
+    handleDissolveScroll();
+    onExitToLobby();
   };
 
   const handleWeaveFreshQuest = () => {
     clearTimers();
-    speechPlayer.stop();
-    purgeMagicQuestSessionStorage(child.id, {
-      purgeAllForActiveChild: true,
-    });
-    forceFreshRef.current = true;
-    setExpiredReloadBanner(false);
-    setReloadNonce((n) => n + 1);
+    resetPlayback();
+    refresh();
   };
 
   if (phase === "LOADING") {
@@ -1279,7 +878,7 @@ export function MagicWordQuestPanel({
     );
   }
 
-  if (phase === "ERROR" || !quest) {
+  if (phase === "ERROR" || (!quest && phase !== "DISSOLVED")) {
     return (
       <section
         className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-4 py-6 sm:px-6"
@@ -1321,12 +920,8 @@ export function MagicWordQuestPanel({
   }
 
   if (phase === "FINALE" || phase === "DISSOLVED") {
-    const fullStoryText = quest.rounds.map((r) => r.sentence_text).join(" ");
-    const dissolvedText = interpolateDissolveMessage(
-      quest.dissolve_message_template_vi,
-      child.alias,
-      quest.target_words.length,
-    );
+    const fullStoryText =
+      quest?.rounds.map((r) => r.sentence_text).join(" ") ?? "";
     const showEffortBadge = effortRescuedCount > 0 || earnedStars === 1;
 
     return (
@@ -1343,7 +938,8 @@ export function MagicWordQuestPanel({
           mobileLabel={t("sentenceShooter.mobilePlayZoneLabel")}
         />
 
-        {phase === "FINALE" ? (
+        {practiceUnconfirmed && <MagicPracticeNotice />}
+        {phase === "FINALE" && quest ? (
           <div
             className="flex flex-col gap-5 rounded-card border-2 border-amber-300 bg-gradient-to-br from-amber-50 via-white to-sky/60 p-6 shadow-sm sm:p-8"
             data-testid="magic-finale-scroll"
@@ -1412,6 +1008,7 @@ export function MagicWordQuestPanel({
               <Button
                 className="sm:w-auto"
                 data-testid="magic-listen-scroll-btn"
+                disabled={!calmSound}
                 onClick={() => void playEphemeralSpeech(fullStoryText)}
                 type="button"
                 variant="secondary"
@@ -1437,17 +1034,21 @@ export function MagicWordQuestPanel({
             <div aria-hidden="true" className="text-4xl">
               ✨🦉✨
             </div>
-            <span className="rounded-full bg-emerald-100 px-3.5 py-1 text-xs font-extrabold text-emerald-950">
-              {t("sentenceShooter.magicQuest.dissolvedBadge")}
-            </span>
-            <p
-              className="viread-learning-content max-w-xl text-lg font-extrabold text-ink sm:text-xl"
-              data-testid="magic-dissolved-message"
-              dir="ltr"
-              lang="vi"
-            >
-              {dissolvedText}
-            </p>
+            {completionConfirmed && !practiceUnconfirmed && (
+              <span className="rounded-full bg-emerald-100 px-3.5 py-1 text-xs font-extrabold text-emerald-950">
+                {t("sentenceShooter.magicQuest.dissolvedBadge")}
+              </span>
+            )}
+            {dissolvedText ? (
+              <p
+                className="viread-learning-content max-w-xl text-lg font-extrabold text-ink sm:text-xl"
+                data-testid="magic-dissolved-message"
+                dir="ltr"
+                lang="vi"
+              >
+                {dissolvedText}
+              </p>
+            ) : null}
             <div className="flex flex-wrap justify-center gap-3 pt-2">
               <Button
                 className="sm:w-auto"
@@ -1484,7 +1085,7 @@ export function MagicWordQuestPanel({
     );
   }
 
-  if (!currentRound) return null;
+  if (!quest || !currentRound) return null;
 
   const isTargetLoaded = roundStep !== "TAP_CHOICE";
   const isRoundCleared = roundStep === "ROUND_CLEARED";
@@ -1497,7 +1098,7 @@ export function MagicWordQuestPanel({
   return (
     <section
       className={cn(
-        "mx-auto flex w-full max-w-[1040px] flex-col gap-4 px-4 py-4 sm:px-6 sm:py-5",
+        "mx-auto flex w-full min-w-0 max-w-[1040px] flex-col gap-3 py-1 sm:gap-4 sm:px-6 sm:py-5",
         reducedMotion && "motion-reduce",
       )}
       data-calm-sound={calmSound ? "true" : "false"}
@@ -1521,6 +1122,7 @@ export function MagicWordQuestPanel({
         </p>
       ) : null}
 
+      {practiceUnconfirmed && <MagicPracticeNotice />}
       {micFallbackBanner ? (
         <p
           className="rounded-control border border-sky-300 bg-sky/70 px-4 py-2.5 text-sm font-semibold text-ink"
@@ -1531,16 +1133,21 @@ export function MagicWordQuestPanel({
         </p>
       ) : null}
 
-      <header className="flex flex-col gap-2.5 rounded-card border border-primary/25 bg-white px-4 py-3.5 shadow-2xs lg:flex-row lg:items-center lg:justify-between">
+      <header className="flex flex-col gap-2.5 rounded-card border border-primary/25 bg-white p-3 shadow-2xs sm:px-4 sm:py-3.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <VoiceEngineBadge compact />
+            <VoiceEngineBadge compact className="max-sm:sr-only" />
             <span
               className="viread-learning-content inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-0.5 text-xs font-extrabold text-amber-950"
               dir="ltr"
               lang="vi"
             >
-              {quest.ephemeral_badge_vi}
+              <span className="sm:hidden">
+                {t("sentenceShooter.magicQuest.deckBadge")}
+              </span>
+              <span className="hidden sm:inline">
+                {quest.ephemeral_badge_vi}
+              </span>
             </span>
             {quest.source_kind === "STARTER_FALLBACK" ? (
               <span
@@ -1576,11 +1183,11 @@ export function MagicWordQuestPanel({
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 sm:flex-wrap">
           <button
             aria-pressed={micMode === "NO_MIC_FALLBACK"}
             className={cn(
-              "inline-flex min-h-11 items-center gap-1.5 rounded-control border px-3 py-1.5 text-xs font-extrabold transition-colors",
+              "inline-flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-control border px-2 py-1.5 text-xs font-extrabold transition-colors sm:flex-none sm:px-3",
               micMode === "NO_MIC_FALLBACK"
                 ? "border-primary bg-sky text-primary"
                 : "border-border bg-white text-ink hover:bg-canvas",
@@ -1588,7 +1195,9 @@ export function MagicWordQuestPanel({
             data-testid="magic-nomic-toggle"
             onClick={() => {
               clearTimers();
-              recorderRef.current.cancel({ retainStream: false });
+              setMicFallbackBanner(false);
+              setStatusMessage("");
+              stopPlayback();
               setMicMode((prev) =>
                 prev === "VOICE" ? "NO_MIC_FALLBACK" : "VOICE",
               );
@@ -1639,7 +1248,7 @@ export function MagicWordQuestPanel({
       </header>
 
       {/* Story Sentence Stage */}
-      <div className="flex flex-col gap-4 rounded-card border border-border bg-gradient-to-b from-sky/55 via-white to-cream/60 p-5 shadow-xs sm:p-6">
+      <div className="flex flex-col gap-4 rounded-card border border-border bg-gradient-to-b from-sky/55 via-white to-cream/60 p-3 shadow-xs sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm font-extrabold text-primary">
             {roundStep === "TAP_CHOICE"
@@ -1653,7 +1262,7 @@ export function MagicWordQuestPanel({
           <Button
             className="w-auto!"
             data-testid="magic-listen-sentence-btn"
-            disabled={isCaptureBusy}
+            disabled={isCaptureBusy || !calmSound}
             onClick={() => void playEphemeralSpeech(currentRound.sentence_text)}
             size="compact"
             type="button"
@@ -1666,7 +1275,7 @@ export function MagicWordQuestPanel({
 
         <div
           aria-label={t("sentenceShooter.slotsAria")}
-          className="viread-learning-content flex min-h-24 flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-primary/20 bg-white px-4 py-5"
+          className="viread-learning-content flex min-h-24 flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-primary/20 bg-white px-2 py-3 sm:gap-2.5 sm:px-4 sm:py-5"
           data-testid="magic-sentence-slots"
           dir="ltr"
           lang="vi"
@@ -1675,7 +1284,7 @@ export function MagicWordQuestPanel({
             if (!slot.is_blank) {
               return (
                 <span
-                  className="rounded-xl bg-cream/70 px-3 py-1.5 text-xl font-extrabold text-ink sm:text-2xl"
+                  className="max-w-full rounded-xl bg-cream/70 px-2 py-1 text-xl font-extrabold wrap-anywhere text-ink sm:px-3 sm:py-1.5 sm:text-2xl"
                   key={slot.position}
                 >
                   {slot.text}
@@ -1685,7 +1294,7 @@ export function MagicWordQuestPanel({
             return (
               <span
                 className={cn(
-                  "inline-flex min-h-12 min-w-24 items-center justify-center rounded-xl border-2 px-4 py-1.5 text-xl font-extrabold transition-all sm:text-2xl",
+                  "inline-flex min-h-12 max-w-full min-w-24 items-center justify-center rounded-xl border-2 px-2 py-1.5 text-xl font-extrabold wrap-anywhere transition-all sm:px-4 sm:text-2xl",
                   isRoundCleared
                     ? "border-emerald-400 bg-emerald-100 text-emerald-950 shadow-2xs"
                     : isTargetLoaded
@@ -1733,13 +1342,15 @@ export function MagicWordQuestPanel({
         {/* Step 2: Loaded Cannon + Voice / No-Mic Fire Controls */}
         {isTargetLoaded && !isRoundCleared ? (
           <div
-            className="flex flex-col items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-4"
+            className="flex scroll-my-28 flex-col items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 sm:p-4"
+            ref={stageRef}
             data-testid="magic-voice-stage"
           >
             {autoMicSeconds !== null ? (
               <p
                 className="rounded-full bg-primary/10 px-3.5 py-1 text-sm font-extrabold text-primary"
                 data-testid="magic-automic-countdown"
+                role="status"
               >
                 {t("sentenceShooter.magicQuest.autoMicCountdown", {
                   seconds: autoMicSeconds,
@@ -1747,7 +1358,15 @@ export function MagicWordQuestPanel({
               </p>
             ) : null}
 
-            <div className="flex flex-wrap items-center justify-center gap-3">
+            {micMode === "VOICE" ? (
+              <MagicVoiceFeedback
+                listening={roundStep === "LISTENING"}
+                audioLevel={audioLevel}
+                isSpeaking={isSpeaking}
+                heard={roundStep === "READY_TO_SPEAK" ? heard : ""}
+              />
+            ) : null}
+            <div className="grid w-full grid-cols-2 items-stretch gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-center sm:gap-3 max-sm:[&>button]:px-2 max-sm:[&>button]:text-sm max-sm:[&>button]:leading-snug max-sm:[&>button:nth-child(3)]:col-span-2 max-sm:[&_svg]:shrink-0">
               {micMode === "NO_MIC_FALLBACK" ? (
                 <Button
                   className="min-h-13 w-auto! px-6"
@@ -1782,9 +1401,7 @@ export function MagicWordQuestPanel({
                 >
                   <Mic aria-hidden="true" className="size-5" />
                   {roundStep === "PREPARING"
-                    ? t("sentenceShooter.magicQuest.autoMicCountdown", {
-                        seconds: 1,
-                      })
+                    ? tPractice("practice.stagePreparing")
                     : t("sentenceShooter.magicQuest.speakNowBtn")}
                 </Button>
               )}
@@ -1792,10 +1409,12 @@ export function MagicWordQuestPanel({
               <Button
                 className="min-h-12 w-auto!"
                 data-testid="magic-listen-slow-btn"
-                disabled={isCaptureBusy}
+                title={tPractice("practice.listenSample")}
+                disabled={isCaptureBusy || !calmSound}
                 onClick={() =>
                   void playEphemeralSpeech(currentRound.target_word, {
                     wordSample: true,
+                    speedScale: 0.88,
                   })
                 }
                 size="compact"
@@ -1810,6 +1429,7 @@ export function MagicWordQuestPanel({
                 <Button
                   className="min-h-13 w-auto! border-amber-400 bg-amber-400 px-5 text-ink hover:bg-amber-300"
                   data-testid="magic-owl-rescue-btn"
+                  disabled={isCaptureBusy}
                   onClick={handleOwlRescueFire}
                   type="button"
                   variant="secondary"
@@ -1830,7 +1450,7 @@ export function MagicWordQuestPanel({
             compact
             contextSentence={currentRound.sentence_text}
             glossarySpeechPlayer={speechPlayer}
-            isListeningRetry={roundStep === "LISTENING"}
+            isListeningRetry={isCaptureBusy}
             isPlayingPhonics={isPlayingPhonics}
             lesson={currentPhonicsLesson}
             onPlayPhonics={() => void playCurrentPhonics(currentPhonicsLesson)}
@@ -1839,11 +1459,9 @@ export function MagicWordQuestPanel({
                 wordSample: true,
               })
             }
-            onStartRetry={() => void startVoiceCapture()}
+            onStartRetry={micMode === "VOICE" ? startVoiceCapture : undefined}
             onStopAudio={() => {
-              speechPlayer.stop();
-              setIsPlayingPhonics(false);
-              setActivePhonicsStep(null);
+              stopPlayback();
             }}
           />
         ) : null}
@@ -1851,8 +1469,9 @@ export function MagicWordQuestPanel({
         {/* Round Cleared Celebration Bar */}
         {isRoundCleared ? (
           <div
-            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3.5"
+            className="flex scroll-my-28 flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3.5"
             data-clear-kind={roundClearKind ?? "SPOKEN"}
+            ref={stageRef}
             data-testid="magic-round-cleared"
           >
             <p
@@ -1889,18 +1508,25 @@ export function MagicWordQuestPanel({
           >
             <ToyCannon angle={cannonAngle} className="size-14" />
           </div>
-          <p
-            aria-live="polite"
-            className="viread-learning-content min-h-10 flex-1 content-center text-sm font-bold text-primary"
-            data-testid="magic-status-message"
-            dir="ltr"
-            lang="vi"
-            role="status"
-          >
-            {statusMessage
-              ? adaptTextToTeacherPersona(statusMessage, teacherPersona.gender)
-              : currentRound.prompt_hint_vi}
-          </p>
+          {isRoundCleared ? (
+            <MagicHeard heard={heard} />
+          ) : (
+            <p
+              aria-live="polite"
+              className="viread-learning-content min-h-10 flex-1 content-center text-sm font-bold text-primary"
+              data-testid="magic-status-message"
+              dir="ltr"
+              lang="vi"
+              role="status"
+            >
+              {statusMessage
+                ? adaptTextToTeacherPersona(
+                    statusMessage,
+                    teacherPersona.gender,
+                  )
+                : currentRound.prompt_hint_vi}
+            </p>
+          )}
         </div>
       </div>
     </section>
