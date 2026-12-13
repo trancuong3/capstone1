@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import ReadingReportPage from "@/app/(app)/sessions/[sessionId]/report/page";
+import { AppServicesProvider } from "@/components/providers/app-services-provider";
 
 const api = vi.hoisted(() => ({
   getSessionReports: vi.fn(),
@@ -35,6 +36,10 @@ vi.mock("@/components/reading/ReadingReport", () => ({
 }));
 
 const sessionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+function renderReportPage() {
+  return render(<ReadingReportPage />, { wrapper: AppServicesProvider });
+}
 
 function savedReport(reportId: string, transcript: string) {
   return {
@@ -76,7 +81,7 @@ describe("per-session reading report page", () => {
     const second = savedReport("report-2", "Con chó đang chạy.");
     api.getSessionReports.mockResolvedValue(reportsResponse([first, second]));
 
-    render(<ReadingReportPage />);
+    renderReportPage();
 
     expect(await screen.findByText("2 báo cáo")).toBeInTheDocument();
     expect(screen.getByTestId("saved-report-report-1")).toHaveTextContent(
@@ -102,7 +107,7 @@ describe("per-session reading report page", () => {
       },
     });
 
-    render(<ReadingReportPage />);
+    renderReportPage();
 
     expect(await screen.findByText("80% (4/5 từ)")).toBeVisible();
     expect(screen.queryByText(/Đã lưu buổi đọc/)).not.toBeInTheDocument();
@@ -117,7 +122,7 @@ describe("per-session reading report page", () => {
         reportsResponse([savedReport("report-after-retry", "Bé đọc thật.")]),
       );
 
-    render(<ReadingReportPage />);
+    renderReportPage();
 
     expect(await screen.findByText(/Đã lưu buổi đọc/)).toBeInTheDocument();
     expect(
@@ -142,7 +147,7 @@ describe("per-session reading report page", () => {
         ]),
       );
 
-    render(<ReadingReportPage />);
+    renderReportPage();
 
     expect(
       await screen.findByText("Không thể tải báo cáo đọc."),
@@ -163,7 +168,7 @@ describe("per-session reading report page", () => {
     const second = savedReport("report-to-keep", "Bài đọc được giữ.");
     api.getSessionReports.mockResolvedValue(reportsResponse([first, second]));
 
-    render(<ReadingReportPage />);
+    renderReportPage();
 
     await screen.findByTestId("saved-report-report-to-delete");
     await user.click(screen.getAllByRole("button", { name: "Xóa báo cáo" })[0]);
@@ -214,7 +219,7 @@ describe("per-session reading report page", () => {
       reportsResponse([page1Retry, page1FirstPass, page2Report]),
     );
 
-    render(<ReadingReportPage />);
+    renderReportPage();
 
     expect(
       await screen.findByTestId("saved-report-rep-p1-v1"),
@@ -250,7 +255,7 @@ describe("per-session reading report page", () => {
     }));
     api.getSessionReports.mockResolvedValue(reportsResponse(twentyPageReports));
 
-    render(<ReadingReportPage />);
+    renderReportPage();
     expect(
       await screen.findByTestId("saved-report-rep-p-1"),
     ).toBeInTheDocument();
