@@ -138,6 +138,33 @@ function cacheHistory(child = childFixture) {
 }
 
 describe("Reading history list", () => {
+  it.each([
+    { durations: [null, null], expected: "Chưa có dữ liệu" },
+    { durations: [0], expected: "0 phút" },
+    { durations: [60000, null], expected: "≥ 1 phút" },
+    { durations: [60000, 30000], expected: "1 phút 30 giây" },
+  ])(
+    "distinguishes missing, partial and zero durations in the page total ($expected)",
+    async ({ durations, expected }) => {
+      fetchMock.mockImplementation(async (url: string) =>
+        new URL(url).pathname === "/reading/history"
+          ? Response.json({
+              sessions: durations.map((duration_ms, index) => ({
+                ...sessionSummaryFixture,
+                id: `12000000-0000-4000-8000-00000000000${index + 1}`,
+                book: bookFixture,
+                duration_ms,
+              })),
+              next_cursor: null,
+            })
+          : respond(url),
+      );
+      render(historyForValidatedChild(childFixture));
+      const label = await screen.findByText("Tổng thời lượng");
+      expect(label.nextElementSibling?.textContent).toBe(expected);
+    },
+  );
+
   it.each([401, 403, 404])(
     "removes cached pages when access is lost (%i)",
     async (status) => {

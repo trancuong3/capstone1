@@ -172,6 +172,46 @@ async function ensureExtraSessionDetailsOpen(page: Page) {
     await summary.click();
 }
 
+test("History: search without accents, filter and reset on the current page", async ({
+  page,
+  isMobile,
+}) => {
+  await historyFixture(page);
+  await page.goto(`/sessions?childId=${ids.child}`);
+  const search = page.getByRole("searchbox", {
+    name: "Tìm buổi đọc theo tên sách",
+  });
+  await search.fill("cau chuyen");
+  const rows = page.getByRole("link", { name: "Xem chi tiết", exact: true });
+  await expect(rows).toHaveCount(2);
+  const completed = page.getByRole("button", {
+    name: "Hoàn thành",
+    exact: true,
+  });
+  if (isMobile) {
+    for (const target of [search, completed]) {
+      expect((await target.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    }
+  } else {
+    await expect(
+      page.getByRole("definition").filter({ hasText: /^Chưa có dữ liệu$/ }),
+    ).toBeVisible();
+  }
+  await completed.click();
+  await expect(page.getByText("Không có buổi đọc khớp bộ lọc")).toBeVisible();
+  await expect(rows).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Xem tất cả buổi đọc", exact: true })
+    .click();
+  await expect(search).toHaveValue("");
+  await expect(rows).toHaveCount(2);
+  await assertFits(page);
+  await page.screenshot({
+    path: test.info().outputPath("history-filters.png"),
+    fullPage: true,
+  });
+});
+
 test("History: paging → completed detail with missing end → return to the same child/page", async ({
   page,
 }) => {

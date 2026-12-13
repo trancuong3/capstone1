@@ -358,28 +358,34 @@ function SessionHistoryContent({
     userId,
   ]);
 
-  // Tổng hợp số phiên và thời lượng trong trang hiện tại. Bỏ qua thời lượng chưa ghi nhận.
+  // Khi thiếu thời lượng, tổng đã biết chỉ là mức tối thiểu của trang này.
   const summary = useMemo(() => {
     if (state.status !== "ready") {
-      return { totalCount: 0, completedCount: 0, totalDurationMs: 0 };
+      return {
+        totalCount: 0,
+        completedCount: 0,
+        totalDurationMs: 0,
+        missingDuration: false,
+      };
     }
     let completedCount = 0;
     let totalDurationMs = 0;
+    let missingDuration = false;
     for (const item of state.items) {
       if (item.session.state === "FINISHED") {
         completedCount += 1;
       }
-      if (
-        typeof item.session.duration_ms === "number" &&
-        item.session.duration_ms > 0
-      ) {
+      if (typeof item.session.duration_ms === "number") {
         totalDurationMs += item.session.duration_ms;
+      } else {
+        missingDuration = true;
       }
     }
     return {
       totalCount: state.items.length,
       completedCount,
       totalDurationMs,
+      missingDuration,
     };
   }, [state]);
 
@@ -518,7 +524,10 @@ function SessionHistoryContent({
   };
 
   const formattedTotalDuration = (() => {
-    if (summary.totalDurationMs <= 0) return t("sessions.summaryDurationZero");
+    if (summary.totalDurationMs === 0)
+      return summary.missingDuration
+        ? t("overview.chart.noData")
+        : t("sessions.summaryDurationZero");
     const totalSeconds = Math.floor(summary.totalDurationMs / 1000);
     if (totalSeconds < 60) {
       return t("sessions.durationSeconds", { seconds: totalSeconds });
@@ -560,7 +569,7 @@ function SessionHistoryContent({
       />
       <input
         aria-label={t("sessions.searchAria")}
-        className={`h-11 w-full rounded-control border border-border bg-canvas/50 ps-8 text-base text-ink placeholder:text-muted focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary md:h-8 md:text-xs ${
+        className={`h-11 w-full rounded-control border border-border bg-canvas/50 ps-8 text-base text-ellipsis text-ink placeholder:text-sm placeholder:text-muted focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary md:h-8 md:text-xs md:placeholder:text-xs ${
           searchQuery ? "pe-12 md:pe-8" : "pe-3"
         }`}
         onChange={(event) => setSearchQuery(event.target.value)}
@@ -676,6 +685,9 @@ function SessionHistoryContent({
                   {t("sessions.summaryDuration")}
                 </dt>
                 <dd className="font-extrabold text-ink">
+                  {summary.missingDuration && summary.totalDurationMs > 0
+                    ? "≥ "
+                    : null}
                   {formattedTotalDuration}
                 </dd>
               </div>
