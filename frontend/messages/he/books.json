@@ -589,13 +589,6 @@
     "disabledNotice": "שיתוף הדוגמאות הופסק לספר זה ולא ייאספו ממנו דוגמאות נוספות.",
     "disableError": "לא ניתן להפסיק את שיתוף הדוגמאות כרגע."
   },
-  "readability": {
-    "matched": "מותאם לכיתה",
-    "tooHard": "מאתגר (כיתה {min}–{max})",
-    "tooEasy": "קליל לחימום (כיתה {min}–{max})",
-    "estimatedGrade": "רמה משוערת כיתה {min}–{max}",
-    "phonicsScore": "מוכנות פונטית {score}%"
-  },
   "offlinePack": {
     "heading": "קריאה לא מקוונת",
     "description": "שמרו את הספר במכשיר הזה כדי לקרוא ללא אינטרנט.",

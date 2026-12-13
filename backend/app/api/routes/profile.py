@@ -27,7 +27,6 @@ from app.schemas.profile import (
     DashboardSummaryResponse,
     AdminParentListResponse,
     AdminParentDetailResponse,
-    AdminParentCreateRequest,
     AdminParentUpdateRequest,
     AdminParentSoftDeleteResponse,
 )
@@ -998,42 +997,6 @@ def _parent_admin_error_response(error: Exception):
     raise error
 
 
-# Nhận yêu cầu mời phụ huynh; việc xác nhận admin và tạo Auth/profile do service thực hiện.
-@router.post(
-    "/admin/parents",
-    response_model=AdminParentDetailResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-async def create_admin_parent(
-    parent_in: AdminParentCreateRequest,
-    admin_id: UUID = Depends(get_current_parent_id),
-    db: AsyncSession = Depends(get_db),
-):
-    """Invite a Parent through Supabase Auth; the existing Auth trigger creates profiles."""
-    service = AdminParentService(AdminParentRepository(db))
-    try:
-        result = await service.create_parent(
-            admin_id,
-            display_name=parent_in.display_name,
-            email=str(parent_in.email),
-            phone=parent_in.phone,
-        )
-        return _parent_detail_response(result)
-    except (
-        AdminParentAccessDeniedError,
-        AdminParentNotFoundError,
-        AdminParentConflictError,
-        AdminParentProviderUnavailableError,
-        AdminParentProviderOperationError,
-        AdminParentConsistencyError,
-    ) as error:
-        raise _parent_admin_error_response(error) from error
-    except (OperationalError, InterfaceError):
-        raise
-    except SQLAlchemyError as error:
-        raise _parent_admin_error_response(error) from error
-
-
 # Sửa thông tin phụ huynh qua luồng quản trị với dữ liệu đã qua schema.
 @router.patch(
     "/admin/parents/{parent_id}",
@@ -1115,7 +1078,7 @@ async def create_profile(
     current_actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
-    """Hướng dẫn admin chuyển sang luồng mời phụ huynh gắn với tài khoản Auth."""
+    """Giữ phản hồi cho ứng dụng cũ khi chức năng tạo hồ sơ trực tiếp đã ngừng."""
     service = ProfileService(ProfileRepository(db))
     try:
         await service.require_admin(current_actor_id)
@@ -1128,7 +1091,7 @@ async def create_profile(
         status_code=status.HTTP_410_GONE,
         detail={
             "code": "PROFILE_CREATION_RETIRED",
-            "message": "Direct profile creation is retired. To invite a parent, use POST /profiles/admin/parents.",
+            "message": "Direct profile creation is retired. Parents can register through the public sign-up page.",
         },
         headers={"Cache-Control": "no-store"},
     )

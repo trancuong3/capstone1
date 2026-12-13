@@ -14,7 +14,7 @@ beforeEach(() => {
 });
 
 describe("AccountAvatarMenu", () => {
-  it("uses the first display-name initial and exposes account links", async () => {
+  it("uses the default owl and exposes account links", async () => {
     const user = userEvent.setup();
     render(
       <AccountAvatarMenu
@@ -30,7 +30,7 @@ describe("AccountAvatarMenu", () => {
 
     expect(
       screen.getByRole("button", { name: "Mở menu tài khoản" }),
-    ).toHaveTextContent("N");
+    ).toContainElement(screen.getByRole("img", { name: "Nguyễn Minh Anh" }));
     expect(screen.getByText("Nguyễn Minh Anh")).toBeInTheDocument();
     expect(screen.getByText("parent@example.com")).toBeInTheDocument();
     expect(
@@ -49,7 +49,7 @@ describe("AccountAvatarMenu", () => {
     ).toHaveAttribute("href", "/help-support");
   });
 
-  it("falls back to the email initial and closes with Escape while restoring focus", async () => {
+  it("uses the email as the avatar label and closes with Escape while restoring focus", async () => {
     const user = userEvent.setup();
     render(
       <AccountAvatarMenu
@@ -63,7 +63,9 @@ describe("AccountAvatarMenu", () => {
 
     const trigger = screen.getByRole("button", { name: "Mở menu tài khoản" });
     await user.click(trigger);
-    expect(trigger).toHaveTextContent("P");
+    expect(trigger).toContainElement(
+      screen.getByRole("img", { name: "parent@example.com" }),
+    );
     expect(screen.getByRole("menu")).toBeInTheDocument();
 
     await user.keyboard("{Escape}");

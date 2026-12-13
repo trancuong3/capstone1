@@ -589,13 +589,6 @@
     "disabledNotice": "已停止本書的樣本貢獻，系統不再採集新樣本並將其移出後續計畫。",
     "disableError": "暫時無法停止樣本貢獻。"
   },
-  "readability": {
-    "matched": "符合年級難度",
-    "tooHard": "略難（約{min}–{max}年級）",
-    "tooEasy": "輕鬆熱身（約{min}–{max}年級）",
-    "estimatedGrade": "預估 {min}–{max}年級",
-    "phonicsScore": "拼讀適讀度 {score}%"
-  },
   "offlinePack": {
     "heading": "離線閱讀",
     "description": "將本書儲存在此裝置上，沒有網路也能閱讀。",

@@ -11,7 +11,7 @@ from typing import Literal
 
 from app.services.book_quality_analyzer import analyse_verified_text
 from app.services.kid_glossary_service import contains_unsafe_child_text
-from app.services.vietnamese_readability import analyse_vietnamese_readability
+from app.services.vietnamese_phonics import is_vietnamese_story_text
 
 
 @dataclass(frozen=True)
@@ -239,9 +239,7 @@ def _normalize_page(raw: object, brief: StoryBrief) -> str:
     # Use the reader's phonics analysis as well, leaving room for proper names.
     if _has_multiple_tones(page):
         raise StoryQualityError("Có tiếng mang hai dấu thanh. Đọc lại và sửa chính tả từng câu.")
-    if not any(ch.isalpha() and not ch.isascii() for ch in page) or (
-        analyse_vietnamese_readability(page).decodable_syllable_ratio < 0.7
-    ):
+    if not is_vietnamese_story_text(page):
         raise StoryQualityError("Từng trang phải viết bằng tiếng Việt có dấu, rõ nghĩa, đúng chính tả.")
     lines = [" ".join(line.split()) for line in page.splitlines() if line.strip()]
     turns = [bool(_DASH.match(line)) for line in lines]
@@ -305,10 +303,4 @@ def validate_story(
         # Give the model positions, keeping all parent-supplied text in the user message.
         positions = [str(i) for i, word in enumerate(brief.words, 1) if word not in used]
         raise StoryQualityError("Còn thiếu cụm từ trong thân truyện ở vị trí " + ", ".join(positions) + ".")
-    report = analyse_vietnamese_readability(body, min_grade=brief.grade, max_grade=brief.grade)
-    if brief.grade <= 2 and (
-        report.estimated_min_grade > brief.grade + 1
-        or report.avg_syllables_per_sentence > _GRADE_RULES[brief.grade][0] + 0.5
-    ):
-        raise StoryQualityError("Giảm độ khó của từ vựng và dùng câu ngắn, dễ đánh vần.")
     return brief.title or generated_title, pages

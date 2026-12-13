@@ -50,19 +50,6 @@ const preview = {
     expires_at: 4102444800,
     signature: "a".repeat(64),
   },
-  readability: {
-    syllable_count: 22,
-    sentence_count: 4,
-    avg_syllables_per_sentence: 5.5,
-    complex_phonics_ratio: 0.3,
-    multisyllable_ratio: 0.1,
-    decodable_syllable_ratio: 1,
-    estimated_grade_band: "GRADE_2",
-    estimated_min_grade: 2,
-    estimated_max_grade: 2,
-    grade_match_status: "MATCHED",
-    phonics_readiness_score: 95,
-  },
 };
 const reviewed = {
   ...preview.draft,
@@ -152,7 +139,6 @@ beforeEach(() => {
       {
         generation_source: "AI",
         target_words_used: reviewed.target_words_used,
-        readability: preview.readability,
         book_detail: {
           book: {
             id: bookId,
@@ -221,6 +207,7 @@ describe("Family Storyweaver", () => {
     await user.click(screen.getByRole("button", { name: /Viết và xem trước/ }));
     for (const page of pages)
       expect(await screen.findByText(page)).toBeVisible();
+    expect(screen.queryByTestId("vietnamese-readability-badge")).toBeNull();
     expect(posts).toEqual([
       {
         path: "/books/my-books/storyweaver/preview",
@@ -242,6 +229,7 @@ describe("Family Storyweaver", () => {
     expect(onCreated).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: /Lưu vào tủ sách/ }));
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("vietnamese-readability-badge")).toBeNull();
     expect(posts[2]).toEqual({
       path: "/books/my-books/storyweaver",
       body: { ...posts[0].body, draft: reviewed },

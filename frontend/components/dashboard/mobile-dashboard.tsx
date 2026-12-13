@@ -55,14 +55,14 @@ export function MobileDashboard({
   const t = useTranslations();
 
   return (
-    <section className="flex w-full flex-col gap-5 pb-2">
-      <header className="flex items-center justify-between gap-3">
-        <h1 className="book-title text-heading leading-tight text-ink">
+    <section className="flex w-full flex-col gap-4 pb-2">
+      <header className="flex items-center justify-between gap-2">
+        <h1 className="book-title text-xl leading-tight text-ink">
           {t("parent.dashboard.familyTitle")}
         </h1>
         <Link
           href="/children"
-          className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-border bg-white px-3.5 text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
         >
           <UsersRound aria-hidden="true" size={16} />
           <span>{t("parent.dashboard.manageProfiles")}</span>
@@ -76,18 +76,27 @@ export function MobileDashboard({
         aria-labelledby="child-selection-title"
         aria-busy={isLoading ? "true" : undefined}
         className={cn(
-          "scroll-mt-6 rounded-3xl border bg-white p-4 shadow-2xs focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
-          selectionRequired
-            ? "family-profiles-prompt border-warning"
-            : "border-border",
+          "scroll-mt-6 rounded-2xl focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+          selectionRequired && "family-profiles-prompt",
         )}
       >
-        <h2
-          id="child-selection-title"
-          className="text-lg font-extrabold text-ink"
-        >
-          {t("parent.dashboard.selectChildHeading")}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2
+            id="child-selection-title"
+            className="text-lg font-extrabold text-ink"
+          >
+            {t("parent.dashboard.selectChildHeading")}
+          </h2>
+          {!isLoading && profiles.length > 0 ? (
+            <Link
+              href="/children/new"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-2xl border border-border bg-white px-3 text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            >
+              <Plus aria-hidden="true" size={16} />
+              <span>{t("parent.dashboard.createChildLink")}</span>
+            </Link>
+          ) : null}
+        </div>
         {selectionRequired && profiles.length > 0 ? (
           <p
             role="status"
@@ -110,25 +119,16 @@ export function MobileDashboard({
             <Skeleton className="h-20 w-full rounded-control" />
           </div>
         ) : profiles.length ? (
-          <>
-            <div className="mt-3 flex flex-col gap-2.5">
-              {profiles.map((child) => (
-                <ChildProfileCard
-                  key={child.id}
-                  child={child}
-                  selected={selectedChild?.id === child.id}
-                  onSelect={() => onSelectChild(child)}
-                />
-              ))}
-            </div>
-            <Link
-              href="/children/new"
-              className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-control border border-dashed border-border bg-canvas/70 px-4 text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
-            >
-              <Plus aria-hidden="true" size={16} />
-              <span>{t("parent.dashboard.createChildLink")}</span>
-            </Link>
-          </>
+          <div className="mt-2 flex flex-col gap-2.5 [&>button]:rounded-2xl">
+            {profiles.map((child) => (
+              <ChildProfileCard
+                key={child.id}
+                child={child}
+                selected={selectedChild?.id === child.id}
+                onSelect={() => onSelectChild(child)}
+              />
+            ))}
+          </div>
         ) : (
           <p className="mt-2 text-body leading-relaxed text-muted">
             {t("parent.dashboard.emptyChildrenDescription")}

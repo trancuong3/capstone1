@@ -589,13 +589,6 @@
     "disabledNotice": "Stopped sample contribution for this book. No new samples will be taken and this book is excluded from future updates.",
     "disableError": "Could not stop sample contribution right now."
   },
-  "readability": {
-    "matched": "Grade-matched",
-    "tooHard": "Challenging (Grade {min}–{max})",
-    "tooEasy": "Light warm-up (Grade {min}–{max})",
-    "estimatedGrade": "Est. Grade {min}–{max}",
-    "phonicsScore": "Phonics {score}%"
-  },
   "offlinePack": {
     "heading": "Offline reading",
     "description": "Save this book on this device to read without an internet connection.",

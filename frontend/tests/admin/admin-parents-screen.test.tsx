@@ -13,9 +13,8 @@ import {
   type AdminServices,
 } from "@/components/providers/admin-services-provider";
 
-const { list, create, getById, update, deactivate } = vi.hoisted(() => ({
+const { list, getById, update, deactivate } = vi.hoisted(() => ({
   list: vi.fn(),
-  create: vi.fn(),
   getById: vi.fn(),
   update: vi.fn(),
   deactivate: vi.fn(),
@@ -23,7 +22,7 @@ const { list, create, getById, update, deactivate } = vi.hoisted(() => ({
 
 function renderScreen() {
   const services = {
-    parents: { list, create, getById, update, deactivate },
+    parents: { list, getById, update, deactivate },
   } as unknown as AdminServices;
 
   return render(
@@ -36,7 +35,6 @@ function renderScreen() {
 describe("AdminParentsScreen", () => {
   beforeEach(() => {
     list.mockReset();
-    create.mockReset();
     getById.mockReset();
     update.mockReset();
     deactivate.mockReset();
@@ -106,41 +104,14 @@ describe("AdminParentsScreen", () => {
     });
   });
 
-  it("creates a Parent through the API service instead of local mock data", async () => {
-    list.mockResolvedValue({
-      items: [],
-      total: 0,
-      limit: 10,
-      offset: 0,
-    });
-    create.mockResolvedValue({});
-
+  it("does not offer account creation when the parent directory is empty", async () => {
+    list.mockResolvedValueOnce({ items: [], total: 0, limit: 10, offset: 0 });
     renderScreen();
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: /Thêm Parent/i }),
-    );
-    fireEvent.change(screen.getByLabelText("Tên hiển thị"), {
-      target: { value: "Nguyen Van B" },
-    });
-    fireEvent.change(screen.getByLabelText("Email"), {
-      target: { value: "parent-b@example.com" },
-    });
-    fireEvent.change(screen.getByLabelText("Số điện thoại"), {
-      target: { value: "0900000000" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Tạo Parent" }));
-
-    await waitFor(() => {
-      expect(create).toHaveBeenCalledWith({
-        display_name: "Nguyen Van B",
-        email: "parent-b@example.com",
-        phone: "0900000000",
-      });
-    });
+    expect(await screen.findByText("Chưa có hồ sơ phụ huynh")).toBeVisible();
     expect(
-      await screen.findByText(/Đã gửi lời mời tạo tài khoản phụ huynh/i),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Thêm Parent|Tạo Parent/i }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Tải lại" })).toBeEnabled();
   });
 
   it("opens the edit dialog while loading and saves the selected parent's data once", async () => {

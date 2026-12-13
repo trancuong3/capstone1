@@ -589,13 +589,6 @@
     "disabledNotice": "이 책의 샘플 기여를 중단했습니다. 이후 개선 대상에서 제외됩니다.",
     "disableError": "지금은 샘플 기여를 중단할 수 없습니다."
   },
-  "readability": {
-    "matched": "학년 수준 적합",
-    "tooHard": "다소 어려움 ({min}–{max}학년 수준)",
-    "tooEasy": "가벼운 워밍업 ({min}–{max}학년 수준)",
-    "estimatedGrade": "추정 {min}–{max}학년",
-    "phonicsScore": "파닉스 적합도 {score}%"
-  },
   "offlinePack": {
     "heading": "오프라인 읽기",
     "description": "인터넷 없이 읽을 수 있도록 이 기기에 책을 저장하세요.",

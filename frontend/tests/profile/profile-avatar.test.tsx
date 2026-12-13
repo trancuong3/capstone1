@@ -2,13 +2,12 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import {
-  getAvatarInitial,
   ProfileAvatar,
   resolveDisplayName,
 } from "@/components/common/profile-avatar";
 
 describe("ProfileAvatar", () => {
-  it("uses the first Vietnamese character when no custom image exists", () => {
+  it("uses the ViRead owl when no custom image exists", () => {
     render(
       <ProfileAvatar
         ariaLabel="Ảnh đại diện tài khoản"
@@ -16,13 +15,14 @@ describe("ProfileAvatar", () => {
       />,
     );
 
-    expect(
-      screen.getByRole("img", { name: "Ảnh đại diện tài khoản" }),
-    ).toHaveTextContent("N");
-    expect(getAvatarInitial("   ")).toBe("?");
+    const avatar = screen.getByRole("img", { name: "Ảnh đại diện tài khoản" });
+    expect(avatar.querySelector("img")).toHaveAttribute(
+      "src",
+      "/images/reading-owl.webp",
+    );
   });
 
-  it("shows an uploaded image and falls back to the initial if it fails to load", () => {
+  it("shows an uploaded image and falls back to the owl if it fails to load", () => {
     render(
       <ProfileAvatar
         ariaLabel="Ảnh đại diện"
@@ -41,10 +41,11 @@ describe("ProfileAvatar", () => {
     expect(image).toHaveClass("opacity-0");
     fireEvent.load(image as HTMLImageElement);
     expect(image).toHaveClass("opacity-100");
+    expect(image?.parentElement?.children).toHaveLength(1);
     fireEvent.error(image as HTMLImageElement);
-    expect(screen.getByRole("img", { name: "Ảnh đại diện" })).toHaveTextContent(
-      "B",
-    );
+    expect(
+      screen.getByRole("img", { name: "Ảnh đại diện" }).querySelector("img"),
+    ).toHaveAttribute("src", "/images/reading-owl.webp");
   });
 
   it("prefers the profile name, then OAuth metadata, then the email name", () => {

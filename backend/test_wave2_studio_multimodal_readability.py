@@ -1,4 +1,4 @@
-"""Unit tests for Wave 2 Backend (#5 Studio V2 Multimodal & Duet Reading + #7 Readability & Storyweaver)."""
+"""Unit tests for Wave 2 Backend (#5 Studio V2 Multimodal & Duet Reading + #7 Storyweaver)."""
 from __future__ import annotations
 
 import os
@@ -27,10 +27,8 @@ from app.api.routes.picture_description import get_picture_catalog
 from app.schemas.parent_private_book import ParentStoryweaverRequest
 from app.schemas.reading import ReadingPageWordDTO
 from app.schemas.sentence_shooter import SentenceShooterSessionCreate
-from app.services.book_quality_analyzer import (
-    analyse_verified_text,
-    analyse_vietnamese_readability,
-)
+from app.services.book_quality_analyzer import analyse_verified_text
+from app.services.vietnamese_phonics import is_vietnamese_story_text
 from app.services.duet_reading import build_duet_segments_for_page
 from app.services.family_storyweaver_service import (
     FamilyStoryweaverService,
@@ -45,25 +43,9 @@ from app.services.tutor_questions.types import SourcePage
 
 
 class Wave2StudioMultimodalReadabilityTests(unittest.IsolatedAsyncioTestCase):
-    def test_vietnamese_readability_grade_bands_and_match_status(self) -> None:
-        g1_text = "Bé đi học vui quá. Mẹ thương bé rất nhiều."
-        self.assertEqual(analyse_verified_text(g1_text), [])
-
-        rep_match = analyse_vietnamese_readability(g1_text, min_grade=1, max_grade=1)
-        self.assertEqual(rep_match.estimated_grade_band, "GRADE_1")
-        self.assertEqual(rep_match.grade_match_status, "MATCHED")
-        self.assertGreaterEqual(rep_match.phonics_readiness_score, 80.0)
-
-        rep_easy = analyse_vietnamese_readability(g1_text, min_grade=4, max_grade=5)
-        self.assertEqual(rep_easy.grade_match_status, "TOO_EASY")
-
-        hard_text = (
-            "Những chiếc thuyền buồm nghiêng mình vượt sóng ngoài khơi xa dưới ánh bình minh "
-            "lấp lánh huyền diệu giữa khung cảnh thiên nhiên ngoạn mục trên vùng biển rộng mênh mông."
-        )
-        rep_hard = analyse_vietnamese_readability(hard_text, min_grade=1, max_grade=1)
-        self.assertEqual(rep_hard.grade_match_status, "TOO_HARD")
-        self.assertGreater(rep_hard.complex_phonics_ratio, 0.0)
+    def test_story_language_check_allows_names_and_rejects_foreign_prose(self) -> None:
+        self.assertTrue(is_vietnamese_story_text("Bé đi học vui quá. Mẹ thương bé Linh."))
+        self.assertFalse(is_vietnamese_story_text("The little bird flew over the garden with Hà."))
 
     def test_duet_reading_segments_studio_v2_blocks_and_poem_fallback(self) -> None:
         raw_tokens = [

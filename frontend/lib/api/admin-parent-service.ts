@@ -11,12 +11,6 @@ export interface AdminParentListQuery {
   readonly offset?: number;
 }
 
-export interface AdminParentCreateInput {
-  readonly display_name: string;
-  readonly email: string;
-  readonly phone?: string;
-}
-
 export interface AdminParentUpdateInput {
   readonly display_name?: string;
   readonly email?: string;
@@ -29,7 +23,6 @@ export interface AdminParentService {
     parentId: string,
     signal?: AbortSignal,
   ): Promise<AdminParentDetailDTO>;
-  create(input: AdminParentCreateInput): Promise<AdminParentDetailDTO>;
   update(
     parentId: string,
     input: AdminParentUpdateInput,
@@ -78,7 +71,7 @@ const parentDetailResponseSchema = z.object({
   ]),
 });
 
-/** Adapter danh bạ, lời mời và khóa tài khoản phụ huynh; API xác nhận quyền admin trước mọi thao tác. */
+/** Adapter danh bạ, cập nhật và khóa tài khoản phụ huynh; API xác nhận quyền admin trước mọi thao tác. */
 export function createAdminParentService(): AdminParentService {
   return {
     list: (query) =>
@@ -95,13 +88,6 @@ export function createAdminParentService(): AdminParentService {
         `/profiles/admin/parents/${encodeURIComponent(parentId)}`,
         parentDetailResponseSchema,
         signal,
-      ),
-    create: (input) =>
-      requestApi(
-        "/profiles/admin/parents",
-        parentDetailResponseSchema,
-        undefined,
-        { method: "POST", body: input },
       ),
     update: (parentId, input) =>
       requestApi(

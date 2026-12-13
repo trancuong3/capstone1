@@ -283,41 +283,8 @@ class DashboardSummaryResponse(BaseModel):
 
 
 # =========================================================
-# ADMIN: PARENT CRUD REQUEST SCHEMAS
+# ADMIN: PARENT UPDATE REQUEST
 # =========================================================
-
-# Thông tin mời phụ huynh được chuẩn hóa trước khi service xác nhận quyền admin và gọi Auth.
-class AdminParentCreateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    display_name: str = Field(min_length=1, max_length=120)
-    email: EmailStr
-    phone: Optional[str] = Field(default=None, max_length=30)
-
-    @field_validator("display_name")
-    @classmethod
-    def normalize_display_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("display_name must not be empty")
-        return value
-
-    @field_validator("email")
-    @classmethod
-    def normalize_email(cls, value: EmailStr) -> str:
-        return str(value).strip().lower()
-
-    @field_validator("phone")
-    @classmethod
-    def normalize_phone(cls, value: Optional[str]) -> Optional[str]:
-        if value is None or not value.strip():
-            return None
-        value = value.strip()
-        import re
-        if not re.fullmatch(r"\+?[0-9][0-9\s().-]{5,24}", value):
-            raise ValueError("phone format is invalid")
-        return value
-
 
 # Bản cập nhật có giới hạn trường cho luồng quản trị phụ huynh.
 class AdminParentUpdateRequest(BaseModel):

@@ -85,48 +85,20 @@ async function installSafeSupabaseAndApiRoutes(
 }
 
 test.describe("[harness] Vercel production smoke & invariants", () => {
-  test("only downloads the login illustration when the desktop panel is visible", async ({
+  test("shows the same reading owl on compact and desktop account screens", async ({
     page,
   }) => {
     await installSafeSupabaseAndApiRoutes(page);
-    const illustrationRequests: string[] = [];
-    page.on("request", (request) => {
-      const url = new URL(request.url());
-      const source = url.searchParams.get("url") ?? url.pathname;
-      if (source === "/images/reading-studio.webp") {
-        illustrationRequests.push(source);
+    for (const path of ["/login", "/register"]) {
+      await page.goto(path);
+      for (const width of [390, 1023, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        const owl = page.locator('main img[src*="reading-owl"]:visible');
+        await expect(owl).toHaveCount(1);
+        await expect
+          .poll(() => owl.evaluate((img: HTMLImageElement) => img.naturalWidth))
+          .toBeGreaterThan(1);
       }
-    });
-
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/login");
-    const illustration = page.locator('main img[src*="reading-studio"]');
-    await expect(illustration).toHaveCount(1);
-    await expect(
-      page.getByRole("heading", { name: "Đăng nhập" }),
-    ).toBeVisible();
-    for (const width of [390, 1023]) {
-      await page.setViewportSize({ width, height: 844 });
-      await expect(illustration).toBeHidden();
-      await expect
-        .poll(() =>
-          illustration.evaluate((image: HTMLImageElement) => image.currentSrc),
-        )
-        .toMatch(/^data:image\//);
-      expect(illustrationRequests).toHaveLength(0);
-    }
-
-    for (const width of [1024, 1440]) {
-      await page.setViewportSize({ width, height: 1000 });
-      await expect(illustration).toBeVisible();
-      await expect
-        .poll(() =>
-          illustration.evaluate(
-            (image: HTMLImageElement) => image.naturalWidth,
-          ),
-        )
-        .toBeGreaterThan(1);
-      expect(illustrationRequests).toHaveLength(1);
     }
   });
 
@@ -242,7 +214,7 @@ test.describe("[M3-target] Vercel headers, proxy routing, and login pre-warm", (
     request,
   }) => {
     const assetExpectations = [
-      { path: "/images/reading-studio.webp", minMaxAge: 86_400 },
+      { path: "/images/reading-owl.webp", minMaxAge: 86_400 },
       { path: "/audio/word-samples/thuc-nang.wav", minMaxAge: 86_400 },
       { path: "/workers/sherpa-stt-worker.js", minMaxAge: 3_600 },
     ];

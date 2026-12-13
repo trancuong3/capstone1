@@ -67,21 +67,14 @@ describe("shared header and footer", () => {
     ).toHaveAttribute("href", "/login");
   });
 
-  it("loads the desktop illustration eagerly and uses an inline image below lg", () => {
+  it("loads the decorative ViRead owl eagerly in the desktop auth panel", () => {
     render(<AuthLoadingState />);
     const main = screen.getByRole("main");
-    const picture = main.querySelector("picture");
-    expect(picture).toBeInTheDocument();
+    const owl = main.querySelector('img[src="/images/reading-owl.webp"]');
+    expect(owl).toHaveAttribute("alt", "");
+    expect(owl).toHaveAttribute("loading", "eager");
+    expect(owl?.parentElement).toHaveClass("hidden", "lg:flex");
     expect(within(main).queryByRole("img")).not.toBeInTheDocument();
-    const source = picture?.querySelector("source");
-    expect(source).toHaveAttribute("media", "(width < 64rem)");
-    expect(source).toHaveAttribute(
-      "srcset",
-      expect.stringMatching(/^data:image\//),
-    );
-    const illustration = picture?.querySelector('img[alt=""]');
-    expect(illustration).toHaveAttribute("loading", "eager");
-    expect(illustration).toHaveAttribute("fetchpriority", "high");
   });
 
   it("retains one public footer while auth content loads", () => {

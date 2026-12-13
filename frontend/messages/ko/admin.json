@@ -310,7 +310,6 @@
     "eyebrow": "계정 관리",
     "listTitle": "학부모 목록",
     "description": "학부모 프로필 및 연동된 자녀 프로필을 관리합니다.",
-    "addParent": "학부모 추가",
     "reload": "새로고침",
     "reloadData": "데이터 새로고침",
     "totalParents": "총 학부모",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "This deactivates the parent account. Profile details, login account, child profiles, and learning history remain preserved.",
     "deactivateErrorFallback": "구성을 확인하고 다시 시도하세요.",
     "notices": {
-      "created": "Parent account invitation sent. The account needs to complete email verification.",
       "updated": "학부모 프로필이 업데이트되었습니다.",
       "deleted": "Parent account deactivated. Related data remains preserved."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "학부모 ID"
     },
     "modal": {
-      "createTitle": "학부모 추가",
       "editTitle": "학부모 프로필 수정",
       "loading": "계정 정보를 불러오는 중…",
       "errorPreservedHint": "입력한 정보가 유지되었습니다. 오류를 확인하고 다시 시도해 주세요.",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "읽기 전용 연락처 정보",
       "readOnlyContactNote": "Authentication service has not confirmed contact info. Display name can still be edited.",
       "contactSyncNote": "Email and phone are synced via the authentication system. Clearing these two fields is currently not supported.",
-      "createSubmit": "학부모 생성",
       "editSubmit": "변경 사항 저장",
       "noChangesError": "저장할 변경 사항이 없습니다.",
       "validation": {
         "displayNameRequired": "표시 이름을 입력해 주세요.",
         "displayNameMax": "표시 이름은 120자를 초과할 수 없습니다.",
-        "emailRequired": "이메일은 필수 입력 항목입니다.",
         "emailInvalid": "이메일 형식이 올바르지 않습니다.",
         "emailCannotClear": "Clearing email is not supported. Keep the current value or enter a new email.",
         "phoneInvalid": "전화번호 형식응 올바르지 않습니다.",

@@ -310,7 +310,6 @@
     "eyebrow": "Account management",
     "listTitle": "Parent List",
     "description": "Manage parent profiles and linked child profiles.",
-    "addParent": "Add Parent",
     "reload": "Reload",
     "reloadData": "Reload data",
     "totalParents": "Total Parents",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "This deactivates the parent account. Profile details, login account, child profiles, and learning history remain preserved.",
     "deactivateErrorFallback": "Please check the configuration and try again.",
     "notices": {
-      "created": "Parent account invitation sent. The account needs to complete email verification.",
       "updated": "Parent profile updated.",
       "deleted": "Parent account deactivated. Related data remains preserved."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "Parent ID"
     },
     "modal": {
-      "createTitle": "Add Parent",
       "editTitle": "Edit Parent Profile",
       "loading": "Loading account information…",
       "errorPreservedHint": "Entered information has been kept. Please check for errors and try again.",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "Read-only contact information",
       "readOnlyContactNote": "Authentication service has not confirmed contact info. Display name can still be edited.",
       "contactSyncNote": "Email and phone are synced via the authentication system. Clearing these two fields is currently not supported.",
-      "createSubmit": "Create Parent",
       "editSubmit": "Save changes",
       "noChangesError": "No changes to save.",
       "validation": {
         "displayNameRequired": "Please enter a display name.",
         "displayNameMax": "Display name cannot exceed 120 characters.",
-        "emailRequired": "Email is required.",
         "emailInvalid": "Invalid email format.",
         "emailCannotClear": "Clearing email is not supported. Keep the current value or enter a new email.",
         "phoneInvalid": "Invalid phone number format.",

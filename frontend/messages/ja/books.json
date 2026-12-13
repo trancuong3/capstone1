@@ -589,13 +589,6 @@
     "disabledNotice": "この本でのサンプル協力を停止しました。今後の収集対象から除外されます。",
     "disableError": "現在サンプル協力を停止できませんでした。"
   },
-  "readability": {
-    "matched": "学年レベル適合",
-    "tooHard": "やや難しめ（{min}〜{max}年生相当）",
-    "tooEasy": "やさしい導入（{min}〜{max}年生相当）",
-    "estimatedGrade": "推定 {min}〜{max}年生",
-    "phonicsScore": "フォニックス適合 {score}%"
-  },
   "offlinePack": {
     "heading": "オフライン読書",
     "description": "この端末に本を保存しておくと、インターネットに接続していなくても読めます。",

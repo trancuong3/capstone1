@@ -10,7 +10,6 @@ import {
 } from "lucide-react";
 import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { ReadabilityBadge } from "@/components/books/readability-badge";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button, ButtonLink } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
@@ -381,12 +380,9 @@ export function FamilyStoryweaverModal({
             className="space-y-3 rounded-card border border-emerald-300 bg-emerald-50/70 p-4"
             data-testid="storyweaver-created-card"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-base font-extrabold text-emerald-950">
-                {createdBook.title}
-              </p>
-              <ReadabilityBadge readability={createdResult.readability} />
-            </div>
+            <p className="text-base font-extrabold text-emerald-950">
+              {createdBook.title}
+            </p>
             {createdResult.target_words_used.length > 0 ? (
               <p className="text-xs font-semibold text-emerald-900">
                 {t("myBooks.storyweaver.wordsUsedLabel", {
@@ -417,7 +413,6 @@ export function FamilyStoryweaverModal({
               >
                 {preview.result.draft.title}
               </h3>
-              <ReadabilityBadge readability={preview.result.readability} />
               {preview.result.draft.target_words_used.length > 0 ? (
                 <p className="text-sm font-semibold text-primary-hover">
                   {t("myBooks.storyweaver.wordsUsedLabel", {

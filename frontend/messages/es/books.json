@@ -589,13 +589,6 @@
     "disabledNotice": "Se detuvo el aporte de muestras para este libro y quedará excluido de futuras actualizaciones.",
     "disableError": "No se pudo detener el aporte de muestras en este momento."
   },
-  "readability": {
-    "matched": "Acorde al grado",
-    "tooHard": "Desafiante (Grado {min}–{max})",
-    "tooEasy": "Ligero de calentamiento (Grado {min}–{max})",
-    "estimatedGrade": "Grado est. {min}–{max}",
-    "phonicsScore": "Fonética {score}%"
-  },
   "offlinePack": {
     "heading": "Lectura sin conexión",
     "description": "Guarda el libro en este dispositivo para leerlo sin internet.",

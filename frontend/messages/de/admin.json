@@ -310,7 +310,6 @@
     "eyebrow": "Kontoverwaltung",
     "listTitle": "Elternliste",
     "description": "Verwaltung von Elternprofilen und verknüpften Kinderprofilen.",
-    "addParent": "Elternteil hinzufügen",
     "reload": "Neu laden",
     "reloadData": "Daten neu laden",
     "totalParents": "Gesamtanzahl Eltern",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "This deactivates the parent account. Profile details, login account, child profiles, and learning history remain preserved.",
     "deactivateErrorFallback": "Bitte überprüfen Sie die Konfiguration und versuchen Sie es erneut.",
     "notices": {
-      "created": "Parent account invitation sent. The account needs to complete email verification.",
       "updated": "Elternprofil aktualisiert.",
       "deleted": "Parent account deactivated. Related data remains preserved."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "Eltern-ID"
     },
     "modal": {
-      "createTitle": "Elternteil hinzufügen",
       "editTitle": "Elternprofil bearbeiten",
       "loading": "Lade Kontoinformationen…",
       "errorPreservedHint": "Die eingegebenen Informationen wurden beibehalten. Bitte auf Fehler prüfen und erneut versuchen.",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "Kontaktinformationen schreibgeschützt",
       "readOnlyContactNote": "Authentication service has not confirmed contact info. Display name can still be edited.",
       "contactSyncNote": "Email and phone are synced via the authentication system. Clearing these two fields is currently not supported.",
-      "createSubmit": "Elternteil erstellen",
       "editSubmit": "Änderungen speichern",
       "noChangesError": "Keine Änderungen zum Speichern vorhanden.",
       "validation": {
         "displayNameRequired": "Bitte geben Sie einen Anzeigenamen ein.",
         "displayNameMax": "Der Anzeigename darf 120 Zeichen nicht überschreiten.",
-        "emailRequired": "E-Mail ist ein Pflichtfeld.",
         "emailInvalid": "Ungültiges E-Mail-Format.",
         "emailCannotClear": "Clearing email is not supported. Keep the current value or enter a new email.",
         "phoneInvalid": "Ungültiges Telefonnummernformat.",

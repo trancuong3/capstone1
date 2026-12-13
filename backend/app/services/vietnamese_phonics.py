@@ -358,6 +358,21 @@ def _apply_sac_for_checked_rhyme(untoned_rhyme: str, coda: str) -> str:
     )
 
 
+def is_vietnamese_story_text(text: str) -> bool:
+    """Reject foreign-language pages while allowing occasional proper names."""
+    if not any(ch.isalpha() and not ch.isascii() for ch in text):
+        return False
+    words = [word for word, norm in _extract_syllable_slices(text) if norm and not norm.isdigit()]
+    valid = 0
+    for word in words:
+        parts = decompose_vietnamese_syllable(word)
+        if parts is not None:
+            _, coda = split_vietnamese_rhyme(parts.rhyme)
+            if _is_orthographically_valid(parts.onset, parts.rhyme, coda, parts.tone):
+                valid += 1
+    return bool(words) and valid * 10 >= len(words) * 7
+
+
 def _pick_focus_index(syllables: list[tuple[str, str]]) -> int:
     if len(syllables) == 1:
         return 0

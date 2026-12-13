@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { ReadingOwl } from "@/components/common/reading-owl";
 import { useI18n } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
 
@@ -15,16 +16,6 @@ const avatarSizes = {
 } as const;
 
 export type ProfileAvatarSize = keyof typeof avatarSizes;
-
-export function getAvatarInitial(
-  displayName: string | null | undefined,
-  localeTag = "vi-VN",
-): string {
-  const name = displayName?.trim() ?? "";
-  const firstCharacter = name.match(/^\P{M}\p{M}*/u)?.[0] ?? "?";
-
-  return firstCharacter.toLocaleUpperCase(localeTag);
-}
 
 export function resolveDisplayName(
   profileName: string | null | undefined,
@@ -57,7 +48,7 @@ export function ProfileAvatar({
   ariaLabel,
   onImageLoad,
 }: ProfileAvatarProps) {
-  const { metadata, t } = useI18n();
+  const { t } = useI18n();
   const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const [loadedImageUrl, setLoadedImageUrl] = useState<string | null>(null);
   const showImage = Boolean(imageUrl && imageUrl !== failedImageUrl);
@@ -75,11 +66,6 @@ export function ProfileAvatar({
       )}
       role="img"
     >
-      {!showImage || !isImageLoaded ? (
-        <span aria-hidden="true">
-          {getAvatarInitial(displayName, metadata.bcp47)}
-        </span>
-      ) : null}
       {showImage ? (
         // The signed URL is issued by the backend, and unoptimized <img> avoids
         // routing private, expiring URLs through the Next image optimizer.
@@ -100,6 +86,9 @@ export function ProfileAvatar({
           }}
           src={imageUrl ?? undefined}
         />
+      ) : null}
+      {!showImage || !isImageLoaded ? (
+        <ReadingOwl className="absolute -top-[5%] w-[130%] max-w-none" />
       ) : null}
     </span>
   );

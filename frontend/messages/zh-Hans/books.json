@@ -589,13 +589,6 @@
     "disabledNotice": "已停止本书的样本贡献，系统不再采集新样本并将其移出后续计划。",
     "disableError": "暂时无法停止样本贡献。"
   },
-  "readability": {
-    "matched": "符合年级难度",
-    "tooHard": "略难（约{min}–{max}年级）",
-    "tooEasy": "轻松热身（约{min}–{max}年级）",
-    "estimatedGrade": "预估 {min}–{max}年级",
-    "phonicsScore": "拼读适读度 {score}%"
-  },
   "offlinePack": {
     "heading": "离线阅读",
     "description": "将本书保存在此设备上，断网时也能阅读。",

@@ -95,7 +95,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
         short_answer_vi=(
             "ViRead (ReadAlong Vision) đồng hành cùng ba mẹ và bé tiểu học (lớp 1–5) luyện đọc tiếng Việt:\n"
-            "• Kho sách tiếng Việt có kiểm duyệt độ đọc theo lớp, hoặc quét sách giấy gia đình bằng camera.\n"
+            "• Kho sách tiếng Việt có kiểm duyệt nội dung, hoặc quét sách giấy gia đình bằng camera.\n"
             "• Bé đọc to theo từng từ có nhận diện giọng nói, giọng đọc mẫu (TTS), Chuyến Tàu Đọc 5 Phút và câu hỏi đọc hiểu AI Tutor.\n"
             "• Theo dõi tiến bộ, Vườn Âm Vị & Huy hiệu, nhắc đọc qua email và trò chơi ngôn ngữ.\n"
             "Đăng nhập (/login) hoặc Đăng ký (/register) để trải nghiệm đầy đủ cho gia đình bạn."
@@ -110,7 +110,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
         short_answer_en=(
             "ViRead (ReadAlong Vision) helps parents and Grade 1–5 children practice Vietnamese reading:\n"
-            "• Curated books with grade readability badges plus paper book camera scanning.\n"
+            "• Curated books plus paper book camera scanning.\n"
             "• Word-by-word read-aloud with speech recognition, model TTS voice, 5-Minute Reading Train, and AI Tutor quizzes.\n"
             "• Progress analytics, email reminders, and language games.\n"
             "Sign in (/login) or Register (/register) to start your family workspace."
@@ -492,14 +492,14 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
         short_answer_vi=(
             "ViRead đồng hành cùng ba mẹ và bé tiểu học (lớp 1–5) luyện đọc tiếng Việt:\n"
-            "• Chọn sách có huy hiệu độ đọc theo lớp hoặc tự tạo/quét sách gia đình tại Sách của tôi (/my-books) & Quét sách (/book-scanner).\n"
+            "• Chọn sách trong thư viện hoặc tự tạo/quét sách gia đình tại Sách của tôi (/my-books) & Quét sách (/book-scanner).\n"
             "• Bé đọc to theo từng từ (hỗ trợ Đọc đôi cùng ba mẹ, WASM ngoại tuyến, AI Tutor đọc hiểu) hoặc luyện nhanh trên Chuyến Tàu Đọc 5 Phút (/learning-train).\n"
             "• Theo dõi Tiến bộ (/reports), Từ cần luyện, nhắc đọc qua email và Góc giải trí (/entertainment)."
         ),
         detailed_answer_vi=(
             "ViRead (ReadAlong Vision) là nền tảng luyện đọc tiếng Việt dành cho gia đình có bé từ lớp 1 đến lớp 5:\n"
             "1. Tạo hồ sơ bé (/children) theo từng lớp để lưu tủ sách, huy hiệu và tiến độ riêng.\n"
-            "2. Chọn sách ở mục Sách (/books) có đánh giá độ đọc tiếng Việt, quét sách giấy (/book-scanner) hoặc sáng tác truyện Family StoryWeaver tại Sách của tôi (/my-books).\n"
+            "2. Chọn sách ở mục Sách (/books), quét sách giấy (/book-scanner) hoặc sáng tác truyện Family StoryWeaver tại Sách của tôi (/my-books).\n"
             "3. Cho bé vào buổi đọc tương tác (/reading-preparation → /reading) với nhận diện giọng nói (gồm WASM ngoại tuyến), giọng đọc mẫu AI Teacher Persona, Đọc đôi (Duet Reading) và câu hỏi đọc hiểu AI Tutor.\n"
             "4. Ôn nhanh mỗi ngày qua Chuyến Tàu Đọc 5 Phút (/learning-train), xem Báo cáo Tiến bộ (/reports), Chứng nhận cột mốc và đặt lịch email tại Quản lý đọc (/reading-management).\n"
             "5. Mở rộng vốn từ qua Góc giải trí (/entertainment): Karaoke đồng dao (/karaoke), Memory Game, Ghép câu và Mô tả tranh AI."
@@ -2175,9 +2175,9 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
     ),
     KbArticle(
-        id="family_storyweaver_and_readability",
-        title_vi="Family StoryWeaver & Huy hiệu Độ đọc Tiếng Việt (Lớp 1–5)",
-        title_en="Family StoryWeaver & Vietnamese Readability Badge (Grades 1–5)",
+        id="family_storyweaver",
+        title_vi="Tạo truyện cho bé với Family StoryWeaver",
+        title_en="Create a story with Family StoryWeaver",
         scopes=_PARENT_ONLY,
         route_prefixes=("/my-books", "/books"),
         keywords=(
@@ -2189,32 +2189,26 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "create a story",
             "tao truyen ai",
             "truyen cho be",
-            "readability",
-            "readability badge",
-            "do doc",
-            "huy hieu do doc",
-            "phu hop lop",
-            "phonics readiness",
         ),
         short_answer_vi=(
-            "Family StoryWeaver & Huy hiệu Độ đọc:\n"
-            "• Trong **Sách của tôi**, chọn **Family StoryWeaver**. Nhập chủ đề, chọn lớp và chế độ đọc, rồi thêm tối đa 6 từ muốn bé luyện. ViRead sẽ tạo truyện ngắn cho bé.\n"
-            "• Huy hiệu Độ đọc Tiếng Việt (Readability Badge): hiển thị sách Phù hợp / Hơi khó / Dễ so với lớp của bé kèm điểm sẵn sàng ngữ âm."
+            "Trong **Sách của tôi**, chọn **Tạo truyện cho bé**. Nhập ý tưởng, chọn hình thức đọc, "
+            "rồi bấm **Viết và xem trước**. Khi ưng ý, chọn **Lưu vào tủ sách**."
         ),
         detailed_answer_vi=(
-            "Cá nhân hóa bài đọc cho con với Family StoryWeaver và Readability Badge:\n"
-            "1. Family StoryWeaver (/my-books): bấm nút tạo truyện gia đình để chọn hồ sơ bé, chủ đề (ví dụ 'khu vườn nắng sớm'), độ dài 3–4 trang, phong cách truyện hoặc đối thoại đọc đôi (DUET_DIALOGUE) và chèn các từ bé cần luyện. Truyện được kiểm tra an toàn trẻ em và lưu riêng trong Sách của tôi.\n"
-            "2. Huy hiệu Độ đọc Tiếng Việt: xuất hiện trên thẻ sách thư viện (/books) và sách gia đình (/my-books), ước lượng khoảng lớp 1–5, độ dài âm tiết trung bình và trạng thái Phù hợp (MATCHED), Hơi khó (TOO_HARD) hay Dễ (TOO_EASY) so với lớp của bé."
+            "Mở **Sách của tôi** (/my-books) và chọn **Tạo truyện cho bé**. Chọn hồ sơ bé, "
+            "nhập ý tưởng, chọn hình thức đọc và số trang. Có thể thêm tối đa 6 từ hoặc cụm từ luyện đọc, "
+            "cách nhau bằng dấu phẩy. Chọn **Viết và xem trước** để đọc thử. Ba mẹ có thể sửa ý tưởng, "
+            "viết bản khác hoặc lưu bản đã chọn vào tủ sách gia đình."
         ),
         short_answer_en=(
-            "Family StoryWeaver & Vietnamese Readability Badge:\n"
-            "• In **My Books**, choose **Family StoryWeaver**. Enter a theme, choose a grade and reading mode, then add up to six words to practice. ViRead will create a short story.\n"
-            "• Readability Badge: shows whether a book is Matched, Too Hard, or Too Easy for your child's grade plus a phonics readiness score."
+            "In **My Books**, choose **Create a story**. Enter an idea and choose a reading format. "
+            "Preview the story and save the version you like."
         ),
         detailed_answer_en=(
-            "Tailoring books to your child's level:\n"
-            "1. Family StoryWeaver (/my-books): create custom 3–4 page family stories by theme, grade (1–5), style (e.g., Duet Dialogue), and target words, automatically screened for child safety.\n"
-            "2. Vietnamese Readability Badge: displayed on Books (/books) and My Books (/my-books), estimating grade band (Grades 1–5), syllable density, and phonics readiness."
+            "In **My Books** (/my-books), choose **Create a story**. Select a child, enter a story idea "
+            "and choose the reading format and number of pages. You can add up to six practice words or "
+            "phrases separated by commas. Preview the story, revise the idea or request a new version, "
+            "then save your preferred story to the family bookshelf."
         ),
         actions=(
             KbAction("Mở Sách của tôi (StoryWeaver)", "Open My Books", "/my-books"),
@@ -2593,7 +2587,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         detailed_answer_vi=(
             "Các phân hệ trong Khu vực Quản trị ViRead (/admin):\n"
             "1. Nội dung sách: /admin/books, /admin/books/new, /admin/books/[bookId]/edit và màn hình duyệt OCR từng trang /admin/books/[bookId]/pages/[pageId].\n"
-            "2. Kiểm duyệt & An toàn: /admin/metadata-quality (Child Safety GRADE_1_TO_5, Readability, bản quyền, báo cáo sách).\n"
+            "2. Kiểm duyệt & An toàn: /admin/metadata-quality (Child Safety GRADE_1_TO_5, bản quyền, báo cáo sách).\n"
             "3. Giải trí & Người dùng: /admin/karaoke, /admin/karaoke/new và /admin/parents.\n"
             "4. Vận hành & AI: /admin/tasks, /admin/viread-training, /admin/audit-logs và /admin/health."
         ),
@@ -2647,7 +2641,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         short_answer_vi=(
             "Quản trị Karaoke & Tài khoản Phụ huynh:\n"
             "• Bài hát Karaoke (/admin/karaoke & /admin/karaoke/new): nhập bài hát đồng dao/thiếu nhi, đồng bộ timeline lời hát và chuyển trạng thái Bản nháp (DRAFT), Đang hiển thị (PUBLISHED) hoặc Đã ẩn (HIDDEN).\n"
-            "• Phụ huynh (/admin/parents): tìm kiếm, xem chi tiết, tạo hoặc cập nhật thông tin tài khoản phụ huynh trong phạm vi quản trị."
+            "• Phụ huynh (/admin/parents): tìm kiếm, xem chi tiết, chỉnh sửa hoặc vô hiệu hóa tài khoản phụ huynh."
         ),
         detailed_answer_vi=(
             "Hướng dẫn quản lý Karaoke và Phụ huynh dành cho Admin:\n"
@@ -2657,7 +2651,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         short_answer_en=(
             "Admin Karaoke & Parents management:\n"
             "• Karaoke (/admin/karaoke & /admin/karaoke/new): import children's songs, sync lyric timelines, and toggle DRAFT / PUBLISHED / HIDDEN.\n"
-            "• Parents (/admin/parents): search, inspect, create, or update parent account records via admin controls."
+            "• Parents (/admin/parents): search, view, edit or deactivate existing parent accounts."
         ),
         detailed_answer_en=(
             "Admin workflows for Karaoke & Parents:\n"
@@ -4331,7 +4325,6 @@ _VIREAD_DOMAIN_ANCHORS: tuple[str, ...] = (
     "smart studio",
     "duet reading",
     "doc doi",
-    "readability",
     "huy hieu",
     "ho chieu",
     "chung nhan",

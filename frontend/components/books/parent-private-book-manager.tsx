@@ -185,29 +185,6 @@ function buildSubmissionTransitionSignature(
   return `${data.pages.length}|${subs}`;
 }
 
-// Dùng bản nhẹ khi thăm dò trạng thái xử lý, giữ dữ liệu chi tiết của những trang đã được tải.
-function mergeSummaryOnlyDetail(
-  prev: ParentPrivateBookDetailDTO | null,
-  next: ParentPrivateBookDetailDTO,
-): ParentPrivateBookDetailDTO {
-  if (!prev || prev.book.id !== next.book.id) return next;
-  const prevPageReadability = new Map(
-    prev.pages.map((p) => [p.page_id, p.readability ?? null]),
-  );
-  return {
-    ...next,
-    book: {
-      ...next.book,
-      readability: next.book.readability ?? prev.book.readability ?? null,
-    },
-    pages: next.pages.map((page) => ({
-      ...page,
-      readability:
-        page.readability ?? prevPageReadability.get(page.page_id) ?? null,
-    })),
-  };
-}
-
 const VALID_SOURCE_TYPES = new Set<string>(
   SOURCE_USAGE_OPTIONS.map((opt) => opt.value),
 );
@@ -738,9 +715,7 @@ function ParentPrivateBookManagerContent({
           submissionSignatureRef.current !== null &&
           submissionSignatureRef.current !== nextSignature;
         submissionSignatureRef.current = nextSignature;
-        setDetail((prev) =>
-          useSummaryOnly ? mergeSummaryOnlyDetail(prev, data) : data,
-        );
+        setDetail(data);
         if (transitioned) {
           const fullData = await service.get(bookId);
           if (requestId !== detailRequestIdRef.current) return;

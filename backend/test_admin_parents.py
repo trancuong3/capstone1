@@ -395,68 +395,6 @@ class AdminParentServiceTests(unittest.IsolatedAsyncioTestCase):
             (PARENT_ID, "Old Name"),
         )
 
-    async def test_create_uses_auth_invite_and_existing_profile_trigger(self):
-        parent_row = {
-            "id": PARENT_ID,
-            "display_name": "Parent A",
-            "created_at": CREATED_AT,
-            "children": [],
-        }
-        repository = MagicMock()
-        repository.role = AsyncMock(return_value="admin")
-        repository.activate_parent = AsyncMock(return_value=True)
-        repository.get_parent_detail = AsyncMock(return_value=parent_row)
-        provider = MagicMock()
-        provider.invite_parent = AsyncMock(return_value=PARENT_ID)
-        provider.get_contact_info = AsyncMock(
-            return_value={
-                "email": "parent@example.com",
-                "phone": None,
-                "contact_info_status": "available",
-            }
-        )
-
-        result = await AdminParentService(
-            repository, auth_contact_provider=provider
-        ).create_parent(
-            ADMIN_ID,
-            display_name="  Parent A  ",
-            email="  PARENT@example.com ",
-            phone="   ",
-        )
-
-        self.assertEqual(result.id, PARENT_ID)
-        provider.invite_parent.assert_awaited_once_with(
-            "parent@example.com", "Parent A", None
-        )
-        # Profile creation belongs to the existing auth.users trigger; the service
-        # verifies the row and never inserts another profile itself.
-        repository.get_parent_detail.assert_awaited()
-        provider.get_contact_info.assert_awaited_once_with(PARENT_ID)
-
-    async def test_create_compensates_invite_when_triggered_profile_is_missing(self):
-        from app.services.admin_parent_service import AdminParentConsistencyError
-
-        repository = MagicMock()
-        repository.role = AsyncMock(return_value="admin")
-        repository.activate_parent = AsyncMock(return_value=True)
-        repository.get_parent_detail = AsyncMock(return_value=None)
-        provider = MagicMock()
-        provider.invite_parent = AsyncMock(return_value=PARENT_ID)
-        provider.compensate_failed_invite = AsyncMock()
-
-        with self.assertRaises(AdminParentConsistencyError):
-            await AdminParentService(
-                repository, auth_contact_provider=provider
-            ).create_parent(
-                ADMIN_ID,
-                display_name="Parent A",
-                email="parent@example.com",
-            )
-
-        provider.compensate_failed_invite.assert_awaited_once_with(PARENT_ID)
-
-
     async def test_admin_soft_delete_sets_only_active_flag(self):
         repository = MagicMock()
         repository.role = AsyncMock(return_value="admin")
@@ -503,7 +441,7 @@ class AdminParentServiceTests(unittest.IsolatedAsyncioTestCase):
             "The sync Supabase client options must include storage.",
         )
 
-    def test_invite_normalizes_client_initialization_error_without_logging_details(self):
+    def test_contact_update_normalizes_client_initialization_error_without_logging_details(self):
         from app.providers.supabase_auth_contact_provider import (
             SupabaseAuthContactProvider,
             SupabaseAuthProviderError,
@@ -517,12 +455,12 @@ class AdminParentServiceTests(unittest.IsolatedAsyncioTestCase):
                 "app.providers.supabase_auth_contact_provider", level="WARNING"
             ) as captured:
                 with self.assertRaises(SupabaseAuthProviderError):
-                    SupabaseAuthContactProvider._invite_parent(
-                        "parent@example.com", "Parent A", None
+                    SupabaseAuthContactProvider._update_contact_info(
+                        PARENT_ID, "parent@example.com", None
                     )
 
         output = "\n".join(captured.output)
-        self.assertIn("operation=invite_parent", output)
+        self.assertIn("operation=update_contact_info", output)
         self.assertIn("exception_type=AttributeError", output)
         self.assertNotIn("private detail that must not be logged", output)
 

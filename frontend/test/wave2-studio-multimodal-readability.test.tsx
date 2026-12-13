@@ -2,7 +2,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FamilyStoryweaverModal } from "@/components/books/family-storyweaver-modal";
-import { ReadabilityBadge } from "@/components/books/readability-badge";
 import { BookPageViewer } from "@/components/reading/book-page-viewer";
 import { SessionComplete } from "@/components/reading/session-complete";
 import {
@@ -23,7 +22,6 @@ const listChildrenMock = vi.fn().mockResolvedValue([]);
 function previewFor(result: {
   book_detail: { book: { id: string; title: string } };
   target_words_used: string[];
-  readability: unknown;
 }) {
   return {
     draft: {
@@ -38,7 +36,6 @@ function previewFor(result: {
       expires_at: 4102444800,
       signature: "a".repeat(64),
     },
-    readability: result.readability,
   };
 }
 
@@ -77,7 +74,7 @@ vi.mock("@/hooks/use-auth-runtime", () => ({
   }),
 }));
 
-describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & Storyweaver", () => {
+describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading & Storyweaver", () => {
   beforeEach(() => {
     previewStoryweaverMock.mockReset();
     createStoryweaverMock.mockReset();
@@ -221,23 +218,7 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
     );
   });
 
-  it("shows readability and AI progress while writing, then saves the reviewed story", async () => {
-    render(
-      <ReadabilityBadge
-        readability={{
-          estimated_grade_band: "GRADE_1",
-          estimated_min_grade: 1,
-          estimated_max_grade: 1,
-          grade_match_status: "MATCHED",
-          phonics_readiness_score: 96,
-          explanation_vi: "Khớp tốt Lớp 1",
-        }}
-      />,
-    );
-    expect(
-      screen.getByTestId("vietnamese-readability-badge"),
-    ).toHaveTextContent(/96%/);
-
+  it("shows AI progress while writing, then saves the reviewed story", async () => {
     let resolveStory!: (val: unknown) => void;
     previewStoryweaverMock.mockImplementationOnce(
       () =>
@@ -297,19 +278,6 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
       },
       target_words_used: ["nắng sớm"],
       generation_source: "AI",
-      readability: {
-        syllable_count: 30,
-        sentence_count: 5,
-        avg_syllables_per_sentence: 6,
-        complex_phonics_ratio: 0.1,
-        multisyllable_ratio: 0.05,
-        decodable_syllable_ratio: 0.98,
-        estimated_grade_band: "GRADE_1",
-        estimated_min_grade: 1,
-        estimated_max_grade: 1,
-        grade_match_status: "MATCHED",
-        phonics_readiness_score: 98,
-      },
     };
     const preview = previewFor(created);
     createStoryweaverMock.mockResolvedValueOnce(created);
@@ -372,19 +340,6 @@ describe("Wave 2 — Studio V2 Multimodal Bridge, Duet Reading, Readability & St
       },
       target_words_used: [],
       generation_source: "AI",
-      readability: {
-        syllable_count: 30,
-        sentence_count: 5,
-        avg_syllables_per_sentence: 6,
-        complex_phonics_ratio: 0.1,
-        multisyllable_ratio: 0.05,
-        decodable_syllable_ratio: 0.98,
-        estimated_grade_band: "GRADE_2",
-        estimated_min_grade: 2,
-        estimated_max_grade: 2,
-        grade_match_status: "MATCHED",
-        phonics_readiness_score: 96,
-      },
     };
     const preview = previewFor(created);
     previewStoryweaverMock.mockResolvedValueOnce(preview);
