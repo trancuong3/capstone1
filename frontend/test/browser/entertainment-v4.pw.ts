@@ -55,12 +55,13 @@ const PICTURE_SESSION_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const PICTURE_ATTEMPT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
 const PICTURE_BOOK_PAGE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
 
-const SHOOTER_BOOK_ID = ids.book;
+// Legacy book and OCR IDs must round-trip through the lobby, shots and result.
+const SHOOTER_BOOK_ID = "00000000-0000-0000-0000-000000000101";
 const SHOOTER_SESSION_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
 const SHOOTER_ROUND_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
 const SHOOTER_TOKEN_1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3";
 const SHOOTER_TOKEN_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4";
-const SHOOTER_TOKEN_3 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb5";
+const SHOOTER_TOKEN_3 = "60000000-0000-0000-0000-000000000007";
 
 const MEMORY_SESSION_ID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
 const MEMORY_ATTEMPT_RECALL_ID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc2";
@@ -988,6 +989,28 @@ test("Flow 2: Picture Description V4 (AI Teacher modes, scaffolding, voice contr
     /Con mèo mướp/,
   );
 
+  // Optional word practice should neither submit nor replace a dictated draft.
+  const game = page.getByTestId("picture-word-game");
+  await game.getByTestId("word-game-open").click();
+  const catFirst = (await game.innerText()).includes("lông vằn");
+  const cat = game.getByRole("button", { name: "mèo mướp", exact: true });
+  const sparkle = game.getByRole("button", { name: "lấp lánh", exact: true });
+  await (catFirst ? sparkle : cat).click();
+  await expect(game.getByTestId("word-game-progress")).toHaveText("0/2");
+  await (catFirst ? cat : sparkle).click();
+  if (catFirst) {
+    await expect(game.getByTestId("word-game-insert")).toHaveCount(0);
+    await game.getByTestId("word-game-next").click();
+    await sparkle.click();
+  }
+  await game.screenshot({ path: testInfo.outputPath("picture-word-game.png") });
+  await game.getByTestId("word-game-insert").click();
+  await expect(page.locator("#picture-description-input")).toHaveValue(
+    /Con mèo mướp.*lấp lánh/,
+  );
+  expect(evaluatePayload).toBeNull();
+  await game.getByTestId("word-game-open").click();
+
   // Verify TTS voice control button ("Nghe hướng dẫn")
   await page.getByRole("button", { name: "Nghe hướng dẫn" }).click();
   await assertViewportHealth(
@@ -1037,7 +1060,10 @@ test("Flow 3: Sentence Shooter V4 (<100ms projectile, 3 modes, zero UI lock unde
     author: book.author,
     min_grade: 1,
     max_grade: 3,
-    available_rounds: 5,
+    available_rounds: 1,
+    suggested_difficulty: "easy",
+    visibility_scope: "PARENT_PRIVATE",
+    difficult_word_count: 1,
     matched_difficult_words: ["sách"],
   };
 
@@ -1068,6 +1094,11 @@ test("Flow 3: Sentence Shooter V4 (<100ms projectile, 3 modes, zero UI lock unde
   };
 
   let resolvedShots = 0;
+  let staleOffer = true;
+  let releaseBookRefresh!: () => void;
+  const refreshGate = new Promise<void>((resolve) => {
+    releaseBookRefresh = resolve;
+  });
 
   await page
     .context()
@@ -1079,6 +1110,14 @@ test("Flow 3: Sentence Shooter V4 (<100ms projectile, 3 modes, zero UI lock unde
         return;
       }
       if (url.pathname === "/games/sentence-shooter/books") {
+        expect(url.searchParams.get("include_alternatives")).toBe("true");
+        if (staleOffer) {
+          await respondJson(route, [
+            { ...shooterBook, available_rounds: 3, suggested_difficulty: null },
+          ]);
+          return;
+        }
+        await refreshGate;
         await respondJson(route, [shooterBook]);
         return;
       }
@@ -1086,6 +1125,21 @@ test("Flow 3: Sentence Shooter V4 (<100ms projectile, 3 modes, zero UI lock unde
         url.pathname === "/games/sentence-shooter/sessions" &&
         req.method() === "POST"
       ) {
+        if (staleOffer) {
+          expect(req.postDataJSON()).toMatchObject({
+            book_id: SHOOTER_BOOK_ID,
+            total_rounds: 3,
+          });
+          staleOffer = false;
+          await respondJson(route, { detail: "INSUFFICIENT_CONTENT" }, 409);
+          return;
+        }
+        expect(req.postDataJSON()).toMatchObject({
+          child_id: child.id,
+          book_id: SHOOTER_BOOK_ID,
+          difficulty: "easy",
+          total_rounds: 1,
+        });
         await respondJson(route, shooterSession);
         return;
       }
@@ -1166,8 +1220,31 @@ test("Flow 3: Sentence Shooter V4 (<100ms projectile, 3 modes, zero UI lock unde
     },
   );
 
-  // Verify V4.1 quick-start card, difficult-word badge, and autoplay toggle on lobby
-  await expect(page.getByTestId("shooter-quick-start-card")).toBeVisible();
+  // A previous list can go stale before the child starts. Pause the refresh
+  // to verify that the outdated start button cannot create another game.
+  await expect(page.getByTestId("shooter-quick-start-card")).toContainText(
+    "Dễ · 3 câu",
+  );
+  await page.getByTestId("shooter-quick-start-btn").click();
+  await expect(page.getByText(/Nội dung sách vừa thay đổi/)).toBeVisible();
+  await expect(page.getByTestId("shooter-quick-start-btn")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Bắt đầu chơi" }),
+  ).toBeDisabled();
+  await expect(page.getByTestId("magic-quest-deck-card")).toBeEnabled();
+  releaseBookRefresh();
+  await expect(page.getByTestId("shooter-quick-start-card")).toContainText(
+    "Dễ · 1 câu",
+  );
+  await page.getByRole("button", { name: new RegExp(book.title) }).click();
+  await expect(page.getByText(/Nội dung sách vừa thay đổi/)).toHaveCount(0);
+  await expect(page.getByTestId("shooter-selected-config")).toContainText(
+    "Dễ · 1 câu",
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("short-book.png"),
+    fullPage: true,
+  });
   await expect(page.getByTestId("shooter-quick-start-btn")).toContainText(
     "Bắt đầu ngay",
   );
@@ -2323,9 +2400,36 @@ test("Flow 6: Memory Game V4 (theme/timer, SVG render, post-render timer start, 
   await page.getByTestId(`matched-fact-${catObj.id}`).click();
   await expect(page.getByTestId("spotlight-caption")).toContainText("mèo mướp");
 
+  const wordReview = page.getByTestId("picture-word-game");
+  await wordReview.getByTestId("word-game-open").click();
+  await wordReview
+    .getByRole("button", { name: "hoa hướng dương", exact: true })
+    .click();
+  await expect(wordReview.getByTestId("word-game-progress")).toHaveText("1/2");
+  await expect(page.getByTestId("spotlight-caption")).toContainText(
+    "hoa hướng dương",
+  );
+  await wordReview.screenshot({
+    path: testInfo.outputPath("memory-word-game.png"),
+  });
+  await assertViewportHealth(page, "memory-word-game", [
+    wordReview.getByTestId("word-game-next"),
+  ]);
+
   // Stage CREATIVE -> SUMMARY dual-track feedback
   await page.getByTestId("go-creative-stage-btn").click();
   await expect(page.getByTestId("creative-stage")).toBeVisible();
+  await page.getByRole("button", { name: "Một hôm,", exact: true }).click();
+  await expect(page.getByTestId("creative-textarea")).toHaveValue("Một hôm, ");
+  await expect(page.getByTestId("submit-creative-btn")).toBeDisabled();
+  await expect(
+    page
+      .getByTestId("creative-stage")
+      .getByRole("button", { name: /mèo mướp/ }),
+  ).toHaveCount(1);
+  await page
+    .getByTestId("creative-stage")
+    .screenshot({ path: testInfo.outputPath("story.png") });
   await page
     .getByTestId("creative-textarea")
     .fill("Chú mèo mướp chào hai bông hoa hướng dương rồi cùng chạy chơi.");
@@ -2995,7 +3099,9 @@ test("Flow 9: AI Teacher V4.1 Autopilot (1-tap hub-owl-quick-play -> auto_select
   await expect(page.getByTestId("live-voice-transcript")).toBeVisible({
     timeout: 15_000,
   });
-  await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Dừng ghi âm" }),
+  ).toBeInViewport({ ratio: 0.95, timeout: 3000 });
 
   await page.evaluate(() => {
     const win = window as unknown as {
@@ -3014,8 +3120,15 @@ test("Flow 9: AI Teacher V4.1 Autopilot (1-tap hub-owl-quick-play -> auto_select
   await expect(page.getByTestId("picture-auto-submit-bar")).toContainText(
     "Tự gửi sau",
   );
-  await expect(page.getByTestId("picture-pause-auto-btn")).toBeVisible();
-  await expect(page.getByTestId("picture-send-now-btn")).toBeVisible();
+  await expect(page.getByTestId("picture-pause-auto-btn")).toBeInViewport({
+    ratio: 0.95,
+    timeout: 1500,
+  });
+  await expect(page.getByTestId("picture-send-now-btn")).toBeInViewport({
+    ratio: 0.95,
+    timeout: 1500,
+  });
+  await page.screenshot({ path: testInfo.outputPath("picture-listening.png") });
 
   await saveShowcaseScreenshot(
     page,
@@ -3290,6 +3403,10 @@ test("Flow 10: Memory Game V4.1 Autopilot (Hub shortcut, ?autoplay=1 auto-theme,
   await expect(page.getByTestId("recall-voice-btn")).toContainText("Dừng nói", {
     timeout: 15_000,
   });
+  await expect(page.getByTestId("recall-voice-btn")).toBeInViewport({
+    ratio: 0.95,
+    timeout: 3000,
+  });
 
   await page.evaluate(() => {
     const win = window as unknown as {
@@ -3302,6 +3419,11 @@ test("Flow 10: Memory Game V4.1 Autopilot (Hub shortcut, ?autoplay=1 auto-theme,
   await expect(page.getByTestId("memory-recall-auto-submit-bar")).toContainText(
     "Tự gửi sau",
   );
+  await expect(page.getByTestId("memory-send-now-btn")).toBeInViewport({
+    ratio: 0.95,
+    timeout: 1500,
+  });
+  await page.screenshot({ path: testInfo.outputPath("memory-listening.png") });
 
   // 2.5s silence auto-submits into REVEAL with practiced difficult words
   await expect(page.getByTestId("reveal-stage")).toBeVisible({

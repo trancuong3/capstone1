@@ -12,26 +12,30 @@ import type {
   SentenceShooterShotDTO,
 } from "@/types/sentence-shooter";
 
+const difficultySchema = z.enum(["easy", "medium", "challenge"]);
+// Older books and OCR words have canonical PostgreSQL IDs without RFC version bits.
+const catalogIdSchema = z.guid();
 const bookSchema = z.object({
-  id: z.uuid(),
+  id: catalogIdSchema,
   name: z.string().nullable(),
   title: z.string(),
   author: z.string().nullable(),
   min_grade: z.number().int().min(1).max(5),
   max_grade: z.number().int().min(1).max(5),
   available_rounds: z.number().int().min(1),
+  suggested_difficulty: difficultySchema.nullish(),
+  visibility_scope: z.enum(["CATALOG", "PARENT_PRIVATE"]).optional(),
   difficult_word_count: z.number().int().min(0).optional(),
   matched_difficult_words: z.array(z.string()).optional(),
 });
 
-const difficultySchema = z.enum(["easy", "medium", "challenge"]);
 const learningModeSchema = z.enum([
   "WORD_ORDER",
   "FILL_BLANK",
   "GRAMMAR_FOCUS",
 ]);
 const tokenSchema = z.object({
-  id: z.uuid(),
+  id: catalogIdSchema,
   text: z.string(),
   is_difficult_word: z.boolean().optional(),
 });
@@ -83,7 +87,7 @@ const shotSchema = z.object({
   practiced_difficult_words: z.array(z.string()).optional(),
 });
 const hintSchema = z.object({
-  target_token_id: z.uuid(),
+  target_token_id: catalogIdSchema,
   hint_count: z.number().int().min(1),
   message: z.string(),
 });
@@ -201,6 +205,7 @@ export function createSentenceShooterService(): SentenceShooterService {
               child_id: childId,
               difficulty,
               total_rounds: totalRounds,
+              include_alternatives: "true",
             }),
           z.array(bookSchema),
           requestSignal,

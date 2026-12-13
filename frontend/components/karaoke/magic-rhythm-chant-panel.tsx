@@ -25,7 +25,19 @@ import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer, type SpeechPlayer } from "@/hooks/use-speech-player";
-import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
+import {
+  useMagicMicCountdown,
+  useMagicVoiceCapture,
+} from "@/hooks/use-magic-voice-capture";
+import {
+  MAGIC_PANEL_LAYOUT,
+  MAGIC_STAGE_SCROLL,
+  MAGIC_VOICE_STAGE,
+  MagicHeard,
+  MagicPracticeNotice,
+  MagicVoiceFeedback,
+  useMagicStageVisibility,
+} from "@/components/entertainment/magic-voice-feedback";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import {
   createAdaptiveLearningService,
@@ -40,28 +52,17 @@ import {
   createSpeechService,
   type SpeechService,
 } from "@/lib/api/speech-service";
-import { EchoGuard } from "@/lib/reading/echo-guard";
-import { createSpeechCaptureId } from "@/lib/reading/speech-capture-id";
-import { traceSpeechAssessment } from "@/lib/reading/speech-assessment-trace";
+import { useMagicActivitySession } from "@/hooks/use-magic-activity-session";
+import { useMagicPlayback } from "@/hooks/use-magic-playback";
 import {
   buildPhonicsLesson,
   type PhonicsLessonPlan,
 } from "@/lib/reading/phonics-lesson";
-import {
-  classifyPracticePhraseTranscript,
-  stripNonSpeechAnnotations,
-} from "@/lib/reading/retry-word-recognition";
+import { evaluateMagicTranscript } from "@/lib/reading/magic-speech-assessment";
 import { getEffectiveTeacherPersona } from "@/lib/reading/session-voice-lock";
 import { normalizeVietnameseWord } from "@/lib/reading/vietnamese-text";
-import {
-  preloadReadingVoiceEngines,
-  tryTranscribeWithWarmWasm,
-} from "@/lib/reading/voice-preloader";
-import {
-  hasShortWordSpeechActivity,
-  SHORT_WORD_CAPTURE_CONFIG,
-  shouldAutoStopShortWordCapture,
-} from "@/lib/reading/word-practice-engine";
+import { preloadReadingVoiceEngines } from "@/lib/reading/voice-preloader";
+import { SHORT_WORD_CAPTURE_CONFIG } from "@/lib/reading/word-practice-engine";
 import { cn } from "@/lib/utils/cn";
 import type {
   MagicQuestMicMode,
@@ -71,7 +72,6 @@ import type {
 import type { ChildProfileDTO } from "@/types/child";
 
 const MAGIC_CHANT_STORAGE_PREFIX = "viread:magic-chant:";
-const POST_TTS_COOLDOWN_MS = 300;
 const ON_BEAT_TOLERANCE_MS = 260;
 
 export function getMagicChantSessionStorageKey(
@@ -236,34 +236,16 @@ function suspendWoodblockAudio(): void {
   }
 }
 
-function interpolateDissolveMessage(
-  template: string,
-  alias: string,
-  count: number,
-): string {
-  return template
-    .replace(/\{alias\}/gu, alias)
-    .replace(/\{count\}/gu, String(count));
-}
-
 /** Đối chiếu văn bản đã nhận diện với câu cần luyện; đây là kết quả lời, không phải đánh giá cao độ. */
-export function evaluateChantTranscript(
-  targetWord: string,
-  lineText: string,
-  rawTranscript: string,
-): "CORRECT" | "INCORRECT" | "UNCERTAIN" | "NO_CLEAR_AUDIO" {
-  const cleaned = stripNonSpeechAnnotations(rawTranscript).trim();
-  if (!cleaned) return "NO_CLEAR_AUDIO";
+export const evaluateChantTranscript = evaluateMagicTranscript;
 
-  const phraseVerdict = classifyPracticePhraseTranscript(targetWord, cleaned, {
-    contextPhrase: lineText,
-  });
-  return phraseVerdict === "NOT_RECOGNIZED" ? "NO_CLEAR_AUDIO" : phraseVerdict;
-}
-
-type ChantPhase = "LOADING" | "ERROR" | "PLAYING" | "FINALE" | "DISSOLVED";
 type LineStep =
-  "CLAP_BEATS" | "READY_TO_SPEAK" | "LISTENING" | "EVALUATING" | "LINE_CLEARED";
+  | "CLAP_BEATS"
+  | "READY_TO_SPEAK"
+  | "PREPARING"
+  | "LISTENING"
+  | "EVALUATING"
+  | "LINE_CLEARED";
 
 export interface MagicRhythmChantPanelProps {
   readonly child: ChildProfileDTO;
@@ -305,9 +287,19 @@ export function MagicRhythmChantPanel({
   const t = useTranslations("entertainment");
   const tGames = useTranslations("games");
   const tCommon = useTranslations("common");
+  const tPractice = useTranslations("difficultWords");
+  const tReading = useTranslations("reading");
   const teacherPersona = useTeacherPersona();
   const internalSpeechPlayer = useSpeechPlayer();
   const speechPlayer = speechPlayerProp ?? internalSpeechPlayer;
+  const {
+    beginCapture,
+    cancelCapture,
+    stopAndEvaluateRecording,
+    heard,
+    audioLevel,
+    isSpeaking,
+  } = useMagicVoiceCapture();
 
   const resolvedAdaptiveService = useMemo(
     () => adaptiveServiceProp ?? createAdaptiveLearningService(),
@@ -322,14 +314,11 @@ export function MagicRhythmChantPanel({
     [speechServiceProp],
   );
 
-  const [phase, setPhase] = useState<ChantPhase>("LOADING");
-  const [chant, setChant] = useState<MagicRhythmChantDTO | null>(null);
-  const [expiredReloadBanner, setExpiredReloadBanner] = useState(false);
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const forceFreshRef = useRef(false);
+  const [autoMicSeconds, setAutoMicSeconds] = useState<number | null>(null);
 
   const [lineIndex, setLineIndex] = useState(0);
   const [lineStep, setLineStep] = useState<LineStep>("CLAP_BEATS");
+  const stageRef = useMagicStageVisibility(lineStep);
   const [lineBeatTaps, setLineBeatTaps] = useState(0);
   const [activeBeatPulse, setActiveBeatPulse] = useState<number | null>(null);
   const [isPulseRunning, setIsPulseRunning] = useState(false);
@@ -338,10 +327,8 @@ export function MagicRhythmChantPanel({
   const [statusMessage, setStatusMessage] = useState("");
   const [micMode, setMicMode] = useState<MagicQuestMicMode>("VOICE");
   const [micFallbackBanner, setMicFallbackBanner] = useState(false);
-  const [activePhonicsStep, setActivePhonicsStep] = useState<number | null>(
-    null,
-  );
-  const [isPlayingPhonics, setIsPlayingPhonics] = useState(false);
+  const [practiceUnconfirmed, setPracticeUnconfirmed] = useState(false);
+  const [completionConfirmed, setCompletionConfirmed] = useState(false);
 
   const [beatTapsOnTime, setBeatTapsOnTime] = useState(0);
   const [beatTapsTotal, setBeatTapsTotal] = useState(0);
@@ -353,20 +340,15 @@ export function MagicRhythmChantPanel({
   const startedAtMsRef = useRef<number>(0);
   const evaluatedWeakWordsRef = useRef<Set<string>>(new Set());
   const completionSentForChantRef = useRef<string | null>(null);
-  const echoGuardRef = useRef(new EchoGuard());
-  const lastAudioEndedAtRef = useRef(0);
-  const playbackSeqRef = useRef(0);
-  const captureGenerationRef = useRef(0);
-  const captureAbortRef = useRef<AbortController | null>(null);
-  const captureRequestIdRef = useRef<string | null>(null);
+  const turnRef = useRef(0);
+  const lastBeatAtRef = useRef(0);
   const pulseOriginMsRef = useRef<number>(0);
   const pulseTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const autoNextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const capturePollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const activeAbortRef = useRef<AbortController | null>(null);
   const previousChildIdRef = useRef<string>(child.id);
 
   const stopPulse = useCallback(() => {
+    const pulseWasRunning = pulseTimerRef.current !== null;
     if (pulseTimerRef.current !== null) {
       clearInterval(pulseTimerRef.current);
       pulseTimerRef.current = null;
@@ -374,41 +356,70 @@ export function MagicRhythmChantPanel({
     setIsPulseRunning(false);
     setActiveBeatPulse(null);
     pulseOriginMsRef.current = 0;
-    lastAudioEndedAtRef.current = Date.now();
+    if (pulseWasRunning) lastBeatAtRef.current = Date.now();
   }, []);
 
   const clearTimers = useCallback(() => {
-    captureGenerationRef.current += 1;
-    captureAbortRef.current?.abort();
-    captureAbortRef.current = null;
-    captureRequestIdRef.current = null;
+    turnRef.current += 1;
+    cancelCapture();
+    setAutoMicSeconds(null);
     stopPulse();
     if (autoNextTimerRef.current !== null) {
       clearTimeout(autoNextTimerRef.current);
       autoNextTimerRef.current = null;
     }
-    if (capturePollRef.current !== null) {
-      clearInterval(capturePollRef.current);
-      capturePollRef.current = null;
-    }
-  }, [stopPulse]);
+  }, [cancelCapture, stopPulse]);
 
-  const recorder = useSpeechRecorder((err) => {
-    const name = err?.name ?? "";
-    if (
-      name === "NotAllowedError" ||
-      name === "NotFoundError" ||
-      name === "NotReadableError" ||
-      name === "SecurityError"
-    ) {
-      setMicMode("NO_MIC_FALLBACK");
-      setMicFallbackBanner(true);
-    }
+  const {
+    activePhonicsStep,
+    isPlayingPhonics,
+    playEphemeralSpeech,
+    playCurrentPhonics,
+    stopPlayback,
+    resetPlayback,
+    echoGuardRef,
+    prepareMicrophone,
+  } = useMagicPlayback(speechPlayer, calmSound, setAutoMicSeconds, stopPulse);
+
+  const {
+    activity: chant,
+    phase,
+    expiredReloadBanner,
+    dissolvedText,
+    discard,
+    showFinale,
+    refresh,
+  } = useMagicActivitySession<MagicRhythmChantDTO>({
+    child,
+    focusWords,
+    gender: teacherPersona.gender,
+    storageKey: getMagicChantSessionStorageKey(child.id, teacherPersona.gender),
+    schema: magicRhythmChantSchema,
+    create: resolvedAdaptiveService.createMagicRhythmChant,
+    onReset() {
+      clearTimers();
+      resetPlayback();
+      setMicFallbackBanner(false);
+      setPracticeUnconfirmed(false);
+      setCompletionConfirmed(false);
+      setEarnedStars(3);
+
+      setLineIndex(0);
+      setLineStep("CLAP_BEATS");
+      setLineBeatTaps(0);
+      setStrikeCount(0);
+      setStatusMessage("");
+      setBeatTapsOnTime(0);
+      setBeatTapsTotal(0);
+      setSpokenCorrectCount(0);
+      setEffortRescuedCount(0);
+      setUsedPhonicsHint(false);
+      evaluatedWeakWordsRef.current = new Set();
+      completionSentForChantRef.current = null;
+
+      startedAtMsRef.current = Date.now();
+    },
   });
-  const recorderRef = useRef(recorder);
-  useEffect(() => {
-    recorderRef.current = recorder;
-  }, [recorder]);
 
   const loadingProgress = useAiProgress({
     active: phase === "LOADING",
@@ -419,15 +430,6 @@ export function MagicRhythmChantPanel({
     ],
     expectedDurationMs: 2_800,
   });
-
-  useEffect(() => {
-    speechPlayer.setCacheContext?.({
-      ephemeral: true,
-    });
-    return () => {
-      speechPlayer.setCacheContext?.(null);
-    };
-  }, [speechPlayer]);
 
   useEffect(() => {
     if (previousChildIdRef.current !== child.id) {
@@ -445,13 +447,13 @@ export function MagicRhythmChantPanel({
   useEffect(() => {
     const pauseEverything = () => {
       clearTimers();
-      recorderRef.current.cancel({ retainStream: false });
-      speechPlayer.stop();
-      setIsPlayingPhonics(false);
-      setActivePhonicsStep(null);
+      stopPlayback();
+      setStatusMessage("");
       suspendWoodblockAudio();
       setLineStep((prev) =>
-        prev === "LISTENING" || prev === "EVALUATING" ? "READY_TO_SPEAK" : prev,
+        prev === "PREPARING" || prev === "LISTENING" || prev === "EVALUATING"
+          ? "READY_TO_SPEAK"
+          : prev,
       );
     };
     const onVisibility = () => {
@@ -461,146 +463,20 @@ export function MagicRhythmChantPanel({
     };
     document.addEventListener("viread:android-background", pauseEverything);
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", pauseEverything);
     return () => {
       document.removeEventListener(
         "viread:android-background",
         pauseEverything,
       );
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", pauseEverything);
       clearTimers();
-      activeAbortRef.current?.abort();
-      recorderRef.current.cancel({ retainStream: false });
-      speechPlayer.stop();
+      completionSentForChantRef.current = null;
+      stopPlayback();
       suspendWoodblockAudio();
     };
-  }, [clearTimers, speechPlayer]);
-
-  const playEphemeralSpeech = useCallback(
-    async (
-      text: string,
-      opts?: {
-        readonly wordSample?: boolean;
-        readonly speedScale?: number;
-      },
-    ) => {
-      if (!calmSound || !text.trim()) return;
-      speechPlayer.stop();
-      setIsPlayingPhonics(false);
-      setActivePhonicsStep(null);
-      playbackSeqRef.current += 1;
-      const playId = `mc-tts-${playbackSeqRef.current}`;
-      echoGuardRef.current.playbackStarted(playId, text, Date.now());
-      try {
-        await speechPlayer.play(text, {
-          ephemeral: true,
-          wordSample: opts?.wordSample,
-          speedScale: opts?.speedScale,
-          utteranceKind: opts?.wordSample ? "word_sample" : "game_sample",
-        });
-      } catch {
-        echoGuardRef.current.discardPlayback(playId);
-      } finally {
-        const now = Date.now();
-        lastAudioEndedAtRef.current = now;
-        echoGuardRef.current.playbackEnded(playId, now);
-      }
-    },
-    [calmSound, speechPlayer],
-  );
-
-  // Load or hydrate chant on mount / reload.
-  useEffect(() => {
-    const controller = new AbortController();
-    activeAbortRef.current?.abort();
-    activeAbortRef.current = controller;
-    let active = true;
-
-    async function loadChant() {
-      clearTimers();
-      setPhase("LOADING");
-      setLineIndex(0);
-      setLineStep("CLAP_BEATS");
-      setLineBeatTaps(0);
-      setStrikeCount(0);
-      setStatusMessage("");
-      setBeatTapsOnTime(0);
-      setBeatTapsTotal(0);
-      setSpokenCorrectCount(0);
-      setEffortRescuedCount(0);
-      setUsedPhonicsHint(false);
-      evaluatedWeakWordsRef.current = new Set();
-      completionSentForChantRef.current = null;
-      startedAtMsRef.current = Date.now();
-
-      const storageKey = getMagicChantSessionStorageKey(
-        child.id,
-        teacherPersona.gender,
-      );
-      let hadExpiredCachedChant = false;
-
-      if (!forceFreshRef.current && typeof window !== "undefined") {
-        try {
-          const cachedRaw = window.sessionStorage.getItem(storageKey);
-          if (cachedRaw) {
-            const parsed = magicRhythmChantSchema.safeParse(
-              JSON.parse(cachedRaw),
-            );
-            const nowSec = Math.floor(Date.now() / 1000);
-            if (parsed.success && parsed.data.child_id === child.id) {
-              if (parsed.data.chant_exp > nowSec) {
-                if (!active) return;
-                setChant(parsed.data);
-                setPhase("PLAYING");
-                return;
-              }
-              hadExpiredCachedChant = true;
-            }
-            window.sessionStorage.removeItem(storageKey);
-          }
-        } catch {
-          purgeMagicChantSessionStorage(child.id);
-        }
-      }
-
-      const shouldRefresh = forceFreshRef.current || hadExpiredCachedChant;
-      forceFreshRef.current = false;
-      if (hadExpiredCachedChant && active) {
-        setExpiredReloadBanner(true);
-      }
-
-      try {
-        const created = await resolvedAdaptiveService.createMagicRhythmChant(
-          child.id,
-          {
-            focus_words: focusWords.slice(0, 6),
-            teacher_gender: teacherPersona.gender,
-            refresh: shouldRefresh,
-          },
-          controller.signal,
-        );
-        if (!active || controller.signal.aborted) return;
-        if (typeof window !== "undefined") {
-          try {
-            window.sessionStorage.setItem(storageKey, JSON.stringify(created));
-          } catch {
-            // Non-blocking storage restriction.
-          }
-        }
-        setChant(created);
-        setPhase("PLAYING");
-      } catch {
-        if (!active || controller.signal.aborted) return;
-        setPhase("ERROR");
-      }
-    }
-
-    void loadChant();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [child.id, reloadNonce, resolvedAdaptiveService, teacherPersona.gender]);
+  }, [clearTimers, stopPlayback, child.id, teacherPersona.gender]);
 
   useEffect(() => {
     preloadReadingVoiceEngines();
@@ -645,38 +521,6 @@ export function MagicRhythmChantPanel({
     [beatIntervalMs, calmSound, stopPulse],
   );
 
-  const playCurrentPhonics = useCallback(
-    async (lesson: PhonicsLessonPlan) => {
-      if (!calmSound || !lesson.supported) return;
-      stopPulse();
-      speechPlayer.stop();
-      setIsPlayingPhonics(true);
-      setActivePhonicsStep(0);
-      playbackSeqRef.current += 1;
-      const playId = `mc-phonics-${playbackSeqRef.current}`;
-      echoGuardRef.current.playbackStarted(
-        playId,
-        lesson.cleanPhrase || lesson.focusSyllable,
-        Date.now(),
-      );
-      try {
-        await speechPlayer.playPhonicsLesson(lesson, {
-          ephemeral: true,
-          onStepChange: (idx) => setActivePhonicsStep(idx),
-        });
-      } catch {
-        echoGuardRef.current.discardPlayback(playId);
-      } finally {
-        const now = Date.now();
-        lastAudioEndedAtRef.current = now;
-        echoGuardRef.current.playbackEnded(playId, now);
-        setIsPlayingPhonics(false);
-        setActivePhonicsStep(null);
-      }
-    },
-    [calmSound, speechPlayer, stopPulse],
-  );
-
   const computeFinalStars = useCallback(
     (
       totalLines: number,
@@ -718,8 +562,7 @@ export function MagicRhythmChantPanel({
     }) => {
       if (!chant) return;
       clearTimers();
-      recorderRef.current.cancel({ retainStream: false });
-      speechPlayer.stop();
+      stopPlayback();
       suspendWoodblockAudio();
 
       const finalSpoken = overrides?.spokenCorrect ?? spokenCorrectCount;
@@ -741,7 +584,7 @@ export function MagicRhythmChantPanel({
         finalMicMode,
       );
       setEarnedStars(stars);
-      setPhase("FINALE");
+      showFinale();
 
       // Purge ephemeral sessionStorage immediately upon completion ("hát xong tự xóa").
       purgeMagicChantSessionStorage(child.id, {
@@ -782,9 +625,21 @@ export function MagicRhythmChantPanel({
             duration_seconds: durationSeconds,
           },
         );
+        if (completionSentForChantRef.current !== chant.chant_id) return;
+        if (
+          res.chant_id !== chant.chant_id ||
+          res.child_id !== child.id ||
+          !res.ephemeral_cleared
+        ) {
+          setPracticeUnconfirmed(true);
+          return;
+        }
+        setCompletionConfirmed(true);
         setEarnedStars(Math.max(1, Math.min(3, res.stars_earned)));
       } catch {
-        // Non-blocking: local celebration & durable word mastery attempts already saved.
+        if (completionSentForChantRef.current === chant.chant_id) {
+          setPracticeUnconfirmed(true);
+        }
       }
     },
     [
@@ -797,7 +652,8 @@ export function MagicRhythmChantPanel({
       effortRescuedCount,
       micMode,
       resolvedAdaptiveService,
-      speechPlayer,
+      showFinale,
+      stopPlayback,
       spokenCorrectCount,
       usedPhonicsHint,
     ],
@@ -811,9 +667,7 @@ export function MagicRhythmChantPanel({
     }) => {
       if (!chant) return;
       clearTimers();
-      speechPlayer.stop();
-      setIsPlayingPhonics(false);
-      setActivePhonicsStep(null);
+      stopPlayback();
 
       if (lineIndex + 1 >= chant.lines.length) {
         void enterFinale(overrides);
@@ -826,334 +680,171 @@ export function MagicRhythmChantPanel({
       setStrikeCount(0);
       setStatusMessage("");
     },
-    [chant, clearTimers, enterFinale, lineIndex, speechPlayer],
+    [chant, clearTimers, enterFinale, lineIndex, stopPlayback],
   );
 
-  /** Dừng thu, chờ văn bản/kết quả cuối rồi chấm câu; không để callback của lượt trước chuyển nhầm câu. */
-  const stopAndEvaluateRecording = useCallback(async () => {
-    if (!chant || !currentLine) return;
-    const controller = captureAbortRef.current;
-    const generation = captureGenerationRef.current;
-    const requestId = captureRequestIdRef.current;
-    if (!controller || !requestId) return;
-    const isCurrent = () =>
-      !controller.signal.aborted &&
-      controller === captureAbortRef.current &&
-      generation === captureGenerationRef.current;
-    if (capturePollRef.current !== null) {
-      clearInterval(capturePollRef.current);
-      capturePollRef.current = null;
-    }
-
-    let qualitySnapshot = recorderRef.current.getQuality?.();
-    setLineStep("EVALUATING");
-    setStatusMessage(t("karaoke.magicChant.evaluatingStatus"));
-
-    let audioBlob: Blob | null = null;
-    try {
-      audioBlob = await recorderRef.current.stop();
-      qualitySnapshot = recorderRef.current.getQuality?.() ?? qualitySnapshot;
-    } catch {
-      audioBlob = null;
-    }
-
-    if (!isCurrent()) return;
-    if (!audioBlob || audioBlob.size === 0) {
-      traceSpeechAssessment({
-        source: "magic_rhythm_chant",
-        expected: currentLine.target_word,
-        heard: "",
-        verdict: "NO_CLEAR_AUDIO",
-        reason: "empty_capture",
-        audioBytes: 0,
-        quality: qualitySnapshot?.status,
-      });
-      setLineStep("READY_TO_SPEAK");
-      setStatusMessage(
-        t("karaoke.magicChant.unclearVoiceRetry", {
-          word: currentLine.target_word,
-        }),
-      );
-      return;
-    }
+  const startVoiceCapture = useCallback(() => {
+    if (!chant || !currentLine || micMode !== "VOICE") return;
+    clearTimers();
+    const cooldownMs = prepareMicrophone();
+    suspendWoodblockAudio();
+    setMicFallbackBanner(false);
+    setLineStep("PREPARING");
+    setStatusMessage(tPractice("practice.promptPreparing"));
 
     const normTarget =
       currentLine.normalized_word ||
       normalizeVietnameseWord(currentLine.target_word);
-    const shouldEvaluateDurableWeakWord =
+    const isDue =
       chant.source_kind === "WEAK_WORDS" &&
       currentLine.is_weak_target !== false &&
-      !evaluatedWeakWordsRef.current.has(normTarget) &&
-      typeof resolvedDifficultWordService.evaluatePracticeWord === "function";
-
-    const receivedAt = Date.now();
-    let heardText = "";
-    let failureReason: string | undefined;
-    let verdict: "CORRECT" | "INCORRECT" | "UNCERTAIN" | "NO_CLEAR_AUDIO" =
-      "UNCERTAIN";
-
-    try {
-      if (shouldEvaluateDurableWeakWord) {
-        const attempt =
-          await resolvedDifficultWordService.evaluatePracticeWord!(
-            child.id,
-            {
-              request_id: requestId,
-              normalized_word: normTarget,
-              display_text: currentLine.target_word,
-              context_phrase: currentLine.line_text,
-              audio: audioBlob,
-              filename: "magic-chant-word.webm",
-              audio_duration_ms: qualitySnapshot?.speechDurationMs ?? null,
-              audio_quality_status: qualitySnapshot?.status ?? null,
-              book_id: undefined,
-            },
-            controller?.signal,
-          );
-        const spokenText = attempt.spoken_transcript ?? "";
-        heardText = spokenText;
-        if (spokenText) {
-          const echoCheck = echoGuardRef.current.evaluate({
-            text: spokenText,
-            receivedAt,
-          });
-          if (!echoCheck.accept) {
-            verdict = "NO_CLEAR_AUDIO";
-          }
-        }
-        if (verdict !== "NO_CLEAR_AUDIO") {
-          if (attempt.assessment_status === "CORRECT") {
-            verdict = "CORRECT";
-            evaluatedWeakWordsRef.current.add(normTarget);
-          } else if (attempt.assessment_status === "INCORRECT") {
-            verdict = "INCORRECT";
-            if (strikeCount + 1 >= 3) {
-              evaluatedWeakWordsRef.current.add(normTarget);
-            }
-          } else {
-            verdict = "NO_CLEAR_AUDIO";
-          }
-        }
-      } else {
-        const wasmAttempt = await tryTranscribeWithWarmWasm(audioBlob, {
-          voicedDurationMs: qualitySnapshot?.speechDurationMs,
-        });
-        const rawText = wasmAttempt.handled
-          ? wasmAttempt.text
-          : ((
-              await resolvedSpeechService.transcribe(audioBlob, {
-                filename: "magic-chant-word.webm",
-                languageCode: "vi",
-                keyterms: [currentLine.target_word],
-                source: "magic_rhythm_chant",
-                signal: controller?.signal,
-              })
-            ).text ?? "");
-        heardText = rawText;
-        const echoCheck = echoGuardRef.current.evaluate({
-          text: rawText,
-          receivedAt,
-        });
-        if (!echoCheck.accept) {
-          verdict = "NO_CLEAR_AUDIO";
-        } else {
-          verdict = evaluateChantTranscript(
-            currentLine.target_word,
-            currentLine.line_text,
-            rawText,
-          );
-        }
-      }
-    } catch (error) {
-      verdict = "NO_CLEAR_AUDIO";
-      failureReason =
-        error instanceof Error ? error.name : "recognition_failed";
-    }
-
-    if (!isCurrent()) return;
-    traceSpeechAssessment({
+      !evaluatedWeakWordsRef.current.has(normTarget);
+    void beginCapture({
       source: "magic_rhythm_chant",
-      expected: currentLine.target_word,
-      heard: heardText,
-      verdict,
-      reason: failureReason,
-      audioBytes: audioBlob.size,
-      quality: qualitySnapshot?.status,
+      childId: child.id,
+      target: currentLine.target_word,
+      normalizedWord: normTarget,
+      context: currentLine.line_text,
+      echoGuard: echoGuardRef.current,
+      speechService: resolvedSpeechService,
+      evaluatePracticeWord: isDue
+        ? resolvedDifficultWordService.evaluatePracticeWord
+        : undefined,
+      cooldownMs: Math.max(
+        cooldownMs,
+        Math.min(300, lastBeatAtRef.current + 300 - Date.now()),
+      ),
+      spelling: strikeCount >= 2,
+      onListening: () => {
+        setLineStep("LISTENING");
+        setStatusMessage(t("karaoke.magicChant.listeningStatus"));
+      },
+      onEvaluating: () => {
+        setLineStep("EVALUATING");
+        setStatusMessage(t("karaoke.magicChant.evaluatingStatus"));
+      },
+      onDeviceLoading: () =>
+        setStatusMessage(tCommon("aiProgress.downloadingSpeechModel")),
+      onUnavailable: () => {
+        setMicMode("NO_MIC_FALLBACK");
+        setMicFallbackBanner(true);
+        setLineStep("READY_TO_SPEAK");
+        setStatusMessage(t("karaoke.magicChant.step2NoMicPrompt"));
+      },
+      onResult: ({ verdict, reason, practiceUnconfirmed: unconfirmed }) => {
+        if (unconfirmed) setPracticeUnconfirmed(true);
+        if (
+          isDue &&
+          (unconfirmed ||
+            verdict === "CORRECT" ||
+            (verdict === "INCORRECT" && strikeCount >= 2))
+        ) {
+          evaluatedWeakWordsRef.current.add(normTarget);
+        }
+        if (verdict === "ENGINE_ERROR" || reason === "mic_interrupted") {
+          setLineStep("READY_TO_SPEAK");
+          setStatusMessage(
+            tReading(
+              reason === "mic_interrupted"
+                ? "session.micInterruptedNotice"
+                : "session.retrySttOffline",
+            ),
+          );
+          return;
+        }
+        if (verdict === "CORRECT") {
+          const nextSpoken = spokenCorrectCount + 1;
+          setSpokenCorrectCount(nextSpoken);
+          setLineStep("LINE_CLEARED");
+          setStatusMessage(
+            t("karaoke.magicChant.spokenPraise", {
+              word: currentLine.target_word,
+            }),
+          );
+          if (autopilotEnabled) {
+            autoNextTimerRef.current = setTimeout(() => {
+              advanceToNextLineOrFinale({ spokenCorrect: nextSpoken });
+            }, SHORT_WORD_CAPTURE_CONFIG.autoAdvanceCorrectMs);
+          }
+          return;
+        }
+
+        if (verdict === "NO_CLEAR_AUDIO" || verdict === "UNCERTAIN") {
+          setLineStep("READY_TO_SPEAK");
+          setStatusMessage(
+            t("karaoke.magicChant.unclearVoiceRetry", {
+              word: currentLine.target_word,
+            }),
+          );
+          return;
+        }
+
+        const nextStrike = strikeCount + 1;
+        setStrikeCount(nextStrike);
+        setLineStep("READY_TO_SPEAK");
+
+        if (nextStrike === 1) {
+          setStatusMessage(
+            t("karaoke.magicChant.strike1Gentle", {
+              word: currentLine.target_word,
+            }),
+          );
+          void playEphemeralSpeech(currentLine.target_word, {
+            wordSample: true,
+            speedScale: 0.88,
+          });
+          return;
+        }
+
+        if (nextStrike === 2) {
+          setUsedPhonicsHint(true);
+          setStatusMessage(
+            t("karaoke.magicChant.strike2Phonics", {
+              word: currentLine.target_word,
+            }),
+          );
+          const lesson = buildPhonicsLesson(currentLine.target_word);
+          if (lesson.supported) {
+            void playCurrentPhonics(lesson);
+          } else {
+            void playEphemeralSpeech(currentLine.target_word, {
+              wordSample: true,
+            });
+          }
+          return;
+        }
+
+        setStatusMessage(t("karaoke.magicChant.strike3RescueReady"));
+      },
     });
-    if (verdict === "CORRECT") {
-      const nextSpoken = spokenCorrectCount + 1;
-      setSpokenCorrectCount(nextSpoken);
-      setLineStep("LINE_CLEARED");
-      setStatusMessage(
-        t("karaoke.magicChant.spokenPraise", {
-          word: currentLine.target_word,
-        }),
-      );
-      if (autopilotEnabled) {
-        autoNextTimerRef.current = setTimeout(() => {
-          advanceToNextLineOrFinale({ spokenCorrect: nextSpoken });
-        }, SHORT_WORD_CAPTURE_CONFIG.autoAdvanceCorrectMs);
-      }
-      return;
-    }
-
-    if (verdict === "NO_CLEAR_AUDIO" || verdict === "UNCERTAIN") {
-      setLineStep("READY_TO_SPEAK");
-      setStatusMessage(
-        t("karaoke.magicChant.unclearVoiceRetry", {
-          word: currentLine.target_word,
-        }),
-      );
-      return;
-    }
-
-    const nextStrike = strikeCount + 1;
-    setStrikeCount(nextStrike);
-    setLineStep("READY_TO_SPEAK");
-
-    if (nextStrike === 1) {
-      setStatusMessage(
-        t("karaoke.magicChant.strike1Gentle", {
-          word: currentLine.target_word,
-        }),
-      );
-      void playEphemeralSpeech(currentLine.target_word, {
-        wordSample: true,
-        speedScale: 0.88,
-      });
-      return;
-    }
-
-    if (nextStrike === 2) {
-      setUsedPhonicsHint(true);
-      setStatusMessage(
-        t("karaoke.magicChant.strike2Phonics", {
-          word: currentLine.target_word,
-        }),
-      );
-      const lesson = buildPhonicsLesson(currentLine.target_word);
-      if (lesson.supported) {
-        void playCurrentPhonics(lesson);
-      } else {
-        void playEphemeralSpeech(currentLine.target_word, {
-          wordSample: true,
-        });
-      }
-      return;
-    }
-
-    setStatusMessage(t("karaoke.magicChant.strike3RescueReady"));
   }, [
     advanceToNextLineOrFinale,
     autopilotEnabled,
-    chant,
+    beginCapture,
     child.id,
+    clearTimers,
     currentLine,
+    micMode,
     playCurrentPhonics,
     playEphemeralSpeech,
+    chant,
     resolvedDifficultWordService,
     resolvedSpeechService,
+    echoGuardRef,
+    prepareMicrophone,
     spokenCorrectCount,
     strikeCount,
     t,
+    tCommon,
+    tPractice,
+    tReading,
   ]);
 
-  /** Chuẩn bị quyền mic và phiên thu mới cho câu đang luyện; xử lý riêng trường hợp không dùng được mic. */
-  const startVoiceCapture = useCallback(async () => {
-    if (!currentLine) return;
-    // Pause 80 BPM woodblock pulse & any TTS BEFORE opening microphone (zero audio bleed).
-    clearTimers();
-    const controller = new AbortController();
-    captureAbortRef.current = controller;
-    const generation = captureGenerationRef.current;
-    const isCurrent = () =>
-      !controller.signal.aborted &&
-      controller === captureAbortRef.current &&
-      generation === captureGenerationRef.current;
-    speechPlayer.stop();
-    suspendWoodblockAudio();
-    setIsPlayingPhonics(false);
-    setActivePhonicsStep(null);
-
-    const sinceAudioEnd = Date.now() - lastAudioEndedAtRef.current;
-    if (
-      echoGuardRef.current.isPlaying() ||
-      sinceAudioEnd < POST_TTS_COOLDOWN_MS
-    ) {
-      await new Promise<void>((resolve) => {
-        setTimeout(
-          resolve,
-          Math.max(60, POST_TTS_COOLDOWN_MS - Math.max(0, sinceAudioEnd)),
-        );
-      });
-    }
-
-    if (!isCurrent()) return;
-    try {
-      captureRequestIdRef.current = createSpeechCaptureId();
-      await recorderRef.current.start({
-        retainStream: true,
-        mode: "short-word",
-      });
-    } catch {
-      if (!isCurrent()) return;
-      setMicMode("NO_MIC_FALLBACK");
-      setMicFallbackBanner(true);
-      setLineStep("READY_TO_SPEAK");
-      setStatusMessage(t("karaoke.magicChant.step2NoMicPrompt"));
-      return;
-    }
-
-    if (!isCurrent()) {
-      if (!captureAbortRef.current)
-        recorderRef.current.cancel({ retainStream: false });
-      return;
-    }
-    setLineStep("LISTENING");
-    setStatusMessage(t("karaoke.magicChant.listeningStatus"));
-
-    const startedAt = Date.now();
-    let speechObserved = false;
-    let lastSpeechAt = startedAt;
-    let prevSpeechDur = 0;
-    let consecutiveEnergy = 0;
-
-    capturePollRef.current = setInterval(() => {
-      const now = Date.now();
-      const elapsed = now - startedAt;
-      if (elapsed < SHORT_WORD_CAPTURE_CONFIG.acousticSettleMs) return;
-
-      const quality = recorderRef.current.getQuality?.();
-      const level = recorderRef.current.getAudioLevel?.() ?? 0;
-      const activeSpeech = hasShortWordSpeechActivity({
-        isSpeakingNow: recorderRef.current.getIsSpeaking(),
-        audioLevel: level,
-        quality,
-        hasLiveBrowserSpeech: false,
-        speechObserved,
-        previousSpeechDurationMs: prevSpeechDur,
-        consecutiveEnergyPolls: consecutiveEnergy,
-      });
-      prevSpeechDur = quality?.speechDurationMs ?? prevSpeechDur;
-      if (activeSpeech) {
-        speechObserved = true;
-        lastSpeechAt = now;
-        consecutiveEnergy += 1;
-      } else {
-        consecutiveEnergy = 0;
-      }
-
-      if (
-        shouldAutoStopShortWordCapture({
-          elapsedMs: elapsed,
-          speechObserved,
-          silenceElapsedMs: speechObserved ? now - lastSpeechAt : elapsed,
-        })
-      ) {
-        void stopAndEvaluateRecording();
-      }
-    }, SHORT_WORD_CAPTURE_CONFIG.pollIntervalMs);
-  }, [clearTimers, currentLine, speechPlayer, stopAndEvaluateRecording, t]);
+  useMagicMicCountdown(
+    autopilotEnabled && autoMicSeconds !== null,
+    setAutoMicSeconds,
+    startVoiceCapture,
+  );
 
   const handleBeatTap = () => {
     if (!currentLine || lineStep !== "CLAP_BEATS") return;
@@ -1177,6 +868,7 @@ export function MagicRhythmChantPanel({
     }
     setActiveBeatPulse((nextLineTaps - 1) % currentLine.beat_count);
     playWoodblockPulse(calmSound, nextLineTaps === 1);
+    if (calmSound) lastBeatAtRef.current = now;
 
     if (nextLineTaps >= currentLine.beat_count) {
       stopPulse();
@@ -1185,6 +877,7 @@ export function MagicRhythmChantPanel({
         setStatusMessage(t("karaoke.magicChant.step2NoMicPrompt"));
         void playEphemeralSpeech(currentLine.target_word, { wordSample: true });
       } else {
+        if (autopilotEnabled) setAutoMicSeconds(3);
         setStatusMessage(
           t("karaoke.magicChant.step2SpeakPrompt", {
             word: currentLine.target_word,
@@ -1216,7 +909,9 @@ export function MagicRhythmChantPanel({
   const handleNoMicCompleteLine = async () => {
     if (!currentLine) return;
     clearTimers();
+    const turn = turnRef.current;
     await playEphemeralSpeech(currentLine.line_text);
+    if (turn !== turnRef.current) return;
     setLineStep("LINE_CLEARED");
     setStatusMessage(
       t("karaoke.magicChant.noMicPraise", {
@@ -1225,36 +920,26 @@ export function MagicRhythmChantPanel({
     );
   };
 
-  const handleExit = () => {
-    clearTimers();
-    recorderRef.current.cancel({ retainStream: false });
-    speechPlayer.stop();
-    suspendWoodblockAudio();
-    purgeMagicChantSessionStorage(child.id, {
-      purgeAllForActiveChild: true,
-    });
-    onExitToLibrary();
-  };
-
   const handleDissolve = () => {
     clearTimers();
-    speechPlayer.stop();
+    resetPlayback();
     suspendWoodblockAudio();
-    purgeMagicChantSessionStorage(child.id, {
-      purgeAllForActiveChild: true,
-    });
-    setPhase("DISSOLVED");
+    // Keep only the request identity until the save settles or a new game starts.
+    evaluatedWeakWordsRef.current.clear();
+    setStatusMessage("");
+    purgeMagicChantSessionStorage(child.id, { purgeAllForActiveChild: true });
+    discard();
+  };
+
+  const handleExit = () => {
+    handleDissolve();
+    onExitToLibrary();
   };
 
   const handleWeaveFreshChant = () => {
     clearTimers();
-    speechPlayer.stop();
-    purgeMagicChantSessionStorage(child.id, {
-      purgeAllForActiveChild: true,
-    });
-    forceFreshRef.current = true;
-    setExpiredReloadBanner(false);
-    setReloadNonce((n) => n + 1);
+    resetPlayback();
+    refresh();
   };
 
   if (phase === "LOADING") {
@@ -1296,7 +981,7 @@ export function MagicRhythmChantPanel({
     );
   }
 
-  if (phase === "ERROR" || !chant) {
+  if (phase === "ERROR" || (!chant && phase !== "DISSOLVED")) {
     return (
       <section
         className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-4 py-6 sm:px-6"
@@ -1335,12 +1020,7 @@ export function MagicRhythmChantPanel({
   }
 
   if (phase === "FINALE" || phase === "DISSOLVED") {
-    const fullChantText = chant.lines.map((l) => l.line_text).join(" ");
-    const dissolvedText = interpolateDissolveMessage(
-      chant.dissolve_message_template_vi,
-      child.alias,
-      chant.target_words.length,
-    );
+    const fullChantText = chant?.lines.map((l) => l.line_text).join(" ") ?? "";
 
     return (
       <section
@@ -1356,7 +1036,8 @@ export function MagicRhythmChantPanel({
           mobileLabel={t("karaoke.playerScreen.childStageLabel")}
         />
 
-        {phase === "FINALE" ? (
+        {practiceUnconfirmed && <MagicPracticeNotice />}
+        {phase === "FINALE" && chant ? (
           <div
             className="flex flex-col gap-5 rounded-card border-2 border-rose-300 bg-gradient-to-br from-rose-50 via-white to-amber-50 p-6 shadow-sm sm:p-8"
             data-testid="magic-chant-finale-scroll"
@@ -1416,6 +1097,7 @@ export function MagicRhythmChantPanel({
               <Button
                 className="sm:w-auto"
                 data-testid="magic-chant-listen-scroll-btn"
+                disabled={!calmSound}
                 onClick={() => void playEphemeralSpeech(fullChantText)}
                 type="button"
                 variant="secondary"
@@ -1441,17 +1123,21 @@ export function MagicRhythmChantPanel({
             <div aria-hidden="true" className="text-4xl">
               ✨🎵🦉🎵✨
             </div>
-            <span className="rounded-full bg-emerald-100 px-3.5 py-1 text-xs font-extrabold text-emerald-950">
-              {t("karaoke.magicChant.dissolvedBadge")}
-            </span>
-            <p
-              className="viread-learning-content max-w-xl text-lg font-extrabold text-ink sm:text-xl"
-              data-testid="magic-chant-dissolved-message"
-              dir="ltr"
-              lang="vi"
-            >
-              {dissolvedText}
-            </p>
+            {completionConfirmed && !practiceUnconfirmed && (
+              <span className="rounded-full bg-emerald-100 px-3.5 py-1 text-xs font-extrabold text-emerald-950">
+                {t("karaoke.magicChant.dissolvedBadge")}
+              </span>
+            )}
+            {dissolvedText ? (
+              <p
+                className="viread-learning-content max-w-xl text-lg font-extrabold text-ink sm:text-xl"
+                data-testid="magic-chant-dissolved-message"
+                dir="ltr"
+                lang="vi"
+              >
+                {dissolvedText}
+              </p>
+            ) : null}
             <div className="flex flex-wrap justify-center gap-3 pt-2">
               <Button
                 className="sm:w-auto"
@@ -1488,18 +1174,19 @@ export function MagicRhythmChantPanel({
     );
   }
 
-  if (!currentLine) return null;
+  if (!chant || !currentLine) return null;
 
   const isBeatStep = lineStep === "CLAP_BEATS";
+  const isCaptureBusy =
+    lineStep === "PREPARING" ||
+    lineStep === "LISTENING" ||
+    lineStep === "EVALUATING";
   const isLineCleared = lineStep === "LINE_CLEARED";
   const isLastLine = lineIndex + 1 >= chant.lines.length;
 
   return (
     <section
-      className={cn(
-        "mx-auto flex w-full max-w-[1040px] flex-col gap-4 px-4 py-4 sm:px-6 sm:py-5",
-        reducedMotion && "motion-reduce",
-      )}
+      className={cn(MAGIC_PANEL_LAYOUT, reducedMotion && "motion-reduce")}
       data-calm-sound={calmSound ? "true" : "false"}
       data-mic-mode={micMode}
       data-pulse-running={isPulseRunning ? "true" : "false"}
@@ -1522,6 +1209,7 @@ export function MagicRhythmChantPanel({
         </p>
       ) : null}
 
+      {practiceUnconfirmed && <MagicPracticeNotice />}
       {micFallbackBanner ? (
         <p
           className="rounded-control border border-sky-300 bg-sky/70 px-4 py-2.5 text-sm font-semibold text-ink"
@@ -1532,16 +1220,21 @@ export function MagicRhythmChantPanel({
         </p>
       ) : null}
 
-      <header className="flex flex-col gap-2.5 rounded-card border border-rose-200 bg-white px-4 py-3.5 shadow-2xs lg:flex-row lg:items-center lg:justify-between">
+      <header className="flex flex-col gap-2.5 rounded-card border border-rose-200 bg-white p-3 shadow-2xs sm:px-4 sm:py-3.5 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <VoiceEngineBadge compact />
+            <VoiceEngineBadge compact className="max-sm:sr-only" />
             <span
               className="viread-learning-content inline-flex items-center gap-1 rounded-full bg-rose-100 px-3 py-0.5 text-xs font-extrabold text-rose-950"
               dir="ltr"
               lang="vi"
             >
-              {chant.ephemeral_badge_vi}
+              <span className="sm:hidden">
+                {t("karaoke.magicChant.libraryBadge")}
+              </span>
+              <span className="hidden sm:inline">
+                {chant.ephemeral_badge_vi}
+              </span>
             </span>
             <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-950">
               🥁 {chant.bpm} BPM
@@ -1562,11 +1255,11 @@ export function MagicRhythmChantPanel({
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 sm:flex-wrap">
           <button
             aria-pressed={micMode === "NO_MIC_FALLBACK"}
             className={cn(
-              "inline-flex min-h-11 items-center gap-1.5 rounded-control border px-3 py-1.5 text-xs font-extrabold transition-colors",
+              "inline-flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-control border px-2 py-1.5 text-xs font-extrabold transition-colors sm:flex-none sm:px-3",
               micMode === "NO_MIC_FALLBACK"
                 ? "border-primary bg-sky text-primary"
                 : "border-border bg-white text-ink hover:bg-canvas",
@@ -1574,11 +1267,13 @@ export function MagicRhythmChantPanel({
             data-testid="magic-chant-nomic-toggle"
             onClick={() => {
               clearTimers();
-              recorderRef.current.cancel({ retainStream: false });
+              setMicFallbackBanner(false);
+              setStatusMessage("");
+              stopPlayback();
               setMicMode((prev) =>
                 prev === "VOICE" ? "NO_MIC_FALLBACK" : "VOICE",
               );
-              if (lineStep === "LISTENING") {
+              if (isCaptureBusy) {
                 setLineStep("READY_TO_SPEAK");
               }
             }}
@@ -1625,7 +1320,7 @@ export function MagicRhythmChantPanel({
       </header>
 
       {/* Chant Line & 80 BPM Beat Stage */}
-      <div className="flex flex-col gap-4 rounded-card border border-rose-200 bg-gradient-to-b from-rose-50/60 via-white to-cream/60 p-5 shadow-xs sm:p-6">
+      <div className="flex flex-col gap-4 rounded-card border border-rose-200 bg-gradient-to-b from-rose-50/60 via-white to-cream/60 p-3 shadow-xs sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm font-extrabold text-primary">
             {isBeatStep
@@ -1641,7 +1336,7 @@ export function MagicRhythmChantPanel({
           <Button
             className="w-auto!"
             data-testid="magic-chant-listen-line-btn"
-            disabled={lineStep === "LISTENING" || lineStep === "EVALUATING"}
+            disabled={isCaptureBusy || !calmSound}
             onClick={handleListenModelChant}
             size="compact"
             type="button"
@@ -1653,12 +1348,12 @@ export function MagicRhythmChantPanel({
         </div>
 
         <div
-          className="viread-learning-content flex flex-col items-center gap-3 rounded-2xl border border-rose-200 bg-white px-5 py-6 text-center"
+          className="viread-learning-content flex flex-col items-center gap-2 rounded-2xl border border-rose-200 bg-white px-3 py-3 text-center sm:gap-3 sm:px-5 sm:py-6"
           data-testid="magic-chant-line-display"
           dir="ltr"
           lang="vi"
         >
-          <p className="text-2xl leading-relaxed font-extrabold text-ink sm:text-3xl">
+          <p className="text-2xl leading-snug font-extrabold wrap-anywhere text-ink sm:text-3xl sm:leading-relaxed">
             {currentLine.line_text}
           </p>
           <span
@@ -1671,7 +1366,7 @@ export function MagicRhythmChantPanel({
 
         {/* 4-Beat Visual Indicator */}
         <div
-          className="flex items-center justify-center gap-3"
+          className="flex flex-wrap items-center justify-center gap-2 sm:gap-3"
           data-testid="magic-chant-beat-dots"
         >
           {Array.from({ length: currentLine.beat_count }, (_, idx) => {
@@ -1723,10 +1418,30 @@ export function MagicRhythmChantPanel({
         {/* Step 2: Speak Target Word / No-Mic Fallback */}
         {!isBeatStep && !isLineCleared ? (
           <div
-            className="flex flex-col items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-4"
+            className={MAGIC_VOICE_STAGE}
+            ref={stageRef}
             data-testid="magic-chant-voice-stage"
           >
-            <div className="flex flex-wrap items-center justify-center gap-3">
+            {autopilotEnabled && autoMicSeconds !== null ? (
+              <p
+                className="rounded-full bg-primary/10 px-3.5 py-1 text-sm font-extrabold text-primary"
+                data-testid="magic-chant-automic-countdown"
+                role="status"
+              >
+                {tGames("sentenceShooter.magicQuest.autoMicCountdown", {
+                  seconds: autoMicSeconds,
+                })}
+              </p>
+            ) : null}
+            {micMode === "VOICE" ? (
+              <MagicVoiceFeedback
+                listening={lineStep === "LISTENING"}
+                audioLevel={audioLevel}
+                isSpeaking={isSpeaking}
+                heard={lineStep === "READY_TO_SPEAK" ? heard : ""}
+              />
+            ) : null}
+            <div className="grid w-full grid-cols-2 items-stretch gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-center sm:gap-3 max-sm:[&>button]:px-2 max-sm:[&>button]:text-sm max-sm:[&>button]:leading-snug max-sm:[&>button:nth-child(3)]:col-span-2 max-sm:[&_svg]:shrink-0">
               {micMode === "NO_MIC_FALLBACK" ? (
                 <Button
                   className="min-h-13 w-auto! px-6"
@@ -1750,25 +1465,29 @@ export function MagicRhythmChantPanel({
                 <Button
                   className="min-h-13 w-auto! px-6"
                   data-testid="magic-chant-speak-btn"
-                  disabled={lineStep === "EVALUATING"}
-                  isLoading={lineStep === "EVALUATING"}
+                  disabled={isCaptureBusy}
+                  isLoading={isCaptureBusy}
                   onClick={() => void startVoiceCapture()}
                   type="button"
                 >
                   <Mic aria-hidden="true" className="size-5" />
-                  {t("karaoke.magicChant.speakWordBtn", {
-                    word: currentLine.target_word,
-                  })}
+                  {lineStep === "PREPARING"
+                    ? tPractice("practice.stagePreparing")
+                    : t("karaoke.magicChant.speakWordBtn", {
+                        word: currentLine.target_word,
+                      })}
                 </Button>
               )}
 
               <Button
                 className="min-h-12 w-auto!"
                 data-testid="magic-chant-listen-slow-btn"
-                disabled={lineStep === "LISTENING" || lineStep === "EVALUATING"}
+                title={tPractice("practice.listenSample")}
+                disabled={isCaptureBusy || !calmSound}
                 onClick={() =>
                   void playEphemeralSpeech(currentLine.target_word, {
                     wordSample: true,
+                    speedScale: 0.88,
                   })
                 }
                 size="compact"
@@ -1783,6 +1502,7 @@ export function MagicRhythmChantPanel({
                 <Button
                   className="min-h-13 w-auto! border-amber-400 bg-amber-400 px-5 text-ink hover:bg-amber-300"
                   data-testid="magic-chant-owl-rescue-btn"
+                  disabled={isCaptureBusy}
                   onClick={handleOwlRescue}
                   type="button"
                   variant="secondary"
@@ -1803,7 +1523,7 @@ export function MagicRhythmChantPanel({
             compact
             contextSentence={currentLine.line_text}
             glossarySpeechPlayer={speechPlayer}
-            isListeningRetry={lineStep === "LISTENING"}
+            isListeningRetry={isCaptureBusy}
             isPlayingPhonics={isPlayingPhonics}
             lesson={currentPhonicsLesson}
             onPlayPhonics={() => void playCurrentPhonics(currentPhonicsLesson)}
@@ -1812,11 +1532,9 @@ export function MagicRhythmChantPanel({
                 wordSample: true,
               })
             }
-            onStartRetry={() => void startVoiceCapture()}
+            onStartRetry={micMode === "VOICE" ? startVoiceCapture : undefined}
             onStopAudio={() => {
-              speechPlayer.stop();
-              setIsPlayingPhonics(false);
-              setActivePhonicsStep(null);
+              stopPlayback();
             }}
           />
         ) : null}
@@ -1824,7 +1542,11 @@ export function MagicRhythmChantPanel({
         {/* Line Cleared Bar */}
         {isLineCleared ? (
           <div
-            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3.5"
+            className={cn(
+              MAGIC_STAGE_SCROLL,
+              "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3.5 sm:flex-nowrap",
+            )}
+            ref={stageRef}
             data-testid="magic-chant-line-cleared"
           >
             <p
@@ -1852,16 +1574,20 @@ export function MagicRhythmChantPanel({
           </div>
         ) : null}
 
-        <p
-          aria-live="polite"
-          className="viread-learning-content min-h-8 text-center text-sm font-bold text-primary"
-          data-testid="magic-chant-status"
-          dir="ltr"
-          lang="vi"
-          role="status"
-        >
-          {statusMessage || currentLine.clap_hint_vi}
-        </p>
+        {isLineCleared ? (
+          <MagicHeard heard={heard} />
+        ) : (
+          <p
+            aria-live="polite"
+            className="viread-learning-content min-h-8 text-center text-sm font-bold text-primary"
+            data-testid="magic-chant-status"
+            dir="ltr"
+            lang="vi"
+            role="status"
+          >
+            {statusMessage || currentLine.clap_hint_vi}
+          </p>
+        )}
       </div>
     </section>
   );

@@ -286,6 +286,7 @@
     "wakingWorker": "Iniciando el servidor OCR…",
     "processingKaraoke": "La IA está procesando audio y letra de karaoke…",
     "transcribing": "La IA está transcribiendo voz a texto…",
+    "reviewDictation": "Lee tu texto y añade las palabras que falten antes de enviarlo.",
     "synthesizingVoice": "La IA está generando voz de ejemplo…",
     "downloadingSpeechModel": "Descargando modelo de reconocimiento de voz…",
     "evaluatingAnswer": "La IA está evaluando y generando comentarios…",

@@ -7,14 +7,14 @@ import {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("short-word audio", () => {
-  function decodeFixture(samples: Float32Array) {
+  function decodeFixture(...channels: Float32Array[]) {
     vi.stubGlobal(
       "OfflineAudioContext",
       class {
         async decodeAudioData() {
           return {
-            numberOfChannels: 1,
-            getChannelData: () => samples,
+            numberOfChannels: channels.length,
+            getChannelData: (channel: number) => channels[channel],
           };
         }
       },
@@ -49,6 +49,114 @@ describe("short-word audio", () => {
     await expect(
       prepareShortWordAudio(new Blob(["silent"])),
     ).resolves.toBeNull();
+  });
+
+  it("keeps a very soft sustained syllable above a quiet noise floor and ignores a louder click on the other channel", async () => {
+    const click = new Float32Array(16000);
+    click[40] = 0.8;
+    const speech = new Float32Array(16000);
+    for (let i = 4000; i < 8200; i++) {
+      speech[i] = 0.0024 * Math.sin((2 * Math.PI * 260 * i) / 16000);
+    }
+    decodeFixture(click, speech);
+    const result = await prepareShortWordAudio(new Blob(["stereo"]));
+    expect(result?.pcm16k?.some((v) => Math.abs(v) > 0.015)).toBe(true);
+  });
+
+  function fourBeats() {
+    const samples = new Float32Array(16_000);
+    // Two of the taps straddle 20 ms frame boundaries.
+    for (const at of [1597, 5450, 9597, 13_770])
+      samples.fill(0.82, at, at + 11);
+    return samples;
+  }
+
+  it("rejects four isolated pad taps without a spoken answer", async () => {
+    decodeFixture(fourBeats());
+    await expect(
+      prepareShortWordAudio(new Blob(["beats"])),
+    ).resolves.toBeNull();
+  });
+
+  it("keeps a soft syllable audible when multiple sharp clicks share its mono track", async () => {
+    const mono = new Float32Array(16_000);
+    for (let i = 4900; i < 9100; i++)
+      mono[i] = 0.004 * Math.sin((2 * Math.PI * 260 * i) / 16_000);
+    for (const [pos, width, peak] of [
+      [1597, 5, -0.74],
+      [5450, 11, 0.82],
+      [8200, 17, -0.6],
+      [13_770, 26, 0.5],
+    ])
+      for (let i = pos; i < pos + width; i++) mono[i] += peak;
+    const original = mono.slice();
+    decodeFixture(mono);
+    const audio = await prepareShortWordAudio(new Blob(["mono"]));
+    const pcm = audio?.pcm16k;
+    expect(pcm?.filter((v) => Math.abs(v) > 0.02).length).toBeGreaterThan(1000);
+    expect(pcm?.some((v) => Math.abs(v) > 0.1)).toBe(false);
+    expect(mono).toEqual(original);
+  });
+
+  it("preserves a sustained consonant burst and the vowel that follows", async () => {
+    const mono = new Float32Array(9600);
+    for (let i = 800; i < 1120; i++) mono[i] = i % 2 ? 0.24 : -0.24;
+    for (let i = 1120; i < 5100; i++)
+      mono[i] = 0.035 * Math.sin((2 * Math.PI * 250 * i) / 16_000);
+    decodeFixture(mono);
+    const audio = await prepareShortWordAudio(new Blob(["onset"]));
+    expect(
+      audio?.pcm16k?.filter((value) => Math.abs(value) > 0.21).length,
+    ).toBeGreaterThan(280);
+  });
+
+  it("chooses the sustained syllable over louder separate beats in either channel", async () => {
+    const taps = fourBeats();
+    const speech = new Float32Array(taps.length);
+    for (let i = 6000; i < 8200; i++)
+      speech[i] = 0.0024 * Math.sin((2 * Math.PI * 260 * i) / 16_000);
+    decodeFixture(speech);
+    const reference = await prepareShortWordAudio(new Blob(["word"]));
+    expect(reference?.pcm16k).toBeInstanceOf(Float32Array);
+    for (const channels of [
+      [taps, speech],
+      [speech, taps],
+    ]) {
+      decodeFixture(...channels);
+      const result = await prepareShortWordAudio(new Blob(["stereo"]));
+      expect(result?.pcm16k?.length).toBe(reference?.pcm16k?.length);
+      expect(result?.pcm16k).toEqual(reference?.pcm16k);
+    }
+  });
+
+  it("rejects steady audible hum but keeps a short voiced onset over it", async () => {
+    const hum = Float32Array.from(
+      { length: 16_000 },
+      (_, i) => 0.011 * Math.sin((2 * Math.PI * 120 * i) / 16_000),
+    );
+    decodeFixture(hum);
+    await expect(prepareShortWordAudio(new Blob(["hum"]))).resolves.toBeNull();
+    for (let i = 0; i < 2400; i++)
+      hum[i] += 0.02 * Math.sin((2 * Math.PI * 230 * i) / 16_000);
+    await expect(
+      prepareShortWordAudio(new Blob(["onset"])),
+    ).resolves.toBeInstanceOf(Blob);
+  });
+
+  it("does not amplify a mic click, a stationary low hum or non-finite samples into speech", async () => {
+    const click = new Float32Array(8000);
+    click[200] = 0.8;
+    click[400] = 0.5;
+    const hum = Float32Array.from(
+      { length: 8000 },
+      (_, i) => 0.002 * Math.sin((2 * Math.PI * 120 * i) / 16000),
+    );
+    for (const data of [click, hum, new Float32Array(8000).fill(NaN)]) {
+      decodeFixture(data);
+      await expect(
+        prepareShortWordAudio(new Blob(["noise"])),
+      ).resolves.toBeNull();
+    }
   });
 
   it("plays a single crisp sample by default and repeats only when repeat is true", async () => {

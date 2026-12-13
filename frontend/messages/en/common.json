@@ -286,6 +286,7 @@
     "wakingWorker": "Starting OCR server…",
     "processingKaraoke": "AI processing karaoke audio and lyrics…",
     "transcribing": "AI transcribing speech to text…",
+    "reviewDictation": "Please read your draft and fill in any missing words before sending it.",
     "synthesizingVoice": "AI generating sample voice…",
     "downloadingSpeechModel": "Downloading speech recognition model…",
     "evaluatingAnswer": "AI grading and creating feedback…",

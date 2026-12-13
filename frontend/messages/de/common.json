@@ -286,6 +286,7 @@
     "wakingWorker": "OCR-Server wird gestartet…",
     "processingKaraoke": "KI verarbeitet Karaoke-Audio und Liedtext…",
     "transcribing": "KI transkribiert Sprache zu Text…",
+    "reviewDictation": "Lies deinen Text noch einmal und ergänze fehlende Wörter, bevor du ihn abschickst.",
     "synthesizingVoice": "KI erzeugt Beispielstimme…",
     "downloadingSpeechModel": "Spracherkennungsmodell wird heruntergeladen…",
     "evaluatingAnswer": "KI bewertet und erstellt Feedback…",

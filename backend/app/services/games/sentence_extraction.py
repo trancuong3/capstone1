@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Iterable
 from uuid import UUID
 
 
-_TERMINAL_PUNCTUATION = frozenset(".!?")
+_TERMINAL_PUNCTUATION = frozenset(".!?…")
 _CLOSING_PUNCTUATION = frozenset("\"'’”»)]}")
 
 
@@ -112,11 +114,11 @@ def extract_verified_sentences(
     min_tokens: int = 3,
     max_tokens: int = 14,
 ) -> list[ExtractedSentence]:
-    """Extract only sentences whose verified text aligns with their OCR word rows.
+    """Require a contiguous, ordered run of verified word IDs per sentence.
 
-    VerifiedText supplies sentence boundaries and punctuation. Each whitespace
-    token must match the corresponding PageRevisionWord row, so unverified,
-    incomplete, or out-of-order OCR data cannot become a game question.
+    OCR sometimes stores dialogue marks and punctuation as separate rows. They
+    belong to the display text, never to the set of playable words. A bad line
+    must not invalidate unrelated, fully aligned sentences on the same page.
     """
     if not isinstance(verified_text, str):
         return []
@@ -124,48 +126,63 @@ def extract_verified_sentences(
     if not canonical_text or min_tokens < 1 or max_tokens < min_tokens:
         return []
 
-    ordered_words = sorted(
-        list(words),
-        key=lambda word: (
-            int(getattr(word, "LineIndex", 0)),
-            int(getattr(word, "WordIndex", 0)),
-            str(getattr(word, "Id", "")),
-        ),
-    )
-    text_matches = list(re.finditer(r"\S+", canonical_text))
-    if not text_matches or len(text_matches) != len(ordered_words):
-        return []
-
+    ordered_words = list(words)
+    # New revisions number the entire verified page in reading order. OCR
+    # line geometry can be stale after correction. Older rows restart at 0.
+    indices = {getattr(word, "WordIndex", 0) for word in ordered_words}
+    if len(indices) == len(ordered_words):
+        ordered_words.sort(key=lambda word: int(getattr(word, "WordIndex", 0)))
+    else:
+        ordered_words.sort(
+            key=lambda word: (
+                int(getattr(word, "LineIndex", 0)),
+                int(getattr(word, "WordIndex", 0)),
+                str(getattr(word, "Id", "")),
+            )
+        )
+    canonical_text = re.sub(r"[ \t]+([.,!?…:;”’»)\]}])", r"\1", canonical_text)
+    canonical_text = re.sub(r"([“‘«(\[{])[ \t]+", r"\1", canonical_text)
+    positions: dict[str, list[int]] = defaultdict(list)
+    row_tokens: list[str] = []
     token_ids: list[UUID] = []
-    for match, word in zip(text_matches, ordered_words, strict=True):
-        source_text = match.group(0)
+    for word in ordered_words:
         row_text = getattr(word, "Text", None)
         row_id = getattr(word, "Id", None)
         if not isinstance(row_text, str) or not isinstance(row_id, UUID):
             return []
-        normalized_source = normalize_token(source_text)
-        normalized_row = normalize_token(row_text)
-        if not normalized_source or normalized_source != normalized_row:
-            return []
+        if not any(c.isalnum() for c in row_text):
+            continue
+        normalized = normalize_token(row_text)
+        positions[normalized].append(len(row_tokens))
+        row_tokens.append(normalized)
         token_ids.append(row_id)
 
     sentences: list[ExtractedSentence] = []
     seen_token_ids: set[UUID] = set()
+    cursor = 0
     for start, end in _sentence_spans(canonical_text):
-        matched = [match for match in text_matches if match.start() >= start and match.end() <= end]
-        if not min_tokens <= len(matched) <= max_tokens:
+        display_text = " ".join(canonical_text[start:end].split())
+        display_tokens = [token for token in display_text.split() if any(c.isalnum() for c in token)]
+        if not display_tokens:
             continue
-        display_tokens = [match.group(0) for match in matched]
-        if not _looks_like_sentence(" ".join(display_tokens), display_tokens):
+        expected = [normalize_token(token) for token in display_tokens]
+        starts = positions.get(expected[0], [])
+        for index in range(bisect_left(starts, cursor), len(starts)):
+            first_index = starts[index]
+            if row_tokens[first_index:first_index + len(expected)] == expected:
+                break
+        else:
             continue
-        first_index = text_matches.index(matched[0])
-        sentence_token_ids = token_ids[first_index : first_index + len(matched)]
-        if len(sentence_token_ids) != len(matched) or any(token_id in seen_token_ids for token_id in sentence_token_ids):
+        cursor = first_index + len(expected)
+        if not min_tokens <= len(expected) <= max_tokens or not _looks_like_sentence(display_text, display_tokens):
+            continue
+        sentence_token_ids = token_ids[first_index:cursor]
+        if len(set(sentence_token_ids)) != len(expected) or not seen_token_ids.isdisjoint(sentence_token_ids):
             continue
         seen_token_ids.update(sentence_token_ids)
         tokens = tuple(
             SentenceToken(token_id=token_id, text=display)
             for token_id, display in zip(sentence_token_ids, display_tokens, strict=True)
         )
-        sentences.append(ExtractedSentence(text=" ".join(display_tokens), tokens=tokens))
+        sentences.append(ExtractedSentence(text=display_text, tokens=tokens))
     return sentences

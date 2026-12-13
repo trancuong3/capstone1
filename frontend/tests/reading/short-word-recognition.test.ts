@@ -50,6 +50,28 @@ function createNoiseFrame(length: number, rmsTarget: number): Float32Array {
 }
 
 describe("Short-word AudioQualityMonitor preset & capture timing", () => {
+  it("does not interpret the microphone meter's lowest step as full-scale audio", () => {
+    expect(
+      hasShortWordSpeechActivity({
+        audioLevel: 1,
+        isSpeakingNow: false,
+        speechObserved: true,
+        previousSpeechDurationMs: 170,
+        hasLiveBrowserSpeech: false,
+        quality: {
+          status: "SPEECH_DETECTED",
+          durationMs: 900,
+          speechDurationMs: 170,
+          silenceDurationMs: 600,
+          rms: 0.0019,
+          peak: 0.003,
+          noiseFloor: 0.0015,
+          clipped: false,
+          isSpeaking: false,
+        },
+      }),
+    ).toBe(false);
+  });
   it("detects a single 180ms Vietnamese syllable starting early at t=40ms in short-word mode", () => {
     const monitor = new AudioQualityMonitor({ mode: "short-word" });
     const quiet = createNoiseFrame(320, 0.001);

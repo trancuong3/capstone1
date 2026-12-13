@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { SentenceShooterScreen } from "@/components/entertainment/sentence-shooter/sentence-shooter-screen";
+import { createSentenceShooterService } from "@/lib/api/sentence-shooter-service";
 import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
 import {
   childFixture,
@@ -122,7 +123,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
+});
 
 function renderScreen() {
   return render(
@@ -148,6 +152,245 @@ function renderScreenWithBook(bookId: string) {
 }
 
 describe("Sentence Shooter", () => {
+  it("keeps the entire shelf playable when a stored book and its words use legacy PostgreSQL IDs", async () => {
+    const storedBook = {
+      ...book,
+      id: "00000000-0000-0000-0000-000000000101",
+      title: "Sách lưu từ trước",
+    };
+    const storedWord = "60000000-0000-0000-0000-000000000007";
+    const storedRound = {
+      ...round,
+      tokens: [{ id: storedWord, text: "sách." }, ...round.tokens.slice(1)],
+    };
+    fetchMock
+      .mockResolvedValueOnce(Response.json([book, storedBook]))
+      .mockResolvedValueOnce(
+        Response.json({ ...session, book: storedBook, round: storedRound }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          target_token_id: storedWord,
+          hint_count: 1,
+          message: "Tìm từ sách nhé!",
+        }),
+      );
+    const service = createSentenceShooterService();
+    const shelf = await service.listBooks(TEST_CHILD_ID, "easy", 3);
+    expect(shelf).toEqual([book, storedBook]);
+    const game = await service.createSession({
+      child_id: TEST_CHILD_ID,
+      book_id: shelf[1]!.id,
+      difficulty: "easy",
+      total_rounds: 3,
+    });
+    expect(game.book.id).toBe(storedBook.id);
+    expect(game.round.tokens[0]?.id).toBe(storedWord);
+    const hint = await service.hint(game.session_id, game.round.round_id);
+    expect(hint.target_token_id).toBe(storedWord);
+  });
+
+  it("rejects malformed book IDs even when supporting legacy PostgreSQL IDs", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json([{ ...book, id: "bad-id" }]));
+    await expect(
+      createSentenceShooterService().listBooks(TEST_CHILD_ID, "easy", 3),
+    ).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+  });
+
+  it("keeps a playable book selected for a Hub focus link even if no review words matched", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/entertainment/sentence-shooter?focus=lung+linh,nắng",
+    );
+    renderScreen();
+    expect(
+      await screen.findByRole("button", { name: /Sách xạ thủ/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("magic-quest-deck-card")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    fireEvent.click(screen.getByTestId("shooter-quick-start-btn"));
+    await screen.findByRole("button", { name: "sách." });
+    const request = fetchMock.mock.calls.find(([url]) =>
+      new URL(String(url)).pathname.endsWith("/sessions"),
+    );
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+      book_id: TEST_BOOK_ID,
+      focus_words: ["lung linh", "nắng"],
+    });
+  });
+
+  it("allows instant play while books are loading and keeps that choice when they arrive", async () => {
+    let resolveBooks!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      resolveBooks = resolve;
+    });
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname.endsWith("/books") ? pending : respond(url, init),
+    );
+    renderScreen();
+    await screen.findByText("Đang tìm sách có câu phù hợp…");
+    fireEvent.click(screen.getByTestId("magic-quest-deck-card"));
+    expect(screen.getByRole("button", { name: "Bắt đầu chơi" })).toBeEnabled();
+    resolveBooks(Response.json([book]));
+    expect(
+      await screen.findByRole("button", { name: /Sách xạ thủ/ }),
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("magic-quest-deck-card")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.queryByRole("button", { name: "3 câu" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([404, 409])(
+    "refreshes a stale book on %s and clears the warning when switching decks",
+    async (status) => {
+      let lists = 0;
+      let publishNewBook!: (response: Response) => void;
+      const refreshedBooks = new Promise<Response>((resolve) => {
+        publishNewBook = resolve;
+      });
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url).pathname;
+        if (path.endsWith("/books")) {
+          lists++;
+          return lists === 1 ? Response.json([book]) : refreshedBooks;
+        }
+        if (path.endsWith("/sessions"))
+          return Response.json(
+            { detail: "Resource not available" },
+            { status },
+          );
+        return respond(url, init);
+      });
+      renderScreen();
+      fireEvent.click(await screen.findByTestId("shooter-quick-start-btn"));
+      await screen.findByText(/Nội dung sách vừa thay đổi/);
+      expect(
+        screen.queryByTestId("shooter-quick-start-btn"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Bắt đầu chơi" }),
+      ).toBeDisabled();
+      publishNewBook(Response.json([{ ...book, available_rounds: 1 }]));
+      expect(
+        await screen.findByTestId("shooter-quick-start-card"),
+      ).toHaveTextContent("Dễ · 1 câu");
+      expect(
+        screen.queryByText(/Cuốn sách bé vừa đọc/),
+      ).not.toBeInTheDocument();
+      expect(lists).toBe(2);
+      fireEvent.click(screen.getByTestId("magic-quest-deck-card"));
+      expect(
+        screen.queryByText(/Nội dung sách vừa thay đổi/),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("starts the shorter verified game at the suggested level with the selected book and mode", async () => {
+    const shortBook = {
+      ...book,
+      available_rounds: 2,
+      suggested_difficulty: "medium",
+      visibility_scope: "PARENT_PRIVATE",
+    };
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/books")) return Response.json([shortBook]);
+      if (path.endsWith("/sessions"))
+        return Response.json(
+          {
+            ...session,
+            book: shortBook,
+            total_rounds: 2,
+            difficulty: "medium",
+          },
+          { status: 201 },
+        );
+      return respond(url, init);
+    });
+    renderScreenWithBook(TEST_BOOK_ID);
+    const card = await screen.findByTestId("shooter-quick-start-card");
+    expect(card).toHaveTextContent("Trung bình · 2 câu");
+    expect(
+      screen.getByRole("group", { name: "Số câu tối đa mỗi lượt" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("group", { name: "Độ khó ưu tiên" }),
+    ).toBeInTheDocument();
+    const listing = fetchMock.mock.calls.find(([url]) =>
+      new URL(String(url)).pathname.endsWith("/books"),
+    );
+    expect(
+      new URL(String(listing?.[0])).searchParams.get("include_alternatives"),
+    ).toBe("true");
+    fireEvent.click(
+      screen.getByRole("button", { name: /Điền từ vào chỗ trống/ }),
+    );
+    fireEvent.click(screen.getByTestId("shooter-quick-start-btn"));
+    await screen.findByRole("button", { name: "sách." });
+    const request = fetchMock.mock.calls.find(([url]) =>
+      new URL(String(url)).pathname.endsWith("/sessions"),
+    );
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+      child_id: TEST_CHILD_ID,
+      book_id: TEST_BOOK_ID,
+      total_rounds: 2,
+      difficulty: "medium",
+      learning_mode: "FILL_BLANK",
+    });
+  });
+
+  it("keeps a manually chosen book playable when changing to a single round", async () => {
+    const second = {
+      ...book,
+      id: "33333333-3333-4333-8333-333333333334",
+      title: "Sách của bé",
+    };
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (new URL(url).pathname.endsWith("/books"))
+        return Response.json([book, second]);
+      return respond(url, init);
+    });
+    renderScreen();
+    fireEvent.click(await screen.findByRole("button", { name: /Sách của bé/ }));
+    fireEvent.click(screen.getByRole("button", { name: "1 câu" }));
+    expect(
+      await screen.findByRole("button", { name: /Sách của bé/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByTestId("shooter-quick-start-btn"));
+    await screen.findByRole("button", { name: "sách." });
+    const request = fetchMock.mock.calls.find(([url]) =>
+      new URL(String(url)).pathname.endsWith("/sessions"),
+    );
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+      book_id: second.id,
+      total_rounds: 1,
+    });
+  });
+
+  it("offers the instant deck without a contradictory empty-library warning", async () => {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname.endsWith("/books")
+        ? Response.json([])
+        : respond(url, init),
+    );
+    renderScreen();
+    await waitFor(() =>
+      expect(screen.getByTestId("magic-quest-deck-card")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    expect(screen.queryByText(/Chưa có sách phù hợp/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Bắt đầu chơi" })).toBeEnabled();
+  });
+
   it("preselects a reading-flow book and still waits for the child to start", async () => {
     const user = userEvent.setup();
     renderScreenWithBook(TEST_BOOK_ID);

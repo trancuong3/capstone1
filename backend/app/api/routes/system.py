@@ -846,6 +846,7 @@ async def evaluate_difficult_word_direct(
     page_revision_id: Annotated[UUID | None, Form()] = None,
     word_id: Annotated[UUID | None, Form()] = None,
     context_phrase: Annotated[str | None, Form(max_length=240)] = None,
+    ephemeral_transcript: Annotated[bool, Form()] = False,
     evidence_word_ids: Annotated[str | None, Form(max_length=4096)] = None,
     provider_mode: Annotated[str | None, Form(max_length=40)] = None,
     allow_google_stt: Annotated[str | None, Form(max_length=16)] = None,
@@ -907,6 +908,8 @@ async def evaluate_difficult_word_direct(
         "word_id": word_id,
         "context_phrase": context_phrase,
     }
+    if ephemeral_transcript:
+        evaluate_kwargs["ephemeral_transcript"] = True
     import inspect
 
     try:

@@ -46,6 +46,15 @@ import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import {
+  PictureWordGame,
+  StoryStarters,
+} from "@/components/entertainment/picture-word-game";
+import {
+  endsInStoryStarter,
+  storyWordMatcher,
+  uniqueStoryWords,
+} from "@/lib/entertainment/story-words";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
@@ -56,9 +65,10 @@ import {
   useEntertainmentPreferences,
 } from "@/hooks/use-entertainment-preferences";
 import {
-  detectBrowserWasmSttSupport,
-  getBrowserWasmSttClient,
-} from "@/lib/reading/browser-wasm-stt";
+  collectActivitySpeech,
+  finishActivityRecognition,
+  transcribeActivitySpeech,
+} from "@/lib/reading/activity-dictation";
 import {
   isInjectedTestSpeechRecognition,
   resolveLocalFirstSpeechRecognitionConstructor,
@@ -67,9 +77,14 @@ import {
 import { useTranslations } from "@/hooks/use-i18n";
 import { usePictureDescriptionService } from "@/hooks/use-picture-description-service";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import {
+  ActivityMicMeter,
+  useMagicStageVisibility,
+} from "@/components/entertainment/magic-voice-feedback";
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
+import { delayWithSignal } from "@/lib/api/cold-start-retry";
 import { isServiceError } from "@/lib/api/service-error";
 import { createAdaptiveLearningService } from "@/lib/api/adaptive-learning-service";
 import {
@@ -88,27 +103,15 @@ import {
 } from "@/lib/reading/browser-transcript-collector";
 import {
   getEffectiveTeacherPersona,
-  getVoicePolicyPreferences,
   lockSessionVoice,
   releaseSessionVoiceLock,
 } from "@/lib/reading/session-voice-lock";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
-import {
-  isConfirmedSilentVoiceCapture,
-  isServerSttConfirmedUnavailable,
-  refreshVoiceHealthQuietlyAfterSttFailure,
-} from "@/lib/reading/voice-capture-guard";
-import {
-  preloadReadingVoiceEngines,
-  shouldPreferWarmWasmBatchStt,
-} from "@/lib/reading/voice-preloader";
+import { isConfirmedSilentVoiceCapture } from "@/lib/reading/voice-capture-guard";
+import { preloadReadingVoiceEngines } from "@/lib/reading/voice-preloader";
 import {
   fetchVoiceEngineHealth,
-  getFreshVoiceEngineHealth,
   getVoiceEngineHealthForRouting,
-  isPermanentlyHostedLocalUnconfigured,
-  markHostedLocalUnconfigured,
-  recordSttEngineUsage,
 } from "@/lib/reading/voice-engine-status";
 import { cn } from "@/lib/utils/cn";
 import {
@@ -258,21 +261,11 @@ const STORYTELLING_STEPS = [
 
 function normalizeSpeechUnit(value: string): string {
   return value
+    .normalize("NFC")
     .trim()
     .replace(/[.!?,;:…]+$/g, "")
     .replace(/\s+/g, " ")
     .toLowerCase();
-}
-
-function normalizedContainsTerm(normalizedDesc: string, term: string): boolean {
-  if (!normalizedDesc) return false;
-  const normalizedTerm = normalizeSpeechUnit(term);
-  if (!normalizedTerm) return false;
-  return ` ${normalizedDesc} `.includes(` ${normalizedTerm} `);
-}
-
-function descriptionContainsTerm(description: string, term: string): boolean {
-  return normalizedContainsTerm(normalizeSpeechUnit(description), term);
 }
 
 function collapseDuplicateSpeech(text: string): string {
@@ -317,24 +310,6 @@ function collapseDuplicateSpeech(text: string): string {
   }
 
   return resultTokens.join(" ").trim();
-}
-
-function collectLiveTranscript(
-  collector: BrowserTranscriptCollector,
-  event: BrowserRecognitionEventLike,
-): string {
-  const finalized = collector.getTranscript();
-  const interimParts: string[] = [];
-  for (let index = 0; index < event.results.length; index += 1) {
-    const result = event.results[index];
-    if (result && !result.isFinal) {
-      const piece = result[0]?.transcript?.trim();
-      if (piece) interimParts.push(piece);
-    }
-  }
-  return collapseDuplicateSpeech(
-    [finalized, ...interimParts].filter(Boolean).join(" "),
-  );
 }
 
 function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
@@ -476,7 +451,9 @@ export function PictureDescriptionScreen({
     (value: string) => adaptTextToTeacherPersona(value, teacherPersona.gender),
     [teacherPersona.gender],
   );
-  const recorder = useSpeechRecorder();
+  const tGames = useTranslations("games");
+  const onCaptureInterrupted = useRef<() => void>(() => undefined);
+  const recorder = useSpeechRecorder(() => onCaptureInterrupted.current());
   const {
     reducedMotion,
     calmSound,
@@ -591,6 +568,9 @@ export function PictureDescriptionScreen({
     expectedDurationMs: 10_000,
   });
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const recordingControlsRef = useMagicStageVisibility(
+    isRecordingVoice ? "LISTENING" : null,
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [evaluateError, setEvaluateError] = useState<string | null>(null);
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
@@ -598,6 +578,7 @@ export function PictureDescriptionScreen({
   const [playingSpeechKey, setPlayingSpeechKey] = useState<string | null>(null);
 
   const [descriptionText, setDescriptionText] = useState("");
+  const descriptionInputRef = useRef<HTMLTextAreaElement>(null);
   const [inputMode, setInputMode] = useState<PictureInputMode>("TEXT");
   const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(
     null,
@@ -609,11 +590,11 @@ export function PictureDescriptionScreen({
   const sessionIdRef = useRef<string | null>(null);
   const isRecordingVoiceRef = useRef(false);
   const isTtsPlayingRef = useRef(false);
+  const playbackTokenRef = useRef(0);
+  const openingMicRef = useRef(false);
   const lastTtsEndAtRef = useRef(0);
   const micArmTokenRef = useRef(0);
-  const micCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
+  const micCooldownRef = useRef<AbortController | null>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const vadSpeechDetectedRef = useRef(false);
   const autopilotRunIdRef = useRef(0);
@@ -720,21 +701,6 @@ export function PictureDescriptionScreen({
     [effectiveDueFocusWords, notebookBonusWords],
   );
 
-  const speakEphemeralFocusWord = useCallback(
-    (word: string) => {
-      if (!calmSound || !word.trim()) return;
-      speechPlayer.stop();
-      void speechPlayer
-        .play(word, {
-          ephemeral: true,
-          wordSample: true,
-          utteranceKind: "word_sample",
-        })
-        .catch(() => undefined);
-    },
-    [calmSound, speechPlayer],
-  );
-
   useEffect(() => {
     lockSessionVoice(pictureVoiceSessionId);
     void preloadReadingVoiceEngines();
@@ -799,10 +765,8 @@ export function PictureDescriptionScreen({
   });
 
   const clearMicCooldown = useCallback(() => {
-    if (micCooldownTimerRef.current !== null) {
-      clearTimeout(micCooldownTimerRef.current);
-      micCooldownTimerRef.current = null;
-    }
+    micCooldownRef.current?.abort();
+    micCooldownRef.current = null;
   }, []);
 
   const clearSilenceTimer = useCallback(() => {
@@ -839,9 +803,11 @@ export function PictureDescriptionScreen({
       hadSpeechDuringCaptureRef.current = false;
       const wasActive =
         isRecordingVoiceRef.current ||
+        openingMicRef.current ||
         browserRecognitionRef.current !== null ||
         sttControllerRef.current !== null;
       isRecordingVoiceRef.current = false;
+      openingMicRef.current = false;
       usingExternalNativeSttRef.current = false;
       vadSpeechDetectedRef.current = false;
       setHasLiveSpeechRecognition(false);
@@ -851,7 +817,7 @@ export function PictureDescriptionScreen({
       sttControllerRef.current = null;
 
       const pendingLive = collapseDuplicateSpeech(
-        collectorRef.current.getTranscript() || liveTranscriptRef.current,
+        liveTranscriptRef.current || collectorRef.current.getTranscript(),
       );
       try {
         browserRecognitionRef.current?.abort();
@@ -861,6 +827,7 @@ export function PictureDescriptionScreen({
       browserRecognitionRef.current = null;
       collectorRef.current.reset();
       if (wasActive) {
+        setVoiceMessage(null);
         unmountActionsRef.current.cancelRecorder();
       }
       if (options?.preserveDraft && pendingLive) {
@@ -888,7 +855,17 @@ export function PictureDescriptionScreen({
     ],
   );
 
+  useEffect(() => {
+    onCaptureInterrupted.current = () => {
+      if (!mountedRef.current) return;
+      abortActiveVoiceCapture({ preserveDraft: true });
+      setAutoSubmitPaused(true);
+      setVoiceMessage(tGames("memoryGame.voiceDisconnected"));
+    };
+  }, [abortActiveVoiceCapture, tGames]);
+
   const stopSpeechPlayback = useCallback(() => {
+    playbackTokenRef.current += 1;
     const browserSpeaking =
       typeof window !== "undefined" &&
       "speechSynthesis" in window &&
@@ -925,6 +902,7 @@ export function PictureDescriptionScreen({
         suspendMediaOnBackground();
       }
     };
+    window.addEventListener("pagehide", suspendMediaOnBackground);
     const onAndroidBackground = () => {
       suspendMediaOnBackground();
     };
@@ -937,6 +915,8 @@ export function PictureDescriptionScreen({
     }
     return () => {
       mountedRef.current = false;
+      playbackTokenRef.current += 1;
+      window.removeEventListener("pagehide", suspendMediaOnBackground);
       sessionEpochRef.current += 1;
       autopilotRunIdRef.current += 1;
       if (typeof document !== "undefined") {
@@ -1063,7 +1043,10 @@ export function PictureDescriptionScreen({
     async (
       text: string,
       key: string,
-      options?: { readonly adaptPersona?: boolean },
+      options?: {
+        readonly adaptPersona?: boolean;
+        readonly ephemeralWord?: boolean;
+      },
     ) => {
       if (!calmSound) return;
       const cleaned = text.trim();
@@ -1073,6 +1056,7 @@ export function PictureDescriptionScreen({
         return;
       }
 
+      if (options?.ephemeralWord) autopilotRunIdRef.current += 1;
       // Preserve exact vocabulary/sample story content and child's own draft; adapt teacher coaching prompts/feedback.
       const isStoryOrVocabSample =
         key === "draft-description" ||
@@ -1093,20 +1077,33 @@ export function PictureDescriptionScreen({
       // G10 Anti-Self-Capture: Immediately abort any active mic / SpeechRecognition before TTS starts.
       abortActiveVoiceCapture({ preserveDraft: true });
       stopSpeechPlayback();
+      const playbackToken = playbackTokenRef.current;
       isTtsPlayingRef.current = true;
       setPlayingSpeechKey(key);
 
       try {
-        await speechPlayer.play(spokenText, {
-          utteranceKind: shouldAdapt ? "game_coaching" : "game_sample",
-          ...(shouldAdapt ? { coaching: true } : {}),
-        });
+        await speechPlayer.play(
+          spokenText,
+          options?.ephemeralWord
+            ? {
+                ephemeral: true,
+                wordSample: true,
+                utteranceKind: "word_sample",
+                speedScale: 0.9,
+              }
+            : {
+                utteranceKind: shouldAdapt ? "game_coaching" : "game_sample",
+                ...(shouldAdapt ? { coaching: true } : {}),
+              },
+        );
       } catch {
         // Ignore playback interruption / fallback errors.
       } finally {
-        isTtsPlayingRef.current = false;
-        lastTtsEndAtRef.current = Date.now();
-        setPlayingSpeechKey((current) => (current === key ? null : current));
+        if (playbackTokenRef.current === playbackToken) {
+          isTtsPlayingRef.current = false;
+          lastTtsEndAtRef.current = Date.now();
+          setPlayingSpeechKey((current) => (current === key ? null : current));
+        }
       }
     },
     [
@@ -1141,6 +1138,7 @@ export function PictureDescriptionScreen({
         loaded.teaching_mode ?? loaded.guide.teaching_mode ?? "OBSERVE";
       const resolvedTab: PracticeTab =
         initialTab === "RESULT" && newestAttempt ? "RESULT" : "PRACTICE";
+      setEphemeralFocusCleared(resolvedTab === "RESULT");
       setSession(loaded);
       setTeachingMode(initialMode);
       setActiveFollowUpQuestion(
@@ -1289,7 +1287,6 @@ export function PictureDescriptionScreen({
     options?: { refreshAiGuide?: boolean },
   ) => {
     if (!childId || !pictureService || isAnalyzing) return;
-    void recorder.prepare?.().catch(() => undefined);
     requestControllerRef.current?.abort();
     const controller = new AbortController();
     requestControllerRef.current = controller;
@@ -1331,9 +1328,6 @@ export function PictureDescriptionScreen({
     if (existing) {
       const targetTab: PracticeTab =
         existing.attempts_count > 0 ? "RESULT" : "PRACTICE";
-      if (targetTab === "PRACTICE") {
-        void recorder.prepare?.().catch(() => undefined);
-      }
       await handleResumeSession(existing.session_id, targetTab, {
         autoCountdown: targetTab === "PRACTICE",
       });
@@ -1344,7 +1338,6 @@ export function PictureDescriptionScreen({
 
   const handleCreateBookPageSession = async (page: PictureBookPageItemDTO) => {
     if (!childId || !pictureService || isAnalyzing) return;
-    void recorder.prepare?.().catch(() => undefined);
     requestControllerRef.current?.abort();
     const controller = new AbortController();
     requestControllerRef.current = controller;
@@ -1384,9 +1377,6 @@ export function PictureDescriptionScreen({
     if (existing) {
       const targetTab: PracticeTab =
         existing.attempts_count > 0 ? "RESULT" : "PRACTICE";
-      if (targetTab === "PRACTICE") {
-        void recorder.prepare?.().catch(() => undefined);
-      }
       await handleResumeSession(existing.session_id, targetTab, {
         autoCountdown: targetTab === "PRACTICE",
       });
@@ -1421,7 +1411,6 @@ export function PictureDescriptionScreen({
 
   const handleStartUpload = async () => {
     if (!childId || !pictureService || !uploadFile || isAnalyzing) return;
-    void recorder.prepare?.().catch(() => undefined);
     requestControllerRef.current?.abort();
     const controller = new AbortController();
     requestControllerRef.current = controller;
@@ -1461,7 +1450,13 @@ export function PictureDescriptionScreen({
       cancelAutoSubmit();
       clearSilenceStopTimer();
       hadSpeechDuringCaptureRef.current = false;
-      if (isRecordingVoiceRef.current || isTranscribing || isEvaluating) return;
+      if (
+        isRecordingVoiceRef.current ||
+        openingMicRef.current ||
+        isTranscribing ||
+        isEvaluating
+      )
+        return;
       const captureEpoch = sessionEpochRef.current;
       if (
         process.env.NODE_ENV !== "test" &&
@@ -1507,12 +1502,16 @@ export function PictureDescriptionScreen({
 
       if (cooldownRemainingMs > 0) {
         setVoiceMessage(t("pictureDescription.waitingTtsCooldown"));
-        await new Promise<void>((resolve) => {
-          micCooldownTimerRef.current = setTimeout(() => {
-            micCooldownTimerRef.current = null;
-            resolve();
-          }, cooldownRemainingMs);
-        });
+        const cooldown = new AbortController();
+        micCooldownRef.current = cooldown;
+        try {
+          await delayWithSignal(cooldownRemainingMs, cooldown.signal);
+        } catch {
+          return;
+        } finally {
+          if (micCooldownRef.current === cooldown)
+            micCooldownRef.current = null;
+        }
         if (
           !mountedRef.current ||
           sessionEpochRef.current !== captureEpoch ||
@@ -1527,8 +1526,10 @@ export function PictureDescriptionScreen({
       const preferAndroidNativeStt = shouldPreferAndroidNativeStt();
       usingExternalNativeSttRef.current = preferAndroidNativeStt;
       if (!preferAndroidNativeStt) {
+        openingMicRef.current = true;
+        setVoiceMessage(t("karaoke.stage.micArmingStatus"));
         try {
-          await recorder.start({ mode: "child-passage" });
+          await recorder.start({ mode: "child-passage", retainStream: false });
         } catch {
           if (!mountedRef.current || sessionEpochRef.current !== captureEpoch) {
             return;
@@ -1541,6 +1542,9 @@ export function PictureDescriptionScreen({
               : t("pictureDescription.micUnavailable"),
           );
           return;
+        } finally {
+          if (micArmTokenRef.current === armToken)
+            openingMicRef.current = false;
         }
       }
 
@@ -1550,7 +1554,7 @@ export function PictureDescriptionScreen({
         micArmTokenRef.current !== armToken ||
         isTtsPlayingRef.current
       ) {
-        if (!preferAndroidNativeStt) {
+        if (!preferAndroidNativeStt && micArmTokenRef.current === armToken) {
           recorder.cancel();
         }
         return;
@@ -1595,14 +1599,16 @@ export function PictureDescriptionScreen({
             if (
               !mountedRef.current ||
               sessionEpochRef.current !== captureEpoch ||
-              !isRecordingVoiceRef.current ||
+              browserRecognitionRef.current !== recognition ||
+              (!isRecordingVoiceRef.current && !sttControllerRef.current) ||
               isTtsPlayingRef.current ||
               synthesisSpeaking
             ) {
               return;
             }
-            collectorRef.current.addResults(event);
-            const nextLive = collectLiveTranscript(collectorRef.current, event);
+            const nextLive = collapseDuplicateSpeech(
+              collectActivitySpeech(collectorRef.current, event),
+            );
             if (nextLive.trim()) {
               hadSpeechDuringCaptureRef.current = true;
             }
@@ -1610,6 +1616,11 @@ export function PictureDescriptionScreen({
             setLiveTranscript(nextLive);
           };
           recognition.onend = () => {
+            if (
+              browserRecognitionRef.current !== recognition ||
+              sessionEpochRef.current !== captureEpoch
+            )
+              return;
             collectorRef.current.completeRecognitionCycle();
             if (
               mountedRef.current &&
@@ -1628,17 +1639,38 @@ export function PictureDescriptionScreen({
           };
           recognition.onerror = () => {
             recognitionFailed = true;
+            if (
+              browserRecognitionRef.current !== recognition ||
+              sessionEpochRef.current !== captureEpoch
+            )
+              return;
+            setHasLiveSpeechRecognition(false);
+            if (preferAndroidNativeStt && isRecordingVoiceRef.current) {
+              abortActiveVoiceCapture({ preserveDraft: true });
+              setVoiceMessage(t("pictureDescription.micUnavailable"));
+            }
           };
           browserRecognitionRef.current = recognition;
           recognition.start();
-          setHasLiveSpeechRecognition(true);
+          setHasLiveSpeechRecognition(
+            browserRecognitionRef.current === recognition,
+          );
         } catch {
           browserRecognitionRef.current = null;
           setHasLiveSpeechRecognition(false);
         }
       }
+      if (
+        preferAndroidNativeStt &&
+        !browserRecognitionRef.current &&
+        isRecordingVoiceRef.current
+      ) {
+        abortActiveVoiceCapture({ preserveDraft: true });
+        setVoiceMessage(t("pictureDescription.micUnavailable"));
+      }
     },
     [
+      abortActiveVoiceCapture,
       cancelAutoSubmit,
       clearMicCooldown,
       clearSilenceStopTimer,
@@ -1673,13 +1705,6 @@ export function PictureDescriptionScreen({
     const sttController = new AbortController();
     sttControllerRef.current = sttController;
 
-    const liveSnapshot = liveTranscriptRef.current;
-    try {
-      browserRecognitionRef.current?.stop();
-    } catch {
-      // Ignore browser recognition stop errors.
-    }
-
     const isStaleCapture = () =>
       !mountedRef.current ||
       sttController.signal.aborted ||
@@ -1689,16 +1714,25 @@ export function PictureDescriptionScreen({
     try {
       const usedExternalNative = usingExternalNativeSttRef.current;
       usingExternalNativeSttRef.current = false;
-      const audioBlob = usedExternalNative ? null : await recorder.stop();
+      const [audioBlob] = await Promise.all([
+        usedExternalNative ? null : recorder.stop().catch(() => null),
+        finishActivityRecognition(
+          browserRecognitionRef.current,
+          sttController.signal,
+          usedExternalNative ? 2200 : 400,
+        ),
+      ]);
       if (isStaleCapture()) return null;
       const captureQuality = usedExternalNative
         ? undefined
         : recorder.getQuality?.();
       const silentCapture = isConfirmedSilentVoiceCapture(captureQuality);
-      const browserFallback = collapseDuplicateSpeech(
-        collectorRef.current.getTranscript() || liveSnapshot,
+      const finalText = collapseDuplicateSpeech(
+        collectorRef.current.getTranscript(),
       );
-      let sttTranscript: string | null = null;
+      const browserFallback = collapseDuplicateSpeech(
+        liveTranscriptRef.current || finalText,
+      );
 
       if (silentCapture && !browserFallback) {
         setVoiceMessage(
@@ -1714,103 +1748,30 @@ export function PictureDescriptionScreen({
         return null;
       }
 
-      if (audioBlob && audioBlob.size > 0 && !silentCapture) {
-        const keyterms = session
-          ? Array.from(
-              new Set([
-                ...(session.target_words ?? []),
-                ...(session.guide.target_words ?? []),
-                ...combinedFocusWords,
-                ...session.guide.suggested_vocabulary.map((item) => item.word),
-              ]),
-            )
-              .filter(Boolean)
-              .slice(0, 16)
-          : [];
-        const routingHealth =
-          getVoiceEngineHealthForRouting() ?? getFreshVoiceEngineHealth();
-        const policy = getVoicePolicyPreferences();
-        const cloudSttAllowed =
-          policy.providerMode === "local_with_google_fallback" &&
-          policy.allowGoogleSttFallback;
-        const wasmSupported = detectBrowserWasmSttSupport().supported;
-        const serverSttUnavailable =
-          isPermanentlyHostedLocalUnconfigured(routingHealth) ||
-          isServerSttConfirmedUnavailable(routingHealth) ||
-          (wasmSupported && shouldPreferWarmWasmBatchStt()) ||
-          (!cloudSttAllowed &&
-            routingHealth !== null &&
-            (!routingHealth.local.available ||
-              !routingHealth.local.stt_ready)) ||
-          (policy.providerMode === "local_only" &&
-            routingHealth !== null &&
-            (!routingHealth.local.available || !routingHealth.local.stt_ready));
-        if (serverSttUnavailable && browserFallback) {
-          sttTranscript = browserFallback;
-        } else if (serverSttUnavailable && wasmSupported) {
-          try {
-            const wasmResult = await getBrowserWasmSttClient().transcribeBlob(
-              audioBlob,
-              { timeoutMs: 12_000 },
-            );
-            if (isStaleCapture()) return null;
-            sttTranscript = wasmResult.text.normalize("NFC").trim() || null;
-            if (sttTranscript) {
-              recordSttEngineUsage({
-                provider: "wasm",
-                fallbackUsed:
-                  !isPermanentlyHostedLocalUnconfigured(routingHealth),
-                fallbackReason: isPermanentlyHostedLocalUnconfigured(
-                  routingHealth,
-                )
-                  ? null
-                  : "LOCAL_STT_UNAVAILABLE",
-              });
-            }
-          } catch {
-            if (isStaleCapture()) return null;
-            sttTranscript = null;
-          }
-        } else if (!serverSttUnavailable) {
-          try {
-            const sttResult = await speechService.transcribe(audioBlob, {
-              languageCode: "vi",
-              keyterms,
-              signal: sttController.signal,
-            });
-            if (isStaleCapture()) return null;
-            sttTranscript = sttResult.text?.trim() || null;
-          } catch (err: unknown) {
-            if (isStaleCapture()) return null;
-            const errText =
-              typeof err === "object" && err !== null
-                ? `${String((err as { code?: unknown }).code ?? "")} ${String((err as { providerCode?: unknown }).providerCode ?? "")} ${err instanceof Error ? err.message : ""}`
-                : "";
-            if (errText.includes("LOCAL_VOICE_UNCONFIGURED")) {
-              markHostedLocalUnconfigured();
-            }
-            if (isServiceError(err) && err.status === 503) {
-              refreshVoiceHealthQuietlyAfterSttFailure();
-            }
-            sttTranscript = null;
-          }
-          if (!sttTranscript && wasmSupported) {
-            try {
-              const wasmResult = await getBrowserWasmSttClient().transcribeBlob(
-                audioBlob,
-                { timeoutMs: 12_000 },
-              );
-              if (isStaleCapture()) return null;
-              sttTranscript = wasmResult.text.normalize("NFC").trim() || null;
-            } catch {
-              if (isStaleCapture()) return null;
-            }
-          }
-        }
-      }
-
+      const keyterms = session
+        ? Array.from(
+            new Set([
+              ...(session.target_words ?? []),
+              ...(session.guide.target_words ?? []),
+              ...combinedFocusWords,
+              ...session.guide.suggested_vocabulary.map((item) => item.word),
+            ]),
+          )
+            .filter(Boolean)
+            .slice(0, 16)
+        : [];
+      const {
+        text: finalTranscript,
+        fromLive,
+        needsReview,
+      } = await transcribeActivitySpeech(silentCapture ? null : audioBlob, {
+        service: speechService,
+        signal: sttController.signal,
+        liveText: browserFallback,
+        finalText,
+        keyterms,
+      });
       if (isStaleCapture()) return null;
-      const finalTranscript = sttTranscript || browserFallback || null;
       if (!finalTranscript) {
         setVoiceMessage(
           adaptTextToTeacherPersona(
@@ -1828,18 +1789,28 @@ export function PictureDescriptionScreen({
       descriptionTextRef.current = mergedTranscript;
       setDescriptionText(mergedTranscript);
       setInputMode("VOICE");
+      if (needsReview) {
+        setAutoSubmitPaused(true);
+        setVoiceMessage(tCommon("aiProgress.reviewDictation"));
+        return null;
+      }
       setVoiceMessage(
-        sttTranscript
-          ? t("pictureDescription.transcribedElevenLabs")
-          : t("pictureDescription.transcribedBrowser"),
+        fromLive
+          ? t("pictureDescription.transcribedBrowser")
+          : t("pictureDescription.transcribedElevenLabs"),
       );
       return mergedTranscript;
+    } catch {
+      if (!isStaleCapture())
+        setVoiceMessage(t("pictureDescription.unclearVoice"));
+      return null;
     } finally {
       if (sttControllerRef.current === sttController) {
         sttControllerRef.current = null;
       }
       if (mountedRef.current && sessionEpochRef.current === captureEpoch) {
         setIsTranscribing(false);
+        collectorRef.current.reset();
         liveTranscriptRef.current = "";
         setLiveTranscript("");
         browserRecognitionRef.current = null;
@@ -1853,6 +1824,7 @@ export function PictureDescriptionScreen({
     session,
     speechService,
     t,
+    tCommon,
   ]);
 
   const handleInsertVocabWord = (word: string) => {
@@ -1861,22 +1833,43 @@ export function PictureDescriptionScreen({
     } else {
       cancelAutoSubmit();
     }
-    setDescriptionText((previous) => {
-      if (descriptionContainsTerm(previous, word)) return previous;
-      const trimmedEnd = previous.replace(/\s+$/g, "");
-      const next = trimmedEnd ? `${trimmedEnd} ${word}` : word;
-      descriptionTextRef.current = next;
-      return next;
-    });
+    const previous = descriptionTextRef.current.trimEnd();
+    const next = previous ? `${previous} ${word}` : word;
+    if (storyWordMatcher(previous)(word) || next.length > 2000) return;
+    updateWrittenStory(next);
   };
 
+  function cancelVoiceForTextEntry() {
+    // Typing takes ownership even during the prompt, before the mic opens.
+    autopilotRunIdRef.current += 1;
+    if (
+      micCooldownRef.current ||
+      openingMicRef.current ||
+      isRecordingVoiceRef.current ||
+      sttControllerRef.current
+    ) {
+      abortActiveVoiceCapture({ preserveDraft: false });
+    } else {
+      cancelAutoSubmit();
+    }
+    if (isTtsPlayingRef.current) stopSpeechPlayback();
+    setVoiceMessage(null);
+  }
+
+  function updateWrittenStory(next: string) {
+    cancelVoiceForTextEntry();
+    descriptionTextRef.current = next;
+    setDescriptionText(next);
+    setInputMode("TEXT");
+    setEvaluateError(null);
+    descriptionInputRef.current?.focus();
+  }
+
   const handleClearDraft = () => {
-    cancelAutoSubmit();
-    stopSpeechPlayback();
+    cancelVoiceForTextEntry();
     descriptionTextRef.current = "";
     setDescriptionText("");
     setInputMode("TEXT");
-    setVoiceMessage(null);
     setActionError(null);
     setEvaluateError(null);
     lastSuccessfulSubmitRef.current = null;
@@ -1901,7 +1894,7 @@ export function PictureDescriptionScreen({
           ? overrideTranscript
           : descriptionTextRef.current;
       const trimmed = rawText.trim();
-      if (!trimmed) {
+      if (!trimmed || endsInStoryStarter(trimmed)) {
         setEvaluateError(t("pictureDescription.emptySubmissionError"));
         return;
       }
@@ -1959,6 +1952,7 @@ export function PictureDescriptionScreen({
         );
         if (controller.signal.aborted) return;
         lastSuccessfulSubmitRef.current = { key: submitKey, at: Date.now() };
+        setEphemeralFocusCleared(true);
         setSession(response.session);
         setSelectedAttemptId(response.latest_attempt.attempt_id);
         setAttemptsPage(1);
@@ -2247,9 +2241,9 @@ export function PictureDescriptionScreen({
     triggerAutoVoiceSubmit,
   ]);
 
-  const normalizedDescription = useMemo(
-    () => normalizeSpeechUnit(descriptionText),
-    [descriptionText],
+  const matchesDraft = useMemo(
+    () => storyWordMatcher(`${descriptionText} ${liveTranscript}`),
+    [descriptionText, liveTranscript],
   );
   const selectedChildForHeader =
     childState.status === "ready" ? childState.child : null;
@@ -2757,29 +2751,19 @@ export function PictureDescriptionScreen({
   );
   const effectiveGrade = session?.child_grade ?? selectedChild.grade;
   const targetWords = session
-    ? Array.from(
-        new Set([
-          ...(session.target_vocabulary ?? []),
-          ...(session.target_words ?? []),
-          ...(session.guide.target_words ?? []),
-          ...notebookBonusWords,
-        ]),
-      )
+    ? uniqueStoryWords([
+        ...(session.target_vocabulary ?? []),
+        ...(session.target_words ?? []),
+        ...(session.guide.target_words ?? []),
+        ...notebookBonusWords,
+      ])
     : [];
-  const usedTargetWordsCount = targetWords.filter(
-    (word) =>
-      normalizedContainsTerm(normalizedDescription, word) ||
-      descriptionContainsTerm(liveTranscript, word) ||
-      (latestAttempt?.practiced_difficult_words?.some((item) =>
-        descriptionContainsTerm(item, word),
-      ) ??
-        false),
-  ).length;
+  const usedTargetWords = new Set(targetWords.filter(matchesDraft));
   const draftWordCount = countMeaningfulWords(descriptionText);
   const draftReadiness = readinessHint(draftWordCount, effectiveGrade, t);
   const usedVocabCount = session
     ? session.guide.suggested_vocabulary.filter((item) =>
-        normalizedContainsTerm(normalizedDescription, item.word),
+        matchesDraft(item.word),
       ).length
     : 0;
   const liveTranscriptReady = countMeaningfulWords(liveTranscript) >= 2;
@@ -3652,7 +3636,7 @@ export function PictureDescriptionScreen({
                           </span>
                           <p className="text-xs font-extrabold uppercase tracking-wide text-primary">
                             {t("pictureDescription.targetWordsProgress", {
-                              used: usedTargetWordsCount,
+                              used: usedTargetWords.size,
                               total: targetWords.length,
                             })}
                           </p>
@@ -3660,20 +3644,7 @@ export function PictureDescriptionScreen({
                       </div>
                       <div className="mt-1.5 flex flex-wrap gap-2">
                         {targetWords.map((word) => {
-                          const used =
-                            normalizedContainsTerm(
-                              normalizedDescription,
-                              word,
-                            ) ||
-                            descriptionContainsTerm(liveTranscript, word) ||
-                            (latestAttempt?.feedback.used_target_words?.some(
-                              (item) => descriptionContainsTerm(item, word),
-                            ) ??
-                              false) ||
-                            (latestAttempt?.practiced_difficult_words?.some(
-                              (item) => descriptionContainsTerm(item, word),
-                            ) ??
-                              false);
+                          const used = usedTargetWords.has(word);
                           return (
                             <button
                               className={
@@ -3817,7 +3788,11 @@ export function PictureDescriptionScreen({
                       <button
                         className="text-xs font-bold text-muted underline hover:text-ink"
                         data-testid="picture-ephemeral-focus-dismiss"
-                        onClick={() => setEphemeralFocusCleared(true)}
+                        onClick={() => {
+                          if (playingSpeechKey?.startsWith("ephemeral:"))
+                            stopSpeechPlayback();
+                          setEphemeralFocusCleared(true);
+                        }}
                         type="button"
                       >
                         {t("hub.onboardingClose")}
@@ -3834,7 +3809,18 @@ export function PictureDescriptionScreen({
                           dir="ltr"
                           key={word}
                           lang="vi"
-                          onClick={() => speakEphemeralFocusWord(word)}
+                          disabled={
+                            !calmSound || isTranscribing || isEvaluating
+                          }
+                          aria-pressed={
+                            playingSpeechKey === `ephemeral:${word}`
+                          }
+                          onClick={() =>
+                            void speakVietnamese(word, `ephemeral:${word}`, {
+                              adaptPersona: false,
+                              ephemeralWord: true,
+                            })
+                          }
                           type="button"
                         >
                           <Volume2
@@ -3850,7 +3836,10 @@ export function PictureDescriptionScreen({
 
                 {/* Child Input Area (Mic + Realtime Text + ViRead Vietnamese TTS + Textarea) */}
                 <section className="rounded-card border border-border bg-white p-5 shadow-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    ref={recordingControlsRef}
+                    className="flex scroll-mt-24 scroll-mb-[min(68svh,34rem)] flex-wrap items-center justify-between gap-2 lg:scroll-mb-[min(36svh,20rem)]"
+                  >
                     <h2 className="text-lg font-extrabold text-ink">
                       {latestAttempt
                         ? t("pictureDescription.draftHeadingNext", {
@@ -3989,9 +3978,16 @@ export function PictureDescriptionScreen({
 
                   {isRecordingVoice ? (
                     <div className="mt-3 flex flex-col gap-2">
+                      {/* On a single-column screen the original picture is above the mic. */}
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        alt=""
+                        className="h-[min(23svh,12rem)] w-full rounded-control bg-sky/20 object-contain lg:hidden"
+                        src={session.image_url}
+                      />
                       <div
                         aria-live="polite"
-                        className="flex items-center gap-3 rounded-control border border-primary/35 bg-sky/25 px-4 py-3 shadow-sm"
+                        className="flex flex-col gap-1.5 rounded-control border border-primary/35 bg-sky/25 px-4 py-3 shadow-sm sm:flex-row sm:items-center sm:gap-3"
                       >
                         <div className="flex shrink-0 items-center gap-2">
                           {recorder.isSpeaking ? (
@@ -4031,7 +4027,7 @@ export function PictureDescriptionScreen({
                           </span>
                         </div>
                         <p
-                          className="min-w-0 flex-1 text-base font-extrabold text-ink"
+                          className="min-w-0 flex-1 wrap-anywhere text-base font-extrabold text-ink"
                           data-testid="live-voice-transcript"
                         >
                           {liveTranscript ? (
@@ -4058,6 +4054,13 @@ export function PictureDescriptionScreen({
                           )}
                         </p>
                       </div>
+
+                      {recorder.isRecording ? (
+                        <ActivityMicMeter
+                          audioLevel={recorder.audioLevel}
+                          isSpeaking={recorder.isSpeaking}
+                        />
+                      ) : null}
 
                       {effectiveSilenceRemainingMs !== null ? (
                         <div
@@ -4139,6 +4142,17 @@ export function PictureDescriptionScreen({
                     </div>
                   ) : null}
 
+                  {teachingMode === "STORY" || teachingMode === "CREATE" ? (
+                    <div className="mt-3">
+                      <StoryStarters
+                        draft={descriptionText}
+                        disabled={
+                          isRecordingVoice || isTranscribing || isEvaluating
+                        }
+                        onChange={updateWrittenStory}
+                      />
+                    </div>
+                  ) : null}
                   <label
                     className="mt-3 block"
                     htmlFor="picture-description-input"
@@ -4147,20 +4161,14 @@ export function PictureDescriptionScreen({
                       {t("pictureDescription.textareaSrLabel")}
                     </span>
                     <textarea
+                      ref={descriptionInputRef}
                       className="viread-learning-content min-h-32 w-full rounded-control border border-border bg-white p-3.5 text-base font-medium text-ink focus:border-primary focus:outline-none"
                       dir="ltr"
                       id="picture-description-input"
                       lang="vi"
                       maxLength={2000}
                       onChange={(event) => {
-                        if (isRecordingVoice || isRecordingVoiceRef.current) {
-                          abortActiveVoiceCapture({ preserveDraft: true });
-                        } else if (
-                          isAutoSubmitPending ||
-                          autoSubmitTimerRef.current !== null
-                        ) {
-                          cancelAutoSubmit();
-                        }
+                        cancelVoiceForTextEntry();
                         const nextValue = event.target.value;
                         descriptionTextRef.current = nextValue;
                         setDescriptionText(nextValue);
@@ -4259,7 +4267,8 @@ export function PictureDescriptionScreen({
                         isEvaluating ||
                         isRecordingVoice ||
                         isTranscribing ||
-                        !descriptionText.trim()
+                        !descriptionText.trim() ||
+                        endsInStoryStarter(descriptionText)
                       }
                       fullWidth={isMobile}
                       onClick={() => void handleEvaluate()}
@@ -4274,6 +4283,24 @@ export function PictureDescriptionScreen({
                     </Button>
                   </div>
                 </section>
+
+                <PictureWordGame
+                  key={session.session_id}
+                  cards={session.guide.suggested_vocabulary}
+                  draft={descriptionText}
+                  disabled={isRecordingVoice || isTranscribing || isEvaluating}
+                  onInsert={handleInsertVocabWord}
+                  onStart={() => {
+                    autopilotRunIdRef.current += 1;
+                    cancelAutoSubmit();
+                    stopSpeechPlayback();
+                  }}
+                  onListen={
+                    calmSound
+                      ? (word) => void speakVietnamese(word, `vocab:${word}`)
+                      : undefined
+                  }
+                />
 
                 {/* Optional Guiding Questions & Vocabulary (Collapsed by default so child thinks independently) */}
                 <section className="rounded-card border border-border bg-white p-5 shadow-sm">
@@ -4330,10 +4357,7 @@ export function PictureDescriptionScreen({
                         <div className="mt-2 flex flex-wrap gap-2">
                           {session.guide.suggested_vocabulary.map((item) => {
                             const active = selectedVocabWord === item.word;
-                            const used = normalizedContainsTerm(
-                              normalizedDescription,
-                              item.word,
-                            );
+                            const used = matchesDraft(item.word);
                             return (
                               <button
                                 className={
@@ -4386,10 +4410,7 @@ export function PictureDescriptionScreen({
                                 )?.hint
                               }
                             </p>
-                            {!normalizedContainsTerm(
-                              normalizedDescription,
-                              selectedVocabWord,
-                            ) ? (
+                            {!matchesDraft(selectedVocabWord) ? (
                               <Button
                                 fullWidth={false}
                                 onClick={() =>

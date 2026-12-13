@@ -28,7 +28,19 @@ import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
-import { MemorySceneCanvas } from "@/components/entertainment/memory-game/memory-scene-canvas";
+import {
+  MemorySceneCanvas,
+  MemoryWordIllustration,
+} from "@/components/entertainment/memory-game/memory-scene-canvas";
+import {
+  PictureWordGame,
+  StoryStarters,
+} from "@/components/entertainment/picture-word-game";
+import {
+  endsInStoryStarter,
+  storyWordMatcher,
+  uniqueStoryWords,
+} from "@/lib/entertainment/story-words";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
@@ -40,6 +52,10 @@ import {
 } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
+import {
+  ActivityMicMeter,
+  useMagicStageVisibility,
+} from "@/components/entertainment/magic-voice-feedback";
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
@@ -67,14 +83,15 @@ import {
 } from "@/lib/api/vocabulary-notebook-service";
 import { useWordGlossaryTranslations } from "@/messages/features/word_glossary";
 import {
+  collectActivitySpeech,
+  finishActivityRecognition,
+  transcribeActivitySpeech,
+} from "@/lib/reading/activity-dictation";
+import {
   detectBrowserWasmSttSupport,
   getBrowserWasmSttClient,
 } from "@/lib/reading/browser-wasm-stt";
-import {
-  isConfirmedSilentVoiceCapture,
-  isServerSttConfirmedUnavailable,
-  refreshVoiceHealthQuietlyAfterSttFailure,
-} from "@/lib/reading/voice-capture-guard";
+import { isConfirmedSilentVoiceCapture } from "@/lib/reading/voice-capture-guard";
 import {
   BrowserTranscriptCollector,
   type BrowserRecognitionEventLike,
@@ -83,10 +100,9 @@ import { EchoGuard } from "@/lib/reading/echo-guard";
 import {
   isInjectedTestSpeechRecognition,
   resolveLocalFirstSpeechRecognitionConstructor,
+  shouldPreferAndroidNativeStt,
 } from "@/lib/reading/local-segment-speech-recognition";
-import { isAndroidNativeSpeechAvailable } from "@/lib/reading/native-speech-bridge";
 import {
-  getVoicePolicyPreferences,
   lockSessionVoice,
   releaseSessionVoiceLock,
 } from "@/lib/reading/session-voice-lock";
@@ -94,15 +110,11 @@ import {
   fetchVoiceEngineHealth,
   getFreshVoiceEngineHealth,
   getVoiceEngineHealthForRouting,
-  isPermanentlyHostedLocalUnconfigured,
-  markHostedLocalUnconfigured,
-  recordSttEngineUsage,
 } from "@/lib/reading/voice-engine-status";
 import { adaptTextToTeacherPersona } from "@/lib/reading/voice-persona";
 import {
   awaitSttReadyBeforeListening,
   preloadReadingVoiceEngines,
-  shouldPreferWarmWasmBatchStt,
 } from "@/lib/reading/voice-preloader";
 import { cn } from "@/lib/utils/cn";
 import type {
@@ -122,30 +134,11 @@ import type {
 type GameStage =
   "SETUP" | "OBSERVE" | "RECALL" | "REVEAL" | "CREATIVE" | "SUMMARY";
 
-interface BrowserSpeechRecognitionAlternative {
-  readonly transcript: string;
-}
-
-interface BrowserSpeechRecognitionResult {
-  readonly isFinal: boolean;
-  readonly length: number;
-  readonly onsetAt?: number | null;
-  readonly [index: number]: BrowserSpeechRecognitionAlternative;
-}
-
-interface BrowserSpeechRecognitionEvent {
-  readonly resultIndex: number;
-  readonly results: {
-    readonly length: number;
-    readonly [index: number]: BrowserSpeechRecognitionResult;
-  };
-}
-
 interface BrowserSpeechRecognition {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
-  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onresult: ((event: BrowserRecognitionEventLike) => void) | null;
   onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start(): void;
@@ -258,6 +251,7 @@ export function MemoryGameScreen({
   const isMobile = useIsMobileViewport();
   const tRaw = useTranslations("games");
   const tCommon = useTranslations("common");
+  const tEntertainment = useTranslations("entertainment");
   const tGlossary = useWordGlossaryTranslations();
   const teacherPersona = useTeacherPersona();
   const t = useCallback(
@@ -298,7 +292,8 @@ export function MemoryGameScreen({
   useEffect(() => {
     speechPlayerRef.current = speechPlayer;
   }, [speechPlayer]);
-  const recorder = useSpeechRecorder();
+  const onCaptureInterrupted = useRef<() => void>(() => undefined);
+  const recorder = useSpeechRecorder(() => onCaptureInterrupted.current());
   const speechService = useMemo<SpeechService>(() => createSpeechService(), []);
   const echoGuard = useMemo(() => new EchoGuard(), []);
   const {
@@ -392,21 +387,6 @@ export function MemoryGameScreen({
     [effectiveDueFocusWords, notebookBonusWords],
   );
 
-  const speakEphemeralChallengeWord = useCallback(
-    (word: string) => {
-      if (!calmSound || !word.trim()) return;
-      speechPlayer.stop();
-      void speechPlayer
-        .play(word, {
-          ephemeral: true,
-          wordSample: true,
-          utteranceKind: "word_sample",
-        })
-        .catch(() => undefined);
-    },
-    [calmSound, speechPlayer],
-  );
-
   // Catalog & history
   const [catalog, setCatalog] = useState<MemoryThemesCatalogDTO | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -457,6 +437,7 @@ export function MemoryGameScreen({
     autoPlayRequested && autoPlayFlow,
   );
   const [autoRecallPaused, setAutoRecallPaused] = useState(false);
+  const [nativeRecallReady, setNativeRecallReady] = useState(false);
   const [recallSilenceCountdown, setRecallSilenceCountdown] = useState<{
     text: string;
     remainingMs: number;
@@ -478,6 +459,7 @@ export function MemoryGameScreen({
 
   // Stage D — Creative Story Extension
   const [creativeText, setCreativeText] = useState("");
+  const creativeInputRef = useRef<HTMLTextAreaElement>(null);
   const [creativeInputMode, setCreativeInputMode] =
     useState<MemoryInputMode>("TEXT");
 
@@ -518,8 +500,12 @@ export function MemoryGameScreen({
 
   // Anti-TTS-Self-Capture Voice Lifecycle (matching G10) + Hands-Free Autopilot
   const [isListeningVoice, setIsListeningVoice] = useState(false);
+  const [isTranscribingVoice, setIsTranscribingVoice] = useState(false);
   const [voiceTarget, setVoiceTarget] = useState<"RECALL" | "CREATIVE" | null>(
     null,
+  );
+  const recordingControlsRef = useMagicStageVisibility(
+    isListeningVoice ? voiceTarget : null,
   );
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [isSpeakingPrompt, setIsSpeakingPrompt] = useState(false);
@@ -533,6 +519,8 @@ export function MemoryGameScreen({
   const parallelRecognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const browserCollectorRef = useRef(new BrowserTranscriptCollector());
   const voiceTurnBaseDraftRef = useRef("");
+  const liveTurnRef = useRef("");
+  const openingRecorderRef = useRef(false);
   const recallInputRef = useRef<HTMLTextAreaElement | null>(null);
   const recorderActiveRef = useRef(false);
   const recorderTargetRef = useRef<"RECALL" | "CREATIVE" | null>(null);
@@ -635,6 +623,7 @@ export function MemoryGameScreen({
   }, []);
 
   const cancelAutoSubmit = useCallback(() => {
+    setNativeRecallReady(false);
     if (autoSubmitTimerRef.current !== null) {
       window.clearTimeout(autoSubmitTimerRef.current);
       autoSubmitTimerRef.current = null;
@@ -666,7 +655,10 @@ export function MemoryGameScreen({
     hadRecorderSpeechRef.current = false;
     sttAbortRef.current?.abort();
     sttAbortRef.current = null;
-    if (recorderActiveRef.current) {
+    setIsTranscribingVoice(false);
+    setVoiceNotice(null);
+    if (recorderActiveRef.current || openingRecorderRef.current) {
+      openingRecorderRef.current = false;
       recorderActiveRef.current = false;
       recorderTargetRef.current = null;
       recorderCancelRef.current();
@@ -676,6 +668,7 @@ export function MemoryGameScreen({
       micArmTimeoutRef.current = null;
     }
     clearRecallSilenceTimer();
+    setNativeRecallReady(false);
     const stopRec = (rec: BrowserSpeechRecognition | null) => {
       if (!rec) return;
       rec.onresult = null;
@@ -698,10 +691,21 @@ export function MemoryGameScreen({
     parallelRecognitionRef.current = null;
     stopRec(parallelActive);
     browserCollectorRef.current.reset();
+    liveTurnRef.current = "";
     isListeningVoiceRef.current = false;
     setIsListeningVoice(false);
     setVoiceTarget(null);
   }, [clearRecallSilenceTimer, clearSilenceStopTimer]);
+
+  useEffect(() => {
+    onCaptureInterrupted.current = () => {
+      if (!mountedRef.current) return;
+      cancelAutoSubmit();
+      stopMicCapture();
+      setRecallSilenceCountdown(null);
+      setVoiceNotice(t("memoryGame.voiceDisconnected"));
+    };
+  }, [cancelAutoSubmit, stopMicCapture, t]);
 
   const stopAllTts = useCallback(() => {
     ttsRunTokenRef.current += 1;
@@ -731,10 +735,23 @@ export function MemoryGameScreen({
     });
   }, [stopAllTts]);
 
+  function cancelVoiceForTextEntry() {
+    // A prompt's completion callback must not re-arm the mic over typed text.
+    autopilotPhaseRef.current += 1;
+    clearAutopilotPhaseTimer();
+    cancelAutoSubmit();
+    stopMicCapture();
+    if (isSpeakingPromptRef.current) stopAllTts();
+  }
+
   const speakVietnamesePrompt = useCallback(
     (
       text: string,
-      options?: { wordSample?: boolean; onFinished?: () => void },
+      options?: {
+        wordSample?: boolean;
+        ephemeral?: boolean;
+        onFinished?: () => void;
+      },
     ) => {
       if (!calmSoundRef.current) return false;
       const adapted = options?.wordSample
@@ -744,6 +761,7 @@ export function MemoryGameScreen({
       // Anti-self-capture invariant: ALWAYS abort active mic BEFORE speaking TTS!
       cancelAutoSubmit();
       stopMicCapture();
+      setVoiceNotice(null);
       stopAllTts();
       const runToken = ttsRunTokenRef.current;
       const generation = ++ttsGenerationRef.current;
@@ -772,7 +790,13 @@ export function MemoryGameScreen({
         .play(
           adapted,
           options?.wordSample
-            ? { wordSample: true }
+            ? {
+                wordSample: true,
+                utteranceKind: "word_sample",
+                ...(options.ephemeral
+                  ? { ephemeral: true, speedScale: 0.9 }
+                  : {}),
+              }
             : {
                 coaching: true,
                 utteranceKind: "game_prompt",
@@ -800,9 +824,15 @@ export function MemoryGameScreen({
   );
 
   const stopRecorderAndTranscribe = useCallback(
-    async (options?: { fromAutopilot?: boolean }) => {
-      if (!recorderActiveRef.current) return;
+    async (options?: {
+      fromAutopilot?: boolean;
+      submitWhenReady?: boolean;
+    }) => {
+      const external = recognitionRef.current;
+      if (!recorderActiveRef.current && !external) return;
+      recognitionRef.current = null;
       clearSilenceStopTimer();
+      clearRecallSilenceTimer();
       hadRecorderSpeechRef.current = false;
       const target = recorderTargetRef.current ?? "RECALL";
       recorderActiveRef.current = false;
@@ -811,38 +841,30 @@ export function MemoryGameScreen({
       setIsListeningVoice(false);
       setVoiceTarget(null);
 
-      const parallelRec = parallelRecognitionRef.current;
+      const recognizer = external ?? parallelRecognitionRef.current;
       parallelRecognitionRef.current = null;
-      if (parallelRec) {
-        parallelRec.onresult = null;
-        parallelRec.onerror = null;
-        parallelRec.onend = null;
-        try {
-          parallelRec.stop();
-        } catch {
-          try {
-            parallelRec.abort();
-          } catch {
-            // Ignore parallel speech stop errors.
-          }
-        }
-      }
-      const parallelTranscript = browserCollectorRef.current
-        .getTranscript()
-        .normalize("NFC")
-        .trim();
-      browserCollectorRef.current.reset();
-
+      const priorDraft = voiceTurnBaseDraftRef.current;
       sttAbortRef.current?.abort();
       const controller = new AbortController();
       sttAbortRef.current = controller;
+      setIsTranscribingVoice(true);
+      setVoiceNotice(null);
 
       try {
-        const audioBlob = await recorder.stop();
-        if (controller.signal.aborted || !audioBlob || audioBlob.size === 0) {
-          return;
-        }
-        const captureQuality = recorder.getQuality?.();
+        const [audioBlob] = await Promise.all([
+          external ? null : recorder.stop().catch(() => null),
+          finishActivityRecognition(
+            recognizer,
+            controller.signal,
+            external ? 2200 : 400,
+          ),
+        ]);
+        if (controller.signal.aborted) return;
+        const finalText = browserCollectorRef.current.getTranscript();
+        const parallelTranscript = liveTurnRef.current || finalText;
+        browserCollectorRef.current.reset();
+        liveTurnRef.current = "";
+        const captureQuality = external ? undefined : recorder.getQuality?.();
         if (
           isConfirmedSilentVoiceCapture(captureQuality) &&
           !parallelTranscript
@@ -873,101 +895,18 @@ export function MemoryGameScreen({
               .filter(Boolean)
               .slice(0, 18)
           : combinedFocusWords;
-        const routingHealth =
-          getVoiceEngineHealthForRouting() ?? getFreshVoiceEngineHealth();
-        const policy = getVoicePolicyPreferences();
-        const cloudSttAllowed =
-          policy.providerMode === "local_with_google_fallback" &&
-          policy.allowGoogleSttFallback;
-        const localSttDown =
-          isPermanentlyHostedLocalUnconfigured(routingHealth) ||
-          (routingHealth !== null &&
-            (!routingHealth.local.available || !routingHealth.local.stt_ready));
-        const wasmSupported = detectBrowserWasmSttSupport().supported;
-        const serverSttUnavailable =
-          isPermanentlyHostedLocalUnconfigured(routingHealth) ||
-          isServerSttConfirmedUnavailable(routingHealth) ||
-          (wasmSupported && shouldPreferWarmWasmBatchStt()) ||
-          (localSttDown && !cloudSttAllowed) ||
-          (policy.providerMode === "local_only" &&
-            routingHealth !== null &&
-            (!routingHealth.local.available || !routingHealth.local.stt_ready));
-        let transcript = "";
-        if (serverSttUnavailable && parallelTranscript) {
-          transcript = parallelTranscript;
-        } else if (serverSttUnavailable && wasmSupported) {
-          try {
-            const wasmRes = await getBrowserWasmSttClient().transcribeBlob(
-              audioBlob,
-              { timeoutMs: 12_000 },
-            );
-            if (controller.signal.aborted) return;
-            transcript = wasmRes.text.normalize("NFC").trim();
-            if (transcript) {
-              recordSttEngineUsage({
-                provider: "wasm",
-                fallbackUsed:
-                  !isPermanentlyHostedLocalUnconfigured(routingHealth),
-                fallbackReason: isPermanentlyHostedLocalUnconfigured(
-                  routingHealth,
-                )
-                  ? null
-                  : "LOCAL_STT_UNAVAILABLE",
-              });
-            }
-          } catch {
-            if (controller.signal.aborted) return;
-          }
-          if (!transcript && parallelTranscript) {
-            transcript = parallelTranscript;
-          }
-        } else if (!serverSttUnavailable) {
-          try {
-            const sttRes = await speechService.transcribe(audioBlob, {
-              languageCode: "vi",
-              keyterms,
+        const { text: transcript, needsReview } =
+          await transcribeActivitySpeech(
+            isConfirmedSilentVoiceCapture(captureQuality) ? null : audioBlob,
+            {
+              service: speechService,
               signal: controller.signal,
-            });
-            if (controller.signal.aborted) return;
-            transcript = sttRes.text?.trim() ?? "";
-          } catch (sttError: unknown) {
-            if (controller.signal.aborted) return;
-            const errMsg =
-              typeof sttError === "object" && sttError !== null
-                ? `${String((sttError as { code?: unknown }).code ?? "")} ${String((sttError as { providerCode?: unknown }).providerCode ?? "")} ${sttError instanceof Error ? sttError.message : ""}`
-                : "";
-            if (errMsg.includes("LOCAL_VOICE_UNCONFIGURED")) {
-              markHostedLocalUnconfigured();
-            }
-            if (isServiceError(sttError) && sttError.status === 503) {
-              refreshVoiceHealthQuietlyAfterSttFailure();
-            }
-          }
-          if (!transcript && parallelTranscript) {
-            transcript = parallelTranscript;
-          } else if (!transcript && wasmSupported) {
-            try {
-              const wasmRes = await getBrowserWasmSttClient().transcribeBlob(
-                audioBlob,
-                { timeoutMs: 12_000 },
-              );
-              if (controller.signal.aborted) return;
-              transcript = wasmRes.text.normalize("NFC").trim();
-              if (transcript) {
-                recordSttEngineUsage({
-                  provider: "wasm",
-                  fallbackUsed: true,
-                  fallbackReason: "LOCAL_STT_UNAVAILABLE",
-                });
-              }
-            } catch {
-              if (controller.signal.aborted) return;
-            }
-          }
-        }
-        if (!transcript && parallelTranscript) {
-          transcript = parallelTranscript;
-        }
+              liveText: parallelTranscript,
+              finalText,
+              keyterms,
+            },
+          );
+        if (controller.signal.aborted) return;
         if (!transcript) {
           if (!options?.fromAutopilot) {
             setVoiceNotice(
@@ -981,7 +920,6 @@ export function MemoryGameScreen({
           return;
         }
         setVoiceNotice(null);
-        const priorDraft = voiceTurnBaseDraftRef.current;
         const combinedText = priorDraft
           ? `${priorDraft} ${transcript}`
           : transcript;
@@ -991,8 +929,24 @@ export function MemoryGameScreen({
           setRecallText(combinedText);
           setRecallInputMode("VOICE");
         } else {
+          creativeTextRef.current = combinedText;
           setCreativeText(combinedText);
           setCreativeInputMode("VOICE");
+        }
+        if (needsReview) {
+          cancelAutoSubmit();
+          setVoiceNotice(tCommon("aiProgress.reviewDictation"));
+          return;
+        }
+        if (options?.submitWhenReady) {
+          sttAbortRef.current = null;
+          setIsTranscribingVoice(false);
+          const submit =
+            target === "RECALL"
+              ? handleSubmitRecallRef
+              : handleSubmitCreativeRef;
+          void submit.current(combinedText, "VOICE");
+          return;
         }
         if (
           options?.fromAutopilot &&
@@ -1023,17 +977,20 @@ export function MemoryGameScreen({
       } finally {
         if (sttAbortRef.current === controller) {
           sttAbortRef.current = null;
+          setIsTranscribingVoice(false);
         }
       }
     },
     [
       cancelAutoSubmit,
+      clearRecallSilenceTimer,
       clearSilenceStopTimer,
       combinedFocusWords,
       recorder,
       session,
       speechService,
       t,
+      tCommon,
     ],
   );
 
@@ -1043,13 +1000,14 @@ export function MemoryGameScreen({
       clearSilenceStopTimer();
       if (isListeningVoiceRef.current) {
         if (options?.fromAutopilot) return;
-        if (recorderActiveRef.current) {
-          void stopRecorderAndTranscribe({ fromAutopilot: false });
-        } else {
-          stopMicCapture();
-        }
+        void stopRecorderAndTranscribe({ fromAutopilot: false });
         return;
       }
+      if (openingRecorderRef.current) return;
+      // A new take owns its draft. Results from a prior take must never overwrite it.
+      sttAbortRef.current?.abort();
+      sttAbortRef.current = null;
+      liveTurnRef.current = "";
 
       if (!options?.fromAutopilot) {
         autopilotPhaseRef.current += 1;
@@ -1095,126 +1053,43 @@ export function MemoryGameScreen({
         }
         setActionError(null);
 
-        if (TestSpeechRecognition) {
-          setVoiceNotice(t("memoryGame.voiceListening"));
-          try {
-            const recognition = new TestSpeechRecognition();
-            recognition.lang = "vi-VN";
-            recognition.continuous = true;
-            recognition.interimResults = true;
-            recognition.onresult = (event) => {
-              if (
-                !mountedRef.current ||
-                micGenerationRef.current !== captureGen ||
-                isSpeakingPromptRef.current
-              ) {
-                return;
-              }
-              const pieces: string[] = [];
-              for (let i = 0; i < event.results.length; i += 1) {
-                const item = event.results[i];
-                const part = item?.[0]?.transcript?.trim();
-                if (!part) continue;
-                if (item.isFinal) {
-                  const onsetAt =
-                    typeof item.onsetAt === "number" &&
-                    Number.isFinite(item.onsetAt)
-                      ? item.onsetAt
-                      : null;
-                  if (
-                    !echoGuard.evaluate({
-                      text: part,
-                      receivedAt: performance.now(),
-                      onsetAt,
-                    }).accept
-                  ) {
-                    continue;
-                  }
-                }
-                pieces.push(part);
-              }
-              const transcript = pieces.join(" ").trim();
-              if (!transcript) return;
-              if (target === "RECALL") {
-                recallTextRef.current = transcript;
-                recallInputModeRef.current = "VOICE";
-                setRecallText(transcript);
-                setRecallInputMode("VOICE");
-              } else {
-                setCreativeText(transcript);
-                setCreativeInputMode("VOICE");
-              }
-              // For RECALL during V4.1 autopilot session, the 2.5s Stage C countdown effect
-              // (`memory-recall-auto-submit-bar`) handles silence auto-submit directly.
-              const handledByV41RecallBar =
-                target === "RECALL" && autopilotSessionActiveRef.current;
-              if (
-                !handledByV41RecallBar &&
-                getEntertainmentPreferences().autopilotEnabled
-              ) {
-                clearSilenceStopTimer();
-                const silenceMs =
-                  (session?.child_grade ?? child?.grade ?? 2) <= 2
-                    ? 2600
-                    : 2000;
-                silenceStopTimerRef.current = window.setTimeout(() => {
-                  silenceStopTimerRef.current = null;
-                  stopMicCapture();
-                  const words = transcript.trim().match(/\p{L}+/gu) ?? [];
-                  if (
-                    words.length >= 2 &&
-                    getEntertainmentPreferences().autopilotEnabled
-                  ) {
-                    cancelAutoSubmit();
-                    setAutoSubmitStage(target);
-                    autoSubmitTimerRef.current = window.setTimeout(() => {
-                      autoSubmitTimerRef.current = null;
-                      setAutoSubmitStage(null);
-                      if (target === "RECALL") {
-                        void handleSubmitRecallRef.current(transcript, "VOICE");
-                      } else {
-                        void handleSubmitCreativeRef.current(
-                          transcript,
-                          "VOICE",
-                        );
-                      }
-                    }, 1500);
-                  }
-                }, silenceMs);
-              }
-            };
-            recognition.onerror = () => {
-              clearSilenceStopTimer();
-              setVoiceNotice(
-                options?.fromAutopilot
-                  ? t("memoryGame.autoRecallFallbackNotice")
-                  : t("memoryGame.voiceDisconnected"),
-              );
-              stopMicCapture();
-            };
-            recognition.onend = () => {
-              if (recognitionRef.current === recognition) {
-                recognitionRef.current = null;
-                isListeningVoiceRef.current = false;
-                setIsListeningVoice(false);
-                setVoiceTarget(null);
-              }
-            };
-            recognitionRef.current = recognition;
-            isListeningVoiceRef.current = true;
-            setIsListeningVoice(true);
-            setVoiceTarget(target);
-            recognition.start();
-          } catch {
-            setVoiceNotice(
-              options?.fromAutopilot
-                ? t("memoryGame.autoRecallFallbackNotice")
-                : t("memoryGame.voiceUnavailable"),
-            );
-            stopMicCapture();
+        const updateLiveDraft = (event: BrowserRecognitionEventLike) => {
+          if (
+            !mountedRef.current ||
+            micGenerationRef.current !== captureGen ||
+            isSpeakingPromptRef.current ||
+            (!isListeningVoiceRef.current && !sttAbortRef.current)
+          )
+            return;
+          const spoken = collectActivitySpeech(
+            browserCollectorRef.current,
+            event,
+            (text, onsetAt) =>
+              echoGuard.evaluate({
+                text,
+                onsetAt,
+                receivedAt: performance.now(),
+              }).accept,
+          );
+          const replacedInterim = !!liveTurnRef.current;
+          liveTurnRef.current = spoken;
+          if (!spoken && !replacedInterim) return;
+          if (spoken) hadRecorderSpeechRef.current = true;
+          // A rejected final also retracts its interim preview.
+          const combined = [voiceTurnBaseDraftRef.current, spoken]
+            .filter(Boolean)
+            .join(" ");
+          if (target === "RECALL") {
+            recallTextRef.current = combined;
+            recallInputModeRef.current = "VOICE";
+            setRecallText(combined);
+            setRecallInputMode("VOICE");
+          } else {
+            creativeTextRef.current = combined;
+            setCreativeText(combined);
+            setCreativeInputMode("VOICE");
           }
-          return;
-        }
+        };
 
         const memoryKeyterms = session
           ? Array.from(
@@ -1232,10 +1107,10 @@ export function MemoryGameScreen({
               .slice(0, 18)
           : combinedFocusWords;
 
-        const preferAndroidNative = isAndroidNativeSpeechAvailable();
-        if (preferAndroidNative) {
-          const AndroidCtor =
-            typeof window !== "undefined"
+        if (TestSpeechRecognition || shouldPreferAndroidNativeStt()) {
+          const NativeCtor =
+            TestSpeechRecognition ??
+            (typeof window !== "undefined"
               ? (resolveLocalFirstSpeechRecognitionConstructor(
                   window as unknown as Parameters<
                     typeof resolveLocalFirstSpeechRecognitionConstructor
@@ -1246,73 +1121,72 @@ export function MemoryGameScreen({
                     keyterms: memoryKeyterms,
                   }),
                 ) as SpeechRecognitionCtor | undefined)
-              : undefined;
-          if (AndroidCtor) {
+              : undefined);
+          if (NativeCtor) {
             setVoiceNotice(t("memoryGame.voiceListening"));
             try {
-              const recognition = new AndroidCtor();
+              const recognition = new NativeCtor();
               recognition.lang = "vi-VN";
               recognition.continuous = true;
               recognition.interimResults = true;
               recognition.onresult = (event) => {
+                updateLiveDraft(event);
                 if (
-                  !mountedRef.current ||
-                  micGenerationRef.current !== captureGen ||
-                  isSpeakingPromptRef.current
-                ) {
+                  recognitionRef.current !== recognition ||
+                  !liveTurnRef.current ||
+                  !getEntertainmentPreferences().autopilotEnabled ||
+                  (target === "RECALL" && autopilotSessionActiveRef.current)
+                )
                   return;
-                }
-                const pieces: string[] = [];
-                for (let i = 0; i < event.results.length; i += 1) {
-                  const item = event.results[i];
-                  const part = item?.[0]?.transcript?.trim();
-                  if (!part) continue;
-                  if (item.isFinal) {
-                    const onsetAt =
-                      typeof item.onsetAt === "number" &&
-                      Number.isFinite(item.onsetAt)
-                        ? item.onsetAt
-                        : null;
-                    if (
-                      !echoGuard.evaluate({
-                        text: part,
-                        receivedAt: performance.now(),
-                        onsetAt,
-                      }).accept
-                    ) {
-                      continue;
-                    }
-                  }
-                  pieces.push(part);
-                }
-                const transcript = pieces.join(" ").trim();
-                if (!transcript) return;
-                const combined = voiceTurnBaseDraftRef.current
-                  ? `${voiceTurnBaseDraftRef.current} ${transcript}`
-                  : transcript;
-                if (target === "RECALL") {
-                  recallTextRef.current = combined;
-                  recallInputModeRef.current = "VOICE";
-                  setRecallText(combined);
-                  setRecallInputMode("VOICE");
-                } else {
-                  setCreativeText(combined);
-                  setCreativeInputMode("VOICE");
-                }
+                clearSilenceStopTimer();
+                const pause =
+                  (session?.child_grade ?? child?.grade ?? 2) <= 2
+                    ? 2600
+                    : 2000;
+                silenceStopTimerRef.current = window.setTimeout(() => {
+                  if (recognitionRef.current === recognition)
+                    void stopRecorderAndTranscribe({ fromAutopilot: true });
+                }, pause);
               };
               recognition.onerror = () => {
+                if (recognitionRef.current !== recognition) return;
                 clearSilenceStopTimer();
                 stopMicCapture();
+                setVoiceNotice(t("memoryGame.voiceDisconnected"));
               };
               recognition.onend = () => {
-                if (recognitionRef.current === recognition) {
-                  recognitionRef.current = null;
-                  isListeningVoiceRef.current = false;
-                  setIsListeningVoice(false);
-                  setVoiceTarget(null);
-                }
+                if (recognitionRef.current !== recognition) return;
+                recognitionRef.current = null;
+                recorderTargetRef.current = null;
+                clearSilenceStopTimer();
+                const preview = liveTurnRef.current;
+                // Some native engines end as soon as the final phrase arrives.
+                // Keep the existing countdown but never auto-send a preview.
+                const keepCountdown =
+                  target === "RECALL" &&
+                  autopilotSessionActiveRef.current &&
+                  autoPlayFlowRef.current &&
+                  countMeaningfulWords(preview) >= 2 &&
+                  preview === browserCollectorRef.current.getTranscript();
+                if (!keepCountdown) clearRecallSilenceTimer();
+                setNativeRecallReady(keepCountdown);
+                isListeningVoiceRef.current = false;
+                setIsListeningVoice(false);
+                setVoiceTarget(null);
+                setVoiceNotice(
+                  !preview
+                    ? t(
+                        "memoryGame.quietVoicePrompt",
+                        undefined,
+                        "Cô chưa nghe rõ tiếng bé nói. Bé hãy đưa micro gần hơn hoặc gõ chữ nhé!",
+                      )
+                    : preview !== browserCollectorRef.current.getTranscript()
+                      ? tCommon("aiProgress.reviewDictation")
+                      : null,
+                );
               };
               recognitionRef.current = recognition;
+              recorderTargetRef.current = target;
               isListeningVoiceRef.current = true;
               setIsListeningVoice(true);
               setVoiceTarget(target);
@@ -1320,6 +1194,7 @@ export function MemoryGameScreen({
               return;
             } catch {
               stopMicCapture();
+              setVoiceNotice(t("memoryGame.voiceUnavailable"));
               return;
             }
           }
@@ -1338,14 +1213,14 @@ export function MemoryGameScreen({
         }
 
         hadRecorderSpeechRef.current = false;
+        openingRecorderRef.current = true;
+        setVoiceNotice(tEntertainment("karaoke.stage.micArmingStatus"));
         void recorder
-          .start()
+          .start({ mode: "child-passage", retainStream: false })
           .then(() => {
-            if (
-              !mountedRef.current ||
-              micGenerationRef.current !== captureGen ||
-              isSpeakingPromptRef.current
-            ) {
+            if (micGenerationRef.current !== captureGen) return;
+            openingRecorderRef.current = false;
+            if (!mountedRef.current || isSpeakingPromptRef.current) {
               recorderCancelRef.current();
               return;
             }
@@ -1357,13 +1232,7 @@ export function MemoryGameScreen({
             setVoiceNotice(t("memoryGame.voiceListening"));
 
             const sharedTrack = recorder.getStream?.()?.getAudioTracks()?.[0];
-            const allowWebParallel =
-              typeof window !== "undefined" &&
-              (Boolean(sharedTrack) ||
-                (process.env.NODE_ENV !== "test" &&
-                  typeof navigator !== "undefined" &&
-                  typeof navigator.mediaDevices?.getUserMedia === "function"));
-            const WebLocalCtor = allowWebParallel
+            const WebLocalCtor = sharedTrack
               ? (resolveLocalFirstSpeechRecognitionConstructor(
                   window as unknown as Parameters<
                     typeof resolveLocalFirstSpeechRecognitionConstructor
@@ -1382,68 +1251,7 @@ export function MemoryGameScreen({
                 localRec.lang = "vi-VN";
                 localRec.continuous = true;
                 localRec.interimResults = true;
-                localRec.onresult = (event) => {
-                  if (
-                    !mountedRef.current ||
-                    micGenerationRef.current !== captureGen ||
-                    !recorderActiveRef.current ||
-                    isSpeakingPromptRef.current
-                  ) {
-                    return;
-                  }
-                  browserCollectorRef.current.addResults(
-                    event as unknown as BrowserRecognitionEventLike,
-                    (chunk) =>
-                      echoGuard.evaluate({
-                        text: chunk,
-                        receivedAt: performance.now(),
-                      }).accept,
-                  );
-                  let latestInterim = "";
-                  for (
-                    let idx = event.resultIndex;
-                    idx < event.results.length;
-                    idx += 1
-                  ) {
-                    const item = event.results[idx];
-                    if (!item || item.isFinal) continue;
-                    const chunk = item[0]?.transcript?.trim() ?? "";
-                    if (!chunk) continue;
-                    const onsetAt =
-                      typeof item.onsetAt === "number" &&
-                      Number.isFinite(item.onsetAt)
-                        ? item.onsetAt
-                        : null;
-                    if (
-                      echoGuard.evaluate({
-                        text: chunk,
-                        receivedAt: performance.now(),
-                        onsetAt,
-                      }).accept
-                    ) {
-                      latestInterim = chunk;
-                    }
-                  }
-                  const collected = browserCollectorRef.current.getTranscript();
-                  const spokenTurn = [collected, latestInterim]
-                    .filter(Boolean)
-                    .join(" ")
-                    .trim();
-                  if (!spokenTurn) return;
-                  hadRecorderSpeechRef.current = true;
-                  const combined = voiceTurnBaseDraftRef.current
-                    ? `${voiceTurnBaseDraftRef.current} ${spokenTurn}`
-                    : spokenTurn;
-                  if (target === "RECALL") {
-                    recallTextRef.current = combined;
-                    recallInputModeRef.current = "VOICE";
-                    setRecallText(combined);
-                    setRecallInputMode("VOICE");
-                  } else {
-                    setCreativeText(combined);
-                    setCreativeInputMode("VOICE");
-                  }
-                };
+                localRec.onresult = updateLiveDraft;
                 localRec.onerror = () => undefined;
                 localRec.onend = () => {
                   if (parallelRecognitionRef.current === localRec) {
@@ -1458,6 +1266,9 @@ export function MemoryGameScreen({
             }
           })
           .catch(() => {
+            if (!mountedRef.current || micGenerationRef.current !== captureGen)
+              return;
+            openingRecorderRef.current = false;
             recorderActiveRef.current = false;
             recorderTargetRef.current = null;
             isListeningVoiceRef.current = false;
@@ -1478,7 +1289,7 @@ export function MemoryGameScreen({
           freshHealth?.local.available && freshHealth.local.stt_ready,
         );
         const needsWasmWarmup =
-          !isAndroidNativeSpeechAvailable() &&
+          !shouldPreferAndroidNativeStt() &&
           !isInjectedTestSpeechRecognition(rawCtor) &&
           !localSttReady &&
           detectBrowserWasmSttSupport().supported &&
@@ -1506,6 +1317,7 @@ export function MemoryGameScreen({
       cancelAutoSubmit,
       child?.grade,
       clearAutopilotPhaseTimer,
+      clearRecallSilenceTimer,
       clearSilenceStopTimer,
       combinedFocusWords,
       echoGuard,
@@ -1517,6 +1329,8 @@ export function MemoryGameScreen({
       stopMicCapture,
       stopRecorderAndTranscribe,
       t,
+      tCommon,
+      tEntertainment,
     ],
   );
 
@@ -1534,7 +1348,8 @@ export function MemoryGameScreen({
     if (!hadRecorderSpeechRef.current) {
       return;
     }
-    const silenceMs = 700;
+    const silenceMs =
+      (session?.child_grade ?? child?.grade ?? 2) <= 2 ? 1700 : 1300;
     clearSilenceStopTimer();
     silenceStopTimerRef.current = window.setTimeout(() => {
       silenceStopTimerRef.current = null;
@@ -1576,11 +1391,13 @@ export function MemoryGameScreen({
     };
     document.addEventListener("visibilitychange", handleVisibility);
     document.addEventListener("viread:android-background", handleAndroidBg);
+    window.addEventListener("pagehide", handleBackground);
     return () => {
       mountedRef.current = false;
       autopilotPhaseRef.current += 1;
       clearAutopilotPhaseTimer();
       document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", handleBackground);
       document.removeEventListener(
         "viread:android-background",
         handleAndroidBg,
@@ -1842,7 +1659,13 @@ export function MemoryGameScreen({
   const handleSubmitRecall = useCallback(
     async (textOverride?: string, modeOverride?: MemoryInputMode) => {
       cancelAutoSubmit();
-      if (!session || isSubmittingRef.current) return;
+      if (!session || isSubmittingRef.current || sttAbortRef.current) return;
+      // Native recognition can finalize multiple phrases in a single take.
+      // Flush the tail even if the currently visible phrase is already final.
+      if (isListeningVoiceRef.current) {
+        await stopRecorderAndTranscribe({ submitWhenReady: true });
+        return;
+      }
       const trimmed = (
         textOverride !== undefined ? textOverride : recallTextRef.current
       ).trim();
@@ -1926,6 +1749,7 @@ export function MemoryGameScreen({
       speakVietnamesePrompt,
       stopAllTts,
       stopMicCapture,
+      stopRecorderAndTranscribe,
       t,
       teacherPersona.gender,
     ],
@@ -1936,10 +1760,14 @@ export function MemoryGameScreen({
     overrideMode?: MemoryInputMode,
   ) => {
     cancelAutoSubmit();
-    if (!session || isSubmittingRef.current) return;
+    if (!session || isSubmittingRef.current || sttAbortRef.current) return;
+    if (isListeningVoiceRef.current) {
+      await stopRecorderAndTranscribe({ submitWhenReady: true });
+      return;
+    }
     const trimmed = (overrideText ?? creativeText).trim();
     const effectiveMode = overrideMode ?? creativeInputMode;
-    if (!trimmed) {
+    if (!trimmed || endsInStoryStarter(trimmed)) {
       setActionError(t("memoryGame.creativeEmptyError"));
       return;
     }
@@ -2142,20 +1970,17 @@ export function MemoryGameScreen({
     t,
   ]);
 
-  // Stage C 2.5s Silence Auto-Submit while recording voice recall
+  // Keep one deadline per draft, even if the platform closes its own mic.
+  const recallSilenceEligible =
+    stage === "RECALL" &&
+    ((isListeningVoice && voiceTarget === "RECALL") || nativeRecallReady) &&
+    autoPlayFlow &&
+    !autoRecallPaused &&
+    !isSubmitting &&
+    countMeaningfulWords(recallText) >= 2;
   useEffect(() => {
     clearRecallSilenceTimer();
-    if (
-      stage !== "RECALL" ||
-      !isListeningVoice ||
-      voiceTarget !== "RECALL" ||
-      !autoPlayFlow ||
-      autoRecallPaused ||
-      isSubmitting ||
-      countMeaningfulWords(recallText) < 2
-    ) {
-      return;
-    }
+    if (!recallSilenceEligible) return;
 
     const snapshot = recallText;
     const deadline = Date.now() + RECALL_SILENCE_AUTO_SUBMIT_MS;
@@ -2163,7 +1988,7 @@ export function MemoryGameScreen({
       if (
         !mountedRef.current ||
         stageRef.current !== "RECALL" ||
-        !isListeningVoiceRef.current ||
+        recallTextRef.current !== snapshot ||
         (typeof document !== "undefined" && document.hidden)
       ) {
         clearRecallSilenceTimer();
@@ -2184,16 +2009,7 @@ export function MemoryGameScreen({
         recallSilenceTimerRef.current = null;
       }
     };
-  }, [
-    autoPlayFlow,
-    autoRecallPaused,
-    clearRecallSilenceTimer,
-    isListeningVoice,
-    isSubmitting,
-    recallText,
-    stage,
-    voiceTarget,
-  ]);
+  }, [clearRecallSilenceTimer, recallSilenceEligible, recallText]);
 
   // Stage E Autopilot: speak celebration + practiced misread words on entering REVEAL
   useEffect(() => {
@@ -2353,15 +2169,20 @@ export function MemoryGameScreen({
   );
   const activeStepEntry = memorySteps[activeStepIndex] ?? memorySteps[0];
 
+  const creativePracticeWords = ephemeralCreativeCleared
+    ? []
+    : uniqueStoryWords(effectiveDueFocusWords);
+  const matchesCreativeDraft = storyWordMatcher(creativeText);
   const creativeMagicWords = session
-    ? Array.from(
-        new Set([
+    ? uniqueStoryWords(
+        [
           ...(session.scene_spec.creative_focus_words ?? []),
           ...session.scene_spec.matched_focus_words,
           ...notebookBonusWords,
-        ]),
+        ],
+        creativePracticeWords,
       )
-    : notebookBonusWords;
+    : [];
 
   return (
     <section
@@ -3335,7 +3156,10 @@ export function MemoryGameScreen({
 
           {/* Voice or Text Recall Input */}
           <div className="flex flex-col gap-3 rounded-card border border-border bg-white p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              ref={recordingControlsRef}
+              className="flex scroll-mt-24 scroll-mb-[min(55svh,24rem)] flex-wrap items-center justify-between gap-2"
+            >
               <label
                 className="text-lg font-extrabold text-ink"
                 htmlFor="memory-recall-input"
@@ -3344,6 +3168,7 @@ export function MemoryGameScreen({
               </label>
               <Button
                 data-testid="recall-voice-btn"
+                disabled={isTranscribingVoice}
                 fullWidth={false}
                 onClick={() => startVoiceCapture("RECALL")}
                 size="compact"
@@ -3392,24 +3217,26 @@ export function MemoryGameScreen({
               </div>
             ) : null}
 
-            {voiceNotice ? (
+            {isListeningVoice && recorder.isRecording ? (
+              <ActivityMicMeter
+                audioLevel={recorder.audioLevel}
+                isSpeaking={recorder.isSpeaking}
+              />
+            ) : null}
+
+            {voiceNotice || isTranscribingVoice ? (
               <p
                 className="text-sm font-semibold text-primary"
                 data-testid="memory-voice-notice"
+                role="status"
               >
-                {voiceNotice}
+                {isTranscribingVoice
+                  ? tCommon("aiProgress.transcribing")
+                  : voiceNotice}
               </p>
             ) : null}
 
             {(() => {
-              const recallSilenceEligible =
-                stage === "RECALL" &&
-                isListeningVoice &&
-                voiceTarget === "RECALL" &&
-                autoPlayFlow &&
-                !autoRecallPaused &&
-                !isSubmitting &&
-                countMeaningfulWords(recallText) >= 2;
               if (!recallSilenceEligible) return null;
               const remainingMs =
                 recallSilenceCountdown?.text === recallText
@@ -3481,8 +3308,7 @@ export function MemoryGameScreen({
               onChange={(e) => {
                 recallTextRef.current = e.target.value;
                 recallInputModeRef.current = "TEXT";
-                stopMicCapture();
-                cancelAutoSubmit();
+                cancelVoiceForTextEntry();
                 setRecallText(e.target.value);
                 setRecallInputMode("TEXT");
               }}
@@ -3494,6 +3320,7 @@ export function MemoryGameScreen({
             <div className="flex flex-wrap justify-end gap-3">
               <Button
                 data-testid="submit-recall-btn"
+                disabled={isTranscribingVoice}
                 fullWidth={false}
                 isLoading={isSubmitting}
                 onClick={() => void handleSubmitRecall()}
@@ -3677,6 +3504,34 @@ export function MemoryGameScreen({
             </div>
           ) : null}
 
+          <PictureWordGame
+            key={session.id}
+            cards={session.scene_spec.objects.map((object) => ({
+              word: object.name_vi,
+              hint: object.category_vi,
+              priority: missedObjectIds.has(object.id),
+              illustration: <MemoryWordIllustration object={object} />,
+            }))}
+            onStart={() => {
+              cancelRevealAutopilot();
+              stopAllTts();
+              setFocusedObjectId(null);
+            }}
+            onMatch={(word) =>
+              setFocusedObjectId(
+                session.scene_spec.objects.find(
+                  (object) => object.name_vi === word,
+                )?.id ?? null,
+              )
+            }
+            onListen={
+              calmSound
+                ? (word) => {
+                    speakVietnamesePrompt(word, { wordSample: true });
+                  }
+                : undefined
+            }
+          />
           <MemorySceneCanvas
             focusedObjectId={focusedObjectId}
             matchedObjectIds={matchedObjectIds}
@@ -3853,7 +3708,10 @@ export function MemoryGameScreen({
           />
 
           <div className="flex flex-col gap-3 rounded-card border border-border bg-white p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              ref={recordingControlsRef}
+              className="flex scroll-mt-24 scroll-mb-[min(55svh,24rem)] flex-wrap items-center justify-between gap-2"
+            >
               <label
                 className="text-lg font-extrabold text-ink"
                 htmlFor="memory-creative-input"
@@ -3862,6 +3720,7 @@ export function MemoryGameScreen({
               </label>
               <Button
                 data-testid="creative-voice-btn"
+                disabled={isTranscribingVoice}
                 fullWidth={false}
                 onClick={() => startVoiceCapture("CREATIVE")}
                 size="compact"
@@ -3885,7 +3744,14 @@ export function MemoryGameScreen({
               </Button>
             </div>
 
-            {effectiveDueFocusWords.length > 0 && !ephemeralCreativeCleared ? (
+            {isListeningVoice && recorder.isRecording ? (
+              <ActivityMicMeter
+                audioLevel={recorder.audioLevel}
+                isSpeaking={recorder.isSpeaking}
+              />
+            ) : null}
+
+            {creativePracticeWords.length > 0 ? (
               <div
                 className="flex flex-col gap-2 rounded-control border-2 border-amber-300 bg-gradient-to-r from-amber-50 via-white to-purple/40 px-4 py-3"
                 data-testid="memory-ephemeral-focus-bar"
@@ -3899,23 +3765,44 @@ export function MemoryGameScreen({
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {effectiveDueFocusWords.map((word) => (
-                    <button
-                      className="viread-learning-content inline-flex min-h-9 items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-extrabold text-amber-950 transition hover:bg-amber-100"
-                      data-testid={`memory-ephemeral-word-${word}`}
-                      dir="ltr"
-                      key={word}
-                      lang="vi"
-                      onClick={() => speakEphemeralChallengeWord(word)}
-                      type="button"
-                    >
-                      <Volume2
-                        aria-hidden="true"
-                        className="size-3.5 text-amber-700"
-                      />
-                      ⭐ {word}
-                    </button>
-                  ))}
+                  {creativePracticeWords.map((word) => {
+                    const matched = matchesCreativeDraft(word);
+                    return (
+                      <button
+                        className={cn(
+                          "viread-learning-content inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-extrabold transition",
+                          matched
+                            ? "border-emerald-400 bg-emerald-50 text-emerald-950"
+                            : "border-amber-300 bg-white text-amber-950 hover:bg-amber-100",
+                        )}
+                        data-word-matched={matched}
+                        data-testid={`memory-ephemeral-word-${word}`}
+                        dir="ltr"
+                        key={word}
+                        lang="vi"
+                        disabled={
+                          !calmSound || isSubmitting || isTranscribingVoice
+                        }
+                        onClick={() =>
+                          speakVietnamesePrompt(word, {
+                            wordSample: true,
+                            ephemeral: true,
+                          })
+                        }
+                        type="button"
+                      >
+                        {matched ? (
+                          <CheckCircle2 aria-hidden="true" className="size-4" />
+                        ) : (
+                          <Volume2
+                            aria-hidden="true"
+                            className="size-3.5 text-amber-700"
+                          />
+                        )}
+                        ⭐ {word}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             ) : null}
@@ -3933,21 +3820,40 @@ export function MemoryGameScreen({
                     "Từ khóa phép thuật bé đang luyện:",
                   )}
                 </span>
-                {creativeMagicWords.map((word) => (
-                  <button
-                    className="viread-learning-content inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-extrabold text-amber-950 transition hover:bg-amber-100"
-                    dir="ltr"
-                    key={word}
-                    lang="vi"
-                    onClick={() =>
-                      speakVietnamesePrompt(word, { wordSample: true })
-                    }
-                    type="button"
-                  >
-                    <Volume2 aria-hidden="true" className="size-3.5" />
-                    {word}
-                  </button>
-                ))}
+                {creativeMagicWords.map((word) => {
+                  const matched = matchesCreativeDraft(word);
+                  return (
+                    <button
+                      className={cn(
+                        "viread-learning-content inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-extrabold transition",
+                        matched
+                          ? "border-emerald-400 bg-emerald-50 text-emerald-950"
+                          : "border-amber-300 bg-white text-amber-950 hover:bg-amber-100",
+                      )}
+                      disabled={
+                        !calmSound ||
+                        isSubmitting ||
+                        isListeningVoice ||
+                        isTranscribingVoice
+                      }
+                      data-word-matched={matched}
+                      dir="ltr"
+                      key={word}
+                      lang="vi"
+                      onClick={() =>
+                        speakVietnamesePrompt(word, { wordSample: true })
+                      }
+                      type="button"
+                    >
+                      {matched ? (
+                        <CheckCircle2 aria-hidden="true" className="size-4" />
+                      ) : (
+                        <Volume2 aria-hidden="true" className="size-4" />
+                      )}
+                      {word}
+                    </button>
+                  );
+                })}
               </div>
             ) : null}
 
@@ -3976,21 +3882,36 @@ export function MemoryGameScreen({
               </div>
             ) : null}
 
-            {voiceNotice ? (
-              <p className="text-sm font-semibold text-primary">
-                {voiceNotice}
+            {voiceNotice || isTranscribingVoice ? (
+              <p className="text-sm font-semibold text-primary" role="status">
+                {isTranscribingVoice
+                  ? tCommon("aiProgress.transcribing")
+                  : voiceNotice}
               </p>
             ) : null}
 
+            <StoryStarters
+              draft={creativeText}
+              disabled={isSubmitting || isListeningVoice || isTranscribingVoice}
+              onChange={(next) => {
+                cancelVoiceForTextEntry();
+                creativeTextRef.current = next;
+                setCreativeText(next);
+                setCreativeInputMode("TEXT");
+                creativeInputRef.current?.focus();
+              }}
+            />
             <textarea
+              ref={creativeInputRef}
+              maxLength={2000}
               className="viread-learning-content min-h-32 w-full rounded-control border border-border bg-cream p-3.5 text-body text-ink focus:border-primary focus:outline-none"
               data-testid="creative-textarea"
               dir="ltr"
               id="memory-creative-input"
               lang="vi"
               onChange={(e) => {
-                stopMicCapture();
-                cancelAutoSubmit();
+                cancelVoiceForTextEntry();
+                creativeTextRef.current = e.target.value;
                 setCreativeText(e.target.value);
                 setCreativeInputMode("TEXT");
               }}
@@ -4001,7 +3922,12 @@ export function MemoryGameScreen({
             <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-between sm:gap-3">
               <Button
                 fullWidth={isMobile}
-                onClick={() => setStage("REVEAL")}
+                onClick={() => {
+                  cancelAutoSubmit();
+                  stopMicCapture();
+                  stopAllTts();
+                  setStage("REVEAL");
+                }}
                 size="compact"
                 variant="quiet"
               >
@@ -4009,6 +3935,10 @@ export function MemoryGameScreen({
               </Button>
               <Button
                 data-testid="submit-creative-btn"
+                disabled={
+                  isTranscribingVoice ||
+                  (!isListeningVoice && endsInStoryStarter(creativeText))
+                }
                 fullWidth={isMobile}
                 isLoading={isSubmitting}
                 onClick={() => void handleSubmitCreative()}

@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -459,6 +460,48 @@ describe("MemorySceneCanvas", () => {
 });
 
 describe("MemoryGameScreen", () => {
+  it("reviews missed objects with their real illustrations only after recall, then carries words into the story", async () => {
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(await screen.findByTestId("start-memory-game-btn"));
+    await user.click(await screen.findByTestId("finish-observe-btn"));
+    const box = screen.getByTestId("recall-textarea");
+    expect(screen.queryByTestId("word-game-open")).not.toBeInTheDocument();
+    expect(box.getAttribute("placeholder")).not.toContain("hoa hướng dương");
+    fireEvent.change(box, { target: { value: "Có mèo mướp và diều giấy" } });
+    await user.click(screen.getByTestId("submit-recall-btn"));
+    await user.click(await screen.findByTestId("word-game-open"));
+    const game = screen.getByTestId("picture-word-game");
+    expect(game.querySelector('svg[data-sprite-key="sunflower"]')).toBeTruthy();
+    await user.click(within(game).getByRole("button", { name: "diều giấy" }));
+    expect(within(game).getByRole("status")).toHaveTextContent(/thử lại/i);
+    await user.click(
+      within(game).getByRole("button", { name: "hoa hướng dương" }),
+    );
+    expect(screen.getByTestId("word-game-progress")).toHaveTextContent("1/3");
+    expect(screen.getByTestId("spotlight-caption")).toHaveTextContent(
+      "hoa hướng dương",
+    );
+    expect(screen.getByTestId("factual-score-card")).toHaveTextContent(
+      "74/100",
+    );
+    await user.click(screen.getByTestId("go-creative-stage-btn"));
+    const story = screen.getByTestId("creative-textarea");
+    fireEvent.change(story, { target: { value: "Có chú mèo" } });
+    await user.click(screen.getByRole("button", { name: "Bỗng nhiên," }));
+    expect(story).toHaveValue("Có chú mèo. Bỗng nhiên, ");
+    expect(screen.getByTestId("submit-creative-btn")).toBeDisabled();
+    fireEvent.change(story, {
+      target: { value: "Mèo thả DIỀU GIẤY, rồi chạy!" },
+    });
+    expect(screen.getByTestId("submit-creative-btn")).toBeEnabled();
+    expect(
+      screen
+        .getByTestId("memory-creative-focus-words")
+        .querySelector("[data-word-matched=true]"),
+    ).toHaveTextContent("diều giấy");
+  });
+
   let fetchMock: ReturnType<typeof createFetchResponder>;
 
   beforeEach(() => {
@@ -671,6 +714,275 @@ describe("MemoryGameScreen", () => {
       "92/100",
     );
   });
+
+  it("leaves listening mode after the microphone disconnects and keeps the child's draft", async () => {
+    const oldDevices = Object.getOwnPropertyDescriptor(
+      navigator,
+      "mediaDevices",
+    );
+    const tracks: (EventTarget & { stop: ReturnType<typeof vi.fn> })[] = [];
+    let grant = () => {};
+    const permission = new Promise<void>((resolve) => {
+      grant = resolve;
+    });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: async () => {
+          await permission;
+          const track = Object.assign(new EventTarget(), {
+            stop: vi.fn(),
+            readyState: "live",
+          });
+          tracks.push(track);
+          return { getTracks: () => [track], getAudioTracks: () => [] };
+        },
+      },
+    });
+    vi.stubGlobal(
+      "MediaRecorder",
+      class {
+        state = "recording";
+        start() {}
+        stop() {
+          this.state = "inactive";
+        }
+      },
+    );
+    vi.stubGlobal("SpeechRecognition", undefined);
+    vi.stubGlobal("webkitSpeechRecognition", undefined);
+    try {
+      const user = userEvent.setup({ delay: null });
+      renderScreen();
+      await user.click(await screen.findByTestId("start-memory-game-btn"));
+      await user.click(await screen.findByTestId("finish-observe-btn"));
+      const box = await screen.findByTestId("recall-textarea");
+      fireEvent.change(box, { target: { value: "Bé nhớ một cánh diều" } });
+      const mic = screen.getByTestId("recall-voice-btn");
+      await user.click(mic);
+      await screen.findByText(/đang chờ quyền micro/i);
+      expect(screen.queryByRole("meter")).not.toBeInTheDocument();
+      await act(async () => grant());
+      await waitFor(() => expect(mic).toHaveTextContent("Dừng nói"));
+      expect(screen.getByRole("meter")).toHaveAttribute("aria-valuenow", "0");
+      const first = tracks.at(-1)!;
+      act(() => {
+        first.dispatchEvent(new Event("ended"));
+      });
+      expect(first.stop).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("meter")).not.toBeInTheDocument();
+      expect(mic).toHaveTextContent("Kể bằng giọng nói");
+      expect(screen.getByTestId("memory-voice-notice")).toHaveTextContent(
+        /tạm ngắt/i,
+      );
+      expect(box).toHaveValue("Bé nhớ một cánh diều");
+      await user.click(mic);
+      await waitFor(() => expect(mic).toHaveTextContent("Dừng nói"));
+      expect(tracks.at(-1)).not.toBe(first);
+      expect(
+        fetchMock.mock.calls.some(([url]) => url.endsWith("/attempts")),
+      ).toBe(false);
+    } finally {
+      if (oldDevices)
+        Object.defineProperty(navigator, "mediaDevices", oldDevices);
+      else Reflect.deleteProperty(navigator, "mediaDevices");
+    }
+  });
+
+  it("preserves typed recall and allows the recognizer to finish its last word on manual stop", async () => {
+    const abort = vi.fn();
+    class FinalOnStop {
+      onresult: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      abort = abort;
+      start() {}
+      stop() {
+        window.setTimeout(() => {
+          this.onresult?.({
+            resultIndex: 0,
+            results: [
+              {
+                isFinal: true,
+                0: { transcript: "chiếc diều đỏ.", confidence: 0.98 },
+              },
+            ],
+          });
+          this.onend?.();
+        }, 10);
+      }
+    }
+    vi.stubGlobal("SpeechRecognition", FinalOnStop);
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(await screen.findByTestId("start-memory-game-btn"));
+    await user.click(await screen.findByTestId("finish-observe-btn"));
+    const box = await screen.findByTestId("recall-textarea");
+    await user.type(box, "Bé thấy");
+    // Editing cancels any automatic take opened on entry. Only observe the new manual take.
+    abort.mockClear();
+    await user.click(screen.getByTestId("recall-voice-btn"));
+    await user.click(screen.getByTestId("recall-voice-btn"));
+    await waitFor(() => expect(box).toHaveValue("Bé thấy chiếc diều đỏ."));
+    expect(abort).not.toHaveBeenCalled();
+  });
+
+  it("holds submission until the final word arrives, but lets typing cancel the pending take", async () => {
+    class PendingFinal {
+      static current: PendingFinal;
+      onresult: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      abort = vi.fn();
+      stop = vi.fn();
+      start() {
+        PendingFinal.current = this;
+      }
+      finish() {
+        this.onresult?.({
+          resultIndex: 0,
+          results: [
+            {
+              isFinal: true,
+              0: { transcript: "chiếc diều đỏ", confidence: 0.98 },
+            },
+          ],
+        });
+        this.onend?.();
+      }
+    }
+    vi.stubGlobal("SpeechRecognition", PendingFinal);
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(await screen.findByTestId("start-memory-game-btn"));
+    await user.click(await screen.findByTestId("finish-observe-btn"));
+    const box = await screen.findByTestId("recall-textarea");
+    await user.type(box, "Bé thấy");
+    const mic = screen.getByTestId("recall-voice-btn");
+    const send = screen.getByTestId("submit-recall-btn");
+    await user.click(mic);
+    await user.click(mic);
+    const pending = PendingFinal.current;
+    expect(send).toBeDisabled();
+    expect(screen.getByTestId("memory-voice-notice")).toHaveTextContent(
+      /chuyển giọng nói thành chữ/i,
+    );
+    fireEvent.change(box, { target: { value: "Bé sửa lại câu này" } });
+    expect(send).toBeEnabled();
+    expect(pending.abort).toHaveBeenCalledOnce();
+    act(() => pending.finish());
+    expect(box).toHaveValue("Bé sửa lại câu này");
+    expect(screen.queryByTestId("memory-voice-notice")).not.toBeInTheDocument();
+    await user.click(mic);
+    act(() => PendingFinal.current.finish());
+    expect(box).toHaveValue("Bé sửa lại câu này chiếc diều đỏ");
+    expect(screen.queryByTestId("memory-voice-notice")).not.toBeInTheDocument();
+    expect(send).toBeEnabled();
+  });
+
+  it("flushes a second final segment even when the first phrase was already final on Send", async () => {
+    class SegmentedSpeech {
+      static current: SegmentedSpeech;
+      onresult: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      abort = vi.fn();
+      stop = vi.fn();
+      start() {
+        SegmentedSpeech.current = this;
+      }
+      emit(...chunks: string[]) {
+        this.onresult?.({
+          resultIndex: chunks.length - 1,
+          results: chunks.map((transcript) => ({
+            isFinal: true,
+            0: { transcript, confidence: 0.98 },
+          })),
+        });
+      }
+    }
+    const requests = createFetchResponder();
+    const attempts = () =>
+      requests.mock.calls.filter(([url]) => url.endsWith("/attempts"));
+    vi.stubGlobal("fetch", requests);
+    vi.stubGlobal("SpeechRecognition", SegmentedSpeech);
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(await screen.findByTestId("start-memory-game-btn"));
+    await user.click(await screen.findByTestId("finish-observe-btn"));
+    const box = await screen.findByTestId("recall-textarea");
+    fireEvent.change(box, { target: { value: "Bé thấy" } });
+    await user.click(screen.getByTestId("recall-voice-btn"));
+    const mic = SegmentedSpeech.current;
+    act(() => mic.emit("chiếc diều"));
+    expect(box).toHaveValue("Bé thấy chiếc diều");
+    await user.click(screen.getByTestId("submit-recall-btn"));
+    expect(attempts()).toHaveLength(0);
+    expect(mic.stop).toHaveBeenCalledOnce();
+    await act(async () => {
+      mic.emit("chiếc diều", "màu đỏ");
+      mic.onend?.();
+    });
+    await waitFor(() => expect(attempts()).toHaveLength(1));
+    expect(JSON.parse(String(attempts()[0][1]?.body))).toMatchObject({
+      input_mode: "VOICE",
+      response_text: "Bé thấy chiếc diều màu đỏ",
+    });
+  });
+
+  it.each([true, false])(
+    "finishes a take before sending recall (final available = %s)",
+    async (hasFinal) => {
+      class FinishingSpeech {
+        static current: FinishingSpeech;
+        onresult: ((event: unknown) => void) | null = null;
+        onend: (() => void) | null = null;
+        abort = vi.fn();
+        stop = vi.fn();
+        start() {
+          FinishingSpeech.current = this;
+        }
+        emit(transcript: string, isFinal: boolean) {
+          this.onresult?.({
+            resultIndex: 0,
+            results: [{ isFinal, 0: { transcript, confidence: 0.9 } }],
+          });
+        }
+      }
+      const requests = createFetchResponder();
+      const attempts = () =>
+        requests.mock.calls.filter(([url]) => url.endsWith("/attempts"));
+      vi.stubGlobal("fetch", requests);
+      vi.stubGlobal("SpeechRecognition", FinishingSpeech);
+      const user = userEvent.setup({ delay: null });
+      renderScreen();
+      await user.click(await screen.findByTestId("start-memory-game-btn"));
+      await user.click(await screen.findByTestId("finish-observe-btn"));
+      const box = await screen.findByTestId("recall-textarea");
+      fireEvent.change(box, { target: { value: "Bé thấy" } });
+      await user.click(screen.getByTestId("recall-voice-btn"));
+      const mic = FinishingSpeech.current;
+      act(() => mic.emit("chiếc diều", false));
+      expect(box).toHaveValue("Bé thấy chiếc diều");
+      await user.click(screen.getByTestId("submit-recall-btn"));
+      expect(mic.stop).toHaveBeenCalledOnce();
+      expect(attempts()).toHaveLength(0);
+      await act(async () => {
+        if (hasFinal) mic.emit("chiếc diều đỏ", true);
+        mic.onend?.();
+      });
+      if (!hasFinal) {
+        expect(attempts()).toHaveLength(0);
+        expect(box).toHaveValue("Bé thấy chiếc diều");
+        expect(screen.getByTestId("memory-voice-notice")).toHaveTextContent(
+          /đọc lại/i,
+        );
+        return;
+      }
+      await waitFor(() => expect(attempts()).toHaveLength(1));
+      expect(JSON.parse(String(attempts()[0][1]?.body))).toMatchObject({
+        input_mode: "VOICE",
+        response_text: "Bé thấy chiếc diều đỏ",
+      });
+    },
+  );
 
   it("enforces anti-TTS-self-capture guard between speech synthesis and microphone recognition", async () => {
     const abortSpy = vi.fn();
