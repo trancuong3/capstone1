@@ -175,9 +175,54 @@ test("Mobile library menu and reading actions are clear of the assistant", async
   await prepare.tap();
   const start = page.getByRole("button", { name: "Bắt đầu đọc", exact: true });
   await expect(start).toBeDisabled();
-  for (const width of [320, 607, 390]) {
+  for (const width of [320, 607, 767, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await clearOfAssistant(start);
+  }
+
+  // From 768px the actions scroll with the page, while the bottom nav stays
+  // fixed. The start button must be reachable at the end of the scroll.
+  const back = page.getByRole("link", { name: "Quay lại chi tiết sách" });
+  for (const [width, height] of [
+    [844, 390],
+    [768, 360],
+    [768, 1024],
+    [915, 412],
+    [1024, 768],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await expect(navigation).toBeVisible();
+    await expect(assistant).toBeVisible();
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      window.scrollTo({
+        top: document.documentElement.scrollHeight,
+        behavior: "instant",
+      });
+    });
+    for (const control of [start, back]) {
+      await expect(control).toBeInViewport({ ratio: 0.99 });
+      await expect
+        .poll(
+          async () => {
+            const [action, launcher, nav] = await Promise.all([
+              control.boundingBox(),
+              assistant.boundingBox(),
+              navigation.boundingBox(),
+            ]);
+            if (!action || !launcher || !nav) return false;
+            return [launcher, nav].every(
+              (box) =>
+                action.y + action.height <= box.y ||
+                action.y >= box.y + box.height ||
+                action.x + action.width <= box.x ||
+                action.x >= box.x + box.width,
+            );
+          },
+          { message: `Reading action is covered at ${width} × ${height}` },
+        )
+        .toBe(true);
+    }
   }
 });
 

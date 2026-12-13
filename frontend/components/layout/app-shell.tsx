@@ -914,6 +914,10 @@ export function AppShell({ children }: AppShellProps) {
                 : isMobileImmersive
                   ? "py-4 sm:py-6 xl:py-10"
                   : "pb-24 pt-5 sm:pt-7 xl:py-10"),
+            // At tablet widths the reading controls are in the page flow.
+            // Let both actions scroll above the fixed nav and its assistant.
+            isReadingPrepRoute &&
+              "sm:max-xl:pb-[calc(var(--viread-mobile-nav-height,4.25rem)+5rem)]",
           )}
         >
           <ButtonSizeContext.Provider value="compact">
