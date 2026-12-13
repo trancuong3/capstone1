@@ -279,6 +279,7 @@
     "wakingWorker": "Démarrage du serveur OCR…",
     "processingKaraoke": "Traitement audio et paroles karaoké par IA…",
     "transcribing": "Transcription vocale par IA…",
+    "reviewDictation": "Relis ton texte et ajoute les mots manquants avant de l’envoyer.",
     "synthesizingVoice": "Synthèse de la voix modèle par IA…",
     "downloadingSpeechModel": "Téléchargement du modèle vocal…",
     "evaluatingAnswer": "Évaluation et retour par IA…",

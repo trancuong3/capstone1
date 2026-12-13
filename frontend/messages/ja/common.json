@@ -279,6 +279,7 @@
     "wakingWorker": "OCRサーバーを起動中…",
     "processingKaraoke": "AIがカラオケ音声と歌詞を処理中…",
     "transcribing": "AIが音声を文字起こし中…",
+    "reviewDictation": "送る前に、話した文を読み返して、足りない言葉を足してね。",
     "synthesizingVoice": "AIがお手本音声を作成中…",
     "downloadingSpeechModel": "音声認識モデルをダウンロード中…",
     "evaluatingAnswer": "AIが回答を採点中…",

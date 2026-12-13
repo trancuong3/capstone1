@@ -279,6 +279,7 @@
     "wakingWorker": "OCR 서버 시작 중…",
     "processingKaraoke": "AI 노래방 오디오 및 가사 처리 중…",
     "transcribing": "AI 음성 텍스트 변환 중…",
+    "reviewDictation": "보내기 전에 말한 문장을 다시 읽고 빠진 말을 채워 주세요.",
     "synthesizingVoice": "AI 예시 음성 생성 중…",
     "downloadingSpeechModel": "음성 인식 모델 다운로드 중…",
     "evaluatingAnswer": "AI 답변 채점 및 피드백 생성 중…",

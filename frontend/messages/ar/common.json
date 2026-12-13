@@ -279,6 +279,7 @@
     "wakingWorker": "جارٍ تشغيل خادم OCR…",
     "processingKaraoke": "جارٍ معالجة صوت وكلمات الكاريوكي…",
     "transcribing": "جارٍ تحويل الكلام إلى نص…",
+    "reviewDictation": "اقرأ ما قلته وأضف أي كلمات ناقصة قبل الإرسال.",
     "synthesizingVoice": "جارٍ توليد الصوت النموذجي…",
     "downloadingSpeechModel": "جارٍ تنزيل نموذج التعرف على الكلام…",
     "evaluatingAnswer": "جارٍ تقييم الإجابة وإعداد الملاحظات…",

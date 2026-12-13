@@ -279,6 +279,7 @@
     "wakingWorker": "正在启动 OCR 服务器…",
     "processingKaraoke": "AI 正在处理卡拉OK音频与歌词…",
     "transcribing": "AI 正在将语音转为文字…",
+    "reviewDictation": "发送前，请读一遍刚才说的话，补上漏掉的词。",
     "synthesizingVoice": "AI 正在生成示范朗读…",
     "downloadingSpeechModel": "正在下载语音识别模型…",
     "evaluatingAnswer": "AI 正在评分并生成反馈…",

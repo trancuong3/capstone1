@@ -279,6 +279,7 @@
     "wakingWorker": "מפעיל שרת OCR…",
     "processingKaraoke": "מעבד שמע ומילות קריוקי…",
     "transcribing": "מתמלל דיבור לטקסט…",
+    "reviewDictation": "כדאי לקרוא שוב את הטקסט ולהוסיף מילים חסרות לפני השליחה.",
     "synthesizingVoice": "מפיק קול לדוגמה…",
     "downloadingSpeechModel": "מוריד מודל זיהוי דיבור…",
     "evaluatingAnswer": "בודק תשובה ומכין משוב…",

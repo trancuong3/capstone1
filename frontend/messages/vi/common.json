@@ -279,6 +279,7 @@
     "wakingWorker": "Đang khởi động máy chủ OCR…",
     "processingKaraoke": "AI đang xử lý âm thanh và lời karaoke…",
     "transcribing": "AI đang chuyển giọng nói thành chữ…",
+    "reviewDictation": "Bé đọc lại câu vừa kể và sửa chỗ còn thiếu trước khi gửi nhé.",
     "synthesizingVoice": "AI đang tạo giọng đọc mẫu…",
     "downloadingSpeechModel": "Đang tải mô hình nhận diện giọng nói…",
     "evaluatingAnswer": "AI đang chấm bài và tạo nhận xét…",
