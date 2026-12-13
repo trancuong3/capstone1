@@ -6,6 +6,13 @@ import { AppServicesProvider } from "@/components/providers/app-services-provide
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { SessionHistoryScreen } from "@/components/reports/session-history-screen";
 import { SessionDetailScreen } from "@/components/reports/session-detail-screen";
+import { resetAllApiCachesForTests } from "@/lib/api/read-cache";
+import {
+  clearUserCache,
+  readUserCache,
+  writeUserCache,
+} from "@/lib/cache/user-query-cache";
+import { mapSessionHistoryItem } from "@/lib/utils/report-mappers";
 import {
   bookFixture,
   childFixture,
@@ -103,9 +110,145 @@ beforeEach(() => {
   fetchMock.mockImplementation(async (url: string) => respond(url));
   vi.stubGlobal("fetch", fetchMock);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  resetAllApiCachesForTests();
+  clearUserCache(childFixture.parent_id);
+});
+
+const historyCacheKey = `session-history:${TEST_CHILD_ID}:p1`;
+function cacheHistory(child = childFixture) {
+  vi.stubEnv("NODE_ENV", "production");
+  const owner = childFixture.parent_id;
+  writeUserCache(owner, "children", [childFixture, secondChild]);
+  const payload = {
+    child,
+    items: [
+      mapSessionHistoryItem(
+        { ...sessionSummaryFixture, child_id: child.id },
+        child,
+        { ...bookFixture, title: "Sách đã lưu tạm" },
+      ),
+    ],
+    nextCursor: null,
+  };
+  writeUserCache(owner, historyCacheKey, payload, { persist: "session" });
+  writeUserCache(owner, `session-history:${TEST_CHILD_ID}:p2`, payload);
+}
 
 describe("Reading history list", () => {
+  it.each([401, 403, 404])(
+    "removes cached pages when access is lost (%i)",
+    async (status) => {
+      cacheHistory();
+      const pending = Promise.withResolvers<Response>();
+      fetchMock.mockImplementation(async (url: string) =>
+        new URL(url).pathname === "/reading/history"
+          ? pending.promise
+          : respond(url),
+      );
+      render(historyForValidatedChild(childFixture));
+      expect(await screen.findByText("Sách đã lưu tạm")).toBeVisible();
+      await act(async () => pending.resolve(Response.json({}, { status })));
+      expect(
+        await screen.findByText(
+          status === 404 ? "Không tìm thấy lịch sử" : "Chưa tải được lịch sử",
+        ),
+      ).toBeVisible();
+      expect(screen.queryByText("Sách đã lưu tạm")).not.toBeInTheDocument();
+      expect(readUserCache(childFixture.parent_id, historyCacheKey)).toBeNull();
+      expect(
+        readUserCache(
+          childFixture.parent_id,
+          `session-history:${TEST_CHILD_ID}:p2`,
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it("rejects a cached page belonging to a different child before a delayed refresh", async () => {
+    cacheHistory(secondChild);
+    const pending = Promise.withResolvers<Response>();
+    fetchMock.mockImplementation(async (url: string) =>
+      new URL(url).pathname === "/reading/history"
+        ? pending.promise
+        : respond(url),
+    );
+    render(historyForValidatedChild(childFixture));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(screen.queryByText("Sách đã lưu tạm")).not.toBeInTheDocument();
+    await act(async () =>
+      pending.resolve(
+        Response.json({ sessions: [sessionSummaryFixture], next_cursor: null }),
+      ),
+    );
+    expect(await screen.findByText(bookFixture.title)).toBeVisible();
+  });
+
+  it("keeps verified cached history readable with a retry when refresh fails temporarily", async () => {
+    cacheHistory();
+    fetchMock.mockImplementation(async (url: string) =>
+      new URL(url).pathname === "/reading/history"
+        ? Response.json({}, { status: 500 })
+        : respond(url),
+    );
+    render(historyForValidatedChild(childFixture));
+    const retry = await screen.findByRole("button", { name: "Thử lại" });
+    expect(screen.getByText("Sách đã lưu tạm")).toBeVisible();
+    fetchMock.mockImplementation(async (url: string) => respond(url));
+    await userEvent.setup().click(retry);
+    expect(await screen.findByText(bookFixture.title)).toBeVisible();
+    expect(screen.queryByText("Sách đã lưu tạm")).not.toBeInTheDocument();
+  });
+
+  it.each([200, 500])(
+    "keeps a saved session readable when optional book metadata fails (%i)",
+    async (status) => {
+      fetchMock.mockImplementation(async (url: string) =>
+        new URL(url).pathname.endsWith("/book")
+          ? Response.json({}, { status })
+          : respond(url),
+      );
+      render(historyForValidatedChild(childFixture));
+      expect(await screen.findByText("Buổi đọc đã lưu")).toBeVisible();
+      expect(
+        screen.getByRole("link", { name: "Xem chi tiết" }),
+      ).toHaveAttribute(
+        "href",
+        `/sessions/${TEST_SESSION_ID}?childId=${TEST_CHILD_ID}&page=1`,
+      );
+    },
+  );
+
+  it("matches unaccented Vietnamese searches and clears the filter when the child changes", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation(async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname !== "/reading/history") return respond(url);
+      const childId = parsed.searchParams.get("child_id");
+      return Response.json({
+        sessions: [
+          {
+            ...sessionSummaryFixture,
+            child_id: childId,
+            book: {
+              ...bookFixture,
+              title: childId === TEST_CHILD_ID ? "Mèo con đi học" : "Mùa xuân",
+            },
+          },
+        ],
+        next_cursor: null,
+      });
+    });
+    const view = render(historyForValidatedChild(childFixture));
+    await user.type(await screen.findByRole("searchbox"), "MEO con di");
+    expect(screen.getByText("Mèo con đi học")).toBeVisible();
+    view.rerender(historyForValidatedChild(secondChild));
+    expect(await screen.findByText("Mùa xuân")).toBeVisible();
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+  });
+
   it("keeps a missing book's session alongside other sessions and lets the parent find it", async () => {
     const otherBook = {
       ...bookFixture,

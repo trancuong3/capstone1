@@ -225,6 +225,39 @@ describe("F12 Mobile Sessions & Session Reports (< 768px)", () => {
     expect(container.querySelector(".history-entry")).not.toBeNull();
   });
 
+  it("keeps history filters usable and recoverable across a desktop to mobile resize", async () => {
+    const media = installMatchMediaController(false);
+    render(
+      <AppServicesProvider>
+        <SessionHistoryScreen page={2} requestedChildId={TEST_CHILD_ID} />
+      </AppServicesProvider>,
+    );
+    await screen.findByRole("heading", { name: bookFixture.title });
+    fireEvent.click(screen.getByRole("button", { name: "Đang đọc dở" }));
+    act(() => media.setMobile(true));
+    expect(screen.getByText("Không có buổi đọc khớp bộ lọc")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Đang đọc dở" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Xem tất cả buổi đọc" }),
+    );
+    expect(
+      screen.getByRole("heading", { name: bookFixture.title }),
+    ).toBeVisible();
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "xyz" },
+    });
+    expect(screen.getByText("Không có buổi đọc khớp bộ lọc")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Trang sau" })).toHaveAttribute(
+      "href",
+      `/sessions?childId=${TEST_CHILD_ID}&page=3`,
+    );
+    act(() => media.setMobile(false));
+    expect(screen.getByRole("searchbox")).toHaveValue("xyz");
+  });
+
   it("renders MobileSessionDetail with top touch back link, 2-col metrics, and >= 44px controls", async () => {
     installMatchMediaController(true);
 

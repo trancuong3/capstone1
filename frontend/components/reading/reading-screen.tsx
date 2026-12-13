@@ -189,6 +189,7 @@ import { StatusBanner } from "@/components/reading/status-banner";
 import { OfflineOutboxStatusPill } from "@/components/offline/offline-pack-controls";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
+import { invalidateSessionHistoryCache } from "@/lib/cache/user-query-cache";
 import {
   buildOfflineCompletedCurrentPageProgress,
   buildOfflineNavigatedProgress,
@@ -9581,14 +9582,17 @@ function ReadingSessionScreen({
 
     try {
       const isOfflineFinish = shouldQueueReadingReport();
-      const startedAt = sessionStartedAtRef.current;
-      const durationMs = isOfflineFinish
-        ? startedAt !== null && Number.isFinite(startedAt)
-          ? Math.min(86_400_000, Math.max(0, Date.now() - startedAt))
-          : null
-        : (await services.readingService.finish(sessionId)).duration_ms;
-
-      if (!isOfflineFinish) {
+      let durationMs: number | null;
+      if (isOfflineFinish) {
+        const startedAt = sessionStartedAtRef.current;
+        durationMs =
+          startedAt !== null && Number.isFinite(startedAt)
+            ? Math.min(86_400_000, Math.max(0, Date.now() - startedAt))
+            : null;
+      } else {
+        const finished = await services.readingService.finish(sessionId);
+        invalidateSessionHistoryCache(activeParentAccountId, finished.child_id);
+        durationMs = finished.duration_ms;
         if (services.comprehensionService.prepareQuestions) {
           setPendingReadingReview(sessionId, true);
         }

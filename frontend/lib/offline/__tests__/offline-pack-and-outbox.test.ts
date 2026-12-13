@@ -13,6 +13,11 @@ import {
   setApiReadCacheEnabled,
   setCachedApiRead,
 } from "@/lib/api/read-cache";
+import {
+  clearUserCache,
+  readUserCache,
+  writeUserCache,
+} from "@/lib/cache/user-query-cache";
 import { wipeOfflineAccountData } from "@/lib/offline/offline-hygiene";
 import { resolveOfflineReadingSessionFallback } from "@/lib/offline/offline-reading-bridge";
 import {
@@ -222,6 +227,8 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
   afterEach(() => {
     cleanup();
     resetAllApiCachesForTests();
+    clearUserCache(PARENT_A);
+    clearUserCache(PARENT_B);
     vi.unstubAllGlobals();
     resetOfflinePackStoreForTests();
     resetOfflineOutboxForTests();
@@ -551,6 +558,9 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
             })
           : null;
       setApiReadCacheEnabled(true);
+      const historyKey = `session-history:${CHILD_A1}:p2`;
+      writeUserCache(PARENT_A, historyKey, "old sessions");
+      writeUserCache(PARENT_B, historyKey, "other account");
       const paths = [
         `/system/progress/${CHILD_A1}`,
         `/system/progress/${CHILD_A1}/periods`,
@@ -590,6 +600,8 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
       for (const path of paths)
         expect(getCachedApiRead(path, "test")).toBeUndefined();
       expect(getCachedApiRead("/books", "test")).toBe("before");
+      expect(readUserCache(PARENT_A, historyKey)).toBeNull();
+      expect(readUserCache(PARENT_B, historyKey)).toBe("other account");
     },
   );
 
