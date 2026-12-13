@@ -166,7 +166,8 @@ class TieredAssistantServiceTests(unittest.TestCase):
         self.assertEqual(res.source_tier, "tier_1_cloud")
         self.assertEqual(res.provider_id, "gemini_primary")
         self.assertNotIn("<think>", res.reply)
-        self.assertIn("/reading-management", res.reply)
+        self.assertIn("Quản lý đọc", res.reply)
+        self.assertNotIn("/reading-management", res.reply)
 
     def test_tier_1_quota_group_circuit_skips_gemini_fallback_and_hops_to_groq(self) -> None:
         called_urls: list[str] = []
@@ -463,7 +464,8 @@ class TieredAssistantServiceTests(unittest.TestCase):
         )
         self.assertNotIn("<think>", res.reply)
         self.assertNotIn("unterminated", res.reply)
-        self.assertIn("Bạn mở /dashboard", res.reply)
+        self.assertIn("Bạn mở Tổng quan", res.reply)
+        self.assertNotIn("/dashboard", res.reply)
         self.assertNotIn("/admin/viread-training", captured_system)
         self.assertNotIn("/admin/viread-training", captured_user)
 

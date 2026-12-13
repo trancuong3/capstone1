@@ -95,6 +95,13 @@
     "backHome": "Retour au tableau de bord"
   },
   "assistant": {
+    "stepByStep": "Étape par étape",
+    "allSteps": "Tout afficher",
+    "stepProgress": "Étape {current} sur {total}",
+    "previousStep": "Étape précédente",
+    "nextStep": "Étape suivante",
+    "latestMessage": "Aller au dernier message",
+    "followUps": "Questions complémentaires",
     "title": "Assistant ViRead",
     "launcherLabel": "Aide ViRead",
     "openAria": "Ouvrir l’assistant ViRead",

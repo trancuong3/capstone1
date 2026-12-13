@@ -95,6 +95,13 @@
     "backHome": "ダッシュボードに戻る"
   },
   "assistant": {
+    "stepByStep": "手順ごとに表示",
+    "allSteps": "すべて表示",
+    "stepProgress": "手順 {current}/{total}",
+    "previousStep": "前の手順",
+    "nextStep": "次の手順",
+    "latestMessage": "最新のメッセージへ",
+    "followUps": "関連する質問",
     "title": "ViRead アシスタント",
     "launcherLabel": "ViReadに質問",
     "openAria": "ViRead アシスタントを開く",

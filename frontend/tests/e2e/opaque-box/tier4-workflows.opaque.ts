@@ -466,32 +466,45 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
       );
       await mockSupabaseStorageImages(parent.page);
 
-      // 1. Create SELF_AUTHORED book on /my-books
+      // Create a private book and upload a PDF using the parent form.
       await parent.page.goto("/my-books", { waitUntil: "domcontentloaded" });
-      await fillHydrated(
-        parent.page.getByLabel(/Tên sách|Tiêu đề/i).first(),
-        "Sách Đọc Tối Nay",
-      );
-      await parent.page
-        .getByRole("button", { name: /Tạo sách|Thêm sách/i })
-        .first()
-        .click();
+      await parent.page.getByRole("button", { name: "Tạo sách riêng" }).click();
+      const form = parent.page.getByRole("form", {
+        name: "Tạo sách riêng mới",
+      });
+      await fillHydrated(form.getByLabel("Tên sách *"), "Sách Đọc Tối Nay");
+      await form.getByRole("button", { name: "Lưu và thêm trang" }).click();
       await expect(parent.page).toHaveURL(/\/my-books\/[^/?]+$/);
 
-      // 2. Open existing private book with PDF upload, spelling accept, Flow 2 opt-in & addPage
-      await parent.page.goto(`/my-books/${OPAQUE_PRIVATE_BOOK_ID}`, {
-        waitUntil: "domcontentloaded",
-      });
-      const fileInput = parent.page.locator('input[type="file"]').first();
+      const fileInput = parent.page.getByLabel(
+        "Chọn tệp trang sách hoặc tài liệu",
+      );
       await fileInput.setInputFiles({
         name: "trang-moi.pdf",
         mimeType: "application/pdf",
         buffer: makeMinimalPdfBuffer("Mèo con đi học"),
       });
+      await parent.page
+        .getByRole("button", { name: "Tải lên & kiểm tra" })
+        .click();
+      await expect(
+        parent.page.getByText("Đã nhận 1 trang (PDF). Đang kiểm tra nội dung."),
+      ).toBeVisible();
 
+      // Only committed pages of the opted-in book may reach the verification queue.
+      await parent.page.goto(`/my-books/${OPAQUE_PRIVATE_BOOK_ID}`, {
+        waitUntil: "domcontentloaded",
+      });
       await parent.page
         .getByRole("button", { name: "Chấp nhận đề xuất chính tả" })
         .click();
+      await parent.page
+        .getByRole("button", { name: "Thêm trang vào sách" })
+        .click();
+      await expect(
+        parent.page.getByText("Các trang đã thêm vào sách đọc (1)"),
+      ).toBeVisible();
+      expect(sharedState.flow2Candidates).toHaveLength(0);
       await parent.page
         .getByLabel(
           "Tôi xác nhận có quyền cho phép ViRead sử dụng ảnh cắt từng dòng chữ và nội dung tương ứng của cuốn sách này để cải thiện nhận diện chữ.",
@@ -500,6 +513,12 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
       await parent.page
         .getByRole("button", { name: "Bật đóng góp mẫu nhận diện" })
         .click();
+      await expect(
+        parent.page.getByRole("button", { name: "Ngừng đóng góp" }),
+      ).toBeVisible();
+      expect(sharedState.flow2Candidates).toMatchObject([
+        { book_id: OPAQUE_PRIVATE_BOOK_ID, status: "PENDING_VERIFICATION" },
+      ]);
 
       // Admin verifies Flow 2 candidate
       await admin.page.goto("/admin/metadata-quality?tab=user-books", {
@@ -513,16 +532,9 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
         .click();
       await expect
         .poll(() => sharedState.flow2Candidates[0]?.status)
-        .toBe("APPROVED");
+        .toBe("SYNC_QUEUED");
 
-      // Parent commits page & reads private book with PRIVATE TTS isolation
-      await parent.page
-        .getByRole("button", { name: "Thêm trang vào sách" })
-        .click();
-      await expect(
-        parent.page.getByText("Các trang đã thêm vào sách đọc (1)"),
-      ).toBeVisible();
-
+      // Parent reads the committed page with PRIVATE TTS isolation.
       await parent.page.goto(
         `/reading-preparation?bookId=${OPAQUE_PRIVATE_BOOK_ID}`,
         { waitUntil: "domcontentloaded" },

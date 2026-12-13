@@ -95,6 +95,13 @@
     "backHome": "العودة إلى لوحة التحكم"
   },
   "assistant": {
+    "stepByStep": "خطوة بخطوة",
+    "allSteps": "عرض الكل",
+    "stepProgress": "الخطوة {current} من {total}",
+    "previousStep": "الخطوة السابقة",
+    "nextStep": "الخطوة التالية",
+    "latestMessage": "انتقل إلى أحدث رسالة",
+    "followUps": "أسئلة متابعة",
     "title": "مساعد ViRead",
     "launcherLabel": "اسأل ViRead",
     "openAria": "فتح مساعد ViRead",

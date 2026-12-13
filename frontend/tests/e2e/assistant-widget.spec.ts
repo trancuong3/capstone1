@@ -135,6 +135,33 @@ async function installAssistantMockApi(page: Page): Promise<void> {
       };
       const msg = (reqBody?.message ?? "").toLowerCase();
       const currentPath = reqBody?.current_path ?? "/";
+      if (msg.includes("quét sách giấy")) {
+        await route.fulfill(
+          json({
+            reply:
+              "### Quét trang sách\n1. Chọn **hồ sơ bé** rồi mở **Quét sách** (/book-scanner).\n2. Đặt trang sách vào khung, giữ đủ bốn góc và tránh bóng đổ lên phần chữ.\n3. Chọn ảnh có sẵn hoặc chụp bằng camera của thiết bị.\n4. Nếu ảnh mờ, chụp lại ở nơi đủ sáng. Bạn có thể xem [Trợ giúp & hỗ trợ](/help-support) khi cần.",
+            source_tier: "tier_0_kb",
+            provider_id: "viread_kb",
+            bandwidth_applied: "high",
+            latency_ms: 4,
+            role_scope: "parent",
+            quick_actions: [
+              { label: "Trợ giúp (/help-support)", href: "/help-support" },
+            ],
+            suggested_prompts: [
+              "Mở ở đâu?",
+              "Camera không mở được thì làm sao?",
+            ],
+            navigation_offer: {
+              label: "Đi đến Quét sách (/book-scanner)",
+              href: "/book-scanner",
+              reason: "Chụp ảnh trang sách để nhận diện chữ.",
+              requires_child_selection: true,
+            },
+          }),
+        );
+        return;
+      }
       if (msg.includes("thời tiết") || msg.includes("bitcoin")) {
         await route.fulfill(
           json({
@@ -607,11 +634,23 @@ async function installAssistantMockApi(page: Page): Promise<void> {
       return;
     }
 
-    if (p === "/studio/tasks") {
+    if (p === "/system/admin/health") {
+      await route.fulfill(
+        json({ overall_status: "HEALTHY", checked_at: NOW, services: [] }),
+      );
+      return;
+    }
+
+    if (
+      p === "/studio/tasks" ||
+      p === "/studio/parent/tasks" ||
+      p === "/studio/admin/tasks"
+    ) {
+      const admin = p === "/studio/admin/tasks";
       await route.fulfill(
         json({
-          actor_id: PARENT_ID,
-          actor_role: "parent",
+          actor_id: admin ? ADMIN_ID : PARENT_ID,
+          actor_role: admin ? "admin" : "parent",
           active_count: 0,
           waiting_review_count: 0,
           failed_count: 0,
@@ -635,6 +674,94 @@ async function installAssistantMockApi(page: Page): Promise<void> {
 
 test.describe("ViRead Assistant Widget real browser geometry & E2E", () => {
   test.setTimeout(90_000);
+
+  test("reads long guides from the first line, hides paths and keeps drafts and step position", async ({
+    page,
+    context,
+  }, testInfo) => {
+    await seedParentSession(context);
+    await installAssistantMockApi(page);
+    await page.goto("/dashboard", { waitUntil: "networkidle" });
+    const panel = await openAssistantPanel(page);
+    const thread = panel.getByTestId("viread-assistant-thread");
+    const input = panel.getByLabel("Nhập câu hỏi về ViRead");
+    await expect(input).toBeVisible();
+    await panel.screenshot({ path: testInfo.outputPath("welcome.png") });
+    await input.fill("Làm sao quét sách giấy bằng camera?");
+    await input.press("Enter");
+    const heading = thread.getByText("Quét trang sách", { exact: true });
+    await expect(heading).toBeInViewport();
+    await expect(thread).not.toContainText(
+      /\/(book-scanner|help-support)|\(\)/,
+    );
+    const support = thread.getByRole("link", { name: "Trợ giúp" });
+    await expect(support).toHaveAttribute("href", "/help-support");
+    const jump = panel.getByRole("button", { name: "Đến tin nhắn mới nhất" });
+    await expect(jump).toBeVisible();
+    const title = panel.getByText("Trợ lý ViRead", { exact: true });
+    expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    const jumpBox = await jump.boundingBox();
+    const navBox = await panel
+      .getByTestId("viread-assistant-nav-card")
+      .boundingBox();
+    expect(boxesOverlap(jumpBox!, navBox!, 1)).toBe(false);
+    await panel.screenshot({ path: testInfo.outputPath("answer.png") });
+    await panel.getByRole("button", { name: "Xem từng bước" }).click();
+    await panel.getByRole("button", { name: "Bước tiếp theo" }).click();
+    await expect(panel).toContainText("Bước 2/4");
+    await expect(panel).toContainText("giữ đủ bốn góc");
+    await input.fill("Máy của mình");
+    await input.press("Shift+Enter");
+    await page.keyboard.insertText("dùng Android");
+    await expect(input).toHaveValue("Máy của mình\ndùng Android");
+    await panel.getByTestId("viread-assistant-minimize").click();
+    await openAssistantPanel(page);
+    await expect(input).toHaveValue("Máy của mình\ndùng Android");
+    await expect(panel).toContainText("Bước 2/4");
+    await expect(thread).not.toContainText("/book-scanner");
+    await panel.screenshot({ path: testInfo.outputPath("guide.png") });
+    await panel.getByRole("button", { name: "Đến tin nhắn mới nhất" }).click();
+    await expect(
+      thread.getByRole("button", { name: "Mở ở đâu?" }),
+    ).toBeInViewport();
+    expect(
+      await thread.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+    await panel.getByTestId("viread-assistant-clear").click();
+    await expect(input).toHaveValue("");
+    await context.setOffline(true);
+    await input.fill("Bắt đầu buổi đọc");
+    await input.press("Enter");
+    await expect(panel).toContainText("Hướng dẫn ngoại tuyến");
+    await expect(
+      panel.getByTestId("viread-assistant-step-toggle"),
+    ).toBeVisible();
+    await input.fill("Mở ở đâu?");
+    await input.press("Enter");
+    await expect(panel.getByTestId("viread-assistant-source-meta")).toHaveCount(
+      2,
+    );
+    await expect(thread).not.toContainText(/\/(?:books|reading|help-support)/);
+    await expect(
+      thread.getByTestId("viread-assistant-nav-card").last(),
+    ).toContainText("Kho sách");
+    await input.fill("Mở / help-support");
+    await input.press("Enter");
+    const helpCard = thread.getByTestId("viread-assistant-nav-card").last();
+    await expect(helpCard).toContainText("Trợ giúp & hỗ trợ");
+    await expect(thread).not.toContainText(/help-support|\/\s*help/i);
+    await expect(thread).toContainText("Gửi phản hồi");
+    await panel.screenshot({ path: testInfo.outputPath("support.png") });
+    await context.setOffline(false);
+    await expect(
+      panel.getByTestId("viread-assistant-retry-ai").last(),
+    ).toBeVisible();
+    await helpCard.getByTestId("viread-assistant-nav-yes").click();
+    await page.waitForURL("**/help-support");
+    await expect(panel).not.toContainText("help-support");
+  });
 
   test("compact dimensions, hide/reload persistence, markdown rendering, and zero overlap on /dashboard, /admin/login, and /reading/*", async ({
     browser,
@@ -697,6 +824,22 @@ test.describe("ViRead Assistant Widget real browser geometry & E2E", () => {
     expect(panelBox).not.toBeNull();
     expect(panelBox!.width).toBeLessThanOrEqual(360);
     expect(panelBox!.height).toBeLessThanOrEqual(460);
+    if (!isDesktop) {
+      const nav = page.getByTestId("mobile-bottom-nav");
+      const gap = async () =>
+        (await nav.boundingBox())!.y -
+        (await panel.evaluate((el) => el.getBoundingClientRect().bottom));
+      await expect.poll(gap).toBeGreaterThanOrEqual(8);
+      // Localized labels and larger fonts can wrap after the panel has opened.
+      await nav.evaluate((el) => {
+        el.style.paddingTop = "24px";
+      });
+      await expect.poll(gap).toBeGreaterThanOrEqual(8);
+      await nav.evaluate((el) => {
+        el.style.removeProperty("padding-top");
+      });
+      await expect.poll(gap).toBeLessThanOrEqual(20);
+    }
 
     // Send prompt -> renders formatted markdown without raw ** asterisks
     await panel
@@ -706,9 +849,7 @@ test.describe("ViRead Assistant Widget real browser geometry & E2E", () => {
     await expect(
       panel.locator("strong", { hasText: "Quản lý đọc" }),
     ).toBeVisible();
-    await expect(
-      panel.locator("code", { hasText: "/reading-management" }),
-    ).toBeVisible();
+    await expect(panel).not.toContainText("/reading-management");
     const panelText = await panel.textContent();
     expect(panelText).not.toContain("**");
     expect(panelText).not.toContain("###");
@@ -990,7 +1131,8 @@ test.describe("ViRead Assistant Widget real browser geometry & E2E", () => {
       .getByLabel("Nhập câu hỏi về ViRead")
       .fill("Mở dashboard phụ huynh");
     await adminPanel.getByLabel("Gửi câu hỏi").click();
-    await expect(adminPanel).toContainText("khu vực /admin");
+    await expect(adminPanel).toContainText("Quản trị");
+    await expect(adminPanel).not.toContainText("/admin");
     expect(await adminPanel.locator('a[href="/dashboard"]').count()).toBe(0);
     await expect(
       adminPanel.getByTestId("viread-assistant-nav-card"),

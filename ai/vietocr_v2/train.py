@@ -8,16 +8,19 @@ import os
 import random
 import re
 import shutil
+import tempfile
 import unicodedata
 from collections import Counter
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 from uuid import uuid4
 
 from .contracts import (
     ORIGINAL_CHECKPOINT_SHA256, ORIGINAL_MODEL_FAMILY, ORIGINAL_VOCAB_SHA256,
-    canonical_sha256, load_jsonl, sha256_file,
+    canonical_sha256, load_jsonl, sha256_file, verified_external_annotations,
 )
 
 logger = logging.getLogger("viread.vietocr.train")
@@ -44,6 +47,8 @@ def validate_flow1_sample_counts(counts: dict[str, int]) -> None:
     if out_of_range:
         raise ValueError(f"Flow 1 dataset must contain 500-1,000 real and 20,000-50,000 TRDG samples: {out_of_range}")
 ORIGINAL_WEIGHTS_URL = "https://vocr.vn/data/vietocr/vgg_transformer.pth"
+# The locked Transformer's 1,024 positions include VietOCR's GO and EOS tokens.
+MAX_TRAINING_LABEL_LENGTH = 1024 - 2
 PREPROCESSING_CONFIG = {
     "pipeline": "opencv-line-v1",
     "label_unicode_policy": "locked-vocab-typographic-punctuation-v1",
@@ -57,6 +62,16 @@ PREPROCESSING_CONFIG = {
 
 def _architecture(config: dict[str, Any]) -> dict[str, Any]:
     return {key: config.get(key) for key in ("backbone", "cnn", "transformer", "seq_modeling", "vocab")}
+
+
+def load_original_config() -> dict[str, Any]:
+    """Use the same checked-in YAML as the OCR worker, even on an offline retry."""
+    import yaml
+
+    directory = Path(__file__).resolve().parents[2] / "ocr_worker" / "configs"
+    config = yaml.safe_load((directory / "base.yml").read_text(encoding="utf-8"))
+    config.update(yaml.safe_load((directory / "vgg-transformer.yml").read_text(encoding="utf-8")))
+    return config
 
 
 def _assert_original_config(config: dict[str, Any]) -> str:
@@ -96,6 +111,10 @@ def _profile_config(profile: str, config: dict[str, Any], data_root: Path, train
     cfg["aug"]["image_aug"] = PROFILES[profile]["image_aug"]
     cfg["aug"]["masked_language_model"] = True
     cfg["optimizer"].update({"max_lr": PROFILES[profile]["learning_rate"]})
+    # VietOCR constructs a temporary OneCycleLR even though the training loop
+    # replaces it with CosineAnnealingLR. A one-step warmup divides by zero.
+    if steps * cfg["optimizer"].get("pct_start", 0.3) == 1:
+        cfg["optimizer"]["pct_start"] = 0.3
     cfg["training_weight_decay"] = PROFILES[profile]["weight_decay"]
     cfg["dataloader"].update({"num_workers": 0, "pin_memory": cfg["device"] == "cuda"})
     cfg["training_seed"] = seed
@@ -124,6 +143,10 @@ def _label_for_locked_vocabulary(label: str, vocabulary: str) -> str:
         if unicodedata.category(ch) != "Cf"
     )
     normalized = cleaned.translate(_LOCKED_VOCAB_PUNCTUATION)
+    if not normalized.strip():
+        raise ValueError("training label is blank after Unicode normalization")
+    if len(normalized) > MAX_TRAINING_LABEL_LENGTH:
+        raise ValueError(f"training label exceeds {MAX_TRAINING_LABEL_LENGTH} characters after normalization")
     unsupported = sorted(set(normalized).difference(vocabulary))
     if unsupported:
         details = ", ".join(f"U+{ord(char):04X} ({char!r})" for char in unsupported)
@@ -156,7 +179,9 @@ def _write_annotations(rows, manifest_dir: Path, root: Path, *, vocabulary: str)
                     raise ValueError("Training labels must not contain tab or newline characters")
                 processed = processed_root / f"{sha256_file(image)}.png"
                 if not processed.exists():
-                    preprocess_line_image(image, processed)
+                    temporary = processed.with_suffix(".tmp.png")
+                    preprocess_line_image(image, temporary)
+                    temporary.replace(processed)
                 label = _label_for_locked_vocabulary(row.label, vocabulary)
                 stream.write(f"{processed.as_posix()}\t{label}\n")
                 if idx % 500 == 0 or idx == count:
@@ -166,7 +191,8 @@ def _write_annotations(rows, manifest_dir: Path, root: Path, *, vocabulary: str)
     return train_path, valid_path
 
 
-def _validate_dataset_receipt(rows, receipt_path: str, expected_version_sha256: str) -> None:
+def _validate_dataset_receipt(rows, receipt_path: str, expected_version_sha256: str) -> Counter[str]:
+    """Validate the complete training projection and count the full registered version."""
     receipt_file = Path(receipt_path).resolve()
     if not receipt_file.is_file() or sha256_file(receipt_file) != expected_version_sha256:
         raise ValueError("registered source dataset receipt is missing or its SHA-256 does not match")
@@ -174,11 +200,34 @@ def _validate_dataset_receipt(rows, receipt_path: str, expected_version_sha256: 
     if receipt.get("schema") != "viread-dataset-v1":
         raise ValueError("unsupported registered dataset receipt")
     source_flow = receipt.get("source_flow")
-    expected = Counter((item.get("source_flow", source_flow), item["group_id"], item["split"], item["image_sha256"], item["label"])
-                       for item in receipt.get("samples", []))
+    annotations = verified_external_annotations(receipt)
+    expected = Counter()
+    counts: Counter[str] = Counter()
+    group_splits: dict[str, str] = {}
+    seen_images: set[str] = set()
+    for item in receipt.get("samples", []):
+        flow = item.get("source_flow", source_flow)
+        split, group, digest = item["split"], item["group_id"], item["image_sha256"]
+        if split not in {"train", "validation", "holdout"}:
+            raise ValueError("unexpected split in training dataset receipt")
+        if group_splits.setdefault(group, split) != split or digest in seen_images:
+            raise ValueError("group leakage or duplicate image in registered dataset receipt")
+        if flow == "FLOW2_TRDG" and item.get("verified"):
+            raise ValueError("synthetic samples cannot claim verification")
+        if flow == "FLOW1_VERIFIED" and item.get("verified") is False:
+            raise ValueError("unverified Admin sample in training dataset receipt")
+        seen_images.add(digest)
+        counts[flow] += 1
+        if split != "holdout":
+            expected[(flow, group, split, digest, item["label"])] += 1
     actual = Counter((row.source_flow, row.group_id, row.split, row.image_sha256, row.label) for row in rows)
     if expected != actual:
         raise ValueError("local training rows differ from the registered dataset receipt")
+    if any(row.source_flow == "FLOW2_EXTERNAL" and (
+        not row.verified or annotations.get(row.image_sha256) != row.annotation_id
+    ) for row in rows):
+        raise ValueError("external training annotation differs from its verified receipt")
+    return counts
 
 
 def _rng_state(torch):
@@ -241,6 +290,55 @@ class _WidthBucketBatchSampler:
         )
 
 
+def _windows_lmdb_map_bytes(tsv: Path, root: Path) -> int:
+    """Budget for encoded crops, page rounding, three metadata keys and tree growth."""
+    mib = 1024 * 1024
+    minimum = max(64, int(os.getenv("VIREAD_WINDOWS_LMDB_MAP_SIZE_MB", "64"))) * mib
+    estimate = 0
+    with tsv.open(encoding="utf-8") as lines:
+        for line in lines:
+            image = root / line.split("\t", 1)[0]
+            try:
+                estimate += image.stat().st_size + len(line.encode("utf-8")) + 8192
+            except OSError as exc:
+                raise ValueError(f"VietOCR LMDB cannot read image: {image}") from exc
+    return max(minimum, ((estimate * 5 // 4 + mib - 1) // mib) * mib)
+
+
+def _prepare_training_lmdb(module, target: Path, data_root: str, annotation: str) -> tuple[str, int]:
+    """Publish a complete, TSV-specific cache. VietOCR would reuse a half-built directory."""
+    tsv = Path(data_root) / annotation
+    with tsv.open("rb") as lines:
+        expected = sum(1 for _ in lines)
+    if not expected:
+        raise ValueError("cannot create VietOCR LMDB from empty annotations")
+    # Old Windows caches can be 1 TiB sparse files even for one crop. Reopening
+    # either split may exhaust the paging file before the first training step.
+    suffix = "-win" if os.name == "nt" else ""
+    cache = target.with_name(f"{target.name}-{sha256_file(tsv)[:16]}{suffix}")
+    if not cache.is_dir():
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".viread-lmdb-") as staging:
+            pending = Path(staging) / "data"
+            budget = getattr(module.lmdb, "_viread_map_size", None)
+            if budget is None:
+                module.createDataset(str(pending), data_root, annotation)
+            else:
+                token = budget.set(_windows_lmdb_map_bytes(tsv, Path(data_root)))
+                try:
+                    module.createDataset(str(pending), data_root, annotation)
+                finally:
+                    budget.reset(token)
+            with module.lmdb.open(str(pending), readonly=True, lock=False) as env, env.begin() as txn:
+                # VietOCR 0.3.12 writes the last zero-based index as num-samples
+                # and silently drops images that do not decode.
+                if (txn.get(b"num-samples") not in {str(expected - 1).encode(), str(expected).encode()}
+                        or txn.get(f"image-{expected - 1:09d}".encode()) is None
+                        or txn.get(f"image-{expected:09d}".encode()) is not None):
+                    raise ValueError(f"VietOCR LMDB did not include all {expected} images from {tsv.name}")
+            pending.rename(cache)
+    return str(cache), expected
+
+
 def _install_vietocr_numpy_bytes_compatibility(np, cv2) -> None:
     """Make VietOCR 0.3.12's LMDB image paths work with NumPy 2.x.
 
@@ -259,31 +357,29 @@ def _install_vietocr_numpy_bytes_compatibility(np, cv2) -> None:
     if not hasattr(Image, "ANTIALIAS"):
         Image.ANTIALIAS = Image.Resampling.LANCZOS
 
+    # VietOCR 0.3.12 opens the TSV without an encoding. Bind only this module's
+    # text reads to the encoding used by _write_annotations, including on Windows.
+    def open_dataset_file(file, mode="r", **kwargs):
+        if "b" not in mode:
+            kwargs.setdefault("encoding", "utf-8")
+        return open(file, mode, **kwargs)
+
+    vietocr_dataset.open = open_dataset_file
+
     if os.name == "nt":
         lmdb_mod = getattr(vietocr_dataset, "lmdb", None)
         current_lmdb_open = getattr(lmdb_mod, "open", None) if lmdb_mod is not None else None
-        if callable(current_lmdb_open) and not getattr(
-            current_lmdb_open, "_viread_windows_lmdb_map_size_compatibility", False
-        ):
-            def windows_safe_lmdb_open(*args, **kwargs):
-                try:
-                    return current_lmdb_open(*args, **kwargs)
-                except Exception as exc:
-                    fallback_mb = max(64, int(os.getenv("VIREAD_WINDOWS_LMDB_MAP_SIZE_MB", "512")))
-                    fallback_bytes = fallback_mb * 1024 * 1024
-                    requested_map_size = kwargs.get("map_size")
-                    if (
-                        "paging file is too small" in str(exc).lower()
-                        and isinstance(requested_map_size, int)
-                        and requested_map_size > fallback_bytes
-                    ):
-                        retry_kwargs = dict(kwargs)
-                        retry_kwargs["map_size"] = fallback_bytes
-                        return current_lmdb_open(*args, **retry_kwargs)
-                    raise
+        if callable(current_lmdb_open) and not hasattr(lmdb_mod, "_viread_map_size"):
+            budget = ContextVar("vietocr_lmdb_map_size", default=64 * 1024**2)
 
-            windows_safe_lmdb_open._viread_windows_lmdb_map_size_compatibility = True
-            lmdb_mod.open = windows_safe_lmdb_open
+            def windows_safe_lmdb_open(*args, **kwargs):
+                if kwargs.get("map_size") == 1024**4:
+                    kwargs["map_size"] = budget.get()
+                return current_lmdb_open(*args, **kwargs)
+
+            # Keep the adapter local to the legacy writer. Other LMDB users,
+            # including the read-only training loader, retain the original API.
+            vietocr_dataset.lmdb = SimpleNamespace(open=windows_safe_lmdb_open, _viread_map_size=budget)
 
     current_validator = vietocr_dataset.checkImageIsValid
     if not getattr(current_validator, "_viread_numpy_bytes_compatibility", False):
@@ -373,6 +469,10 @@ def _install_vietocr_numpy_bytes_compatibility(np, cv2) -> None:
                      masked_language_model=True, transform=None):
             if lmdb_path and data_root and not Path(lmdb_path).is_absolute():
                 lmdb_path = str(Path(data_root) / lmdb_path)
+            expected = None
+            if (lmdb_path and data_root and Path(lmdb_path).name.startswith(("train_viread_v2_", "valid_viread_v2_"))
+                    and (Path(data_root) / annotation).is_file()):
+                lmdb_path, expected = _prepare_training_lmdb(vietocr_dataset, Path(lmdb_path), data_root, annotation)
             dataset = vietocr_dataloader.OCRDataset(
                 lmdb_path=lmdb_path,
                 root_dir=data_root,
@@ -383,6 +483,9 @@ def _install_vietocr_numpy_bytes_compatibility(np, cv2) -> None:
                 image_min_width=trainer.config["dataset"]["image_min_width"],
                 image_max_width=trainer.config["dataset"]["image_max_width"],
             )
+            if expected is not None and dataset.nSamples != expected:
+                dataset.env.close()
+                raise ValueError("VietOCR LMDB count differs from the training annotations")
             batch_sampler = _WidthBucketBatchSampler(dataset, trainer.batch_size, shuffle=True)
             return vietocr_trainer.DataLoader(
                 dataset,
@@ -592,12 +695,16 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
         raise ValueError("job_config_sha256 must be a 64-character SHA-256 digest")
     run_dir.mkdir(parents=True, exist_ok=True)
     rows = load_jsonl(manifest, verify_files=True)
-    _validate_dataset_receipt(rows, dataset_receipt_path, dataset_version_sha256.lower())
+    counts = _validate_dataset_receipt(rows, dataset_receipt_path, dataset_version_sha256.lower())
     allowed = PROFILES[profile]["flows"]
-    if not rows or any(row.source_flow not in allowed for row in rows):
+    if not rows or not set(counts).issubset(allowed):
         raise ValueError("manifest contains no eligible samples or mixes a different data flow/profile")
     if PROFILES[profile].get("sample_volume_limits"):
-        validate_flow1_sample_counts(dict(Counter(row.source_flow for row in rows)))
+        validate_flow1_sample_counts(counts)
+        if {(row.source_flow, row.split) for row in rows} != {
+            (flow, split) for flow in allowed for split in ("train", "validation")
+        }:
+            raise ValueError("Flow 1 requires train and validation samples from each source")
     if total_steps < 2 or freeze_epochs < 1:
         raise ValueError("training requires at least two steps and one VGG freeze epoch")
     if progress_interval_steps < 1:
@@ -654,9 +761,7 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
 
     import torch
     from vietocr.model.trainer import Trainer
-    from vietocr.tool.config import Cfg
-
-    config = dict(Cfg.load_config_from_name("vgg_transformer"))
+    config = load_original_config()
     architecture_sha = _assert_original_config(config)
     train_tsv, valid_tsv = _write_annotations(
         rows, manifest.parent, run_dir / "dataset", vocabulary=str(config["vocab"]),
@@ -684,10 +789,11 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
     best_model_path: Path | None = None
     candidate_path = run_dir / f"candidate-{profile.lower()}-{dataset_version_sha256[:12]}-{uuid4().hex}.pth"
     trainer = Trainer(cfg, pretrained=False)
-    parent_state = torch.load(parent_path, map_location=cfg["device"], weights_only=True)
+    parent_state = torch.load(parent_path, map_location="cpu", weights_only=True)
     if isinstance(parent_state, dict) and "model_state" in parent_state:
         parent_state = parent_state["model_state"]
     trainer.model.load_state_dict(parent_state, strict=True)
+    del parent_state
     trainer.iter = 0
     train_batches_per_epoch = len(trainer.train_gen)
     if train_batches_per_epoch < 1:
@@ -734,7 +840,7 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
     # must still start from the selected parent checkpoint.
     resume = _should_resume(resume, checkpoint_path, run_dir)
     if resume:
-        saved = torch.load(checkpoint_path, map_location=cfg["device"], weights_only=False)
+        saved = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         if saved.get("model_family") != ORIGINAL_MODEL_FAMILY or saved.get("parent_checkpoint_sha256") != parent_hash:
             raise ValueError("resume checkpoint has a different lineage parent")
         if (saved.get("profile") != profile
@@ -781,6 +887,7 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
                 raise ValueError("best validation model failed integrity verification")
             best_payload = torch.load(best_model_path, map_location="cpu", weights_only=True)
             trainer.model.load_state_dict(best_payload, strict=True)
+            del best_payload
             best_validation_loss = float(stored_best_loss)
             best_step = int(stored_best_step or 0)
             best_model_sha256 = stored_best_sha
@@ -801,11 +908,33 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
                 step0_validation_loss = best_validation_loss
             best_model_path, best_model_sha256 = _store_best_model(torch, trainer.model, run_dir)
         _restore_rng(torch, saved["rng_state"])
+        del saved
     elif checkpoint_path.exists() or any(run_dir.glob("best-*.pth")):
         raise FileExistsError("run directory already has a checkpoint; pass --resume or choose a new path")
 
     iterator = iter(trainer.train_gen)
     step = trainer.iter
+
+    def save_checkpoint() -> None:
+        state = {"model_family": ORIGINAL_MODEL_FAMILY, "profile": profile, "step": step,
+                 "stage": stage, "amp_enabled": amp_enabled,
+                 "parent_checkpoint_sha256": parent_hash, "manifest_sha256": dataset_version_sha256.lower(),
+                 "local_manifest_sha256": sha256_file(manifest),
+                 "config_sha256": effective_config_sha, "architecture_sha256": architecture_sha,
+                 "vocabulary_sha256": ORIGINAL_VOCAB_SHA256, "validation_loss": validation_loss,
+                 "step0_validation_loss": step0_validation_loss,
+                 "best_validation_loss": best_validation_loss, "best_step": best_step,
+                 "evals_without_improvement": evals_without_improvement,
+                 "best_model_sha256": best_model_sha256,
+                 "best_model_filename": best_model_path.name if best_model_path else None,
+                 "model_state": trainer.model.state_dict(), "optimizer_state": trainer.optimizer.state_dict(),
+                 "scheduler_state": trainer.scheduler.state_dict(), "scaler_state": scaler.state_dict(),
+                 "rng_state": _rng_state(torch)}
+        temporary = checkpoint_path.with_suffix(".tmp")
+        torch.save(state, temporary)
+        temporary.replace(checkpoint_path)
+        _prune_stale_best_models(run_dir, best_model_path)
+
     if not resume:
         # Evaluate the untouched parent at step=0 so best-checkpoint selection
         # never exports weights worse on validation loss than the parent.
@@ -817,6 +946,8 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
         best_validation_loss = validation_loss
         best_step = 0
         best_model_path, best_model_sha256 = _store_best_model(torch, trainer.model, run_dir)
+        # A stop before step 100 must not leave only best-*.pth with no resumable state.
+        save_checkpoint()
     while step < total_steps:
         if step >= freeze_steps and stage == "freeze_vgg":
             for parameter in cnn_parameters:
@@ -895,24 +1026,7 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
                 ):
                     early_stopped = True
         if step % 100 == 0 or step == total_steps or validated:
-            state = {"model_family": ORIGINAL_MODEL_FAMILY, "profile": profile, "step": step,
-                     "stage": stage, "amp_enabled": amp_enabled,
-                     "parent_checkpoint_sha256": parent_hash, "manifest_sha256": dataset_version_sha256.lower(),
-                     "local_manifest_sha256": sha256_file(manifest),
-                     "config_sha256": effective_config_sha, "architecture_sha256": architecture_sha,
-                     "vocabulary_sha256": ORIGINAL_VOCAB_SHA256, "validation_loss": validation_loss,
-                     "step0_validation_loss": step0_validation_loss,
-                     "best_validation_loss": best_validation_loss, "best_step": best_step,
-                     "evals_without_improvement": evals_without_improvement,
-                     "best_model_sha256": best_model_sha256,
-                     "best_model_filename": best_model_path.name if best_model_path else None,
-                     "model_state": trainer.model.state_dict(), "optimizer_state": trainer.optimizer.state_dict(),
-                     "scheduler_state": trainer.scheduler.state_dict(), "scaler_state": scaler.state_dict(),
-                     "rng_state": _rng_state(torch)}
-            temporary = checkpoint_path.with_suffix(".tmp")
-            torch.save(state, temporary)
-            temporary.replace(checkpoint_path)
-            _prune_stale_best_models(run_dir, best_model_path)
+            save_checkpoint()
         if (progress_callback is not None
                 and (step % progress_interval_steps == 0 or validated or step == total_steps)):
             progress_callback(step, total_steps)
@@ -930,7 +1044,7 @@ def run_training(*, profile: str, manifest_path: str, output_dir: str, parent_ch
     if (best_model_path is None or not best_model_path.is_file()
             or best_model_sha256 != sha256_file(best_model_path)):
         raise ValueError("no intact best validation checkpoint is available")
-    best_model = torch.load(best_model_path, map_location=cfg["device"], weights_only=True)
+    best_model = torch.load(best_model_path, map_location="cpu", weights_only=True)
     trainer.model.load_state_dict(best_model, strict=True)
     torch.save(trainer.model.state_dict(), candidate_path)
     improved_over_parent = bool(

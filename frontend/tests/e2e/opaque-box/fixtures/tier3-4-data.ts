@@ -4,10 +4,16 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import {
+  SOURCE_USAGE_OPTIONS,
+  type AdminFlow2CandidateDTO,
+  type AdminFlow2CandidateDecisionResponseDTO,
+  type ParentOcrContributionStateDTO,
+} from "@/types/parent-private-book";
 
 import {
   OPAQUE_COVER_ASSET_ID,
-  OPAQUE_SUBMISSION_ID,
+  OPAQUE_SHA256_A,
   createCluster1ApiHandler,
   createCluster1ApiState,
   createCluster2ApiHandler,
@@ -411,23 +417,6 @@ export interface Tier34TutorSessionState {
   currentIndex: number;
 }
 
-export interface Tier34Flow2Candidate {
-  id: string;
-  book_id: string;
-  book_title: string;
-  source_type: string;
-  submission_id: string;
-  page_number: number;
-  status: "PENDING" | "APPROVED" | "REJECTED" | "REVOKED";
-  proposed_label: string;
-  verified_label: string | null;
-  crop_image_url: string;
-  rights_confirmed: boolean;
-  created_at: string;
-  rejection_reason?: string | null;
-  revoked_reason?: string | null;
-}
-
 export interface Tier34MemorySession {
   id: string;
   child_id: string;
@@ -464,7 +453,7 @@ export interface Tier34State {
   cluster2: Cluster2ApiState;
   cluster3: Cluster3HandlerState;
   suspendedPrivateBookIds: string[];
-  flow2Candidates: Tier34Flow2Candidate[];
+  flow2Candidates: AdminFlow2CandidateDTO[];
   readingSessionsById: Record<
     string,
     {
@@ -1546,22 +1535,84 @@ export function createTier34ApiHandler(
       const detail = state.cluster2.privateBooks.find((d) => d.book.id === bid);
       if (!detail) return { status: 404, body: { detail: "BOOK_NOT_FOUND" } };
       if (ctx.method === "PUT") {
-        const sourceType =
-          detail.submissions[0]?.source_type ??
-          detail.book.ocr_contribution.rights_basis;
-        if (sourceType !== "SELF_AUTHORED") {
+        const body = isRecord(ctx.postDataJson) ? ctx.postDataJson : {};
+        const enabled = body.enabled === true;
+        if (enabled && body.rights_confirmed !== true) {
           return {
             status: 422,
-            body: { detail: "OCR_CONTRIBUTION_NOT_ELIGIBLE" },
+            body: { detail: "OCR_CONTRIBUTION_RIGHTS_CONFIRMATION_REQUIRED" },
           };
         }
-        const body = isRecord(ctx.postDataJson) ? ctx.postDataJson : {};
-        const enabled = Boolean(body.enabled);
+        const previous: ParentOcrContributionStateDTO =
+          detail.book.ocr_contribution;
+        const rights = previous.rights_basis;
+        const eligible =
+          previous.rights_eligible_for_training &&
+          (rights === "SELF_AUTHORED" ||
+            rights === "PUBLIC_DOMAIN" ||
+            rights === "LICENSED_OR_PERMISSION");
+        const version =
+          previous.consent_version + Number(previous.enabled !== enabled);
+        for (const candidate of state.flow2Candidates) {
+          if (!enabled && candidate.book_id === bid)
+            candidate.status = "REVOKED";
+        }
+        if (enabled && eligible) {
+          for (const page of detail.pages) {
+            if (
+              state.flow2Candidates.some(
+                (c) =>
+                  c.book_id === bid &&
+                  c.page_id === page.page_id &&
+                  c.consent_version === version,
+              )
+            )
+              continue;
+            state.flow2Candidates.unshift({
+              id: makeOpaqueUuid((state.nextId += 1), "87200000"),
+              book_id: bid,
+              book_title: detail.book.title,
+              page_id: page.page_id,
+              page_number: page.page_number,
+              revision_id: page.current_verified_revision_id,
+              line_index: 0,
+              consent_version: version,
+              proposed_label: page.verified_text,
+              verified_label: null,
+              crop_image_url: `${ctx.url.origin}/media/picture-sample.png`,
+              image_sha256: OPAQUE_SHA256_A,
+              rights_basis: rights,
+              rights_basis_label: SOURCE_USAGE_OPTIONS.find(
+                (item) => item.value === rights,
+              )!.label,
+              pii_check_status: "CLEAR",
+              pii_flags: [],
+              quality_metrics: {},
+              status: "PENDING_VERIFICATION",
+              status_label: "Chờ xác minh",
+              verified_at: null,
+              rejection_code: null,
+              rejection_reason: null,
+              outbox_event_id: null,
+              sample_id: null,
+              revoked_at: null,
+              revoke_reason: null,
+              created_at: OPAQUE_NOW_ISO,
+              updated_at: OPAQUE_NOW_ISO,
+            });
+          }
+        }
         const nextContrib = makePrivateBookOcrContribution({
+          ...previous,
           book_id: bid,
           enabled,
-          status: enabled ? "OPTED_IN" : "REVOKED",
-          consent_version: enabled ? 1 : 0,
+          status: enabled ? "OPTED_IN" : "OPTED_OUT",
+          consent_version: version,
+          pending_verification_count: state.flow2Candidates.filter(
+            (c) => c.book_id === bid && c.status === "PENDING_VERIFICATION",
+          ).length,
+          last_recruitment_skipped_pages:
+            enabled && !eligible ? detail.pages.length : 0,
           rights_confirmed: enabled,
           consented_at: enabled ? OPAQUE_NOW_ISO : null,
           revoked_at: enabled ? null : OPAQUE_NOW_ISO,
@@ -1570,22 +1621,6 @@ export function createTier34ApiHandler(
             : "Đã ngừng đóng góp mẫu nhận diện.",
         });
         detail.book = { ...detail.book, ocr_contribution: nextContrib };
-        if (enabled && !state.flow2Candidates.some((c) => c.book_id === bid)) {
-          state.flow2Candidates.unshift({
-            id: makeOpaqueUuid((state.nextId += 1), "87200000"),
-            book_id: bid,
-            book_title: detail.book.title,
-            source_type: sourceType,
-            submission_id: detail.submissions[0]?.id ?? OPAQUE_SUBMISSION_ID,
-            page_number: 1,
-            status: "PENDING",
-            proposed_label: "Chú mèo con chạy trên cỏ xanh",
-            verified_label: null,
-            crop_image_url: `${ctx.url.origin}/media/picture-sample.png`,
-            rights_confirmed: true,
-            created_at: OPAQUE_NOW_ISO,
-          });
-        }
         return { status: 200, body: nextContrib };
       }
       return { status: 200, body: detail.book.ocr_contribution };
@@ -1649,18 +1684,13 @@ export function createTier34ApiHandler(
           total: items.length,
           limit: 20,
           offset: 0,
-          summary: {
-            PENDING: state.flow2Candidates.filter((c) => c.status === "PENDING")
-              .length,
-            APPROVED: state.flow2Candidates.filter(
-              (c) => c.status === "APPROVED",
-            ).length,
-            REJECTED: state.flow2Candidates.filter(
-              (c) => c.status === "REJECTED",
-            ).length,
-            REVOKED: state.flow2Candidates.filter((c) => c.status === "REVOKED")
-              .length,
-          },
+          summary: state.flow2Candidates.reduce<Record<string, number>>(
+            (counts, c) => {
+              counts[c.status] = (counts[c.status] ?? 0) + 1;
+              return counts;
+            },
+            {},
+          ),
         },
       };
     }
@@ -1676,24 +1706,46 @@ export function createTier34ApiHandler(
         return { status: 404, body: { detail: "CANDIDATE_NOT_FOUND" } };
       }
       const body = isRecord(ctx.postDataJson) ? ctx.postDataJson : {};
-      const decision = body.decision === "REJECT" ? "REJECTED" : "APPROVED";
-      candidate.status = decision;
-      if (decision === "APPROVED") {
+      const decision = body.decision;
+      if (decision !== "APPROVE" && decision !== "REJECT") {
+        return { status: 422, body: { detail: "INVALID_DECISION" } };
+      }
+      if (candidate.status !== "PENDING_VERIFICATION") {
+        return { status: 409, body: { detail: "CANDIDATE_NOT_PENDING" } };
+      }
+      if (decision === "APPROVE") {
+        candidate.status = "SYNC_QUEUED";
+        candidate.status_label = "Chờ đồng bộ";
+        candidate.verified_at = OPAQUE_NOW_ISO;
+        candidate.outbox_event_id = makeOpaqueUuid(
+          (state.nextId += 1),
+          "87300000",
+        );
         candidate.verified_label =
           typeof body.verified_label === "string"
             ? body.verified_label
             : candidate.proposed_label;
-        const overview = state.cluster2.trainingOverview as {
-          flow2_ready_count?: number;
-        };
-        overview.flow2_ready_count = (overview.flow2_ready_count ?? 0) + 1;
       } else {
-        candidate.rejection_reason =
-          typeof body.rejection_reason === "string"
-            ? body.rejection_reason
-            : "REJECTED";
+        candidate.status = "REJECTED";
+        candidate.status_label = "Đã loại";
+        candidate.rejection_code = String(body.rejection_code ?? "OTHER");
+        candidate.rejection_reason = String(body.reason ?? "REJECTED");
       }
-      return { status: 200, body: candidate };
+      const response: AdminFlow2CandidateDecisionResponseDTO = {
+        candidate_id: cid,
+        book_id: candidate.book_id,
+        page_id: candidate.page_id,
+        revision_id: candidate.revision_id,
+        decision,
+        status: candidate.status,
+        verified_label: candidate.verified_label,
+        outbox_event_id: candidate.outbox_event_id,
+        rejection_code: candidate.rejection_code,
+        rejection_reason: candidate.rejection_reason,
+        decided_at: OPAQUE_NOW_ISO,
+        audit_log_id: makeOpaqueUuid((state.nextId += 1), "87400000"),
+      };
+      return { status: 200, body: response };
     }
 
     if (
@@ -1701,15 +1753,19 @@ export function createTier34ApiHandler(
       ctx.pathname ===
         "/books/admin/viread-training/datasets/flow2-admin-verified"
     ) {
-      const approved = state.flow2Candidates.filter(
-        (c) => c.status === "APPROVED",
+      const synced = state.flow2Candidates.filter(
+        (c) => c.status === "SYNCED" && c.sample_id,
       );
       return {
         status: 200,
         body: {
-          dataset_kind: "flow2-admin-verified",
-          total: approved.length,
-          samples: approved,
+          training_profile: "FLOW2_ADMIN_VERIFIED",
+          total: synced.length,
+          items: synced.map((c) => ({
+            sample_id: c.sample_id,
+            label: c.verified_label,
+            verified: true,
+          })),
         },
       };
     }
@@ -1718,14 +1774,27 @@ export function createTier34ApiHandler(
       ctx.method === "POST" &&
       ctx.pathname === "/books/admin/viread-training/flow2/trigger"
     ) {
-      const approvedCount = state.flow2Candidates.filter(
-        (c) => c.status === "APPROVED",
-      ).length;
+      const synced = state.flow2Candidates.filter(
+        (c) => c.status === "SYNCED" && c.sample_id,
+      );
+      if (new Set(synced.map((c) => c.book_id)).size < 2) {
+        return {
+          status: 200,
+          body: {
+            scheduled: 0,
+            reason: synced.length
+              ? "TRAIN_AND_VALIDATION_REQUIRED"
+              : "NO_ELIGIBLE_FLOW2_SAMPLES",
+            train_count: synced.length,
+            validation_count: 0,
+          },
+        };
+      }
       return {
         status: 200,
         body: {
           ...makeFlow2TriggerResponse(),
-          sample_count: Math.max(1, approvedCount),
+          sample_count: synced.length,
         },
       };
     }

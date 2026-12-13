@@ -95,6 +95,13 @@
     "backHome": "回到總覽"
   },
   "assistant": {
+    "stepByStep": "分步查看",
+    "allSteps": "查看全部",
+    "stepProgress": "第 {current} 步，共 {total} 步",
+    "previousStep": "上一步",
+    "nextStep": "下一步",
+    "latestMessage": "跳至最新訊息",
+    "followUps": "繼續提問",
     "title": "ViRead 助手",
     "launcherLabel": "問 ViRead",
     "openAria": "開啟 ViRead 助手",

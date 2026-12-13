@@ -6,8 +6,10 @@ import {
   makeAdminBookDetail,
   makeAdminCatalogItem,
   makeAdminQualityBookDetail,
+  makePrivateBookCommittedPage,
   makePrivateBookDetail,
   makePrivateBookListItem,
+  makePrivateBookOcrContribution,
   makePrivateBookSubmission,
 } from "./fixtures/cluster1-2-data";
 import {
@@ -1013,17 +1015,25 @@ test.describe("Tier 3: Cross-Feature Pairwise Interactions (26 Pairs)", () => {
         book: makePrivateBookListItem({
           id: OPAQUE_PRIVATE_BOOK_ID,
           title: "Truyện Tự Sáng Tác",
-          source_type: "SELF_AUTHORED",
-          rights_eligible_for_training: true,
+          committed_page_count: 1,
+          readable_for_children: true,
         }),
+        pages: [makePrivateBookCommittedPage()],
       }),
       makePrivateBookDetail({
         book: makePrivateBookListItem({
           id: OPAQUE_BOOK_ID,
           title: "Sách Bản Quyền",
-          source_type: "COMMERCIAL_OR_COPYRIGHTED",
-          rights_eligible_for_training: false,
+          source_declaration: "[OWNED_PHYSICAL_BOOK] Sách giấy đã mua",
+          committed_page_count: 1,
+          ocr_contribution: makePrivateBookOcrContribution({
+            book_id: OPAQUE_BOOK_ID,
+            rights_basis: "OWNED_PHYSICAL_BOOK",
+            rights_eligible_for_training: false,
+            rights_ineligible_reason: "Không đủ căn cứ quyền huấn luyện.",
+          }),
         }),
+        pages: [makePrivateBookCommittedPage({ page_id: OPAQUE_PAGE_2_ID })],
       }),
     ];
 
@@ -1042,10 +1052,20 @@ test.describe("Tier 3: Cross-Feature Pairwise Interactions (26 Pairs)", () => {
         createTier34ApiHandler(sharedState, { roleOverride: "admin" }),
       );
 
-      // Non-SELF_AUTHORED book rejected for training opt-in
+      await mockSupabaseStorageImages(parent.page);
+      // Confirmation is mandatory. Consent alone cannot make an ineligible page trainable.
       await parent.page.goto(`/my-books/${OPAQUE_PRIVATE_BOOK_ID}`, {
         waitUntil: "domcontentloaded",
       });
+      const unconfirmed = await apiFetchInPage(
+        parent.page,
+        parentApi.apiOrigin,
+        parent.getAccessToken(),
+        `/books/my-books/${OPAQUE_PRIVATE_BOOK_ID}/ocr-contribution`,
+        { method: "PUT", body: { enabled: true, rights_confirmed: false } },
+      );
+      expect(unconfirmed.status).toBe(422);
+      expect(sharedState.flow2Candidates).toHaveLength(0);
       const ineligibleRes = await apiFetchInPage(
         parent.page,
         parentApi.apiOrigin,
@@ -1056,7 +1076,13 @@ test.describe("Tier 3: Cross-Feature Pairwise Interactions (26 Pairs)", () => {
           body: { enabled: true, rights_confirmed: true },
         },
       );
-      expect(ineligibleRes.status).toBe(422);
+      expect(ineligibleRes.status).toBe(200);
+      expect(ineligibleRes.json).toMatchObject({
+        rights_eligible_for_training: false,
+        pending_verification_count: 0,
+        last_recruitment_skipped_pages: 1,
+      });
+      expect(sharedState.flow2Candidates).toHaveLength(0);
 
       // Eligible SELF_AUTHORED opt-in via UI
       await parent.page
@@ -1070,7 +1096,9 @@ test.describe("Tier 3: Cross-Feature Pairwise Interactions (26 Pairs)", () => {
       await expect(
         parent.page.getByRole("button", { name: "Ngừng đóng góp" }),
       ).toBeVisible();
-      expect(sharedState.flow2Candidates.length).toBe(1);
+      expect(sharedState.flow2Candidates).toMatchObject([
+        { book_id: OPAQUE_PRIVATE_BOOK_ID, status: "PENDING_VERIFICATION" },
+      ]);
 
       // Admin verifies Flow 2 candidate & triggers Flow 2 on /admin/viread-training
       await admin.page.goto("/admin/metadata-quality?tab=user-books", {
@@ -1082,21 +1110,39 @@ test.describe("Tier 3: Cross-Feature Pairwise Interactions (26 Pairs)", () => {
       await admin.page
         .getByRole("button", { name: "Xác nhận nhãn (Đạt · Đẩy đồng bộ)" })
         .click();
-      await expect
-        .poll(() => sharedState.flow2Candidates[0]?.status)
-        .toBe("APPROVED");
+      await expect(
+        admin.page.getByText(
+          /Đã xác minh nhãn mẫu chữ và đưa vào hàng đợi đồng bộ/,
+        ),
+      ).toBeVisible();
+      const candidate = sharedState.flow2Candidates[0]!;
+      expect(candidate.status).toBe("SYNC_QUEUED");
+      expect(candidate.verified_label).toBe(candidate.proposed_label);
 
       await admin.page.goto("/admin/viread-training", {
         waitUntil: "domcontentloaded",
       });
-      const verifiedRes = await apiFetchInPage(
-        admin.page,
-        adminApi.apiOrigin,
-        admin.getAccessToken(),
-        "/books/admin/viread-training/datasets/flow2-admin-verified",
-      );
+      const readManifest = () =>
+        apiFetchInPage(
+          admin.page,
+          adminApi.apiOrigin,
+          admin.getAccessToken(),
+          "/books/admin/viread-training/datasets/flow2-admin-verified",
+        );
+      const beforeSync = await readManifest();
+      expect(beforeSync.status).toBe(200);
+      expect(beforeSync.json).toMatchObject({ total: 0, items: [] });
+      // Simulate the outbox completing after Admin verification.
+      candidate.status = "SYNCED";
+      candidate.sample_id = makeOpaqueUuid(170, "87200000");
+      const verifiedRes = await readManifest();
       expect(verifiedRes.status).toBe(200);
-      expect((verifiedRes.json as { total: number }).total).toBe(1);
+      expect(verifiedRes.json).toMatchObject({
+        total: 1,
+        items: [
+          { sample_id: candidate.sample_id, label: candidate.verified_label },
+        ],
+      });
 
       const triggerRes = await apiFetchInPage(
         admin.page,
@@ -1106,6 +1152,19 @@ test.describe("Tier 3: Cross-Feature Pairwise Interactions (26 Pairs)", () => {
         { method: "POST" },
       );
       expect(triggerRes.status).toBe(200);
+      expect(triggerRes.json).toMatchObject({
+        scheduled: 0,
+        reason: "TRAIN_AND_VALIDATION_REQUIRED",
+      });
+
+      await parent.page.getByRole("button", { name: "Ngừng đóng góp" }).click();
+      await expect(
+        parent.page.getByRole("button", { name: "Bật đóng góp mẫu nhận diện" }),
+      ).toBeVisible();
+      expect(candidate.status).toBe("REVOKED");
+      const afterOptOut = await readManifest();
+      expect(afterOptOut.status).toBe(200);
+      expect(afterOptOut.json).toMatchObject({ total: 0, items: [] });
 
       assertNoUnexpectedPageErrors(parentErrors, {
         allowFailedResourceStatuses: [422],

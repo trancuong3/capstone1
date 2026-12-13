@@ -95,6 +95,13 @@
     "backHome": "대시보드로 돌아가기"
   },
   "assistant": {
+    "stepByStep": "단계별로 보기",
+    "allSteps": "모두 보기",
+    "stepProgress": "{total}단계 중 {current}단계",
+    "previousStep": "이전 단계",
+    "nextStep": "다음 단계",
+    "latestMessage": "최신 메시지로 이동",
+    "followUps": "이어서 질문하기",
     "title": "ViRead 도우미",
     "launcherLabel": "ViRead 문의",
     "openAria": "ViRead 도우미 열기",

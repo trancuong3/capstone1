@@ -74,6 +74,30 @@ class _ScalarResult:
 
 
 class TrainingWorkerClaimTests(unittest.IsolatedAsyncioTestCase):
+    async def test_claim_declines_archived_training_snapshot_before_signing_any_urls(self):
+        from uuid import uuid4
+
+        job = {"id": uuid4(), "profile": "FLOW2_ADMIN_VERIFIED", "dataset_version_id": uuid4(),
+               "manifest_sha256": "a" * 64, "parent_checkpoint_sha256": "b" * 64, "created_by": uuid4(),
+               "metadata": {"operation": "TRAIN"}, "locked_test_version_id": None, "locked_test_manifest_sha256": None}
+        snapshot = {"source_flow": "FLOW1_VERIFIED", "version_sha256": job["manifest_sha256"],
+                    "sample_count": 300, "is_locked_test": False, "dataset_status": "ARCHIVED",
+                    "manifest_storage_path": "ocr-training/manifests/version.json"}
+        db = _RecordingSession([_RowResult(job), _RowResult(snapshot)])
+        with (
+            patch("app.api.routes.admin_viread_training.VireadOcrTrainingService._admin", new_callable=AsyncMock),
+            patch("app.api.routes.admin_viread_training.create_signed_image_url",
+                  side_effect=AssertionError("archived manifest cannot be signed")) as sign,
+        ):
+            with self.assertRaises(HTTPException) as exc:
+                await claim_viread_colab_training_job(TrainingWorkerClaim(worker_id="fixture"), db=db)
+        self.assertEqual(exc.exception.status_code, 409)
+        self.assertIn("DATASET_CONSENT_REVOKED", str(exc.exception.detail))
+        self.assertTrue(db.committed)
+        self.assertIn("dataset_status", db.statement[1])
+        self.assertIn("status='FAILED'", db.statement[-1])
+        sign.assert_not_called()
+
     def test_manual_colab_failure_before_training_is_terminal(self):
         status, error = _colab_worker_failure_state({
             "run_id": None,

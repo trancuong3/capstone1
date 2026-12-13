@@ -131,7 +131,7 @@ function waitAbortAware(ms: number, signal: AbortSignal): Promise<boolean> {
 function buildOfflineAssistantReply(
   request: Pick<
     AssistantChatRequest,
-    "message" | "current_path" | "locale" | "bandwidth_profile"
+    "message" | "current_path" | "locale" | "bandwidth_profile" | "history"
   >,
 ): AssistantChatResponse {
   const normalizedRoleScope = inferAssistantRoleScope(request.current_path);
@@ -140,6 +140,7 @@ function buildOfflineAssistantReply(
     request.current_path,
     request.locale,
     request.bandwidth_profile,
+    request.history,
   );
   return {
     ...offline,
@@ -170,6 +171,7 @@ export async function sendAssistantMessage(
     readonly selectedChildId?: string | null;
   },
 ): Promise<AssistantChatResponse> {
+  options?.signal?.throwIfAborted();
   const isOnline =
     options?.online !== undefined
       ? options.online
@@ -204,6 +206,7 @@ export async function sendAssistantMessage(
   };
 
   let token = await getOptionalAccessToken();
+  options?.signal?.throwIfAborted();
   const timeoutMs = BANDWIDTH_CLIENT_TIMEOUT_MS[request.bandwidth_profile];
   const startedAt = Date.now();
   const controller = new AbortController();
@@ -268,6 +271,7 @@ export async function sendAssistantMessage(
     }
 
     const payload: unknown = await response.json();
+    options?.signal?.throwIfAborted();
     const parsed = assistantChatResponseSchema.safeParse(payload);
     if (!parsed.success) {
       return buildOfflineAssistantReply(request);

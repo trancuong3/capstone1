@@ -14,7 +14,7 @@ if not hasattr(Image, "ANTIALIAS") and hasattr(Image, "Resampling"):
 from .contracts import canonical_sha256, sha256_file
 from .metrics import PairedLine, benchmark_metrics
 from .quality_gate import GatePolicy, evaluate_gate
-from .train import _LOCKED_VOCAB_PUNCTUATION
+from .train import _LOCKED_VOCAB_PUNCTUATION, _assert_original_config, load_original_config
 
 
 def _normalize_benchmark_text(text: Any) -> str:
@@ -74,13 +74,8 @@ def run_locked_benchmark(*, manifest_path: str, expected_manifest_sha256: str, o
     if not isinstance(rows, list) or not rows:
         raise ValueError("Locked Test manifest contains no samples")
     import torch
-    from vietocr.tool.config import Cfg
-    from .contracts import assert_original_vocabulary
-
-    config = dict(Cfg.load_config_from_name("vgg_transformer"))
-    if config.get("backbone") != "vgg19_bn" or config.get("seq_modeling") != "transformer":
-        raise ValueError("VietOCR Original architecture mismatch")
-    assert_original_vocabulary(str(config.get("vocab", "")))
+    config = load_original_config()
+    _assert_original_config(config)
     config["device"] = "cuda" if torch.cuda.is_available() else "cpu"
     config["cnn"]["pretrained"] = False
     original_hash = sha256_file(original_checkpoint)

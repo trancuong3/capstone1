@@ -21,7 +21,6 @@ import { useI18n } from "@/hooks/use-i18n";
 import {
   hasMobileBottomNavPath,
   inferAssistantRoleScope,
-  isAdminPath,
   isReadingSessionPath,
 } from "@/lib/assistant/route-helpers";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
@@ -278,6 +277,13 @@ function sanitizeMessageForStorage(
     ...(latencyMs !== undefined ? { latencyMs } : {}),
     ...(cached !== undefined ? { cached } : {}),
     ...(liveGrounded !== undefined ? { liveGrounded } : {}),
+    ...(obj.role === "assistant" &&
+    typeof obj.stepIndex === "number" &&
+    Number.isInteger(obj.stepIndex) &&
+    obj.stepIndex >= 0 &&
+    obj.stepIndex < 12
+      ? { stepIndex: obj.stepIndex }
+      : {}),
     ...(feedback !== undefined ? { feedback } : {}),
     ...(roleScope !== undefined ? { roleScope } : {}),
     ...(quickActions !== undefined ? { quickActions } : {}),
@@ -426,18 +432,16 @@ function subscribePrefsStore(onStoreChange: () => void): () => void {
   };
 }
 
-function resolvePanelPositionClass(
-  isReadingRoute: boolean,
-  isAdminRoute: boolean,
-  hasBottomNav: boolean,
-): string {
+const BOTTOM_POSITION =
+  "bottom-[calc(var(--viread-mobile-nav-height,env(safe-area-inset-bottom))+1rem)]";
+
+function resolvePanelPositionClass(isReadingRoute: boolean): string {
   return isReadingRoute
     ? "top-[7.25rem] end-2 sm:end-4"
-    : hasBottomNav
-      ? isAdminRoute
-        ? "bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-3 lg:bottom-4 lg:end-4"
-        : "bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-3 xl:bottom-4 xl:end-4"
-      : "bottom-4 end-4";
+    : cn(
+        BOTTOM_POSITION,
+        "end-3 sm:end-4 max-h-[calc(100dvh-var(--viread-mobile-nav-height,env(safe-area-inset-bottom))-2rem)]",
+      );
 }
 
 interface AssistantDynamicFallbackContextValue {
@@ -455,11 +459,9 @@ function AssistantPanelLoadingFallback(props: DynamicOptionsLoadingProps) {
   const pathname = usePathname() ?? "/";
   const fallbackCtx = useContext(AssistantDynamicFallbackContext);
   const isReadingRoute = isReadingSessionPath(pathname);
-  const isAdminRoute = isAdminPath(pathname);
   const hasBottomNav = hasMobileBottomNavPath(pathname);
   const resolvedPositionClass =
-    fallbackCtx?.positionClass ??
-    resolvePanelPositionClass(isReadingRoute, isAdminRoute, hasBottomNav);
+    fallbackCtx?.positionClass ?? resolvePanelPositionClass(isReadingRoute);
 
   const hasError = Boolean(props.error);
   const retry = props.retry;
@@ -675,6 +677,8 @@ export function ViReadAssistantWidget() {
   const [openTrigger, setOpenTrigger] = useState(0);
   const [isImmersiveEvent, setIsImmersiveEvent] = useState(false);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
+  // Drafts stay in memory only, scoped to the active account and workspace.
+  const [draft, setDraft] = useState("");
   const [activeUserId, setActiveUserId] = useState<string | null | undefined>(
     undefined,
   );
@@ -692,7 +696,6 @@ export function ViReadAssistantWidget() {
     : storedVisibility;
 
   const isReadingRoute = isReadingSessionPath(pathname);
-  const isAdminRoute = isAdminPath(pathname);
   const hasBottomNav = hasMobileBottomNavPath(pathname) && !isImmersiveEvent;
 
   useEffect(() => {
@@ -713,6 +716,7 @@ export function ViReadAssistantWidget() {
           ) {
             skipNextRestoreRef.current = true;
             clearAllStoredHistoryKeys();
+            setDraft("");
             setMessages([]);
           } else {
             clearForeignUserHistoryKeys(initialUserId);
@@ -739,6 +743,7 @@ export function ViReadAssistantWidget() {
         if (shouldResetHistory) {
           skipNextRestoreRef.current = true;
           clearAllStoredHistoryKeys();
+          setDraft("");
           setMessages([]);
         } else {
           clearForeignUserHistoryKeys(nextUserId);
@@ -772,6 +777,7 @@ export function ViReadAssistantWidget() {
 
     if (roleChanged) {
       prevRoleScopeRef.current = currentRoleScope;
+      setDraft("");
     }
     if (activeUserId !== undefined) {
       prevUserIdRef.current = activeUserId;
@@ -846,6 +852,7 @@ export function ViReadAssistantWidget() {
 
   const handleClearMessages = useCallback(() => {
     setMessages([]);
+    setDraft("");
     removeStoredHistoryKey(activeScopeKeyRef.current);
     if (activeUserId !== undefined) {
       removeStoredHistoryKey(
@@ -893,11 +900,7 @@ export function ViReadAssistantWidget() {
     [updateVisibility],
   );
 
-  const panelPositionClass = resolvePanelPositionClass(
-    isReadingRoute,
-    isAdminRoute,
-    hasBottomNav,
-  );
+  const panelPositionClass = resolvePanelPositionClass(isReadingRoute);
 
   const consumeRetryOnRemount = useCallback(() => {
     if (!shouldRetryOnRemountRef.current) return false;
@@ -927,19 +930,11 @@ export function ViReadAssistantWidget() {
   // Positioning keeps clear of MobileBottomNav and active /reading/* header, topBar, and dock.
   const launcherPositionClass = isReadingRoute
     ? "top-[42%] -translate-y-1/2 end-0 flex-col items-end"
-    : hasBottomNav
-      ? isAdminRoute
-        ? "bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-3 lg:bottom-4 lg:end-4"
-        : "bottom-[calc(4.75rem+env(safe-area-inset-bottom))] end-3 xl:bottom-4 xl:end-4"
-      : "bottom-4 end-4";
+    : cn(BOTTOM_POSITION, "end-3 sm:end-4");
 
   const hiddenTabPositionClass = isReadingRoute
     ? "top-[42%] -translate-y-1/2 end-0"
-    : hasBottomNav
-      ? isAdminRoute
-        ? "bottom-24 end-0 lg:bottom-6"
-        : "bottom-24 end-0 xl:bottom-6"
-      : "bottom-6 end-0";
+    : cn(BOTTOM_POSITION, "end-0");
 
   // 1. HIDDEN STATE — tiny unobtrusive edge restore tab (user can bring it back anytime).
   if (visibility === "hidden") {
@@ -1037,8 +1032,10 @@ export function ViReadAssistantWidget() {
         <ViReadAssistantPanel
           activeUserId={activeUserId}
           autoFocusTrigger={openTrigger}
+          inputValue={draft}
+          setInputValue={setDraft}
           hasBottomNav={hasBottomNav}
-          isAdminRoute={isAdminRoute}
+          panelPositionClass={panelPositionClass}
           isReadingRoute={isReadingRoute}
           messages={messages}
           onClearMessages={handleClearMessages}

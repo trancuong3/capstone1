@@ -95,6 +95,13 @@
     "backHome": "Về tổng quan"
   },
   "assistant": {
+    "stepByStep": "Xem từng bước",
+    "allSteps": "Xem tất cả",
+    "stepProgress": "Bước {current}/{total}",
+    "previousStep": "Bước trước",
+    "nextStep": "Bước tiếp theo",
+    "latestMessage": "Đến tin nhắn mới nhất",
+    "followUps": "Hỏi tiếp",
     "title": "Trợ lý ViRead",
     "launcherLabel": "Hỏi ViRead",
     "openAria": "Mở Trợ lý ViRead",

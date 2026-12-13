@@ -53,6 +53,13 @@ Xây dựng **Chatbot Trợ lý ViRead** hỗ trợ người dùng giải đáp 
 
 ## Phần 2: Kiến Trúc Triển Khai Trong ViRead
 
+### Hội thoại và điều hướng
+
+- Trợ lý gọi các trang bằng tên hiển thị, chẳng hạn **Trợ giúp & hỗ trợ**. Địa chỉ chỉ dùng nội bộ cho ngữ cảnh và nút điều hướng. Mọi nút đều phải qua kiểm tra vai trò, hồ sơ bé và trạng thái buổi đọc khi áp dụng.
+- Backend định dạng câu trả lời trước khi trả về, kể cả khi lấy từ bộ nhớ đệm. Giao diện kiểm tra lại tin nhắn, lịch sử cũ, nhãn nút và câu hỏi gợi ý. Sao chép và đọc thành tiếng dùng cùng nội dung đã lọc.
+- Với câu hỏi ngắn như “Mở ở đâu?” hoặc “Tóm tắt giúp mình”, trợ lý tìm chủ đề gần nhất do người dùng nêu trong phạm vi cho phép. Khi không xác định được chủ đề, trợ lý hỏi lại. Giao diện loại các câu trả lời chứa dữ liệu cá nhân trực tiếp khỏi lịch sử gửi kèm.
+- Người dùng có thể xem từng bước hoặc cả danh sách. Bản nháp được giữ trong bộ nhớ khi thu nhỏ và xóa khi đổi tài khoản hoặc vai trò. Khi chờ lâu, người dùng có thể chuyển sang hướng dẫn ngoại tuyến.
+
 ### Backend (`backend/app/`)
 - `app/schemas/assistant.py`: Pydantic v2 schemas cho chat request/response, quick actions (kiểm tra đường dẫn tương đối an toàn), ngữ cảnh trang và trạng thái tầng AI.
 - `app/services/assistant_kb.py`: Kho tri thức ViRead toàn diện (14 chủ đề bao phủ toàn bộ Parent/Public + 3 chủ đề quản trị Admin cách ly nghiêm ngặt theo `role_scope`, cùng bản đồ ngữ cảnh chi tiết cho đầy đủ các route kể cả `/admin/login` công khai), bộ chấm điểm song song có dấu / không dấu tiếng Việt + bigram + độ phủ ý định (`direct_score`) để tránh cướp câu hỏi phức tạp sang FAQ cứng.
