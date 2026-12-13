@@ -79,6 +79,8 @@ export interface PreloadReadingVoiceOptions {
   readonly pageRevisionId?: string | null;
   readonly isPrivateBook?: boolean;
   readonly previewWords?: readonly string[];
+  /** Cancel this page's sample requests without retiring the shared engines. */
+  readonly ttsCueSignal?: AbortSignal;
   readonly warmWasmStt?: boolean;
   readonly warmTts?: boolean;
 }
@@ -544,18 +546,19 @@ async function warmInitialTtsCues(
   options: PreloadReadingVoiceOptions,
   health: VoiceEngineHealthSnapshot | null = getVoiceEngineHealthForRouting(),
 ): Promise<void> {
-  if (options.warmTts === false) return;
+  if (options.warmTts === false || options.ttsCueSignal?.aborted) return;
   warmTtsAbortController?.abort();
   const controller = new AbortController();
   warmTtsAbortController = controller;
-  const onPageHide = () => {
+  const cancelCues = () => {
     controller.abort();
   };
+  options.ttsCueSignal?.addEventListener("abort", cancelCues, { once: true });
   if (
     typeof window !== "undefined" &&
     typeof window.addEventListener === "function"
   ) {
-    window.addEventListener("pagehide", onPageHide, { once: true });
+    window.addEventListener("pagehide", cancelCues, { once: true });
   }
   try {
     const activeLock = getActiveSessionVoiceLock();
@@ -629,11 +632,12 @@ async function warmInitialTtsCues(
       if (controller.signal.aborted) break;
     }
   } finally {
+    options.ttsCueSignal?.removeEventListener("abort", cancelCues);
     if (
       typeof window !== "undefined" &&
       typeof window.removeEventListener === "function"
     ) {
-      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pagehide", cancelCues);
     }
     if (warmTtsAbortController === controller) {
       warmTtsAbortController = null;

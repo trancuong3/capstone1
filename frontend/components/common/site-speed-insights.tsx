@@ -25,7 +25,12 @@ export function sectionMetric<T extends Metric>(event: T) {
   try {
     const url = new URL(event.url);
     const section = url.pathname.split("/")[1];
-    if (section && !sections.has(section)) return null;
+    if (section === "login" || section === "register") {
+      // Only measure plain landing pages, never callbacks or redirect targets.
+      if (url.search || url.hash || url.pathname !== "/" + section) return null;
+    } else if (section && !sections.has(section)) {
+      return null;
+    }
     const route = "/" + section;
     return { ...event, route, url: url.origin + route };
   } catch {

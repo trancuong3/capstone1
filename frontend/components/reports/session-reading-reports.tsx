@@ -15,11 +15,10 @@ import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
-import { BookPageContent } from "@/components/reading/book-page-content";
 import {
   hasSavedWordPassage,
   ReportLegend,
-  SavedWordPassage,
+  ReportPassage,
 } from "@/components/reports/report-passage";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
@@ -358,14 +357,18 @@ function ReportCard({
                 data-page-id={resolvedPage.page_id}
                 data-page-revision-id={resolvedPage.page_revision_id}
               >
-                <BookPageContent
-                  comparisonResult={activeReport}
-                  page={resolvedPage}
-                  selfCorrectedWordIds={
-                    new Set(activeReport.self_corrected_word_ids ?? [])
-                  }
-                  readOnly
-                />
+                <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-control bg-success-surface px-2 py-0.5 text-xs font-bold text-success-ink">
+                    <span className="size-1.5 rounded-full bg-success-ink" />
+                    {t("sessions.readingReports.verifiedPageTitle")}
+                  </span>
+                  <span className="text-xs font-bold tabular-nums text-muted">
+                    {t("sessions.readingReports.pageLabel", {
+                      page: resolvedPage.page_number,
+                    })}
+                  </span>
+                </header>
+                <ReportPassage result={activeReport} page={resolvedPage} />
                 {(activeReport.self_corrected_word_ids?.length ?? 0) > 0 ? (
                   <p className="mt-2.5 inline-flex items-center gap-1.5 self-start rounded-control border border-green-600/30 bg-green-100 px-2.5 py-0.5 text-xs font-bold text-green-900">
                     <span aria-hidden="true">↺</span>
@@ -376,7 +379,7 @@ function ReportCard({
                 ) : null}
               </article>
             ) : hasSavedWordPassage(activeReport) ? (
-              <SavedWordPassage result={activeReport} />
+              <ReportPassage result={activeReport} />
             ) : (
               <div className="flex min-h-24 items-center justify-center rounded-control bg-white/80 p-4 text-center text-base text-muted">
                 {t("sessions.readingReports.pageMissingContentNote")}

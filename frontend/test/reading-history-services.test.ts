@@ -68,7 +68,7 @@ describe("History-only read contract", () => {
     const summary = {
       ...sessionSummaryFixture,
       book_id: bookId,
-      book: { ...bookFixture, id: bookId },
+      book: { ...bookFixture, id: bookId, lifecycle_status: "RETIRED" },
     };
     fetchMock.mockResolvedValueOnce(
       Response.json({ sessions: [summary], next_cursor: null }),
@@ -198,6 +198,7 @@ describe("History-only read contract", () => {
       code: "NETWORK_ERROR",
     });
   });
+
   it.each([
     "IN_PROGRESS",
     "PAUSED",

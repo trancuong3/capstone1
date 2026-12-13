@@ -363,12 +363,12 @@ const SUCCESS = "bg-success-surface";
 
 describe("automatic reading flow on the reading screen", () => {
   it.each([
-    { pauseMs: 1_800, withClock: true, state: "correct" },
-    { pauseMs: 2_500, withClock: true, state: "hesitation" },
-    { pauseMs: 2_500, withClock: false, state: "correct" },
+    { pauseMs: 1_800, withClock: true },
+    { pauseMs: 2_500, withClock: true },
+    { pauseMs: 2_500, withClock: false },
   ])(
-    "shows $state with a $pauseMs ms pause (shared clock: $withClock) while listening",
-    async ({ pauseMs, withClock, state }) => {
+    "keeps a correct word green after a $pauseMs ms pause (shared clock: $withClock)",
+    async ({ pauseMs, withClock }) => {
       const recognition = await startWithFakeClock();
       await act(async () => {
         recognition.say("Bé mèo", 0.95, {
@@ -383,7 +383,8 @@ describe("automatic reading flow on the reading screen", () => {
           wordTimingOriginAt: withClock ? 1_500 + pauseMs : undefined,
         });
       });
-      expect(word("nhỏ")).toHaveAttribute("data-reading-state", state);
+      expect(word("nhỏ")).toHaveAttribute("data-reading-state", "correct");
+      expect(word("nhỏ")).toHaveClass(SUCCESS);
       expect(
         screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
       ).toBeInTheDocument();

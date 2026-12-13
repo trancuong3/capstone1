@@ -263,6 +263,11 @@ describe("SessionComplete component", () => {
       );
 
       await waitFor(() => expect(spy).toHaveBeenCalledWith(TEST_SESSION_ID));
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("session-primary-reading-report"),
+        ).not.toBeInTheDocument(),
+      );
       expect(
         screen.queryByText("Buổi này chưa có kết quả từng từ."),
       ).not.toBeInTheDocument();
@@ -270,6 +275,7 @@ describe("SessionComplete component", () => {
       expect(screen.getByText("Bé đã tự sửa đúng")).not.toBeVisible();
       await userEvent.setup().click(screen.getByText("Lượt đầu và luyện lại"));
       expect(screen.getByText("Bé đã tự sửa đúng")).toBeVisible();
+      expect(screen.getByText("86% (12/14 từ)")).toBeVisible();
       expect(
         screen.getAllByRole("region", {
           name: "Kết quả lượt đầu và luyện lại",

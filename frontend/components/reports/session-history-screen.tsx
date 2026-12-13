@@ -24,6 +24,7 @@ import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
 import { isServiceError } from "@/lib/api/service-error";
+import { resolveHistoryBook } from "@/lib/api/session-service";
 import {
   DEFAULT_USER_CACHE_TTL_MS,
   PERSISTENT_USER_CACHE_MAX_STALE_MS,
@@ -199,24 +200,10 @@ export function SessionHistoryScreen({
             // A removed book must not hide this child's other sessions.
             let bookPromise = bookPromises.get(session.book_id);
             if (!bookPromise) {
-              bookPromise = sessionService
-                .getBook(session.id)
-                .catch((error: unknown) => {
-                  if (
-                    isServiceError(error) &&
-                    (error.status === 401 || error.status === 403)
-                  )
-                    throw error;
-                  return null;
-                });
+              bookPromise = resolveHistoryBook(sessionService, session);
               bookPromises.set(session.book_id, bookPromise);
             }
-            const book = await bookPromise;
-            return mapSessionHistoryItem(
-              session,
-              child,
-              book?.id === session.book_id ? book : null,
-            );
+            return mapSessionHistoryItem(session, child, await bookPromise);
           }),
         );
         if (active) {
@@ -313,13 +300,15 @@ export function SessionHistoryScreen({
       if (statusFilter === "INCOMPLETE" && isFinished) return false;
       if (
         normalizedQuery &&
-        !item.book?.title.toLocaleLowerCase("vi").includes(normalizedQuery)
+        !(item.book?.title ?? t("sessions.detail.savedSessionTitle"))
+          .toLocaleLowerCase("vi")
+          .includes(normalizedQuery)
       ) {
         return false;
       }
       return true;
     });
-  }, [searchQuery, state, statusFilter]);
+  }, [searchQuery, state, statusFilter, t]);
 
   if (state.status === "loading") {
     return (

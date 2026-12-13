@@ -192,7 +192,7 @@ export interface E2eSuiteFixtureOptions {
   disableBrowserSpeechRecognition?: boolean;
   sttTranscript?: string;
   seedChildId?: string | null;
-  comprehensionStoryHint?: string;
+  comprehensionCorrectAnswer?: string;
   longBookTitle?: string;
   privateBookSubmissions?: boolean;
 }
@@ -2502,6 +2502,7 @@ export async function installE2eSuiteFixture(
     }
 
     // 10. Tutor Comprehension & Progress Assessment
+    const correctChoice = options.comprehensionCorrectAnswer ?? "Bé mèo";
     const tutorGenMatch =
       /^\/tutor\/sessions\/([^/]+)\/questions\/generate$/.exec(pathname);
     if (tutorGenMatch && method === "POST") {
@@ -2542,7 +2543,7 @@ export async function installE2eSuiteFixture(
           answered: false,
         },
         choices: [
-          { id: "choice-a", label: "Bé mèo", value: "Bé mèo" },
+          { id: "choice-a", label: correctChoice, value: correctChoice },
           { id: "choice-b", label: "Chú voi", value: "Chú voi" },
           { id: "choice-c", label: "Con cá", value: "Con cá" },
         ],
@@ -2559,8 +2560,8 @@ export async function installE2eSuiteFixture(
       const qid = decodeURIComponent(tutorAnswerMatch[2]);
       const body = (request.postDataJSON() ?? {}) as { answer?: string };
       const answer = body.answer ?? "";
-      const isCorrect = answer.includes("mèo");
-      if (isCorrect) state.comprehensionAnswered += 1;
+      const isCorrect = answer === correctChoice;
+      state.comprehensionAnswered += 1;
       return respondJson(route, {
         answer_id: ids.answer1,
         question_id: qid,
@@ -2568,10 +2569,7 @@ export async function installE2eSuiteFixture(
         is_correct: isCorrect,
         score: isCorrect ? 100 : 0,
         feedback_code: isCorrect ? "CORRECT" : "TRY_AGAIN",
-        story_hint: isCorrect
-          ? null
-          : (options.comprehensionStoryHint ??
-            "Gợi ý: Hãy nhớ lại bạn nhỏ có bộ lông mềm."),
+        correct_answer: correctChoice,
       });
     }
 

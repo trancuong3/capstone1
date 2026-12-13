@@ -106,43 +106,49 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Reading history list", () => {
-  it("keeps all owned sessions accessible when one historical book is unavailable", async () => {
-    const olderId = "12000000-0000-4000-8000-000000000102";
+  it("keeps a missing book's session alongside other sessions and lets the parent find it", async () => {
+    const otherBook = {
+      ...bookFixture,
+      id: "13000000-0000-4000-8000-000000000002",
+    };
     fetchMock.mockImplementation(async (url: string) => {
       const path = new URL(url).pathname;
-      if (path === "/reading/history")
+      if (path === "/reading/history") {
         return Response.json({
           sessions: [
-            { ...sessionSummaryFixture, book: bookFixture },
+            sessionSummaryFixture,
             {
               ...sessionSummaryFixture,
-              id: olderId,
-              book_id: "13000000-0000-4000-8000-000000000102",
-              book: null,
+              id: "12000000-0000-4000-8000-000000000002",
+              book_id: otherBook.id,
+              book: otherBook,
             },
           ],
           next_cursor: null,
         });
-      if (path.endsWith("/book")) return Response.json({}, { status: 404 });
+      }
+      if (path === `/reading/history/${TEST_SESSION_ID}/book`)
+        return Response.json({}, { status: 404 });
       return respond(url);
     });
-    render(
-      <AppServicesProvider>
-        <SessionHistoryScreen page={1} requestedChildId={TEST_CHILD_ID} />
-      </AppServicesProvider>,
+    render(historyForValidatedChild(childFixture));
+    await screen.findByRole("heading", { name: "Buổi đọc đã lưu" });
+    expect(
+      screen.getByRole("heading", { name: otherBook.title }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Xem chi tiết" })).toHaveLength(
+      2,
     );
+    await userEvent.setup().type(screen.getByRole("searchbox"), "đã lưu");
     expect(
-      await screen.findByRole("heading", { name: bookFixture.title }),
-    ).toBeVisible();
-    expect(
-      screen
-        .getAllByRole("link", { name: "Xem chi tiết" })
-        .map((link) => link.getAttribute("href")),
-    ).toContain(`/sessions/${olderId}?childId=${TEST_CHILD_ID}&page=1`);
-    expect(
-      screen.queryByText("Không tìm thấy lịch sử"),
+      screen.queryByRole("heading", { name: otherBook.title }),
     ).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Xem chi tiết" })).toHaveAttribute(
+      "href",
+      `/sessions/${TEST_SESSION_ID}?childId=${TEST_CHILD_ID}&page=1`,
+    );
   });
+
   it("starts history for a validated child before the profiles request finishes", async () => {
     const children = Promise.withResolvers<Response>();
     fetchMock.mockImplementation(async (url: string) => {
@@ -377,24 +383,66 @@ describe("Reading history list", () => {
 });
 
 describe("Reading history detail", () => {
-  it("still opens the saved session if only its old book metadata is unavailable", async () => {
+  it.each([404, 501])(
+    "loads a finished session's reports when book metadata returns %i",
+    async (status) => {
+      const reportsPath = `/reading/sessions/${TEST_SESSION_ID}/reports`;
+      fetchMock.mockImplementation(async (url: string) => {
+        const path = new URL(url).pathname;
+        if (path === `/reading/history/${TEST_SESSION_ID}/book`)
+          return Response.json({}, { status });
+        if (path === reportsPath)
+          return Response.json({
+            session_id: TEST_SESSION_ID,
+            total: 0,
+            reports: [],
+          });
+        return respond(url);
+      });
+      render(
+        historyForValidatedChild(
+          childFixture,
+          1,
+          <SessionDetailScreen sessionId={TEST_SESSION_ID} />,
+        ),
+      );
+      await screen.findByRole("heading", { name: "Buổi đọc đã hoàn thành" });
+      expect(
+        screen.getByText(childFixture.alias, { exact: false }),
+      ).toBeVisible();
+      expect(screen.getByText("Buổi đọc đã lưu")).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(
+            ([url]) => new URL(url).pathname === reportsPath,
+          ),
+        ).toBe(true),
+      );
+    },
+  );
+
+  it("does not treat an authorization failure as missing book metadata", async () => {
     fetchMock.mockImplementation(async (url: string) =>
       new URL(url).pathname.endsWith("/book")
-        ? Response.json({}, { status: 404 })
+        ? Response.json({}, { status: 403 })
         : respond(url),
     );
     render(
-      <AppServicesProvider>
-        <SessionDetailScreen sessionId={TEST_SESSION_ID} />
-      </AppServicesProvider>,
+      historyForValidatedChild(
+        childFixture,
+        1,
+        <SessionDetailScreen sessionId={TEST_SESSION_ID} />,
+      ),
     );
+    await screen.findByRole("button", { name: "Thử lại" });
+    expect(screen.queryByText("Buổi đọc đã lưu")).not.toBeInTheDocument();
     expect(
-      await screen.findByText(childFixture.alias, { exact: false }),
-    ).toBeVisible();
-    expect(
-      screen.queryByText("Không tìm thấy buổi đọc"),
-    ).not.toBeInTheDocument();
+      fetchMock.mock.calls.some(([url]) =>
+        new URL(url).pathname.endsWith("/reports"),
+      ),
+    ).toBe(false);
   });
+
   it("keeps a valid stored score even when the metrics JSON is unsupported", async () => {
     currentDetail = {
       ...sessionDetailFixture,

@@ -55,7 +55,10 @@ test.describe("Tier 3: Cross-Feature Journeys & Responsive Separation", () => {
       page.getByRole("heading", { name: "Mình cùng trả lời nhé" }),
     ).toBeVisible();
     await page.getByRole("button", { name: /Bé mèo/ }).click();
-    await page.getByRole("button", { name: "Hoàn thành" }).click();
+    await expect(page.getByRole("button", { name: /Bé mèo/ })).toHaveAttribute(
+      "data-choice-state",
+      "correct",
+    );
     await expect(
       page.getByRole("heading", {
         name: /Buổi đọc đã hoàn thành|Đã lưu tiến độ đọc/,
@@ -178,7 +181,10 @@ test.describe("Tier 3: Cross-Feature Journeys & Responsive Separation", () => {
       page.getByRole("heading", { name: "Mình cùng trả lời nhé" }),
     ).toBeVisible();
     await page.getByRole("button", { name: /Bé mèo/ }).click();
-    await page.getByRole("button", { name: "Hoàn thành" }).click();
+    await expect(page.getByRole("button", { name: /Bé mèo/ })).toHaveAttribute(
+      "data-choice-state",
+      "correct",
+    );
     await expect(
       page.getByRole("heading", {
         name: /Buổi đọc đã hoàn thành|Đã lưu tiến độ đọc/,

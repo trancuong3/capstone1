@@ -103,6 +103,23 @@ describe("BookPageViewer", () => {
     },
   };
 
+  it("keeps a confirmed word green even when the child pauses and repeats it, without forgiving mistakes", () => {
+    render(
+      <BookPageViewer
+        currentWordId={null}
+        page={feedbackPage}
+        correctWordIds={new Set(["1", "2"])}
+        hesitationWordIds={new Set(["0", "1", "2", "3", "4"])}
+        repeatedWordIds={new Set(["1"])}
+        mispronouncedWordIds={new Set(["0"])}
+        skippedWordIds={new Set(["3"])}
+      />,
+    );
+    expect(
+      screen.getAllByRole("button").map((word) => word.dataset.readingState),
+    ).toEqual(["incorrect", "correct", "correct", "omission", "hesitation"]);
+  });
+
   it.each(["text", "image-overlay"])(
     "shows saved word colors at their positions in %s",
     async (mode) => {
@@ -129,13 +146,15 @@ describe("BookPageViewer", () => {
       const words = screen.getAllByRole("button");
       expect(words.map((word) => word.dataset.readingState)).toEqual([
         "incorrect",
-        "hesitation",
+        "correct",
         "repeated",
         "correct",
         "unread",
       ]);
       expect(words[0].className).toContain("bg-red-");
-      expect(words[1].className).toContain("bg-purple-");
+      expect(words[1].className).toContain(
+        mode === "text" ? "bg-success-surface" : "bg-green-",
+      );
       expect(words[2].className).toContain("bg-purple-");
       rerender(
         <BookPageViewer

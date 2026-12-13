@@ -122,7 +122,7 @@ describe("Entertainment Hub V4.0 & Parent Learning Analytics", () => {
     window.localStorage.clear();
   });
 
-  it("renders all 4 child-first zones, mascot recommendation, onboarding, and sensory controls", () => {
+  it("offers four activities, a single suggested start and a guide without settings clutter", () => {
     render(<EntertainmentScreen initialRecommendations={MOCK_RECS} />);
 
     expect(
@@ -155,7 +155,11 @@ describe("Entertainment Hub V4.0 & Parent Learning Analytics", () => {
     expect(screen.getByText("khủng long")).toBeInTheDocument();
     expect(screen.getByText(/Bé nhớ nghỉ mắt 5 phút/)).toBeInTheDocument();
 
-    // First-visit onboarding advances and closes cleanly
+    // Show the guide only on request so the games stay in reach.
+    expect(
+      screen.queryByText("1. Chọn góc chơi bé thích"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn chơi" }));
     expect(screen.getByText("1. Chọn góc chơi bé thích")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Tiếp theo" }));
     expect(
@@ -166,11 +170,15 @@ describe("Entertainment Hub V4.0 & Parent Learning Analytics", () => {
       screen.queryByText("2. Chơi bằng giọng nói hoặc chạm"),
     ).not.toBeInTheDocument();
 
-    // Sensory toggles work
-    fireEvent.click(screen.getByRole("button", { name: "Giảm chuyển động" }));
+    expect(screen.queryByTestId("hub-autopilot-cta")).not.toBeInTheDocument();
+    expect(screen.getByTestId("hub-owl-quick-play")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Đã giảm chuyển động" }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", {
+        name: /giảm chuyển động|âm thanh dịu|tự động chơi|đang tắt tiếng/i,
+      }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn chơi" }));
+    expect(screen.getByText("1. Chọn góc chơi bé thích")).toBeInTheDocument();
   });
 
   it("renders non-diagnostic Parent Learning Analytics with honest observed vs unknown skills", () => {

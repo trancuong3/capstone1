@@ -1,4 +1,5 @@
 import type {
+  HistorySessionSummaryDTO,
   ReadingSessionDetailDTO,
   SessionHistoryResponseDTO,
 } from "@/types/reading";
@@ -6,6 +7,7 @@ import { z } from "zod";
 import { readingAssessmentSchema } from "@/lib/api/reading-assessment-schema";
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 import { bookDtoSchema } from "@/lib/api/book-service";
+import { isServiceError } from "@/lib/api/service-error";
 import { historyPageFromCursor } from "@/lib/utils/report-mappers";
 import type { BookDetailDTO } from "@/types/book";
 
@@ -23,6 +25,24 @@ export interface SessionService {
   getBook(sessionId: string): Promise<BookDetailDTO>;
 }
 
+// Only metadata is optional. The session and its reports are authorized separately.
+export async function resolveHistoryBook(
+  service: SessionService,
+  session: HistorySessionSummaryDTO,
+): Promise<BookDetailDTO | null> {
+  if (session.book?.id === session.book_id) return session.book;
+  try {
+    const book = await service.getBook(session.id);
+    return book.id === session.book_id ? book : null;
+  } catch (error) {
+    if (isServiceError(error) && [404, 410, 501, 503].includes(error.status)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+// History includes canonical PostgreSQL IDs from older books without RFC version bits.
 const summarySchema = z.object({
   id: z.guid(),
   child_id: z.guid(),

@@ -305,8 +305,10 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
       page.getByRole("heading", { name: "Mình cùng trả lời nhé" }),
     ).toBeVisible();
     await page.getByRole("button", { name: /Bé mèo/ }).click();
-    await expect(page.getByText(/Đúng rồi|Chính xác/)).toBeVisible();
-    await page.getByRole("button", { name: "Hoàn thành" }).click();
+    await expect(page.getByRole("button", { name: /Bé mèo/ })).toHaveAttribute(
+      "data-choice-state",
+      "correct",
+    );
 
     await expect(
       page.getByRole("heading", {

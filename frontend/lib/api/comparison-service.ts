@@ -201,14 +201,14 @@ export async function getSessionReports(
   );
 }
 
-// Chỉ hiển thị bản trang đã được chấm trong buổi đọc này.
+// Báo cáo chỉ cần chữ và bố cục của bản đã chấm, kể cả khi sách đã rời thư viện.
 export async function getReadingPage(
   pageId: string,
   sessionId: string,
   revisionId: string,
 ): Promise<ReadingPage> {
   return requestApi(
-    `/reading/pages/${encodeURIComponent(pageId)}?session_id=${encodeURIComponent(sessionId)}&revision_id=${encodeURIComponent(revisionId)}`,
+    `/reading/history/${encodeURIComponent(sessionId)}/pages/${encodeURIComponent(pageId)}?revision_id=${encodeURIComponent(revisionId)}`,
     readingPageSchema.refine(
       (page) => page.page_id === pageId && page.page_revision_id === revisionId,
     ),

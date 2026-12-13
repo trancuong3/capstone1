@@ -326,7 +326,6 @@ export async function installComprehensionHarness(
   const voiceLockUpdates: Array<Record<string, unknown>> = [];
 
   let quizIndex = 0;
-  let wrongStreakForQ = 0;
   let failAnswerRemaining = options.failAnswerCount ?? 0;
   let holdAnswers = Boolean(options.holdAnswers);
   let answerDelayMs = options.answerDelayMs ?? 0;
@@ -649,6 +648,14 @@ export async function installComprehensionHarness(
       return respondJson(route, payload);
     }
 
+    if (urlPath.endsWith("/questions/skip")) {
+      quizIndex = questions.length;
+      return route.fulfill({ status: 204, headers: buildCorsHeaders(route) });
+    }
+    if (urlPath.endsWith(`/questions/${questions[quizIndex]?.id}/skip`)) {
+      quizIndex += 1;
+      return route.fulfill({ status: 204, headers: buildCorsHeaders(route) });
+    }
     if (urlPath.includes("/questions/") && urlPath.endsWith("/answer")) {
       if (failAnswerRemaining > 0) {
         failAnswerRemaining -= 1;
@@ -693,16 +700,7 @@ export async function installComprehensionHarness(
         isCorrect,
       });
 
-      if (isCorrect) {
-        quizIndex += 1;
-        wrongStreakForQ = 0;
-      } else {
-        wrongStreakForQ += 1;
-        if (wrongStreakForQ >= 3) {
-          quizIndex += 1;
-          wrongStreakForQ = 0;
-        }
-      }
+      quizIndex += 1;
 
       const responsePayload: Record<string, unknown> = {
         answer_id: `82000000-0000-4000-8000-${String(answerRequests.length).padStart(12, "0")}`,

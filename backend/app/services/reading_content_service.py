@@ -134,16 +134,34 @@ class ReadingContentService:
         await self.require_parent(actor_id)
         return await self.repository.sessions_for_parent(actor_id)
 
+    async def require_report_session(self, session_id: UUID, actor_id: UUID) -> ReadingSession:
+        """Authorize historical results without granting live book or practice access."""
+        await self.require_parent(actor_id)
+        session = await self.repository.report_session(session_id, actor_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Reading session not found")
+        return session
+
+    async def get_report_page(
+        self, session_id: UUID, page_id: UUID, revision_id: UUID, actor_id: UUID,
+    ) -> ReadingPageDTO:
+        session = await self.require_report_session(session_id, actor_id)
+        snapshot = await self.repository.report_page(session, page_id, revision_id)
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail="Reading report page not found")
+        page, revision, original_number = snapshot
+        # The report needs word IDs and text layout, never a signed image or audio.
+        result = await self._build_page_dto(page, revision, include_media=False)
+        if original_number is not None:
+            result.page_number = original_number
+        return result
+
     async def get_completion_summary(
         self,
         session_id: UUID,
         actor_id: UUID,
     ) -> ReadingCompletionSummaryDTO:
-        await self.require_parent(actor_id)
-        session = await self._repo_session(session_id, actor_id)
-        if session is None:
-            raise HTTPException(status_code=404, detail="Reading session not found")
-        await self.require_owned_child(session.ChildId, actor_id)
+        session = await self.require_report_session(session_id, actor_id)
 
         # Page completion and first-pass assessment use durable evidence.
         # Raw spoken-word counts stay unknown when only an assessment is saved.
@@ -1416,6 +1434,21 @@ class ReadingContentService:
                 },
             )
 
+        processing_meta = getattr(revision, "ProcessingMeta", None)
+        if not isinstance(processing_meta, dict):
+            processing_meta = {}
+        else:
+            processing_meta = dict(processing_meta)
+
+        def safe_line_indices(name: str) -> list[int]:
+            value = processing_meta.get(name, [])
+            if not isinstance(value, (list, tuple)):
+                return []
+            return sorted({
+                item for item in value
+                if isinstance(item, int) and not isinstance(item, bool) and item >= 0
+            })
+
         if not include_media:
             return ReadingPageDTO(
                 page_id=page.Id,
@@ -1427,6 +1460,8 @@ class ReadingContentService:
                 image_url=None,
                 text=text_content,
                 words=words,
+                paragraph_start_line_indices=safe_line_indices("paragraph_start_line_indices"),
+                indented_line_indices=safe_line_indices("indented_line_indices"),
             )
 
         # Copy all ORM values needed for the response before ending the read
@@ -1441,12 +1476,6 @@ class ReadingContentService:
             getattr(revision, "VerificationStatus", None) == "VERIFIED"
             or page.CurrentVerifiedRevisionId == page_revision_id
         )
-        processing_meta = getattr(revision, "ProcessingMeta", None)
-        if not isinstance(processing_meta, dict):
-            processing_meta = {}
-        else:
-            processing_meta = dict(processing_meta)
-
         source_path = processing_meta.get("source_image_path")
         source_width = processing_meta.get("source_image_width")
         source_height = processing_meta.get("source_image_height")
@@ -1763,15 +1792,6 @@ class ReadingContentService:
                         illustration_url = signed_ill
                 except Exception:
                     pass
-
-        def safe_line_indices(name: str) -> list[int]:
-            value = processing_meta.get(name, [])
-            if not isinstance(value, (list, tuple)):
-                return []
-            return sorted({
-                item for item in value
-                if isinstance(item, int) and not isinstance(item, bool) and item >= 0
-            })
 
         para_start_lines = safe_line_indices("paragraph_start_line_indices")
         from app.services.duet_reading import build_duet_segments_for_page

@@ -1,12 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
-import { BookPageContent } from "@/components/reading/book-page-content";
 import {
   hasSavedWordPassage,
   ReportLegend,
-  SavedWordPassage,
+  ReportPassage,
 } from "@/components/reports/report-passage";
 import { Skeleton } from "@/components/common/skeleton";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
@@ -124,10 +123,6 @@ function ReadingReportContent({ result, sessionId }: Props) {
       .find((metric) => metric.key === "hesitation")
       ?.words.slice(hesitations.length) ?? [];
   const hesitationSeconds = result.summary.hesitation_seconds;
-  const selfCorrectedWordIds = useMemo(
-    () => new Set(result.self_corrected_word_ids ?? []),
-    [result.self_corrected_word_ids],
-  );
 
   return (
     <div className="space-y-3.5 rounded-card border border-border bg-white p-3.5 sm:p-4">
@@ -135,7 +130,7 @@ function ReadingReportContent({ result, sessionId }: Props) {
         <div className="space-y-2.5">
           <div className="rounded-card border border-border bg-cream p-2.5 sm:p-3.5">
             {pageError && hasSavedWordPassage(result) ? (
-              <SavedWordPassage result={result} />
+              <ReportPassage result={result} />
             ) : pageError ? (
               <p className="rounded-control bg-white/80 p-3.5 text-base text-muted">
                 {pageError}
@@ -167,12 +162,7 @@ function ReadingReportContent({ result, sessionId }: Props) {
                   </span>
                 </header>
 
-                <BookPageContent
-                  comparisonResult={result}
-                  page={page}
-                  readOnly
-                  selfCorrectedWordIds={selfCorrectedWordIds}
-                />
+                <ReportPassage result={result} page={page} />
               </article>
             )}
           </div>

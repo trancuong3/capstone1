@@ -585,25 +585,39 @@ class ServiceTests(unittest.TestCase):
             self.assertNotIn("correct_answer", nxt_json)
             question = repo.question_rows[seen - 1]
             wrong = next(c.value for c in nxt.choices if normalize_text(c.value) != normalize_text(question.ExpectedAnswer))
-            miss = run(service.submit_answer(repo.session.Id, nxt.question.id, PARENT_ID, wrong))
-            self.assertFalse(miss.is_correct)
-            self.assertEqual(miss.feedback_code, "TRY_AGAIN")
-            self.assertEqual(miss.correct_answer, question.ExpectedAnswer)
-            self.assertNotIn(normalize_text(question.ExpectedAnswer), normalize_text(miss.story_hint or ""))
-            # A wrong answer keeps the same question as the next one.
-            self.assertEqual(run(service.next_question(repo.session.Id, PARENT_ID)).question.id, nxt.question.id)
-            hit = run(service.submit_answer(repo.session.Id, nxt.question.id, PARENT_ID, question.ExpectedAnswer.upper()))
-            self.assertTrue(hit.is_correct)
-            self.assertEqual(hit.score, 1.0)
-            self.assertIsNone(hit.story_hint)
-            self.assertEqual(hit.correct_answer, question.ExpectedAnswer)
+            chosen = wrong if seen % 2 else question.ExpectedAnswer.upper()
+            result = run(service.submit_answer(repo.session.Id, nxt.question.id, PARENT_ID, chosen))
+            self.assertEqual(result.is_correct, seen % 2 == 0)
+            self.assertEqual(result.score, float(seen % 2 == 0))
+            self.assertEqual(result.correct_answer, question.ExpectedAnswer)
+            self.assertNotIn(normalize_text(question.ExpectedAnswer), normalize_text(result.story_hint or ""))
+            if not result.is_correct:
+                # Seeing the answer must not allow a later request to earn credit.
+                retry = run(service.submit_answer(repo.session.Id, nxt.question.id, PARENT_ID, question.ExpectedAnswer))
+                self.assertEqual(retry.answer_id, result.answer_id)
+                self.assertEqual(retry.submitted_answer, wrong)
+                self.assertFalse(retry.is_correct)
+            self.assertEqual(len(repo.answer_rows), seen)
+            self.assertLessEqual(seen, total)
 
         self.assertEqual(seen, total)
-        again = run(service.submit_answer(repo.session.Id, repo.question_rows[0].Id, PARENT_ID, "anything"))
-        self.assertTrue(again.is_correct)  # idempotent after success
-        self.assertEqual(again.correct_answer, repo.question_rows[0].ExpectedAnswer)
-        correct_rows = [a for a in repo.answer_rows if a.IsCorrect]
-        self.assertEqual(len(correct_rows), total)
+        self.assertEqual(len(repo.answer_rows), total)
+        self.assertEqual(sum(a.IsCorrect for a in repo.answer_rows), total // 2)
+
+    def test_a_miss_is_final_and_skip_remaining_cannot_replace_it(self):
+        repo = FakeRepository()
+        service = make_service(repo)
+        run(service.generate_for_session(repo.session.Id, PARENT_ID))
+        first, second = repo.question_rows[:2]
+        run(service.submit_answer(repo.session.Id, first.Id, PARENT_ID, "khác"))
+        nxt = run(service.next_question(repo.session.Id, PARENT_ID))
+        self.assertEqual(nxt.question.id, second.Id)
+        self.assertFalse(nxt.question.answered)
+        run(service.skip_remaining(repo.session.Id, PARENT_ID))
+        self.assertTrue(run(service.next_question(repo.session.Id, PARENT_ID)).completed)
+        self.assertEqual(len(repo.answer_rows), len(repo.question_rows))
+        self.assertIs(repo.answer_rows[0].IsCorrect, False)
+        self.assertEqual(repo.answer_rows[0].Score, 0)
 
     def test_skipping_remaining_questions_is_ungraded_and_idempotent(self):
         repo = FakeRepository()
@@ -664,12 +678,9 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(first_wrong.correct_answer, "Bên cửa sổ")
         self.assertEqual(second_wrong.correct_answer, "Bên cửa sổ")
 
-        # Correct answer clears story_hint and locks subsequent retries
-        right = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Bên cửa sổ"))
-        self.assertTrue(right.is_correct)
-        self.assertIsNone(right.story_hint)
-        self.assertEqual(right.correct_answer, "Bên cửa sổ")
-        self.assertEqual(len(repo.answer_rows), 2)
+        replay = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Bên cửa sổ"))
+        self.assertEqual(replay, first_wrong)
+        self.assertEqual(len(repo.answer_rows), 1)
 
     def test_legacy_questions_without_choices_are_ignored(self):
         repo = FakeRepository()
@@ -784,13 +795,9 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(wrong_dup.answer_id, wrong_first.answer_id)
         self.assertEqual(wrong_dup.correct_answer, "Bên cửa sổ")
 
-        right = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Bên cửa sổ"))
-        self.assertTrue(right.is_correct)
-        self.assertEqual(right.correct_answer, "Bên cửa sổ")
-        right_dup = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Trên mái nhà"))
-        self.assertTrue(right_dup.is_correct)
-        self.assertEqual(right_dup.answer_id, right.answer_id)
-        self.assertEqual(right_dup.correct_answer, "Bên cửa sổ")
+        replay = run(service.submit_answer(repo.session.Id, q_id, PARENT_ID, "Bên cửa sổ"))
+        self.assertEqual(replay, wrong_first)
+        self.assertTrue(run(service.next_question(repo.session.Id, PARENT_ID)).completed)
 
     def test_story_hint_masks_single_char_kinship_accepted_answers_and_uses_token_anti_leak(self):
         class TokenRepo(FakeRepository):
@@ -899,9 +906,36 @@ class RouteTests(unittest.TestCase):
         sid, qid = uuid4(), uuid4()
         self.assertEqual(client.post(f"/tutor/sessions/{sid}/questions/generate").status_code, 401)
         self.assertEqual(client.get(f"/tutor/sessions/{sid}/questions/next").status_code, 401)
+        self.assertEqual(client.post(f"/tutor/sessions/{sid}/questions/{qid}/skip").status_code, 401)
         self.assertEqual(
             client.post(f"/tutor/sessions/{sid}/questions/{qid}/answer", json={"answer": "x"}).status_code, 401
         )
+
+    def test_skip_one_question_requires_ownership_and_is_ungraded_and_idempotent(self):
+        repo = FakeRepository()
+        service = make_service(repo)
+        run(service.generate_for_session(repo.session.Id, PARENT_ID))
+        first, second = repo.question_rows[:2]
+        base = f"/tutor/sessions/{repo.session.Id}/questions"
+        with patch.object(tutor_routes, "_service", return_value=service):
+            client = self.client()
+            repo.owner = OTHER_PARENT_ID
+            self.assertEqual(client.post(f"{base}/{first.Id}/skip").status_code, 404)
+            repo.owner = PARENT_ID
+            self.assertEqual(client.post(f"{base}/{uuid4()}/skip").status_code, 404)
+            self.assertEqual(len(repo.answer_rows), 0)
+            for _ in range(2):
+                self.assertEqual(client.post(f"{base}/{first.Id}/skip").status_code, 204)
+            self.assertEqual(client.get(f"{base}/next").json()["question"]["id"], str(second.Id))
+            self.assertEqual(len(repo.answer_rows), 1)
+            self.assertIsNone(repo.answer_rows[0].IsCorrect)
+            self.assertIsNone(repo.answer_rows[0].Score)
+            answer = client.post(f"{base}/{first.Id}/answer", json={"answer": first.ExpectedAnswer})
+            self.assertEqual(answer.status_code, 409)
+            run(service.submit_answer(repo.session.Id, second.Id, PARENT_ID, second.ExpectedAnswer))
+            self.assertEqual(client.post(f"{base}/{second.Id}/skip").status_code, 204)
+            self.assertEqual(len(repo.answer_rows), 2)
+            self.assertTrue(repo.answer_rows[1].IsCorrect)
 
     def test_answer_body_is_validated(self):
         client = self.client()
@@ -977,11 +1011,8 @@ class RouteTests(unittest.TestCase):
                 json={"answer": "Bên cửa sổ"},
             )
             self.assertEqual(right_resp.status_code, 200)
-            right_body = right_resp.json()
-            self.assertTrue(right_body["is_correct"])
-            self.assertEqual(right_body["feedback_code"], "CORRECT")
-            self.assertEqual(right_body["correct_answer"], "Bên cửa sổ")
-            self.assertIsNone(right_body["story_hint"])
+            self.assertEqual(right_resp.json(), wrong_body)
+            self.assertTrue(client.get(f"/tutor/sessions/{repo.session.Id}/questions/next").json()["completed"])
         finally:
             tutor_routes._service = original
 

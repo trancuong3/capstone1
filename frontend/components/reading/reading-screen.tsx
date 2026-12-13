@@ -269,6 +269,7 @@ import {
 type ReadingDynamicPanelKey = "question" | "complete" | "phonics" | "picker";
 
 interface ReadingDynamicFallbackContextValue {
+  readonly onSkipReview: () => void;
   readonly booksHref: string;
   readonly onClosePhonics: () => void;
   readonly onClosePicker: () => void;
@@ -441,6 +442,11 @@ function ReadingSubpanelFallback({
         >
           <RefreshCw aria-hidden="true" className="size-5" />
           {t("session.retry")}
+        </Button>
+      ) : null}
+      {panel === "question" && ctx ? (
+        <Button onClick={ctx.onSkipReview}>
+          {t("comprehension.skipToReport")}
         </Button>
       ) : null}
       <ButtonLink href={ctx?.booksHref ?? "/books"} variant="quiet">
@@ -1129,16 +1135,24 @@ function ReadingSessionScreen({
     retryOnRemountRef.current[panel] = true;
   }, []);
 
+  const automationRuntimeRef = useRef<ReadingAutomationRuntime | null>(null);
+  const completeReview = useCallback(() => {
+    automationRuntimeRef.current?.dispatch({ type: "QUIZ_END" });
+    setPendingReadingReview(sessionId, false);
+    setUiState("complete");
+  }, [sessionId]);
+
   const dynamicFallbackContextValue =
     useMemo<ReadingDynamicFallbackContextValue>(
       () => ({
         booksHref: "/books",
+        onSkipReview: completeReview,
         onClosePhonics: () => fallbackActionsRef.current.onClosePhonics(),
         onClosePicker: () => fallbackActionsRef.current.onClosePicker(),
         consumeRetryOnRemount,
         markRetryOnRemount,
       }),
-      [consumeRetryOnRemount, markRetryOnRemount],
+      [completeReview, consumeRetryOnRemount, markRetryOnRemount],
     );
   const [tutorOpen, setTutorOpen] = useState(false);
   const [tutorAction, setTutorAction] = useState<TutorAction | null>(null);
@@ -1335,7 +1349,6 @@ function ReadingSessionScreen({
   const helpedWordIdsRef = useRef<Set<string>>(new Set());
   /** Words the app encouraged the child past after the allowed attempts. */
   const gaveUpWordIdsRef = useRef<Set<string>>(new Set());
-  const automationRuntimeRef = useRef<ReadingAutomationRuntime | null>(null);
   useEffect(() => {
     if (uiState !== "preparing-questions") return;
 
@@ -1871,6 +1884,8 @@ function ReadingSessionScreen({
       : undefined;
   const activeCachePageId = page?.page_id ?? null;
   const activeCachePageRevisionId = page?.page_revision_id ?? null;
+  const pageCueController = useRef<AbortController | null>(null);
+  const readingPaused = uiState === "paused";
 
   useEffect(() => {
     setSpeechCacheContext?.({
@@ -1879,15 +1894,6 @@ function ReadingSessionScreen({
       pageRevisionId: activeCachePageRevisionId,
       isPrivateBook: activeCacheIsPrivate,
     });
-    if (activeCachePageId && page?.words?.length) {
-      void preloadReadingVoiceEngines({
-        bookId: activeCacheBookId,
-        pageId: activeCachePageId,
-        pageRevisionId: activeCachePageRevisionId,
-        isPrivateBook: activeCacheIsPrivate,
-        previewWords: page.words.slice(0, 3).map((w) => w.text),
-      });
-    }
     return () => {
       setSpeechCacheContext?.(null);
     };
@@ -1897,6 +1903,30 @@ function ReadingSessionScreen({
     activeCacheIsPrivate,
     activeCachePageId,
     activeCachePageRevisionId,
+  ]);
+
+  useEffect(() => {
+    if (readingPaused || !activeCachePageId || !page?.words?.length) return;
+    const controller = new AbortController();
+    pageCueController.current = controller;
+    void preloadReadingVoiceEngines({
+      bookId: activeCacheBookId,
+      pageId: activeCachePageId,
+      pageRevisionId: activeCachePageRevisionId,
+      isPrivateBook: activeCacheIsPrivate,
+      previewWords: page.words.slice(0, 3).map((w) => w.text),
+      ttsCueSignal: controller.signal,
+    });
+    return () => {
+      controller.abort();
+      pageCueController.current = null;
+    };
+  }, [
+    activeCacheBookId,
+    activeCacheIsPrivate,
+    activeCachePageId,
+    activeCachePageRevisionId,
+    readingPaused,
     page?.words,
   ]);
 
@@ -1906,6 +1936,7 @@ function ReadingSessionScreen({
   const speechPlayerState = speechPlayer.state;
   useEffect(() => {
     if (
+      readingPaused ||
       typeof prefetchSpeech !== "function" ||
       !page?.words?.length ||
       speechPlayerIsPlaying ||
@@ -1934,6 +1965,7 @@ function ReadingSessionScreen({
     page?.text,
     page?.words,
     prefetchSpeech,
+    readingPaused,
     voicePreloadState.ttsStatus,
     speechPlayerIsPlaying,
     speechPlayerState,
@@ -1941,6 +1973,7 @@ function ReadingSessionScreen({
 
   useEffect(() => {
     if (
+      readingPaused ||
       typeof prefetchPhonics !== "function" ||
       !page?.words?.length ||
       speechPlayerIsPlaying ||
@@ -1998,6 +2031,7 @@ function ReadingSessionScreen({
     page?.page_revision_id,
     page?.words,
     prefetchPhonics,
+    readingPaused,
     speechPlayerIsPlaying,
     speechPlayerState,
   ]);
@@ -6756,6 +6790,9 @@ function ReadingSessionScreen({
 
   async function pauseReading() {
     automationRuntimeRef.current?.dispatch({ type: "PAUSE", by: "child" });
+    if (!retryModeRef.current && isBusy && !speechPlayer.isPlaying) return;
+    // Cancel the queue before awaiting microphone shutdown, even on a fast page turn.
+    pageCueController.current?.abort();
     if (retryModeRef.current) {
       retryPausedRef.current = true;
       cancelRetryRecognition();
@@ -6769,7 +6806,6 @@ function ReadingSessionScreen({
       setIsBusy(false);
       return;
     }
-    if (isBusy && !speechPlayer.isPlaying) return;
     setIsBusy(true);
     setCountdown(null);
     cancelSessionStandbyRecognizer(sessionId);
@@ -10131,14 +10167,19 @@ function ReadingSessionScreen({
   if (uiState === "finishing" || uiState === "preparing-questions") {
     return (
       <section
-        aria-busy="true"
-        className="mx-auto flex min-h-dvh w-full max-w-[720px] flex-col justify-center p-4"
+        aria-busy={uiState === "finishing"}
+        className="mx-auto flex min-h-dvh w-full max-w-[720px] flex-col justify-center gap-4 p-4"
       >
         <StatusMessage>
           {uiState === "finishing"
             ? t("session.finishing")
             : tCommon("aiProgress.generatingQuestion")}
         </StatusMessage>
+        {uiState === "preparing-questions" ? (
+          <Button onClick={completeReview}>
+            {t("comprehension.skipToReport")}
+          </Button>
+        ) : null}
       </section>
     );
   }
@@ -10159,6 +10200,9 @@ function ReadingSessionScreen({
           onClick={() => setUiState("preparing-questions")}
         >
           {t("comprehension.retry")}
+        </Button>
+        <Button onClick={completeReview}>
+          {t("comprehension.skipToReport")}
         </Button>
         <ButtonLink href={booksHref} variant="quiet">
           {t("session.backToLibrary")}
@@ -10183,11 +10227,7 @@ function ReadingSessionScreen({
         >
           <ComprehensionQuestion
             child={child}
-            onComplete={() => {
-              automationRuntimeRef.current?.dispatch({ type: "QUIZ_END" });
-              setPendingReadingReview(sessionId, false);
-              setUiState("complete");
-            }}
+            onComplete={completeReview}
             sessionId={sessionId}
           />
         </ReadingSubpanelErrorBoundary>

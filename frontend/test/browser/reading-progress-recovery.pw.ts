@@ -155,10 +155,7 @@ async function loadReports(page: Page) {
           },
         ],
       });
-    if (path === `/reading/pages/${ids.page}`) {
-      expect(new URL(request.url()).searchParams.get("session_id")).toBe(
-        ids.session,
-      );
+    if (path === `/reading/history/${ids.session}/pages/${ids.page}`) {
       expect(new URL(request.url()).searchParams.get("revision_id")).toBe(
         ids.oldRevision,
       );

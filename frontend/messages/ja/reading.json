@@ -367,14 +367,11 @@
     "enableVoice": "音声リスニングを有効化",
     "pauseVoice": "リスニングを一時停止",
     "correctPraise": "正解です。よく覚えていますね。",
-    "tryAgainHint": "ほぼ正解です。もう一度試してください。",
     "readingOptionsStatus": "質問と選択肢を読み上げています…",
     "voicePromptStatus": "答えをA、B、Cで言うか、好きな選択肢をタップしてね。",
     "noRushHint": "急がなくて大丈夫。少し考えてみよう。",
     "finish": "完了",
     "nextQuestion": "次の質問",
-    "chosenCorrectFeedback": "{label}を選びましたね。{hint}",
-    "chosenWrongFeedback": "{label}を選びましたね。惜しい！本文の内容を思い出して、もう一度選んでみよう！",
     "skipToReport": "スキップして結果を見る",
     "listeningBadge": "聞いています",
     "readingBadge": "読み上げ中",
@@ -384,7 +381,8 @@
     "choiceStateWrong": "もう少し",
     "heardTranscript": "言った言葉：「{transcript}」",
     "voiceHintChip": "答えをタップするか、A・B・Cまたは選択肢を読み上げてね",
-    "tapCorrectToContinue": "正解が緑色で表示されています。タップするか声に出して次へ進もう！"
+    "skipQuestion": "この問題をスキップ",
+    "correctAnswerFeedback": "正解は「{answer}」です。"
   },
   "automation": {
     "sectionTitle": "読書中の自動サポート",
