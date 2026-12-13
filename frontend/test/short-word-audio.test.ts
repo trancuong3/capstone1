@@ -51,6 +51,45 @@ describe("short-word audio", () => {
     ).resolves.toBeNull();
   });
 
+  it("keeps a very soft sustained syllable above a quiet noise floor and ignores a louder click on the other channel", async () => {
+    const click = new Float32Array(16000);
+    click[40] = 0.8;
+    const speech = new Float32Array(16000);
+    for (let i = 4000; i < 8200; i++) {
+      speech[i] = 0.0024 * Math.sin((2 * Math.PI * 260 * i) / 16000);
+    }
+    vi.stubGlobal(
+      "OfflineAudioContext",
+      class {
+        async decodeAudioData() {
+          return {
+            numberOfChannels: 2,
+            getChannelData: (channel: number) =>
+              channel === 0 ? click : speech,
+          };
+        }
+      },
+    );
+    const result = await prepareShortWordAudio(new Blob(["stereo"]));
+    expect(result?.pcm16k?.some((v) => Math.abs(v) > 0.015)).toBe(true);
+  });
+
+  it("does not amplify a mic click, a stationary low hum or non-finite samples into speech", async () => {
+    const click = new Float32Array(8000);
+    click[200] = 0.8;
+    click[400] = 0.5;
+    const hum = Float32Array.from(
+      { length: 8000 },
+      (_, i) => 0.002 * Math.sin((2 * Math.PI * 120 * i) / 16000),
+    );
+    for (const data of [click, hum, new Float32Array(8000).fill(NaN)]) {
+      decodeFixture(data);
+      await expect(
+        prepareShortWordAudio(new Blob(["noise"])),
+      ).resolves.toBeNull();
+    }
+  });
+
   it("plays a single crisp sample by default and repeats only when repeat is true", async () => {
     decodeFixture(Float32Array.of(0.1, -0.25, 0.15));
     const single = await prepareWordSampleAudio(new Blob(["speech"]));

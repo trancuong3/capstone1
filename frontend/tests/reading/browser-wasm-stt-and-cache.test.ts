@@ -972,11 +972,13 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       browser_transcript: "mèo",
       browser_confidence: 0.95,
       includeNextRecommended: false,
+      ephemeralTranscript: true,
       timeoutMs: 11_000,
     });
     const lastInit = fetchMock.mock.calls.at(-1)?.[1] as RequestInit;
     const sentForm = lastInit.body as FormData;
     expect(sentForm.get("include_next_recommended")).toBe("false");
+    expect(sentForm.get("ephemeral_transcript")).toBe("true");
     expect(sentForm.get("file")).toBeNull();
     expect(sentForm.get("audio_quality_status")).toBe("BROWSER_WASM_VERIFIED");
   });

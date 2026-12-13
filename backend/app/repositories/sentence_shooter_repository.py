@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import desc, select
+from sqlalchemy import and_, desc, exists, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +22,7 @@ from app.models import (
     Profile,
     ReadingSession,
 )
+from app.policies.book_access import is_catalog_book, is_private_page_readable
 from app.repositories.book_repository import CatalogRepository
 from app.services.child_difficult_word_feed import (
     ChildDifficultWordFeed,
@@ -40,6 +41,7 @@ class _BookProjection:
     MinGrade: int
     MaxGrade: int
     LifecycleStatus: str
+    VisibilityScope: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +80,32 @@ class SentenceShooterRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    @staticmethod
+    def _readable_book(parent_id: UUID | None):
+        return and_(Book.IsDeleted.is_(False), CatalogRepository.readable_book(parent_id))
+
+    @classmethod
+    def _readable_session_book(cls, parent_id: UUID):
+        # A private book can remain readable after one of its pages is
+        # withdrawn. Check all snapshots, including prefetched next rounds.
+        readable_page = exists(
+            select(BookPage.Id)
+            .join(PageRevision, PageRevision.Id == BookPage.CurrentVerifiedRevisionId)
+            .where(
+                BookPage.BookId == GameSession.BookId,
+                BookPage.Id == GameRound.BookPageId,
+                PageRevision.Id == GameRound.PageRevisionId,
+                is_private_page_readable(),
+            )
+            .correlate(GameRound, GameSession)
+        )
+        blocked_round = exists(
+            select(GameRound.Id)
+            .where(GameRound.GameSessionId == GameSession.Id, ~readable_page)
+            .correlate(GameSession)
+        )
+        return and_(cls._readable_book(parent_id), or_(is_catalog_book(), ~blocked_round))
+
     async def profile_role(self, profile_id: UUID) -> str | None:
         from app.database.role_cache import get_cached_profile_role
         return await get_cached_profile_role(self.db, profile_id)
@@ -104,11 +132,6 @@ class SentenceShooterRepository:
         self, book_id: UUID, *, parent_id: UUID | None = None
     ) -> _BookProjection | None:
         """Read only the book fields needed to classify an empty content result."""
-        visibility_clause = (
-            CatalogRepository.readable_book(parent_id)
-            if parent_id is not None
-            else CatalogRepository.eligible_book()
-        )
         result = await self.db.execute(
             select(
                 Book.Id,
@@ -118,7 +141,8 @@ class SentenceShooterRepository:
                 Book.MinGrade,
                 Book.MaxGrade,
                 Book.LifecycleStatus,
-            ).where(Book.Id == book_id, visibility_clause)
+                Book.VisibilityScope,
+            ).where(Book.Id == book_id, self._readable_book(parent_id))
         )
         row = result.one_or_none()
         if row is None:
@@ -131,6 +155,7 @@ class SentenceShooterRepository:
             MinGrade=row.MinGrade,
             MaxGrade=row.MaxGrade,
             LifecycleStatus=row.LifecycleStatus,
+            VisibilityScope=row.VisibilityScope,
         )
 
     async def verified_word_rows(
@@ -146,11 +171,6 @@ class SentenceShooterRepository:
         entity query repeated VerifiedText, image metadata, OCR boxes and other
         unused columns for every word, then globally sorted that expanded rowset.
         """
-        visibility_clause = (
-            CatalogRepository.readable_book(parent_id)
-            if parent_id is not None
-            else CatalogRepository.eligible_book()
-        )
         page_query = (
             select(
                 Book.Id,
@@ -160,6 +180,7 @@ class SentenceShooterRepository:
                 Book.MinGrade,
                 Book.MaxGrade,
                 Book.LifecycleStatus,
+                Book.VisibilityScope,
                 BookPage.Id,
                 BookPage.BookId,
                 BookPage.PageNumber,
@@ -177,7 +198,9 @@ class SentenceShooterRepository:
                 BookPage.LifecycleStatus == "ACTIVE",
                 PageRevision.PageId == BookPage.Id,
                 PageRevision.VerificationStatus == "VERIFIED",
-                visibility_clause,
+                self._readable_book(parent_id),
+                # A readable private book can still contain a pending upload batch.
+                or_(is_catalog_book(), is_private_page_readable()),
             )
             .order_by(Book.Id, BookPage.PageNumber, BookPage.Id)
         )
@@ -193,10 +216,10 @@ class SentenceShooterRepository:
         pages: dict[UUID, tuple[_BookProjection, _PageProjection, _RevisionProjection]] = {}
         revision_ids: list[UUID] = []
         for row in page_rows:
-            book_id_value, name, title, author, min_grade, max_grade, lifecycle, page_id, page_book_id, page_number, revision_id, revision_page_id, verification, verified_text = row
+            book_id_value, name, title, author, min_grade, max_grade, lifecycle, scope, page_id, page_book_id, page_number, revision_id, revision_page_id, verification, verified_text = row
             revision_ids.append(revision_id)
             pages[revision_id] = (
-                _BookProjection(book_id_value, name, title, author, min_grade, max_grade, lifecycle),
+                _BookProjection(book_id_value, name, title, author, min_grade, max_grade, lifecycle, scope),
                 _PageProjection(page_id, page_book_id, page_number),
                 _RevisionProjection(revision_id, revision_page_id, verification, verified_text),
             )
@@ -259,7 +282,7 @@ class SentenceShooterRepository:
             .where(
                 GameSession.Id == session_id,
                 ChildProfile.ParentId == parent_id,
-                CatalogRepository.eligible_book(),
+                self._readable_session_book(parent_id),
             )
         )
         if lock:
@@ -335,7 +358,7 @@ class SentenceShooterRepository:
                     Profile.Active == 1,
                     GameSession.Id == session_id,
                     GameRound.Id == round_id,
-                    CatalogRepository.eligible_book(),
+                    self._readable_session_book(actor_id),
                 )
                 .with_for_update(of=(GameSession, GameRound))
             )
@@ -360,7 +383,7 @@ class SentenceShooterRepository:
                     Profile.Role == "parent",
                     Profile.Active == 1,
                     GameSession.Id == session_id,
-                    CatalogRepository.eligible_book(),
+                    self._readable_session_book(actor_id),
                 )
             )
         ).first()

@@ -12,6 +12,7 @@ import type {
   SentenceShooterShotDTO,
 } from "@/types/sentence-shooter";
 
+const difficultySchema = z.enum(["easy", "medium", "challenge"]);
 const bookSchema = z.object({
   id: z.uuid(),
   name: z.string().nullable(),
@@ -20,11 +21,12 @@ const bookSchema = z.object({
   min_grade: z.number().int().min(1).max(5),
   max_grade: z.number().int().min(1).max(5),
   available_rounds: z.number().int().min(1),
+  suggested_difficulty: difficultySchema.nullish(),
+  visibility_scope: z.enum(["CATALOG", "PARENT_PRIVATE"]).optional(),
   difficult_word_count: z.number().int().min(0).optional(),
   matched_difficult_words: z.array(z.string()).optional(),
 });
 
-const difficultySchema = z.enum(["easy", "medium", "challenge"]);
 const learningModeSchema = z.enum([
   "WORD_ORDER",
   "FILL_BLANK",
@@ -201,6 +203,7 @@ export function createSentenceShooterService(): SentenceShooterService {
               child_id: childId,
               difficulty,
               total_rounds: totalRounds,
+              include_alternatives: "true",
             }),
           z.array(bookSchema),
           requestSignal,

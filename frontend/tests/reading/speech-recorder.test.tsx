@@ -204,6 +204,43 @@ describe("useSpeechRecorder", () => {
     expect(result.current.isRecording).toBe(false);
   });
 
+  it("times out a stalled child-passage permission request and releases a late grant without affecting a retry", async () => {
+    vi.useFakeTimers();
+    let grant: (stream: MediaStream) => void = () => undefined;
+    const lateStop = vi.fn();
+    const lateStream = {
+      getTracks: () => [{ stop: lateStop }],
+    } as unknown as MediaStream;
+    getUserMedia.mockReturnValueOnce(
+      new Promise<MediaStream>((resolve) => {
+        grant = resolve;
+      }),
+    );
+    const { result } = renderHook(() => useSpeechRecorder());
+    const failed = vi.fn();
+    await act(async () => {
+      void result.current.start({ mode: "child-passage" }).catch(failed);
+      await vi.advanceTimersByTimeAsync(14_999);
+    });
+    expect(failed).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(failed).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "TimeoutError" }),
+    );
+    expect(result.current.isRecording).toBe(false);
+    await act(async () => result.current.start({ mode: "child-passage" }));
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    await act(async () => grant(lateStream));
+    expect(lateStop).toHaveBeenCalledOnce();
+    expect(stopTrack).not.toHaveBeenCalled();
+    expect(FakeMediaRecorder.instances).toHaveLength(1);
+    expect(result.current.getStream()).toBe(microphoneStream);
+    expect(result.current.isRecording).toBe(true);
+    act(() => result.current.cancel());
+  });
+
   it("releases tracks even if cancelling the recorder throws", async () => {
     const { result } = renderHook(() => useSpeechRecorder());
     await act(async () => result.current.start());
@@ -469,6 +506,25 @@ describe("useSpeechRecorder", () => {
       expect(result.current.getAudioLevel?.()).toBe(30);
       expect(result.current.audioLevel).toBe(30);
       expect(renders).toBeGreaterThan(rendersAfterStart);
+
+      // Short, quiet syllables must remain visible long enough to perceive.
+      // The real-time level used by VAD still drops to zero immediately.
+      currentAmplitude = 0;
+      fakeNow = 1_520;
+      act(() => rafCallback?.(fakeNow));
+      expect(result.current.audioLevel).toBe(0);
+      currentAmplitude = 0.0024;
+      fakeNow = 1_540;
+      act(() => rafCallback?.(fakeNow));
+      expect(result.current.audioLevel).toBe(1);
+      currentAmplitude = 0;
+      fakeNow = 1_588;
+      act(() => rafCallback?.(fakeNow));
+      expect(result.current.getAudioLevel?.()).toBe(0);
+      expect(result.current.audioLevel).toBe(1);
+      fakeNow = 1_780;
+      act(() => rafCallback?.(fakeNow));
+      expect(result.current.audioLevel).toBe(0);
 
       // Action callbacks stay 100% referentially stable across audio level updates
       expect(result.current.prepare).toBe(initialPrepare);

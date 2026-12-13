@@ -36,6 +36,7 @@ async def list_game_books(
     child_id: UUID = Query(...),
     difficulty: Difficulty = Query(default="easy"),
     total_rounds: int = Query(default=3, ge=1, le=5),
+    include_alternatives: bool = False,
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
@@ -50,6 +51,7 @@ async def list_game_books(
         child_id,
         resolved_difficulty,
         resolved_rounds,
+        **({"include_alternatives": True} if include_alternatives else {}),
     )
 
 

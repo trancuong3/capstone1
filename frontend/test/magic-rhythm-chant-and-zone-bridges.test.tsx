@@ -80,6 +80,22 @@ const routerMock = vi.hoisted(() => ({
   push: vi.fn(),
 }));
 
+const deviceSpeech = vi.hoisted(() => ({
+  prepare: vi.fn(),
+  warm: vi.fn(),
+}));
+
+vi.mock("@/lib/reading/voice-preloader", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/reading/voice-preloader")>()),
+  preloadReadingVoiceEngines: vi.fn(),
+  tryTranscribeWithWarmWasm: deviceSpeech.warm,
+}));
+
+vi.mock("@/lib/reading/short-word-audio", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/reading/short-word-audio")>()),
+  prepareShortWordAudio: deviceSpeech.prepare,
+}));
+
 vi.mock("@/hooks/use-speech-recorder", () => ({
   useSpeechRecorder: () => recorderMock,
 }));
@@ -245,6 +261,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
     window.sessionStorage.clear();
     window.localStorage.clear();
     window.localStorage.setItem("viread:entertainment-onboarded:v1", "1");
+    recorderMock.prepare.mockClear();
     recorderMock.start.mockReset();
     recorderMock.start.mockResolvedValue(undefined);
     recorderMock.stop.mockReset();
@@ -252,10 +269,17 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
       new Blob(["chant-audio"], { type: "audio/webm" }),
     );
     recorderMock.cancel.mockReset();
+    deviceSpeech.prepare
+      .mockReset()
+      .mockImplementation(async (blob: Blob) => blob);
+    deviceSpeech.warm
+      .mockReset()
+      .mockResolvedValue({ handled: false, text: "" });
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     resetAllApiCachesForTests();
     window.sessionStorage.clear();
     vi.unstubAllGlobals();
@@ -389,6 +413,217 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
     expect(
       evaluateChantTranscript("lung linh", "Sao lung linh", "lung linhx"),
     ).toBe("INCORRECT");
+  });
+
+  async function openVoiceStage(weak = true) {
+    const chant = buildSampleChant();
+    chant.lines[0]!.is_weak_target = weak;
+    const evaluate = vi.fn<
+      NonNullable<DifficultWordService["evaluatePracticeWord"]>
+    >(async () => buildPracticeAttempt("CORRECT"));
+    const transcribe = vi.fn().mockResolvedValue({
+      text: "lung linh",
+      language_code: "vi",
+      words: null,
+    });
+    const player = makeMockSpeechPlayer();
+    const props = {
+      child: { ...childFixture, id: TEST_CHILD_ID },
+      adaptiveService: {
+        createMagicRhythmChant: vi.fn(async () => chant),
+        completeMagicRhythmChant: vi.fn(),
+      },
+      difficultWordService: { evaluatePracticeWord: evaluate },
+      speechService: { transcribe },
+      speechPlayer: player,
+      calmSound: true,
+      reducedMotion: true,
+      autopilotEnabled: false,
+      onExitToLibrary: vi.fn(),
+    };
+    const view = render(<MagicRhythmChantPanel {...props} />);
+    await screen.findByTestId("magic-rhythm-chant-panel");
+    for (let beat = 0; beat < 4; beat++) {
+      fireEvent.click(screen.getByTestId("magic-chant-beat-pad"));
+    }
+    return { evaluate, transcribe, player, view, props };
+  }
+
+  it("clears the temporary chant without promising saved progress while completion is pending or fails", async () => {
+    const { props } = await openVoiceStage();
+    const complete = props.adaptiveService.completeMagicRhythmChant;
+    let rejectCompletion: (error: Error) => void = () => undefined;
+    complete.mockReturnValueOnce(
+      new Promise<never>((_, reject) => {
+        rejectCompletion = reject;
+      }),
+    );
+    fireEvent.click(screen.getByTestId("magic-chant-nomic-toggle"));
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) {
+        for (let beat = 0; beat < 4; beat++)
+          fireEvent.click(screen.getByTestId("magic-chant-beat-pad"));
+      }
+      fireEvent.click(
+        await screen.findByTestId("magic-chant-finish-nomic-btn"),
+      );
+      fireEvent.click(await screen.findByTestId("magic-chant-next-line-btn"));
+    }
+    expect(complete).toHaveBeenCalledOnce();
+    expect(
+      window.sessionStorage.getItem(
+        getMagicChantSessionStorageKey(TEST_CHILD_ID),
+      ),
+    ).toBeNull();
+    fireEvent.click(await screen.findByTestId("magic-chant-dissolve-btn"));
+    const card = screen.getByTestId("magic-chant-dissolved-card");
+    expect(card).not.toHaveTextContent(/giữ lại tiến bộ/i);
+    await act(async () => rejectCompletion(new Error("offline")));
+    expect(screen.getByTestId("magic-practice-notice")).toHaveTextContent(
+      /chưa xác nhận/i,
+    );
+    expect(card).not.toHaveTextContent(/giữ lại tiến bộ/i);
+    fireEvent.click(screen.getByTestId("magic-chant-play-another-btn"));
+    await screen.findByTestId("magic-rhythm-chant-panel");
+    expect(
+      screen.queryByTestId("magic-practice-notice"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("rejects generated content for another child before saving or playing it", async () => {
+    render(
+      <MagicRhythmChantPanel
+        child={{ ...childFixture, id: TEST_CHILD_ID }}
+        adaptiveService={{
+          createMagicRhythmChant: vi.fn(async () =>
+            buildSampleChant({
+              child_id: "20000000-0000-4000-8000-000000000002",
+            }),
+          ),
+          completeMagicRhythmChant: vi.fn(),
+        }}
+        speechPlayer={makeMockSpeechPlayer()}
+        calmSound
+        reducedMotion
+        autopilotEnabled={false}
+        onExitToLibrary={vi.fn()}
+      />,
+    );
+    await screen.findByTestId("magic-chant-retry-btn");
+    expect(
+      window.sessionStorage.getItem(
+        getMagicChantSessionStorageKey(TEST_CHILD_ID),
+      ),
+    ).toBeNull();
+  });
+
+  it("counts down after four taps in hands-free mode and never arms early", async () => {
+    const { view, props } = await openVoiceStage();
+    view.unmount();
+    render(<MagicRhythmChantPanel {...props} autopilotEnabled />);
+    await screen.findByTestId("magic-rhythm-chant-panel");
+    vi.useFakeTimers();
+    for (let beat = 0; beat < 4; beat++)
+      fireEvent.click(screen.getByTestId("magic-chant-beat-pad"));
+    expect(
+      screen.getByTestId("magic-chant-automic-countdown"),
+    ).toHaveTextContent("3");
+    await act(async () => vi.advanceTimersByTimeAsync(2950));
+    expect(recorderMock.start).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+    expect(recorderMock.start).toHaveBeenCalledOnce();
+  });
+
+  it("conditions chant audio and forwards genuine offline Vietnamese evidence for weak words", async () => {
+    const { evaluate, transcribe } = await openVoiceStage();
+    const conditioned = new Blob(["pcm"], { type: "audio/wav" });
+    deviceSpeech.prepare.mockResolvedValue(conditioned);
+    deviceSpeech.warm.mockResolvedValue({ handled: true, text: "lung linh" });
+    fireEvent.click(screen.getByTestId("magic-chant-speak-btn"));
+    fireEvent.click(await screen.findByTestId("magic-chant-stop-speak-btn"));
+    await screen.findByTestId("magic-chant-line-cleared");
+    expect(evaluate.mock.calls[0][1]).toMatchObject({
+      audio: null,
+      ephemeralTranscript: true,
+      browser_transcript: "lung linh",
+      audio_quality_status: "BROWSER_WASM_VERIFIED",
+    });
+    expect(deviceSpeech.warm).toHaveBeenCalledWith(
+      conditioned,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(evaluate.mock.calls[0][1].browser_confidence).toBeUndefined();
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(recorderMock.start).toHaveBeenCalledWith(
+      expect.objectContaining({ retainStream: false }),
+    );
+  });
+
+  it("blocks conflicting playback and additional mic starts throughout chant preparation", async () => {
+    await openVoiceStage();
+    recorderMock.start.mockImplementation(() => new Promise<void>(() => {}));
+    fireEvent.click(screen.getByTestId("magic-chant-speak-btn"));
+    expect(screen.getByTestId("magic-chant-speak-btn")).toBeDisabled();
+    expect(screen.getByTestId("magic-chant-listen-line-btn")).toBeDisabled();
+    expect(screen.getByTestId("magic-chant-listen-slow-btn")).toBeDisabled();
+    act(() => window.dispatchEvent(new Event("pagehide")));
+    expect(screen.getByTestId("magic-chant-speak-btn")).toBeEnabled();
+  });
+
+  it("does not treat a quick repetition after the sample cooldown as speaker echo", async () => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    await openVoiceStage(false);
+    await act(async () =>
+      fireEvent.click(screen.getByTestId("magic-chant-listen-slow-btn")),
+    );
+    now += 1000;
+    fireEvent.click(screen.getByTestId("magic-chant-speak-btn"));
+    fireEvent.click(await screen.findByTestId("magic-chant-stop-speak-btn"));
+    await screen.findByTestId("magic-chant-line-cleared");
+  });
+
+  it("never suggests the answer or counts a low-confidence transcript as a correct chant", async () => {
+    const { transcribe } = await openVoiceStage(false);
+    transcribe.mockResolvedValue({
+      text: "lung linh",
+      language_code: "vi",
+      words: [{ type: "word", text: "lung", logprob: -4 }],
+    });
+    fireEvent.click(screen.getByTestId("magic-chant-speak-btn"));
+    fireEvent.click(await screen.findByTestId("magic-chant-stop-speak-btn"));
+    await waitFor(() => expect(transcribe).toHaveBeenCalledOnce());
+    expect(transcribe.mock.calls[0][1].keyterms).toBeUndefined();
+    expect(
+      screen.queryByTestId("magic-chant-line-cleared"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("magic-chant-speak-btn")).toBeEnabled();
+  });
+
+  it("rejects a silent chant before scoring and lets the child retry without a strike", async () => {
+    const { evaluate, transcribe } = await openVoiceStage();
+    deviceSpeech.prepare.mockResolvedValue(null);
+    fireEvent.click(screen.getByTestId("magic-chant-speak-btn"));
+    fireEvent.click(await screen.findByTestId("magic-chant-stop-speak-btn"));
+    await waitFor(() => expect(recorderMock.stop).toHaveBeenCalledOnce());
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(screen.getByTestId("magic-chant-speak-btn")).toBeEnabled();
+  });
+
+  it("keeps the same player's speech alive when only its playback state changes", async () => {
+    const { view, props, player } = await openVoiceStage();
+    vi.mocked(player.stop).mockClear();
+    const onStop = player.stop;
+    recorderMock.cancel.mockClear();
+    view.rerender(
+      <MagicRhythmChantPanel
+        {...props}
+        speechPlayer={{ ...player, state: "playing", isPlaying: true }}
+      />,
+    );
+    expect(onStop).not.toHaveBeenCalled();
+    expect(recorderMock.cancel).not.toHaveBeenCalled();
   });
 
   it("does not reuse an assessment request after remounting the same cached activity", async () => {
@@ -668,6 +903,7 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
     window.sessionStorage.setItem(storageKey, JSON.stringify(expired));
 
     const starterChant = buildSampleChant({
+      child_grade: 1,
       source_kind: "STARTER_FALLBACK",
       lines: buildSampleChant().lines.map((l) => ({
         ...l,
@@ -1080,6 +1316,14 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
       screen.getByTestId("picture-ephemeral-word-lung linh"),
     ).toBeInTheDocument();
 
+    expect.soft(recorderMock.prepare).not.toHaveBeenCalled();
+    const mic = screen.queryByRole("button", { name: /Nói bằng Micro/i });
+    if (mic) await user.click(mic);
+    await screen.findByRole("button", { name: /Dừng ghi âm/i });
+    recorderMock.cancel.mockClear();
+    await user.click(screen.getByTestId("picture-ephemeral-word-lung linh"));
+    expect.soft(recorderMock.cancel).toHaveBeenCalledOnce();
+
     // Resetting ("Chọn bức tranh khác") clears the active session cleanly
     await user.click(
       screen.getByRole("button", { name: /Chọn bức tranh khác/i }),
@@ -1117,6 +1361,21 @@ describe("Phase 2: Magic Rhythm Chant & Ephemeral Weak-Word Bridges", () => {
     expect(
       screen.getByTestId("memory-ephemeral-word-lung linh"),
     ).toBeInTheDocument();
+
+    const abortMic = vi.fn();
+    const startMic = vi.fn();
+    vi.stubGlobal(
+      "SpeechRecognition",
+      class {
+        start = startMic;
+        abort = abortMic;
+        stop = vi.fn();
+      },
+    );
+    await user.click(screen.getByTestId("creative-voice-btn"));
+    await waitFor(() => expect(startMic).toHaveBeenCalledOnce());
+    await user.click(screen.getByTestId("memory-ephemeral-word-lung linh"));
+    expect(abortMic).toHaveBeenCalledOnce();
 
     const creativeBox = screen.getByTestId("creative-textarea");
     await user.type(

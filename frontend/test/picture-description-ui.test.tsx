@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,6 +23,7 @@ import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider"
 
 const navigation = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 const recorderMock = vi.hoisted(() => ({
+  captureError: undefined as ((error: Error) => void) | undefined,
   isRecording: false,
   isSpeaking: false,
   audioLevel: 0,
@@ -29,7 +37,10 @@ const recorderMock = vi.hoisted(() => ({
   getSettings: vi.fn(() => ({})),
 }));
 vi.mock("@/hooks/use-speech-recorder", () => ({
-  useSpeechRecorder: () => recorderMock,
+  useSpeechRecorder: (onError?: (error: Error) => void) => {
+    recorderMock.captureError = onError;
+    return recorderMock;
+  },
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => navigation,
@@ -129,6 +140,8 @@ const fetchMock = vi.fn();
 beforeEach(() => {
   navigation.replace.mockReset();
   navigation.push.mockReset();
+  recorderMock.isRecording = false;
+  recorderMock.audioLevel = 0;
   recorderMock.start.mockClear();
   recorderMock.stop.mockClear();
   recorderMock.cancel.mockClear();
@@ -274,6 +287,85 @@ function renderScreen() {
 }
 
 describe("PictureDescriptionScreen", () => {
+  it("practices picture vocabulary without giving away a model answer and follows edits to the draft", async () => {
+    setupDefaultResponses();
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(
+      await screen.findByRole("button", { name: "Khám phá tranh này" }),
+    );
+    const box = await screen.findByLabelText("Nội dung bé mô tả bức tranh");
+    fireEvent.change(box, { target: { value: "Bên bụi hoa" } });
+    await user.click(screen.getByTestId("word-game-open"));
+    expect(
+      screen.queryByText(baseSession.guide.model_sample_sentences[0]),
+    ).not.toBeInTheDocument();
+    const game = screen.getByTestId("picture-word-game");
+    const correct = baseSession.guide.suggested_vocabulary.find((item) =>
+      game.textContent?.includes(item.hint),
+    )!;
+    const wrong = baseSession.guide.suggested_vocabulary.find(
+      (item) => item !== correct,
+    )!;
+    await user.click(within(game).getByRole("button", { name: wrong.word }));
+    expect(within(game).getByRole("status")).toHaveTextContent(/thử lại/i);
+    expect(box).toHaveValue("Bên bụi hoa");
+    await user.click(within(game).getByRole("button", { name: correct.word }));
+    await user.click(within(game).getByTestId("word-game-insert"));
+    expect(box).toHaveValue("Bên bụi hoa " + correct.word);
+    expect(box).toHaveFocus();
+    fireEvent.change(box, {
+      target: {
+        value: "Có hoa HƯỚNG DƯƠNG, chú mèo nằm cuộn tròn!".normalize("NFD"),
+      },
+    });
+    expect(screen.getByText("Đã dùng 2/2 từ gợi ý")).toBeInTheDocument();
+    expect(screen.queryByTestId("word-game-insert")).not.toBeInTheDocument();
+    fireEvent.change(box, {
+      target: { value: "Có hoa hướng dươngx, chú mèo nằm cuộn tròn." },
+    });
+    expect(screen.getByText("Đã dùng 1/2 từ gợi ý")).toBeInTheDocument();
+    await user.click(screen.getByTestId("word-game-next"));
+    expect(game).toHaveTextContent(wrong.hint);
+    await user.click(within(game).getByRole("button", { name: wrong.word }));
+    expect(within(game).getByTestId("word-game-progress")).toHaveTextContent(
+      "2/2",
+    );
+    await user.click(screen.getByTestId("word-game-replay"));
+    expect(screen.getByTestId("word-game-progress")).toHaveTextContent("0/2");
+  });
+
+  it("adds story transitions without losing the child's writing or inserting a sample sentence", async () => {
+    setupDefaultResponses();
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(
+      await screen.findByRole("button", { name: "Khám phá tranh này" }),
+    );
+    const box = await screen.findByLabelText("Nội dung bé mô tả bức tranh");
+    await user.click(screen.getByRole("button", { name: "Kể chuyện" }));
+    fireEvent.change(box, { target: { value: "Mèo đang ngủ" } });
+    await user.click(screen.getByRole("button", { name: "Bỗng nhiên," }));
+    expect(box).toHaveValue("Mèo đang ngủ. Bỗng nhiên, ");
+    expect(box).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Bỗng nhiên," })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /Gửi cô giáo AI chấm bài/ }),
+    ).toBeDisabled();
+    fireEvent.change(box, { target: { value: "Mèo chợt tỉnh giấc," } });
+    await user.click(screen.getByRole("button", { name: "Sau đó," }));
+    expect(box).toHaveValue("Mèo chợt tỉnh giấc. Sau đó, ");
+    fireEvent.change(box, {
+      target: { value: "Mèo chợt tỉnh giấc. Sau đó, mèo vươn vai." },
+    });
+    expect(
+      screen.getByRole("button", { name: /Gửi cô giáo AI chấm bài/ }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByText(baseSession.guide.model_sample_sentences[0]),
+    ).not.toBeInTheDocument();
+  });
+
   it("loads catalog samples without spoilers, hides hints initially, and evaluates child's description", async () => {
     setupDefaultResponses();
     const user = userEvent.setup({ delay: null });
@@ -433,6 +525,136 @@ describe("PictureDescriptionScreen", () => {
     expect(
       await screen.findByText(/Bức tranh này chưa phù hợp cho trẻ tiểu học/i),
     ).toBeInTheDocument();
+  });
+
+  it("ignores a delayed permission error from a take cancelled by typing", async () => {
+    setupDefaultResponses();
+    let deny: (error: Error) => void = () => undefined;
+    recorderMock.start.mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          deny = reject;
+        }),
+    );
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(
+      await screen.findByRole("button", { name: "Khám phá tranh này" }),
+    );
+    await screen.findByText("Chú mèo ngủ trưa trong vườn nắng");
+    const mic = screen.getByRole("button", { name: /Nói bằng Micro/i });
+    await user.click(mic);
+    await waitFor(() => expect(recorderMock.start).toHaveBeenCalled());
+    expect(screen.getByText(/đang chờ quyền micro/i)).toBeInTheDocument();
+    const draft = screen.getByLabelText("Nội dung bé mô tả bức tranh");
+    fireEvent.change(draft, { target: { value: "Bé thấy chú mèo" } });
+    expect(screen.queryByText(/đang chờ quyền micro/i)).not.toBeInTheDocument();
+    await user.click(mic);
+    await screen.findByRole("button", { name: /Dừng ghi âm/i });
+    await act(async () => deny(new DOMException("cancelled", "AbortError")));
+    expect(draft).toHaveValue("Bé thấy chú mèo");
+    expect(screen.getByRole("button", { name: /Dừng ghi âm/i })).toBeEnabled();
+  });
+
+  it("preserves the preview as an editable draft on a microphone disconnect", async () => {
+    const { getSttCallCount } = setupDefaultResponses();
+    const abort = vi.fn();
+    class DisconnectedRecognition {
+      onresult: ((event: unknown) => void) | null = null;
+      abort = abort;
+      start() {
+        this.onresult?.({
+          resultIndex: 0,
+          results: [
+            {
+              isFinal: false,
+              0: { transcript: "Chú mèo nằm ngủ", confidence: 0.9 },
+            },
+          ],
+        });
+      }
+    }
+    vi.stubGlobal("SpeechRecognition", DisconnectedRecognition);
+    recorderMock.isRecording = true;
+    recorderMock.audioLevel = 4;
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(
+      await screen.findByRole("button", { name: "Khám phá tranh này" }),
+    );
+    await screen.findByText("Chú mèo ngủ trưa trong vườn nắng");
+    const mic = screen.queryByRole("button", { name: /Nói bằng Micro/i });
+    if (mic) await user.click(mic);
+    await screen.findByRole("button", { name: /Dừng ghi âm/i });
+    expect(screen.getByRole("meter")).toHaveAttribute("aria-valuenow", "20");
+    act(() =>
+      recorderMock.captureError?.(new Error("Microphone disconnected")),
+    );
+    expect(screen.queryByRole("meter")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Dừng ghi âm/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Nội dung bé mô tả bức tranh")).toHaveValue(
+      "Chú mèo nằm ngủ",
+    );
+    expect(
+      screen.getByRole("button", { name: /Nói bằng Micro/i }),
+    ).toBeEnabled();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(getSttCallCount()).toBe(0);
+  });
+
+  it("keeps the final words delivered after Stop when the recording cannot be uploaded", async () => {
+    setupDefaultResponses();
+    recorderMock.stop.mockResolvedValueOnce(new Blob([]));
+    const stop = vi.fn();
+    class DelayedRecognition {
+      onresult: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      abort = vi.fn();
+      start() {
+        this.onresult?.({
+          resultIndex: 0,
+          results: [
+            { isFinal: true, 0: { transcript: "Bé thấy", confidence: 0.95 } },
+          ],
+        });
+      }
+      stop() {
+        stop();
+        window.setTimeout(() => {
+          this.onresult?.({
+            resultIndex: 1,
+            results: [
+              { isFinal: true, 0: { transcript: "Bé thấy", confidence: 0.95 } },
+              {
+                isFinal: true,
+                0: { transcript: "chú mèo.", confidence: 0.98 },
+              },
+            ],
+          });
+          this.onend?.();
+        }, 15);
+      }
+    }
+    vi.stubGlobal("SpeechRecognition", DelayedRecognition);
+    const user = userEvent.setup({ delay: null });
+    renderScreen();
+    await user.click(
+      await screen.findByRole("button", { name: "Khám phá tranh này" }),
+    );
+    await screen.findByText("Chú mèo ngủ trưa trong vườn nắng");
+    const mic = screen.queryByRole("button", { name: /Nói bằng Micro/i });
+    if (mic) await user.click(mic);
+    await user.click(
+      await screen.findByRole("button", { name: /Dừng ghi âm/i }),
+    );
+    expect(stop).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Nội dung bé mô tả bức tranh")).toHaveValue(
+        "Bé thấy chú mèo.",
+      ),
+    );
   });
 
   it("displays realtime spoken words while recording and prefers ElevenLabs STT & TTS", async () => {
