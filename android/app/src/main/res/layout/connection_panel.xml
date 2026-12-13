@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fillViewport="true" android:overScrollMode="ifContentScrolls">
+    <vn.viread.android.ReadingPanel
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal" android:orientation="vertical"
+        android:gravity="center" android:paddingHorizontal="24dp" android:paddingVertical="24dp">
+        <FrameLayout
+            android:layout_width="match_parent" android:layout_height="148dp"
+            android:importantForAccessibility="noHideDescendants">
+            <ImageView
+                android:layout_width="match_parent" android:layout_height="match_parent"
+                android:src="@drawable/reading_sky" android:contentDescription="@null" />
+            <ImageView
+                android:layout_width="122dp" android:layout_height="122dp"
+                android:layout_gravity="center" android:src="@drawable/reading_owl"
+                android:contentDescription="@null" />
+        </FrameLayout>
+        <TextView
+            android:id="@+id/error_title"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:gravity="center"
+            android:fontFamily="sans-serif" android:textStyle="bold" android:textSize="25sp"
+            android:textColor="@color/viread_ink" android:accessibilityLiveRegion="assertive"
+            android:text="@string/error_title_network" />
+        <TextView
+            android:id="@+id/error_message"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp" android:gravity="center"
+            android:text="@string/offline_message" android:lineSpacingExtra="4dp"
+            android:textSize="16sp" android:textColor="@color/viread_muted" />
+        <TextView
+            android:id="@+id/error_detail"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="10dp" android:gravity="center"
+            android:visibility="gone" android:textDirection="ltr"
+            android:textSize="12sp" android:textColor="@color/viread_muted" />
+        <Button android:id="@+id/retry" style="@style/ViReadPanelButton.Primary"
+            android:text="@string/retry_button" />
+        <Button android:id="@+id/check_connection" style="@style/ViReadPanelButton"
+            android:text="@string/check_connection_button" />
+        <Button android:id="@+id/open_home" style="@style/ViReadPanelButton"
+            android:background="?android:attr/selectableItemBackground"
+            android:text="@string/open_home_button" />
+        <ViewStub android:id="@+id/lan_button_stub"
+            android:layout="@layout/lan_button"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+    </vn.viread.android.ReadingPanel>
+</ScrollView>

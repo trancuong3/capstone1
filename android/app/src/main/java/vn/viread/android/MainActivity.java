@@ -11,10 +11,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -33,6 +32,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewStub;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
@@ -47,7 +47,6 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -95,7 +94,7 @@ public final class MainActivity extends Activity {
 
     static final String BACKEND_HEALTH_WARMUP_URL = "https://capstone1-ssd8.onrender.com/health";
     private static final int BACKEND_WARMUP_TIMEOUT_MS = 12_000;
-    static final int COLOR_APP_CANVAS = 0xFFFFFAF0;
+    static final int COLOR_APP_CANVAS = 0xFFF3F9F8;
     static final int COLOR_BAR_WHITE = 0xFFFFFFFF;
 
     // Render.com free tier cold start can take 30-60 s; measured at 61s in production.
@@ -163,7 +162,8 @@ public final class MainActivity extends Activity {
 
     private WebView webView;
     private ProgressBar progress;
-    private LinearLayout startupOverlay;
+    private ScrollView startupOverlay;
+    private final AndroidReadingTheme readingTheme = new AndroidReadingTheme();
     private TextView startupSubtitleView;
     private ScrollView errorOverlay;
     private TextView errorTitleView;
@@ -216,9 +216,9 @@ public final class MainActivity extends Activity {
     };
 
     // Multi-stage loading hints matched to Render.com cold-start timeline:
-    // Stage 1 (0-8s): "Đang tải ViRead..."  — shown immediately via loading_subtitle
-    // Stage 2 (8s):  "Đang kết nối máy chủ..."
-    // Stage 3 (20s): "Máy chủ đang khởi động, vui lòng đợi..."
+    // Stage 1 (0-8s): localized initial loading message
+    // Stage 2 (8s): connection hint
+    // Stage 3 (20s): cold-start hint
     private static final long HINT_STAGE2_MS = 8_000L;
     private static final long HINT_STAGE3_MS = 20_000L;
 
@@ -378,24 +378,31 @@ public final class MainActivity extends Activity {
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        startupOverlay = buildStartupOverlay();
+        startupOverlay = (ScrollView) getLayoutInflater().inflate(R.layout.startup_panel, root, false);
+        startupSubtitleView = startupOverlay.findViewById(R.id.loading_message);
         root.addView(startupOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        errorOverlay = buildErrorOverlay();
+        errorOverlay = (ScrollView) getLayoutInflater().inflate(R.layout.connection_panel, root, false);
+        bindConnectionPanel();
         errorOverlay.setVisibility(View.GONE);
         root.addView(errorOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
+        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        progress.setProgressTintList(ColorStateList.valueOf(getColor(R.color.viread_primary)));
+        progress.setProgressBackgroundTintList(ColorStateList.valueOf(getColor(R.color.viread_sky)));
+        progress.setVisibility(View.GONE);
         FrameLayout.LayoutParams progressParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(3));
         progressParams.gravity = Gravity.TOP;
         root.addView(progress, progressParams);
 
         setContentView(root);
         configureWebViewSettings(webView.getSettings());
+        readingTheme.attach(webView, navigation);
         installWebViewClients();
         installNativeSpeechBridge();
         installNativeReminderBridge();
@@ -726,7 +733,8 @@ public final class MainActivity extends Activity {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 if (isInternalBlankOrErrorUrl(url)) return;
-                if (!mainFrameHasError && progress != null) {
+                readingTheme.onPageStarted();
+                if (hasLoadedCleanPage && !mainFrameHasError && progress != null) {
                     progress.setVisibility(View.VISIBLE);
                 }
             }
@@ -745,6 +753,7 @@ public final class MainActivity extends Activity {
                 super.onPageCommitVisible(view, url);
                 if (isInternalBlankOrErrorUrl(url)) return;
                 if (!mainFrameHasError) {
+                    readingTheme.onPageVisible(view, navigation, url);
                     revealWebViewOnCleanPage();
                 }
             }
@@ -755,6 +764,7 @@ public final class MainActivity extends Activity {
                 cancelLoadWatchdog();
                 if (progress != null) progress.setVisibility(View.GONE);
                 if (!mainFrameHasError) {
+                    readingTheme.onPageVisible(view, navigation, url);
                     revealWebViewOnCleanPage();
                 }
                 syncLocalePreferenceFromCookies();
@@ -765,7 +775,7 @@ public final class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int value) {
-                if (progress == null || mainFrameHasError) return;
+                if (progress == null || mainFrameHasError || !hasLoadedCleanPage) return;
                 progress.setProgress(value);
                 progress.setVisibility(value >= 100 ? View.GONE : View.VISIBLE);
             }
@@ -843,6 +853,9 @@ public final class MainActivity extends Activity {
         String target = (candidateUrl != null && navigation.isTrusted(candidateUrl))
                 ? candidateUrl
                 : navigation.getOrigin();
+        // A retry after a previous successful page must also show the loading panel
+        // and restart its timeout. The failed WebView is invisible until the new commit.
+        if (mainFrameHasError) hasLoadedCleanPage = false;
         mainFrameHasError = false;
         activeTargetUrl = target;
         if (errorOverlay != null) errorOverlay.setVisibility(View.GONE);
@@ -861,7 +874,7 @@ public final class MainActivity extends Activity {
 
     private void scheduleLoadWatchdog() {
         cancelLoadWatchdog();
-        // Reset stage 1 message so a retry always starts from "Đang tải ViRead..."
+        // Always restore the initial message on retry.
         if (startupSubtitleView != null) {
             startupSubtitleView.setText(R.string.loading_subtitle);
         }
@@ -893,206 +906,47 @@ public final class MainActivity extends Activity {
             if (errorTitleView != null) errorTitleView.setText(title);
             if (errorMessageView != null) errorMessageView.setText(message);
             if (errorDetailView != null) {
-                if (BuildConfig.DEBUG) {
+                if (BuildConfig.DEBUG && BuildConfig.LAN_ACCEPTANCE_MODE) {
                     String suffix = (codeLabel != null && !codeLabel.trim().isEmpty())
                             ? " · " + codeLabel.trim()
                             : "";
-                    errorDetailView.setText("Máy chủ: " + navigation.getOrigin() + suffix);
+                    errorDetailView.setText(String.format(Locale.ROOT, "%s%s", navigation.getOrigin(), suffix));
                     errorDetailView.setVisibility(View.VISIBLE);
                 } else {
                     errorDetailView.setText("");
                     errorDetailView.setVisibility(View.GONE);
                 }
             }
-            if (errorOverlay != null) errorOverlay.setVisibility(View.VISIBLE);
+            if (errorOverlay != null) {
+                errorOverlay.scrollTo(0, 0);
+                errorOverlay.setVisibility(View.VISIBLE);
+            }
         });
     }
 
-    private LinearLayout buildStartupOverlay() {
-        int pad = dp(28);
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setGravity(Gravity.CENTER);
-        container.setBackgroundColor(COLOR_APP_CANVAS);
-        container.setPadding(pad, pad, pad, pad);
-
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.viread_splash_logo);
-        logo.setContentDescription(getString(R.string.app_name));
-        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(dp(96), dp(96));
-        logoParams.bottomMargin = dp(12);
-        container.addView(logo, logoParams);
-
-        TextView brand = new TextView(this);
-        brand.setText(R.string.app_name);
-        brand.setTextColor(0xFF153A53);
-        brand.setTypeface(Typeface.DEFAULT_BOLD);
-        brand.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
-        brand.setGravity(Gravity.CENTER);
-        container.addView(brand);
-
-        startupSubtitleView = new TextView(this);
-        startupSubtitleView.setText(R.string.loading_subtitle);
-        startupSubtitleView.setTextColor(0xFF52676B);
-        startupSubtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        startupSubtitleView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subParams.topMargin = dp(8);
-        subParams.bottomMargin = dp(20);
-        container.addView(startupSubtitleView, subParams);
-
-        ProgressBar spinner = new ProgressBar(this);
-        container.addView(spinner, new LinearLayout.LayoutParams(dp(36), dp(36)));
-
-        return container;
-    }
-
-    private ScrollView buildErrorOverlay() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(COLOR_APP_CANVAS);
-
-        LinearLayout outer = new LinearLayout(this);
-        outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setGravity(Gravity.CENTER);
-        int outerPad = dp(20);
-        outer.setPadding(outerPad, outerPad, outerPad, outerPad);
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        int cardPad = dp(24);
-        card.setPadding(cardPad, cardPad, cardPad, cardPad);
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(0xFFFFFFFF);
-        cardBg.setCornerRadius(dp(20));
-        cardBg.setStroke(dp(1), 0xFFCEDED8);
-        card.setBackground(cardBg);
-
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.viread_splash_logo);
-        logo.setContentDescription(getString(R.string.app_name));
-        card.addView(logo, new LinearLayout.LayoutParams(dp(72), dp(72)));
-
-        TextView brandPill = new TextView(this);
-        brandPill.setText(R.string.app_name);
-        brandPill.setTextColor(0xFF087467);
-        brandPill.setTypeface(Typeface.DEFAULT_BOLD);
-        brandPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        brandPill.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillParams.topMargin = dp(4);
-        card.addView(brandPill, pillParams);
-
-        errorTitleView = new TextView(this);
-        errorTitleView.setText(R.string.error_title_network);
-        errorTitleView.setTextColor(0xFF153A53);
-        errorTitleView.setTypeface(Typeface.DEFAULT_BOLD);
-        errorTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
-        errorTitleView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleParams.topMargin = dp(10);
-        card.addView(errorTitleView, titleParams);
-
-        errorMessageView = new TextView(this);
-        errorMessageView.setText(R.string.offline_message);
-        errorMessageView.setTextColor(0xFF52676B);
-        errorMessageView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        errorMessageView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams msgParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        msgParams.topMargin = dp(10);
-        card.addView(errorMessageView, msgParams);
-
-        errorDetailView = new TextView(this);
-        errorDetailView.setTextColor(0xFF52676B);
-        errorDetailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        errorDetailView.setGravity(Gravity.CENTER);
-        GradientDrawable chipBg = new GradientDrawable();
-        chipBg.setColor(0xFFF6FAF8);
-        chipBg.setCornerRadius(dp(10));
-        errorDetailView.setBackground(chipBg);
-        errorDetailView.setPadding(dp(12), dp(8), dp(12), dp(8));
-        LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        detailParams.topMargin = dp(14);
-        detailParams.bottomMargin = dp(20);
-        card.addView(errorDetailView, detailParams);
-
-        retryButton = createStyledButton(getString(R.string.retry_button), true);
-        retryButton.setOnClickListener(v -> {
-            String target = (lastFailedUrl != null && navigation.isTrusted(lastFailedUrl))
-                    ? lastFailedUrl
-                    : navigation.getOrigin();
-            loadTrustedUrl(target);
-        });
-        card.addView(retryButton, fullWidthButtonParams(0));
-
-        homeButton = createStyledButton(getString(R.string.open_home_button), false);
+    private void bindConnectionPanel() {
+        errorTitleView = errorOverlay.findViewById(R.id.error_title);
+        errorMessageView = errorOverlay.findViewById(R.id.error_message);
+        errorDetailView = errorOverlay.findViewById(R.id.error_detail);
+        ViewCompat.setAccessibilityHeading(errorTitleView, true);
+        retryButton = errorOverlay.findViewById(R.id.retry);
+        homeButton = errorOverlay.findViewById(R.id.open_home);
+        checkConnectionButton = errorOverlay.findViewById(R.id.check_connection);
+        retryButton.setOnClickListener(v -> loadTrustedUrl(lastFailedUrl));
         homeButton.setOnClickListener(v -> loadTrustedUrl(navigation.getOrigin() + "/login"));
-        card.addView(homeButton, fullWidthButtonParams(dp(10)));
-
-        checkConnectionButton = createStyledButton(
-                getString(R.string.check_connection_button), false);
         checkConnectionButton.setOnClickListener(v -> {
             if (!isDeviceNetworkConnected()) {
                 Toast.makeText(this, R.string.no_network_toast, Toast.LENGTH_SHORT).show();
                 return;
             }
             Toast.makeText(this, R.string.network_ready_toast, Toast.LENGTH_SHORT).show();
-            String target = (lastFailedUrl != null && navigation.isTrusted(lastFailedUrl))
-                    ? lastFailedUrl
-                    : navigation.getOrigin();
-            loadTrustedUrl(target);
+            loadTrustedUrl(lastFailedUrl);
         });
-        card.addView(checkConnectionButton, fullWidthButtonParams(dp(10)));
-
-        // Strictly compiled/instantiated ONLY in Debug + LAN Acceptance mode
         if (BuildConfig.DEBUG && endpointStore.canOverrideEndpoint()) {
-            configureLanButton = createStyledButton(
-                    getString(R.string.configure_lan_server_button), false);
+            ViewStub stub = errorOverlay.findViewById(R.id.lan_button_stub);
+            configureLanButton = (Button) stub.inflate();
             configureLanButton.setOnClickListener(v -> showDebugLanServerDialog());
-            card.addView(configureLanButton, fullWidthButtonParams(dp(10)));
         }
-
-        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        outer.addView(card, cardParams);
-        scroll.addView(outer, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return scroll;
-    }
-
-    private Button createStyledButton(String label, boolean primary) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setText(label);
-        button.setMinHeight(dp(48));
-        button.setPadding(dp(16), dp(12), dp(16), dp(12));
-        button.setTypeface(Typeface.DEFAULT_BOLD);
-        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(12));
-        if (primary) {
-            bg.setColor(0xFF087467);
-            button.setTextColor(0xFFFFFFFF);
-        } else {
-            bg.setColor(0xFFF6FAF8);
-            bg.setStroke(dp(1), 0xFFCEDED8);
-            button.setTextColor(0xFF153A53);
-        }
-        button.setBackground(bg);
-        return button;
-    }
-
-    private LinearLayout.LayoutParams fullWidthButtonParams(int topMargin) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.topMargin = topMargin;
-        return params;
     }
 
     private void showDebugLanServerDialog() {
@@ -1120,7 +974,7 @@ public final class MainActivity extends Activity {
         inputParams.topMargin = dp(12);
         body.addView(input, inputParams);
 
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.ViReadDialog)
                 .setTitle(R.string.lan_dialog_title)
                 .setView(body)
                 .setPositiveButton(R.string.lan_dialog_save, (dialog, which) -> {
@@ -1129,6 +983,7 @@ public final class MainActivity extends Activity {
                             : "";
                     try {
                         navigation = endpointStore.saveCustomLanOrigin(candidate);
+                        readingTheme.attach(webView, navigation);
                         if (nativeSpeechBridge != null) {
                             nativeSpeechBridge.attachToWebView(webView, navigation.getOrigin());
                         }
@@ -1148,6 +1003,7 @@ public final class MainActivity extends Activity {
                 })
                 .setNeutralButton(R.string.lan_dialog_reset, (dialog, which) -> {
                     navigation = endpointStore.clearCustomLanOrigin();
+                    readingTheme.attach(webView, navigation);
                     if (nativeSpeechBridge != null) {
                         nativeSpeechBridge.attachToWebView(webView, navigation.getOrigin());
                     }
@@ -1230,7 +1086,7 @@ public final class MainActivity extends Activity {
         oauthTabLeftForeground = false;
         try {
             CustomTabColorSchemeParams colors = new CustomTabColorSchemeParams.Builder()
-                    .setToolbarColor(0xFF087467)
+                    .setToolbarColor(getColor(R.color.viread_primary))
                     .build();
             CustomTabsIntent customTabsIntent = new CustomTabsIntent.Builder()
                     .setDefaultColorSchemeParams(colors)
@@ -1562,7 +1418,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showPermissionSettingsDialog() {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.ViReadDialog)
                 .setTitle(R.string.permission_denied_title)
                 .setMessage(R.string.permission_denied_message)
                 .setPositiveButton(R.string.open_app_settings_button, (dialog, which) -> {
@@ -1812,6 +1668,7 @@ public final class MainActivity extends Activity {
         }
         nativeOfflineBridge = null;
         if (webView != null) {
+            readingTheme.detach();
             ViReadNativeSpeechBridge.detachFromWebView(webView);
             ViReadNativeReminderBridge.detachFromWebView(webView);
             ViReadNativeOfflineBridge.detachFromWebView(webView);

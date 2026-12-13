@@ -193,14 +193,47 @@ def verify_manifest_xmltree(xmltree: str) -> None:
         raise ValueError("AndroidManifest xmltree missing vn.viread.android.fileprovider authority")
 
 
-def inspect_apk_zip_contents(apk_path: Path) -> dict[str, int]:
+def _launcher_files(resources: str) -> dict[str, str]:
+    """Resolve shortened release filenames from the compiled Android resource table."""
+    variants = ("ic_launcher", "ic_launcher_round")
+    densities = ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi", "anydpi")
+    entries: dict[tuple[str, str], str] = {}
+    current = None
+    for line in resources.splitlines():
+        line = line.strip()
+        if line.startswith(("resource ", "type ", "Package ")):
+            match = re.match(r"resource 0x[0-9a-fA-F]+ mipmap/(ic_launcher(?:_round)?)\b", line)
+            current = match.group(1) if match else None
+        elif current:
+            match = re.match(r"\((\w+dpi)(?:-v\d+)?\) \(file\) (res/[^\s]+)", line)
+            if match and match.group(1) in densities:
+                density, path = match.groups()
+                extension = ".xml" if density == "anydpi" else ".png"
+                if not path.endswith(extension) or ".." in path:
+                    raise ValueError(f"Invalid launcher resource path for {current}/{density}")
+                entries[current, density] = path
+    for variant in variants:
+        for density in densities:
+            if (variant, density) not in entries:
+                raise ValueError(f"Missing launcher resource {variant}/{density}")
+    if len(set(entries.values())) != len(entries):
+        raise ValueError("Launcher icons must have distinct packaged files")
+    return {path: density for (_, density), path in entries.items()}
+
+
+def inspect_apk_zip_contents(
+    apk_path: Path, *, resource_table: str | None = None
+) -> dict[str, int]:
     if not apk_path.is_file() or apk_path.stat().st_size <= 0:
         raise ValueError(f"APK file missing or empty: {apk_path}")
 
+    mapped = _launcher_files(resource_table) if resource_table is not None else {}
     mipmap_entries = 0
     adaptive_entries = 0
     with zipfile.ZipFile(apk_path, "r") as zf:
         names = zf.namelist()
+        if mapped and not mapped.keys() <= set(names):
+            raise ValueError("Launcher resource table refers to missing APK files")
         if not any(name.endswith(".dex") for name in names):
             raise ValueError("APK archive contains no classes.dex bytecode")
 
@@ -210,13 +243,22 @@ def inspect_apk_zip_contents(apk_path: Path) -> dict[str, int]:
                 raise ValueError(
                     f"Forbidden static web bundle detected inside APK: {name}"
                 )
-            if "ic_launcher" in lower and lower.endswith(".png"):
-                info = zf.getinfo(name)
-                if info.file_size <= 0:
-                    raise ValueError(f"Zero-byte launcher icon PNG in APK: {name}")
-                mipmap_entries += 1
-            if "ic_launcher" in lower and lower.endswith(".xml") and "mipmap" in lower:
-                adaptive_entries += 1
+            if mapped:
+                density = mapped.get(name)
+            else:
+                match = re.fullmatch(
+                    r"res/mipmap-([a-z]+dpi)(?:-v\d+)?/ic_launcher(?:_round)?\.(png|xml)", lower
+                )
+                density = match.group(1) if match else None
+            if density:
+                if not zf.getinfo(name).file_size:
+                    raise ValueError(f"Zero-byte launcher icon in APK: {name}")
+                if density == "anydpi" and name.endswith(".xml"):
+                    adaptive_entries += 1
+                elif density != "anydpi" and name.endswith(".png"):
+                    if not zf.read(name).startswith(b"\x89PNG\r\n\x1a\n"):
+                        raise ValueError(f"Invalid launcher PNG in APK: {name}")
+                    mipmap_entries += 1
 
             # Skip compressed signature block binary false-positives; scan all app code/resources
             if lower.startswith("meta-inf/"):
@@ -256,9 +298,18 @@ def verify_apk(
     runner: RunnerFn = _default_runner,
 ) -> dict[str, object]:
     apk_path = apk_path.resolve()
-    zip_stats = inspect_apk_zip_contents(apk_path)
-
     aapt2 = resolve_build_tool("aapt2", aapt2_bin)
+    # R8/AAPT2 shortens res/mipmap-*/ic_launcher* to paths such as res/9w.png.
+    # Resolve both icon families by resource name, then check their actual ZIP entries.
+    with zipfile.ZipFile(apk_path) as archive:
+        optimized = "resources.arsc" in archive.namelist()
+    resource_table = None
+    if optimized:
+        rc, resource_table, err = runner([aapt2, "dump", "resources", str(apk_path)])
+        if rc != 0:
+            raise RuntimeError(f"aapt2 dump resources failed ({rc}): {err.strip()}")
+    zip_stats = inspect_apk_zip_contents(apk_path, resource_table=resource_table)
+
     apksigner = resolve_build_tool("apksigner", apksigner_bin)
 
     rc_badging, out_badging, err_badging = runner([aapt2, "dump", "badging", str(apk_path)])

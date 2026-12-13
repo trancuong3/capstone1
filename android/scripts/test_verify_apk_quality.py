@@ -145,6 +145,41 @@ class VerifyApkQualityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "launcher PNGs"):
                 inspect_apk_zip_contents(missing_icons_apk)
 
+    def test_optimized_launcher_paths_require_every_density_and_file(self) -> None:
+        lines = []
+        entries = {}
+        for index, icon in enumerate(("ic_launcher", "ic_launcher_round")):
+            lines.append(f"resource 0x7f08000{index} mipmap/{icon}")
+            for offset, density in enumerate(("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi", "anydpi")):
+                ext = "xml" if density == "anydpi" else "png"
+                name = f"res/{index}x{offset}.{ext}"
+                entries[name] = b"xml" if ext == "xml" else b"\x89PNG\r\n\x1a\nvalid"
+                lines.append(f"  ({density}) (file) {name} type={ext.upper()}")
+        table = "\n".join(lines)
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "optimized.apk"
+            _write_synthetic_apk(apk, include_icons=False, extra_entries=entries)
+            stats = inspect_apk_zip_contents(apk, resource_table=table)
+            self.assertEqual(stats["launcher_png_count"], 10)
+            self.assertEqual(stats["adaptive_xml_count"], 2)
+            for broken, error in [
+                (table.replace("(xxhdpi)", "(nodpi)"), "Missing launcher resource"),
+                (table.replace("res/0x0.png", "res/unknown.png"), "missing APK files"),
+                (table.replace("res/0x0.png", "res/0x1.png"), "distinct packaged files"),
+                (table.replace("ic_launcher_round", "another_icon"), "Missing launcher resource"),
+                ("", "Missing launcher resource"),
+            ]:
+                with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                    inspect_apk_zip_contents(apk, resource_table=broken)
+
+            for bad_file in (b"", b"unexpected"):
+                _write_synthetic_apk(
+                    apk, include_icons=False, extra_entries={**entries, "res/1x2.png": bad_file}
+                )
+                with self.assertRaisesRegex(ValueError, "launcher"):
+                    inspect_apk_zip_contents(apk, resource_table=table)
+
+
     def test_windows_batch_tools_run_via_cmd_exe(self) -> None:
         from unittest.mock import patch
 
