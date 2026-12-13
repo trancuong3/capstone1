@@ -10,11 +10,11 @@ import {
   UsersRound,
   Volume2,
 } from "lucide-react";
-import Link from "next/link";
 import type { RefObject } from "react";
 
 import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-cta-card";
 import { ChildProfileCard } from "@/components/children/child-profile-card";
+import { IntentLink as Link } from "@/components/common/intent-link";
 import { Skeleton } from "@/components/common/skeleton";
 import { ParentVoiceSettings } from "@/components/dashboard/parent-voice-settings";
 import { FamilyReadingDesk } from "@/components/dashboard/family-reading-desk";

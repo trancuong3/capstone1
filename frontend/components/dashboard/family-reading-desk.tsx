@@ -2,7 +2,7 @@
 
 import { ArrowRight, Award, BookOpen } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
 import { ReadingOwl } from "@/components/common/reading-owl";
@@ -65,6 +65,7 @@ export function FamilyReadingDesk({
   onChooseBook,
 }: ReadingDeskProps) {
   const tParent = useTranslations("parent");
+  const tCommon = useTranslations("common");
   const { sessionService } = useReportServices();
   const isMobile = useIsMobileViewport();
   const [fallbackRecent, setFallbackRecent] = useState<RecentReading | null>(
@@ -72,6 +73,11 @@ export function FamilyReadingDesk({
   );
   const [deskTab, setDeskTab] = useState<"desk" | "passport">("desk");
   const childId = child?.id;
+  const [openingShelf, startOpeningShelf] = useTransition();
+  const chooseBook = () => {
+    if (!childId) return onChooseBook();
+    startOpeningShelf(onChooseBook);
+  };
 
   const summaryRecent = useMemo(
     () =>
@@ -205,7 +211,8 @@ export function FamilyReadingDesk({
                 </ButtonLink>
               ) : hasProfiles || isLoadingProfiles ? (
                 <Button
-                  onClick={onChooseBook}
+                  onClick={chooseBook}
+                  isLoading={openingShelf}
                   fullWidth
                   size="compact"
                   disabled={isLoadingProfiles && !child}
@@ -232,7 +239,8 @@ export function FamilyReadingDesk({
                   variant="outline"
                   size="touch"
                   fullWidth
-                  onClick={onChooseBook}
+                  onClick={chooseBook}
+                  isLoading={openingShelf}
                 >
                   {tParent("desk.chooseBookButton")}
                 </Button>
@@ -340,7 +348,8 @@ export function FamilyReadingDesk({
                 </ButtonLink>
               ) : hasProfiles || isLoadingProfiles ? (
                 <Button
-                  onClick={onChooseBook}
+                  onClick={chooseBook}
+                  isLoading={openingShelf}
                   fullWidth={false}
                   className="desk-primary"
                   disabled={isLoadingProfiles && !child}
@@ -370,9 +379,13 @@ export function FamilyReadingDesk({
                 <button
                   className="desk-text-link min-h-11 px-1"
                   type="button"
-                  onClick={onChooseBook}
+                  onClick={chooseBook}
+                  aria-busy={openingShelf || undefined}
+                  disabled={openingShelf}
                 >
-                  {tParent("desk.chooseBookButton")}
+                  {openingShelf
+                    ? tCommon("states.loading")
+                    : tParent("desk.chooseBookButton")}
                 </button>
               ) : null}
             </div>

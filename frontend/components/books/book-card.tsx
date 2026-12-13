@@ -1,6 +1,7 @@
 "use client";
 
-import { Bookmark, Heart } from "lucide-react";
+import { Bookmark, Heart, LoaderCircle } from "lucide-react";
+import { useLinkStatus } from "next/link";
 import { useEffect, useRef } from "react";
 
 import { BookCover } from "@/components/books/book-cover";
@@ -48,6 +49,23 @@ interface BookCardProps {
   pendingWantToRead?: boolean;
 }
 
+// Keep the label's size and the link's accessible name during a slow route
+// change. Next resets the indicator if another navigation wins.
+function ViewBookLabel({ text }: { text: string }) {
+  const { pending } = useLinkStatus();
+  return (
+    <span aria-busy={pending || undefined} className="relative">
+      <span className={pending ? "invisible" : undefined}>{text}</span>
+      {pending ? (
+        <LoaderCircle
+          aria-hidden="true"
+          className="absolute inset-0 m-auto size-5 motion-safe:animate-spin"
+        />
+      ) : null}
+    </span>
+  );
+}
+
 // Trình bày ảnh bìa, metadata và lối mở chi tiết từ danh sách sách.
 export function BookCard({
   book,
@@ -75,6 +93,8 @@ export function BookCard({
     onOpenIntent?.();
   };
   const intentHandlers = {
+    // The library already prefetches the route and preview together on intent.
+    prefetch: onOpenIntent ? false : undefined,
     onFocus: warmNow,
     onPointerDown: warmNow,
     onMouseEnter: () => {
@@ -128,7 +148,7 @@ export function BookCard({
             {...intentHandlers}
             size="touch"
           >
-            {t("card.viewBook")}
+            <ViewBookLabel text={t("card.viewBook")} />
           </ButtonLink>
           {onToggleCollection ? (
             <div className="flex shrink-0 items-center gap-2">
@@ -221,7 +241,7 @@ export function BookCard({
             href={`/books/${encodeURIComponent(book.id)}`}
             {...intentHandlers}
           >
-            {t("card.viewBook")}
+            <ViewBookLabel text={t("card.viewBook")} />
           </ButtonLink>
           {onToggleCollection ? (
             <div className="flex shrink-0 items-center gap-1.5 sm:w-full sm:flex-row sm:flex-wrap sm:gap-2">

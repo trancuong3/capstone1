@@ -12,7 +12,6 @@ import {
   UsersRound,
   Volume2,
 } from "lucide-react";
-import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   useCallback,
@@ -26,6 +25,7 @@ import {
 } from "react";
 
 import { ButtonSizeContext } from "@/components/common/button";
+import { IntentLink as Link } from "@/components/common/intent-link";
 import { registerOverlayLayer } from "@/components/common/modal";
 import { resolveDisplayName } from "@/components/common/profile-avatar";
 import { ViReadLogo } from "@/components/common/viread-logo";

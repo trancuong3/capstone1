@@ -226,6 +226,7 @@ export interface ButtonLinkProps extends AnchorHTMLAttributes<HTMLAnchorElement>
   children: ReactNode;
   fullWidth?: boolean;
   href: string;
+  prefetch?: boolean;
   size?: ButtonSize;
   variant?: ButtonVariant;
 }

@@ -11,7 +11,6 @@ import {
   UsersRound,
   Volume2,
 } from "lucide-react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
@@ -19,6 +18,7 @@ import { FiveMinuteTrainCtaCard } from "@/components/adaptive/five-minute-train-
 import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import { ChildProfileCard } from "@/components/children/child-profile-card";
 import { Button } from "@/components/common/button";
+import { IntentLink as Link } from "@/components/common/intent-link";
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";

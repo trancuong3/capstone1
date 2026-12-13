@@ -20,9 +20,9 @@ import {
   Volume2,
   type LucideIcon,
 } from "lucide-react";
-import Link from "next/link";
 import { useState } from "react";
 
+import { IntentLink as Link } from "@/components/common/intent-link";
 import { publishBottomBarHeight } from "@/components/layout/bottom-bar-height";
 import {
   MobileMoreSheet,

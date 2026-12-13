@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-
+import { IntentLink as Link } from "@/components/common/intent-link";
 import { ViReadLogo } from "@/components/common/viread-logo";
 import { useTranslations } from "@/hooks/use-i18n";
 import { VIREAD_SUPPORT_EMAIL } from "@/lib/config/contact";
