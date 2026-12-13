@@ -708,8 +708,12 @@ test.describe("[harness] Authenticated concurrent assistant flow", () => {
       )
       .toBe(true);
 
-    await panel.locator("input").fill("Cách chọn sách lớp 2?");
-    await panel.locator('button[type="submit"]').click();
+    await panel
+      .getByRole("textbox", { name: "Nhập câu hỏi về ViRead", exact: true })
+      .fill("Cách chọn sách lớp 2?");
+    await panel
+      .getByRole("button", { name: "Gửi câu hỏi", exact: true })
+      .click();
 
     await expect(panel).toContainText("Cách chọn sách lớp 2?");
     await expect(panel).toContainText("Gợi ý nhanh cho ba mẹ");
@@ -797,10 +801,18 @@ test.describe("[M3-target] Authenticated catalog concurrency, scoped cache & res
 
     const reportsSection = page.getByTestId("session-primary-reading-report");
     await expect(reportsSection).toBeVisible();
-    const additionalComparisons = reportsSection.locator("details").first();
-    await additionalComparisons.locator("summary").click();
-    await additionalComparisons.locator("li button").last().click();
-    await page.getByRole("alertdialog").getByRole("button").last().click();
+    const otherReadings = reportsSection.getByText("Lượt đọc khác (1)", {
+      exact: true,
+    });
+    await otherReadings.click();
+    await reportsSection
+      .getByRole("button", { name: "Xóa báo cáo", exact: true })
+      .click();
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Xác nhận xóa", exact: true })
+      .click();
+    await expect(otherReadings).toHaveCount(0);
 
     await expect
       .poll(
