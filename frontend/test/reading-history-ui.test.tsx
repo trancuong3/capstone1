@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
+import { ProgressReportScreen } from "@/components/reports/progress-report-screen";
 import { SessionHistoryScreen } from "@/components/reports/session-history-screen";
 import { SessionDetailScreen } from "@/components/reports/session-detail-screen";
 import { resetAllApiCachesForTests } from "@/lib/api/read-cache";
@@ -16,6 +17,7 @@ import { mapSessionHistoryItem } from "@/lib/utils/report-mappers";
 import {
   bookFixture,
   childFixture,
+  progressReportFixture,
   sessionDetailFixture,
   sessionSummaryFixture,
   TEST_CHILD_ID,
@@ -54,14 +56,16 @@ function historyForValidatedChild(
   child: typeof childFixture,
   page = 1,
   screenContent = <SessionHistoryScreen page={page} />,
+  parentId: string | null = childFixture.parent_id,
 ) {
   return (
     <AuthRuntimeContext.Provider
       value={{
-        initialUserId: childFixture.parent_id,
+        hasProvider: true,
+        initialUserId: parentId,
         initializationFailure: null,
         isPasswordRecovery: false,
-        lastEvent: null,
+        lastEvent: parentId ? null : "SIGNED_OUT",
         mode: "supabase",
         session: null,
         status: "ready",
@@ -136,6 +140,74 @@ function cacheHistory(child = childFixture) {
   writeUserCache(owner, historyCacheKey, payload, { persist: "session" });
   writeUserCache(owner, `session-history:${TEST_CHILD_ID}:p2`, payload);
 }
+
+describe.each([
+  {
+    view: <SessionHistoryScreen page={1} requestedChildId={TEST_CHILD_ID} />,
+    heading: bookFixture.title,
+    denied: "Không tìm thấy lịch sử",
+  },
+  {
+    view: (
+      <SessionDetailScreen
+        sessionId={TEST_SESSION_ID}
+        requestedChildId={TEST_CHILD_ID}
+      />
+    ),
+    heading: "Buổi đọc đã hoàn thành",
+    denied: "Không tìm thấy buổi đọc",
+  },
+  {
+    view: <ProgressReportScreen requestedChildId={TEST_CHILD_ID} />,
+    heading: `Tiến bộ của ${childFixture.alias}`,
+    denied: "Không tìm thấy báo cáo",
+  },
+])("Report account isolation: $heading", ({ view, heading, denied }) => {
+  beforeEach(() => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/periods"))
+        return Response.json({ items: [], next_cursor: null });
+      if (url.endsWith(`/system/progress/${TEST_CHILD_ID}`))
+        return Response.json(progressReportFixture);
+      return respond(url);
+    });
+  });
+
+  it("hides the previous account immediately on the same URL and rejects its stale profile", async () => {
+    const page = render(historyForValidatedChild(childFixture, 1, view));
+    await screen.findByRole("heading", { name: heading });
+    // Keep the query and child selection unchanged, as in a second tab changing the session.
+    page.rerender(
+      historyForValidatedChild(
+        childFixture,
+        1,
+        view,
+        "10000000-0000-4000-8000-000000000002",
+      ),
+    );
+    expect(
+      screen.queryByRole("heading", { name: heading }),
+    ).not.toBeInTheDocument();
+    expect(await screen.findByText(denied)).toBeVisible();
+    expect(screen.queryByText(bookFixture.title)).not.toBeInTheDocument();
+  });
+
+  it("hides report data without reloading it when another tab signs out", async () => {
+    const page = render(historyForValidatedChild(childFixture, 1, view));
+    await screen.findByRole("heading", { name: heading });
+    fetchMock.mockClear();
+    page.rerender(historyForValidatedChild(childFixture, 1, view, null));
+    expect(
+      screen.queryByRole("heading", { name: heading }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Phiên đăng nhập đã hết hạn/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Về đăng nhập" })).toHaveAttribute(
+      "href",
+      "/login",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
 
 describe("Reading history list", () => {
   it.each([

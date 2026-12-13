@@ -26,6 +26,7 @@ import {
 import { AutomaticProgressSummary } from "@/components/reports/automatic-progress-summary";
 import { MobileProgressReport } from "@/components/reports/mobile-progress-report";
 import { ProgressReportFilters } from "@/components/reports/progress-report-filters";
+import { ReportAccountBoundary } from "@/components/reports/report-account-boundary";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
 import { ReadingHubSubNav } from "@/components/reports/reading-hub-subnav";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
@@ -214,22 +215,31 @@ export function ProgressReportScreen(props: Props) {
   const preferredChildId =
     props.requestedChildId ?? appStore?.selectedChildId ?? undefined;
   return (
-    <ProgressReportContent
-      key={JSON.stringify([props, preferredChildId])}
-      {...props}
-      preferredChildId={preferredChildId}
-    />
+    <ReportAccountBoundary>
+      {(userId) => (
+        <ProgressReportContent
+          key={JSON.stringify([props, preferredChildId])}
+          {...props}
+          userId={userId}
+          preferredChildId={preferredChildId}
+        />
+      )}
+    </ReportAccountBoundary>
   );
 }
 
 // Tải các kỳ đã lưu và báo cáo của một hồ sơ. Giữ kết quả rỗng, dữ liệu chưa sẵn có và lỗi tải
 // thành các trạng thái riêng.
 function ProgressReportContent({
+  userId,
   preferredChildId,
   requestedChildId,
   requestedPeriodStart,
   requestedPeriodEnd,
-}: Props & { readonly preferredChildId?: string }) {
+}: Props & {
+  readonly preferredChildId?: string;
+  readonly userId: string | null;
+}) {
   const { formatDateTime } = useI18n();
   const t = useTranslations("reports");
   const isMobile = useIsMobileViewport();
@@ -294,6 +304,10 @@ function ProgressReportContent({
           : null;
         const children = await childrenRequest;
         if (!active) return;
+        if (userId && children.some((entry) => entry.parent_id !== userId)) {
+          setState({ status: "not-found" });
+          return;
+        }
         if (!children.length) {
           setState({ status: "no-children" });
           return;
@@ -441,6 +455,7 @@ function ProgressReportContent({
     requestedPeriodStart,
     requestedPeriodEnd,
     retry,
+    userId,
   ]);
 
   // Nạp trang kỳ tiếp theo theo con trỏ và khóa thao tác đến khi yêu cầu hiện tại hoàn tất.

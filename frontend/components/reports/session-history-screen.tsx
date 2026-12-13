@@ -12,6 +12,7 @@ import {
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { MobileSessionHistory } from "@/components/reports/mobile-session-history";
+import { ReportAccountBoundary } from "@/components/reports/report-account-boundary";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { SegmentedFilterBar } from "@/components/common/segmented-filter-bar";
@@ -20,7 +21,6 @@ import { StatusMessage } from "@/components/common/status-message";
 import { ChildSelector } from "@/components/reports/child-selector";
 import { ReadingHubSubNav } from "@/components/reports/reading-hub-subnav";
 import { SessionHistoryItem } from "@/components/reports/session-history-item";
-import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
 import { isServiceError } from "@/lib/api/service-error";
@@ -109,19 +109,20 @@ function matchesCachedChild(
 // Hiển thị lịch sử của bé theo từng trang, ưu tiên hồ sơ được chỉ định và đồng bộ lại dữ liệu khi
 // đổi trang.
 export function SessionHistoryScreen(props: SessionHistoryScreenProps) {
-  const authRuntime = useAuthRuntime();
   const appStore = useContext(AppStoreContext);
-  const userId =
-    authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? null;
   const preferredChildId =
     props.requestedChildId ?? appStore?.selectedChildId ?? undefined;
   return (
-    <SessionHistoryContent
-      key={JSON.stringify([userId, preferredChildId])}
-      {...props}
-      userId={userId}
-      preferredChildId={preferredChildId}
-    />
+    <ReportAccountBoundary>
+      {(userId) => (
+        <SessionHistoryContent
+          key={preferredChildId}
+          {...props}
+          userId={userId}
+          preferredChildId={preferredChildId}
+        />
+      )}
+    </ReportAccountBoundary>
   );
 }
 
@@ -229,6 +230,13 @@ function SessionHistoryContent({
 
         const children = await childrenRequest;
         if (!active) return;
+        if (userId && children.some((entry) => entry.parent_id !== userId)) {
+          if (cachedChildId)
+            invalidateSessionHistoryCache(userId, cachedChildId);
+          invalidateUserCacheKey(userId, "children");
+          setState({ status: "not-found" });
+          return;
+        }
         if (
           cachedChildId &&
           !children.some((entry) => entry.id === cachedChildId)

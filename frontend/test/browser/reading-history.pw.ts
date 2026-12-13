@@ -1,5 +1,11 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { installApiFixture, ids, child, book } from "./real-data-fixture";
+import {
+  installApiFixture,
+  ids,
+  child,
+  book,
+  PLAYWRIGHT_ORIGIN,
+} from "./real-data-fixture";
 
 const secondChildId = "22222222-2222-4222-8222-222222222223";
 const olderSessionId = "44444444-4444-4444-8444-444444444446";
@@ -263,6 +269,55 @@ test("History: paging → completed detail with missing end → return to the sa
   );
   expect(base.unexpected).toEqual([]);
   await assertFits(page);
+});
+
+test("History: signing out in another tab retires an open session detail", async ({
+  page,
+}) => {
+  const { base } = await historyFixture(page);
+  await page.goto(`/sessions/${olderSessionId}?childId=${ids.child}&page=2`);
+  const detail = page.getByRole("heading", { name: "Buổi đọc đã hoàn thành" });
+  await expect(detail).toBeVisible();
+  const other = await page.context().newPage();
+  try {
+    let signedOut = false;
+    await other.route(
+      "https://example.supabase.co/auth/v1/logout**",
+      async (route) => {
+        const request = route.request();
+        const headers = {
+          "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
+          "access-control-allow-credentials": "true",
+          "access-control-allow-methods": "POST,OPTIONS",
+          "access-control-allow-headers":
+            request.headers()["access-control-request-headers"] ??
+            "content-type",
+        };
+        if (request.method() === "OPTIONS")
+          return route.fulfill({ status: 204, headers });
+        expect(request.method()).toBe("POST");
+        signedOut = true;
+        return route.fulfill({ status: 204, headers });
+      },
+    );
+    await other.goto(`/sessions?childId=${ids.child}`);
+    await expect(
+      other.getByText("Đang tạm dừng", { exact: true }),
+    ).toBeVisible();
+    await other.getByRole("button", { name: "Mở menu tài khoản" }).click();
+    await other
+      .getByRole("menuitem", { name: "Đăng xuất", exact: true })
+      .click();
+    await expect.poll(() => signedOut).toBe(true);
+    await expect(page.getByText(/Phiên đăng nhập đã hết hạn/)).toBeVisible();
+    await expect(detail).toHaveCount(0);
+    await expect(
+      page.getByRole("link", { name: "Về đăng nhập" }),
+    ).toHaveAttribute("href", "/login");
+    expect(base.unexpected).toEqual([]);
+  } finally {
+    await other.close();
+  }
 });
 
 test("History: selecting another child resets page and shows a genuine empty list", async ({
