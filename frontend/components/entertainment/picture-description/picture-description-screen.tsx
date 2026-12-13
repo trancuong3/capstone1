@@ -77,7 +77,10 @@ import {
 import { useTranslations } from "@/hooks/use-i18n";
 import { usePictureDescriptionService } from "@/hooks/use-picture-description-service";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
-import { ActivityMicMeter } from "@/components/entertainment/magic-voice-feedback";
+import {
+  ActivityMicMeter,
+  useMagicStageVisibility,
+} from "@/components/entertainment/magic-voice-feedback";
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
@@ -565,6 +568,9 @@ export function PictureDescriptionScreen({
     expectedDurationMs: 10_000,
   });
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const recordingControlsRef = useMagicStageVisibility(
+    isRecordingVoice ? "LISTENING" : null,
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [evaluateError, setEvaluateError] = useState<string | null>(null);
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
@@ -3830,7 +3836,10 @@ export function PictureDescriptionScreen({
 
                 {/* Child Input Area (Mic + Realtime Text + ViRead Vietnamese TTS + Textarea) */}
                 <section className="rounded-card border border-border bg-white p-5 shadow-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    ref={recordingControlsRef}
+                    className="flex scroll-mt-24 scroll-mb-[min(68svh,34rem)] flex-wrap items-center justify-between gap-2 lg:scroll-mb-[min(36svh,20rem)]"
+                  >
                     <h2 className="text-lg font-extrabold text-ink">
                       {latestAttempt
                         ? t("pictureDescription.draftHeadingNext", {
@@ -3969,9 +3978,16 @@ export function PictureDescriptionScreen({
 
                   {isRecordingVoice ? (
                     <div className="mt-3 flex flex-col gap-2">
+                      {/* On a single-column screen the original picture is above the mic. */}
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        alt=""
+                        className="h-[min(23svh,12rem)] w-full rounded-control bg-sky/20 object-contain lg:hidden"
+                        src={session.image_url}
+                      />
                       <div
                         aria-live="polite"
-                        className="flex items-center gap-3 rounded-control border border-primary/35 bg-sky/25 px-4 py-3 shadow-sm"
+                        className="flex flex-col gap-1.5 rounded-control border border-primary/35 bg-sky/25 px-4 py-3 shadow-sm sm:flex-row sm:items-center sm:gap-3"
                       >
                         <div className="flex shrink-0 items-center gap-2">
                           {recorder.isSpeaking ? (
@@ -4011,7 +4027,7 @@ export function PictureDescriptionScreen({
                           </span>
                         </div>
                         <p
-                          className="min-w-0 flex-1 text-base font-extrabold text-ink"
+                          className="min-w-0 flex-1 wrap-anywhere text-base font-extrabold text-ink"
                           data-testid="live-voice-transcript"
                         >
                           {liveTranscript ? (

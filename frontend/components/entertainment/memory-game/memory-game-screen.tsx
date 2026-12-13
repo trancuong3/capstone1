@@ -52,7 +52,10 @@ import {
 } from "@/hooks/use-entertainment-preferences";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
-import { ActivityMicMeter } from "@/components/entertainment/magic-voice-feedback";
+import {
+  ActivityMicMeter,
+  useMagicStageVisibility,
+} from "@/components/entertainment/magic-voice-feedback";
 import { useSpeechRecorder } from "@/hooks/use-speech-recorder";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
@@ -500,6 +503,9 @@ export function MemoryGameScreen({
   const [isTranscribingVoice, setIsTranscribingVoice] = useState(false);
   const [voiceTarget, setVoiceTarget] = useState<"RECALL" | "CREATIVE" | null>(
     null,
+  );
+  const recordingControlsRef = useMagicStageVisibility(
+    isListeningVoice ? voiceTarget : null,
   );
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [isSpeakingPrompt, setIsSpeakingPrompt] = useState(false);
@@ -3150,7 +3156,10 @@ export function MemoryGameScreen({
 
           {/* Voice or Text Recall Input */}
           <div className="flex flex-col gap-3 rounded-card border border-border bg-white p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              ref={recordingControlsRef}
+              className="flex scroll-mt-24 scroll-mb-[min(55svh,24rem)] flex-wrap items-center justify-between gap-2"
+            >
               <label
                 className="text-lg font-extrabold text-ink"
                 htmlFor="memory-recall-input"
@@ -3699,7 +3708,10 @@ export function MemoryGameScreen({
           />
 
           <div className="flex flex-col gap-3 rounded-card border border-border bg-white p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              ref={recordingControlsRef}
+              className="flex scroll-mt-24 scroll-mb-[min(55svh,24rem)] flex-wrap items-center justify-between gap-2"
+            >
               <label
                 className="text-lg font-extrabold text-ink"
                 htmlFor="memory-creative-input"
@@ -3731,6 +3743,13 @@ export function MemoryGameScreen({
                 )}
               </Button>
             </div>
+
+            {isListeningVoice && recorder.isRecording ? (
+              <ActivityMicMeter
+                audioLevel={recorder.audioLevel}
+                isSpeaking={recorder.isSpeaking}
+              />
+            ) : null}
 
             {creativePracticeWords.length > 0 ? (
               <div
@@ -3861,13 +3880,6 @@ export function MemoryGameScreen({
                   {t("memoryGame.editBeforeSubmit", undefined, "Sửa lại")}
                 </Button>
               </div>
-            ) : null}
-
-            {isListeningVoice && recorder.isRecording ? (
-              <ActivityMicMeter
-                audioLevel={recorder.audioLevel}
-                isSpeaking={recorder.isSpeaking}
-              />
             ) : null}
 
             {voiceNotice || isTranscribingVoice ? (

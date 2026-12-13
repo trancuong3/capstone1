@@ -1342,7 +1342,7 @@ export function MagicWordQuestPanel({
         {/* Step 2: Loaded Cannon + Voice / No-Mic Fire Controls */}
         {isTargetLoaded && !isRoundCleared ? (
           <div
-            className="flex scroll-my-28 flex-col items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 sm:p-4"
+            className="flex scroll-mt-28 scroll-mb-52 flex-col items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 sm:p-4"
             ref={stageRef}
             data-testid="magic-voice-stage"
           >
@@ -1469,7 +1469,7 @@ export function MagicWordQuestPanel({
         {/* Round Cleared Celebration Bar */}
         {isRoundCleared ? (
           <div
-            className="flex scroll-my-28 flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3.5"
+            className="flex scroll-mt-28 scroll-mb-52 flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-300 bg-emerald-50 px-4 py-3.5"
             data-clear-kind={roundClearKind ?? "SPOKEN"}
             ref={stageRef}
             data-testid="magic-round-cleared"

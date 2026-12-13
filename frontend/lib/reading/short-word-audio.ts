@@ -1,3 +1,17 @@
+/** Isolated beats can occupy many frames, but a syllable has adjacent energy. */
+function measureSpeechFrames(levels: readonly number[]) {
+  let sustained = 0;
+  for (let i = 2; i < levels.length; i++) {
+    sustained = Math.max(
+      sustained,
+      Math.min(levels[i - 2], levels[i - 1], levels[i]),
+    );
+  }
+  const sorted = [...levels].sort((a, b) => b - a);
+  const floor = sorted[Math.floor(sorted.length * 0.85)] ?? 0;
+  return { sustained, floor };
+}
+
 async function decodeAudio(blob: Blob, sampleRate: number, forSpeech = false) {
   if (typeof OfflineAudioContext === "undefined") return null;
   let decoded: AudioBuffer;
@@ -34,8 +48,8 @@ async function decodeAudio(blob: Blob, sampleRate: number, forSpeech = false) {
     // other. Compare sustained 20 ms frames above the room noise instead.
     let score = channelPeak;
     if (levels.length >= 3) {
-      levels.sort((a, b) => b - a);
-      score = levels[2] - levels[Math.floor(levels.length * 0.85)];
+      const { sustained, floor } = measureSpeechFrames(levels);
+      score = Math.max(0, sustained - floor);
     }
     if (score > bestScore) {
       bestScore = score;
@@ -125,6 +139,40 @@ function encodeConditionedMonoWav(samples: Float32Array, sampleRate: number) {
   return new Blob([wav.buffer], { type: "audio/wav" });
 }
 
+/** Bridge only isolated, abrupt clicks before the high-pass filter spreads their energy. */
+function repairShortClicks(samples: Float32Array, sampleRate: number) {
+  const guard = Math.round(sampleRate * 0.002);
+  let repaired: Float32Array | undefined;
+  for (let i = guard; i + 2 * guard < samples.length; i++) {
+    const peak = Math.abs(samples[i]);
+    const quiet = peak / 8;
+    if (peak < 0.1 || Math.abs(samples[i - 1]) > quiet) continue;
+    let end = i + 1;
+    while (end <= i + guard && Math.abs(samples[end]) > quiet) end++;
+    if (end > i + guard) continue;
+
+    // At most 2 ms, with 2 ms of much quieter audio on both sides.
+    // A sustained onset or fricative must pass through unchanged.
+    let isolated = true;
+    for (let j = 0; j < guard; j++) {
+      if (
+        Math.abs(samples[i - 1 - j]) > quiet ||
+        Math.abs(samples[end + j]) > quiet
+      ) {
+        isolated = false;
+        break;
+      }
+    }
+    if (!isolated) continue;
+    repaired ??= samples.slice();
+    const left = samples[i - 1];
+    const slope = (samples[end] - left) / (end - i + 1);
+    for (let j = i; j < end; j++) repaired[j] = left + (j - i + 1) * slope;
+    i = end - 1;
+  }
+  return repaired ?? samples;
+}
+
 /** Condition the signal without cutting the child's initial or final consonants. */
 export async function prepareShortWordAudio(
   blob: Blob,
@@ -136,14 +184,15 @@ export async function prepareShortWordAudio(
 
   const frameLength = sampleRate / 50; // 20ms (320 samples)
   const frameRms: number[] = [];
-  const filteredSamples = new Float32Array(audio.samples.length);
+  const input = repairShortClicks(audio.samples, sampleRate);
+  const filteredSamples = new Float32Array(input.length);
   // Roll off rumble and mic DC below the speech band.
   const highPass = 1 / (1 + (2 * Math.PI * 75) / sampleRate);
   let previous = 0;
   let filtered = 0;
   let power = 0;
-  for (let i = 0; i < audio.samples.length; i++) {
-    const sample = audio.samples[i];
+  for (let i = 0; i < input.length; i++) {
+    const sample = input[i];
     filtered = highPass * (filtered + sample - previous);
     previous = sample;
     filteredSamples[i] = filtered;
@@ -153,16 +202,18 @@ export async function prepareShortWordAudio(
       power = 0;
     }
   }
-  if (audio.samples.length % frameLength) {
-    frameRms.push(Math.sqrt(power / (audio.samples.length % frameLength)));
+  if (input.length % frameLength) {
+    frameRms.push(Math.sqrt(power / (input.length % frameLength)));
   }
 
-  const sortedDesc = [...frameRms].sort((a, b) => b - a);
-  // A single click can straddle two frames. Require at least 60 ms of
-  // energy, and only lower the threshold when the room is genuinely quiet.
-  const refLevel = sortedDesc[2] ?? 0;
-  const floor = sortedDesc[Math.floor(sortedDesc.length * 0.85)] ?? 0;
-  if (refLevel < 0.0006 || (refLevel < 0.003 && refLevel < floor * 1.8))
+  const { sustained: refLevel, floor } = measureSpeechFrames(frameRms);
+  // A steady hum can be louder than speech. Require some variation over a
+  // half-second take, while allowing a short, level vowel from the first frame.
+  if (
+    refLevel < 0.0006 ||
+    (refLevel < 0.003 && refLevel < floor * 1.8) ||
+    (frameRms.length >= 25 && refLevel < floor * 1.15)
+  )
     return null;
 
   const activeThresh = Math.max(

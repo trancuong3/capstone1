@@ -456,6 +456,21 @@ describe("Vercel zero-delay STT/TTS & full-system voice sync regressions", () =>
       new Blob([new Uint8Array(32)], { type: "audio/webm" }),
     );
     expect(result).toEqual({ handled: true, text: "chú mèo" });
+    const pcm16k = Float32Array.of(0.02, -0.03, 0.01);
+    const decodeSamples = vi
+      .spyOn(sttClient, "transcribeSamples")
+      .mockResolvedValue({
+        text: "đom đóm",
+        decodeMs: 12,
+      });
+    expect(
+      await tryTranscribeWithWarmWasm(new Blob(["wav"]), { pcm16k }),
+    ).toEqual({
+      handled: true,
+      text: "đom đóm",
+    });
+    expect(decodeSamples).toHaveBeenCalledWith(pcm16k, expect.anything());
+    expect(sttClient.transcribeBlob).toHaveBeenCalledOnce();
   });
 
   it("queues failed backend teacher voice persists and flushes them durably", async () => {

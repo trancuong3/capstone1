@@ -6,9 +6,10 @@ import { useTranslations } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
 
 /** Reveal the new controls above the fixed navigation only on a step change. */
-export function useMagicStageVisibility(step: string) {
+export function useMagicStageVisibility(step: string | null) {
   const stage = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (step === null) return;
     stage.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [step]);
   return stage;

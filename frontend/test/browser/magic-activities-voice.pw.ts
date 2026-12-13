@@ -1,5 +1,5 @@
 import path from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   child,
   ids,
@@ -242,27 +242,27 @@ for (const variant of ["quest", "chant", "weak-quest"] as const) {
         (key) => Object.keys(sessionStorage).some((k) => k.startsWith(key)),
         "viread:magic-" + game + ":",
       );
-    const expectReachable = async (id: string) => {
-      const button = control(id);
-      await expect(button).toBeVisible();
+    const expectUncovered = async (element: Locator, minHeight: number) => {
+      await expect(element).toBeVisible();
       await expect
         .poll(() =>
-          button.evaluate((node) => {
+          element.evaluate((node, minimum) => {
             const box = node.getBoundingClientRect();
-            const hit = document.elementFromPoint(
-              box.left + box.width / 2,
-              box.top + box.height / 2,
-            );
             return (
-              box.height >= 44 &&
+              box.height >= minimum &&
               box.bottom <= innerHeight &&
               box.top >= 0 &&
-              node.contains(hit)
+              [box.top + box.height / 2, box.bottom - 2].every((y) =>
+                node.contains(
+                  document.elementFromPoint(box.left + box.width / 2, y),
+                ),
+              )
             );
-          }),
+          }, minHeight),
         )
         .toBe(true);
     };
+    const expectReachable = (id: string) => expectUncovered(control(id), 44);
     await play(0);
     await expectReachable("speak-btn");
     expect(await stored()).toBe(true);
@@ -291,9 +291,14 @@ for (const variant of ["quest", "chant", "weak-quest"] as const) {
     await page.screenshot({
       path: testInfo.outputPath("listening.png"),
     });
+    await expectUncovered(control(quest ? "status-message" : "status"), 1);
     await expect(next).toBeVisible({ timeout: modelDir ? 32_000 : 15_000 });
     await expectReachable(quest ? "next-round-btn" : "next-line-btn");
     await expect(page.getByTestId("magic-heard")).toContainText("thức");
+    await page.screenshot({
+      path: testInfo.outputPath("recognized-viewport.png"),
+    });
+    await expectUncovered(page.getByTestId("magic-heard"), 1);
     if (weak) {
       await expect(page.getByTestId("magic-practice-notice")).toContainText(
         "chưa xác nhận",

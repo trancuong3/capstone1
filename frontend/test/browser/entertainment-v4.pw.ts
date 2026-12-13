@@ -3099,7 +3099,9 @@ test("Flow 9: AI Teacher V4.1 Autopilot (1-tap hub-owl-quick-play -> auto_select
   await expect(page.getByTestId("live-voice-transcript")).toBeVisible({
     timeout: 15_000,
   });
-  await expect(page.getByRole("button", { name: "Dừng ghi âm" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Dừng ghi âm" }),
+  ).toBeInViewport({ ratio: 0.95, timeout: 3000 });
 
   await page.evaluate(() => {
     const win = window as unknown as {
@@ -3118,8 +3120,15 @@ test("Flow 9: AI Teacher V4.1 Autopilot (1-tap hub-owl-quick-play -> auto_select
   await expect(page.getByTestId("picture-auto-submit-bar")).toContainText(
     "Tự gửi sau",
   );
-  await expect(page.getByTestId("picture-pause-auto-btn")).toBeVisible();
-  await expect(page.getByTestId("picture-send-now-btn")).toBeVisible();
+  await expect(page.getByTestId("picture-pause-auto-btn")).toBeInViewport({
+    ratio: 0.95,
+    timeout: 1500,
+  });
+  await expect(page.getByTestId("picture-send-now-btn")).toBeInViewport({
+    ratio: 0.95,
+    timeout: 1500,
+  });
+  await page.screenshot({ path: testInfo.outputPath("picture-listening.png") });
 
   await saveShowcaseScreenshot(
     page,
@@ -3394,6 +3403,10 @@ test("Flow 10: Memory Game V4.1 Autopilot (Hub shortcut, ?autoplay=1 auto-theme,
   await expect(page.getByTestId("recall-voice-btn")).toContainText("Dừng nói", {
     timeout: 15_000,
   });
+  await expect(page.getByTestId("recall-voice-btn")).toBeInViewport({
+    ratio: 0.95,
+    timeout: 3000,
+  });
 
   await page.evaluate(() => {
     const win = window as unknown as {
@@ -3406,6 +3419,11 @@ test("Flow 10: Memory Game V4.1 Autopilot (Hub shortcut, ?autoplay=1 auto-theme,
   await expect(page.getByTestId("memory-recall-auto-submit-bar")).toContainText(
     "Tự gửi sau",
   );
+  await expect(page.getByTestId("memory-send-now-btn")).toBeInViewport({
+    ratio: 0.95,
+    timeout: 1500,
+  });
+  await page.screenshot({ path: testInfo.outputPath("memory-listening.png") });
 
   // 2.5s silence auto-submits into REVEAL with practiced difficult words
   await expect(page.getByTestId("reveal-stage")).toBeVisible({
