@@ -30,6 +30,7 @@ import { ReadingAssessmentSummary } from "@/components/reports/reading-assessmen
 import { ReadingHubSubNav } from "@/components/reports/reading-hub-subnav";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
+import { invalidateApiReadCacheByPrefix } from "@/lib/api/read-cache";
 import { isServiceError } from "@/lib/api/service-error";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import {
@@ -45,6 +46,7 @@ import { REPORT_TIMEZONE } from "@/lib/utils/report-state";
 import type { ChildProfileDTO } from "@/types/child";
 import type {
   DifficultWordPracticeStatus,
+  ProgressPeriodOptionDTO,
   ProgressPeriodsDTO,
   ProgressReportDTO,
 } from "@/types/reports";
@@ -172,28 +174,45 @@ function metricDeltaFor(
   return null;
 }
 
-// Reset immediately on URL changes; an old child's report must not flash under new filters.
-// Tạo lại trạng thái màn hình khi hồ sơ hoặc kỳ trên URL đổi để dữ liệu phân trang cũ không theo
-// sang kỳ mới.
+// Kỳ mới nhất được xếp theo ngày kết thúc, ngày bắt đầu rồi thời điểm tạo lại.
+function isNewerPeriod(
+  latest: ProgressPeriodOptionDTO,
+  report: ProgressReportDTO,
+) {
+  if (latest.period_end !== report.period_end)
+    return latest.period_end > report.period_end;
+  if (latest.period_start !== report.period_start)
+    return latest.period_start > report.period_start;
+  return Date.parse(latest.generated_at) > Date.parse(report.generated_at);
+}
+
+// Đổi hồ sơ từ thanh điều hướng cũng phải bỏ dữ liệu cũ dù URL chưa đổi.
 export function ProgressReportScreen(props: Props) {
-  return <ProgressReportContent key={JSON.stringify(props)} {...props} />;
+  const appStore = useContext(AppStoreContext);
+  const preferredChildId =
+    props.requestedChildId ?? appStore?.selectedChildId ?? undefined;
+  return (
+    <ProgressReportContent
+      key={JSON.stringify([props, preferredChildId])}
+      {...props}
+      preferredChildId={preferredChildId}
+    />
+  );
 }
 
 // Tải các kỳ đã lưu và báo cáo của một hồ sơ. Giữ kết quả rỗng, dữ liệu chưa sẵn có và lỗi tải
 // thành các trạng thái riêng.
 function ProgressReportContent({
+  preferredChildId,
   requestedChildId,
   requestedPeriodStart,
   requestedPeriodEnd,
-}: Props) {
+}: Props & { readonly preferredChildId?: string }) {
   const { formatDateTime } = useI18n();
   const t = useTranslations("reports");
   const isMobile = useIsMobileViewport();
   const tCommon = useTranslations("common");
   const tNav = useTranslations("navigation");
-  const appStore = useContext(AppStoreContext);
-  const preferredChildId =
-    requestedChildId ?? appStore?.selectedChildId ?? undefined;
   const { childService, reportService } = useReportServices();
   const [state, setState] = useState<State>({ status: "loading" });
   const loadedChild = state.status === "loaded" ? state.child : null;
@@ -208,15 +227,13 @@ function ProgressReportContent({
   const [showAllDifficultWords, setShowAllDifficultWords] = useState(false);
   const [focus, setFocus] = useState<ReportFocus>("ALL");
   const DIFFICULT_WORDS_PAGE_SIZE = 6;
-  const alive = useRef(true);
-  const paging = useRef(false);
+  const paging = useRef<AbortController | null>(null);
   const selected = parseProgressPeriod(
     requestedPeriodStart,
     requestedPeriodEnd,
   );
 
   useEffect(() => {
-    alive.current = true;
     let active = true;
     if (
       parseProgressPeriod(requestedPeriodStart, requestedPeriodEnd) ===
@@ -225,6 +242,7 @@ function ProgressReportContent({
       return;
     async function load() {
       setState({ status: "loading" });
+      setLoadingMore(false);
       try {
         const window = parseProgressPeriod(
           requestedPeriodStart,
@@ -241,6 +259,10 @@ function ProgressReportContent({
           );
         }
         function loadProgress(childId: string) {
+          if (retry > 0)
+            invalidateApiReadCacheByPrefix(
+              `/system/progress/${encodeURIComponent(childId)}`,
+            );
           return {
             periods: reportService.listPeriods(childId).catch(() => null),
             report: loadReport(childId),
@@ -306,7 +328,7 @@ function ProgressReportContent({
               if (previous.ok) {
                 report = previous.value;
                 reportStatus = "ready";
-              } else if (periods.items.length) {
+              } else {
                 reportStatus = "error";
               }
             }
@@ -320,25 +342,39 @@ function ProgressReportContent({
           let outcome = await requests.report;
           const latest = periods?.items[0];
           if (!active) return;
-          // The period list can observe a freshly committed report before the parallel GET does.
+          // A simultaneous GET can return a 404 or a valid snapshot from before the last save.
           if (
             !window &&
             latest &&
-            !outcome.ok &&
-            isServiceError(outcome.failure) &&
-            outcome.failure.status === 404
+            (outcome.ok
+              ? isNewerPeriod(latest, outcome.value)
+              : isServiceError(outcome.failure) &&
+                outcome.failure.status === 404)
           ) {
             const latestWindow = parseProgressPeriod(
               latest.period_start,
               latest.period_end,
             );
             if (latestWindow && latestWindow !== "invalid") {
+              invalidateApiReadCacheByPrefix(
+                `/system/progress/${encodeURIComponent(child.id)}`,
+              );
+              if (outcome.ok) report = outcome.value;
               outcome = await loadReport(child.id, latestWindow);
+              if (
+                !outcome.ok &&
+                isServiceError(outcome.failure) &&
+                [401, 403].includes(outcome.failure.status)
+              )
+                report = null;
             }
           }
           if (outcome.ok) {
             report = outcome.value;
-            reportStatus = "ready";
+            reportStatus =
+              !window && latest && isNewerPeriod(latest, report)
+                ? "error"
+                : "ready";
           } else {
             const error = outcome.failure;
             reportStatus =
@@ -375,7 +411,8 @@ function ProgressReportContent({
     void load();
     return () => {
       active = false;
-      alive.current = false;
+      paging.current?.abort();
+      paging.current = null;
     };
   }, [
     childService,
@@ -396,13 +433,15 @@ function ProgressReportContent({
     )
       return;
     const { child, periods } = state;
-    paging.current = true;
+    const request = new AbortController();
+    paging.current = request;
     setLoadingMore(true);
     try {
       const page = await reportService.listPeriods(child.id, {
         cursor: periods.next_cursor ?? undefined,
+        signal: request.signal,
       });
-      if (alive.current)
+      if (!request.signal.aborted)
         setState((current) => {
           if (current.status !== "loaded") return current;
           const keys = new Set(
@@ -426,15 +465,17 @@ function ProgressReportContent({
           };
         });
     } catch {
-      if (alive.current)
+      if (!request.signal.aborted)
         setState((current) =>
           current.status === "loaded"
             ? { ...current, periodsError: true }
             : current,
         );
     } finally {
-      paging.current = false;
-      if (alive.current) setLoadingMore(false);
+      if (paging.current === request) {
+        paging.current = null;
+        setLoadingMore(false);
+      }
     }
   }
 

@@ -11,6 +11,7 @@ import {
   getApiActorGeneration,
   invalidateApiReadCache,
   invalidateApiReadCacheByPrefix,
+  invalidateReadingDataCache,
   runCoalescedApiGet,
 } from "@/lib/api/read-cache";
 import {
@@ -614,16 +615,7 @@ function invalidateReadCacheForMutationPath(path: string): void {
     pathname === "/reading-presence" ||
     pathname.startsWith("/reading-presence/")
   ) {
-    invalidateApiReadCacheByPrefix([
-      "/reading",
-      "/sessions",
-      "/profiles/dashboard-summary",
-      "/reports",
-      "/system/progress",
-      "/system/difficult-words",
-      "/tutor",
-      "/learning",
-    ]);
+    invalidateReadingDataCache();
     return;
   }
   if (

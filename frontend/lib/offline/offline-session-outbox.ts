@@ -11,6 +11,7 @@ import { z, type ZodType } from "zod";
 
 import { getBrowserAccessToken } from "@/lib/api/browser-auth";
 import type { ComparisonPageReference } from "@/lib/api/comparison-service";
+import { invalidateReadingDataCache } from "@/lib/api/read-cache";
 import { buildOfflinePartitionKey } from "@/lib/offline/reading-pack-store";
 import { getApiBaseUrl } from "@/lib/supabase/config";
 
@@ -613,6 +614,8 @@ export async function drainOfflineSessionOutbox(options: {
               payload.client_session_id,
           )
           .map((rec) => rec.storageKey);
+        // Even a partial acknowledgement can include a completed reading session.
+        if (keysToDelete.length) invalidateReadingDataCache();
         await removeAckedOutboxRecords(keysToDelete);
         if (keysToDelete.length !== slice.length) {
           throw new Error("OUTBOX_SYNC_UNCONFIRMED");

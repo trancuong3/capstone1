@@ -13,7 +13,11 @@ export interface ReportService {
   get(childId: string, window?: ReportDateWindow): Promise<ProgressReportDTO>;
   listPeriods(
     childId: string,
-    options?: { readonly cursor?: string; readonly limit?: number },
+    options?: {
+      readonly cursor?: string;
+      readonly limit?: number;
+      readonly signal?: AbortSignal;
+    },
   ): Promise<ProgressPeriodsDTO>;
 }
 
@@ -120,6 +124,7 @@ export function createReportService(): ReportService {
               (page.next_cursor === null ||
                 Number(page.next_cursor.slice(5)) <= 100000),
           ),
+        options?.signal,
       ),
     get: (childId, window) =>
       requestApi(
