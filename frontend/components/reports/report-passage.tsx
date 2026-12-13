@@ -13,6 +13,10 @@ import type {
   ComparisonResult,
   ReadingPage,
 } from "@/lib/api/comparison-service";
+import {
+  REPORT_WORD_LEGEND,
+  type ReportWordMetric,
+} from "@/lib/utils/session-report-grouping";
 
 type PageResult = Pick<
   ComparisonResult,
@@ -78,13 +82,13 @@ export function ReportPassage({
     <div
       data-reading-panel="text"
       data-reading-report="true"
-      className="rounded-2xl bg-white p-4"
+      className="rounded-2xl bg-white p-3 sm:p-4"
     >
       <p className="mb-2 text-base font-bold text-muted">
         {tr("sessions.readingReports.firstPassSavedTitle")}
       </p>
       <p
-        className="viread-learning-content break-words font-bold text-ink"
+        className="viread-learning-content flex flex-wrap gap-y-2 break-words font-bold text-ink"
         lang="vi"
         dir="ltr"
       >
@@ -127,5 +131,50 @@ export function ReportPassage({
           })}
       </p>
     </div>
+  );
+}
+
+export function ReportLegend({
+  result,
+  metrics,
+}: {
+  readonly result: PageResult;
+  readonly metrics: readonly ReportWordMetric[];
+}) {
+  const t = useTranslations("reports");
+  const readingT = useTranslations("reading");
+  const snapshot = result.summary.initial_assessment;
+  const visible = REPORT_WORD_LEGEND.filter(({ key }) => {
+    if (key === "self-corrected")
+      return Boolean(
+        result.self_corrected_word_ids?.length ||
+        snapshot?.some((word) => word.self_corrected),
+      );
+    if (key === "uncertain")
+      return snapshot?.some((word) => word.status === "UNCERTAIN");
+    return metrics.some(
+      (metric) =>
+        metric.count > 0 &&
+        (metric.key === key ||
+          (key === "missing" && metric.key === "substitution")),
+    );
+  });
+  if (!visible.length) return null;
+  return (
+    <ul
+      aria-label={t("sessions.readingReports.legendAria")}
+      className="flex flex-wrap gap-2 text-base font-bold"
+    >
+      {visible.map((legend) => (
+        <li
+          key={legend.key}
+          className={`rounded-control border px-3 py-1 ${legend.swatchClassName}`}
+        >
+          {legend.key === "repeated" || legend.key === "hesitation"
+            ? readingT(`wordStates.${legend.key}`)
+            : t(`sessions.readingReports.legend.${legend.key}`)}
+        </li>
+      ))}
+    </ul>
   );
 }

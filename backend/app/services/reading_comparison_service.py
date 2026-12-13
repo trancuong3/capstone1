@@ -16,6 +16,7 @@ from app.schemas.reading import (
     ReadingComparisonReportRead,
     ReadingSessionReportsRead,
 )
+from app.services.reading_assessment import build_initial_snapshot
 from app.services.reading_content_service import ReadingContentService
 from app.services.text_alignment import align_text, summarize_alignment
 
@@ -114,23 +115,13 @@ class ReadingComparisonService:
                 raise HTTPException(status_code=422, detail="A final assessment requires page words")
             if payload.initial_assessment is None:
                 raise HTTPException(status_code=422, detail="A final assessment requires word evidence")
-            supplied = {str(item.word_id): item for item in payload.initial_assessment}
-            word_ids = {str(word.word_id) for word in page.words}
-            if len(supplied) != len(payload.initial_assessment) or set(supplied) != word_ids:
-                raise HTTPException(status_code=422, detail="Assessment words must match the page revision exactly")
-            initial_assessment = [
-                {
-                    "word_id": str(word.word_id),
-                    "word_index": word.word_index,
-                    "text": unicodedata.normalize("NFC", str(word.text)),
-                    **supplied[str(word.word_id)].model_dump(
-                        include={"status", "self_corrected"},
-                    ),
-                    **({"repeated": True} if supplied[str(word.word_id)].repeated else {}),
-                    **({"hesitated": True} if supplied[str(word.word_id)].hesitated else {}),
-                }
-                for word in page.words
-            ]
+            try:
+                initial_assessment = build_initial_snapshot(
+                    ((word.word_id, word.word_index, word.text) for word in page.words),
+                    payload.initial_assessment,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
         elif payload.initial_assessment is not None:
             raise HTTPException(status_code=422, detail="Word evidence requires a final assessment")
 

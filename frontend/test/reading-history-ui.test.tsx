@@ -136,6 +136,9 @@ describe("Reading history list", () => {
     expect(
       screen.getByRole("heading", { name: otherBook.title }),
     ).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Xem chi tiết" })).toHaveLength(
+      2,
+    );
     await userEvent.setup().type(screen.getByRole("searchbox"), "đã lưu");
     expect(
       screen.queryByRole("heading", { name: otherBook.title }),
@@ -404,6 +407,9 @@ describe("Reading history detail", () => {
         ),
       );
       await screen.findByRole("heading", { name: "Buổi đọc đã hoàn thành" });
+      expect(
+        screen.getByText(childFixture.alias, { exact: false }),
+      ).toBeVisible();
       expect(screen.getByText("Buổi đọc đã lưu")).toBeInTheDocument();
       await waitFor(() =>
         expect(

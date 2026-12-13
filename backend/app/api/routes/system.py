@@ -24,6 +24,15 @@ from app.database.role_cache import get_cached_profile_role
 from app.database.session import AsyncSessionLocal, probe_database_connection
 from app.models import AuditLog, ChildProfile, ConsentRecord, Profile, ProgressReport, ReadingSession
 from app.repositories.difficult_words_repository import DifficultWordsRepository
+from app.repositories.reading_progress_snapshot import (
+    AUTO_PROGRESS_SOURCE,
+    ReadingProgressSnapshotRepository,
+)
+from app.services.reading_progress_snapshot import (
+    ReadingProgressSnapshotService,
+    as_utc,
+    bounded_session_duration_ms,
+)
 from app.repositories.tts_audio_cache_repository import TtsAudioCacheRepository
 from app.services import remote_ocr_wakeup
 from app.services.admin_ocr_local import LocalCorrectionError, LocalOcrConfig, LocalOcrCorrector
@@ -242,68 +251,8 @@ async def get_reports(
     return result.scalars().all()
 
 
-# Đọc bằng chứng giới hạn trong phạm vi chủ hồ sơ để ghi snapshot cho đường dẫn tạo báo cáo cũ.
-class LegacyReportRepository:
-    """Bounded, owner-scoped evidence for the legacy snapshot writer."""
-
-    def __init__(self, db: AsyncSession):
-        self.db = db
-
-    async def lock_owned_child(self, actor_id: UUID, child_id: UUID) -> bool:
-        # Locking the child serializes concurrent snapshot requests for the same
-        # owner/period, avoiding duplicate writes without touching the schema.
-        child = await self.db.scalar(
-            select(ChildProfile.Id)
-            .where(ChildProfile.Id == child_id, ChildProfile.ParentId == actor_id)
-            .with_for_update()
-        )
-        return child is not None
-
-    async def trusted_snapshot(
-        self, actor_id: UUID, child_id: UUID, start: date, end: date
-    ) -> ProgressReport | None:
-        return await self.db.scalar(
-            select(ProgressReport)
-            .join(ChildProfile, ProgressReport.ChildId == ChildProfile.Id)
-            .where(
-                ChildProfile.ParentId == actor_id,
-                ProgressReport.ChildId == child_id,
-                ProgressReport.PeriodStart == start,
-                ProgressReport.PeriodEnd == end,
-                ProgressReport.Summary["source"].as_string() == "server_completed_sessions_v1",
-            )
-            .order_by(ProgressReport.GeneratedAt.desc(), ProgressReport.Id.desc())
-            .limit(1)
-        )
-
-    async def completed_sessions(
-        self, actor_id: UUID, child_id: UUID, start: datetime, end: datetime, cutoff: datetime
-    ) -> list[tuple[datetime, datetime]]:
-        result = await self.db.execute(
-            select(ReadingSession.StartedAt, ReadingSession.EndedAt)
-            .join(ChildProfile, ReadingSession.ChildId == ChildProfile.Id)
-            .where(
-                ChildProfile.ParentId == actor_id,
-                ReadingSession.ChildId == child_id,
-                ReadingSession.State == "COMPLETED",
-                ReadingSession.StartedAt >= start,
-                ReadingSession.StartedAt < end,
-                ReadingSession.EndedAt.is_not(None),
-                ReadingSession.EndedAt >= ReadingSession.StartedAt,
-                ReadingSession.EndedAt <= cutoff,
-            )
-        )
-        return list(result.all())
-
-    async def save(self, snapshot: ProgressReport) -> ProgressReport:
-        self.db.add(snapshot)
-        try:
-            await self.db.commit()
-            await self.db.refresh(snapshot)
-        except Exception:
-            await self.db.rollback()
-            raise
-        return snapshot
+# Keep the legacy repository import and duration helper available to existing callers.
+LegacyReportRepository = ReadingProgressSnapshotRepository
 
 
 # Tạo snapshot theo kỳ từ bằng chứng đã lưu. Tái sử dụng bản cùng kỳ đã được tạo theo hợp đồng tin
@@ -311,30 +260,10 @@ class LegacyReportRepository:
 class LegacyReportService:
     """Never trust client-generated progress metrics as persisted evidence."""
 
+    _bounded_session_duration_ms = staticmethod(bounded_session_duration_ms)
+
     def __init__(self, repository: LegacyReportRepository):
         self.repository = repository
-
-    @staticmethod
-    def _as_utc(value: datetime) -> datetime:
-        if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
-
-    @classmethod
-    def _bounded_session_duration_ms(
-        cls, started_at: datetime | None, ended_at: datetime | None
-    ) -> int:
-        from app.services.child_progress.metrics import MAX_SESSION_MINUTES
-
-        if started_at is None or ended_at is None:
-            return 0
-        start_utc = cls._as_utc(started_at)
-        end_utc = cls._as_utc(ended_at)
-        if end_utc <= start_utc:
-            return 0
-        max_session_ms = MAX_SESSION_MINUTES * 60 * 1000
-        raw_ms = (end_utc - start_utc) // timedelta(milliseconds=1)
-        return min(raw_ms, max_session_ms)
 
     async def create(self, report_in: ProgressReportCreate, actor_id: UUID) -> ProgressReport:
         # Keep the old JSON request shape but reject claimed scores and metrics.
@@ -365,8 +294,8 @@ class LegacyReportService:
         for started_at, ended_at in sessions:
             if started_at is None or ended_at is None:
                 continue
-            start_utc = self._as_utc(started_at)
-            end_utc = self._as_utc(ended_at)
+            start_utc = as_utc(started_at)
+            end_utc = as_utc(ended_at)
             if end_utc < start_utc:
                 continue
             valid_durations.append(
@@ -489,7 +418,8 @@ class ProgressRepository:
             .where(
                 ChildProfile.ParentId == actor_id,
                 ReadingSession.ChildId == child_id,
-                ReadingSession.State == "COMPLETED",
+                ReadingSession.State.in_(("COMPLETED", "FINISHED")),
+                ReadingSession.EndedAt >= ReadingSession.StartedAt,
                 ReadingSession.StartedAt >= begin,
                 ReadingSession.StartedAt < finish,
                 ReadingSession.EndedAt <= generated_at,
@@ -727,6 +657,7 @@ class ProgressService:
             result = ProgressRead(
                 **values,
                 id=row.Id,
+                automatic=raw.get("source") == AUTO_PROGRESS_SOURCE,
                 child_id=row.ChildId,
                 period_start=row.PeriodStart,
                 period_end=row.PeriodEnd,
@@ -743,6 +674,13 @@ class ProgressService:
             return result
         except (ValidationError, TypeError, ValueError):
             raise HTTPException(status_code=501, detail="Report contract is not available yet") from None
+
+    async def with_assessment(self, row: ProgressReport, actor_id: UUID) -> ProgressRead:
+        saved = self.saved_report(row)
+        evidence = await self.repository.period_assessment(
+            saved.child_id, actor_id, saved.period_start, saved.period_end, saved.generated_at,
+        )
+        return ProgressRead.model_validate({**saved.model_dump(), **evidence})
 
     # Chọn một kỳ cụ thể hoặc kỳ gần nhất. Kết hợp snapshot với bằng chứng của chính kỳ đó sau khi
     # kiểm tra quyền sở hữu.
@@ -767,11 +705,7 @@ class ProgressService:
             )
             if row is None:
                 raise HTTPException(status_code=404, detail="Saved report not found")
-            saved = self.saved_report(row)
-            evidence = await self.repository.period_assessment(
-                child_id, actor_id, row.PeriodStart, row.PeriodEnd, row.GeneratedAt,
-            )
-            return ProgressRead.model_validate({**saved.model_dump(), **evidence})
+            return await self.with_assessment(row, actor_id)
 
         today = datetime.now(timezone(timedelta(hours=7))).date()
         end = period_end or today
@@ -815,9 +749,32 @@ async def get_owned_progress_periods(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
-    return await ProgressService(
+    result = await ProgressService(
         ProgressRepository(db), HistoryService(HistoryRepository(db))
     ).periods(child_id, actor_id, cursor, limit)
+    if cursor is None:
+        # A GET remains read-only. The client can repair older sessions or a missed finish hook.
+        latest = result.items[0] if result.items else None
+        result.needs_sync = await ReadingProgressSnapshotRepository(db).needs_sync(
+            actor_id, child_id, latest,
+        )
+    return result
+
+
+@router.post("/progress/{child_id}/sync", response_model=ProgressRead | None)
+async def sync_owned_progress(
+    child_id: UUID,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    access = HistoryService(HistoryRepository(db))
+    await access.require_child(child_id, actor_id)
+    row = await ReadingProgressSnapshotService(ReadingProgressSnapshotRepository(db)).sync(
+        child_id, actor_id,
+    )
+    if row is None:
+        return None
+    return await ProgressService(ProgressRepository(db), access).with_assessment(row, actor_id)
 
 
 def _difficult_words_service(db: AsyncSession) -> DifficultWordsService:

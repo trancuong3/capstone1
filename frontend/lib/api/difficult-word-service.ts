@@ -102,17 +102,17 @@ const recognitionSourceSchema = z.enum([
 ]);
 
 const difficultWordSourceSchema = z.object({
-  book_id: z.uuid().nullable().optional(),
+  book_id: z.guid().nullable().optional(),
   book_title: z.string().nullable().optional(),
   book_author: z.string().nullable().optional(),
   min_grade: z.number().int().nullable().optional(),
   max_grade: z.number().int().nullable().optional(),
   book_cover_url: z.string().nullable().optional(),
-  session_id: z.uuid().nullable().optional(),
-  page_id: z.uuid().nullable().optional(),
-  page_revision_id: z.uuid().nullable().optional(),
+  session_id: z.guid().nullable().optional(),
+  page_id: z.guid().nullable().optional(),
+  page_revision_id: z.guid().nullable().optional(),
   page_number: z.number().int().nullable().optional(),
-  word_id: z.uuid().nullable().optional(),
+  word_id: z.guid().nullable().optional(),
   context_phrase: z.string().nullable().optional(),
   last_seen_at: z.iso.datetime({ offset: true }),
 });
@@ -127,7 +127,7 @@ export const difficultWordSchema = z.object({
   read_example_count: z.number().int().nonnegative(),
   session_count: z.number().int().nonnegative(),
   last_seen_at: z.iso.datetime({ offset: true }),
-  evidence_word_ids: z.array(z.uuid()),
+  evidence_word_ids: z.array(z.guid()),
   mispronunciation_count: z.number().int().nonnegative().optional(),
   encounter_count: z.number().int().nonnegative().optional(),
   practice_status: practiceStatusSchema.optional(),
@@ -155,8 +155,8 @@ const wordProgressSchema = z.object({
 });
 
 const practiceAttemptSchema = z.object({
-  attempt_id: z.uuid(),
-  child_id: z.uuid(),
+  attempt_id: z.guid(),
+  child_id: z.guid(),
   normalized_word: z.string(),
   display_text: z.string(),
   attempt_number: z.number().int().positive(),
@@ -167,12 +167,12 @@ const practiceAttemptSchema = z.object({
   confidence: z.number().nullable(),
   audio_duration_ms: z.number().int().nonnegative().nullable(),
   assessment_version: z.number().int().positive(),
-  evidence_word_ids: z.array(z.uuid()),
-  book_id: z.uuid().nullable().optional(),
-  session_id: z.uuid().nullable().optional(),
-  page_id: z.uuid().nullable().optional(),
-  page_revision_id: z.uuid().nullable().optional(),
-  word_id: z.uuid().nullable().optional(),
+  evidence_word_ids: z.array(z.guid()),
+  book_id: z.guid().nullable().optional(),
+  session_id: z.guid().nullable().optional(),
+  page_id: z.guid().nullable().optional(),
+  page_revision_id: z.guid().nullable().optional(),
+  word_id: z.guid().nullable().optional(),
   resolved_in_session: z.boolean().optional(),
   persistence_backend: z
     .enum(["PRACTICE_TABLE_AND_EVENT", "PRACTICE_TABLE", "READING_EVENT"])
@@ -187,7 +187,7 @@ const practiceAttemptSchema = z.object({
 });
 
 const practiceHistoryItemSchema = z.object({
-  attempt_id: z.uuid(),
+  attempt_id: z.guid(),
   normalized_word: z.string(),
   display_text: z.string(),
   attempt_number: z.number().int().positive(),

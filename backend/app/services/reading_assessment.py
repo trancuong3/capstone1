@@ -6,8 +6,32 @@ Legacy comparisons without a final evidence snapshot are not assessments.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
+import unicodedata
+from uuid import UUID
 
-from app.schemas.reading import ReadingAssessmentMetrics
+from app.schemas.reading import InitialWordAssessment, ReadingAssessmentMetrics
+
+
+def build_initial_snapshot(
+    words: Iterable[tuple[UUID, int, str]], evidence: list[InitialWordAssessment],
+) -> list[dict]:
+    """Bind each submitted status to the server's word, position and text for this revision."""
+    supplied = {row.word_id: row for row in evidence}
+    original = list(words)
+    if not original or len(supplied) != len(evidence) or set(supplied) != {w[0] for w in original}:
+        raise ValueError("Assessment words must match the page revision exactly")
+    return [
+        {
+            "word_id": str(word_id),
+            "word_index": index,
+            "text": unicodedata.normalize("NFC", str(text)),
+            **supplied[word_id].model_dump(include={"status", "self_corrected"}),
+            **({"repeated": True} if supplied[word_id].repeated else {}),
+            **({"hesitated": True} if supplied[word_id].hesitated else {}),
+        }
+        for word_id, index, text in original
+    ]
 
 
 def initial_snapshot(summary):

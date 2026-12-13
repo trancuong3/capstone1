@@ -26,6 +26,7 @@ test.describe("Group 5 parent history and reports", () => {
     page,
   }) => {
     await page.goto(`/sessions/${sessionId}`);
+    await page.getByText("Thông tin thêm", { exact: true }).click();
     await expect(page.getByText("Chưa đánh giá")).toBeVisible();
     await expect(
       page.getByText("40000000-0000-4000-8000-900000000014").first(),

@@ -12,6 +12,7 @@ from app.schemas.offline_reading_pack import (
     OfflineSyncOutboxRequest,
     OfflineSyncOutboxResponse,
 )
+from app.services.reading_progress_snapshot import update_saved_progress
 from app.services.offline_reading_pack_service import (
     MAX_OFFLINE_PACK_TTS_BYTES,
     OfflineReadingPackService,
@@ -110,9 +111,12 @@ async def sync_offline_reading_outbox(
 ) -> OfflineSyncOutboxResponse:
     _apply_no_store(response)
     resolved_header = idempotency_key if isinstance(idempotency_key, str) else None
-    return await OfflineReadingPackService(db).sync_outbox_batch(
+    result = await OfflineReadingPackService(db).sync_outbox_batch(
         actor_id=actor_id,
         child_id=child_id,
         payload=payload,
         idempotency_key=resolved_header,
     )
+    if any(event.event_kind == "SESSION_FINISH" for event in payload.events):
+        await update_saved_progress(db, child_id, actor_id)
+    return result

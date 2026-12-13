@@ -1,0 +1,232 @@
+"""Exercise real finish, recovery, and ownership on a disposable local database."""
+
+import asyncio
+import os
+import unittest
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@127.0.0.1:1/test")
+os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
+os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
+
+from sqlalchemy import func, select, text
+
+from app.models import OfflineSyncEvent, PageRevisionWord, ProgressReport, ReadingSession
+from parent_private_book_pg_fixture import (
+    CHILD_A, CHILD_B, LEGACY_CATALOG_BOOK_ADMIN_CREATED as BOOK,
+    LEGACY_CATALOG_PAGE_ID as PAGE, LEGACY_CATALOG_REV_ID as REVISION, DisposablePrivateBookDatabase,
+)
+
+
+class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.fixture = DisposablePrivateBookDatabase()
+        if urlsplit(self.fixture.admin_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            self.skipTest("Disposable progress test requires local PostgreSQL")
+        self.fixture.setup()
+        self.addAsyncCleanup(self.fixture.teardown)
+        self.app = self.fixture.build_app()
+        self.path = f"/system/progress/{CHILD_A}"
+
+    async def test_concurrent_recovery_uses_real_owned_sessions_only(self):
+        start = datetime(2026, 9, 30, 19, tzinfo=timezone.utc)
+        async with self.fixture.sessions() as db:
+            for child, state, duration in [
+                (CHILD_A, "COMPLETED", 5), (CHILD_A, "FINISHED", 10),
+                (CHILD_A, "ABORTED", 15), (CHILD_A, "IN_PROGRESS", None),
+                (CHILD_B, "COMPLETED", 24),
+            ]:
+                db.add(ReadingSession(ChildId=child, BookId=BOOK, State=state, Mode="realtime",
+                    StartedAt=start, EndedAt=start + timedelta(minutes=duration) if duration else None))
+            await db.commit()
+        async with (
+            self.fixture.client(self.app, "token-parent-a") as parent,
+            self.fixture.client(self.app, "token-parent-b") as other,
+        ):
+            self.assertEqual((await other.post(f"{self.path}/sync")).status_code, 404)
+            self.assertEqual((await parent.get(self.path)).status_code, 404)
+            self.assertTrue((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
+            responses = await asyncio.gather(*(parent.post(f"{self.path}/sync") for _ in range(3)))
+            self.assertEqual([r.status_code for r in responses], [200] * 3)
+            self.assertEqual(len({r.json()["id"] for r in responses}), 1)
+            current = (await parent.get(self.path)).json()
+            self.assertEqual(current["completed_sessions"], 2)
+            self.assertEqual(current["reading_duration_ms"], 900000)
+            self.assertEqual(current["period_end"], "2026-10-01")
+            self.assertEqual(current["assessment_coverage"]["total_sessions"], 2)
+            self.assertFalse((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
+        async with self.fixture.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(ProgressReport)), 1)
+
+    async def test_finish_updates_a_single_daily_period_and_preserves_word_evidence(self):
+        async with self.fixture.client(self.app, "token-parent-a") as parent:
+            first_id = None
+            for count in (1, 2):
+                created = await parent.post("/reading/sessions", json={
+                    "ChildId": str(CHILD_A), "BookId": str(BOOK), "SelectedPageId": str(PAGE),
+                })
+                self.assertEqual(created.status_code, 200, created.text)
+                base = f"/reading/sessions/{created.json()['Id']}"
+                page = (await parent.get(f"{base}/page")).json()
+                payload = {
+                    "transcript": "Chú mèo", "page_id": str(PAGE), "page_revision_id": page["page_revision_id"],
+                    "finalize": True, "initial_assessment": [
+                        {"word_id": word["word_id"], "status": "CORRECT"} for word in page["words"]
+                    ],
+                }
+                saved = await parent.post(f"{base}/compare", json=payload)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                for _ in range(2):
+                    finished = await parent.post(f"{base}/finish")
+                    self.assertEqual(finished.status_code, 200, finished.text)
+                current = await parent.get(self.path)
+                self.assertEqual(current.status_code, 200, current.text)
+                report = current.json()
+                if first_id is None:
+                    first_id = report["id"]
+                self.assertEqual(report["id"], first_id)
+                self.assertEqual(report["completed_sessions"], count)
+                self.assertEqual(report["assessment"]["first_pass_correct"], count * len(page["words"]))
+                reopened = await parent.get(f"{base}/reports")
+                self.assertEqual(reopened.json()["reports"][0]["report_id"], saved.json()["report_id"])
+
+    async def test_late_offline_session_repairs_the_same_period_after_a_missed_sync(self):
+        # The device finished yesterday but uploaded the session after today's snapshot.
+        now = datetime.now(timezone.utc)
+
+        async def insert_session(start, mode):
+            async with self.fixture.sessions() as db:
+                db.add(ReadingSession(
+                    ChildId=CHILD_A, BookId=BOOK, State="FINISHED", Mode=mode,
+                    StartedAt=start, EndedAt=start + timedelta(minutes=3),
+                ))
+                await db.commit()
+
+        await insert_session(now - timedelta(minutes=5), "realtime")
+        async with self.fixture.client(self.app, "token-parent-a") as parent:
+            previous = (await parent.post(f"{self.path}/sync")).json()
+            self.assertEqual(previous["completed_sessions"], 1)
+            await insert_session(now - timedelta(days=40), "offline_pack")
+            self.assertFalse((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
+            await insert_session(now - timedelta(days=1), "offline_pack")
+            self.assertTrue((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
+            updated = (await parent.post(f"{self.path}/sync")).json()
+            self.assertEqual(updated["id"], previous["id"])
+            self.assertEqual(updated["completed_sessions"], 2)
+            self.assertEqual(updated["reading_duration_ms"], 360000)
+            self.assertFalse((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
+
+    async def test_online_reading_finished_offline_reuses_the_original_session(self):
+        async with self.fixture.engine.begin() as conn:
+            await conn.run_sync(OfflineSyncEvent.__table__.create, checkfirst=True)
+        async with self.fixture.client(self.app, "token-parent-a") as parent:
+            created = await parent.post("/reading/sessions", json={
+                "ChildId": str(CHILD_A), "BookId": str(BOOK), "SelectedPageId": str(PAGE),
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            session_id = created.json()["Id"]
+            base = f"/reading/sessions/{session_id}"
+            page = (await parent.get(f"{base}/page")).json()
+            scope = {
+                "client_session_id": session_id, "book_id": str(BOOK), "page_id": str(PAGE),
+                "page_revision_id": page["page_revision_id"],
+            }
+            endpoint = f"/offline/children/{CHILD_A}/sync-outbox"
+            final = {
+                **scope, "client_event_id": str(uuid4()), "event_kind": "PAGE_READ",
+                "transcript": "Chú mèo", "metadata": {"initial_assessment": [
+                    {"word_id": word["word_id"], "status": "CORRECT"} for word in page["words"]
+                ]},
+            }
+            finish = {**scope, "client_event_id": str(uuid4()), "event_kind": "SESSION_FINISH"}
+            wrong_revision = {**final, "page_revision_id": str(uuid4())}
+            rejected = await parent.post(endpoint, json={"events": [wrong_revision]})
+            self.assertEqual(rejected.status_code, 409, rejected.text)
+            self.assertEqual((await parent.get(f"{base}/reports")).json()["total"], 0)
+            for event in (final, finish, finish):
+                response = await parent.post(endpoint, json={"events": [event]})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["session_ids"], [session_id])
+            # A finish can also be retried after an HTTP response was lost,
+            # even when the device generated a new event ID for the retry.
+            replayed = await parent.post(endpoint, json={"events": [
+                {**finish, "client_event_id": str(uuid4())},
+            ]})
+            self.assertEqual(replayed.status_code, 200, replayed.text)
+            self.assertEqual(replayed.json()["deduplicated_count"], 1)
+            self.assertEqual(replayed.json()["session_ids"], [session_id])
+            collision = await parent.post(endpoint, json={"events": [
+                {**finish, "client_session_id": str(uuid4())},
+            ]})
+            self.assertEqual(collision.status_code, 409, collision.text)
+            self.assertEqual((await parent.get(f"{base}/reports")).json()["total"], 1)
+            # This database has the legacy question columns only. The reading
+            # history still displays a saved question without a tutor answer key.
+            async with self.fixture.sessions() as db:
+                await db.execute(text(
+                    "INSERT INTO comprehensionquestions (sessionid, pagerevisionid, type, prompt) "
+                    "VALUES (:session, :revision, 'FACTUAL', 'Bé thấy con gì?')"
+                ), {"session": session_id, "revision": REVISION})
+                await db.commit()
+            detail = (await parent.get(f"/reading/history/{session_id}")).json()
+            self.assertEqual(detail["state"], "FINISHED")
+            self.assertEqual(detail["comprehension"][0]["question"]["prompt"], "Bé thấy con gì?")
+            self.assertEqual((await parent.get(self.path)).json()["completed_sessions"], 1)
+        async with self.fixture.sessions() as db:
+            self.assertEqual(await db.scalar(select(func.count()).select_from(ReadingSession).where(
+                ReadingSession.ChildId == CHILD_A,
+            )), 1)
+
+    async def test_device_outbox_preserves_only_final_word_evidence_across_batches(self):
+        async with self.fixture.engine.begin() as conn:
+            await conn.run_sync(OfflineSyncEvent.__table__.create, checkfirst=True)
+        async with self.fixture.sessions() as db:
+            words = (await db.scalars(
+                select(PageRevisionWord)
+                .where(PageRevisionWord.PageRevisionId == REVISION)
+                .order_by(PageRevisionWord.WordIndex)
+            )).all()
+        self.assertEqual(len(words), 2)
+        first_pass = [
+            {"word_id": str(words[0].Id), "status": "CORRECT", "repeated": True},
+            {"word_id": str(words[1].Id), "status": "MISPRONUNCIATION"},
+        ]
+        base = {
+            "client_session_id": str(uuid4()), "book_id": str(BOOK), "page_id": str(PAGE),
+            "page_revision_id": str(REVISION), "event_kind": "PAGE_READ",
+        }
+        progress = {**base, "client_event_id": str(uuid4()), "transcript": "Chú"}
+        final = {**base, "client_event_id": str(uuid4()), "transcript": "Chú méo",
+                 "initial_assessment": first_pass}
+        finish = {**base, "client_event_id": str(uuid4()), "event_kind": "SESSION_FINISH"}
+        endpoint = f"/offline/children/{CHILD_A}/sync-outbox"
+        async with self.fixture.client(self.app, "token-parent-a") as parent:
+            before = await parent.post(endpoint, json={"events": [progress]})
+            self.assertEqual(before.status_code, 200, before.text)
+            session_id = before.json()["session_ids"][0]
+            reports_url = f"/reading/sessions/{session_id}/reports"
+            self.assertEqual((await parent.get(reports_url)).json()["total"], 0)
+            for _ in range(2):
+                result = await parent.post(endpoint, json={"events": [final, finish]})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json()["session_ids"], [session_id])
+            reopened = (await parent.get(reports_url)).json()
+            self.assertEqual(reopened["total"], 1)
+            saved = reopened["reports"][0]
+            self.assertEqual(saved["transcript"], "Chú méo")
+            self.assertEqual(saved["page_revision_id"], str(REVISION))
+            self.assertEqual(saved["summary"]["initial_assessment"][1]["text"], "mèo")
+            self.assertTrue(saved["summary"]["initial_assessment"][0]["repeated"])
+            self.assertEqual(reopened["assessment"]["first_pass_incorrect"], 1)
+            current = (await parent.get(self.path)).json()
+            self.assertEqual(current["completed_sessions"], 1)
+            self.assertEqual(current["assessment"]["first_pass_correct"], 1)
+            self.assertFalse((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
+            # A new event ID for the same page must not replace the first pass either.
+            again = await parent.post(endpoint, json={"events": [
+                {**final, "client_event_id": str(uuid4()), "transcript": "Chú mèo"},
+            ]})
+            self.assertEqual(again.status_code, 200, again.text)
+            self.assertEqual((await parent.get(reports_url)).json(), reopened)

@@ -26,8 +26,10 @@ from app.models import (
     PageRevision,
     PageRevisionWord,
     Profile,
+    ReadingComparisonReport,
     ReadingEvent,
     ReadingSession,
+    ReadingSessionPage,
     TtsAudioCacheEntry,
 )
 from app.models.offline_sync import OfflineSyncEvent
@@ -51,6 +53,8 @@ from app.schemas.offline_reading_pack import (
     OfflineSyncOutboxResponse,
 )
 from app.schemas.reading import ReadingPageWordTimingDTO
+from app.services.reading_assessment import build_initial_snapshot
+from app.services.text_alignment import align_text, summarize_alignment
 from app.services.book_service import _resolve_cover_map
 from app.services.catalog_tts_cache import (
     get_catalog_tts_default_voice_id,
@@ -263,21 +267,16 @@ class OfflineReadingPackService:
             )
 
     async def _require_owned_child(
-        self, child_id: UUID, actor_id: UUID
+        self, child_id: UUID, actor_id: UUID, *, for_update: bool = False
     ) -> tuple[UUID, int, dict[str, Any]]:
         await self._require_active_parent(actor_id)
-        row = (
-            await self.db.execute(
-                select(
-                    ChildProfile.Id,
-                    ChildProfile.Grade,
-                    ChildProfile.Settings,
-                ).where(
-                    ChildProfile.Id == child_id,
-                    ChildProfile.ParentId == actor_id,
-                )
-            )
-        ).first()
+        query = select(ChildProfile.Id, ChildProfile.Grade, ChildProfile.Settings).where(
+            ChildProfile.Id == child_id, ChildProfile.ParentId == actor_id,
+        )
+        if for_update:
+            # Separate batches for this child must observe the same outbox session mapping.
+            query = query.with_for_update()
+        row = (await self.db.execute(query)).first()
         if row is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -848,6 +847,51 @@ class OfflineReadingPackService:
             )
         return hit.content, hit.content_type
 
+    async def _save_offline_first_pass(
+        self,
+        session: ReadingSession,
+        item: OfflineSyncEventItem,
+        revision: PageRevision | None,
+        words: list[PageRevisionWord],
+    ) -> None:
+        # Navigation also emits PAGE_READ. Only the final event carries a per-page assessment.
+        evidence = item.initial_assessment
+        transcript = unicodedata.normalize("NFC", item.transcript or "").strip()
+        if not transcript or not evidence:
+            return
+        if (revision is None or revision.PageId != item.page_id
+                or revision.VerificationStatus != "VERIFIED" or session.BookId != item.book_id):
+            # A stale outbox may point to a removed revision. Never grade a different one.
+            raise HTTPException(status_code=409, detail="Offline page revision unavailable")
+        existing = await self.db.scalar(
+            select(ReadingComparisonReport.Id).where(
+                ReadingComparisonReport.SessionId == session.Id,
+                ReadingComparisonReport.PageId == item.page_id,
+                ReadingComparisonReport.PageRevisionId == revision.Id,
+            ).limit(1)
+        )
+        if existing is not None:
+            return
+        try:
+            snapshot = build_initial_snapshot(
+                (
+                    (word.Id, word.WordIndex, word.Text.strip())
+                    for word in sorted(words, key=lambda word: word.WordIndex)
+                    if word.Text.strip() and ReadingContentService._valid_bbox(word.BoundingBox) is not None
+                ),
+                evidence,
+            )
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid offline page assessment") from None
+        reference = " ".join(word["text"] for word in snapshot)
+        result = await asyncio.to_thread(align_text, reference, transcript)
+        summary = summarize_alignment(result["alignment"], words=None, threshold=2.0, reference_text=reference)
+        self.db.add(ReadingComparisonReport(
+            Id=uuid4(), SessionId=session.Id, PageId=item.page_id, PageRevisionId=revision.Id,
+            Transcript=transcript, Distance=result["distance"], Alignment=result["alignment"],
+            Summary={**summary, "assessment_version": 1, "initial_assessment": snapshot},
+        ))
+
     async def sync_outbox_batch(
         self,
         *,
@@ -866,7 +910,7 @@ class OfflineReadingPackService:
                 )
             clean_idem_key = stripped or None
 
-        await self._require_owned_child(child_id, actor_id)
+        await self._require_owned_child(child_id, actor_id, for_update=True)
 
         # 1. Batch-verify book & page ownership/existence across all incoming events.
         unique_book_ids = list(dict.fromkeys(ev.book_id for ev in payload.events))
@@ -947,9 +991,11 @@ class OfflineReadingPackService:
                 )
             )
         ).all() if word_rev_ids else []
+        words_by_revision: dict[UUID, list[PageRevisionWord]] = {}
         words_by_rev_and_id: dict[tuple[UUID, UUID], PageRevisionWord] = {}
         words_by_rev_and_norm: dict[tuple[UUID, str], UUID] = {}
         for w in word_rows:
+            words_by_revision.setdefault(w.PageRevisionId, []).append(w)
             words_by_rev_and_id[(w.PageRevisionId, w.Id)] = w
             norm_w = normalize_vietnamese_word(w.NormalizedText or w.Text)
             if norm_w:
@@ -993,21 +1039,35 @@ class OfflineReadingPackService:
                 if row.ServerSessionId is not None
             )
         )
-        if known_server_session_ids:
-            loaded_sessions = (
-                await self.db.scalars(
-                    select(ReadingSession).where(
-                        ReadingSession.Id.in_(known_server_session_ids),
-                        ReadingSession.ChildId == child_id,
-                    )
+        # If an online session lost connectivity, the device retained its
+        # original ID. Lock and finish that child's session instead of creating
+        # a second history entry and leaving the original one without a report.
+        loaded_sessions = (await self.db.scalars(
+            select(ReadingSession).where(
+                ReadingSession.Id.in_(set(known_server_session_ids + incoming_client_sessions)),
+                ReadingSession.ChildId == child_id,
+            ).order_by(ReadingSession.Id).with_for_update()
+        )).all()
+        loaded_by_id = {s.Id: s for s in loaded_sessions}
+        for row in prior_session_ledger:
+            if row.ServerSessionId in loaded_by_id:
+                server_session_by_client_id.setdefault(
+                    row.ClientSessionId, loaded_by_id[row.ServerSessionId]
                 )
-            ).all()
-            loaded_by_id = {s.Id: s for s in loaded_sessions}
-            for row in prior_session_ledger:
-                if row.ServerSessionId in loaded_by_id:
-                    server_session_by_client_id.setdefault(
-                        row.ClientSessionId, loaded_by_id[row.ServerSessionId]
-                    )
+        online_sessions = {
+            s.Id: s for s in loaded_sessions
+            if s.Id in incoming_client_sessions and s.Mode != "offline_pack"
+        }
+        selected_pages: dict[UUID, set[tuple[UUID, UUID]]] = {}
+        if online_sessions:
+            for session_id, session in online_sessions.items():
+                server_session_by_client_id.setdefault(session_id, session)
+            rows = await self.db.execute(
+                select(ReadingSessionPage.SessionId, ReadingSessionPage.PageId, ReadingSessionPage.PageRevisionId)
+                .where(ReadingSessionPage.SessionId.in_(online_sessions.keys()))
+            )
+            for session_id, page_id, revision_id in rows:
+                selected_pages.setdefault(session_id, set()).add((page_id, revision_id))
 
         results: list[OfflineSyncEventResultDTO] = []
         seen_in_request: dict[UUID, OfflineSyncEventResultDTO] = {}
@@ -1020,6 +1080,8 @@ class OfflineReadingPackService:
             # In-request duplicate guard
             in_req_prev = seen_in_request.get(item.client_event_id)
             if in_req_prev is not None:
+                if in_req_prev.client_session_id != item.client_session_id:
+                    raise HTTPException(status_code=409, detail="Offline event belongs to another session")
                 deduplicated_count += 1
                 dup_dto = in_req_prev.model_copy(
                     update={"applied": False, "deduplicated": True}
@@ -1030,6 +1092,8 @@ class OfflineReadingPackService:
             # Persistent ledger duplicate guard
             existing = existing_by_event_id.get(item.client_event_id)
             if existing is not None and existing.ServerSessionId is not None:
+                if existing.ChildId != child_id or existing.ClientSessionId != item.client_session_id:
+                    raise HTTPException(status_code=409, detail="Offline event belongs to another session")
                 deduplicated_count += 1
                 meta = existing.ResultMeta if isinstance(existing.ResultMeta, dict) else {}
                 reading_ev_raw = meta.get("reading_event_id")
@@ -1082,6 +1146,33 @@ class OfflineReadingPackService:
 
             # Resolve or create the single canonical ReadingSession for client_session_id
             reading_session = server_session_by_client_id.get(item.client_session_id)
+            if reading_session is not None and reading_session.BookId != item.book_id:
+                raise HTTPException(status_code=409, detail="Book does not match reading session")
+            if reading_session is not None and reading_session.Id in online_sessions:
+                allowed = selected_pages.get(reading_session.Id)
+                if allowed and (item.page_id, item.page_revision_id) not in allowed:
+                    raise HTTPException(status_code=409, detail="Page does not match session snapshot")
+                if reading_session.State == "ABORTED":
+                    raise HTTPException(status_code=409, detail="Reading session already closed")
+                if allowed:
+                    effective_rev_id = item.page_revision_id
+            if (reading_session is not None and reading_session.State in ("COMPLETED", "FINISHED")
+                    and item.event_kind == "SESSION_FINISH"):
+                # A lost response must not turn a completed session into a stuck
+                # outbox, change its end time, or score the same reading twice.
+                duplicate = OfflineSyncEventResultDTO(
+                    client_event_id=item.client_event_id, client_session_id=item.client_session_id,
+                    server_session_id=reading_session.Id, applied=False, deduplicated=True,
+                    stale_revision_reconciled=stale_reconciled,
+                    original_page_revision_id=item.page_revision_id, effective_page_revision_id=effective_rev_id,
+                )
+                deduplicated_count += 1
+                seen_in_request[item.client_event_id] = duplicate
+                results.append(duplicate)
+                continue
+            if (reading_session is not None and reading_session.Id in online_sessions
+                    and reading_session.State in ("COMPLETED", "FINISHED")):
+                raise HTTPException(status_code=409, detail="Reading session already closed")
             if reading_session is None:
                 initial_state = (
                     "COMPLETED" if item.event_kind == "SESSION_FINISH" else "IN_PROGRESS"
@@ -1116,6 +1207,11 @@ class OfflineReadingPackService:
                 ):
                     reading_session.State = "COMPLETED"
                     reading_session.EndedAt = occurred_ts
+
+            if item.event_kind == "PAGE_READ":
+                await self._save_offline_first_pass(
+                    reading_session, item, supplied_rev, words_by_revision.get(item.page_revision_id, []),
+                )
 
             # Resolve WordId safely against effective_rev_id
             resolved_word_id: UUID | None = None

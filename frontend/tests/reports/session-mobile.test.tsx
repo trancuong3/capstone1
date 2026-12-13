@@ -257,6 +257,11 @@ describe("F12 Mobile Sessions & Session Reports (< 768px)", () => {
     expect(
       screen.getAllByRole("heading", { name: "Báo cáo đọc" }),
     ).toHaveLength(1);
+    const summary = screen.getByText("Tóm tắt buổi đọc");
+    expect(summary).not.toBeVisible();
+    expect(screen.getByText("Chưa đánh giá")).not.toBeVisible();
+    fireEvent.click(otherInfoSummary!);
+    expect(summary).toBeVisible();
   });
 
   it("keeps SessionReadingReports single-mounted across mobile -> desktop -> mobile toggles without re-fetching", async () => {
@@ -276,6 +281,9 @@ describe("F12 Mobile Sessions & Session Reports (< 768px)", () => {
       await screen.findByRole("heading", { name: "Trang 1" }),
     ).toBeInTheDocument();
     expect(screen.getByText(sampleReport.transcript)).toBeInTheDocument();
+    expect(screen.getByText(sampleReport.transcript)).not.toBeVisible();
+    fireEvent.click(screen.getByText("Lời bé đọc"));
+    expect(screen.getByText(sampleReport.transcript)).toBeVisible();
     expect(comparisonApi.getSessionReports).toHaveBeenCalledTimes(1);
     expect(comparisonApi.getReadingPage).toHaveBeenCalledTimes(1);
 

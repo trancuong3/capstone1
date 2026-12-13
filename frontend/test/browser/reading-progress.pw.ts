@@ -196,7 +196,7 @@ test("Progress latest → load periods → old snapshot → reload → child res
     new RegExp(`/reports\\?childId=${secondChild}$`),
   );
   await expect(
-    page.getByRole("heading", { name: "Chưa có báo cáo đã lưu" }),
+    page.getByRole("heading", { name: "Cùng bé đọc buổi đầu tiên" }),
   ).toBeVisible();
   await expect(page.getByLabel("Kỳ báo cáo đã lưu")).toHaveValue("latest");
   await page.goBack();

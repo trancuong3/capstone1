@@ -7,6 +7,7 @@ import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { StatusMessage } from "@/components/common/status-message";
 import type { MetricCardDelta } from "@/components/reports/metric-card";
+import { AutomaticProgressSummary } from "@/components/reports/automatic-progress-summary";
 import { ProgressChart } from "@/components/reports/progress-chart";
 import { ProgressReportFilters } from "@/components/reports/progress-report-filters";
 import { ReadingAssessmentSummary } from "@/components/reports/reading-assessment-summary";
@@ -83,18 +84,9 @@ export function MobileProgressReport({
   return (
     <div className="flex w-full flex-col gap-4">
       <header className="flex flex-col gap-2.5">
-        <span className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-extrabold tracking-wide text-primary">
-          {t("overview.eyebrow", {
-            alias: child.alias,
-            grade: child.grade,
-          })}
-        </span>
         <h1 className="book-title text-heading leading-tight text-ink">
           {t("overview.childTitle", { alias: child.alias })}
         </h1>
-        <p className="text-sm leading-relaxed text-muted">
-          {t("overview.childSubtitle")}
-        </p>
         <ButtonLink
           href={`/sessions?childId=${encodeURIComponent(child.id)}`}
           size="touch"
@@ -116,7 +108,7 @@ export function MobileProgressReport({
         variant="mobile"
       />
 
-      {periodsError ? (
+      {periodsError && reportStatus !== "error" ? (
         <StatusMessage tone="error" title={t("overview.periodListErrorTitle")}>
           {t("overview.periodListErrorDesc")}
         </StatusMessage>
@@ -156,7 +148,12 @@ export function MobileProgressReport({
         ? retryButton
         : null}
 
-      {report ? (
+      {report?.automatic ? (
+        <AutomaticProgressSummary
+          report={report}
+          metrics={metricItems.map(({ metric }) => metric)}
+        />
+      ) : report ? (
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1 rounded-2xl border border-border bg-cream/80 px-4 py-3 text-xs text-muted">
             <p className="text-sm font-extrabold text-ink">

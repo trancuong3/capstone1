@@ -57,19 +57,19 @@ export interface ReadingService {
 }
 
 const sessionCreateResponseSchema = z.object({
-  Id: z.uuid(),
+  Id: z.guid(),
   State: z.literal("IN_PROGRESS"),
-  SelectedPageId: z.uuid(),
-  SelectedPageRevisionId: z.uuid(),
+  SelectedPageId: z.guid(),
+  SelectedPageRevisionId: z.guid(),
   StartedAt: z.iso.datetime({ offset: true }),
 });
 
 export const sessionPageProgressSchema = z.object({
-  session_id: z.uuid(),
+  session_id: z.guid(),
   persisted: z.boolean(),
-  start_page_id: z.uuid(),
-  end_page_id: z.uuid(),
-  current_page_id: z.uuid(),
+  start_page_id: z.guid(),
+  end_page_id: z.guid(),
+  current_page_id: z.guid(),
   start_page_number: z.number().int().positive(),
   end_page_number: z.number().int().positive(),
   current_page_number: z.number().int().positive(),
@@ -78,8 +78,8 @@ export const sessionPageProgressSchema = z.object({
   completed_pages: z.number().int().nonnegative(),
   pages: z.array(
     z.object({
-      page_id: z.uuid(),
-      page_revision_id: z.uuid(),
+      page_id: z.guid(),
+      page_revision_id: z.guid(),
       page_number: z.number().int().positive(),
       page_order: z.number().int().nonnegative(),
       status: z.enum(["PENDING", "IN_PROGRESS", "COMPLETED"]),
@@ -179,18 +179,18 @@ const completionSummarySchema = z.object({
 
 const practiceStateSchema = z
   .object({
-    session_id: z.uuid(),
+    session_id: z.guid(),
     legacy_evidence_present: z.boolean(),
     pages: z.array(
       z.object({
-        page_id: z.uuid(),
-        page_revision_id: z.uuid(),
+        page_id: z.guid(),
+        page_revision_id: z.guid(),
         page_number: z.number().int().positive(),
         transcript: z.string(),
         initial_assessment: z
           .array(
             z.object({
-              word_id: z.uuid(),
+              word_id: z.guid(),
               repeated: z.boolean().optional(),
               hesitated: z.boolean().optional(),
               word_index: z.number().int().nonnegative(),
@@ -201,7 +201,10 @@ const practiceStateSchema = z
                 "OMISSION",
                 "UNCERTAIN",
               ]),
-              self_corrected: z.literal(true).optional(),
+              self_corrected: z
+                .boolean()
+                .transform((value) => value || undefined)
+                .optional(),
             }),
           )
           .min(1),
@@ -209,9 +212,9 @@ const practiceStateSchema = z
     ),
     words: z.array(
       z.object({
-        page_id: z.uuid(),
-        page_revision_id: z.uuid(),
-        word_id: z.uuid(),
+        page_id: z.guid(),
+        page_revision_id: z.guid(),
+        word_id: z.guid(),
         retry_attempt_count: z.number().int().nonnegative(),
         incorrect_retry_count: z.number().int().min(0).max(3),
         resolution_status: z.enum(["RETRYING", "SELF_CORRECTED", "UNRESOLVED"]),
@@ -361,7 +364,9 @@ export function createReadingService(): ReadingService {
     async finish(sessionId: string): Promise<ReadingSessionSummaryDTO> {
       const summary = await requestApi(
         `/reading/sessions/${encodeURIComponent(sessionId)}/finish`,
-        sessionSummarySchema,
+        sessionSummarySchema.refine(
+          (summary) => summary.id === sessionId && summary.state === "FINISHED",
+        ),
         undefined,
         { method: "POST" },
       );
@@ -398,11 +403,11 @@ export function createReadingService(): ReadingService {
           requestApi(
             "/reading/events",
             z.object({
-              Id: z.uuid(),
-              SessionId: z.uuid(),
-              PageId: z.uuid(),
-              PageRevisionId: z.uuid(),
-              WordId: z.uuid().nullable(),
+              Id: z.guid(),
+              SessionId: z.guid(),
+              PageId: z.guid(),
+              PageRevisionId: z.guid(),
+              WordId: z.guid().nullable(),
               Type: z.string(),
               StartMs: z.number(),
               EndMs: z.number().nullable(),

@@ -197,6 +197,7 @@ export function SessionHistoryScreen({
             if (session.book && session.book.id === session.book_id) {
               return mapSessionHistoryItem(session, child, session.book);
             }
+            // A removed book must not hide this child's other sessions.
             let bookPromise = bookPromises.get(session.book_id);
             if (!bookPromise) {
               bookPromise = resolveHistoryBook(sessionService, session);

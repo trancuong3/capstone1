@@ -134,7 +134,13 @@ export async function compareTranscript(
 ): Promise<ComparisonResult> {
   return requestApi(
     `/reading/sessions/${sessionId}/compare`,
-    comparisonSchema,
+    comparisonSchema.refine(
+      (result) =>
+        result.session_id === sessionId &&
+        (!page ||
+          (result.page_id === page.page_id &&
+            result.page_revision_id === page.page_revision_id)),
+    ),
     undefined,
     {
       method: "POST",

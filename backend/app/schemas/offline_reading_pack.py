@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.schemas.reading import ReadingPageWordTimingDTO
+from app.schemas.reading import InitialWordAssessment, MAX_COMPARE_WORDS, ReadingPageWordTimingDTO
 
 OfflinePackVisibilityScope = Literal["CATALOG", "PARENT_PRIVATE"]
 OfflineSyncEventKind = Literal[
@@ -115,6 +115,9 @@ class OfflineSyncEventItem(BaseModel):
     word_id: UUID | None = None
     word_text: str | None = Field(default=None, max_length=120)
     transcript: str | None = Field(default=None, max_length=10_000)
+    initial_assessment: list[InitialWordAssessment] | None = Field(
+        default=None, min_length=1, max_length=MAX_COMPARE_WORDS,
+    )
     reading_event_type: OfflineReadingEventType | None = None
     reading_event_status: OfflineReadingEventStatus | None = None
     is_correct: bool | None = None
@@ -124,6 +127,21 @@ class OfflineSyncEventItem(BaseModel):
     duration_ms: int | None = Field(default=None, ge=0, le=86_400_000)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_queued_page_evidence(cls, data: Any) -> Any:
+        # Older clients already have these events in IndexedDB. The word list
+        # gets its own typed bound, independent of the 16 KiB metadata limit.
+        if isinstance(data, dict) and data.get("event_kind") == "PAGE_READ":
+            meta = data.get("metadata")
+            if isinstance(meta, dict) and "initial_assessment" in meta:
+                if "initial_assessment" in data:
+                    raise ValueError("Duplicate page assessment")
+                remaining = dict(meta)
+                evidence = remaining.pop("initial_assessment")
+                return {**data, "initial_assessment": evidence, "metadata": remaining}
+        return data
 
     @field_validator("metadata")
     @classmethod
@@ -143,6 +161,10 @@ class OfflineSyncEventItem(BaseModel):
 
     @model_validator(mode="after")
     def validate_timing_bounds(self) -> "OfflineSyncEventItem":
+        if self.initial_assessment is not None and (
+            self.event_kind != "PAGE_READ" or not (self.transcript or "").strip()
+        ):
+            raise ValueError("Page assessment requires a page transcript")
         if self.end_ms is not None and self.end_ms < self.start_ms:
             raise ValueError("end_ms must be greater than or equal to start_ms")
         return self

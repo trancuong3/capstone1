@@ -446,6 +446,126 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     cleanupAutoDrain();
   });
 
+  it("drains a finish queued while the earlier page is still uploading", async () => {
+    const scope = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+    const common = {
+      ...scope,
+      clientSessionId: "99999999-9999-4999-8999-999999999999",
+      bookId: "33333333-3333-4333-8333-333333333333",
+      pageId: "44444444-4444-4444-8444-444444444444",
+      pageRevisionId: "55555555-5555-4555-8555-555555555555",
+    };
+    await enqueueOfflineSessionEvent({
+      ...common,
+      eventKind: "PAGE_READ",
+      transcript: "Bé đọc",
+    });
+    let releaseFirst!: () => void;
+    const firstResponse = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const sent: string[] = [];
+    const transport: OfflineOutboxTransport = async (childId, events) => {
+      sent.push(...events.map((e) => e.event_kind));
+      if (sent.length === 1) await firstResponse;
+      return {
+        child_id: childId,
+        total_received: events.length,
+        applied_count: events.length,
+        deduplicated_count: 0,
+        reconciled_stale_count: 0,
+        session_ids: [common.clientSessionId],
+        results: events.map((e) => ({
+          client_event_id: e.client_event_id,
+          client_session_id: e.client_session_id,
+          server_session_id: common.clientSessionId,
+          applied: true,
+          deduplicated: false,
+          stale_revision_reconciled: false,
+        })),
+      };
+    };
+    const draining = drainOfflineSessionOutbox({ ...scope, transport });
+    await waitFor(() => expect(sent).toEqual(["PAGE_READ"]));
+    await enqueueOfflineSessionEvent({
+      ...common,
+      eventKind: "SESSION_FINISH",
+    });
+    const finishing = drainOfflineSessionOutbox({ ...scope, transport });
+    releaseFirst();
+    await draining;
+    await finishing;
+    expect(sent).toEqual(["PAGE_READ", "SESSION_FINISH"]);
+    expect(await listPendingOutboxEvents(PARENT_A, CHILD_A1)).toHaveLength(0);
+  });
+
+  it("does not confirm a durable offline save if browser storage is unavailable", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    try {
+      await expect(
+        enqueueOfflineSessionEvent({
+          parentAccountId: PARENT_A,
+          childProfileId: CHILD_A1,
+          clientSessionId: "99999999-9999-4999-8999-999999999999",
+          bookId: "33333333-3333-4333-8333-333333333333",
+          pageId: "44444444-4444-4444-8444-444444444444",
+          pageRevisionId: "55555555-5555-4555-8555-555555555555",
+          eventKind: "SESSION_FINISH",
+          requirePersistence: true,
+        }),
+      ).rejects.toThrow("OUTBOX_STORAGE_UNAVAILABLE");
+      expect(await listPendingOutboxEvents(PARENT_A, CHILD_A1)).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["empty", "other-child", "other-session"])(
+    "keeps a page until its own save is acknowledged (%s)",
+    async (reply) => {
+      const scope = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+      const page = await enqueueOfflineSessionEvent({
+        ...scope,
+        clientSessionId: "99999999-9999-4999-8999-999999999999",
+        bookId: "33333333-3333-4333-8333-333333333333",
+        pageId: "44444444-4444-4444-8444-444444444444",
+        pageRevisionId: "55555555-5555-4555-8555-555555555555",
+        eventKind: "PAGE_READ",
+        transcript: "Bé đọc",
+      });
+      await expect(
+        drainOfflineSessionOutbox({
+          ...scope,
+          transport: async () => ({
+            child_id: reply === "other-child" ? CHILD_B1 : CHILD_A1,
+            total_received: 1,
+            applied_count: 0,
+            deduplicated_count: 0,
+            reconciled_stale_count: 0,
+            session_ids: [],
+            results:
+              reply === "empty"
+                ? []
+                : [
+                    {
+                      client_event_id: page.payload.client_event_id,
+                      client_session_id:
+                        reply === "other-session"
+                          ? "another-session"
+                          : page.payload.client_session_id,
+                      server_session_id: "server-session",
+                      applied: true,
+                      deduplicated: false,
+                      stale_revision_reconciled: false,
+                    },
+                  ],
+          }),
+        }),
+      ).rejects.toThrow("OUTBOX_SYNC_UNCONFIRMED");
+      expect(await listPendingOutboxEvents(PARENT_A, CHILD_A1)).toEqual([page]);
+    },
+  );
+
   it("completely purges offline packs, Cache Storage, and outbox on logout and inactive profile", async () => {
     await saveOfflineBookPack({
       parentAccountId: PARENT_A,

@@ -223,6 +223,7 @@ test("Parent stored history → detail, report counts and words", async ({
   await expect(
     page.getByRole("heading", { name: "Buổi đọc đã dừng" }),
   ).toBeVisible();
+  await page.getByText("Thông tin thêm", { exact: true }).click();
   await expect(page.getByText("Chưa đánh giá")).toBeVisible();
   await page.goto(`/reports?childId=${ids.child}`);
   await expect(page.getByText("2 buổi", { exact: true })).toBeVisible();

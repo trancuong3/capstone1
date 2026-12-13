@@ -61,7 +61,8 @@ const summarySchema = z.object({
   started_at: z.iso.datetime({ offset: true }),
   ended_at: z.iso.datetime({ offset: true }).nullable(),
   duration_ms: z.number().int().nonnegative().nullable(),
-  book: bookDtoSchema.nullable().optional(),
+  // An incomplete book preview must not invalidate this child's entire history.
+  book: bookDtoSchema.nullable().optional().catch(null),
 });
 // Kiểm tra các phần tùy chọn của phiên đã lưu và giữ tín hiệu sẵn có của từng nhóm trên giao diện.
 const detailSchema = summarySchema.extend({

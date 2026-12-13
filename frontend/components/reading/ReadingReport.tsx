@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import {
   hasSavedWordPassage,
+  ReportLegend,
   ReportPassage,
 } from "@/components/reports/report-passage";
 import { Skeleton } from "@/components/common/skeleton";
@@ -13,10 +14,7 @@ import {
   type ComparisonResult,
   type ReadingPage,
 } from "@/lib/api/comparison-service";
-import {
-  buildReportWordMetrics,
-  REPORT_WORD_LEGEND,
-} from "@/lib/utils/session-report-grouping";
+import { buildReportWordMetrics } from "@/lib/utils/session-report-grouping";
 
 type Props = {
   result: Pick<
@@ -128,13 +126,13 @@ function ReadingReportContent({ result, sessionId }: Props) {
 
   return (
     <div className="space-y-3.5 rounded-card border border-border bg-white p-3.5 sm:p-4">
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,1fr)]">
+      <div className="grid min-w-0 grid-cols-1 gap-4">
         <div className="space-y-2.5">
           <div className="rounded-card border border-border bg-cream p-2.5 sm:p-3.5">
             {pageError && hasSavedWordPassage(result) ? (
               <ReportPassage result={result} />
             ) : pageError ? (
-              <p className="rounded-control bg-white/80 p-3.5 text-sm text-danger">
+              <p className="rounded-control bg-white/80 p-3.5 text-base text-muted">
                 {pageError}
               </p>
             ) : !page ? (
@@ -153,11 +151,11 @@ function ReadingReportContent({ result, sessionId }: Props) {
                 data-page-revision-id={page.page_revision_id}
               >
                 <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-control bg-success-surface px-2 py-0.5 text-xs font-bold text-success-ink">
+                  <span className="inline-flex items-center gap-1.5 rounded-control bg-success-surface px-2 py-0.5 text-base font-bold text-success-ink">
                     <span className="size-1.5 rounded-full bg-success-ink" />
                     {t("report.verifiedContentTitle")}
                   </span>
-                  <span className="text-xs font-bold tabular-nums text-muted">
+                  <span className="text-lg font-extrabold tabular-nums text-ink">
                     {t("progress.pageLabel", {
                       page: formatNumber(page.page_number),
                     })}
@@ -169,61 +167,56 @@ function ReadingReportContent({ result, sessionId }: Props) {
             )}
           </div>
 
-          <ul
-            aria-label={t("report.legendAria")}
-            className="flex flex-wrap gap-1.5 text-sm font-semibold"
-          >
-            {REPORT_WORD_LEGEND.map((legend) => (
-              <li
-                className={`rounded-control border px-2 py-0.5 ${legend.swatchClassName}`}
-                key={legend.key}
-              >
-                {legend.key === "repeated" || legend.key === "hesitation"
-                  ? t(`wordStates.${legend.key}`)
-                  : tp(`sessions.readingReports.legend.${legend.key}`)}
-              </li>
-            ))}
-          </ul>
+          <ReportLegend result={result} metrics={metrics} />
         </div>
 
         <div className="space-y-3">
-          <dl className="grid grid-cols-2 gap-2">
-            {metrics.map((metric) => (
-              <div
-                className="flex flex-col justify-between rounded-control border border-border bg-canvas/50 p-2.5"
-                key={metric.key}
-              >
-                <dt
-                  className={`text-sm font-bold leading-snug ${metric.accentClassName}`}
-                >
-                  {metric.key === "correct"
-                    ? t("report.correctLabel")
-                    : metric.key === "substitution"
-                      ? t("report.substitutionLabel")
-                      : tp(`sessions.readingReports.wordMetrics.${metric.key}`)}
-                </dt>
-                <dd className="mt-1 text-xl font-extrabold tabular-nums text-ink">
-                  {formatNumber(metric.count)}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          {metrics.some((metric) => metric.count > 0) ? (
+            <details className="rounded-2xl border border-border px-4">
+              <summary className="min-h-12 cursor-pointer py-3 text-lg font-extrabold text-ink">
+                {tp("sessions.readingReports.wordBreakdownTitle")}
+              </summary>
+              <dl className="grid grid-cols-2 gap-2 pb-3 sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
+                {metrics
+                  .filter((metric) => metric.count > 0)
+                  .map((metric) => (
+                    <div
+                      className="flex flex-col justify-between rounded-control border border-border bg-canvas/50 p-2.5"
+                      key={metric.key}
+                    >
+                      <dt
+                        className={`text-base font-bold leading-snug ${metric.accentClassName}`}
+                      >
+                        {metric.key === "correct"
+                          ? t("report.correctLabel")
+                          : metric.key === "substitution"
+                            ? t("report.substitutionLabel")
+                            : tp(
+                                `sessions.readingReports.wordMetrics.${metric.key}`,
+                              )}
+                      </dt>
+                      <dd className="mt-1 text-2xl font-extrabold tabular-nums text-ink">
+                        {formatNumber(metric.count)}
+                      </dd>
+                    </div>
+                  ))}
+              </dl>
+            </details>
+          ) : null}
 
-          {typeof result.transcript === "string" ? (
-            <div className="rounded-control border border-border bg-canvas/70 p-3">
-              <p className="text-sm font-bold text-muted">
+          {result.transcript?.trim() ? (
+            <details className="rounded-2xl border border-border px-4">
+              <summary className="min-h-12 cursor-pointer py-3 text-lg font-extrabold text-ink">
                 {t("report.recordedTranscriptLabel")}
+              </summary>
+              <p
+                className="viread-learning-content pb-4 text-xl font-semibold leading-relaxed break-words text-ink sm:text-2xl"
+                dir="ltr"
+                lang="vi"
+              >
+                {result.transcript.trim()}
               </p>
-              <p className="mt-1 text-base break-words text-ink">
-                {result.transcript.trim() ? (
-                  <span className="viread-learning-content" dir="ltr" lang="vi">
-                    {result.transcript.trim()}
-                  </span>
-                ) : (
-                  t("report.notRecorded")
-                )}
-              </p>
-            </div>
+            </details>
           ) : null}
         </div>
       </div>
@@ -232,13 +225,13 @@ function ReadingReportContent({ result, sessionId }: Props) {
       hesitations.length > 0 ||
       pauseWords.length > 0 ? (
         <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
-          <div className="space-y-1.5 text-sm">
-            <h3 className="font-extrabold text-ink">
-              {t("report.repetitionsTitle", {
-                count: formatNumber(repeatedCount),
-              })}
-            </h3>
-            {repeatedWords.length > 0 ? (
+          {repeatedWords.length > 0 ? (
+            <div className="space-y-1.5 text-base">
+              <h3 className="font-extrabold text-ink">
+                {t("report.repetitionsTitle", {
+                  count: formatNumber(repeatedCount),
+                })}
+              </h3>
               <ul className="list-disc space-y-1 ps-5 text-muted">
                 {repeatedWords.map(([word, count]) => (
                   <li key={word}>
@@ -253,25 +246,23 @@ function ReadingReportContent({ result, sessionId }: Props) {
                   </li>
                 ))}
               </ul>
-            ) : (
-              <p className="text-muted">{t("report.noRepetitions")}</p>
-            )}
-          </div>
+            </div>
+          ) : null}
 
-          <div className="space-y-1.5 text-sm">
-            <h3 className="font-extrabold text-ink">
-              {t("report.hesitationsTitle", {
-                count: formatNumber(hesitations.length + pauseWords.length),
-              })}
-            </h3>
-            {hesitationSeconds != null ? (
-              <p className="text-xs font-semibold text-muted tabular-nums">
-                {t("report.totalPauseSummary", {
-                  seconds: hesitationSeconds.toFixed(1),
+          {hesitations.length > 0 || pauseWords.length > 0 ? (
+            <div className="space-y-1.5 text-base">
+              <h3 className="font-extrabold text-ink">
+                {t("report.hesitationsTitle", {
+                  count: formatNumber(hesitations.length + pauseWords.length),
                 })}
-              </p>
-            ) : null}
-            {hesitations.length > 0 || pauseWords.length > 0 ? (
+              </h3>
+              {hesitationSeconds != null ? (
+                <p className="text-base font-semibold text-muted tabular-nums">
+                  {t("report.totalPauseSummary", {
+                    seconds: hesitationSeconds.toFixed(1),
+                  })}
+                </p>
+              ) : null}
               <ul className="list-disc space-y-1 ps-5 text-muted">
                 {pauseWords.map((word, i) => (
                   <li key={i}>{word}</li>
@@ -300,14 +291,12 @@ function ReadingReportContent({ result, sessionId }: Props) {
                   </li>
                 ))}
               </ul>
-            ) : (
-              <p className="text-muted">{t("report.noHesitations")}</p>
-            )}
-          </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
-      <p className="border-t border-border pt-3 text-sm font-semibold text-muted">
+      <p className="border-t border-border pt-3 text-lg font-bold text-ink">
         {uncertainCount > 0
           ? t("report.uncertainSummary")
           : missingCount === 0 && wrongCount === 0

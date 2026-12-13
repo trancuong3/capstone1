@@ -167,16 +167,61 @@ describe("Saved reading progress UI", () => {
     ).not.toBeInTheDocument();
     expect(screen.getByText("Chưa đủ kỳ so sánh")).toBeInTheDocument();
   });
-  it("keeps filters usable for a genuinely missing report", async () => {
-    fetchMock.mockImplementation(async (url: string) =>
-      url.includes("/system/progress/") && !url.includes("/periods")
-        ? Response.json({}, { status: 404 })
-        : respond(url),
-    );
+  it("keeps filters usable and explains the first reading for a genuinely empty history", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/periods"))
+        return Response.json({
+          items: [],
+          next_cursor: null,
+          needs_sync: false,
+        });
+      if (url.includes("/system/progress/"))
+        return Response.json({}, { status: 404 });
+      return respond(url);
+    });
     renderReport();
-    await screen.findByText("Chưa có báo cáo đã lưu");
+    await screen.findByText("Cùng bé đọc buổi đầu tiên");
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).endsWith("/sync")),
+    ).toBe(false);
     expect(screen.getByLabelText("Kỳ báo cáo đã lưu")).toBeEnabled();
     expect(screen.queryByText("0 buổi")).not.toBeInTheDocument();
+  });
+
+  it("recovers a saved period if the simultaneous latest lookup was too early", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith(`/system/progress/${TEST_CHILD_ID}`))
+        return Response.json({}, { status: 404 });
+      if (url.includes("period_start=")) return Response.json(report);
+      return respond(url);
+    });
+    renderReport();
+    expect(await screen.findByText("4 buổi")).toBeVisible();
+    expect(
+      screen.queryByText("Cùng bé đọc buổi đầu tiên"),
+    ).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).endsWith("/sync")),
+    ).toBe(false);
+  });
+
+  it("does not claim the child has never read when the period list failed", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/periods")) return Response.json({}, { status: 503 });
+      if (url.endsWith(`/system/progress/${TEST_CHILD_ID}`))
+        return Response.json({}, { status: 404 });
+      return respond(url);
+    });
+    renderReport();
+    expect(
+      await screen.findByRole("button", { name: "Thử lại" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByText("Chưa có báo cáo đã lưu"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Cùng bé đọc buổi đầu tiên"),
+    ).not.toBeInTheDocument();
   });
   it("shows a period-list failure without discarding the valid report", async () => {
     fetchMock.mockImplementation(async (url: string) =>
@@ -329,28 +374,112 @@ describe("Saved reading progress UI", () => {
     ).toHaveLength(1);
   });
 
-  it.each(["not-found", "pending"])(
-    "keeps the empty state without waiting for a %s speculative latest report",
-    async (outcome) => {
-      fetchMock.mockImplementation(async (url: string) =>
-        url.includes("/periods")
-          ? Response.json({ items: [], next_cursor: null })
-          : String(url).endsWith(`/system/progress/${TEST_CHILD_ID}`)
-            ? outcome === "pending"
-              ? new Promise<Response>(() => {})
-              : Response.json({ detail: "No saved report" }, { status: 404 })
-            : respond(url),
+  it.each([true, false])(
+    "uses the latest report even when the period list arrived empty (explicit child %s)",
+    async (explicit) => {
+      let resolveReport!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        resolveReport = resolve;
+      });
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.endsWith("/periods"))
+          return Response.json({ items: [], next_cursor: null });
+        if (url.endsWith(`/system/progress/${TEST_CHILD_ID}`)) return pending;
+        return respond(url);
+      });
+      renderReport(explicit ? { requestedChildId: TEST_CHILD_ID } : {});
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(([url]) =>
+            String(url).endsWith("/periods"),
+          ),
+        ).toBe(true),
       );
-      renderReport();
-      await screen.findByText("Chưa có báo cáo đã lưu");
       expect(
-        fetchMock.mock.calls.some(([url]) =>
-          String(url).endsWith(`/system/progress/${TEST_CHILD_ID}`),
-        ),
-      ).toBe(true);
-      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+        screen.queryByText("Chưa có báo cáo đã lưu"),
+      ).not.toBeInTheDocument();
+      await act(async () => resolveReport(Response.json(report)));
+      expect(await screen.findByText("4 buổi")).toBeVisible();
     },
   );
+
+  it("repairs missing progress from completed sessions and makes the new period selectable", async () => {
+    fetchMock.mockImplementation(async (url: string, options: RequestInit) => {
+      if (url.endsWith("/periods"))
+        return Response.json({
+          items: [],
+          next_cursor: null,
+          needs_sync: true,
+        });
+      if (url.endsWith(`/system/progress/${TEST_CHILD_ID}`))
+        return Response.json({}, { status: 404 });
+      if (
+        url.endsWith(`/system/progress/${TEST_CHILD_ID}/sync`) &&
+        options.method === "POST"
+      )
+        return Response.json({
+          ...report,
+          automatic: true,
+          data_status: "partial",
+          difficult_words: null,
+          comprehension_accuracy: null,
+          omission_rate: null,
+        });
+      return respond(url);
+    });
+    renderReport();
+    expect(await screen.findByText("4 buổi")).toBeVisible();
+    expect(
+      screen.queryByText("Chưa có báo cáo đã lưu"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Báo cáo có dữ liệu chưa đầy đủ"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Kỳ báo cáo đã lưu")).toHaveTextContent(
+      report.period_end,
+    );
+  });
+
+  it("offers retry if restoring progress fails and never reports a false empty history", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/periods"))
+        return Response.json({
+          items: [],
+          next_cursor: null,
+          needs_sync: true,
+        });
+      if (url.endsWith("/sync")) return Response.json({}, { status: 500 });
+      if (url.endsWith(`/system/progress/${TEST_CHILD_ID}`))
+        return Response.json({}, { status: 404 });
+      return respond(url);
+    });
+    renderReport();
+    expect(await screen.findByText("Chưa tải được báo cáo")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Thử lại" })).toBeEnabled();
+    expect(
+      screen.queryByText("Chưa có báo cáo đã lưu"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps an explicit historical period read-only even when the latest period needs repair", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith("/periods")
+        ? Response.json({
+            items: [option],
+            next_cursor: null,
+            needs_sync: true,
+          })
+        : respond(url),
+    );
+    renderReport({
+      requestedPeriodStart: report.period_start,
+      requestedPeriodEnd: report.period_end,
+    });
+    expect(await screen.findByText("4 buổi")).toBeVisible();
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).endsWith("/sync")),
+    ).toBe(false);
+  });
 
   it("dispatches periods and progress requests concurrently when an explicit period is selected", async () => {
     let resolvePeriods!: (response: Response) => void;
