@@ -368,6 +368,46 @@ class TrainingDatasetHandoffTests(unittest.IsolatedAsyncioTestCase):
             db.commit.assert_awaited_once()
             self.assertIn("SET run_id=:run_id", str(db.execute.await_args.args[0]))
 
+    async def test_overview_uses_only_fresh_remote_ocr_heartbeats(self):
+        from datetime import datetime, timedelta, timezone
+
+        from app.repositories.ocr_inference_job_repository import OcrInferenceJobRepository
+        from app.services.viread_drive_connection_service import VireadDriveConnectionService
+
+        service = VireadOcrTrainingService(SimpleNamespace(execute=AsyncMock()))
+        service._admin = AsyncMock()
+        service._locked_test_readiness = AsyncMock(return_value=None)
+        service.repo = SimpleNamespace(one=AsyncMock(return_value=None), all=AsyncMock(return_value=[]))
+        with (
+            patch("app.services.ocr_inference_job_service.is_remote_ocr_mode", return_value=True),
+            patch("app.services.ocr_inference_job_service.worker_heartbeat_ttl_seconds", return_value=75),
+            patch.object(VireadDriveConnectionService, "get_status", return_value=None),
+            patch("app.jobs.viread_ocr_training_auto_worker.local_training_capacity", return_value=(False, {})),
+            patch.object(OcrInferenceJobRepository, "list_worker_heartbeats") as heartbeats,
+        ):
+            for age, online in ((5, True), (120, False)):
+                with self.subTest(age=age):
+                    heartbeats.reset_mock()
+                    heartbeats.return_value = [
+                        SimpleNamespace(
+                            LastHeartbeatAt=datetime.now(timezone.utc) - timedelta(seconds=age),
+                            Status="IDLE",
+                            Engines={"vietocr": {"inference_verified": True}},
+                            ModelProfile="ORIGINAL",
+                            ModelSha256=ORIGINAL_SHA256,
+                            LastError=None,
+                            WorkerId="test-ocr",
+                        )
+                    ]
+                    result = await service.overview(uuid4())
+                    heartbeats.assert_awaited_once_with(limit=20)
+                    runtime = result["runtime_model"]
+                    self.assertEqual(runtime["remote_worker_online"], online)
+                    self.assertEqual(runtime["initialized"], online)
+                    self.assertEqual(runtime["verified_runtime_proof"], online)
+                    self.assertEqual(runtime["initialization_status"], "success" if online else "worker_offline")
+                    self.assertEqual(runtime["loaded_checkpoint_sha256"], ORIGINAL_SHA256 if online else None)
+
     async def test_overview_needs_train_validation_and_an_available_locked_test(self):
         service = VireadOcrTrainingService(object())
         service._admin = AsyncMock()
