@@ -1631,7 +1631,7 @@ test.describe("F-04: Admin Users (Parents Directory & Governance)", () => {
     }
   });
 
-  test("[T1-F04-03] Thêm Parent modal creates parent and shows invitation notice", async ({
+  test("[T1-F04-03] Directory only manages existing parents", async ({
     browser,
   }) => {
     const admin = await createRoleContext(browser, "admin");
@@ -1645,23 +1645,15 @@ test.describe("F-04: Admin Users (Parents Directory & Governance)", () => {
       });
       await expect(admin.page.getByText("Phụ huynh Kiểm thử")).toBeVisible();
 
-      const dialog = admin.page.getByRole("dialog");
-      await expect(async () => {
-        await admin.page.getByRole("button", { name: "Thêm Parent" }).click();
-        await expect(dialog).toBeVisible({ timeout: 2_000 });
-      }).toPass({ timeout: 15_000 });
-
-      await fillHydrated(dialog.getByLabel("Tên hiển thị"), "Lê Hoàng Long");
-      await fillHydrated(dialog.getByLabel("Email"), "long@viread.local");
-      await fillHydrated(dialog.getByLabel("Số điện thoại"), "0988777666");
-      await dialog.getByRole("button", { name: "Tạo Parent" }).click();
-
       await expect(
-        admin.page.getByText(
-          "Đã gửi lời mời tạo tài khoản phụ huynh. Tài khoản cần hoàn tất xác minh email theo hướng dẫn.",
-        ),
-      ).toBeVisible();
-      await expect(admin.page.getByText("Lê Hoàng Long")).toBeVisible();
+        admin.page.getByRole("button", { name: "Thêm Parent" }),
+      ).toHaveCount(0);
+      await expect(
+        admin.page.getByRole("button", { name: "Sửa" }).first(),
+      ).toBeEnabled();
+      await expect(
+        admin.page.getByRole("button", { name: "Tải lại" }),
+      ).toBeEnabled();
 
       errors.assertNoErrors();
     } finally {
@@ -1754,42 +1746,32 @@ test.describe("F-04: Admin Users (Parents Directory & Governance)", () => {
       });
       await expect(admin.page.getByText("Phụ huynh Kiểm thử")).toBeVisible();
 
-      const createDialog = admin.page.getByRole("dialog");
-      await expect(async () => {
-        await admin.page.getByRole("button", { name: "Thêm Parent" }).click();
-        await expect(createDialog).toBeVisible({ timeout: 2_000 });
-      }).toPass({ timeout: 15_000 });
-
-      await createDialog.getByRole("button", { name: "Tạo Parent" }).click();
-      await expect(
-        createDialog.getByText("Vui lòng nhập tên hiển thị."),
-      ).toBeVisible();
-      await expect(
-        createDialog.getByText("Email là trường bắt buộc."),
-      ).toBeVisible();
-
-      await fillHydrated(createDialog.getByLabel("Tên hiển thị"), "Test");
-      await fillHydrated(createDialog.getByLabel("Email"), "bad-email");
-      await fillHydrated(
-        createDialog.getByLabel("Số điện thoại"),
-        "1234567890123456789012345678901",
-      );
-      await createDialog.getByRole("button", { name: "Tạo Parent" }).click();
-      await expect(
-        createDialog.getByText("Email chưa đúng định dạng."),
-      ).toBeVisible();
-      await expect(
-        createDialog.getByText("Số điện thoại chưa đúng định dạng."),
-      ).toBeVisible();
-      await createDialog.getByRole("button", { name: "Hủy" }).click();
-
-      // Edit no-change guard
       await admin.page.getByRole("button", { name: "Sửa" }).first().click();
       const editDialog = admin.page.getByRole("dialog");
+      await expect(editDialog.getByLabel("Tên hiển thị")).toHaveValue(
+        "Phụ huynh Kiểm thử",
+      );
       await editDialog.getByRole("button", { name: "Lưu thay đổi" }).click();
       await expect(
         editDialog.getByText("Chưa có thay đổi nào để lưu."),
       ).toBeVisible();
+      await editDialog.getByLabel("Tên hiển thị").fill("");
+      await editDialog.getByRole("button", { name: "Lưu thay đổi" }).click();
+      await expect(
+        editDialog.getByText("Vui lòng nhập tên hiển thị."),
+      ).toBeVisible();
+
+      await fillHydrated(editDialog.getByLabel("Tên hiển thị"), "Test");
+      await fillHydrated(editDialog.getByLabel("Email"), "bad-email");
+      await fillHydrated(editDialog.getByLabel("Số điện thoại"), "abc");
+      await editDialog.getByRole("button", { name: "Lưu thay đổi" }).click();
+      await expect(
+        editDialog.getByText("Email chưa đúng định dạng."),
+      ).toBeVisible();
+      await expect(
+        editDialog.getByText("Số điện thoại chưa đúng định dạng."),
+      ).toBeVisible();
+      await editDialog.getByRole("button", { name: "Hủy" }).click();
     } finally {
       await admin.dispose();
     }
@@ -1810,13 +1792,13 @@ test.describe("F-04: Admin Users (Parents Directory & Governance)", () => {
 
       const dialog = admin.page.getByRole("dialog");
       await expect(async () => {
-        await admin.page.getByRole("button", { name: "Thêm Parent" }).click();
+        await admin.page.getByRole("button", { name: "Sửa" }).first().click();
         await expect(dialog).toBeVisible({ timeout: 2_000 });
       }).toPass({ timeout: 15_000 });
 
       await fillHydrated(dialog.getByLabel("Tên hiển thị"), "Trùng Email");
-      await fillHydrated(dialog.getByLabel("Email"), "parent@viread.local");
-      await dialog.getByRole("button", { name: "Tạo Parent" }).click();
+      await fillHydrated(dialog.getByLabel("Email"), "thuha@viread.local");
+      await dialog.getByRole("button", { name: "Lưu thay đổi" }).click();
 
       await expect(
         dialog.getByText(

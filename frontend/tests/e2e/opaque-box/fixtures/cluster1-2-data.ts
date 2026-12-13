@@ -175,7 +175,6 @@ export interface Cluster1ApiState {
   dashboardSummaryStatus?: number;
   faults: Record<string, ApiMockResponse>;
   nextChildIndex: number;
-  nextParentIndex: number;
 }
 
 export function createCluster1ApiState(
@@ -213,7 +212,6 @@ export function createCluster1ApiState(
     deactivatedParentIds: [],
     faults: {},
     nextChildIndex: 50,
-    nextParentIndex: 50,
     ...overrides,
   };
 }
@@ -429,31 +427,6 @@ export function createCluster1ApiHandler(
       };
     }
 
-    if (ctx.method === "POST" && ctx.pathname === "/profiles/admin/parents") {
-      const body = (ctx.postDataJson ?? {}) as Record<string, unknown>;
-      const email =
-        typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-      if (
-        email &&
-        state.adminParents.some((p) => (p.email ?? "").toLowerCase() === email)
-      ) {
-        return { status: 409, body: { detail: "PARENT_CONFLICT" } };
-      }
-      const newId = makeOpaqueUuid((state.nextParentIndex += 1), "91000000");
-      const created = makeAdminParentDetail({
-        id: newId,
-        display_name:
-          typeof body.display_name === "string"
-            ? body.display_name
-            : "Phụ huynh Mới",
-        email: email || "new-parent@viread.local",
-        phone: typeof body.phone === "string" ? body.phone : null,
-        children: [],
-      });
-      state.adminParents.unshift(created);
-      return { status: 201, body: created };
-    }
-
     const adminParentMatch = /^\/profiles\/admin\/parents\/([^/]+)$/u.exec(
       ctx.pathname,
     );
@@ -468,6 +441,14 @@ export function createCluster1ApiHandler(
       }
       if (ctx.method === "PATCH") {
         const body = (ctx.postDataJson ?? {}) as Record<string, unknown>;
+        if (
+          typeof body.email === "string" &&
+          state.adminParents.some(
+            (p) => p.id !== parentId && p.email === body.email,
+          )
+        ) {
+          return { status: 409, body: { detail: "PARENT_CONFLICT" } };
+        }
         state.adminParents[idx] = {
           ...state.adminParents[idx]!,
           display_name:

@@ -33,11 +33,6 @@ class SupabaseAuthRateLimitError(SupabaseAuthProviderError):
     """Supabase Auth temporarily rate-limited an email or authentication request."""
 
 
-class SupabaseAuthCompensationError(SupabaseAuthProviderError):
-    """A newly created Auth identity could not be safely compensated after Create failed."""
-
-
-# Adapter backend cho thông tin Auth và lời mời tài khoản; chỉ trả dữ liệu liên hệ đã chuẩn hóa cho service.
 class SupabaseAuthContactProvider:
     """Return only safe contact fields; never expose a raw Auth User object."""
 
@@ -180,66 +175,6 @@ class SupabaseAuthContactProvider:
             }
 
     @staticmethod
-    def _invite_parent(email: str, display_name: str, phone: str | None) -> UUID:
-        try:
-            # Keep client initialization inside the guarded block so an SDK or
-            # configuration failure is logged and normalized like other Auth errors.
-            client = get_supabase_admin_client()
-            if client is None:
-                raise SupabaseAuthProviderNotConfiguredError()
-            response = client.auth.admin.invite_user_by_email(
-                email,
-                {"data": {"display_name": display_name}},
-            )
-            user = getattr(response, "user", None)
-            if user is None or not getattr(user, "id", None):
-                raise SupabaseAuthProviderError()
-            user_id = UUID(str(user.id))
-            if phone:
-                try:
-                    client.auth.admin.update_user_by_id(str(user_id), {"phone": phone})
-                except Exception as error:
-                    # Compensation is limited to the newly-created invite in this same
-                    # operation. This is never used by Hide/Restore and the user has no
-                    # linked reading history at creation time.
-                    try:
-                        client.auth.admin.delete_user(str(user_id))
-                    except Exception as cleanup_error:
-                        SupabaseAuthContactProvider._normalize_error(
-                            cleanup_error,
-                            operation="cleanup_after_phone_update_failure",
-                        )
-                        raise SupabaseAuthCompensationError(
-                            "The newly created invitation could not be cleaned up after phone update failed."
-                        ) from cleanup_error
-                    raise SupabaseAuthContactProvider._normalize_error(
-                        error, operation="update_phone"
-                    ) from error
-            return user_id
-        except SupabaseAuthProviderError:
-            raise
-        except Exception as error:
-            normalized = SupabaseAuthContactProvider._normalize_error(
-                error, operation="invite_parent"
-            )
-            raise normalized from error
-
-    @staticmethod
-    def _delete_new_invite(user_id: UUID) -> None:
-        """Compensation for a newly created invite whose profile could not be verified."""
-        try:
-            client = get_supabase_admin_client()
-            if client is None:
-                raise SupabaseAuthProviderNotConfiguredError()
-            client.auth.admin.delete_user(str(user_id))
-        except SupabaseAuthProviderError:
-            raise
-        except Exception as error:
-            raise SupabaseAuthContactProvider._normalize_error(
-                error, operation="compensate_delete_user"
-            ) from error
-
-    @staticmethod
     def _update_contact_info(
         user_id: UUID,
         email: str | None,
@@ -272,18 +207,7 @@ class SupabaseAuthContactProvider:
     ) -> dict[str, str | None | bool | ContactInfoStatus]:
         return await asyncio.to_thread(self._lookup, user_id)
 
-    # Mời tài khoản phụ huynh qua API quản trị Auth; mật khẩu và role không được tự gán từ UI.
-    async def invite_parent(
-        self, email: str, display_name: str, phone: str | None = None
-    ) -> UUID:
-        return await asyncio.to_thread(self._invite_parent, email, display_name, phone)
-
     async def update_contact_info(
         self, user_id: UUID, *, email: str | None = None, phone: str | None = None
     ) -> None:
         await asyncio.to_thread(self._update_contact_info, user_id, email, phone)
-
-    # Dọn tài khoản vừa mời khi bước đồng bộ hồ sơ thất bại để không để lại trạng thái tạo dở.
-    async def compensate_failed_invite(self, user_id: UUID) -> None:
-        """Delete only the Auth identity created by the current failed Create request."""
-        await asyncio.to_thread(self._delete_new_invite, user_id)

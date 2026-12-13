@@ -310,7 +310,6 @@
     "eyebrow": "Quản lý tài khoản",
     "listTitle": "Danh sách phụ huynh",
     "description": "Quản lý hồ sơ Parent và các hồ sơ bé liên kết.",
-    "addParent": "Thêm Parent",
     "reload": "Tải lại",
     "reloadData": "Tải lại dữ liệu",
     "totalParents": "Tổng Parent",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "Đây là thao tác tạm ngừng: tài khoản phụ huynh sẽ chuyển sang trạng thái ngừng hoạt động. Hồ sơ, tài khoản đăng nhập, hồ sơ bé và lịch sử học tập vẫn được giữ nguyên.",
     "deactivateErrorFallback": "Hãy kiểm tra cấu hình và thử lại.",
     "notices": {
-      "created": "Đã gửi lời mời tạo tài khoản phụ huynh. Tài khoản cần hoàn tất xác minh email theo hướng dẫn.",
       "updated": "Đã cập nhật hồ sơ Parent.",
       "deleted": "Đã chuyển tài khoản phụ huynh sang trạng thái ngừng hoạt động. Dữ liệu liên quan vẫn được giữ nguyên."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "Mã phụ huynh"
     },
     "modal": {
-      "createTitle": "Thêm Parent",
       "editTitle": "Sửa hồ sơ Parent",
       "loading": "Đang tải thông tin tài khoản…",
       "errorPreservedHint": "Thông tin đã nhập vẫn được giữ. Hãy kiểm tra lỗi và thử lại.",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "Thông tin liên hệ chỉ đọc",
       "readOnlyContactNote": "Hệ thống xác thực chưa xác nhận được thông tin liên hệ. Tên hiển thị vẫn có thể chỉnh sửa.",
       "contactSyncNote": "Email và số điện thoại được đồng bộ qua hệ thống xác thực. Hiện chưa hỗ trợ xóa trống hai trường này.",
-      "createSubmit": "Tạo Parent",
       "editSubmit": "Lưu thay đổi",
       "noChangesError": "Chưa có thay đổi nào để lưu.",
       "validation": {
         "displayNameRequired": "Vui lòng nhập tên hiển thị.",
         "displayNameMax": "Tên hiển thị không được vượt quá 120 ký tự.",
-        "emailRequired": "Email là trường bắt buộc.",
         "emailInvalid": "Email chưa đúng định dạng.",
         "emailCannotClear": "Hệ thống hiện không hỗ trợ xóa trống email. Hãy giữ giá trị hiện tại hoặc nhập email mới.",
         "phoneInvalid": "Số điện thoại chưa đúng định dạng.",

@@ -310,7 +310,6 @@
     "eyebrow": "إدارة الحساب",
     "listTitle": "قائمة أولياء الأمور",
     "description": "إدارة ملفات تعريف أولياء الأمور و ملفات تعريف الأطفال المرتبطة بها.",
-    "addParent": "إضافة ولي أمر",
     "reload": "إعادة تحميل",
     "reloadData": "إعادة تحميل البيانات",
     "totalParents": "إجمالي أولياء الأمور",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "This deactivates the parent account. Profile details, login account, child profiles, and learning history remain preserved.",
     "deactivateErrorFallback": "يرجى التحقق من التكوين والمحاولة مرة أخرى.",
     "notices": {
-      "created": "Parent account invitation sent. The account needs to complete email verification.",
       "updated": "تم تحديث ملف تعريف ولي الأمر.",
       "deleted": "Parent account deactivated. Related data remains preserved."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "معرّف ولي الأمر"
     },
     "modal": {
-      "createTitle": "إضافة ولي أمر",
       "editTitle": "تعديل ملف تعريف ولي الأمر",
       "loading": "جاري تحميل معلومات الحساب...",
       "errorPreservedHint": "تم الاحتفاظ بالمعلومات التي تم إدخالها. يرجى التحقق من وجود أخطاء والمحاولة مرة أخرى.",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "معلومات الاتصال للقراءة فقط",
       "readOnlyContactNote": "Authentication service has not confirmed contact info. Display name can still be edited.",
       "contactSyncNote": "Email and phone are synced via the authentication system. Clearing these two fields is currently not supported.",
-      "createSubmit": "إنشاء ولي أمر",
       "editSubmit": "حفظ التغييرات",
       "noChangesError": "لا توجد تغييرات للحفظ.",
       "validation": {
         "displayNameRequired": "يرجى إدخال الاسم المعروض.",
         "displayNameMax": "لا يمكن أن يتجاوز الاسم المعروض 120 حرفًا.",
-        "emailRequired": "البريد الإلكتروني مطلوب.",
         "emailInvalid": "تنسيق البريد الإلكتروني غير صالح.",
         "emailCannotClear": "Clearing email is not supported. Keep the current value or enter a new email.",
         "phoneInvalid": "صيغة رقم الهاتف غير صالحة.",

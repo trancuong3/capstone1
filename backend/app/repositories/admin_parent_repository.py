@@ -159,24 +159,6 @@ class AdminParentRepository:
         await self.db.commit()
         return parent
 
-
-    async def activate_parent(self, parent_id: UUID) -> bool:
-        """Set a newly-created Parent profile active after its Auth trigger has run."""
-        result = await self.db.execute(
-            update(Profile)
-            .where(
-                Profile.Id == parent_id,
-                Profile.Role == "parent",
-            )
-            .values(Active=1)
-            .returning(Profile.Id)
-        )
-        if result.scalar_one_or_none() is None:
-            await self.db.rollback()
-            return False
-        await self.db.commit()
-        return True
-
     # Đổi Active của hồ sơ parent thay vì xóa lịch sử của phụ huynh và trẻ.
     async def soft_delete_parent(self, parent_id: UUID) -> bool:
         """Soft-delete an active Parent without deleting its profile or linked history."""

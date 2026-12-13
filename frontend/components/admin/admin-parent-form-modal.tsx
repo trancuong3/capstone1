@@ -6,10 +6,7 @@ import { Modal } from "@/components/common/modal";
 import { StatusMessage } from "@/components/common/status-message";
 import { TextField } from "@/components/common/text-field";
 import { useTranslations } from "@/hooks/use-i18n";
-import type {
-  AdminParentCreateInput,
-  AdminParentUpdateInput,
-} from "@/lib/api/admin-parent-service";
+import type { AdminParentUpdateInput } from "@/lib/api/admin-parent-service";
 import { isServiceError } from "@/lib/api/service-error";
 import { translateMessage } from "@/lib/i18n/formatter";
 import { DEFAULT_LOCALE } from "@/lib/i18n/locales";
@@ -23,19 +20,14 @@ export interface AdminParentFormValues {
   readonly phone: string;
 }
 
-export type AdminParentFormSubmission =
-  | { readonly mode: "create"; readonly input: AdminParentCreateInput }
-  | { readonly mode: "edit"; readonly input: AdminParentUpdateInput };
-
 interface AdminParentFormModalProps {
   readonly isOpen: boolean;
-  readonly mode: "create" | "edit";
   readonly isLoading?: boolean;
   readonly initialValues: AdminParentFormValues;
   readonly contactInfoEditable?: boolean;
   readonly contactInfoMessage?: string | null;
   readonly onClose: () => void;
-  readonly onSubmit: (submission: AdminParentFormSubmission) => Promise<void>;
+  readonly onSubmit: (input: AdminParentUpdateInput) => Promise<void>;
   readonly onSuccess: () => void;
 }
 
@@ -85,10 +77,9 @@ export function getAdminParentMutationErrorMessage(
   return t("parents.modal.errors.fallback");
 }
 
-/** Biểu mẫu mời/sửa phụ huynh kiểm tra dữ liệu liên hệ; không có trường cho người dùng tự cấp quyền admin. */
+/** Biểu mẫu sửa hồ sơ phụ huynh kiểm tra dữ liệu liên hệ; không có trường cho người dùng tự cấp quyền admin. */
 export function AdminParentFormModal({
   isOpen,
-  mode,
   isLoading = false,
   initialValues,
   contactInfoEditable = true,
@@ -139,27 +130,15 @@ export function AdminParentFormModal({
       nextErrors.display_name = t("parents.modal.validation.displayNameMax");
     }
 
-    if (mode === "create" && !email) {
-      nextErrors.email = t("parents.modal.validation.emailRequired");
-    } else if (email && !emailPattern.test(email)) {
+    if (email && !emailPattern.test(email)) {
       nextErrors.email = t("parents.modal.validation.emailInvalid");
-    } else if (
-      mode === "edit" &&
-      contactInfoEditable &&
-      originalEmail &&
-      !email
-    ) {
+    } else if (contactInfoEditable && originalEmail && !email) {
       nextErrors.email = t("parents.modal.validation.emailCannotClear");
     }
 
     if (phone && (phone.length > 30 || !phonePattern.test(phone))) {
       nextErrors.phone = t("parents.modal.validation.phoneInvalid");
-    } else if (
-      mode === "edit" &&
-      contactInfoEditable &&
-      originalPhone &&
-      !phone
-    ) {
+    } else if (contactInfoEditable && originalPhone && !phone) {
       nextErrors.phone = t("parents.modal.validation.phoneCannotClear");
     }
 
@@ -167,33 +146,19 @@ export function AdminParentFormModal({
     setFormError(null);
     if (Object.keys(nextErrors).length > 0) return;
 
-    let submission: AdminParentFormSubmission;
-    if (mode === "create") {
-      submission = {
-        mode,
-        input: {
-          display_name: displayName,
-          email,
-          ...(phone ? { phone } : {}),
-        },
-      };
-    } else {
-      const input: { display_name?: string; email?: string; phone?: string } =
-        {};
-      if (displayName !== originalName) input.display_name = displayName;
-      if (contactInfoEditable && email !== originalEmail) input.email = email;
-      if (contactInfoEditable && phone !== originalPhone) input.phone = phone;
-      if (Object.keys(input).length === 0) {
-        setFormError(t("parents.modal.noChangesError"));
-        return;
-      }
-      submission = { mode, input };
+    const input: { display_name?: string; email?: string; phone?: string } = {};
+    if (displayName !== originalName) input.display_name = displayName;
+    if (contactInfoEditable && email !== originalEmail) input.email = email;
+    if (contactInfoEditable && phone !== originalPhone) input.phone = phone;
+    if (Object.keys(input).length === 0) {
+      setFormError(t("parents.modal.noChangesError"));
+      return;
     }
 
     submitLockRef.current = true;
     setSaving(true);
     try {
-      await onSubmit(submission);
+      await onSubmit(input);
     } catch (error) {
       setFormError(getAdminParentMutationErrorMessage(error, t));
       submitLockRef.current = false;
@@ -237,9 +202,7 @@ export function AdminParentFormModal({
               type="submit"
               variant="primary"
             >
-              {mode === "create"
-                ? t("parents.modal.createSubmit")
-                : t("parents.modal.editSubmit")}
+              {t("parents.modal.editSubmit")}
             </Button>
           </div>
         )
@@ -247,11 +210,7 @@ export function AdminParentFormModal({
       isOpen={isOpen}
       onClose={close}
       showCloseButton={!saving}
-      title={
-        mode === "create"
-          ? t("parents.modal.createTitle")
-          : t("parents.modal.editTitle")
-      }
+      title={t("parents.modal.editTitle")}
       tone="paper"
     >
       {isLoading ? (
@@ -295,8 +254,7 @@ export function AdminParentFormModal({
             value={values.email}
             onChange={(event) => updateField("email", event.target.value)}
             error={fieldErrors.email}
-            required={mode === "create"}
-            disabled={saving || (mode === "edit" && !contactInfoEditable)}
+            disabled={saving || !contactInfoEditable}
           />
           <TextField
             label={t("parents.modal.phoneLabel")}
@@ -306,9 +264,9 @@ export function AdminParentFormModal({
             onChange={(event) => updateField("phone", event.target.value)}
             error={fieldErrors.phone}
             maxLength={30}
-            disabled={saving || (mode === "edit" && !contactInfoEditable)}
+            disabled={saving || !contactInfoEditable}
           />
-          {mode === "edit" && !contactInfoEditable ? (
+          {!contactInfoEditable ? (
             <StatusMessage
               tone="warning"
               title={t("parents.modal.readOnlyContactTitle")}

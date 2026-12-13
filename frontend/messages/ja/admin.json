@@ -310,7 +310,6 @@
     "eyebrow": "アカウント管理",
     "listTitle": "保護者リスト",
     "description": "保護者プロフィールおよび紐付けられたお子様のプロフィールを管理します。",
-    "addParent": "保護者を追加",
     "reload": "再読み込み",
     "reloadData": "データを再読み込み",
     "totalParents": "保護者合計",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "This deactivates the parent account. Profile details, login account, child profiles, and learning history remain preserved.",
     "deactivateErrorFallback": "設定を確認して再試行してください。",
     "notices": {
-      "created": "Parent account invitation sent. The account needs to complete email verification.",
       "updated": "保護者プロフィールを更新しました。",
       "deleted": "Parent account deactivated. Related data remains preserved."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "保護者ID"
     },
     "modal": {
-      "createTitle": "保護者を追加",
       "editTitle": "保護者プロフィールを編集",
       "loading": "アカウント情報を読み込み中…",
       "errorPreservedHint": "入力内容は保持されています。エラーを確認して再度お試しください。",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "読み取り専用の連絡先情報",
       "readOnlyContactNote": "Authentication service has not confirmed contact info. Display name can still be edited.",
       "contactSyncNote": "Email and phone are synced via the authentication system. Clearing these two fields is currently not supported.",
-      "createSubmit": "保護者を作成",
       "editSubmit": "変更を保存",
       "noChangesError": "保存する変更はありません。",
       "validation": {
         "displayNameRequired": "表示名を入力してください。",
         "displayNameMax": "表示名は120文字以内で入力してください。",
-        "emailRequired": "メールアドレスは必須項目です。",
         "emailInvalid": "メールアドレスの形式が正しくありません。",
         "emailCannotClear": "Clearing email is not supported. Keep the current value or enter a new email.",
         "phoneInvalid": "電話番号の形式が正しくありません。",

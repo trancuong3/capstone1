@@ -2641,7 +2641,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         short_answer_vi=(
             "Quản trị Karaoke & Tài khoản Phụ huynh:\n"
             "• Bài hát Karaoke (/admin/karaoke & /admin/karaoke/new): nhập bài hát đồng dao/thiếu nhi, đồng bộ timeline lời hát và chuyển trạng thái Bản nháp (DRAFT), Đang hiển thị (PUBLISHED) hoặc Đã ẩn (HIDDEN).\n"
-            "• Phụ huynh (/admin/parents): tìm kiếm, xem chi tiết, tạo hoặc cập nhật thông tin tài khoản phụ huynh trong phạm vi quản trị."
+            "• Phụ huynh (/admin/parents): tìm kiếm, xem chi tiết, chỉnh sửa hoặc vô hiệu hóa tài khoản phụ huynh."
         ),
         detailed_answer_vi=(
             "Hướng dẫn quản lý Karaoke và Phụ huynh dành cho Admin:\n"
@@ -2651,7 +2651,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         short_answer_en=(
             "Admin Karaoke & Parents management:\n"
             "• Karaoke (/admin/karaoke & /admin/karaoke/new): import children's songs, sync lyric timelines, and toggle DRAFT / PUBLISHED / HIDDEN.\n"
-            "• Parents (/admin/parents): search, inspect, create, or update parent account records via admin controls."
+            "• Parents (/admin/parents): search, view, edit or deactivate existing parent accounts."
         ),
         detailed_answer_en=(
             "Admin workflows for Karaoke & Parents:\n"

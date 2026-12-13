@@ -18,7 +18,6 @@ import {
 import {
   AdminParentFormModal,
   type AdminParentFormValues,
-  type AdminParentFormSubmission,
 } from "@/components/admin/admin-parent-form-modal";
 import { Button, ButtonLink } from "@/components/common/button";
 import { Card } from "@/components/common/card";
@@ -27,6 +26,7 @@ import { PaginationBar } from "@/components/common/pagination-bar";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAdminServices } from "@/hooks/use-admin-services";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import type { AdminParentUpdateInput } from "@/lib/api/admin-parent-service";
 import { isServiceError } from "@/lib/api/service-error";
 import type { TranslateFn } from "@/lib/i18n/types";
 import type { AdminParentDetailDTO } from "@/types/admin";
@@ -135,13 +135,11 @@ export function AdminParentDetailScreen({ parentId }: { parentId: string }) {
     setEditOpen(true);
   }
 
-  async function submitEdit(
-    submission: AdminParentFormSubmission,
-  ): Promise<void> {
-    if (!parent || submission.mode !== "edit") {
+  async function submitEdit(input: AdminParentUpdateInput): Promise<void> {
+    if (!parent) {
       throw new Error("Parent is unavailable.");
     }
-    const updated = await parents.update(parent.id, submission.input);
+    const updated = await parents.update(parent.id, input);
     setParent(updated);
   }
 
@@ -386,7 +384,6 @@ export function AdminParentDetailScreen({ parentId }: { parentId: string }) {
       {editOpen ? (
         <AdminParentFormModal
           isOpen
-          mode="edit"
           initialValues={editInitialValues}
           contactInfoEditable={parent?.contact_info_status === "available"}
           contactInfoMessage={contactNotice}

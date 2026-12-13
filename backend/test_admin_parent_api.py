@@ -39,6 +39,14 @@ def make_client(actor_id: UUID | None = None) -> TestClient:
 
 
 class AdminParentApiTests(unittest.TestCase):
+    def test_admin_directory_does_not_accept_parent_creation(self):
+        with make_client(ADMIN_ID) as client:
+            response = client.post("/profiles/admin/parents", json={
+                "display_name": "New parent", "email": "new@example.com",
+            })
+            self.assertEqual(response.status_code, 405)
+            self.assertNotIn("post", client.app.openapi()["paths"]["/profiles/admin/parents"])
+
     def test_list_requires_authentication(self):
         with make_client() as client:
             response = client.get("/profiles/admin/parents")

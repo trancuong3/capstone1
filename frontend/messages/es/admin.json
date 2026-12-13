@@ -310,7 +310,6 @@
     "eyebrow": "Gestión de cuentas",
     "listTitle": "Lista de padres",
     "description": "Gestionar perfiles de padres y perfiles de niños vinculados.",
-    "addParent": "Añadir padre",
     "reload": "Recargar",
     "reloadData": "Recargar datos",
     "totalParents": "Total de padres",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "This deactivates the parent account. Profile details, login account, child profiles, and learning history remain preserved.",
     "deactivateErrorFallback": "Por favor, verifique la configuración e inténtelo de nuevo.",
     "notices": {
-      "created": "Parent account invitation sent. The account needs to complete email verification.",
       "updated": "Perfil de padre actualizado.",
       "deleted": "Parent account deactivated. Related data remains preserved."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "ID del padre/madre"
     },
     "modal": {
-      "createTitle": "Añadir padre",
       "editTitle": "Editar perfil del tutor",
       "loading": "Cargando información de la cuenta…",
       "errorPreservedHint": "La información introducida se ha conservado. Comprueba los errores e inténtalo de nuevo.",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "Información de contacto de solo lectura",
       "readOnlyContactNote": "Authentication service has not confirmed contact info. Display name can still be edited.",
       "contactSyncNote": "Email and phone are synced via the authentication system. Clearing these two fields is currently not supported.",
-      "createSubmit": "Crear tutor",
       "editSubmit": "Guardar cambios",
       "noChangesError": "No hay cambios que guardar.",
       "validation": {
         "displayNameRequired": "Introduce un nombre para mostrar.",
         "displayNameMax": "El nombre para mostrar no puede superar los 120 caracteres.",
-        "emailRequired": "El correo electrónico es obligatorio.",
         "emailInvalid": "Formato de correo electrónico no válido.",
         "emailCannotClear": "Clearing email is not supported. Keep the current value or enter a new email.",
         "phoneInvalid": "Formato de número de teléfono no válido.",

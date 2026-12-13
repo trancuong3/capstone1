@@ -207,7 +207,7 @@ class ParentProfileApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
 
-    def test_retired_creation_guides_admin_to_invite_without_writing(self):
+    def test_retired_creation_points_to_public_registration_without_writing(self):
         repository = MagicMock()
         repository.get_role = AsyncMock(return_value="admin")
         with patch.object(profile_routes, "ProfileRepository", return_value=repository):
@@ -217,7 +217,8 @@ class ParentProfileApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 410)
         detail = response.json()["detail"]
         self.assertEqual(detail["code"], "PROFILE_CREATION_RETIRED")
-        self.assertIn("POST /profiles/admin/parents", detail["message"])
+        self.assertNotIn("/profiles/admin/parents", detail["message"])
+        self.assertIn("sign-up", detail["message"])
         self.assertEqual([call[0] for call in repository.mock_calls], ["get_role"])
 
     def test_retired_creation_requires_authentication(self):

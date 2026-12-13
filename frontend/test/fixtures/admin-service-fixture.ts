@@ -301,9 +301,6 @@ export function createAdminServiceFixture() {
       getById: vi
         .fn<AdminServices["parents"]["getById"]>()
         .mockRejectedValue(unavailable()),
-      create: vi
-        .fn<AdminServices["parents"]["create"]>()
-        .mockRejectedValue(unavailable()),
       update: vi
         .fn<AdminServices["parents"]["update"]>()
         .mockRejectedValue(unavailable()),

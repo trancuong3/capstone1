@@ -310,7 +310,6 @@
     "eyebrow": "ניהול חשבונות",
     "listTitle": "רשימת הורים",
     "description": "ניהול פרופילי הורים ופרופילי ילדים מקושרים.",
-    "addParent": "הוסף הורה",
     "reload": "טען מחדש",
     "reloadData": "טען נתונים מחדש",
     "totalParents": "סך הכל הורים",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "This deactivates the parent account. Profile details, login account, child profiles, and learning history remain preserved.",
     "deactivateErrorFallback": "אנא בדק את ההגדרות ונסה שוב.",
     "notices": {
-      "created": "Parent account invitation sent. The account needs to complete email verification.",
       "updated": "פרופיל ההורה עודכן.",
       "deleted": "Parent account deactivated. Related data remains preserved."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "מזהה הורה"
     },
     "modal": {
-      "createTitle": "הוסף הורה",
       "editTitle": "ערוך פרופיל הורה",
       "loading": "טוען פרטי חשבון…",
       "errorPreservedHint": "המידע שהוזן נשמר. אנא בדוק אם יש שגיאות ונסה שוב.",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "פרטי קשר לקריאה בלבד",
       "readOnlyContactNote": "Authentication service has not confirmed contact info. Display name can still be edited.",
       "contactSyncNote": "Email and phone are synced via the authentication system. Clearing these two fields is currently not supported.",
-      "createSubmit": "צור הורה",
       "editSubmit": "שמירת שינויים",
       "noChangesError": "אין שינויים לשמירה.",
       "validation": {
         "displayNameRequired": "אנא הזן שם תצוגה.",
         "displayNameMax": "שם התצוגה אינו יכול לעלות על 120 תווים.",
-        "emailRequired": "כתובת אימייל היא שדה חובה.",
         "emailInvalid": "פורמט אימייל שגוי.",
         "emailCannotClear": "Clearing email is not supported. Keep the current value or enter a new email.",
         "phoneInvalid": "פורמט מספר הטלפון אינו תקין.",

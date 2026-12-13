@@ -310,7 +310,6 @@
     "eyebrow": "账户管理",
     "listTitle": "家长列表",
     "description": "管理家长资料及关联的儿童档案。",
-    "addParent": "添加家长",
     "reload": "重新加载",
     "reloadData": "重新加载数据",
     "totalParents": "家长总数",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "This deactivates the parent account. Profile details, login account, child profiles, and learning history remain preserved.",
     "deactivateErrorFallback": "请检查配置并重试。",
     "notices": {
-      "created": "Parent account invitation sent. The account needs to complete email verification.",
       "updated": "已更新家长档案。",
       "deleted": "Parent account deactivated. Related data remains preserved."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "家长 ID"
     },
     "modal": {
-      "createTitle": "添加家长",
       "editTitle": "编辑家长档案",
       "loading": "正在加载账户信息…",
       "errorPreservedHint": "已输入的信息已保留。请检查错误并重试。",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "联系信息为只读",
       "readOnlyContactNote": "Authentication service has not confirmed contact info. Display name can still be edited.",
       "contactSyncNote": "Email and phone are synced via the authentication system. Clearing these two fields is currently not supported.",
-      "createSubmit": "创建家长",
       "editSubmit": "保存更改",
       "noChangesError": "没有需要保存的更改。",
       "validation": {
         "displayNameRequired": "请输入显示名称。",
         "displayNameMax": "显示名称不能超过 120 个字符。",
-        "emailRequired": "电子邮件为必填项。",
         "emailInvalid": "邮箱格式不正确。",
         "emailCannotClear": "Clearing email is not supported. Keep the current value or enter a new email.",
         "phoneInvalid": "电话号码格式不正确。",

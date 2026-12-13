@@ -1528,23 +1528,14 @@ test.describe("Tier 4: End-to-End Real-World Application Workflows (14 Scenarios
         createTier34ApiHandler(sharedState, { roleOverride: "parent" }),
       );
 
-      // 1. Admin creates parent & updates profile
+      // 1. An admin can manage an existing registered parent.
       await admin.page.goto("/admin/parents", {
         waitUntil: "load",
       });
       await expect(admin.page.getByText("Phụ huynh Kiểm thử")).toBeVisible();
-      const createDialog = admin.page.getByRole("dialog");
-      await expect(async () => {
-        await admin.page.getByRole("button", { name: "Thêm Parent" }).click();
-        await expect(createDialog).toBeVisible({ timeout: 2_000 });
-      }).toPass({ timeout: 15_000 });
-      await fillHydrated(
-        createDialog.getByLabel("Tên hiển thị"),
-        "Phạm Hải Yến",
-      );
-      await fillHydrated(createDialog.getByLabel("Email"), "yen@viread.local");
-      await createDialog.getByRole("button", { name: "Tạo Parent" }).click();
-      await expect(admin.page.getByText("Phạm Hải Yến")).toBeVisible();
+      await expect(
+        admin.page.getByRole("button", { name: "Thêm Parent" }),
+      ).toHaveCount(0);
 
       await admin.page.goto(`/admin/parents/${OPAQUE_PARENT_ID}`, {
         waitUntil: "domcontentloaded",

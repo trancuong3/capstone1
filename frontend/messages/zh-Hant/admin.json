@@ -310,7 +310,6 @@
     "eyebrow": "帳號管理",
     "listTitle": "家長列表",
     "description": "管理家長檔案及關聯的兒童檔案。",
-    "addParent": "新增家長",
     "reload": "重新載入",
     "reloadData": "重新載入資料",
     "totalParents": "家長總數",
@@ -349,7 +348,6 @@
     "deactivateSoftDeleteNote": "This deactivates the parent account. Profile details, login account, child profiles, and learning history remain preserved.",
     "deactivateErrorFallback": "請檢查設定後再試一次。",
     "notices": {
-      "created": "Parent account invitation sent. The account needs to complete email verification.",
       "updated": "已更新家長檔案。",
       "deleted": "Parent account deactivated. Related data remains preserved."
     },
@@ -382,7 +380,6 @@
       "parentIdLabel": "家長 ID"
     },
     "modal": {
-      "createTitle": "新增家長",
       "editTitle": "編輯家長檔案",
       "loading": "正在載入帳號資訊…",
       "errorPreservedHint": "已保留輸入的資訊。請檢查錯誤後重試。",
@@ -392,13 +389,11 @@
       "readOnlyContactTitle": "唯讀聯絡資訊",
       "readOnlyContactNote": "Authentication service has not confirmed contact info. Display name can still be edited.",
       "contactSyncNote": "Email and phone are synced via the authentication system. Clearing these two fields is currently not supported.",
-      "createSubmit": "建立家長",
       "editSubmit": "儲存變更",
       "noChangesError": "沒有變更需要儲存。",
       "validation": {
         "displayNameRequired": "請輸入顯示名稱。",
         "displayNameMax": "顯示名稱不得超過 120 個字元。",
-        "emailRequired": "電子郵件為必填欄位。",
         "emailInvalid": "電子郵件格式不正確。",
         "emailCannotClear": "Clearing email is not supported. Keep the current value or enter a new email.",
         "phoneInvalid": "電話號碼格式不正確。",

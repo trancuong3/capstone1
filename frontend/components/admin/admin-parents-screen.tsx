@@ -3,7 +3,6 @@
 import {
   ChevronRight,
   Pencil,
-  Plus,
   RefreshCw,
   Search,
   UserX,
@@ -30,7 +29,6 @@ import {
 import {
   AdminParentFormModal,
   type AdminParentFormValues,
-  type AdminParentFormSubmission,
   getAdminParentMutationErrorMessage,
 } from "@/components/admin/admin-parent-form-modal";
 import { Button, ButtonLink } from "@/components/common/button";
@@ -40,6 +38,7 @@ import { PaginationBar } from "@/components/common/pagination-bar";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAdminServices } from "@/hooks/use-admin-services";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
+import type { AdminParentUpdateInput } from "@/lib/api/admin-parent-service";
 import { isServiceError } from "@/lib/api/service-error";
 import type { AdminParentProfileItemDTO } from "@/types/admin";
 
@@ -51,7 +50,7 @@ type ParentForm = AdminParentFormValues;
 
 const emptyForm: ParentForm = { display_name: "", email: "", phone: "" };
 
-/** Danh bạ quản trị phụ huynh với tìm kiếm, phân trang và thao tác tạo/khóa hồ sơ qua service. */
+/** Danh bạ quản trị phụ huynh với tìm kiếm, phân trang và thao tác sửa/khóa hồ sơ qua service. */
 export function AdminParentsScreen() {
   const { parents } = useAdminServices();
   const t = useTranslations("admin");
@@ -66,7 +65,6 @@ export function AdminParentsScreen() {
   const [error, setError] = useState<LoadError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [formMode, setFormMode] = useState<"create" | "edit" | null>(null);
   const [formParentId, setFormParentId] = useState<string | null>(null);
   const [form, setForm] = useState<ParentForm>(emptyForm);
   const [formLoading, setFormLoading] = useState(false);
@@ -130,21 +128,14 @@ export function AdminParentsScreen() {
   function closeParentForm() {
     editRequestIdRef.current += 1;
     editLoadingRef.current = false;
-    setFormMode(null);
     setFormLoading(false);
     setFormParentId(null);
     setForm(emptyForm);
     setFormContactInfoEditable(false);
   }
 
-  function openCreate() {
-    closeParentForm();
-    setFormContactInfoEditable(true);
-    setFormMode("create");
-  }
-
   async function openEdit(parentId: string) {
-    if (editLoadingRef.current || formMode !== null) return;
+    if (editLoadingRef.current || formParentId !== null) return;
     const requestId = ++editRequestIdRef.current;
     editLoadingRef.current = true;
     setActionError(null);
@@ -152,7 +143,6 @@ export function AdminParentsScreen() {
     setForm(emptyForm);
     setFormContactInfoEditable(false);
     setFormLoading(true);
-    setFormMode("edit");
 
     try {
       const detail = await parents.getById(parentId);
@@ -167,7 +157,6 @@ export function AdminParentsScreen() {
     } catch (cause) {
       if (requestId !== editRequestIdRef.current) return;
       setActionError(getAdminParentMutationErrorMessage(cause, t));
-      setFormMode(null);
       setFormParentId(null);
     } finally {
       if (requestId === editRequestIdRef.current) {
@@ -178,16 +167,10 @@ export function AdminParentsScreen() {
   }
 
   async function submitParentForm(
-    submission: AdminParentFormSubmission,
+    input: AdminParentUpdateInput,
   ): Promise<void> {
-    if (submission.mode === "create") {
-      await parents.create(submission.input);
-      setNotice(t("parents.notices.created"));
-      return;
-    }
-
     if (!formParentId) throw new Error("Parent id is unavailable.");
-    await parents.update(formParentId, submission.input);
+    await parents.update(formParentId, input);
     setNotice(t("parents.notices.updated"));
   }
 
@@ -225,21 +208,15 @@ export function AdminParentsScreen() {
         title={t("parents.listTitle")}
         description={t("parents.description")}
         actions={
-          <>
-            <Button fullWidth={false} onClick={openCreate} size="admin">
-              <Plus aria-hidden className="size-4" />
-              {t("parents.addParent")}
-            </Button>
-            <Button
-              fullWidth={false}
-              onClick={() => void load()}
-              size="admin"
-              variant="outline"
-            >
-              <RefreshCw aria-hidden className="size-4" />
-              {t("parents.reload")}
-            </Button>
-          </>
+          <Button
+            fullWidth={false}
+            onClick={() => void load()}
+            size="admin"
+            variant="outline"
+          >
+            <RefreshCw aria-hidden className="size-4" />
+            {t("parents.reload")}
+          </Button>
         }
       />
 
@@ -465,7 +442,7 @@ export function AdminParentsScreen() {
                     </ButtonLink>
                     <Button
                       className="w-full whitespace-nowrap px-2.5"
-                      disabled={formLoading || formMode !== null}
+                      disabled={formLoading || formParentId !== null}
                       onClick={() => void openEdit(parent.id)}
                       size="admin"
                       variant="outline"
@@ -507,15 +484,10 @@ export function AdminParentsScreen() {
         </>
       )}
 
-      {formMode ? (
+      {formParentId ? (
         <AdminParentFormModal
           isOpen
-          key={
-            formMode === "edit" && !formLoading
-              ? (formParentId ?? "edit")
-              : formMode
-          }
-          mode={formMode}
+          key={formLoading ? "loading" : formParentId}
           isLoading={formLoading}
           initialValues={form}
           contactInfoEditable={formContactInfoEditable}
