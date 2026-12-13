@@ -102,20 +102,32 @@ test.describe("[harness] Vercel production smoke & invariants", () => {
     await page.goto("/login");
     const illustration = page.locator('main img[src*="reading-studio"]');
     await expect(illustration).toHaveCount(1);
-    await expect(illustration).toBeHidden();
     await expect(
       page.getByRole("heading", { name: "Đăng nhập" }),
     ).toBeVisible();
-    expect(illustrationRequests).toHaveLength(0);
+    for (const width of [390, 1023]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(illustration).toBeHidden();
+      await expect
+        .poll(() =>
+          illustration.evaluate((image: HTMLImageElement) => image.currentSrc),
+        )
+        .toMatch(/^data:image\//);
+      expect(illustrationRequests).toHaveLength(0);
+    }
 
-    await page.setViewportSize({ width: 1440, height: 1000 });
-    await expect(illustration).toBeVisible();
-    await expect
-      .poll(() =>
-        illustration.evaluate((image: HTMLImageElement) => image.naturalWidth),
-      )
-      .toBeGreaterThan(0);
-    expect(illustrationRequests).toHaveLength(1);
+    for (const width of [1024, 1440]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await expect(illustration).toBeVisible();
+      await expect
+        .poll(() =>
+          illustration.evaluate(
+            (image: HTMLImageElement) => image.naturalWidth,
+          ),
+        )
+        .toBeGreaterThan(1);
+      expect(illustrationRequests).toHaveLength(1);
+    }
   });
 
   test("/login and /register render cleanly with zero console errors, zero real Supabase traffic, and zero overflow on desktop & mobile", async ({

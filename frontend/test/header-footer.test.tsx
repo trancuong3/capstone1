@@ -52,10 +52,6 @@ describe("shared header and footer", () => {
       </AuthShell>,
     );
     const main = screen.getByRole("main");
-    // The illustration is hidden on phones and must not start an eager download.
-    const illustration = main.querySelector('img[alt=""]');
-    expect(illustration).toHaveAttribute("loading", "lazy");
-    expect(illustration).toHaveAttribute("fetchpriority", "high");
     expect(main.parentElement?.firstElementChild).toBe(
       screen.getByRole("banner"),
     );
@@ -69,6 +65,23 @@ describe("shared header and footer", () => {
     expect(
       screen.getByRole("link", { name: "ViRead - đăng nhập" }),
     ).toHaveAttribute("href", "/login");
+  });
+
+  it("loads the desktop illustration eagerly and uses an inline image below lg", () => {
+    render(<AuthLoadingState />);
+    const main = screen.getByRole("main");
+    const picture = main.querySelector("picture");
+    expect(picture).toBeInTheDocument();
+    expect(within(main).queryByRole("img")).not.toBeInTheDocument();
+    const source = picture?.querySelector("source");
+    expect(source).toHaveAttribute("media", "(width < 64rem)");
+    expect(source).toHaveAttribute(
+      "srcset",
+      expect.stringMatching(/^data:image\//),
+    );
+    const illustration = picture?.querySelector('img[alt=""]');
+    expect(illustration).toHaveAttribute("loading", "eager");
+    expect(illustration).toHaveAttribute("fetchpriority", "high");
   });
 
   it("retains one public footer while auth content loads", () => {
