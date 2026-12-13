@@ -1318,6 +1318,62 @@ html:lang(bn) {
     page-break-inside: avoid;
     box-shadow: none !important;
   }
+
+  /* Let long passages flow across sheets instead of moving the entire report. */
+  body:has([data-print-report="session"])
+    [data-testid="viread-assistant-launcher-wrap"],
+  body:has([data-print-report="session"])
+    [data-testid="viread-assistant-panel"],
+  [data-print-report="session"] > header a,
+  [data-print-report="session"] button,
+  [data-print-report="session"] details:not([open]):not(:has(> dl)) {
+    display: none !important;
+  }
+
+  main:has([data-print-report="session"]) {
+    padding: 0;
+  }
+
+  [data-print-report="session"],
+  [data-print-report="session"] section,
+  [data-print-report="session"] article {
+    display: block;
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  [data-print-report="session"] > * + * {
+    margin-top: 8px;
+  }
+
+  [data-print-report="session"] details:has(> dl),
+  [data-print-report="session"] header {
+    break-inside: avoid;
+  }
+
+  [data-print-report="session"] .viread-learning-content {
+    max-width: none;
+    font-size: 12pt;
+    line-height: 1.55;
+  }
+
+  [data-print-report="session"] [data-reading-state] {
+    margin-inline-end: 3px;
+    padding: 1px 3px;
+    border-bottom-width: 2px;
+  }
+
+  [data-print-report="session"] summary {
+    list-style: none;
+    min-height: 0;
+    padding-block: 4px;
+    font-size: 11pt;
+  }
+
+  /* Include word counts without opening a collapsed transcript for printing. */
+  [data-print-report="session"] details:has(> dl)::details-content {
+    content-visibility: visible;
+  }
 }
 
 @keyframes avatar-menu-in {

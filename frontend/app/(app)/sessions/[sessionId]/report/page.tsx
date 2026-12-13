@@ -383,6 +383,7 @@ function ReadingReportContent({
           ? "mx-auto flex w-full max-w-[1120px] flex-col gap-4 pb-2"
           : "mx-auto flex w-full max-w-[1120px] flex-col gap-3.5 pb-4"
       }
+      data-print-report="session"
       data-testid="standalone-session-report"
     >
       {reportHeading}
