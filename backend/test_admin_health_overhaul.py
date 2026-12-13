@@ -24,6 +24,7 @@ from app.api.deps import get_current_parent_id, get_db
 from app.api.routes.system import (
     AdminSystemRepository,
     AdminSystemService,
+    _resolve_merged_worker_telemetry,
     _remote_ocr_health_timeout_seconds,
     router as system_router,
 )
@@ -68,6 +69,20 @@ def _default_audio_cache(entry_count: int = 1904, quota_exhausted: bool = False)
 
 
 class CanonicalSchemaAndOperationalStateTests(unittest.TestCase):
+    def test_newer_persisted_outbox_success_supersedes_only_older_process_error(self):
+        now = datetime.now(timezone.utc)
+        key = "viread_ocr_outbox"
+        self.addCleanup(worker_telemetry.clear_worker_telemetry)
+        worker_telemetry.record_worker_error(key, TimeoutError(), at=now)
+        for seconds, expected in ((2, None), (-2, "TimeoutError")):
+            with self.subTest(seconds=seconds):
+                _, _, error, _ = _resolve_merged_worker_telemetry(
+                    in_mem=worker_telemetry.get_worker_telemetry(key),
+                    persisted={"last_success_at": now + timedelta(seconds=seconds)},
+                    metric={},
+                )
+                self.assertEqual(error, expected)
+
     def test_canonical_10_operational_states_and_14_detail_statuses_enforced(self) -> None:
         now = datetime.now(timezone.utc)
         for op_state in (

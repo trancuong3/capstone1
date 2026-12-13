@@ -493,10 +493,18 @@ _NON_OCR_WORKER_QUEUE_BRANCHES: tuple[tuple[str, str], ...] = (
         """
         SELECT
             'viread_ocr_outbox'::text AS worker_key,
-            COALESCE(COUNT(*) FILTER (WHERE status IN ('PENDING','RETRY','PROCESSING')), 0)::int AS queue_depth,
-            MIN(created_at) FILTER (WHERE status IN ('PENDING','RETRY','PROCESSING'))::timestamptz AS oldest_pending,
+            COUNT(*) FILTER (WHERE eligible_at <= now())::int AS queue_depth,
+            MIN(eligible_at) FILTER (WHERE eligible_at <= now())::timestamptz AS oldest_pending,
             MAX(updated_at) FILTER (WHERE status = 'DONE')::timestamptz AS last_success
-        FROM public.viread_ocr_outbox
+        FROM (
+            SELECT status, updated_at,
+                CASE
+                    WHEN status IN ('PENDING','RETRY') THEN available_at
+                    -- Mirror _claim_one: a renewed processing lease is still active for 10 minutes.
+                    WHEN status = 'PROCESSING' THEN COALESCE(locked_at + interval '10 minutes', updated_at)
+                END AS eligible_at
+            FROM public.viread_ocr_outbox
+        ) AS outbox
         """,
     ),
     (
@@ -590,6 +598,7 @@ def _sqlite_portable_sql(sql: str) -> str:
         .replace("::text", "")
         .replace("::int", "")
         .replace("::timestamptz", "")
+        .replace("locked_at + interval '10 minutes'", "datetime(locked_at, '+10 minutes')")
         .replace("now()", "CURRENT_TIMESTAMP")
     )
 

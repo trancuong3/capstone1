@@ -187,6 +187,7 @@ def _resolve_merged_worker_telemetry(
     metric: dict[str, object],
 ) -> tuple[datetime | None, datetime | None, str | None, HealthExecutionMode | None]:
     in_mem_succ = _parse_utc_datetime(in_mem.get("last_success_at"))
+    in_mem_err_at = _parse_utc_datetime(in_mem.get("last_error_at"))
     in_mem_err_raw = in_mem.get("last_error")
     in_mem_err = str(in_mem_err_raw).strip() if isinstance(in_mem_err_raw, str) and in_mem_err_raw.strip() else None
 
@@ -206,7 +207,9 @@ def _resolve_merged_worker_telemetry(
     combined_last_success = max(all_candidates) if all_candidates else None
 
     active_error: str | None = None
-    if in_mem_err:
+    if in_mem_err and not (
+        hb_last_success and in_mem_err_at and hb_last_success > in_mem_err_at
+    ):
         active_error = in_mem_err
     elif pers_err:
         if hb_last_success is not None and pers_err_at is not None and hb_last_success > pers_err_at:
@@ -2513,8 +2516,15 @@ class AdminSystemService:
             if last_err:
                 w_status: Literal["HEALTHY", "DEGRADED", "UNAVAILABLE"] = "UNAVAILABLE"
                 w_detail: HealthDetailStatus = "failed"
-                w_msg = f"Worker gặp lỗi gần nhất: {last_err}."
-                action_hint = "Kiểm tra nhật ký Render và endpoint /internal/cron/dispatch để xử lý lỗi."
+                if last_err in {"TimeoutError", "TimeoutException"}:
+                    w_msg = "Lần xử lý gần nhất đã vượt quá thời gian chờ."
+                else:
+                    w_msg = "Lần xử lý gần nhất gặp lỗi."
+                action_hint = (
+                    "Kiểm tra kết nối và dung lượng Google Drive, sau đó kiểm tra lại hàng đợi đồng bộ."
+                    if worker_key == "viread_ocr_outbox"
+                    else "Kiểm tra nhật ký Render và lịch chạy /internal/cron/dispatch để xử lý lỗi."
+                )
             elif oldest_age is not None and oldest_age > stale_limit:
                 w_status = "DEGRADED"
                 w_detail = "scheduled" if hb_fresh else "unknown"

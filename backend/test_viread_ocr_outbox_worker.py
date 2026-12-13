@@ -20,6 +20,30 @@ from app.jobs import viread_ocr_outbox_worker as outbox_worker
 
 
 class VireadOcrOutboxWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scheduled_shutdown_during_done_does_not_requeue_completed_upload(self):
+        entered, resume, committed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def finish(*args, **kwargs):
+            entered.set()
+            await resume.wait()
+            committed.set()
+            return True
+
+        with (
+            patch.object(outbox_worker, "_claim_one", return_value={"id": uuid4(), "attempts": 2}),
+            patch.object(outbox_worker, "_process_with_lease"),
+            patch.object(outbox_worker, "_finish", side_effect=finish),
+            patch.object(outbox_worker, "_release_claim_on_cancel") as release,
+        ):
+            task = asyncio.create_task(outbox_worker.run_once(persist_heartbeat=False))
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            task.cancel()
+            resume.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            release.assert_not_awaited()
+            await asyncio.wait_for(committed.wait(), timeout=1)
+
     async def test_worker_processes_event_once_and_stops_cleanly(self):
         stop = asyncio.Event()
         event_id = uuid4()

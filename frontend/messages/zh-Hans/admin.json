@@ -182,6 +182,8 @@
     "lastSuccessLabel": "最近成功",
     "notRecorded": "未记录",
     "lastErrorLabel": "最近错误",
+    "workerTimeout": "上次执行超时。",
+    "workerFailure": "上次执行失败，请查看任务日志。",
     "secondsUnit": "{seconds} 秒",
     "minutesUnit": "{minutes} 分钟",
     "minutesSecondsUnit": "{minutes} 分 {seconds} 秒",

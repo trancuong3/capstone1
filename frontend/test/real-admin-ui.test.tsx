@@ -1190,8 +1190,9 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     expect(screen.getByText("7 tác vụ")).toBeInTheDocument();
     expect(screen.getByText("1 giờ 2 phút")).toBeInTheDocument();
     expect(
-      screen.getByText("Đã ghi nhận sự cố kết nối gần đây."),
-    ).toBeInTheDocument();
+      screen.queryByText("Đã ghi nhận sự cố kết nối gần đây."),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Worker gặp lỗi tạm thời.")).toBeInTheDocument();
     expect(screen.queryByText("WORKER_TIMEOUT")).not.toBeInTheDocument();
     expect(screen.getByText("Chưa ghi nhận")).toBeInTheDocument();
     expect(
@@ -1204,6 +1205,89 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
       await screen.findByTestId("admin-client-device-capabilities"),
     ).toBeInTheDocument();
     expect(screen.getByText("Năng lực thiết bị hiện tại")).toBeInTheDocument();
+  });
+  it("keeps affected services in the health summary across filters until a successful recheck", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        overall_status: "DEGRADED",
+        checked_at: timestamp,
+        services: [
+          {
+            id: "database",
+            label: "Database",
+            status: "HEALTHY",
+            checked_at: timestamp,
+            safe_message: "Database đã phản hồi truy vấn đọc.",
+          },
+          {
+            id: "book_quality",
+            label: "Book quality worker",
+            status: "DEGRADED",
+            checked_at: timestamp,
+            safe_message: "Có tác vụ chờ xử lý quá 15 phút.",
+            last_error: "STALE_PENDING_JOBS",
+            action_hint: "Kiểm tra lịch xử lý tác vụ.",
+          },
+          {
+            id: "viread_ocr_outbox",
+            label: "OCR outbox worker",
+            status: "UNAVAILABLE",
+            operational_state: "Offline",
+            checked_at: timestamp,
+            safe_message: "Worker gặp lỗi gần nhất: TimeoutError.",
+            last_error: "TimeoutError",
+            queue_depth: 1,
+            oldest_pending_job_age_seconds: 105544,
+          },
+          {
+            id: "active_model_registry",
+            label: "Đồng bộ mô hình",
+            status: "HEALTHY",
+            operational_state: "Standby",
+            checked_at: timestamp,
+            safe_message: "Đồng bộ khi cần.",
+          },
+        ],
+      }),
+    );
+    render(
+      <AdminServicesProvider>
+        <AdminHealthScreen />
+      </AdminServicesProvider>,
+    );
+    const summary = await screen.findByRole("region", {
+      name: "Tổng quan tình trạng hệ thống",
+    });
+    await user.click(screen.getByTestId("health-filter-healthy"));
+    expect(summary).toHaveTextContent("2 cần chú ý");
+    expect(summary).toHaveTextContent("1 chờ kích hoạt");
+    expect(screen.queryByText("Có tác vụ chờ xử lý quá 15 phút.")).toBeNull();
+    const shortcut = within(summary).getByRole("button", {
+      name: /Cần chú ý.*Kiểm tra chất lượng sách.*Hàng đợi đồng bộ dữ liệu/,
+    });
+    expect(shortcut).not.toHaveTextContent("Đồng bộ mô hình");
+    await user.click(shortcut);
+    const filter = screen.getByTestId("health-filter-attention");
+    expect(filter).toHaveAttribute("aria-pressed", "true");
+    expect(filter).toHaveFocus();
+    expect(screen.getByText("Có tác vụ chờ xử lý quá 15 phút.")).toBeVisible();
+    expect(screen.getByText(/Kiểm tra lịch xử lý tác vụ/)).toBeVisible();
+    expect(
+      screen.getByText("Lần xử lý gần nhất đã vượt quá thời gian chờ."),
+    ).toBeVisible();
+    expect(screen.getByText("29 giờ 19 phút")).toBeVisible();
+    expect(
+      screen.queryByText(/sự cố kết nối|STALE_PENDING_JOBS|TimeoutError/),
+    ).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Cơ sở dữ liệu" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Kiểm tra lại" }));
+    await waitFor(() =>
+      expect(within(summary).queryByRole("button")).toBeNull(),
+    );
+    expect(summary).toHaveTextContent(
+      "Tất cả 1 dịch vụ đang hoạt động ổn định.",
+    );
   });
   it("health error is safe and recheck recovers", async () => {
     const user = userEvent.setup();
@@ -1556,6 +1640,21 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
     expect(
       screen.queryByRole("heading", { name: "Cơ sở dữ liệu" }),
     ).not.toBeInTheDocument();
+
+    const disclosure = within(
+      screen.getByTestId("health-group-local-only"),
+    ).getByRole("button");
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    await user.click(disclosure);
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("heading", { name: "Tiến trình huấn luyện cục bộ" }),
+    ).toBeNull();
+    await user.click(screen.getByTestId("health-filter-standby"));
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByRole("heading", { name: "Active model registry" }),
+    ).toBeVisible();
 
     // Reset filter to All and test OCR worker wakeup CTA.
     await user.click(screen.getByTestId("health-filter-all"));

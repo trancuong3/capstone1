@@ -271,6 +271,22 @@ class WorkerHeartbeatPersistenceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             engine.dispose()
 
+    async def test_delayed_cron_batch_cannot_clear_newer_outbox_failure(self):
+        engine, session_factory = _make_sqlite_session_factory(HEARTBEATS_DDL_SQLITE)
+        self.addCleanup(engine.dispose)
+        earlier = datetime.now(timezone.utc) - timedelta(seconds=30)
+        async with session_factory() as db:
+            await persist_worker_heartbeat(
+                db, "viread_ocr_outbox", execution_mode="on_demand",
+                ok=False, source="event", error_code="TimeoutError",
+            )
+            await persist_worker_heartbeats_batch(db, [
+                {"worker_id": "viread_ocr_outbox", "ok": True, "at": earlier},
+            ])
+            hb = (await read_persisted_worker_heartbeats(db))["viread_ocr_outbox"]
+        self.assertEqual(hb["last_source"], "event")
+        self.assertEqual(hb["last_error_code"], "TimeoutError")
+
     async def test_heartbeat_helpers_are_failsafe_when_table_missing(self) -> None:
         engine, session_factory = _make_sqlite_session_factory()  # No tables created
         try:
@@ -1281,8 +1297,88 @@ class OcrOutboxAndTrainingMaintenanceTests(unittest.IsolatedAsyncioTestCase):
         clear_worker_telemetry()
 
     async def asyncTearDown(self) -> None:
+        await cron_svc.shutdown_cron_post_ocr_drain_tasks(timeout_seconds=1.0)
         await viread_ocr_outbox_worker.shutdown_scheduled_outbox_tasks(timeout_seconds=1.0)
         clear_worker_telemetry()
+
+    async def test_slow_outbox_survives_cron_budget_without_duplicate_claim_or_early_success(self):
+        started, release, persisted = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        event = {"id": uuid4(), "attempts": 2}
+
+        async def upload(_event):
+            started.set()
+            await release.wait()
+
+        async def heartbeat(*args, **kwargs):
+            persisted.set()
+
+        with (
+            patch.object(cron_svc, "DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS", 0.3),
+            patch.object(cron_svc, "_persist_cron_heartbeat", side_effect=heartbeat) as save,
+            patch.object(viread_ocr_outbox_worker, "_claim_one", return_value=event) as claim,
+            patch.object(viread_ocr_outbox_worker, "_process_with_lease", side_effect=upload),
+            patch.object(viread_ocr_outbox_worker, "_finish", return_value=True) as finish,
+            patch.object(viread_ocr_outbox_worker, "_release_claim_on_cancel") as cancel,
+        ):
+            async def sweep():
+                return await cron_svc._sweep_viread_ocr_outbox(
+                    max_items=1, deadline=time.monotonic() + 2
+                )
+
+            self.assertIsNone(await asyncio.wait_for(sweep(), timeout=1.5))
+            self.assertTrue(started.is_set())
+            self.assertIsNone(await sweep())
+            claim.assert_awaited_once()
+            save.assert_not_awaited()
+            finish.assert_not_awaited()
+            self.assertIsNone(get_worker_telemetry("viread_ocr_outbox")["last_success_at"])
+            release.set()
+            await asyncio.wait_for(persisted.wait(), timeout=1.0)
+            finish.assert_awaited_once_with(event["id"], status="DONE", expected_attempts=2)
+            cancel.assert_not_awaited()
+            save.assert_awaited_once_with(
+                "viread_ocr_outbox", ok=True, items_processed=1, error_code=None,
+            )
+
+    async def test_shutdown_releases_deferred_claim_without_success_heartbeat(self):
+        event = {"id": uuid4(), "attempts": 1}
+        entered = asyncio.Event()
+
+        async def upload(_event):
+            entered.set()
+            await asyncio.Future()
+
+        with (
+            patch.object(cron_svc, "DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS", 0.3),
+            patch.object(cron_svc, "_persist_cron_heartbeat") as save,
+            patch.object(viread_ocr_outbox_worker, "_claim_one", return_value=event),
+            patch.object(viread_ocr_outbox_worker, "_process_with_lease", side_effect=upload),
+            patch.object(viread_ocr_outbox_worker, "_release_claim_on_cancel") as release,
+        ):
+            result = await cron_svc._sweep_viread_ocr_outbox(
+                max_items=1, deadline=time.monotonic() + 2,
+            )
+            self.assertIsNone(result)
+            self.assertTrue(entered.is_set())
+            await cron_svc.shutdown_cron_post_ocr_drain_tasks(timeout_seconds=1)
+            release.assert_awaited_once_with(event["id"], expected_attempts=1)
+            save.assert_not_awaited()
+
+    async def test_failed_outbox_upload_is_not_counted_or_cleared_by_idle_poll(self):
+        with (
+            patch.object(viread_ocr_outbox_worker, "_claim_one",
+                         side_effect=[{"id": uuid4(), "attempts": 1}, None]),
+            patch.object(viread_ocr_outbox_worker, "_process_with_lease",
+                         side_effect=TimeoutError("upload")),
+            patch.object(viread_ocr_outbox_worker, "_finish", return_value=True) as finish,
+            patch.object(viread_ocr_outbox_worker, "persist_worker_heartbeat_with_factory") as save,
+        ):
+            processed = await viread_ocr_outbox_worker._drain_scheduled_viread_ocr_outbox()
+            self.assertEqual(processed, 0)
+            self.assertEqual(finish.await_args.kwargs["status"], "RETRY")
+            self.assertFalse(save.await_args.kwargs["ok"])
+            self.assertEqual(save.await_args.kwargs["error_code"], "TimeoutError")
+            self.assertEqual(get_worker_telemetry("viread_ocr_outbox")["last_error"], "TimeoutError")
 
     async def test_viread_ocr_outbox_run_once_records_telemetry_and_heartbeats(self) -> None:
         engine, session_factory = _make_sqlite_session_factory(HEARTBEATS_DDL_SQLITE)
