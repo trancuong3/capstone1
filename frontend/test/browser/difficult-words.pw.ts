@@ -2,7 +2,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DifficultWordDTO } from "../../types/reports";
-import { ids, installApiFixture } from "./real-data-fixture";
+import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
 type MutableDifficultWord = {
   -readonly [K in keyof DifficultWordDTO]: DifficultWordDTO[K];
@@ -196,7 +196,7 @@ async function installDifficultWordsE2EFixture(
 
   const attemptsA: Record<string, unknown>[] = [];
   const corsHeaders = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers": "authorization,content-type,accept",
     "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
   };
@@ -552,6 +552,17 @@ async function installDifficultWordsE2EFixture(
           const destination = context.createMediaStreamDestination();
           oscillator.frequency.value = 260;
           gain.gain.value = mode === "synthetic-burst" ? 0 : 0.008;
+          // Vary the level like syllables until the manual stop. A constant
+          // tone is background hum, and trailing silence would stop the VAD.
+          let modulation: OscillatorNode | undefined;
+          if (mode === "synthetic") {
+            modulation = context.createOscillator();
+            modulation.frequency.value = 4;
+            const depth = context.createGain();
+            depth.gain.value = 0.0035;
+            modulation.connect(depth).connect(gain.gain);
+            modulation.start();
+          }
           oscillator.connect(gain);
           gain.connect(destination);
           oscillator.start();
@@ -573,6 +584,7 @@ async function installDifficultWordsE2EFixture(
             const origStop = track.stop.bind(track);
             track.stop = () => {
               try {
+                modulation?.stop();
                 oscillator.stop();
                 void context.close();
               } catch {
