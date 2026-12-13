@@ -163,6 +163,29 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(updated["reading_duration_ms"], 360000)
             self.assertFalse((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
 
+    async def test_incomplete_automatic_summary_is_repaired_from_saved_sessions(self):
+        now = datetime.now(timezone.utc)
+        async with self.fixture.sessions() as db:
+            db.add(ReadingSession(
+                ChildId=CHILD_A, BookId=BOOK, State="FINISHED", Mode="realtime",
+                StartedAt=now - timedelta(minutes=4), EndedAt=now - timedelta(minutes=1),
+            ))
+            await db.commit()
+        async with self.fixture.client(self.app, "token-parent-a") as parent:
+            original = (await parent.post(f"{self.path}/sync")).json()
+            for key in ("completed_sessions", "reading_duration_ms"):
+                with self.subTest(missing=key):
+                    async with self.fixture.sessions() as db:
+                        row = await db.get(ProgressReport, UUID(original["id"]))
+                        row.Summary = {k: v for k, v in row.Summary.items() if k != key}
+                        await db.commit()
+                    self.assertTrue((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
+                    repaired = (await parent.post(f"{self.path}/sync")).json()
+                    self.assertEqual(repaired["id"], original["id"])
+                    self.assertEqual(repaired["completed_sessions"], 1)
+                    self.assertEqual(repaired["reading_duration_ms"], 180000)
+                    self.assertFalse((await parent.get(f"{self.path}/periods")).json()["needs_sync"])
+
     async def test_online_reading_finished_offline_reuses_the_original_session(self):
         async with self.fixture.engine.begin() as conn:
             await conn.run_sync(OfflineSyncEvent.__table__.create, checkfirst=True)
