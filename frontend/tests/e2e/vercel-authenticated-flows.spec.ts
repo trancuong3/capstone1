@@ -708,8 +708,12 @@ test.describe("[harness] Authenticated concurrent assistant flow", () => {
       )
       .toBe(true);
 
-    await panel.locator("input").fill("Cách chọn sách lớp 2?");
-    await panel.locator('button[type="submit"]').click();
+    await panel
+      .getByRole("textbox", { name: "Nhập câu hỏi về ViRead", exact: true })
+      .fill("Cách chọn sách lớp 2?");
+    await panel
+      .getByRole("button", { name: "Gửi câu hỏi", exact: true })
+      .click();
 
     await expect(panel).toContainText("Cách chọn sách lớp 2?");
     await expect(panel).toContainText("Gợi ý nhanh cho ba mẹ");
