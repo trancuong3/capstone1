@@ -14,7 +14,7 @@
   <a href="docs/DEVELOPMENT.md">Cài đặt trên máy</a>
 </p>
 
-ViRead giúp **học sinh lớp 1–3** tập đọc thành tiếng cùng ba mẹ. Khi gặp một tiếng khó, bé có thể xin nghe mẫu, tập đánh vần rồi đọc lại cả câu. Sau buổi đọc, ba mẹ xem những từ con còn vướng để cùng ôn vào lần sau.
+ViRead giúp **học sinh từ lớp 1 đến lớp 5** tập đọc thành tiếng cùng ba mẹ. Khi gặp một tiếng khó, bé có thể xin nghe mẫu, tập đánh vần rồi đọc lại cả câu. Sau buổi đọc, ba mẹ xem những từ con còn vướng để cùng ôn vào lần sau.
 
 <p align="center">
   <a href="https://github.com/trancuong3/capstone1/releases/tag/v0.3.0-android-ui">
@@ -52,7 +52,7 @@ Bản demo web chạy trên **Vercel**. [ViRead Project Hub](https://trancuong3.
 ## Phát triển và đóng góp
 
 - [Cài đặt, cấu hình và chạy thử](docs/DEVELOPMENT.md) · [Quy trình đóng góp](CONTRIBUTING.md)
-- [Thiết kế hoạt động luyện đọc lớp 1–3](docs/reading/PEDAGOGY_AND_TUTOR_BEHAVIOR_SPEC.md) · [Hướng dẫn Hát vui](docs/karaoke-auto-import/KARAOKE_USER_GUIDE.md)
+- [Phương pháp hướng dẫn đánh vần và đọc thành tiếng](docs/reading/PEDAGOGY_AND_TUTOR_BEHAVIOR_SPEC.md) · [Hướng dẫn Hát vui](docs/karaoke-auto-import/KARAOKE_USER_GUIDE.md)
 - [Cấu hình OCR](docs/admin-ocr-local-deployment.md) · [Ngôn ngữ giao diện](docs/features/internationalization/SUPPORTED_LANGUAGES.md) · [Phát hành Android](docs/android/RELEASE_SIGNING.md)
 
 <details>
