@@ -356,6 +356,14 @@
     "listenAction": "האזנה לדוגמה",
     "continueReading": "המשך"
   },
+  "reviewTransition": {
+    "title": "זמן לחידון!",
+    "hint": "אפשר לומר את התשובה בקול או להקיש עליה.",
+    "reading": "קריאה",
+    "practice": "תרגול מילים",
+    "corrected": "{count, plural, one {מילה אחת נקראה נכון בניסיון חוזר} other {# מילים נקראו נכון בניסיון חוזר}}",
+    "questions": "שאלות"
+  },
   "comprehension": {
     "insufficientSource": "אין עדיין מספיק טקסט שנקרא כדי להכין שאלה. כדאי לנסות שוב לאחר סנכרון התוכן.",
     "heading": "בואו נענה יחד",

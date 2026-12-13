@@ -182,6 +182,73 @@ test("A decoded synthetic retry self-corrects separately from first-pass assessm
   ).toBe(0);
 });
 
+test("A confirmed retry hands off to the first question without reopening the mic or losing the book", async ({
+  page,
+}, testInfo) => {
+  const fixture = await installReadingExperience(page, { restored: true });
+  const generation = Promise.withResolvers<void>();
+  const question = Promise.withResolvers<void>();
+  await page.route("**/tutor/sessions/*/questions/generate", async (route) => {
+    if (route.request().method() === "POST") await generation.promise;
+    await route.fallback();
+  });
+  await page.route("**/tutor/sessions/*/questions/next", async (route) => {
+    if (route.request().method() === "GET") await question.promise;
+    await route.fallback();
+  });
+
+  const review = page.getByTestId("reading-review-transition");
+  try {
+    await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
+    await expect(review.getByRole("status")).toContainText("tạo câu hỏi", {
+      timeout: 25_000,
+    });
+    await expect(review).toContainText("Đọc lại đúng 1 từ");
+    await expect(page.getByTestId("reading-companion-bubble")).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __readingProbe: { activeTracks: number } })
+            .__readingProbe.activeTracks,
+      ),
+    ).toBe(0);
+    await expect(review).toBeInViewport({ ratio: 0.99 });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(page.viewportSize()!.width);
+    await review
+      .locator("img")
+      .evaluate((img: HTMLImageElement) => img.decode());
+    await page.screenshot({
+      path: testInfo.outputPath("reading-review-transition.png"),
+      animations: "disabled",
+    });
+    const viewport = page.viewportSize()!;
+    if (viewport.width === 390) {
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.setViewportSize({ width: 568, height: 320 });
+      await expect(review).toBeInViewport({ ratio: 0.99 });
+      expect(
+        await review.evaluate(
+          (el) => el.getAnimations({ subtree: true }).length,
+        ),
+      ).toBe(0);
+      await page.setViewportSize(viewport);
+    }
+    generation.resolve();
+    await expect(review.getByRole("status")).toContainText("Đang tải câu hỏi");
+    await expect(review).toContainText("Đọc lại đúng 1 từ");
+  } finally {
+    generation.resolve();
+    question.resolve();
+  }
+  await completeReadingReview(page);
+  await expect(review).toHaveCount(0);
+  await expect(page.getByText("67%", { exact: true })).toBeVisible();
+  expect(fixture.events).toHaveLength(1);
+  expect(fixture.unexpected).toEqual([]);
+});
+
 test("The third incorrect retry stays unresolved and stops without a fourth attempt", async ({
   page,
 }, testInfo) => {

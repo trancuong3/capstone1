@@ -200,6 +200,9 @@ export function ReadingLayout({
   const showCompanionBubble =
     !retryMode &&
     !suppressSecondaryBanners &&
+    !isPlayingSample &&
+    !isReadingWord &&
+    !(isCompanionSpeaking && companionBubble?.mood === "celebrating") &&
     Boolean(companionBubble) &&
     !sentenceReinforcementPanel;
   const hasStatusBanner =

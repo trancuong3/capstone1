@@ -50,6 +50,7 @@ import {
 } from "@/lib/reading/post-finish-questions";
 import { ReadingLayout } from "@/components/reading/reading-layout";
 import { ReadingReady } from "@/components/reading/reading-ready";
+import { ReadingReviewTransition } from "@/components/reading/reading-review-transition";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
@@ -267,6 +268,7 @@ type ReadingDynamicPanelKey = "question" | "complete" | "phonics" | "picker";
 
 interface ReadingDynamicFallbackContextValue {
   readonly booksHref: string;
+  readonly questionLoading?: ReactNode;
   readonly onClosePhonics: () => void;
   readonly onClosePicker: () => void;
   readonly consumeRetryOnRemount: (panel: ReadingDynamicPanelKey) => boolean;
@@ -342,6 +344,8 @@ function ReadingSubpanelFallback({
   }, [ctx, hasError, panel, retry]);
 
   if (!hasError) {
+    if (panel === "question" && ctx?.questionLoading)
+      return ctx.questionLoading;
     return <ReadingSubpanelSkeleton />;
   }
 
@@ -4940,6 +4944,24 @@ function ReadingSessionScreen({
                   );
                 }
 
+                // A final may arrive while the microphone drains. Keep its score,
+                // but never let feedback from that turn replace the teacher's cue.
+                if (
+                  !isCurrent() ||
+                  !isListeningActiveRef.current ||
+                  echoGuard.isPlaying()
+                ) {
+                  return (scored.rejectedSegmentCount ?? 0) === rejectedBefore;
+                }
+
+                // Once reading moves on, retire praise for the preceding word.
+                // A new correction in this same result can still earn its own cue.
+                if (scored.currentWordId !== prevSnapshot.currentWordId) {
+                  setCompanionBubble((previous) =>
+                    previous?.mood === "celebrating" ? null : previous,
+                  );
+                }
+
                 // Visual companion celebration for quick self-correction or phonics spelling
                 if (
                   (scored.selfCorrectedSlipWordIds?.size ?? 0) > slipBeforeSize
@@ -4950,7 +4972,12 @@ function ReadingSessionScreen({
                   const slipWord =
                     capturePage?.words.find((w) => w.word_id === slipId)
                       ?.text ?? "";
-                  if (slipWord && slipId) {
+                  if (
+                    slipWord &&
+                    slipId &&
+                    !helpedWordIdsRef.current.has(slipId) &&
+                    !selfCorrectedPraiseNotedRef.current.has(slipId)
+                  ) {
                     selfCorrectedPraiseNotedRef.current.add(slipId);
                     setCompanionBubble({
                       mood: "celebrating",
@@ -5874,6 +5901,9 @@ function ReadingSessionScreen({
     assistantAudioResumeRequestedRef.current ||=
       wasListening || resumeForPractice;
     assistantAudioPendingRef.current = true;
+    // End the child's feedback turn before releasing the mic. The new cue
+    // can install its own teaching/comfort bubble once playback starts.
+    setCompanionBubble(null);
     assistantTurnSpokenRef.current = [];
     listeningGenerationRef.current += 1;
     const generation = ++assistantAudioGenerationRef.current;
@@ -6956,6 +6986,7 @@ function ReadingSessionScreen({
       return;
     }
     lastPageAutoCompleteStartedRef.current = true;
+    setCompanionBubble(null);
     try {
       if (automationRef.current.assist) {
         const praise = promptSelectorRef.current.next("pageFluentPraise");
@@ -9621,6 +9652,7 @@ function ReadingSessionScreen({
     if (finishStartedRef.current) return;
 
     prepareFinishStartedRef.current = true;
+    setCompanionBubble(null);
     // Cancel the initial reading countdown before finalizing; its expiry must
     // never restart the original microphone while retry mode owns capture.
     setCountdown(null);
@@ -10007,49 +10039,36 @@ function ReadingSessionScreen({
     );
   }
 
-  if (uiState === "finishing" || uiState === "preparing-questions") {
-    return (
-      <section
-        aria-busy="true"
-        className="mx-auto flex min-h-dvh w-full max-w-[720px] flex-col justify-center p-4"
-      >
-        <StatusMessage>
-          {uiState === "finishing"
-            ? t("session.finishing")
-            : tCommon("aiProgress.generatingQuestion")}
-        </StatusMessage>
-      </section>
+  if (
+    uiState === "finishing" ||
+    uiState === "preparing-questions" ||
+    uiState === "question-empty" ||
+    uiState === "question-error" ||
+    uiState === "question"
+  ) {
+    const transition = (
+      <ReadingReviewTransition
+        stage={uiState === "question" ? "opening" : uiState}
+        bookTitle={book.title}
+        correctedCount={retryConfirmedWordIds.size}
+        hasPractice={
+          retryConfirmedWordIds.size > 0 || unresolvedRetryWordIds.size > 0
+        }
+        savingOnly={
+          uiState === "finishing" &&
+          (isOfflinePackMode ||
+            !services.comprehensionService?.prepareQuestions ||
+            (typeof navigator !== "undefined" && !navigator.onLine))
+        }
+        onRetry={() => setUiState("preparing-questions")}
+      />
     );
-  }
 
-  if (uiState === "question-error" || uiState === "question-empty") {
-    return (
-      <section className="mx-auto flex min-h-dvh w-full max-w-[720px] flex-col justify-center gap-4 p-4">
-        <h1 className="text-heading font-extrabold text-ink">
-          {t("comprehension.loadErrorTitle")}
-        </h1>
-        <StatusMessage tone={uiState === "question-empty" ? "info" : "error"}>
-          {uiState === "question-empty"
-            ? t("comprehension.insufficientSource")
-            : t("comprehension.loadErrorDesc")}
-        </StatusMessage>
-        <Button
-          variant="secondary"
-          onClick={() => setUiState("preparing-questions")}
-        >
-          {t("comprehension.retry")}
-        </Button>
-        <ButtonLink href={booksHref} variant="quiet">
-          {t("session.backToLibrary")}
-        </ButtonLink>
-      </section>
-    );
-  }
-
-  if (uiState === "question") {
+    if (uiState !== "question") return transition;
+    // Keep the same scene through the lazy import and first /next request.
     return (
       <ReadingDynamicFallbackContext.Provider
-        value={dynamicFallbackContextValue}
+        value={{ ...dynamicFallbackContextValue, questionLoading: transition }}
       >
         <ReadingSubpanelErrorBoundary
           fallback={(err, reset) => (
@@ -10062,6 +10081,7 @@ function ReadingSessionScreen({
         >
           <ComprehensionQuestion
             child={child}
+            initialLoading={transition}
             onComplete={() => {
               automationRuntimeRef.current?.dispatch({ type: "QUIZ_END" });
               setPendingReadingReview(sessionId, false);

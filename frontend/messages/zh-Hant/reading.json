@@ -356,6 +356,14 @@
     "listenAction": "聽範例",
     "continueReading": "繼續閱讀"
   },
+  "reviewTransition": {
+    "title": "答題時間到！",
+    "hint": "可以說出答案，也可以點選你選的答案。",
+    "reading": "朗讀",
+    "practice": "詞語練習",
+    "corrected": "{count, plural, other {重讀時讀對了 # 個詞}}",
+    "questions": "答題"
+  },
   "comprehension": {
     "insufficientSource": "已讀內容還不夠出題。等內容同步後再試一次吧。",
     "heading": "我們一起回答吧",

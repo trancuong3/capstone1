@@ -1,5 +1,6 @@
 import type { ReadingPageWordDTO } from "@/types/reading";
 import type { WordTimestamp } from "@/lib/api/speech-service";
+import { classifyReadingMistake } from "@/lib/reading/reading-mistake-classifier";
 import {
   isLikelyPhonicsCueToken,
   isPhonicsCueForWindow,
@@ -13,7 +14,26 @@ import {
 
 export type RealtimeWordStatus = "MATCH" | "SUBSTITUTE" | "DELETE" | "REPEATED";
 
-const FILLER_WORDS = new Set(["ờ", "ừm", "ầm", "hừm", "ưm", "ơ", "à"]);
+const FILLER_WORDS = new Set([
+  "ờ",
+  "ừ",
+  "ừm",
+  "ờm",
+  "ầm",
+  "hừm",
+  "ưm",
+  "ơ",
+  "à",
+  "hmm",
+]);
+
+// "à … bạn" can match a vowel cue. Accept the word, but only celebrate
+// spelling when the lead-in contains more than hesitation sounds.
+function hasSpellingEvidence(tokens: readonly string[], consumedCount: number) {
+  return tokens
+    .slice(0, consumedCount - 1)
+    .some((cue) => !FILLER_WORDS.has(cue));
+}
 
 export interface RealtimeWordState {
   wordId: string;
@@ -341,7 +361,9 @@ export class RealtimeAlignmentEngine {
         const spokenIndex = this.spokenWords.length;
         this.spokenWords.push(target.normalizedText);
         this.spokenToBookIndex.set(spokenIndex, this.currentBookIndex);
-        this.spelledOutWordIds.add(target.wordId);
+        if (hasSpellingEvidence(combined, combinedPhonics.consumedCount)) {
+          this.spelledOutWordIds.add(target.wordId);
+        }
         this.setWordStatus(this.currentBookIndex, "MATCH");
         this.currentBookIndex += 1;
         tokens = combined.slice(combinedPhonics.consumedCount);
@@ -360,6 +382,7 @@ export class RealtimeAlignmentEngine {
       }
     }
 
+    const segmentStart = this.spokenWords.length;
     let index = 0;
     while (index < tokens.length) {
       if (this.currentBookIndex < this.bookWords.length) {
@@ -393,7 +416,9 @@ export class RealtimeAlignmentEngine {
           const spokenIndex = this.spokenWords.length;
           this.spokenWords.push(target.normalizedText);
           this.spokenToBookIndex.set(spokenIndex, this.currentBookIndex);
-          this.spelledOutWordIds.add(target.wordId);
+          if (hasSpellingEvidence(remaining, phonics.consumedCount)) {
+            this.spelledOutWordIds.add(target.wordId);
+          }
           this.setWordStatus(this.currentBookIndex, "MATCH");
           this.currentBookIndex += 1;
           index += phonics.consumedCount;
@@ -438,7 +463,7 @@ export class RealtimeAlignmentEngine {
       }
       this.spellingBuffer = null;
       this.spellingInProgress = false;
-      this.processToken(tokens[index]);
+      this.processToken(tokens[index], segmentStart);
       index += 1;
     }
 
@@ -455,9 +480,12 @@ export class RealtimeAlignmentEngine {
     return this.isOffTopic(tokenizeRealtimeText(text));
   }
 
-  private isTokenNearCursor(token: string): boolean {
-    const start = Math.max(0, this.currentBookIndex - 2);
-    const end = Math.min(this.bookWords.length, this.currentBookIndex + 6);
+  private isTokenNearCursor(
+    token: string,
+    cursor = this.currentBookIndex,
+  ): boolean {
+    const start = Math.max(0, cursor - 2);
+    const end = Math.min(this.bookWords.length, cursor + 6);
     for (let i = start; i < end; i += 1) {
       if (this.bookWords[i].normalizedText === token) return true;
     }
@@ -824,6 +852,12 @@ export class RealtimeAlignmentEngine {
         break;
       }
 
+      // A vowel can be a real spelling cue. Check it before filtering breaths,
+      // in the same order as addFinalTranscript.
+      if (FILLER_WORDS.has(token) && !this.isTokenNearCursor(token, cursor)) {
+        continue;
+      }
+
       // 2. Phát hiện đọc lặp từ ngay trước đó.
       const previousIndex = cursor - 1;
 
@@ -941,26 +975,11 @@ export class RealtimeAlignmentEngine {
     return -1;
   }
 
-  private processToken(token: string): void {
+  private processToken(token: string, segmentStart: number): void {
     if (!token) return;
 
-    // Ignore pure breath/hesitation fillers ("ờ", "ừm", "ầm", "hừm") when they do NOT
-    // appear in the nearby book words so post-pause inhales never mark the next word RED.
-    if (
-      (token === "ờ" || token === "ừm" || token === "ầm" || token === "hừm") &&
-      this.currentBookIndex < this.bookWords.length
-    ) {
-      const start = Math.max(0, this.currentBookIndex - 1);
-      const end = Math.min(this.bookWords.length, this.currentBookIndex + 4);
-      let inBook = false;
-      for (let i = start; i < end; i += 1) {
-        if (this.bookWords[i].normalizedText === token) {
-          inBook = true;
-          break;
-        }
-      }
-      if (!inBook) return;
-    }
+    // Preserve printed interjections, but never turn a breath into a failed attempt.
+    if (FILLER_WORDS.has(token) && !this.isTokenNearCursor(token)) return;
 
     const spokenIndex = this.spokenWords.length;
     this.spokenWords.push(token);
@@ -1016,9 +1035,16 @@ export class RealtimeAlignmentEngine {
       this.pendingToken = null;
 
       if (token === currentWord.normalizedText) {
-        // Nếu pending lặp lại từ ngay trước con trỏ, xác nhận lần đọc lặp.
-        // Nếu không, bé vừa tự sửa ngay một tiếng đọc nhỡ ở từ hiện tại.
-        if (!this.tryMarkRepeatedWord(pending.token, pending.spokenIndex)) {
+        // An unrelated insertion in fluent speech ("xin chào" for "chào")
+        // is not a repair. Keep distinct attempts and audible slips ("bàn… bạn").
+        if (
+          !this.tryMarkRepeatedWord(pending.token, pending.spokenIndex) &&
+          (pending.spokenIndex < segmentStart ||
+            classifyReadingMistake(
+              currentWord.normalizedText,
+              pending.token,
+            ) !== "GENERAL")
+        ) {
           this.selfCorrectedSlipWordIds.add(currentWord.wordId);
         }
 

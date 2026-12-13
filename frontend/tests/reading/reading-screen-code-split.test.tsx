@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -295,6 +295,102 @@ describe("M4-B ReadingScreen code-splitting", () => {
       ).not.toBeInTheDocument(),
     );
   });
+
+  it("shows only the saving status when the session has no quiz service", async () => {
+    render(
+      <ReadingScreen
+        initialUiState="finishing"
+        reconnectMode="recover"
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+    const review = await screen.findByTestId("reading-review-transition");
+    expect(within(review).getByRole("heading")).toHaveTextContent(
+      "Đang hoàn thành buổi đọc",
+    );
+    expect(review).not.toHaveTextContent(/đố vui|câu hỏi|đọc lại đúng/i);
+    expect(within(review).queryByRole("list")).toBeNull();
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+  });
+
+  it("keeps the book and a single review status visible through generation and the first question fetch", async () => {
+    const services = createReadingFixtures();
+    const generation = Promise.withResolvers<{ total: number }>();
+    const firstQuestion = Promise.withResolvers<void>();
+    const getQuestion = services.comprehensionService.getQuestion;
+    services.comprehensionService.prepareQuestions = () => generation.promise;
+    services.comprehensionService.getQuestion = async (sessionId) => {
+      await firstQuestion.promise;
+      return getQuestion(sessionId);
+    };
+    servicesHook.mockReturnValue(services);
+    render(
+      <ReadingScreen
+        initialUiState="preparing-questions"
+        reconnectMode="recover"
+        sessionId={TEST_SESSION_ID}
+      />,
+    );
+
+    const review = await screen.findByTestId("reading-review-transition");
+    expect(review).toHaveAttribute("aria-busy", "true");
+    expect(within(review).getByRole("status")).toHaveTextContent(/tạo câu hỏi/);
+    expect(review).toHaveTextContent(bookFixture.title);
+    expect(review).not.toHaveTextContent(/đọc lại đúng|tự sửa/i);
+    expect(within(review).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(review).getByText("Câu hỏi")).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
+    expect(within(review).queryByRole("button")).not.toBeInTheDocument();
+
+    await act(async () => generation.resolve({ total: 1 }));
+    await waitFor(() =>
+      expect(screen.getByTestId("reading-review-transition")).toHaveTextContent(
+        /Đang tải câu hỏi/,
+      ),
+    );
+    expect(screen.getByText(bookFixture.title)).toBeVisible();
+    expect(speechRecorderMock.start).not.toHaveBeenCalled();
+    await act(async () => firstQuestion.resolve());
+    expect(await screen.findByText("Bé mèo nằm ở đâu?")).toBeVisible();
+    expect(
+      screen.queryByTestId("reading-review-transition"),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each(["empty", "error"])(
+    "keeps a saved reading recoverable when generation is %s",
+    async (cause) => {
+      const services = createReadingFixtures();
+      const prepare = vi.fn().mockResolvedValue({ total: 1 });
+      if (cause === "empty") prepare.mockResolvedValueOnce({ total: 0 });
+      else prepare.mockRejectedValueOnce(new Error("Offline"));
+      services.comprehensionService.prepareQuestions = prepare;
+      servicesHook.mockReturnValue(services);
+      const user = userEvent.setup();
+      render(
+        <ReadingScreen
+          initialUiState="preparing-questions"
+          reconnectMode="recover"
+          sessionId={TEST_SESSION_ID}
+        />,
+      );
+      const retry = await screen.findByRole("button", { name: "Thử lại" });
+      const review = screen.getByTestId("reading-review-transition");
+      expect(review).not.toHaveAttribute("aria-busy", "true");
+      expect(review).toHaveTextContent(
+        cause === "empty" ? /Chưa đủ nội dung/ : /Có lỗi xảy ra/,
+      );
+      expect(
+        within(review).getByRole("link", { name: "Về thư viện" }),
+      ).toHaveAttribute("href", "/books");
+      await user.click(retry);
+      expect(await screen.findByText("Bé mèo nằm ở đâu?")).toBeVisible();
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(services.readingService.finish).not.toHaveBeenCalled();
+    },
+  );
 
   it("renders dynamically split ComprehensionQuestion when initialUiState is question", async () => {
     render(

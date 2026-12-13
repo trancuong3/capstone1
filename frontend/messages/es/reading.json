@@ -356,6 +356,14 @@
     "listenAction": "Escuchar muestra",
     "continueReading": "Reanudar"
   },
+  "reviewTransition": {
+    "title": "¡Hora de jugar!",
+    "hint": "Di tu respuesta en voz alta o toca la opción que elijas.",
+    "reading": "Lectura",
+    "practice": "Práctica",
+    "corrected": "{count, plural, one {Releíste bien # palabra} other {Releíste bien # palabras}}",
+    "questions": "Preguntas"
+  },
   "comprehension": {
     "insufficientSource": "Aún no hay suficiente texto leído para preparar una pregunta. Inténtalo de nuevo después de la sincronización.",
     "heading": "Respondamos juntos",
