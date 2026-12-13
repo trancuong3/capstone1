@@ -17,7 +17,7 @@ const summarySchema = z.object({
   initial_assessment: z
     .array(
       z.object({
-        word_id: z.uuid(),
+        word_id: z.guid(),
         repeated: z.boolean().optional(),
         hesitated: z.boolean().optional(),
         word_index: z.number().int().nonnegative(),
@@ -28,7 +28,10 @@ const summarySchema = z.object({
           "OMISSION",
           "UNCERTAIN",
         ]),
-        self_corrected: z.literal(true).optional(),
+        self_corrected: z
+          .boolean()
+          .transform((value) => value || undefined)
+          .optional(),
       }),
     )
     .optional(),
@@ -156,7 +159,8 @@ export async function compareTranscript(
 }
 
 // Schema báo cáo đã lưu
-const savedReportSchema = comparisonSchema.omit({ session_id: true }).extend({
+const savedReportSchema = comparisonSchema.extend({
+  session_id: z.string().optional(),
   report_id: z.string(),
   created_at: z.string(),
   transcript: z.string(),
@@ -180,19 +184,28 @@ export async function getSessionReports(
 ): Promise<SessionReports> {
   return requestApi(
     `/reading/sessions/${sessionId}/reports`,
-    sessionReportsSchema,
+    sessionReportsSchema.refine(
+      (result) =>
+        result.session_id === sessionId &&
+        result.reports.every(
+          (report) =>
+            report.session_id === undefined || report.session_id === sessionId,
+        ),
+    ),
   );
 }
 
-// Lấy nội dung trang sách theo đúng revision đã đọc
+// Báo cáo chỉ cần chữ và bố cục của bản đã chấm, kể cả khi sách đã rời thư viện.
 export async function getReadingPage(
   pageId: string,
   sessionId: string,
   revisionId: string,
 ): Promise<ReadingPage> {
   return requestApi(
-    `/reading/pages/${pageId}?session_id=${sessionId}&revision_id=${revisionId}`,
-    readingPageSchema,
+    `/reading/history/${encodeURIComponent(sessionId)}/pages/${encodeURIComponent(pageId)}?revision_id=${encodeURIComponent(revisionId)}`,
+    readingPageSchema.refine(
+      (page) => page.page_id === pageId && page.page_revision_id === revisionId,
+    ),
   );
 }
 

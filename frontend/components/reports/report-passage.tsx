@@ -1,0 +1,131 @@
+"use client";
+
+import { BookPageContent } from "@/components/reading/book-page-content";
+import { useTranslations } from "@/hooks/use-i18n";
+import {
+  reportFluencyClasses,
+  reportWordFluencyForPage,
+  wordPresentationClasses,
+  wordStateForPage,
+} from "@/lib/reading/word-presentation";
+import { cn } from "@/lib/utils/cn";
+import type {
+  ComparisonResult,
+  ReadingPage,
+} from "@/lib/api/comparison-service";
+
+type PageResult = Pick<
+  ComparisonResult,
+  "summary" | "alignment" | "page_id" | "page_revision_id"
+> & {
+  readonly self_corrected_word_ids?: readonly string[];
+};
+
+export function hasSavedWordPassage(result: PageResult): boolean {
+  return (
+    result.summary.assessment_version === 1 &&
+    Boolean(result.summary.initial_assessment?.length)
+  );
+}
+
+// Use the original layout only if it still represents the assessed words.
+// A damaged box may cause the page API to omit just one word.
+function matchesSavedWords(page: ReadingPage, result: PageResult) {
+  const saved = result.summary.initial_assessment;
+  if (!hasSavedWordPassage(result) || !saved) return true;
+  if (page.words.length !== saved.length) return false;
+  const byId = new Map(page.words.map((word) => [word.word_id, word]));
+  return saved.every((word) => {
+    const original = byId.get(word.word_id);
+    return (
+      original?.word_index === word.word_index &&
+      original.text.normalize("NFC") === word.text.normalize("NFC")
+    );
+  });
+}
+
+export function ReportPassage({
+  result,
+  page,
+}: {
+  readonly result: PageResult;
+  readonly page?: ReadingPage;
+}) {
+  const t = useTranslations("reading");
+  const tr = useTranslations("reports");
+  const selfCorrectedWordIds = new Set(result.self_corrected_word_ids);
+  if (page && matchesSavedWords(page, result)) {
+    return (
+      <BookPageContent
+        comparisonResult={result}
+        page={page}
+        readOnly
+        selfCorrectedWordIds={selfCorrectedWordIds}
+      />
+    );
+  }
+  const snapshot = result.summary.initial_assessment;
+  if (!hasSavedWordPassage(result) || !snapshot) return null;
+  const evidence = {
+    page: result,
+    comparisonResult: result,
+    readOnly: true,
+    selfCorrectedWordIds,
+  };
+  const stateFor = wordStateForPage(evidence);
+  const fluencyFor = reportWordFluencyForPage(evidence);
+  return (
+    <div
+      data-reading-panel="text"
+      data-reading-report="true"
+      className="rounded-2xl bg-white p-4"
+    >
+      <p className="mb-2 text-base font-bold text-muted">
+        {tr("sessions.readingReports.firstPassSavedTitle")}
+      </p>
+      <p
+        className="viread-learning-content break-words font-bold text-ink"
+        lang="vi"
+        dir="ltr"
+      >
+        {[...snapshot]
+          .sort((a, b) => a.word_index - b.word_index)
+          .map((word, index) => {
+            const state = stateFor(word, index);
+            const fluency = fluencyFor(index, word.word_id);
+            return (
+              <span
+                className={cn(
+                  "relative me-1.5 inline-block max-w-full rounded-control border-b-4 px-1.5 py-0.5",
+                  wordPresentationClasses[state],
+                  fluency && reportFluencyClasses,
+                )}
+                key={word.word_id}
+                data-reading-state={state}
+                data-page-revision-id={result.page_revision_id}
+                data-word-id={word.word_id}
+                data-report-fluency={fluency}
+                title={[
+                  t(`wordStates.${state}`),
+                  fluency?.includes("repeated") && t("wordStates.repeated"),
+                  fluency?.includes("hesitation") && t("wordStates.hesitation"),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              >
+                {word.text}
+                {state === "self-corrected" || state === "uncertain" ? (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-2 -right-1 rounded-full bg-white/95 px-1 text-[10px] leading-tight shadow-2xs"
+                  >
+                    {state === "self-corrected" ? "↺" : "?"}
+                  </span>
+                ) : null}
+              </span>
+            );
+          })}
+      </p>
+    </div>
+  );
+}

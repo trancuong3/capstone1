@@ -150,7 +150,7 @@ test.describe("Tier 2: Geometry, Touch Targets, Zoom & Error Boundaries", () => 
     assertCleanHarness(state, errors);
   });
 
-  test("Touch targets >= 44px & no overlap: /entertainment (hub-child-selector & preference toggles)", async ({
+  test("Touch targets >= 44px & no overlap: /entertainment (child selector, notebook, guide and activities)", async ({
     page,
   }, testInfo) => {
     const touchMinSize = testInfo.project.name === "mobile" ? 44 : 36;
@@ -164,8 +164,8 @@ test.describe("Tier 2: Geometry, Touch Targets, Zoom & Error Boundaries", () => 
       page,
       [
         page.getByTestId("hub-child-selector"),
-        page.getByRole("button", { name: /Âm thanh dịu/ }),
-        page.getByRole("button", { name: /Giảm chuyển động/ }),
+        page.getByTestId("hub-open-vocabulary-notebook-btn"),
+        page.getByRole("link", { name: "Chọn tranh", exact: true }),
         page.getByRole("button", { name: /Hướng dẫn/ }),
       ],
       `${testInfo.project.name}:/entertainment`,

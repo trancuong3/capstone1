@@ -457,7 +457,12 @@ export function AiTaskCenterProvider({
       targetScope: string,
       targetActorId: string,
       targetRole: GlobalTaskActorRole,
+      passive = false,
     ) => {
+      // A slow request must survive focus, visibility, resume and poll bursts.
+      // Explicit mutations still supersede requests with pre-mutation data.
+      const current = activeAbortRef.current;
+      if (passive && current && !current.signal.aborted) return;
       activeAbortRef.current?.abort();
       const controller = new AbortController();
       activeAbortRef.current = controller;
@@ -523,6 +528,10 @@ export function AiTaskCenterProvider({
           loadFailed: true,
           isRefreshing: false,
         }));
+      } finally {
+        if (activeAbortRef.current === controller) {
+          activeAbortRef.current = null;
+        }
       }
     },
     [consumePendingSyncAcks, dropPendingSyncAcksBefore, resolvedService],
@@ -563,13 +572,16 @@ export function AiTaskCenterProvider({
     const targetScope = scopeKey;
     const targetActorId = effectiveActorId;
     const targetRole = actorRole;
-    const triggerSync = () => {
-      void fetchTasksForScope(targetScope, targetActorId, targetRole);
+    const triggerSync = (passive = true) => {
+      void fetchTasksForScope(targetScope, targetActorId, targetRole, passive);
     };
 
     const hasCachedSnapshot =
       getCachedGlobalTasksSnapshot(targetActorId, targetRole) !== null;
-    if (autoSyncOnMount || hasCachedSnapshot || isPanelOpenRef.current) {
+    if (
+      document.visibilityState !== "hidden" &&
+      (autoSyncOnMount || hasCachedSnapshot || isPanelOpenRef.current)
+    ) {
       triggerSync();
     }
 
@@ -617,7 +629,7 @@ export function AiTaskCenterProvider({
       if (detail?.actorId && detail.actorId !== targetActorId) {
         return;
       }
-      triggerSync();
+      triggerSync(false);
     }
 
     if (typeof document !== "undefined") {
@@ -687,13 +699,17 @@ export function AiTaskCenterProvider({
         ) {
           return;
         }
-        void fetchTasksForScope(targetScope, targetActorId, targetRole).finally(
-          () => {
-            if (!disposed) {
-              scheduleNext();
-            }
-          },
+        const poll = fetchTasksForScope(
+          targetScope,
+          targetActorId,
+          targetRole,
+          true,
         );
+        void poll.finally(() => {
+          if (!disposed) {
+            scheduleNext();
+          }
+        });
       }, intervalMs);
     };
 

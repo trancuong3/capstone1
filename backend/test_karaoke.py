@@ -813,6 +813,34 @@ class KaraokeRepositoryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class KaraokeDifficultWordCatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_child_covers_are_bounded_parallel_and_in_order(self):
+        repo = MemoryRepository()
+        states = [
+            SongState(SimpleNamespace(id=uuid4()), None, SimpleNamespace(
+                id=uuid4(), title=str(i), author="", min_grade=1, max_grade=5,
+                lyrics=lyrics(), duration_ms=2000, cover_path=str(i),
+            ))
+            for i in range(9)
+        ]
+        repo.list_states = AsyncMock(return_value=(states, len(states)))
+        service = KaraokeService(repo, MemoryStorage(repo))
+        active = peak = 0
+
+        async def cover(song_id, path):
+            nonlocal active, peak
+            self.assertFalse(repo.in_transaction)
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0)
+            active -= 1
+            return f"https://example.test/{path}"
+
+        service._cover_url = cover
+        result = await service.catalog(PARENT, CHILD)
+        self.assertEqual(peak, 4)
+        self.assertEqual([row.cover_url for row in result.items],
+                         [f"https://example.test/{i}" for i in range(9)])
+
     async def test_pages_crossing_the_recommendation_window_do_not_repeat_or_omit_songs(self):
         repository = MemoryRepository()
         repository.difficult_words = AsyncMock(return_value=["trăng"])

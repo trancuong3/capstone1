@@ -732,6 +732,20 @@ async def get_owned_session_book(
     return await HistoryService(HistoryRepository(db)).book(session_id, actor_id)
 
 
+@router.get("/history/{session_id}/pages/{page_id}", response_model=ReadingPageDTO)
+async def get_owned_report_page(
+    session_id: UUID,
+    page_id: UUID,
+    revision_id: UUID,
+    response: Response,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Vary"] = "Authorization"
+    return await ReadingContentService(ReadingContentRepository(db)).get_report_page(
+        session_id, page_id, revision_id, actor_id
+    )
 
 
 @router.post(

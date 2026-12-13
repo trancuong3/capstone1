@@ -2082,7 +2082,7 @@ export function createTier34ApiHandler(
         (state.tutorBySession[sid] = makeDefaultTutorQuestions());
       const q = tState.questions.find((item) => item.id === qid);
       const isCorrect = q ? submitted === q.expectedAnswer : true;
-      if (isCorrect && q) {
+      if (q && !q.answered) {
         q.answered = true;
         tState.currentIndex = Math.min(
           tState.questions.length,
@@ -2095,6 +2095,7 @@ export function createTier34ApiHandler(
           answer_id: makeOpaqueUuid((state.nextId += 1), "f1100003"),
           question_id: qid,
           submitted_answer: submitted,
+          correct_answer: q?.expectedAnswer,
           is_correct: isCorrect,
           score: isCorrect ? 100 : 0,
           feedback_code: isCorrect ? "CORRECT" : "TRY_AGAIN",

@@ -349,6 +349,73 @@ describe("Unified voice & speed sync across guidance, reading, phonics, comprehe
     expect(getVoicePreloadState().ttsStatus).toBe("idle");
   });
 
+  it("stops queued page samples on pause and can warm them again on resume", async () => {
+    vi.stubEnv("NEXT_PUBLIC_API_URL", "http://127.0.0.1:8000");
+    vi.spyOn(browserAuth, "getBrowserAccessToken").mockResolvedValue(
+      "test-token",
+    );
+    const requests: string[] = [];
+    let releaseSample!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      releaseSample = resolve;
+    });
+    let sampleSignal: AbortSignal | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/voice/status")) {
+          return Response.json({
+            default_mode: "local_only",
+            default_voice_id: "local_north_truc_ly",
+            local: { available: true, stt_ready: true, tts_ready: true },
+            google: {
+              stt_configured: false,
+              tts_configured: false,
+              stt_cooldown: false,
+              tts_cooldown: false,
+            },
+          });
+        }
+        const { text } = JSON.parse(String(init?.body));
+        requests.push(text);
+        if (text === "an" && !sampleSignal) {
+          sampleSignal = init?.signal ?? null;
+          await pending;
+          init?.signal?.throwIfAborted();
+        }
+        return new Response(new Uint8Array([1]), {
+          headers: { "content-type": "audio/mpeg" },
+        });
+      }),
+    );
+
+    await preloadReadingVoiceEngines({ warmTts: false });
+    const previewWords = ["An", "vui", "vẻ"];
+    const page = new AbortController();
+    const warming = preloadReadingVoiceEngines({
+      previewWords,
+      ttsCueSignal: page.signal,
+    });
+    await vi.waitFor(() => expect(requests).toContain("an"));
+    page.abort();
+    releaseSample();
+    await warming;
+    expect(sampleSignal).toMatchObject({ aborted: true });
+    expect(requests).toEqual(["Đến lượt con đọc nhé.", "an"]);
+    expect(getVoicePreloadState().sttStatus).toBe("ready");
+
+    await preloadReadingVoiceEngines({
+      previewWords,
+      ttsCueSignal: page.signal,
+    });
+    expect(requests).toHaveLength(2);
+    await preloadReadingVoiceEngines({
+      previewWords,
+      ttsCueSignal: new AbortController().signal,
+    });
+    expect(requests.slice(2)).toEqual(["an", "vui", "vẻ"]);
+  });
+
   it("does not probe /voice/text-to-speech when local TTS is unavailable during initial or concurrent preload", async () => {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "http://127.0.0.1:8000");
     vi.spyOn(browserAuth, "getBrowserAccessToken").mockResolvedValue(

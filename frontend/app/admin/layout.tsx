@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { AdminI18nProvider } from "@/components/i18n/admin-i18n-provider";
 import { AdminServicesProvider } from "@/components/providers/admin-services-provider";
-import { AiTaskCenterProvider } from "@/components/tasks/ai-task-center-provider";
 import { getServerAdminI18n } from "@/lib/i18n/server";
 
 /**
@@ -17,15 +16,7 @@ export default async function Layout({ children }: { children: ReactNode }) {
       initialLocale={locale}
       viAdminMessages={viAdminMessages}
     >
-      <AdminServicesProvider>
-        <AiTaskCenterProvider
-          actorRole="admin"
-          autoSyncOnMount={false}
-          resolveSessionActor
-        >
-          {children}
-        </AiTaskCenterProvider>
-      </AdminServicesProvider>
+      <AdminServicesProvider>{children}</AdminServicesProvider>
     </AdminI18nProvider>
   );
 }

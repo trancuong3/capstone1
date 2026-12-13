@@ -17,6 +17,7 @@ os.environ.setdefault(
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -152,6 +153,46 @@ class PhonologyProfilerTests(unittest.TestCase):
 
 
 class FamilyPedagogySecurityAndPassportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pin_status_snapshots_record_before_rollback(self):
+        until = datetime.now(timezone.utc) + timedelta(minutes=10)
+        row = SimpleNamespace(ChildModeDefault=True, FailedAttempts=4, LockedUntil=until)
+
+        class Repo:
+            async def is_pin_storage_ready(self):
+                return True
+
+            async def get_pin_record(self, parent_id):
+                return row
+
+            async def release(self):
+                # An AsyncSession rollback expires even loaded attributes.
+                vars(row).clear()
+
+        result = await FamilyPedagogyService(Repo()).get_pin_status(uuid4())
+        self.assertEqual(vars(row), {})
+        self.assertTrue(result.child_mode_default and result.is_locked_out)
+        self.assertEqual(result.locked_until, until)
+        self.assertEqual(result.remaining_attempts, 0)
+
+    async def test_audio_download_uses_snapshot_after_release(self):
+        row = SimpleNamespace(StoragePath="test/path", StorageBucket="audio", MimeType="audio/wav")
+        repo = SimpleNamespace(
+            owned_child=AsyncMock(return_value=object()),
+            get_encouragement_note_by_id=AsyncMock(return_value=row),
+            release=AsyncMock(side_effect=lambda: vars(row).clear()),
+        )
+
+        async def download(path, *, bucket_name):
+            self.assertEqual(vars(row), {})
+            self.assertEqual((path, bucket_name), ("test/path", "audio"))
+            return b"audio"
+
+        with patch("app.services.family_pedagogy_service.download_object_async", download):
+            result = await FamilyPedagogyService(repo).download_encouragement_audio(
+                uuid4(), uuid4(), uuid4()
+            )
+        self.assertEqual(result, (b"audio", "audio/wav"))
+
     def setUp(self) -> None:
         clear_fallback_memory_pins()
 
