@@ -1,7 +1,7 @@
 """Read-only PostgreSQL queries for Admin book metadata quality reporting."""
 from __future__ import annotations
 
-from sqlalchemy import case, exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -17,6 +17,11 @@ class MetadataQualityRepository:
     async def role(self, actor_id):
         from app.database.role_cache import get_cached_profile_role
         return await get_cached_profile_role(self.db, actor_id)
+
+    @staticmethod
+    def _in_scope(book):
+        # Retired books still need review unless they were explicitly deleted.
+        return and_(book.VisibilityScope == "CATALOG", book.IsDeleted.is_(False))
 
     @staticmethod
     def _trim_whitespace(value):
@@ -49,7 +54,7 @@ class MetadataQualityRepository:
             .select_from(other)
             .where(
                 other.Id != Book.Id,
-                other.VisibilityScope == "CATALOG",
+                cls._in_scope(other),
                 func.length(current_title) > 0,
                 func.length(other_title) > 0,
                 func.length(current_author) > 0,
@@ -95,7 +100,7 @@ class MetadataQualityRepository:
             func.count(case((issues["INVALID_GRADE_RANGE"], Book.Id))).label("invalid_grade_range"),
             func.count(case((issues["POSSIBLE_DUPLICATE"], Book.Id))).label("books_in_duplicate_groups"),
             func.count(case((any_issue, Book.Id))).label("books_with_issues"),
-        ).select_from(Book).where(Book.VisibilityScope == "CATALOG")
+        ).select_from(Book).where(self._in_scope(Book))
         row = (await self.db.execute(statement)).one()
 
         normalized_title = self._normalized_title(Book)
@@ -106,7 +111,7 @@ class MetadataQualityRepository:
                 normalized_author.label("normalized_author"),
             )
             .where(
-                Book.VisibilityScope == "CATALOG",
+                self._in_scope(Book),
                 func.length(normalized_title) > 0,
                 func.length(normalized_author) > 0,
             )
@@ -136,7 +141,7 @@ class MetadataQualityRepository:
     ):
         conditions = self._issue_conditions()
         filters = [
-            Book.VisibilityScope == "CATALOG",
+            self._in_scope(Book),
             conditions[issue_type] if issue_type else or_(*conditions.values())
         ]
         if search and search.strip():
