@@ -168,11 +168,17 @@ test("Mobile library menu and reading actions are clear of the assistant", async
   await page.getByRole("link", { name: `Đọc sách ${book.title}` }).tap();
   const prepare = page.getByRole("button", { name: "Chuẩn bị đọc" });
   await expect(prepare).toBeEnabled();
-  await clearOfAssistant(prepare);
+  for (const width of [320, 607, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await clearOfAssistant(prepare);
+  }
   await prepare.tap();
   const start = page.getByRole("button", { name: "Bắt đầu đọc", exact: true });
   await expect(start).toBeDisabled();
-  await clearOfAssistant(start);
+  for (const width of [320, 607, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await clearOfAssistant(start);
+  }
 });
 
 test("Parent dashboard → catalog → real book metadata with unavailable preview", async ({

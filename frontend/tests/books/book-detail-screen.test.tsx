@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookDetailScreen } from "@/components/books/book-detail-screen";
@@ -135,8 +135,10 @@ describe("BookDetailScreen with real API adapters", () => {
       pagePreviewFixture.page_id,
     );
     expect(screen.getByText(/Phạm vi đọc: Trang 1–1/)).toBeInTheDocument();
-    expect(prefetchMock).toHaveBeenLastCalledWith(
-      `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${pagePreviewFixture.page_id}&endPageId=${pagePreviewFixture.page_id}`,
+    await waitFor(() =>
+      expect(prefetchMock).toHaveBeenLastCalledWith(
+        `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${pagePreviewFixture.page_id}&endPageId=${pagePreviewFixture.page_id}`,
+      ),
     );
   });
 
@@ -190,8 +192,10 @@ describe("BookDetailScreen with real API adapters", () => {
     expect(
       await screen.findByRole("button", { name: "Chọn trang 2" }),
     ).toHaveAttribute("aria-pressed", "true");
-    expect(prefetchMock).toHaveBeenCalledWith(
-      `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${secondPage.page_id}&endPageId=${secondPage.page_id}&confidence=0.91`,
+    await waitFor(() =>
+      expect(prefetchMock).toHaveBeenCalledWith(
+        `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${secondPage.page_id}&endPageId=${secondPage.page_id}&confidence=0.91`,
+      ),
     );
     expect(pushMock).not.toHaveBeenCalled();
   });

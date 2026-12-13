@@ -23,6 +23,7 @@ import {
 import Link from "next/link";
 import { useState } from "react";
 
+import { publishBottomBarHeight } from "@/components/layout/bottom-bar-height";
 import {
   MobileMoreSheet,
   type MobileMoreSheetItem,
@@ -41,23 +42,6 @@ export interface MobileNavTabItem {
 
 function routeMatches(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
-}
-
-// The assistant is mounted outside the app shell. Let it clear wrapped tab
-// labels and the safe area without assuming that every nav is one line tall.
-function publishNavHeight(nav: HTMLElement | null) {
-  if (!nav || typeof ResizeObserver === "undefined") return;
-  const style = nav.ownerDocument.documentElement.style;
-  const update = () => {
-    style.setProperty("--viread-mobile-nav-height", `${nav.offsetHeight}px`);
-  };
-  const observer = new ResizeObserver(update);
-  observer.observe(nav, { box: "border-box" });
-  update();
-  return () => {
-    observer.disconnect();
-    style.removeProperty("--viread-mobile-nav-height");
-  };
 }
 
 export const PARENT_MOBILE_PRIMARY_TABS: readonly MobileNavTabItem[] = [
@@ -226,7 +210,7 @@ export function MobileBottomNav({
           hideAbove === "lg" ? "lg:hidden" : "xl:hidden",
         )}
         data-testid="mobile-bottom-nav"
-        ref={publishNavHeight}
+        ref={publishBottomBarHeight}
       >
         <div
           className={cn(
