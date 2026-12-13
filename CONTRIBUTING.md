@@ -1,10 +1,6 @@
-# Đóng góp cho ViRead / ReadAlong Vision
+# Đóng góp cho ViRead
 
-Tài liệu này mô tả quy trình hiện được sử dụng trong
-[trancuong3/capstone1](https://github.com/trancuong3/capstone1).
-Repository **public** tại thời điểm kiểm tra 20/11/2026; xem
-[README](README.md) để biết cách cài đặt. Public không có nghĩa là mã nguồn
-đã được cấp một giấy phép OSS: chủ repository chưa chọn `LICENSE`.
+Để bắt đầu, hãy xem [hướng dẫn cài đặt ViRead](docs/DEVELOPMENT.md). Khi gửi thay đổi, hãy mô tả vấn đề bạn muốn giải quyết, cách kiểm tra và kết quả thực tế.
 
 ## Chuẩn bị môi trường
 

@@ -56,10 +56,15 @@ Bản demo web chạy trên **Vercel**. [ViRead Project Hub](https://trancuong3.
 - [Cấu hình OCR](docs/admin-ocr-local-deployment.md) · [Ngôn ngữ giao diện](docs/features/internationalization/SUPPORTED_LANGUAGES.md) · [Phát hành Android](docs/android/RELEASE_SIGNING.md)
 
 <details>
-<summary>Ghi chú về dữ liệu và giấy phép</summary>
+<summary>Ghi chú về dữ liệu kiểm thử</summary>
 
 Dùng cơ sở dữ liệu phát triển riêng và dữ liệu mẫu khi kiểm thử. Theo lần kiểm tra ngày 20/11/2026, khóa ngoại `profiles.id → auth.users.id` đã được xác thực (`convalidated = true`). Trạng thái `NOT VALID` trong migration cũ chỉ phản ánh thời điểm tạo khóa.
 
-Kho mã chưa công bố tệp `LICENSE` ở thư mục gốc. Xem [thông báo về sherpa-onnx và mô hình nhận dạng tiếng Việt](frontend/public/wasm/sherpa/NOTICE.txt) để biết điều khoản của các thành phần này.
+</details>
+
+<details>
+<summary>Thành phần nhận dạng giọng nói</summary>
+
+ViRead sử dụng [sherpa-onnx và mô hình Zipformer](frontend/public/wasm/sherpa/NOTICE.txt) để nhận dạng giọng nói tiếng Việt trên thiết bị. Hai thành phần này được phát hành theo [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
 </details>
