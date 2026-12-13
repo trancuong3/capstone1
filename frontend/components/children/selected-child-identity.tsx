@@ -2,25 +2,20 @@
 
 import Link from "next/link";
 
+import { ProfileAvatar } from "@/components/common/profile-avatar";
 import { useTranslations } from "@/hooks/use-i18n";
 import type { ChildProfileDTO } from "@/types/child";
-
-function initials(alias: string, fallback: string): string {
-  const normalized = alias.trim().replace(/^bé\s+/i, "");
-  return normalized.slice(0, 2) || fallback;
-}
 
 export function SelectedChildIdentity({ child }: { child: ChildProfileDTO }) {
   const tParent = useTranslations("parent");
 
   return (
     <div className="flex w-full items-center gap-3 rounded-card border border-border bg-white p-3 sm:w-fit sm:min-w-[320px]">
-      <span
-        aria-hidden="true"
-        className="flex size-12 shrink-0 items-center justify-center rounded-full bg-purple text-lg font-semibold text-purple-ink"
-      >
-        {initials(child.alias, tParent("children.childInitialFallback"))}
-      </span>
+      <ProfileAvatar
+        ariaLabel={tParent("children.avatarAria", { alias: child.alias })}
+        displayName={child.alias}
+        imageUrl={child.avatar_url}
+      />
       <div className="min-w-0 flex-1">
         <p className="truncate font-semibold text-ink">{child.alias}</p>
         <p className="text-sm text-muted">

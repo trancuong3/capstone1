@@ -589,13 +589,6 @@
     "disabledNotice": "Partage d'échantillons arrêté pour ce livre ; il est exclu des prochaines mises à jour.",
     "disableError": "Impossible d'arrêter le partage d'échantillons pour le moment."
   },
-  "readability": {
-    "matched": "Adapté au niveau",
-    "tooHard": "Exigeant (Niveau {min}–{max})",
-    "tooEasy": "Léger d’échauffement (Niveau {min}–{max})",
-    "estimatedGrade": "Niveau est. {min}–{max}",
-    "phonicsScore": "Décodage {score}%"
-  },
   "offlinePack": {
     "heading": "Lecture hors ligne",
     "description": "Enregistrez ce livre sur cet appareil pour le lire sans connexion.",

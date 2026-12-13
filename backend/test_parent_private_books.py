@@ -469,7 +469,7 @@ class ParentPrivateBookPollingAndBatchRetryTests(unittest.IsolatedAsyncioTestCas
             UpdatedAt=now,
         )
 
-    async def test_get_my_private_book_summary_only_skips_readability_recomputation(self) -> None:
+    async def test_private_book_and_polling_return_pages_without_grade_estimates(self) -> None:
         actor_id = uuid4()
         book_id = uuid4()
         page_id = uuid4()
@@ -505,7 +505,6 @@ class ParentPrivateBookPollingAndBatchRetryTests(unittest.IsolatedAsyncioTestCas
             patch("app.repositories.parent_private_book_repository.ParentPrivateBookRepository.list_committed_pages", new=AsyncMock(return_value=[(page, rev)])),
             patch("app.repositories.parent_private_book_repository.ParentPrivateBookRepository.list_submissions_for_book", new=AsyncMock(return_value=[sub])),
             patch("app.repositories.parent_private_book_repository.ParentPrivateBookRepository.is_private_book_readable", new=AsyncMock(return_value=True)),
-            patch("app.services.vietnamese_readability.analyse_vietnamese_readability") as mock_analyse,
         ):
             summary_result = await get_my_private_book(
                 book_id=book_id,
@@ -515,27 +514,8 @@ class ParentPrivateBookPollingAndBatchRetryTests(unittest.IsolatedAsyncioTestCas
                 actor_id=actor_id,
                 db=db,
             )
-            mock_analyse.assert_not_called()
-            self.assertIsNone(summary_result.book.readability)
-            self.assertIsNone(summary_result.pages[0].readability)
             self.assertEqual(len(summary_result.submissions), 1)
 
-            # Direct call omitting summary_only (FastAPI Query default object) unwraps to False -> runs readability
-            mock_analyse.return_value = SimpleNamespace(
-                to_dict=lambda: {
-                    "syllable_count": 9,
-                    "sentence_count": 1,
-                    "avg_syllables_per_sentence": 9.0,
-                    "complex_phonics_ratio": 0.1,
-                    "multisyllable_ratio": 0.2,
-                    "decodable_syllable_ratio": 0.9,
-                    "estimated_grade_band": "GRADE_1",
-                    "estimated_min_grade": 1,
-                    "estimated_max_grade": 2,
-                    "grade_match_status": "MATCHED",
-                    "phonics_readiness_score": 92.0,
-                }
-            )
             full_result = await get_my_private_book(
                 book_id=book_id,
                 request=request,
@@ -543,9 +523,10 @@ class ParentPrivateBookPollingAndBatchRetryTests(unittest.IsolatedAsyncioTestCas
                 actor_id=actor_id,
                 db=db,
             )
-            self.assertEqual(mock_analyse.call_count, 2)
-            self.assertIsNotNone(full_result.book.readability)
-            self.assertIsNotNone(full_result.pages[0].readability)
+            for result in (summary_result, full_result):
+                self.assertNotIn("readability", result.book.model_dump())
+                self.assertNotIn("readability", result.pages[0].model_dump())
+                self.assertEqual(result.pages[0].verified_text, rev.VerifiedText)
 
     async def test_retry_failed_submissions_retries_all_failed_preserving_completed_stages(self) -> None:
         actor_id = uuid4()

@@ -1150,7 +1150,7 @@ class AssistantApiRouteTests(unittest.TestCase):
     def test_full_parent_and_admin_kb_and_context_coverage(self) -> None:
         parent_queries = [
             ("Chuyến Tàu Đọc 5 Phút gồm những toa nào?", "/learning-train", "learning_train_daily_practice"),
-            ("Family StoryWeaver và Huy hiệu Độ đọc Tiếng Việt hoạt động sao?", "/my-books", "family_storyweaver_and_readability"),
+            ("Tạo truyện cho bé với Family StoryWeaver thế nào?", "/my-books", "family_storyweaver"),
             ("Đọc đôi Duet Reading và WASM ngoại tuyến + đếm ngược tức thì?", "/reading/s1", "duet_reading_wasm_countdown"),
             ("Tải Chứng nhận cột mốc A4 và bật Khóa PIN 4 chữ số ở đâu?", "/reports", "milestone_certificates_and_parent_pin"),
             ("Dùng ứng dụng ViRead Android APK thế nào?", "/dashboard", "android_apk_mobile_app"),

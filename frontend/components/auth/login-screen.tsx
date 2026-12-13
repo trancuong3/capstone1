@@ -4,6 +4,7 @@ import { useEffect } from "react";
 
 import { AuthLoadingState, AuthShell } from "@/components/auth/auth-shell";
 import { LoginForm } from "@/components/auth/login-form";
+import { ReadingOwl } from "@/components/common/reading-owl";
 import { useTranslations } from "@/hooks/use-i18n";
 import { registerCacheResetListener } from "@/lib/api/read-cache";
 import { getApiBaseUrl } from "@/lib/supabase/config";
@@ -93,6 +94,7 @@ export function LoginScreen({
     <AuthShell>
       <div className="flex w-full flex-col gap-5 sm:gap-4 sm:px-8 sm:py-6">
         <div>
+          <ReadingOwl className="float-end ms-3 size-20 sm:size-24 lg:hidden" />
           <p className="inline-flex w-fit items-center rounded-full bg-sky px-3 py-1 text-xs font-bold text-primary-hover sm:rounded-none sm:bg-transparent sm:px-0 sm:py-0 sm:text-sm sm:font-semibold sm:text-primary">
             {tAuth("login.eyebrow")}
           </p>

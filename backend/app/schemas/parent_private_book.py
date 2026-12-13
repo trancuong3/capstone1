@@ -253,22 +253,6 @@ class ToolCheckFindingRead(BaseModel):
     recommendation: str | None = None
 
 
-class VietnameseReadabilityRead(BaseModel):
-    syllable_count: int = 0
-    sentence_count: int = 0
-    avg_syllables_per_sentence: float = 0.0
-    complex_phonics_ratio: float = 0.0
-    multisyllable_ratio: float = 0.0
-    decodable_syllable_ratio: float = 0.0
-    estimated_grade_band: Literal["GRADE_1", "GRADE_2", "GRADE_3", "GRADE_4_5", "UNRATED"] = "UNRATED"
-    estimated_min_grade: int = 1
-    estimated_max_grade: int = 5
-    grade_match_status: Literal["MATCHED", "TOO_HARD", "TOO_EASY", "UNRATED"] = "UNRATED"
-    phonics_readiness_score: float = 0.0
-    sample_complex_syllables: list[str] = Field(default_factory=list)
-    explanation_vi: str = ""
-
-
 class ParentPrivatePageRead(BaseModel):
     page_id: UUID
     page_number: int
@@ -276,7 +260,6 @@ class ParentPrivatePageRead(BaseModel):
     verified_text: str = ""
     verified_text_preview: str = ""
     image_url: str
-    readability: VietnameseReadabilityRead | None = None
     created_at: datetime
 
 
@@ -362,7 +345,6 @@ class ParentPrivateBookSummaryRead(BaseModel):
     has_held_multipage_batch: bool = False
     privacy_notice: str = "Chỉ bạn và các hồ sơ trẻ của bạn có thể đọc sách này sau khi trang được kiểm tra. Sách mặc định không được dùng để đóng góp dữ liệu cải thiện nhận diện chữ."
     ocr_contribution: "ParentOcrContributionStateRead | None" = None
-    readability: VietnameseReadabilityRead | None = None
     created_at: datetime
 
 
@@ -423,14 +405,12 @@ class ParentStoryweaverRequest(BaseModel):
 
 class ParentStoryweaverPreviewResponse(BaseModel):
     draft: ParentStoryweaverDraft
-    readability: VietnameseReadabilityRead
 
 
 class ParentStoryweaverResponse(BaseModel):
     book_detail: "ParentPrivateBookDetailRead"
     target_words_used: list[str] = Field(default_factory=list)
     generation_source: Literal["AI"] = "AI"
-    readability: VietnameseReadabilityRead
 
 
 class ParentPrivateBookPageRead(BaseModel):

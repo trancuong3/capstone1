@@ -113,7 +113,7 @@ class StoryweaverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.draft.pages, STORY["pages"])
         self.assertEqual(result.draft.title, "Chuông của Na")
         self.assertEqual(result.draft.target_words_used, ["lấp lánh"])
-        self.assertTrue(result.readability.syllable_count)
+        self.assertEqual(set(result.model_dump()), {"draft"})
         self.assertEqual(len(self.calls), 2)
         body = json.dumps(self.calls, ensure_ascii=False)
         self.assertIn("Chuông của Na", body)

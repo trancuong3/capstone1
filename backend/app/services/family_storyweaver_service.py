@@ -2,7 +2,7 @@
 
 Creates a real, immediately readable 3–4 page `PARENT_PRIVATE` book for a
 parent's family shelf (`/my-books`), weaving due difficult words and child
-grade readability constraints while keeping all AI, child-safety, and image
+grade-specific writing instructions while keeping all AI, child-safety, and image
 storage calls strictly outside PostgreSQL transactions.
 """
 from __future__ import annotations
@@ -35,7 +35,6 @@ from app.schemas.parent_private_book import (
     ParentStoryweaverPreviewResponse,
     ParentStoryweaverRequest,
     ParentStoryweaverResponse,
-    VietnameseReadabilityRead,
 )
 from app.services.adaptive_learning_service import compute_spaced_difficult_words
 from app.services.book_quality_analyzer import analyse_verified_text
@@ -57,18 +56,12 @@ from app.services.parent_private_book_service import (
     _coerce_word_bounding_box,
 )
 from app.services.storage_service import delete_object, upload_object
-from app.services.vietnamese_readability import analyse_vietnamese_readability
 
 logger = logging.getLogger(__name__)
 HTTP_422 = getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422)
 
 _PAGE_WIDTH = 1200
 _PAGE_HEIGHT = 1600
-
-
-def _readability(pages: list[str], grade: int) -> VietnameseReadabilityRead:
-    report = analyse_vietnamese_readability("\n".join(pages), min_grade=grade, max_grade=grade)
-    return VietnameseReadabilityRead(**report.to_dict())
 
 
 def _render_storyweaver_page_webp(page_number: int, total_pages: int) -> bytes:
@@ -247,7 +240,7 @@ class FamilyStoryweaverService:
         draft = ParentStoryweaverDraft(
             **fields, signature=self._signature(actor_id, payload, grade, fields)
         )
-        return ParentStoryweaverPreviewResponse(draft=draft, readability=_readability(pages, grade))
+        return ParentStoryweaverPreviewResponse(draft=draft)
 
     async def create_storyweaver_book(
         self,
@@ -267,7 +260,7 @@ class FamilyStoryweaverService:
             existing = await ParentPrivateBookRepository(self.db).get_owned_private_book(book_id, actor_id)
             await self.db.rollback()
             if existing is not None:
-                return await self._book_response(actor_id, book_id, base_url, story_pages, used_words, resolved_grade)
+                return await self._book_response(actor_id, book_id, base_url, used_words)
         else:
             # Preserve the original one-request API for clients without a preview step.
             assert config is not None
@@ -439,16 +432,15 @@ class FamilyStoryweaverService:
             committed_revisions=committed_revisions,
         )
 
-        return await self._book_response(actor_id, book_id, base_url, story_pages, used_words, resolved_grade)
+        return await self._book_response(actor_id, book_id, base_url, used_words)
 
     async def _book_response(
         self, actor_id: UUID, book_id: UUID, base_url: str | None,
-        pages: list[str], used_words: list[str], grade: int,
+        used_words: list[str],
     ) -> ParentStoryweaverResponse:
         detail = await ParentPrivateBookService(self.db).get_book(actor_id, book_id, base_url=base_url)
         return ParentStoryweaverResponse(
             book_detail=detail, target_words_used=used_words, generation_source="AI",
-            readability=_readability(pages, grade),
         )
 
     async def _persist_optional_v2_metadata(

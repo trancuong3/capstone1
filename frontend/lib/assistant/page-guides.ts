@@ -777,16 +777,15 @@ const PAGE_GUIDES: readonly PageGuideConfig[] = [
     titleVi: "Kho sách ViRead",
     titleEn: "ViRead Book Library",
     greetingVi:
-      "Chọn sách theo Nhãn độ khó lớp 1–5 hoặc tải sách gia đình tại Sách của tôi.",
-    greetingEn:
-      "Pick books by Grade 1–5 Readability Badge or upload family books in My Books.",
+      "Chọn sách trong thư viện hoặc tải sách gia đình tại Sách của tôi.",
+    greetingEn: "Browse the library or upload family books in My Books.",
     promptsVi: [
-      "Nhãn độ khó đọc (Readability Badge) giúp chọn sách thế nào?",
+      "Tôi có thể thêm sách riêng cho bé không?",
       "Cách chọn sách và bắt đầu buổi đọc?",
       "Làm sao báo lỗi chữ sai trong sách?",
     ],
     promptsEn: [
-      "How does the Readability Badge help pick books?",
+      "Can I add a family book for my child?",
       "How do I pick a book and start reading?",
       "How do I report a typo in a book?",
     ],
@@ -1435,8 +1434,6 @@ const VIREAD_DOMAIN_ANCHORS: readonly string[] = [
   "storyweaver",
   "duet reading",
   "doc doi",
-  "readability badge",
-  "nhan do kho",
   "parent pin",
   "ma pin",
   "reading presence",
@@ -1902,9 +1899,6 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
   {
     scopes: ["parent"],
     keywords: [
-      "readability",
-      "do kho",
-      "nhan do kho",
       "chung nhan",
       "bang khen",
       "cot moc",
@@ -1912,9 +1906,9 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
       "milestone",
     ],
     replyVi:
-      "Nhãn độ khó đọc & Chứng nhận cột mốc:\n• **Readability Badge** trên Kho sách (`/books`): gắn nhãn mức độ đọc tiếng Việt phù hợp lớp 1–5.\n• **Milestone Certificate** (`/reports` & báo cáo buổi đọc): ghi nhận cột mốc số buổi đọc và huy hiệu để khích lệ bé.",
+      "Ba mẹ có thể xem **Chứng nhận cột mốc** trong mục Tiến bộ (`/reports`) và báo cáo buổi đọc để cùng bé ghi nhận thành tích.",
     replyEn:
-      "Readability Badge & Milestone Certificates:\n• **Readability Badge** in Library (`/books`): tags books by Grade 1–5 Vietnamese reading difficulty.\n• **Milestone Certificate** (`/reports` & session reports): celebrates reading milestones and achievements.",
+      "Find **Milestone Certificates** in Progress (`/reports`) and session reports to celebrate your child’s reading achievements.",
     actions: [
       { labelVi: "Kho sách", labelEn: "Books", href: "/books" },
       { labelVi: "Tiến bộ", labelEn: "Progress", href: "/reports" },
@@ -2817,7 +2811,6 @@ function resolveOfflineNavigationOffer(
         "reading session",
         "books",
         "library",
-        "readability",
       ],
       href: "/books",
       scenarioId: "browse_books_and_start_reading",

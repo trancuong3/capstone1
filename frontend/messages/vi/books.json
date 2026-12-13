@@ -589,13 +589,6 @@
     "disabledNotice": "Đã ngừng đóng góp mẫu nhận diện cho cuốn sách này. Hệ thống sẽ dừng chọn mẫu mới và loại sách khỏi các đợt cập nhật tiếp theo.",
     "disableError": "Không thể ngừng đóng góp mẫu lúc này."
   },
-  "readability": {
-    "matched": "Khớp khối lớp",
-    "tooHard": "Hơi khó (Lớp {min}–{max})",
-    "tooEasy": "Nhẹ nhàng (Lớp {min}–{max})",
-    "estimatedGrade": "Ước lượng Lớp {min}–{max}",
-    "phonicsScore": "Đánh vần {score}%"
-  },
   "offlinePack": {
     "heading": "Đọc ngoại tuyến",
     "description": "Lưu cuốn sách trên thiết bị này để đọc khi mất mạng.",

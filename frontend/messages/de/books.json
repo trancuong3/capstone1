@@ -589,13 +589,6 @@
     "disabledNotice": "Probenbeitrag für dieses Buch beendet. Es werden keine neuen Proben mehr verwendet.",
     "disableError": "Probenbeitrag konnte derzeit nicht beendet werden."
   },
-  "readability": {
-    "matched": "Klassenstufengerecht",
-    "tooHard": "Anspruchsvoll (Klasse {min}–{max})",
-    "tooEasy": "Leicht zum Aufwärmen (Klasse {min}–{max})",
-    "estimatedGrade": "Geschätzt Klasse {min}–{max}",
-    "phonicsScore": "Lautlese-Bereitschaft {score}%"
-  },
   "offlinePack": {
     "heading": "Offline lesen",
     "description": "Speichern Sie das Buch auf diesem Gerät, um ohne Internet zu lesen.",

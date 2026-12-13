@@ -44,7 +44,7 @@ class AssistantConversationTests(unittest.TestCase):
             "Đổi giọng đọc cho bé": "voice_settings_lock_and_offline_audio",
             "Bé đọc chưa tốt": "slow_struggling_reader_support",
             "Cho con luyện đọc 5 phút": "learning_train_daily_practice",
-            "Tạo truyện cho con": "family_storyweaver_and_readability",
+            "Tạo truyện cho con": "family_storyweaver",
             "Đọc sách ngoại tuyến": "offline_pack_and_printable_qr",
             "Camera không mở được khi quét sách": "device_permissions_mic_camera",
         }

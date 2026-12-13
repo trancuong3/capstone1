@@ -1,11 +1,11 @@
 "use client";
 
 import { ArrowRight, Award, BookOpen } from "lucide-react";
-import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
+import { ReadingOwl } from "@/components/common/reading-owl";
 import { ReadingPassportPanel } from "@/components/dashboard/reading-passport-panel";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { useTranslations } from "@/hooks/use-i18n";
@@ -129,7 +129,7 @@ export function FamilyReadingDesk({
           isPassportTab ? tParent("passport.passportTabLabel") : undefined
         }
         aria-labelledby={isPassportTab ? undefined : "desk-title"}
-        className="rounded-3xl border border-primary/15 bg-gradient-to-br from-[#d9f4eb] via-[#e9f8f3] to-white p-5 shadow-2xs"
+        className="rounded-3xl border border-primary/15 bg-gradient-to-br from-[#dff9ee] via-[#cef4e9] to-[#e3fff0] p-4 shadow-2xs"
         data-testid="family-reading-desk"
       >
         {child ? (
@@ -175,7 +175,8 @@ export function FamilyReadingDesk({
           <ReadingPassportPanel childAlias={child.alias} childId={child.id} />
         ) : (
           <>
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1.5 text-xs font-bold text-primary-hover">
+            <ReadingOwl className="float-end ms-2 w-[33%] max-w-28" />
+            <div className="flex items-center gap-1.5 text-xs font-bold text-primary-hover">
               <BookOpen aria-hidden="true" size={16} />
               {recent?.resumable
                 ? tParent("desk.continueReadingLabel")
@@ -183,7 +184,7 @@ export function FamilyReadingDesk({
             </div>
             <h2
               id="desk-title"
-              className="mt-3 text-2xl font-extrabold leading-snug text-ink break-words"
+              className="mt-3 text-2xl font-extrabold leading-tight text-balance text-ink break-words"
             >
               {recent?.resumable
                 ? recent.title
@@ -192,7 +193,7 @@ export function FamilyReadingDesk({
             <p className="mt-1.5 text-body leading-relaxed text-[#2e5750]">
               {bodyCopy}
             </p>
-            <div className="mt-4 flex flex-col gap-2.5">
+            <div className="clear-both flex flex-col gap-2.5 pt-4">
               {recent?.resumable ? (
                 <ButtonLink href={recent.href} fullWidth size="compact">
                   {tParent("desk.resumeButton")}{" "}
@@ -388,14 +389,7 @@ export function FamilyReadingDesk({
       </div>
       {!isPassportTab ? (
         <div className="desk-illustration">
-          <Image
-            alt=""
-            src="/images/reading-studio.webp"
-            fill
-            priority
-            sizes="(min-width: 1000px) 380px, 100vw"
-            className="object-cover"
-          />
+          <ReadingOwl className="w-[78%] max-w-[320px]" />
         </div>
       ) : null}
     </section>

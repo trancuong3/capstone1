@@ -202,7 +202,7 @@
   .family-reading-desk {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 0.94fr);
-    background: #caf0df;
+    background: linear-gradient(125deg, #dff9ee, #cef4e9 60%, #e3fff0);
     color: #114b46;
     overflow: hidden;
     border-radius: 4px 12px 12px 4px;
@@ -277,11 +277,10 @@
     margin-top: 8px;
   }
   .desk-illustration {
-    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     min-height: 324px;
-  }
-  .desk-illustration img {
-    object-position: 48% 53%;
   }
   .family-profiles {
     border-top: 2px solid var(--ra-color-ink);

@@ -21,19 +21,6 @@ test("parent can review, rewrite and keep just one private story", async ({
     "Lá mắc bên một hòn sỏi.\n— Mình đẩy thuyền ra nhé?\n— Tớ sẽ giữ mái chèo.",
     "Thuyền lá lướt trên dòng nước.\n— Nhìn kìa, bến ở ngay đây!\n— Chúng mình về đến nhà rồi!",
   ];
-  const readability = {
-    syllable_count: 54,
-    sentence_count: 9,
-    avg_syllables_per_sentence: 6,
-    complex_phonics_ratio: 0.28,
-    multisyllable_ratio: 0.15,
-    decodable_syllable_ratio: 1,
-    estimated_grade_band: "GRADE_1",
-    estimated_min_grade: 1,
-    estimated_max_grade: 1,
-    grade_match_status: "MATCHED",
-    phonics_readiness_score: 96,
-  };
   const makeDraft = (version: number) => ({
     draft_id: IDS.privateBook,
     title: version === 1 ? "Thuyền lá đi đâu?" : "Bến đỗ của Kiến",
@@ -54,7 +41,7 @@ test("parent can review, rewrite and keep just one private story", async ({
       if (versions) expect(input.draft).toEqual(makeDraft(versions));
       versions++;
       return route.fulfill({
-        json: { draft: makeDraft(versions), readability },
+        json: { draft: makeDraft(versions) },
       });
     }
     saves++;
@@ -64,7 +51,6 @@ test("parent can review, rewrite and keep just one private story", async ({
       json: {
         generation_source: "AI",
         target_words_used: ["mái chèo"],
-        readability,
         book_detail: {
           book: {
             id: IDS.privateBook,

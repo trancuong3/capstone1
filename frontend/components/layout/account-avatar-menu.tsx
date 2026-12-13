@@ -20,6 +20,7 @@ import {
 } from "react";
 
 import { registerOverlayLayer } from "@/components/common/modal";
+import { ProfileAvatar } from "@/components/common/profile-avatar";
 import { InlineLanguagePanel } from "@/components/i18n/inline-language-panel";
 import { useI18n } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
@@ -60,9 +61,6 @@ export function AccountAvatarMenu({
   const menuId = useId();
   const languagePanelId = useId();
   const languageTitleId = useId();
-  const identity = displayName?.trim() || email?.trim() || "";
-  const initial =
-    Array.from(identity)[0]?.toLocaleUpperCase(metadata.bcp47) || "?";
   const accountLabel =
     displayName?.trim() ||
     email ||
@@ -225,7 +223,7 @@ export function AccountAvatarMenu({
         ref={triggerRef}
         type="button"
       >
-        <span aria-hidden="true">{initial}</span>
+        <ProfileAvatar displayName={accountLabel} className="size-full" />
       </button>
 
       {open ? (
@@ -266,7 +264,7 @@ export function AccountAvatarMenu({
                   aria-hidden="true"
                   className="flex size-10 shrink-0 items-center justify-center rounded-full bg-sky text-base font-bold text-primary ring-2 ring-white shadow-xs"
                 >
-                  {initial}
+                  <ProfileAvatar displayName={accountLabel} size="sm" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-2">
