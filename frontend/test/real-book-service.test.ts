@@ -43,6 +43,25 @@ describe("real BookService", () => {
     expect(await service.list()).toEqual([storedBook]);
     expect(await service.get(storedId)).toEqual(storedBook);
   });
+  it("keeps PostgreSQL page and revision IDs intact from preview to reading", async () => {
+    const page = {
+      page_id: "00000000-0000-0000-0000-000000000202",
+      current_verified_revision_id: "00000000-0000-0000-0000-000000000303",
+      page_number: 1,
+      lifecycle_status: "ACTIVE",
+      preview_url: "https://example.test/preview.png",
+    };
+    fetchMock
+      .mockResolvedValueOnce(Response.json([page]))
+      .mockResolvedValueOnce(
+        Response.json([{ ...page, page_id: "not-an-id" }]),
+      );
+    const service = createBookService();
+    expect(await service.listPages(id)).toEqual([page]);
+    await expect(service.listPages(id)).rejects.toMatchObject({
+      code: "NETWORK_ERROR",
+    });
+  });
   it("reads catalog and encodes search/grade filters", async () => {
     fetchMock.mockResolvedValue(Response.json([book]));
     expect(

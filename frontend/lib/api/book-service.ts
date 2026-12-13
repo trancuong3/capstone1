@@ -42,10 +42,10 @@ const parentBookSchema = bookDtoSchema.refine(
     book.lifecycle_status === "ACTIVE" && book.min_grade <= book.max_grade,
 );
 const previewSchema = z.object({
-  page_id: z.uuid(),
+  page_id: z.guid(),
   page_number: z.number().int().positive(),
   lifecycle_status: z.literal("ACTIVE"),
-  current_verified_revision_id: z.uuid(),
+  current_verified_revision_id: z.guid(),
   preview_url: z.url().refine((value) => {
     try {
       const url = new URL(value);
