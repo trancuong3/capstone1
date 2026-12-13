@@ -95,6 +95,13 @@
     "backHome": "Volver al panel"
   },
   "assistant": {
+    "stepByStep": "Paso a paso",
+    "allSteps": "Ver todo",
+    "stepProgress": "Paso {current} de {total}",
+    "previousStep": "Paso anterior",
+    "nextStep": "Paso siguiente",
+    "latestMessage": "Ir al último mensaje",
+    "followUps": "Preguntas relacionadas",
     "title": "Asistente de ViRead",
     "launcherLabel": "Preguntar",
     "openAria": "Abrir asistente de ViRead",

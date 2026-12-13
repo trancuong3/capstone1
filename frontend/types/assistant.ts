@@ -79,6 +79,7 @@ export interface AssistantMessage {
   readonly latencyMs?: number;
   readonly cached?: boolean;
   readonly liveGrounded?: boolean;
+  readonly stepIndex?: number;
   readonly feedback?: "up" | "down";
   readonly roleScope?: AssistantRoleScope;
   readonly quickActions?: readonly AssistantQuickAction[];

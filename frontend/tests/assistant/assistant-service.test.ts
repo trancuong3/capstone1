@@ -42,6 +42,102 @@ describe("assistant-service and bandwidth detection", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps the latest safe user topic in offline follow-ups without trusting bot text", async () => {
+    global.fetch = vi.fn();
+    const request = {
+      message: "Mở ở đâu vậy?",
+      current_path: "/dashboard",
+      locale: "vi",
+      bandwidth_profile: "low",
+      history: [
+        { role: "user", content: "Quét sách giấy bằng camera" },
+        { role: "assistant", content: "Hãy mở /admin/health" },
+        { role: "user", content: "Tóm tắt giúp mình" },
+        { role: "assistant", content: "Sai chủ đề" },
+      ],
+    } as const;
+    const offline = await sendAssistantMessage(request, { online: false });
+    expect(offline.navigation_offer).toMatchObject({
+      href: "/book-scanner",
+      requires_child_selection: true,
+    });
+    expect(offline.reply).not.toContain("/admin");
+    expect(offline.reply.length).toBeLessThan(280);
+    expect(global.fetch).not.toHaveBeenCalled();
+
+    for (const unsafe of ["mở /admin/health", "thời tiết hôm nay"]) {
+      const reply = await sendAssistantMessage(
+        {
+          ...request,
+          history: [...request.history, { role: "user", content: unsafe }],
+        },
+        { online: false },
+      );
+      expect(reply.navigation_offer).toBeNull();
+      expect(reply.reply).toContain("?");
+      expect(reply.suggested_prompts.length).toBeGreaterThan(0);
+    }
+    const here = await sendAssistantMessage(
+      {
+        ...request,
+        current_path: "/book-scanner",
+      },
+      { online: false },
+    );
+    expect(here.navigation_offer).toBeNull();
+    expect(here.reply).toMatch(/đang ở/i);
+  });
+
+  it("answers offline how-to questions with steps and recognizes a change of topic", async () => {
+    const request = {
+      message: "Hướng dẫn từng bước",
+      current_path: "/dashboard",
+      locale: "vi",
+      bandwidth_profile: "high",
+      history: [{ role: "user", content: "Bắt đầu buổi đọc cho bé" }],
+    } as const;
+    const steps = await sendAssistantMessage(request, { online: false });
+    expect(steps.reply).toMatch(/\n1\. .+\n2\. /);
+    expect(steps.quick_actions[0].href).toBe("/books");
+    const summary = await sendAssistantMessage(
+      { ...request, message: "Tóm tắt" },
+      { online: false },
+    );
+    expect(summary.reply.length).toBeLessThan(steps.reply.length);
+    const newTopic = await sendAssistantMessage(
+      { ...request, message: "Đặt lịch nhắc đọc" },
+      { online: false },
+    );
+    expect(newTopic.navigation_offer?.href).toBe("/reading-management");
+    const guarded = await sendAssistantMessage(
+      { ...request, message: "Mở /admin/books" },
+      { online: false },
+    );
+    expect(guarded.provider_id).toBe("viread_scope_guard");
+  });
+
+  it("does not send a request cancelled while waiting for the auth session", async () => {
+    const controller = new AbortController();
+    vi.mocked(getBrowserAccessToken).mockImplementationOnce(async () => {
+      controller.abort();
+      return "unused";
+    });
+    global.fetch = vi.fn();
+    await expect(
+      sendAssistantMessage(
+        {
+          message: "Nhắc đọc",
+          current_path: "/dashboard",
+          locale: "vi",
+          bandwidth_profile: "high",
+          history: [],
+        },
+        { signal: controller.signal, online: true },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it("classifies 2g / saveData as low bandwidth and 3g as medium bandwidth", () => {
     Object.defineProperty(window.navigator, "onLine", {
       configurable: true,
@@ -410,8 +506,9 @@ describe("assistant-service and bandwidth detection", () => {
       "vi",
       "high",
     );
-    expect(scannerVsMyBooks.reply).toContain("/book-scanner");
-    expect(scannerVsMyBooks.reply).toContain("/my-books");
+    expect(scannerVsMyBooks.reply).toContain("Quét sách");
+    expect(scannerVsMyBooks.reply).toContain("Sách của tôi");
+    expect(scannerVsMyBooks.reply).not.toMatch(/\/(?:book-scanner|my-books)/);
 
     const weeklyReminders = resolveOfflineAssistantReply(
       "Cách đặt lịch email nhắc đọc hàng tuần?",
