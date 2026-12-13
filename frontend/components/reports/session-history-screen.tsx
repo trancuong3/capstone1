@@ -12,6 +12,7 @@ import {
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { MobileSessionHistory } from "@/components/reports/mobile-session-history";
+import { ReportAccountBoundary } from "@/components/reports/report-account-boundary";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { SegmentedFilterBar } from "@/components/common/segmented-filter-bar";
@@ -20,7 +21,6 @@ import { StatusMessage } from "@/components/common/status-message";
 import { ChildSelector } from "@/components/reports/child-selector";
 import { ReadingHubSubNav } from "@/components/reports/reading-hub-subnav";
 import { SessionHistoryItem } from "@/components/reports/session-history-item";
-import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
 import { isServiceError } from "@/lib/api/service-error";
@@ -28,6 +28,8 @@ import { resolveHistoryBook } from "@/lib/api/session-service";
 import {
   DEFAULT_USER_CACHE_TTL_MS,
   PERSISTENT_USER_CACHE_MAX_STALE_MS,
+  invalidateSessionHistoryCache,
+  invalidateUserCacheKey,
   readUserCacheWithStale,
   sanitizeChildProfileForCache,
   writeUserCache,
@@ -51,6 +53,7 @@ type ScreenState =
   | { readonly status: "loading" }
   | {
       readonly status: "ready";
+      readonly refreshFailed?: boolean;
       readonly children: readonly ChildProfileDTO[];
       readonly child: ChildProfileDTO;
       readonly items: readonly SessionHistoryItemViewModelUI[];
@@ -72,21 +75,71 @@ interface SessionHistoryScreenProps {
   readonly requestedChildId?: string;
 }
 
+function normalizeTitle(value: string): string {
+  return value
+    .trim()
+    .toLocaleLowerCase("vi")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/đ/g, "d");
+}
+
+function matchesCachedChild(
+  history: CachedSessionHistoryPayload,
+  child: ChildProfileDTO,
+) {
+  return (
+    history.child?.id === child.id &&
+    history.child.parent_id === child.parent_id &&
+    Array.isArray(history.items) &&
+    history.items.every(
+      (item) =>
+        item?.child?.id === child.id &&
+        item.child.parent_id === child.parent_id &&
+        item.session?.child_id === child.id &&
+        typeof item.session.id === "string" &&
+        Number.isFinite(Date.parse(item.session.started_at)) &&
+        (!item.book ||
+          (item.book.id === item.session.book_id &&
+            typeof item.book.title === "string")),
+    )
+  );
+}
+
 // Hiển thị lịch sử của bé theo từng trang, ưu tiên hồ sơ được chỉ định và đồng bộ lại dữ liệu khi
 // đổi trang.
-export function SessionHistoryScreen({
+export function SessionHistoryScreen(props: SessionHistoryScreenProps) {
+  const appStore = useContext(AppStoreContext);
+  const preferredChildId =
+    props.requestedChildId ?? appStore?.selectedChildId ?? undefined;
+  return (
+    <ReportAccountBoundary>
+      {(userId) => (
+        <SessionHistoryContent
+          key={preferredChildId}
+          {...props}
+          userId={userId}
+          preferredChildId={preferredChildId}
+        />
+      )}
+    </ReportAccountBoundary>
+  );
+}
+
+function SessionHistoryContent({
   page,
   requestedChildId,
-}: SessionHistoryScreenProps) {
+  preferredChildId,
+  userId,
+}: SessionHistoryScreenProps & {
+  readonly userId: string | null;
+  readonly preferredChildId?: string;
+}) {
   const { formatDate, formatNumber, locale } = useI18n();
   const t = useTranslations("reports");
+  const tCommon = useTranslations("common");
   const isMobile = useIsMobileViewport();
-  const authRuntime = useAuthRuntime();
   const appStore = useContext(AppStoreContext);
-  const userId =
-    authRuntime.session?.user?.id ?? authRuntime.initialUserId ?? null;
-  const preferredChildId =
-    requestedChildId ?? appStore?.selectedChildId ?? undefined;
   const readValidatedChildId = useEffectEvent(() => {
     const child = appStore?.validatedSelectedChild;
     return child?.parent_id === userId && child?.id === preferredChildId
@@ -113,7 +166,7 @@ export function SessionHistoryScreen({
 
     // Dùng cache theo tài khoản, bé và trang để hiển thị sớm, sau đó làm mới dữ liệu từ API.
     async function load(): Promise<void> {
-      let hydratedFromCache = false;
+      let cachedChildId: string | undefined;
       let knownChildId = readValidatedChildId();
       if (canUseSwrCache && userId) {
         const cachedChildren = readUserCacheWithStale<ChildProfileDTO[]>(
@@ -122,12 +175,13 @@ export function SessionHistoryScreen({
           DEFAULT_USER_CACHE_TTL_MS,
           PERSISTENT_USER_CACHE_MAX_STALE_MS,
         )?.data;
-        const cachedChild = cachedChildren?.length
-          ? preferredChildId
-            ? (cachedChildren.find((item) => item.id === preferredChildId) ??
-              (!requestedChildId ? cachedChildren[0] : undefined))
-            : cachedChildren[0]
-          : undefined;
+        const cachedChild =
+          Array.isArray(cachedChildren) &&
+          cachedChildren.every((entry) => entry?.parent_id === userId)
+            ? preferredChildId
+              ? cachedChildren.find((item) => item.id === preferredChildId)
+              : cachedChildren[0]
+            : undefined;
 
         if (cachedChildren && cachedChild) {
           if (cachedChild.id === preferredChildId)
@@ -139,12 +193,17 @@ export function SessionHistoryScreen({
               DEFAULT_USER_CACHE_TTL_MS,
               PERSISTENT_USER_CACHE_MAX_STALE_MS,
             )?.data;
-          if (cachedHistory && active) {
-            hydratedFromCache = true;
+          if (
+            cachedHistory &&
+            !matchesCachedChild(cachedHistory, cachedChild)
+          ) {
+            invalidateSessionHistoryCache(userId, cachedChild.id);
+          } else if (cachedHistory && active) {
+            cachedChildId = cachedChild.id;
             setState({
               status: "ready",
               children: cachedChildren,
-              child: cachedHistory.child,
+              child: cachedChild,
               items: cachedHistory.items,
               nextCursor: cachedHistory.nextCursor,
             });
@@ -152,7 +211,7 @@ export function SessionHistoryScreen({
         }
       }
 
-      if (!hydratedFromCache) {
+      if (!cachedChildId) {
         setState({ status: "loading" });
       }
 
@@ -171,6 +230,22 @@ export function SessionHistoryScreen({
 
         const children = await childrenRequest;
         if (!active) return;
+        if (userId && children.some((entry) => entry.parent_id !== userId)) {
+          if (cachedChildId)
+            invalidateSessionHistoryCache(userId, cachedChildId);
+          invalidateUserCacheKey(userId, "children");
+          setState({ status: "not-found" });
+          return;
+        }
+        if (
+          cachedChildId &&
+          !children.some((entry) => entry.id === cachedChildId)
+        ) {
+          invalidateSessionHistoryCache(userId, cachedChildId);
+          invalidateUserCacheKey(userId, "children");
+          cachedChildId = undefined;
+          setState({ status: "loading" });
+        }
         if (children.length === 0) {
           setState({ status: "no-children" });
           return;
@@ -184,6 +259,17 @@ export function SessionHistoryScreen({
             ? await childService.get(requestedChildId)
             : children[0];
         if (!active) return;
+        if (
+          (requestedChildId && child.id !== requestedChildId) ||
+          (userId && child.parent_id !== userId)
+        ) {
+          setState({ status: "not-found" });
+          return;
+        }
+        if (cachedChildId && child.id !== cachedChildId) {
+          cachedChildId = undefined;
+          setState({ status: "loading" });
+        }
         const history = await (child.id === knownChildId && prefetchedHistory
           ? prefetchedHistory
           : sessionService.list(child.id, historyQuery));
@@ -228,6 +314,7 @@ export function SessionHistoryScreen({
                 child: sanitizeChildProfileForCache(child),
                 items: items.map((entry) => ({
                   ...entry,
+                  session: { ...entry.session, book: undefined },
                   child: sanitizeChildProfileForCache(entry.child),
                   book: entry.book ? { ...entry.book, cover_url: null } : null,
                 })),
@@ -238,7 +325,21 @@ export function SessionHistoryScreen({
           }
         }
       } catch (error) {
-        if (active && !hydratedFromCache) {
+        if (!active) return;
+        const denied =
+          isServiceError(error) && [401, 403, 404].includes(error.status);
+        if (denied) {
+          const childId = cachedChildId ?? preferredChildId;
+          if (childId) invalidateSessionHistoryCache(userId, childId);
+          invalidateUserCacheKey(userId, "children");
+        }
+        if (cachedChildId && !denied) {
+          setState((current) =>
+            current.status === "ready"
+              ? { ...current, refreshFailed: true }
+              : current,
+          );
+        } else {
           setState({
             status:
               isServiceError(error) && error.status === 404
@@ -265,44 +366,50 @@ export function SessionHistoryScreen({
     userId,
   ]);
 
-  // Tổng hợp số phiên và thời lượng trong trang hiện tại. Bỏ qua thời lượng chưa ghi nhận.
+  // Khi thiếu thời lượng, tổng đã biết chỉ là mức tối thiểu của trang này.
   const summary = useMemo(() => {
     if (state.status !== "ready") {
-      return { totalCount: 0, completedCount: 0, totalDurationMs: 0 };
+      return {
+        totalCount: 0,
+        completedCount: 0,
+        totalDurationMs: 0,
+        missingDuration: false,
+      };
     }
     let completedCount = 0;
     let totalDurationMs = 0;
+    let missingDuration = false;
     for (const item of state.items) {
       if (item.session.state === "FINISHED") {
         completedCount += 1;
       }
-      if (
-        typeof item.session.duration_ms === "number" &&
-        item.session.duration_ms > 0
-      ) {
+      if (typeof item.session.duration_ms === "number") {
         totalDurationMs += item.session.duration_ms;
+      } else {
+        missingDuration = true;
       }
     }
     return {
       totalCount: state.items.length,
       completedCount,
       totalDurationMs,
+      missingDuration,
     };
   }, [state]);
 
   // Áp dụng tên sách và trạng thái cho các phiên đang có trên trang.
   const filteredItems = useMemo(() => {
     if (state.status !== "ready") return [];
-    const normalizedQuery = searchQuery.trim().toLocaleLowerCase("vi");
+    const normalizedQuery = normalizeTitle(searchQuery);
     return state.items.filter((item) => {
       const isFinished = item.session.state === "FINISHED";
       if (statusFilter === "COMPLETED" && !isFinished) return false;
       if (statusFilter === "INCOMPLETE" && isFinished) return false;
       if (
         normalizedQuery &&
-        !(item.book?.title ?? t("sessions.detail.savedSessionTitle"))
-          .toLocaleLowerCase("vi")
-          .includes(normalizedQuery)
+        !normalizeTitle(
+          item.book?.title ?? t("sessions.detail.savedSessionTitle"),
+        ).includes(normalizedQuery)
       ) {
         return false;
       }
@@ -424,22 +531,11 @@ export function SessionHistoryScreen({
     });
   };
 
-  if (isMobile) {
-    return (
-      <MobileSessionHistory
-        child={state.child}
-        childrenProfiles={state.children}
-        currentPage={currentPage}
-        dayGroups={dayGroups}
-        formatGroupHeading={formatGroupHeading}
-        items={state.items}
-        nextPage={nextPage}
-      />
-    );
-  }
-
   const formattedTotalDuration = (() => {
-    if (summary.totalDurationMs <= 0) return t("sessions.summaryDurationZero");
+    if (summary.totalDurationMs === 0)
+      return summary.missingDuration
+        ? t("overview.chart.noData")
+        : t("sessions.summaryDurationZero");
     const totalSeconds = Math.floor(summary.totalDurationMs / 1000);
     if (totalSeconds < 60) {
       return t("sessions.durationSeconds", { seconds: totalSeconds });
@@ -460,6 +556,105 @@ export function SessionHistoryScreen({
     { value: "COMPLETED", label: t("sessions.filterCompleted") },
     { value: "INCOMPLETE", label: t("sessions.filterIncomplete") },
   ];
+  const statusControl = (
+    <SegmentedFilterBar
+      className={
+        isMobile
+          ? "[&>button]:min-h-11 [&>button]:flex-1 [&>button]:justify-center [&>button]:whitespace-normal [&>button]:px-2"
+          : undefined
+      }
+      ariaLabel={t("sessions.filterAria")}
+      onChange={setStatusFilter}
+      options={statusFilterOptions}
+      value={statusFilter}
+    />
+  );
+  const searchControl = (
+    <div className="relative w-full md:w-72">
+      <Search
+        aria-hidden="true"
+        className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted"
+      />
+      <input
+        aria-label={t("sessions.searchAria")}
+        className={`h-11 w-full rounded-control border border-border bg-canvas/50 ps-8 text-base text-ellipsis text-ink placeholder:text-sm placeholder:text-muted focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary md:h-8 md:text-xs md:placeholder:text-xs ${
+          searchQuery ? "pe-12 md:pe-8" : "pe-3"
+        }`}
+        onChange={(event) => setSearchQuery(event.target.value)}
+        placeholder={t("sessions.searchPlaceholder")}
+        type="search"
+        value={searchQuery}
+      />
+      {searchQuery ? (
+        <button
+          aria-label={tCommon("taskCenter.clearSearch")}
+          className="absolute end-0 top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:bg-canvas hover:text-ink md:end-1 md:size-6"
+          onClick={() => setSearchQuery("")}
+          type="button"
+        >
+          <X aria-hidden="true" className="size-3.5" />
+        </button>
+      ) : null}
+    </div>
+  );
+  const noMatches =
+    filteredItems.length === 0 && hasActiveFilter ? (
+      <EmptyState
+        action={
+          <Button
+            className="min-h-11 sm:w-auto sm:px-6"
+            onClick={() => {
+              setStatusFilter("ALL");
+              setSearchQuery("");
+            }}
+            variant="secondary"
+          >
+            {t("sessions.clearFilterAction")}
+          </Button>
+        }
+        description={t("sessions.filterEmptyDesc")}
+        icon={<History aria-hidden="true" className="size-10 text-primary" />}
+        title={t("sessions.filterEmptyTitle")}
+      />
+    ) : null;
+  const refreshNotice = state.refreshFailed ? (
+    <div className="flex flex-wrap items-center gap-2">
+      <StatusMessage title={t("sessions.loadErrorTitle")} tone="error">
+        {t("sessions.loadErrorDesc")}
+      </StatusMessage>
+      <Button
+        variant="secondary"
+        onClick={() => setRequestKey((key) => key + 1)}
+      >
+        <RefreshCw aria-hidden="true" className="size-4" />
+        {t("sessions.retry")}
+      </Button>
+    </div>
+  ) : null;
+
+  if (isMobile) {
+    return (
+      <>
+        {refreshNotice}
+        <MobileSessionHistory
+          child={state.child}
+          childrenProfiles={state.children}
+          filters={
+            <>
+              {statusControl}
+              {searchControl}
+            </>
+          }
+          noMatches={noMatches}
+          currentPage={currentPage}
+          dayGroups={dayGroups}
+          formatGroupHeading={formatGroupHeading}
+          items={state.items}
+          nextPage={nextPage}
+        />
+      </>
+    );
+  }
 
   return (
     <section className="mx-auto flex w-full max-w-[1120px] flex-col gap-3.5 pb-4">
@@ -478,14 +673,10 @@ export function SessionHistoryScreen({
         />
       </header>
 
+      {refreshNotice}
       {state.items.length > 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-border bg-white px-3 py-2">
-          <SegmentedFilterBar
-            ariaLabel={t("sessions.filterAria")}
-            onChange={setStatusFilter}
-            options={statusFilterOptions}
-            value={statusFilter}
-          />
+          {statusControl}
 
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
             <dl className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs tabular-nums text-muted">
@@ -502,6 +693,9 @@ export function SessionHistoryScreen({
                   {t("sessions.summaryDuration")}
                 </dt>
                 <dd className="font-extrabold text-ink">
+                  {summary.missingDuration && summary.totalDurationMs > 0
+                    ? "≥ "
+                    : null}
                   {formattedTotalDuration}
                 </dd>
               </div>
@@ -525,32 +719,7 @@ export function SessionHistoryScreen({
             </span>
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search
-              aria-hidden="true"
-              className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted"
-            />
-            <input
-              aria-label={t("sessions.searchAria")}
-              className={`h-10 w-full rounded-control border border-border bg-canvas/50 ps-8 text-xs text-ink placeholder:text-muted focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:h-8 ${
-                searchQuery ? "pe-8" : "pe-3"
-              }`}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder={t("sessions.searchPlaceholder")}
-              type="search"
-              value={searchQuery}
-            />
-            {searchQuery ? (
-              <button
-                aria-label={t("sessions.clearFilterAction")}
-                className="absolute end-1 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:bg-canvas hover:text-ink sm:size-6"
-                onClick={() => setSearchQuery("")}
-                type="button"
-              >
-                <X aria-hidden="true" className="size-3.5" />
-              </button>
-            ) : null}
-          </div>
+          {searchControl}
         </div>
       ) : null}
 
@@ -569,24 +738,8 @@ export function SessionHistoryScreen({
               : t("sessions.emptyHistoryTitle")
           }
         />
-      ) : filteredItems.length === 0 && hasActiveFilter ? (
-        <EmptyState
-          action={
-            <Button
-              className="sm:w-auto sm:px-6"
-              onClick={() => {
-                setStatusFilter("ALL");
-                setSearchQuery("");
-              }}
-              variant="secondary"
-            >
-              {t("sessions.clearFilterAction")}
-            </Button>
-          }
-          description={t("sessions.filterEmptyDesc")}
-          icon={<History aria-hidden="true" className="size-10 text-primary" />}
-          title={t("sessions.filterEmptyTitle")}
-        />
+      ) : noMatches ? (
+        noMatches
       ) : (
         <div className="flex flex-col gap-3.5">
           {dayGroups.map((group) => (

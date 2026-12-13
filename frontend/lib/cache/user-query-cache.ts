@@ -375,13 +375,28 @@ export function invalidateUserCacheKey(
   removeFromAllStorages(storageKey);
 }
 
+/** Xóa tất cả trang lịch sử của đúng hồ sơ, giữ nguyên các hồ sơ khác. */
+export function invalidateSessionHistoryCache(
+  userId: string | null | undefined,
+  childId: string,
+): void {
+  const owner = normalizeSegment(userId);
+  const child = normalizeSegment(childId);
+  if (owner && child)
+    clearByPrefix(buildStorageKey(owner, `session-history:${child}:p`));
+}
+
 /** Dọn dữ liệu hồ sơ/dashboard đã cache theo tài khoản để lần đăng nhập sau không thấy dữ liệu cũ. */
 export function clearUserCache(userId?: string | null): void {
   const normalizedUserId = normalizeSegment(userId);
-  const targetPrefix = normalizedUserId
-    ? `${USER_CACHE_STORAGE_PREFIX}${normalizedUserId}:`
-    : USER_CACHE_STORAGE_PREFIX;
+  clearByPrefix(
+    normalizedUserId
+      ? `${USER_CACHE_STORAGE_PREFIX}${normalizedUserId}:`
+      : USER_CACHE_STORAGE_PREFIX,
+  );
+}
 
+function clearByPrefix(targetPrefix: string): void {
   for (const key of Array.from(memoryCache.keys())) {
     if (key.startsWith(targetPrefix)) {
       memoryCache.delete(key);

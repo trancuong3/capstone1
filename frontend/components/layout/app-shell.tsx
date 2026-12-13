@@ -631,7 +631,7 @@ export function AppShell({ children }: AppShellProps) {
         </a>
         <header
           className={cn(
-            "parent-topbar relative shrink-0 border-b border-border bg-white/95 px-3 backdrop-blur-sm sm:sticky sm:top-0 sm:z-30 sm:px-6 xl:static xl:bg-white xl:px-8 xl:backdrop-blur-none",
+            "parent-topbar relative z-30 shrink-0 border-b border-border bg-white/95 px-3 backdrop-blur-sm sm:sticky sm:top-0 sm:px-6 xl:static xl:bg-white xl:px-8 xl:backdrop-blur-none",
             isMobileImmersive && "hidden xl:block",
           )}
         >

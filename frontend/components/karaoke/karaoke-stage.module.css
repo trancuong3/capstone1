@@ -14,6 +14,9 @@
 .stage:fullscreen {
   border-radius: 0;
   min-height: 100dvh;
+  /* Giữ đủ chỗ cho lời nhiều dòng và chú thích khi trình duyệt cố định chiều cao. */
+  grid-auto-rows: max-content;
+  align-content: start;
   overflow-y: auto;
 }
 .expanded {

@@ -211,6 +211,20 @@ export function invalidateApiReadCacheByPrefix(
   }
 }
 
+/** Cả phiên trực tuyến và sự kiện đồng bộ ngoại tuyến đều thay đổi các dữ liệu này. */
+export function invalidateReadingDataCache(): void {
+  invalidateApiReadCacheByPrefix([
+    "/reading",
+    "/sessions",
+    "/profiles/dashboard-summary",
+    "/reports",
+    "/system/progress",
+    "/system/difficult-words",
+    "/tutor",
+    "/learning",
+  ]);
+}
+
 export function getCachedApiRead<T>(
   path: string,
   accessToken: string,

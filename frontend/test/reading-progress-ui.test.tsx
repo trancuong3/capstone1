@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
+import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { ProgressReportScreen } from "@/components/reports/progress-report-screen";
 import {
   childFixture as child,
@@ -135,6 +136,63 @@ describe("Saved reading progress UI", () => {
       `/reports?childId=${TEST_CHILD_ID}&period_start=2026-08-01&period_end=2026-08-31`,
     );
   });
+  it.each([200, 400])(
+    "isolates pending pages after the active profile changes outside the URL (old page %i)",
+    async (status) => {
+      const user = userEvent.setup();
+      const pending = Promise.withResolvers<Response>();
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes("cursor=page-2")) return pending.promise;
+        if (url.endsWith(`/${second.id}/periods`))
+          return Response.json({
+            items: [{ ...option, child_id: second.id }],
+            next_cursor: "page-3",
+          });
+        return respond(url);
+      });
+      const withSelection = (selectedChildId: string) => (
+        <AppStoreContext.Provider
+          value={{
+            selectedChildId,
+            validatedSelectedChild: null,
+            selectChild: vi.fn(),
+            clearSelectedChild: vi.fn(),
+            setValidatedSelectedChild: vi.fn(),
+          }}
+        >
+          <AppServicesProvider>
+            <ProgressReportScreen />
+          </AppServicesProvider>
+        </AppStoreContext.Provider>
+      );
+      const view = render(withSelection(child.id));
+      await user.click(
+        await screen.findByRole("button", { name: "Tải thêm kỳ" }),
+      );
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(([url]) => url.includes("cursor=page-2")),
+        ).toBe(true),
+      );
+      view.rerender(withSelection(second.id));
+      await screen.findByRole("heading", {
+        name: `Tiến bộ của ${second.alias}`,
+      });
+      const canLoadNext = screen.queryByRole("button", { name: "Tải thêm kỳ" });
+      await act(async () =>
+        pending.resolve(
+          Response.json({ items: [older], next_cursor: null }, { status }),
+        ),
+      );
+      expect(
+        screen.queryByRole("option", { name: "2026-08-01 → 2026-08-31" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Chưa tải được danh sách kỳ"),
+      ).not.toBeInTheDocument();
+      expect(canLoadNext).toBeEnabled();
+    },
+  );
   it("preserves missing metrics, real zeros and explicit legacy values", async () => {
     current = {
       ...report,
@@ -203,6 +261,66 @@ describe("Saved reading progress UI", () => {
     expect(
       fetchMock.mock.calls.some(([url]) => String(url).endsWith("/sync")),
     ).toBe(false);
+  });
+
+  it.each([
+    { ...older, generated_at: "2026-10-02T00:00:00Z" },
+    { ...option, generated_at: "2026-10-01T07:05:00+07:00" },
+  ])("refreshes a successful but older latest snapshot (%s)", async (stale) => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith(`/system/progress/${TEST_CHILD_ID}`)
+        ? Response.json({ ...report, ...stale, completed_sessions: 2 })
+        : respond(url),
+    );
+    renderReport();
+    expect(await screen.findByText("4 buổi")).toBeVisible();
+    expect(
+      fetchMock.mock.calls.filter(([url]) => url.includes("period_start=")),
+    ).toHaveLength(1);
+  });
+
+  it("does not replace a newer latest snapshot with an older period list", async () => {
+    current = { ...report, generated_at: "2026-10-01T01:00:00Z" };
+    renderReport();
+    expect(await screen.findByText("4 buổi")).toBeVisible();
+    expect(
+      fetchMock.mock.calls.some(([url]) => url.includes("period_start=")),
+    ).toBe(false);
+  });
+
+  it("preserves the older report with a retry if the confirmed newer period cannot be read", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith(`/system/progress/${TEST_CHILD_ID}`))
+        return Response.json({ ...report, ...older, completed_sessions: 2 });
+      if (url.includes("period_start="))
+        return Response.json({}, { status: 404 });
+      return respond(url);
+    });
+    renderReport();
+    expect(await screen.findByText("2 buổi")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Thử lại" })).toBeEnabled();
+  });
+
+  it("offers retry when a requested repair returns no snapshot and the read failed", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/periods"))
+        return Response.json({
+          items: [],
+          next_cursor: null,
+          needs_sync: true,
+        });
+      if (url.endsWith("/sync")) return Response.json(null);
+      if (url.endsWith(`/system/progress/${TEST_CHILD_ID}`))
+        return Response.json({}, { status: 404 });
+      return respond(url);
+    });
+    renderReport();
+    expect(
+      await screen.findByRole("button", { name: "Thử lại" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByText("Cùng bé đọc buổi đầu tiên"),
+    ).not.toBeInTheDocument();
   });
 
   it("does not claim the child has never read when the period list failed", async () => {
@@ -459,6 +577,73 @@ describe("Saved reading progress UI", () => {
     expect(
       screen.queryByText("Chưa có báo cáo đã lưu"),
     ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { request: "periods", status: 403 },
+    { request: "sync", status: 404 },
+    { request: "sync", status: 403 },
+    { request: "next page", status: 404 },
+    { request: "report", status: 403 },
+    { request: "saved fallback", status: 403 },
+  ])(
+    "retires the previous report when access is lost during $request ($status)",
+    async ({ request, status }) => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.endsWith("/periods")) {
+          if (request === "periods") return Response.json({}, { status });
+          return Response.json({
+            items: [option],
+            next_cursor: "page-2",
+            needs_sync: request === "sync" || request === "saved fallback",
+          });
+        }
+        if (url.endsWith("/sync") && request === "saved fallback")
+          return Response.json({}, { status: 500 });
+        if (
+          url.endsWith(`/system/progress/${TEST_CHILD_ID}`) &&
+          (request === "report" || request === "saved fallback")
+        )
+          return Response.json({}, { status });
+        if (url.endsWith("/sync") || url.includes("cursor=page-2"))
+          return Response.json({}, { status });
+        return respond(url);
+      });
+      renderReport();
+      if (request === "next page") {
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("button", { name: "Tải thêm kỳ" }));
+      }
+      expect(
+        await screen.findByText(
+          status === 404 ? "Không tìm thấy báo cáo" : "Chưa tải được báo cáo",
+        ),
+      ).toBeVisible();
+      expect(screen.queryByText("4 buổi")).not.toBeInTheDocument();
+      expect(
+        screen.queryByLabelText("Kỳ báo cáo đã lưu"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("heading", { name: `Tiến bộ của ${child.alias}` }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("keeps a saved report readable if synchronization fails temporarily", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/periods"))
+        return Response.json({
+          items: [option],
+          next_cursor: null,
+          needs_sync: true,
+        });
+      if (url.endsWith("/sync")) return Response.json({}, { status: 500 });
+      return respond(url);
+    });
+    renderReport();
+    expect(await screen.findByText("4 buổi")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Thử lại" })).toBeEnabled();
   });
 
   it("keeps an explicit historical period read-only even when the latest period needs repair", async () => {

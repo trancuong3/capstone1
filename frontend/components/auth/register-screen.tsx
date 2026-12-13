@@ -4,8 +4,11 @@ import { ArrowRight } from "lucide-react";
 import { useState } from "react";
 
 import { AuthShell } from "@/components/auth/auth-shell";
-import { RegisterForm } from "@/components/auth/register-form";
-import { ButtonLink } from "@/components/common/button";
+import {
+  RegisterForm,
+  type RegistrationDetails,
+} from "@/components/auth/register-form";
+import { Button, ButtonLink } from "@/components/common/button";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { ReadingOwl } from "@/components/common/reading-owl";
@@ -46,14 +49,16 @@ function RegisterLoadingState() {
 /** Chuyển giữa biểu mẫu đăng ký và thông báo kiểm tra email theo kết quả AuthService. */
 export function RegisterScreen({ scenario }: RegisterScreenProps) {
   const tAuth = useTranslations("auth");
-  const [requiresEmailConfirmation, setRequiresEmailConfirmation] =
-    useState(false);
+  const tCommon = useTranslations("common");
+  const [registration, setRegistration] = useState<
+    { details: RegistrationDetails; confirming: boolean } | undefined
+  >();
 
   if (scenario === "loading") {
     return <RegisterLoadingState />;
   }
 
-  if (requiresEmailConfirmation) {
+  if (registration?.confirming) {
     return (
       <AuthShell>
         <div className="flex w-full flex-col gap-4 rounded-card border border-border bg-success-surface p-5 sm:rounded-none sm:border-0 sm:px-8 sm:py-6">
@@ -72,6 +77,15 @@ export function RegisterScreen({ scenario }: RegisterScreenProps) {
             {tAuth("register.backToLogin")}
             <ArrowRight aria-hidden="true" className="size-5 viread-rtl-flip" />
           </ButtonLink>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() =>
+              setRegistration({ ...registration, confirming: false })
+            }
+          >
+            {tCommon("actions.back")}
+          </Button>
         </div>
       </AuthShell>
     );
@@ -93,7 +107,10 @@ export function RegisterScreen({ scenario }: RegisterScreenProps) {
           </p>
         </div>
         <RegisterForm
-          onEmailConfirmationRequired={() => setRequiresEmailConfirmation(true)}
+          initialDetails={registration?.details}
+          onEmailConfirmationRequired={(details) =>
+            setRegistration({ details, confirming: true })
+          }
           scenario={scenario}
         />
       </div>

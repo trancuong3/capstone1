@@ -4,7 +4,14 @@ import Link from "next/link";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
@@ -147,6 +154,7 @@ export function LoginForm({
     resolver: zodResolver(loginSchema),
   });
   const prevLocaleRef = useRef(locale);
+  const signInPending = useRef(false);
   const errorsRef = useRef(errors);
 
   useEffect(() => {
@@ -172,6 +180,12 @@ export function LoginForm({
     Boolean(authRuntime.session) &&
     noticeKind === null &&
     !isSubmitting;
+  const signInDisabled =
+    !isHydrated ||
+    authRuntime.status === "initializing" ||
+    isSubmitting ||
+    isCompletingCallback ||
+    socialLoading !== null;
 
   const clearSessionQuietly = useCallback(async () => {
     try {
@@ -182,17 +196,21 @@ export function LoginForm({
   }, [authService]);
 
   /** Đọc vai trò thực tế rồi chọn trang đích được phép cho tài khoản đã đăng nhập. */
-  const routeAuthenticatedUser = useCallback(async () => {
-    const role = await authService.getCurrentRole();
-    if (!role) {
-      throw new Error("The signed-in account has no application role.");
-    }
+  const routeAuthenticatedUser = useCallback(
+    async (isCurrent?: () => boolean) => {
+      const role = await authService.getCurrentRole();
+      if (isCurrent && !isCurrent()) return;
+      if (!role) {
+        throw new Error("The signed-in account has no application role.");
+      }
 
-    clearOAuthNextCookie();
-    // Đường dẫn next phải ở trong ứng dụng và thuộc khu vực được phép của vai trò vừa xác nhận.
-    replace(sanitizeNextPath(nextPath, role));
-    refresh();
-  }, [authService, nextPath, refresh, replace]);
+      clearOAuthNextCookie();
+      // Đường dẫn next phải ở trong ứng dụng và thuộc khu vực được phép của vai trò vừa xác nhận.
+      replace(sanitizeNextPath(nextPath, role));
+      refresh();
+    },
+    [authService, nextPath, refresh, replace],
+  );
 
   useEffect(() => {
     if (
@@ -207,10 +225,9 @@ export function LoginForm({
 
     let isActive = true;
 
-    void routeAuthenticatedUser().catch(async () => {
-      if (isActive) {
-        setNoticeKind("safe_error");
-      }
+    void routeAuthenticatedUser(() => isActive).catch(async () => {
+      if (!isActive) return;
+      setNoticeKind("safe_error");
       await clearSessionQuietly();
     });
 
@@ -229,17 +246,20 @@ export function LoginForm({
 
   /** Lưu trang cần quay lại rồi giao quá trình đăng nhập Google/Facebook cho Supabase. */
   const handleSocialSignIn = async (provider: OAuthProvider) => {
+    if (signInDisabled || signInPending.current) return;
+    signInPending.current = true;
     setNoticeKind(null);
     setSocialLoading(provider);
-    setOAuthNextCookie(nextPath);
 
     try {
+      setOAuthNextCookie(nextPath);
       await authService.signInWithOAuth(provider);
-      setSocialLoading(null);
     } catch {
       clearOAuthNextCookie();
-      setSocialLoading(null);
       setNoticeKind("oauth_start_failed");
+    } finally {
+      signInPending.current = false;
+      setSocialLoading(null);
     }
   };
 
@@ -247,7 +267,7 @@ export function LoginForm({
    * Xác thực thông tin đăng nhập trước khi điều hướng theo quyền.
    * Nếu bước kiểm tra sau đăng nhập thất bại, dọn phiên vừa mở để tránh trạng thái nửa chừng.
    */
-  const onSubmit = handleSubmit(async (values) => {
+  const submitPassword = handleSubmit(async (values) => {
     setNoticeKind(null);
     let hasAuthenticated = false;
 
@@ -271,6 +291,18 @@ export function LoginForm({
       setNoticeKind("safe_error");
     }
   });
+
+  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    // Khóa cả hai phương thức trước khi React Hook Form bắt đầu validate.
+    if (signInDisabled || signInPending.current) return;
+    signInPending.current = true;
+    try {
+      await submitPassword(event);
+    } finally {
+      signInPending.current = false;
+    }
+  };
 
   const noticeMessage =
     noticeKind === "email_required"
@@ -333,12 +365,7 @@ export function LoginForm({
         </Link>
       </div>
       <Button
-        disabled={
-          !isHydrated ||
-          authRuntime.status === "initializing" ||
-          isSubmitting ||
-          isCompletingCallback
-        }
+        disabled={signInDisabled}
         isLoading={isSubmitting || isCompletingCallback}
         type="submit"
       >
@@ -365,13 +392,7 @@ export function LoginForm({
         </div>
         <Button
           className="border border-border"
-          disabled={
-            !isHydrated ||
-            authRuntime.status === "initializing" ||
-            isSubmitting ||
-            isCompletingCallback ||
-            socialLoading !== null
-          }
+          disabled={signInDisabled}
           isLoading={socialLoading === "google"}
           onClick={() => void handleSocialSignIn("google")}
           type="button"
@@ -382,13 +403,7 @@ export function LoginForm({
         </Button>
         <Button
           className="border border-border"
-          disabled={
-            !isHydrated ||
-            authRuntime.status === "initializing" ||
-            isSubmitting ||
-            isCompletingCallback ||
-            socialLoading !== null
-          }
+          disabled={signInDisabled}
           isLoading={socialLoading === "facebook"}
           onClick={() => void handleSocialSignIn("facebook")}
           type="button"

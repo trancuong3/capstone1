@@ -4,11 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
+import { ProgressReportScreen } from "@/components/reports/progress-report-screen";
 import { SessionHistoryScreen } from "@/components/reports/session-history-screen";
 import { SessionDetailScreen } from "@/components/reports/session-detail-screen";
+import { resetAllApiCachesForTests } from "@/lib/api/read-cache";
+import {
+  clearUserCache,
+  readUserCache,
+  writeUserCache,
+} from "@/lib/cache/user-query-cache";
+import { mapSessionHistoryItem } from "@/lib/utils/report-mappers";
 import {
   bookFixture,
   childFixture,
+  progressReportFixture,
   sessionDetailFixture,
   sessionSummaryFixture,
   TEST_CHILD_ID,
@@ -47,14 +56,16 @@ function historyForValidatedChild(
   child: typeof childFixture,
   page = 1,
   screenContent = <SessionHistoryScreen page={page} />,
+  parentId: string | null = childFixture.parent_id,
 ) {
   return (
     <AuthRuntimeContext.Provider
       value={{
-        initialUserId: childFixture.parent_id,
+        hasProvider: true,
+        initialUserId: parentId,
         initializationFailure: null,
         isPasswordRecovery: false,
-        lastEvent: null,
+        lastEvent: parentId ? null : "SIGNED_OUT",
         mode: "supabase",
         session: null,
         status: "ready",
@@ -103,9 +114,240 @@ beforeEach(() => {
   fetchMock.mockImplementation(async (url: string) => respond(url));
   vi.stubGlobal("fetch", fetchMock);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  resetAllApiCachesForTests();
+  clearUserCache(childFixture.parent_id);
+});
+
+const historyCacheKey = `session-history:${TEST_CHILD_ID}:p1`;
+function cacheHistory(child = childFixture) {
+  vi.stubEnv("NODE_ENV", "production");
+  const owner = childFixture.parent_id;
+  writeUserCache(owner, "children", [childFixture, secondChild]);
+  const payload = {
+    child,
+    items: [
+      mapSessionHistoryItem(
+        { ...sessionSummaryFixture, child_id: child.id },
+        child,
+        { ...bookFixture, title: "Sách đã lưu tạm" },
+      ),
+    ],
+    nextCursor: null,
+  };
+  writeUserCache(owner, historyCacheKey, payload, { persist: "session" });
+  writeUserCache(owner, `session-history:${TEST_CHILD_ID}:p2`, payload);
+}
+
+describe.each([
+  {
+    view: <SessionHistoryScreen page={1} requestedChildId={TEST_CHILD_ID} />,
+    heading: bookFixture.title,
+    denied: "Không tìm thấy lịch sử",
+  },
+  {
+    view: (
+      <SessionDetailScreen
+        sessionId={TEST_SESSION_ID}
+        requestedChildId={TEST_CHILD_ID}
+      />
+    ),
+    heading: "Buổi đọc đã hoàn thành",
+    denied: "Không tìm thấy buổi đọc",
+  },
+  {
+    view: <ProgressReportScreen requestedChildId={TEST_CHILD_ID} />,
+    heading: `Tiến bộ của ${childFixture.alias}`,
+    denied: "Không tìm thấy báo cáo",
+  },
+])("Report account isolation: $heading", ({ view, heading, denied }) => {
+  beforeEach(() => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/periods"))
+        return Response.json({ items: [], next_cursor: null });
+      if (url.endsWith(`/system/progress/${TEST_CHILD_ID}`))
+        return Response.json(progressReportFixture);
+      return respond(url);
+    });
+  });
+
+  it("hides the previous account immediately on the same URL and rejects its stale profile", async () => {
+    const page = render(historyForValidatedChild(childFixture, 1, view));
+    await screen.findByRole("heading", { name: heading });
+    // Keep the query and child selection unchanged, as in a second tab changing the session.
+    page.rerender(
+      historyForValidatedChild(
+        childFixture,
+        1,
+        view,
+        "10000000-0000-4000-8000-000000000002",
+      ),
+    );
+    expect(
+      screen.queryByRole("heading", { name: heading }),
+    ).not.toBeInTheDocument();
+    expect(await screen.findByText(denied)).toBeVisible();
+    expect(screen.queryByText(bookFixture.title)).not.toBeInTheDocument();
+  });
+
+  it("hides report data without reloading it when another tab signs out", async () => {
+    const page = render(historyForValidatedChild(childFixture, 1, view));
+    await screen.findByRole("heading", { name: heading });
+    fetchMock.mockClear();
+    page.rerender(historyForValidatedChild(childFixture, 1, view, null));
+    expect(
+      screen.queryByRole("heading", { name: heading }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Phiên đăng nhập đã hết hạn/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Về đăng nhập" })).toHaveAttribute(
+      "href",
+      "/login",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
 
 describe("Reading history list", () => {
+  it.each([
+    { durations: [null, null], expected: "Chưa có dữ liệu" },
+    { durations: [0], expected: "0 phút" },
+    { durations: [60000, null], expected: "≥ 1 phút" },
+    { durations: [60000, 30000], expected: "1 phút 30 giây" },
+  ])(
+    "distinguishes missing, partial and zero durations in the page total ($expected)",
+    async ({ durations, expected }) => {
+      fetchMock.mockImplementation(async (url: string) =>
+        new URL(url).pathname === "/reading/history"
+          ? Response.json({
+              sessions: durations.map((duration_ms, index) => ({
+                ...sessionSummaryFixture,
+                id: `12000000-0000-4000-8000-00000000000${index + 1}`,
+                book: bookFixture,
+                duration_ms,
+              })),
+              next_cursor: null,
+            })
+          : respond(url),
+      );
+      render(historyForValidatedChild(childFixture));
+      const label = await screen.findByText("Tổng thời lượng");
+      expect(label.nextElementSibling?.textContent).toBe(expected);
+    },
+  );
+
+  it.each([401, 403, 404])(
+    "removes cached pages when access is lost (%i)",
+    async (status) => {
+      cacheHistory();
+      const pending = Promise.withResolvers<Response>();
+      fetchMock.mockImplementation(async (url: string) =>
+        new URL(url).pathname === "/reading/history"
+          ? pending.promise
+          : respond(url),
+      );
+      render(historyForValidatedChild(childFixture));
+      expect(await screen.findByText("Sách đã lưu tạm")).toBeVisible();
+      await act(async () => pending.resolve(Response.json({}, { status })));
+      expect(
+        await screen.findByText(
+          status === 404 ? "Không tìm thấy lịch sử" : "Chưa tải được lịch sử",
+        ),
+      ).toBeVisible();
+      expect(screen.queryByText("Sách đã lưu tạm")).not.toBeInTheDocument();
+      expect(readUserCache(childFixture.parent_id, historyCacheKey)).toBeNull();
+      expect(
+        readUserCache(
+          childFixture.parent_id,
+          `session-history:${TEST_CHILD_ID}:p2`,
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it("rejects a cached page belonging to a different child before a delayed refresh", async () => {
+    cacheHistory(secondChild);
+    const pending = Promise.withResolvers<Response>();
+    fetchMock.mockImplementation(async (url: string) =>
+      new URL(url).pathname === "/reading/history"
+        ? pending.promise
+        : respond(url),
+    );
+    render(historyForValidatedChild(childFixture));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(screen.queryByText("Sách đã lưu tạm")).not.toBeInTheDocument();
+    await act(async () =>
+      pending.resolve(
+        Response.json({ sessions: [sessionSummaryFixture], next_cursor: null }),
+      ),
+    );
+    expect(await screen.findByText(bookFixture.title)).toBeVisible();
+  });
+
+  it("keeps verified cached history readable with a retry when refresh fails temporarily", async () => {
+    cacheHistory();
+    fetchMock.mockImplementation(async (url: string) =>
+      new URL(url).pathname === "/reading/history"
+        ? Response.json({}, { status: 500 })
+        : respond(url),
+    );
+    render(historyForValidatedChild(childFixture));
+    const retry = await screen.findByRole("button", { name: "Thử lại" });
+    expect(screen.getByText("Sách đã lưu tạm")).toBeVisible();
+    fetchMock.mockImplementation(async (url: string) => respond(url));
+    await userEvent.setup().click(retry);
+    expect(await screen.findByText(bookFixture.title)).toBeVisible();
+    expect(screen.queryByText("Sách đã lưu tạm")).not.toBeInTheDocument();
+  });
+
+  it.each([200, 500])(
+    "keeps a saved session readable when optional book metadata fails (%i)",
+    async (status) => {
+      fetchMock.mockImplementation(async (url: string) =>
+        new URL(url).pathname.endsWith("/book")
+          ? Response.json({}, { status })
+          : respond(url),
+      );
+      render(historyForValidatedChild(childFixture));
+      expect(await screen.findByText("Buổi đọc đã lưu")).toBeVisible();
+      expect(
+        screen.getByRole("link", { name: "Xem chi tiết" }),
+      ).toHaveAttribute(
+        "href",
+        `/sessions/${TEST_SESSION_ID}?childId=${TEST_CHILD_ID}&page=1`,
+      );
+    },
+  );
+
+  it("matches unaccented Vietnamese searches and clears the filter when the child changes", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation(async (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.pathname !== "/reading/history") return respond(url);
+      const childId = parsed.searchParams.get("child_id");
+      return Response.json({
+        sessions: [
+          {
+            ...sessionSummaryFixture,
+            child_id: childId,
+            book: {
+              ...bookFixture,
+              title: childId === TEST_CHILD_ID ? "Mèo con đi học" : "Mùa xuân",
+            },
+          },
+        ],
+        next_cursor: null,
+      });
+    });
+    const view = render(historyForValidatedChild(childFixture));
+    await user.type(await screen.findByRole("searchbox"), "MEO con di");
+    expect(screen.getByText("Mèo con đi học")).toBeVisible();
+    view.rerender(historyForValidatedChild(secondChild));
+    expect(await screen.findByText("Mùa xuân")).toBeVisible();
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+  });
+
   it("keeps a missing book's session alongside other sessions and lets the parent find it", async () => {
     const otherBook = {
       ...bookFixture,

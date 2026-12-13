@@ -9,6 +9,12 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
+import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
+import {
+  clearUserCache,
+  readUserCache,
+  writeUserCache,
+} from "@/lib/cache/user-query-cache";
 import type { ReadingUiState } from "@/types/reading";
 import type { WordTimedPlayOptions } from "@/hooks/use-speech-player";
 import { ReadingScreen } from "@/components/reading/reading-screen";
@@ -2228,6 +2234,54 @@ describe("ReadingScreen presentation with typed test-local service responses", (
       TEST_SESSION_ID,
       "finish",
     );
+  });
+
+  it("retires cached history for the finished child only after the server confirms the save", async () => {
+    const user = userEvent.setup();
+    const owner = childFixture.parent_id;
+    const key = `session-history:${childFixture.id}:p1`;
+    const finish = Promise.withResolvers<typeof sessionSummaryFixture>();
+    services.readingService.finish.mockReturnValueOnce(finish.promise);
+    writeUserCache(owner, key, "before");
+    writeUserCache(owner, "session-history:another-child:p1", "other");
+    try {
+      render(
+        <AuthRuntimeContext.Provider
+          value={{
+            initialUserId: owner,
+            initializationFailure: null,
+            isPasswordRecovery: false,
+            lastEvent: null,
+            mode: "supabase",
+            session: null,
+            status: "ready",
+          }}
+        >
+          <ReadingScreen
+            initialUiState="reading"
+            reconnectMode="recover"
+            sessionId={TEST_SESSION_ID}
+          />
+        </AuthRuntimeContext.Provider>,
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Kết thúc buổi đọc" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Lưu và dừng" }),
+      );
+      await waitFor(() =>
+        expect(services.readingService.finish).toHaveBeenCalledOnce(),
+      );
+      expect(readUserCache(owner, key)).toBe("before");
+      await act(async () => finish.resolve(sessionSummaryFixture));
+      await waitFor(() => expect(readUserCache(owner, key)).toBeNull());
+      expect(readUserCache(owner, "session-history:another-child:p1")).toBe(
+        "other",
+      );
+    } finally {
+      clearUserCache(owner);
+    }
   });
 
   it("offers a retry on a failed finish and never claims that the session was saved early", async () => {

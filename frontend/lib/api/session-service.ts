@@ -35,9 +35,15 @@ export async function resolveHistoryBook(
     const book = await service.getBook(session.id);
     return book.id === session.book_id ? book : null;
   } catch (error) {
-    if (isServiceError(error) && [404, 410, 501, 503].includes(error.status)) {
+    // A broken preview must not hide an authorized session. Preserve access errors.
+    if (
+      isServiceError(error) &&
+      (error.status === 0 ||
+        (error.status >= 200 && error.status < 300) ||
+        [404, 408, 410, 429].includes(error.status) ||
+        error.status >= 500)
+    )
       return null;
-    }
     throw error;
   }
 }

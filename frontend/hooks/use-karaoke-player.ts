@@ -36,16 +36,18 @@ export function useKaraokePlayer(
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const segmentEnd = useRef<number | null>(null);
   const segmentLoop = useRef<number | null>(null);
-  const operation = useRef(0);
+  const operation = useRef<{
+    audio: HTMLAudioElement;
+    pending: boolean;
+  } | null>(null);
   const clockListeners = useRef(new Set<ClockListener>());
   const lastCommittedMs = useRef(0);
   const lastCommitWall = useRef(0);
   /** Vô hiệu hóa thao tác bất đồng bộ đang chờ khi dừng hoặc thay đổi nguồn phát. */
   const invalidate = useCallback(() => {
-    operation.current++;
+    operation.current = null;
   }, []);
   const blocked = useRef(false);
-  const playPending = useRef(false);
   const volumeRef = useRef(getSpeechVolume());
   const mutedRef = useRef(false);
   const rateRef = useRef(1);
@@ -86,9 +88,35 @@ export function useKaraokePlayer(
     };
   }, []);
 
+  // Một lệnh play cũ chỉ được dừng audio nếu không có lượt mới đang dùng nó.
+  const playNative = useCallback(
+    async (audio: HTMLAudioElement, loop = false) => {
+      const request = { audio, pending: true };
+      operation.current = request;
+      try {
+        await audio.play();
+        if (operation.current?.audio !== audio) audio.pause();
+      } catch {
+        if (operation.current !== request) return;
+        operation.current = null;
+        setPlaying(false);
+        setWaiting(false);
+        setError(
+          translateRuntime(
+            loop
+              ? "entertainment.karaokeRuntime.loopPlayFailed"
+              : "entertainment.karaokeRuntime.audioBrowserPlayBlocked",
+          ),
+        );
+      } finally {
+        request.pending = false;
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     blocked.current = false;
-    playPending.current = false;
     segmentEnd.current = null;
     segmentLoop.current = null;
     const audio = new Audio();
@@ -101,6 +129,7 @@ export function useKaraokePlayer(
     lastCommittedMs.current = 0;
     lastCommitWall.current = 0;
     let disposed = false;
+    let loadFailed = false;
     let frame = 0;
     function sync(forceReactCommit = true) {
       if (disposed) return;
@@ -151,6 +180,7 @@ export function useKaraokePlayer(
         frame = requestAnimationFrame(tick);
     }
     function onPlaying() {
+      if (audio.paused || operation.current?.audio !== audio) return;
       setPlaying(true);
       setWaiting(false);
       notifyStarted();
@@ -160,6 +190,8 @@ export function useKaraokePlayer(
         frame = requestAnimationFrame(tick);
     }
     function onPause() {
+      // A queued pause from an earlier play can arrive after a quick resume.
+      if (!audio.paused && !audio.ended) return;
       invalidate();
       // Browsers may dispatch pause before ended at the natural end of the file.
       // Publish both together so the microphone can drain the last sung words.
@@ -170,6 +202,10 @@ export function useKaraokePlayer(
       sync(true);
     }
     function onWaiting() {
+      // A queued event must not restore "loading" after pause, failure or cancellation.
+      if (audio.paused || audio.ended || operation.current?.audio !== audio)
+        return;
+      cancelAnimationFrame(frame);
       setWaiting(true);
       sync(true);
     }
@@ -182,23 +218,10 @@ export function useKaraokePlayer(
       }
       audio.currentTime = start / 1000;
       setLoopPass((previous) => previous + 1);
-      const ticket = operation.current;
-      void audio
-        .play()
-        .then(() => {
-          if (disposed || ticket !== operation.current) audio.pause();
-        })
-        .catch(() => {
-          if (!disposed && ticket === operation.current) {
-            onPause();
-            setError(
-              translateRuntime("entertainment.karaokeRuntime.loopPlayFailed"),
-            );
-          }
-        });
+      void playNative(audio, true);
     }
     function onLoaded() {
-      if (Number.isNaN(audio.duration)) return;
+      if (loadFailed || Number.isNaN(audio.duration)) return;
       // Encoding/container precision is tolerated; a different track is not stretched.
       if (
         !Number.isFinite(audio.duration) ||
@@ -206,6 +229,7 @@ export function useKaraokePlayer(
           Math.max(1000, durationMs * 0.02)
       ) {
         blocked.current = true;
+        invalidate();
         setReady(false);
         audio.pause();
         setError(
@@ -213,9 +237,15 @@ export function useKaraokePlayer(
         );
         return;
       }
+      if (blocked.current) {
+        blocked.current = false;
+        setError("");
+      }
       setReady(true);
     }
     function onError() {
+      loadFailed = true;
+      invalidate();
       blocked.current = true;
       setReady(false);
       audio.pause();
@@ -254,7 +284,6 @@ export function useKaraokePlayer(
     return () => {
       disposed = true;
       blocked.current = false;
-      playPending.current = false;
       segmentEnd.current = null;
       segmentLoop.current = null;
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -280,16 +309,16 @@ export function useKaraokePlayer(
       setReady(false);
       setError("");
     };
-  }, [url, durationMs, invalidate, emitClock]);
+  }, [url, durationMs, invalidate, emitClock, playNative]);
 
   const pause = useCallback(() => {
-    operation.current++;
+    invalidate();
     segmentEnd.current = null;
     segmentLoop.current = null;
     audioRef.current?.pause();
     setPlaying(false);
     setWaiting(false);
-  }, []);
+  }, [invalidate]);
   /** Tua có giới hạn theo độ dài bài và cập nhật đồng hồ để lời cùng bộ chấm theo đúng vị trí mới. */
   const seek = useCallback(
     (ms: number) => {
@@ -316,7 +345,8 @@ export function useKaraokePlayer(
       repeatFrom = start,
     ) => {
       const audio = audioRef.current;
-      if (!audio || !ready || blocked.current || playPending.current) return;
+      if (!audio || !ready || blocked.current || operation.current?.pending)
+        return;
       if (Date.parse(expiresAt) <= Date.now()) {
         pause();
         setError(
@@ -334,30 +364,12 @@ export function useKaraokePlayer(
         end > repeatFrom
           ? repeatFrom
           : null;
-      const ticket = ++operation.current;
       setEnded(false);
       setSegmentFinished(false);
-      playPending.current = true;
       setError("");
-      try {
-        await audio.play();
-        if (audioRef.current !== audio || operation.current !== ticket)
-          audio.pause();
-      } catch {
-        if (audioRef.current === audio && operation.current === ticket) {
-          setPlaying(false);
-          setWaiting(false);
-          setError(
-            translateRuntime(
-              "entertainment.karaokeRuntime.audioBrowserPlayBlocked",
-            ),
-          );
-        }
-      } finally {
-        playPending.current = false;
-      }
+      await playNative(audio);
     },
-    [durationMs, expiresAt, pause, ready, seek],
+    [durationMs, expiresAt, pause, playNative, ready, seek],
   );
   const setVolume = useCallback((value: number) => {
     if (!Number.isFinite(value)) return;

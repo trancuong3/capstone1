@@ -249,7 +249,7 @@ export async function setRole(page: Page, role: "parent" | "admin") {
 }
 
 /** Unverified SDK session only, accepted solely by the intercepted test API. */
-async function seedBrowserSession(page: Page) {
+export function createFixtureSession() {
   const expiry = Math.floor(Date.now() / 1000) + 3600;
   const payload = Buffer.from(
     JSON.stringify({
@@ -259,7 +259,7 @@ async function seedBrowserSession(page: Page) {
       role: "authenticated",
     }),
   ).toString("base64url");
-  const session = {
+  return {
     access_token: `eyJhbGciOiJIUzI1NiJ9.${payload}.isolated-test-signature`,
     refresh_token: "isolated-test-refresh",
     token_type: "bearer",
@@ -275,6 +275,10 @@ async function seedBrowserSession(page: Page) {
       created_at: timestamp,
     },
   };
+}
+
+async function seedBrowserSession(page: Page) {
+  const session = createFixtureSession();
   await page.context().addCookies([
     {
       name: "sb-example-auth-token",
@@ -284,12 +288,15 @@ async function seedBrowserSession(page: Page) {
       httpOnly: false,
       secure: false,
       sameSite: "Lax",
-      expires: expiry,
+      expires: session.expires_at,
     },
   ]);
 }
 
-export async function installApiFixture(page: Page): Promise<BrowserApiState> {
+export async function installApiFixture(
+  page: Page,
+  options: { signedIn?: boolean } = {},
+): Promise<BrowserApiState> {
   const state: BrowserApiState = {
     catalogStatus: 200,
     emptyCatalog: false,
@@ -310,7 +317,7 @@ export async function installApiFixture(page: Page): Promise<BrowserApiState> {
     draftSaveRequest: null,
     verifyRequest: null,
   };
-  await seedBrowserSession(page);
+  if (options.signedIn !== false) await seedBrowserSession(page);
   const childState: {
     id: string;
     parent_id: string;

@@ -1,6 +1,7 @@
 "use client";
 
 import { BarChart3, History } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -17,6 +18,8 @@ interface DayGroup {
 }
 
 interface MobileSessionHistoryProps {
+  readonly filters: ReactNode;
+  readonly noMatches: ReactNode;
   readonly child: ChildProfileDTO;
   readonly childrenProfiles: readonly ChildProfileDTO[];
   readonly items: readonly SessionHistoryItemViewModelUI[];
@@ -31,6 +34,8 @@ interface MobileSessionHistoryProps {
 
 // Trình bày danh sách phiên và thao tác phân trang cho màn hình nhỏ từ dữ liệu đã tải.
 export function MobileSessionHistory({
+  filters,
+  noMatches,
   child,
   childrenProfiles,
   items,
@@ -73,12 +78,15 @@ export function MobileSessionHistory({
           selectedChildId={child.id}
         />
         {items.length > 0 ? (
-          <p className="text-xs font-semibold text-muted tabular-nums">
-            {t("sessions.showingPageSummary", {
-              count: items.length,
-              page: currentPage,
-            })}
-          </p>
+          <>
+            {filters}
+            <p className="text-xs font-semibold text-muted tabular-nums">
+              {t("sessions.showingPageSummary", {
+                count: items.length,
+                page: currentPage,
+              })}
+            </p>
+          </>
         ) : null}
       </div>
 
@@ -97,6 +105,8 @@ export function MobileSessionHistory({
               : t("sessions.emptyHistoryTitle")
           }
         />
+      ) : noMatches ? (
+        noMatches
       ) : (
         <div className="flex flex-col gap-4">
           {dayGroups.map((group) => (

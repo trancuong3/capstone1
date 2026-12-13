@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { MobileSessionDetail } from "@/components/reports/mobile-session-detail";
+import { ReportAccountBoundary } from "@/components/reports/report-account-boundary";
 import { SessionEventList } from "@/components/reports/session-event-list";
 import { SessionReadingReports } from "@/components/reports/session-reading-reports";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
@@ -35,16 +36,27 @@ type DetailState =
   | { readonly status: "unavailable" }
   | { readonly status: "error" };
 
-// Mở phiên đọc theo mã và trình bày các nhóm dữ liệu đã được ghi nhận trong phiên đó.
-export function SessionDetailScreen({
-  sessionId,
-  requestedChildId,
-  page = 1,
-}: {
+interface SessionDetailScreenProps {
   readonly sessionId: string;
   readonly requestedChildId?: string;
   readonly page?: number;
-}) {
+}
+
+// Mở phiên đọc theo mã và trình bày các nhóm dữ liệu đã được ghi nhận trong phiên đó.
+export function SessionDetailScreen(props: SessionDetailScreenProps) {
+  return (
+    <ReportAccountBoundary>
+      {(userId) => <SessionDetailContent {...props} userId={userId} />}
+    </ReportAccountBoundary>
+  );
+}
+
+function SessionDetailContent({
+  sessionId,
+  requestedChildId,
+  page = 1,
+  userId,
+}: SessionDetailScreenProps & { readonly userId: string | null }) {
   const { formatDateTime } = useI18n();
   const t = useTranslations("reports");
   const isMobile = useIsMobileViewport();
@@ -99,6 +111,10 @@ export function SessionDetailScreen({
         if (child.id !== detail.child_id)
           throw new Error("Invalid historical child response");
         if (active) {
+          if (userId && child.parent_id !== userId) {
+            setState({ status: "not-found" });
+            return;
+          }
           if (
             !activeSelectedChildId ||
             detail.child_id === activeSelectedChildId
@@ -137,6 +153,7 @@ export function SessionDetailScreen({
     selectedChildId,
     sessionId,
     sessionService,
+    userId,
   ]);
 
   if (

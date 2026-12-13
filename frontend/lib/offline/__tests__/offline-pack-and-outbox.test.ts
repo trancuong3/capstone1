@@ -7,6 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/components/i18n/i18n-provider";
 import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
+import {
+  getCachedApiRead,
+  resetAllApiCachesForTests,
+  setApiReadCacheEnabled,
+  setCachedApiRead,
+} from "@/lib/api/read-cache";
+import {
+  clearUserCache,
+  readUserCache,
+  writeUserCache,
+} from "@/lib/cache/user-query-cache";
 import { wipeOfflineAccountData } from "@/lib/offline/offline-hygiene";
 import { resolveOfflineReadingSessionFallback } from "@/lib/offline/offline-reading-bridge";
 import {
@@ -215,6 +226,9 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
 
   afterEach(() => {
     cleanup();
+    resetAllApiCachesForTests();
+    clearUserCache(PARENT_A);
+    clearUserCache(PARENT_B);
     vi.unstubAllGlobals();
     resetOfflinePackStoreForTests();
     resetOfflineOutboxForTests();
@@ -520,9 +534,82 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     }
   });
 
+  it.each(["applied", "deduplicated", "partial"])(
+    "refreshes history and progress only for acknowledged offline work (%s)",
+    async (reply) => {
+      const scope = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
+      const reading = {
+        ...scope,
+        clientSessionId: "99999999-9999-4999-8999-999999999999",
+        bookId: "33333333-3333-4333-8333-333333333333",
+        pageId: "44444444-4444-4444-8444-444444444444",
+        pageRevisionId: "55555555-5555-4555-8555-555555555555",
+      };
+      const finish = await enqueueOfflineSessionEvent({
+        ...reading,
+        eventKind: "SESSION_FINISH",
+      });
+      const pending =
+        reply === "partial"
+          ? await enqueueOfflineSessionEvent({
+              ...reading,
+              clientSessionId: CHILD_A1,
+              eventKind: "SESSION_START",
+            })
+          : null;
+      setApiReadCacheEnabled(true);
+      const historyKey = `session-history:${CHILD_A1}:p2`;
+      writeUserCache(PARENT_A, historyKey, "old sessions");
+      writeUserCache(PARENT_B, historyKey, "other account");
+      const paths = [
+        `/system/progress/${CHILD_A1}`,
+        `/system/progress/${CHILD_A1}/periods`,
+        `/reading/history?child_id=${CHILD_A1}`,
+        "/profiles/dashboard-summary",
+        `/system/difficult-words/${CHILD_A1}`,
+      ];
+      for (const path of [...paths, "/books"])
+        setCachedApiRead(path, "test", "before");
+      const drain = drainOfflineSessionOutbox({
+        ...scope,
+        transport: async () => ({
+          child_id: CHILD_A1,
+          total_received: pending ? 2 : 1,
+          applied_count: reply === "deduplicated" ? 0 : 1,
+          deduplicated_count: reply === "deduplicated" ? 1 : 0,
+          reconciled_stale_count: 0,
+          session_ids: ["server-session"],
+          results: [
+            {
+              client_event_id: finish.payload.client_event_id,
+              client_session_id: finish.payload.client_session_id,
+              server_session_id: "server-session",
+              applied: reply !== "deduplicated",
+              deduplicated: reply === "deduplicated",
+              stale_revision_reconciled: false,
+            },
+          ],
+        }),
+      });
+      if (pending)
+        await expect(drain).rejects.toThrow("OUTBOX_SYNC_UNCONFIRMED");
+      else await drain;
+      expect(await listPendingOutboxEvents(PARENT_A, CHILD_A1)).toEqual(
+        pending ? [pending] : [],
+      );
+      for (const path of paths)
+        expect(getCachedApiRead(path, "test")).toBeUndefined();
+      expect(getCachedApiRead("/books", "test")).toBe("before");
+      expect(readUserCache(PARENT_A, historyKey)).toBeNull();
+      expect(readUserCache(PARENT_B, historyKey)).toBe("other account");
+    },
+  );
+
   it.each(["empty", "other-child", "other-session"])(
     "keeps a page until its own save is acknowledged (%s)",
     async (reply) => {
+      setApiReadCacheEnabled(true);
+      setCachedApiRead("/sessions", "test", "before");
       const scope = { parentAccountId: PARENT_A, childProfileId: CHILD_A1 };
       const page = await enqueueOfflineSessionEvent({
         ...scope,
@@ -563,6 +650,7 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
         }),
       ).rejects.toThrow("OUTBOX_SYNC_UNCONFIRMED");
       expect(await listPendingOutboxEvents(PARENT_A, CHILD_A1)).toEqual([page]);
+      expect(getCachedApiRead("/sessions", "test")).toBe("before");
     },
   );
 

@@ -98,7 +98,11 @@ class ReadingProgressSnapshotRepository:
             ProgressReport.Id == latest.id,
             ProgressReport.ChildId == child_id,
             ProgressReport.Summary["source"].as_string() == AUTO_PROGRESS_SOURCE,
-            ProgressReport.Summary["completed_sessions"].as_string() != cast(count, String),
+            # A missing JSON key yields SQL NULL, which a plain != comparison would miss.
+            or_(
+                ProgressReport.Summary["completed_sessions"].as_string().is_distinct_from(cast(count, String)),
+                ProgressReport.Summary["reading_duration_ms"].as_string().is_(None),
+            ),
         ).exists()
         return bool(await self.db.scalar(select(or_(newer, stale))))
 
