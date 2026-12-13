@@ -17,6 +17,7 @@ import {
   registerOverlayLayer,
   unlockBodyScroll,
 } from "@/components/common/modal";
+import { useHydrated } from "@/hooks/use-hydrated";
 import { useI18n } from "@/hooks/use-i18n";
 import type { LocaleMetadata, SupportedLocale } from "@/lib/i18n/locales";
 import { cn } from "@/lib/utils/cn";
@@ -73,6 +74,7 @@ export function LanguageSelector({
 }: LanguageSelectorProps) {
   const { locale, metadata, availableLocales, isLoadingLocale, setLocale, t } =
     useI18n();
+  const isHydrated = useHydrated();
 
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -623,7 +625,7 @@ export function LanguageSelector({
           "inline-flex items-center gap-2 transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary",
           triggerVariantClasses[variant],
         )}
-        disabled={isLoadingLocale}
+        disabled={!isHydrated || isLoadingLocale}
         onClick={() => {
           if (isOpen) {
             closeSelector({ restoreFocus: true });

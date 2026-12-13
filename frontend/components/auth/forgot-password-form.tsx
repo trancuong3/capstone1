@@ -49,7 +49,7 @@ export function ForgotPasswordForm({
     register,
     trigger,
   } = useForm<PasswordRecoveryRequest>({
-    defaultValues: { email: "" },
+    // Preserve typed or autofilled email while the client bundle loads.
     resolver: zodResolver(forgotPasswordSchema),
   });
   const prevLocaleRef = useRef(locale);

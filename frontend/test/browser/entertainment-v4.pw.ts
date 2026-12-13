@@ -455,6 +455,27 @@ test.beforeAll(async ({ request }) => {
   }
 });
 
+test("Account sign-out remains reachable above the activity cards", async ({
+  page,
+}, testInfo) => {
+  if (testInfo.project.name === "mobile") {
+    await page.setViewportSize({ width: 360, height: 800 });
+  }
+  await installApiFixture(page);
+  await selectChildAndEnterEntertainment(page);
+  await expect(
+    page.getByRole("heading", { name: "Xạ thủ ghép câu", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Mở menu tài khoản" }).click();
+  const signOut = page.getByRole("menuitem", { name: "Đăng xuất" });
+  await expect(signOut).toBeVisible();
+  // Check real hit testing without ending the fixture account's session.
+  await signOut.click({ trial: true, timeout: 5000 });
+  await page.keyboard.press("Escape");
+  await expect(signOut).toBeHidden();
+  await expect(page).toHaveURL(/\/entertainment$/);
+});
+
 test("Flow 1: Entertainment Hub (four aligned activities, child selector and optional shortcuts)", async ({
   page,
 }, testInfo) => {

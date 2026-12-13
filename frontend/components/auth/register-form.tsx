@@ -85,12 +85,9 @@ export function RegisterForm({
     register,
     trigger,
   } = useForm<RegisterValues>({
-    defaultValues: {
-      displayName: initialDetails?.displayName ?? "",
-      email: initialDetails?.email ?? "",
-      password: "",
-      confirmPassword: "",
-    },
+    // Restore the name and email only when returning from confirmation.
+    // Empty defaults would overwrite input entered before hydration.
+    defaultValues: initialDetails,
     resolver: zodResolver(registerSchema),
   });
   const registrationPending = useRef(false);

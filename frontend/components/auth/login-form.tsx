@@ -147,10 +147,7 @@ export function LoginForm({
     register,
     trigger,
   } = useForm<LoginRequest>({
-    defaultValues: {
-      email: "",
-      password: "",
-    },
+    // Let register read the browser's existing values, including early autofill.
     resolver: zodResolver(loginSchema),
   });
   const prevLocaleRef = useRef(locale);
