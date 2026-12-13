@@ -302,6 +302,27 @@ describe("karaoke single native-audio clock", () => {
     });
   });
 
+  it("ignores a queued buffering event after pause or a media error", async () => {
+    const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
+    loaded();
+    const audio = instances[0];
+    await act(() => result.current.play());
+    act(() => {
+      result.current.pause();
+      audio.dispatchEvent(new Event("waiting"));
+    });
+    expect(result.current.waiting).toBe(false);
+    expect(result.current.playing).toBe(false);
+    await act(() => result.current.play());
+    act(() => {
+      audio.dispatchEvent(new Event("error"));
+      audio.dispatchEvent(new Event("waiting"));
+    });
+    expect(result.current.waiting).toBe(false);
+    expect(result.current.error).toBeTruthy();
+    expect(frames.size).toBe(0);
+  });
+
   it("suspends the animation clock while buffering and restarts on playback", async () => {
     const { result } = renderHook(() => useKaraokePlayer(url, 20000, expiry));
     loaded();

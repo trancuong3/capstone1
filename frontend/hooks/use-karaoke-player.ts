@@ -202,6 +202,9 @@ export function useKaraokePlayer(
       sync(true);
     }
     function onWaiting() {
+      // A queued event must not restore "loading" after pause, failure or cancellation.
+      if (audio.paused || audio.ended || operation.current?.audio !== audio)
+        return;
       cancelAnimationFrame(frame);
       setWaiting(true);
       sync(true);

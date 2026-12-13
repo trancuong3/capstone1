@@ -325,6 +325,16 @@ test("Ngôi sao nhỏ highlights the current v2 syllable while seeking and with 
   await expect(
     page.getByRole("button", { name: "Thu gọn màn hát" }),
   ).toBeVisible();
+  // Wrapped lyrics and both captions must fit their own row, even in a short fullscreen viewport.
+  const captionInset = await page.getByTestId("karaoke-cue").evaluate((cue) => {
+    const panel = cue.parentElement!;
+    const bounds = panel.getBoundingClientRect();
+    return Math.min(
+      cue.getBoundingClientRect().top - bounds.top,
+      bounds.bottom - panel.lastElementChild!.getBoundingClientRect().bottom,
+    );
+  });
+  expect(captionInset).toBeGreaterThanOrEqual(0);
   await expect(active).toHaveCSS("transform", "matrix(1.08, 0, 0, 1.08, 0, 0)");
   await noOverflow(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
