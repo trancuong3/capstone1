@@ -432,18 +432,20 @@ export function encodeQrMatrix(text: string): boolean[][] {
   const writeFormatInfo = (grid: boolean[][], mask: number) => {
     // ECC Level M indicator = 0b00
     const bits15 = computeFormatBits(0b00, mask);
-    for (let i = 0; i <= 5; i++) grid[8][i] = ((bits15 >>> i) & 1) === 1;
-    grid[8][7] = ((bits15 >>> 6) & 1) === 1;
+    // grid[row][column]. Bit 0 starts at the top, then at the far right
+    // in the second copy. Transposing these coordinates reverses both words.
+    for (let i = 0; i <= 5; i++) grid[i][8] = ((bits15 >>> i) & 1) === 1;
+    grid[7][8] = ((bits15 >>> 6) & 1) === 1;
     grid[8][8] = ((bits15 >>> 7) & 1) === 1;
-    grid[7][8] = ((bits15 >>> 8) & 1) === 1;
+    grid[8][7] = ((bits15 >>> 8) & 1) === 1;
     for (let i = 9; i < 15; i++) {
-      grid[14 - i][8] = ((bits15 >>> i) & 1) === 1;
+      grid[8][14 - i] = ((bits15 >>> i) & 1) === 1;
     }
     for (let i = 0; i < 8; i++) {
-      grid[size - 1 - i][8] = ((bits15 >>> i) & 1) === 1;
+      grid[8][size - 1 - i] = ((bits15 >>> i) & 1) === 1;
     }
     for (let i = 8; i < 15; i++) {
-      grid[8][size - 15 + i] = ((bits15 >>> i) & 1) === 1;
+      grid[size - 15 + i][8] = ((bits15 >>> i) & 1) === 1;
     }
     grid[size - 8][8] = true;
   };

@@ -228,6 +228,48 @@ describe("F10 mobile screens (< 768px)", () => {
     expect(reportBookBtn.className).toContain("min-h-11");
     expect(reportPageBtn.className).toContain("min-h-11");
 
+    // A paper bookmark should point to the page just picked on this phone.
+    await user.click(screen.getByRole("button", { name: "Chọn trang 2" }));
+    const openQr = screen.getByRole("button", { name: "Tạo phiếu QR" });
+    await user.click(openQr);
+    const qr = within(screen.getByRole("dialog"));
+    const pageLink = qr.getByRole("link", { name: /Mở thử liên kết/ });
+    expect(pageLink).toHaveAttribute(
+      "href",
+      `${location.origin}/books/${TEST_BOOK_ID}?qr=1&pageId=${secondPage.page_id}`,
+    );
+    expect(qr.getByRole("radio", { name: /Trang 2/ })).toBeChecked();
+    const choosePage = qr.getByRole("combobox", { name: "Trang bắt đầu" });
+    await user.selectOptions(choosePage, pagePreviewFixture.page_id);
+    expect(pageLink).toHaveAttribute(
+      "href",
+      `${location.origin}/books/${TEST_BOOK_ID}?qr=1&pageId=${pagePreviewFixture.page_id}`,
+    );
+    expect(qr.getByRole("radio", { name: /Trang 1/ })).toBeChecked();
+    const firstPath = qr
+      .getByRole("img")
+      .querySelector("path")
+      ?.getAttribute("d");
+    await user.click(qr.getByRole("radio", { name: "Cả cuốn sách" }));
+    expect(pageLink).toHaveAttribute(
+      "href",
+      `${location.origin}/books/${TEST_BOOK_ID}?qr=1`,
+    );
+    expect(
+      qr.getByRole("img").querySelector("path")?.getAttribute("d"),
+    ).not.toBe(firstPath);
+    expect(qr.getByRole("button", { name: /In hoặc lưu PDF/ })).toBeEnabled();
+    const print = vi.spyOn(window, "print").mockImplementation(() => {});
+    await user.click(qr.getByRole("button", { name: /In hoặc lưu PDF/ }));
+    expect(print).toHaveBeenCalledTimes(1);
+    print.mockRestore();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(openQr).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: "Chọn trang 2" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
     // Open BookContentReportDialog -> bottom sheet Modal
     await user.click(reportBookBtn);
     const dialog = await screen.findByRole("dialog", { name: "Báo lỗi sách" });

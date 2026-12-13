@@ -206,6 +206,7 @@
     "createFormTitle": "新私人書籍資訊",
     "titleLabel": "書名 *",
     "titlePlaceholder": "例如：小安喜歡的童話故事",
+    "coverPreview": "ViRead 會根據書名選擇插畫。修改書名即可預覽新封面。",
     "authorLabel": "作者（選填）",
     "authorPlaceholder": "例如：小安的家庭",
     "minGradeLabel": "適合年級（起始）",
@@ -596,8 +597,8 @@
     "phonicsScore": "拼讀適讀度 {score}%"
   },
   "offlinePack": {
-    "heading": "離線閱讀包與可列印 QR 卡",
-    "description": "將已核驗頁面儲存至本裝置以便無網路共讀，或列印 QR 書籤夾入紙本書籍中。",
+    "heading": "離線閱讀",
+    "description": "將本書儲存在此裝置上，沒有網路也能閱讀。",
     "readyBadge": "已儲存（{count}頁）",
     "downloadButton": "下載離線閱讀包",
     "openOfflineReader": "立即離線閱讀",
@@ -619,10 +620,19 @@
     "finishAndQueueSync": "完成並排程同步"
   },
   "qrCard": {
-    "openButton": "列印 QR 卡",
-    "modalTitle": "ViRead 可列印 QR 閱讀卡",
+    "openButton": "製作 QR 書籤",
+    "modalTitle": "預覽 QR 書籤",
     "eyebrow": "紙本書 QR 書籤",
-    "scanInstruction": "使用手機相機掃描此 QR 碼，即可在 ViRead 中直接開啟本書。",
-    "printButton": "列印 QR 卡"
+    "description": "把印好的書籤夾在書裡。掃碼即可在 ViRead 開啟本書或預選起始頁。",
+    "destination": "掃碼後要開啟哪裡？",
+    "wholeBook": "整本書",
+    "bookOnlyInstruction": "用手機相機掃碼，在 ViRead 中查看書籍詳情。如有提示，請登入並選擇孩子的檔案。",
+    "scanInstruction": "用手機相機掃碼。如有提示，請登入並選擇孩子的檔案，然後點選「{action}」。",
+    "printHelp": "選擇印表機或另存為 PDF。沿虛線剪下書籤，夾入書中。",
+    "testLink": "測試連結",
+    "printButton": "列印或儲存 PDF",
+    "localWarning": "此網址僅適用於目前的裝置。列印前，請以手機可存取的網址開啟 ViRead。",
+    "generationError": "無法產生 QR 碼。請選擇整本書或重新開啟本書。",
+    "printError": "無法開啟列印對話框。請嘗試使用瀏覽器選單中的列印功能。"
   }
 }

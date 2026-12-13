@@ -27,6 +27,7 @@ import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewpo
 import { useAppStore } from "@/components/providers/app-store-provider";
 import { useI18n } from "@/hooks/use-i18n";
 import { useProfileService } from "@/hooks/use-profile-service";
+import { selectedQrBookPath } from "@/lib/books/qr-book-link";
 import {
   DEFAULT_USER_CACHE_TTL_MS,
   invalidateUserCacheKey,
@@ -397,7 +398,8 @@ export function DashboardScreen() {
     setValidatedSelectedChild(child);
     hydrateTeacherVoiceFromChildProfile(child, { force: true });
     setSelectionPrompt(false);
-    if (searchParams.toString()) replace("/dashboard");
+    if (searchParams.toString())
+      replace(selectedQrBookPath(searchParams) ?? "/dashboard");
   };
 
   if (isMobile) {

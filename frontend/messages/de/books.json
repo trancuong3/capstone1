@@ -206,6 +206,7 @@
     "createFormTitle": "Informationen zum neuen privaten Buch",
     "titleLabel": "Buchtitel *",
     "titlePlaceholder": "z. B. Ans Lieblingsmärchen",
+    "coverPreview": "ViRead wählt ein Bild passend zum Buchtitel. Ändern Sie den Titel, um ein neues Cover zu sehen.",
     "authorLabel": "Autor (optional)",
     "authorPlaceholder": "z. B. Familie An",
     "minGradeLabel": "Geeignet ab Klasse",
@@ -596,8 +597,8 @@
     "phonicsScore": "Lautlese-Bereitschaft {score}%"
   },
   "offlinePack": {
-    "heading": "Offline-Lesepaket & Druckbare QR-Karte",
-    "description": "Speichern Sie gepruefte Seiten fuer das Offline-Lesen auf diesem Geraet oder drucken Sie eine QR-Karte fuer das gedruckte Buch.",
+    "heading": "Offline lesen",
+    "description": "Speichern Sie das Buch auf diesem Gerät, um ohne Internet zu lesen.",
     "readyBadge": "Gespeichert ({count} Seiten)",
     "downloadButton": "Offline-Paket laden",
     "openOfflineReader": "Jetzt offline lesen",
@@ -619,10 +620,19 @@
     "finishAndQueueSync": "Fertig & Synchronisieren"
   },
   "qrCard": {
-    "openButton": "QR-Karte drucken",
-    "modalTitle": "Druckbare ViRead QR-Lesekarte",
-    "eyebrow": "QR-Lesezeichen fuer Papierbuecher",
-    "scanInstruction": "Scannen Sie diesen QR-Code mit der Handykamera, um dieses Buch direkt in ViRead zu oeffnen.",
-    "printButton": "QR-Karte drucken"
+    "openButton": "QR-Karte erstellen",
+    "modalTitle": "Vorschau der QR-Karte",
+    "eyebrow": "QR-Lesezeichen",
+    "description": "Legen Sie die gedruckte Karte ins Buch. Durch Scannen öffnen Sie das Buch in ViRead oder wählen die Startseite vor.",
+    "destination": "Was soll sich beim Scannen öffnen?",
+    "wholeBook": "Ganzes Buch",
+    "bookOnlyInstruction": "Scannen Sie den Code mit der Handykamera, um die Buchdetails in ViRead zu öffnen. Melden Sie sich bei Bedarf an und wählen Sie ein Kinderprofil.",
+    "scanInstruction": "Mit der Handykamera scannen. Bei Bedarf anmelden und ein Kinderprofil auswählen, dann „{action}“ wählen.",
+    "printHelp": "Wählen Sie einen Drucker oder Als PDF speichern. Schneiden Sie die Karte entlang der gestrichelten Linie aus und legen Sie sie ins Buch.",
+    "testLink": "Link testen",
+    "printButton": "Drucken oder PDF speichern",
+    "localWarning": "Diese Adresse funktioniert nur auf diesem Gerät. Öffnen Sie ViRead vor dem Drucken über eine Adresse, die Ihr Handy erreichen kann.",
+    "generationError": "Der QR-Code konnte nicht erstellt werden. Wählen Sie das ganze Buch oder öffnen Sie es erneut.",
+    "printError": "Der Druckdialog konnte nicht geöffnet werden. Wählen Sie Drucken im Browsermenü."
   }
 }

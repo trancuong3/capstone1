@@ -542,7 +542,7 @@
         "gradeOrder": "El curso mínimo no puede ser mayor que el curso máximo."
       },
       "authorPlaceholder": "ej.: Charles Perrault",
-      "livePreviewDesc": "Cuando no se sube una portada personalizada, ViRead genera automáticamente una portada tipográfica clara con el título, el autor y el rango de grados.",
+      "livePreviewDesc": "ViRead elige una ilustración según el título y compone la portada. Si subes tu propia imagen, tendrá prioridad.",
       "livePreviewHeading": "Vista previa de la portada",
       "livePreviewTitleFallback": "Título del nuevo libro",
       "namePlaceholder": "ej.: El gato con botas (nombre interno del catálogo)",

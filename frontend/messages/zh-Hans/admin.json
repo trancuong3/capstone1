@@ -542,7 +542,7 @@
         "gradeOrder": "最低年级不得高于最高年级。"
       },
       "authorPlaceholder": "例如：夏尔·佩罗",
-      "livePreviewDesc": "未上传自定义封面时，ViRead 会根据书名、作者和年级范围自动生成清晰的文字封面。",
+      "livePreviewDesc": "ViRead 根据书名选择插图并排版封面文字。上传自定义图片后，将优先使用该图片。",
       "livePreviewHeading": "封面预览",
       "livePreviewTitleFallback": "新书标题",
       "namePlaceholder": "例如：穿靴子的猫（内部目录名称）",

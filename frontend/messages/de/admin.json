@@ -542,7 +542,7 @@
         "gradeOrder": "Die Mindestklassenstufe darf nicht höher als die Höchstklassenstufe sein."
       },
       "authorPlaceholder": "z. B. Charles Perrault",
-      "livePreviewDesc": "Wenn kein eigenes Cover hochgeladen wird, erstellt ViRead automatisch ein klares typografisches Cover aus Titel, Autor und Klassenstufe.",
+      "livePreviewDesc": "ViRead wählt ein zum Titel passendes Bild und setzt den Text auf das Cover. Ein eigenes hochgeladenes Bild hat Vorrang.",
       "livePreviewHeading": "Cover-Vorschau",
       "livePreviewTitleFallback": "Neuer Buchtitel",
       "namePlaceholder": "z. B. Der gestiefelte Kater (interner Katalogname)",

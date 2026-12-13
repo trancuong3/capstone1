@@ -6,8 +6,6 @@ import {
   ChevronRight,
   CloudUpload,
   Download,
-  Printer,
-  QrCode,
   Trash2,
   Volume2,
   WifiOff,
@@ -22,7 +20,6 @@ import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
-import { renderQrCodeSvg } from "@/lib/books/qr-code-svg";
 import {
   enqueueOfflineReadingSession,
   fetchAndSaveOfflineReadingPack,
@@ -67,7 +64,6 @@ export function OfflinePackAndQrPanel({
     readonly text: string;
   } | null>(null);
 
-  const [qrModalOpen, setQrModalOpen] = useState(false);
   const [offlineReaderOpen, setOfflineReaderOpen] = useState(false);
   const [readerPageIndex, setReaderPageIndex] = useState(0);
   const [practicedByPage, setPracticedByPage] = useState<
@@ -262,29 +258,6 @@ export function OfflinePackAndQrPanel({
     userId,
   ]);
 
-  const qrTargetUrl = useMemo(() => {
-    const origin =
-      typeof window !== "undefined" && window.location?.origin
-        ? window.location.origin
-        : "https://viread-frontend.vercel.app";
-    const params = new URLSearchParams({ qr: "1" });
-    if (startPageId) params.set("pageId", startPageId);
-    return `${origin}/books/${encodeURIComponent(book.id)}?${params.toString()}`;
-  }, [book.id, startPageId]);
-
-  const qrSvgMarkup = useMemo(() => {
-    if (!qrModalOpen) return "";
-    try {
-      return renderQrCodeSvg(qrTargetUrl, {
-        size: 204,
-        margin: 4,
-        title: book.title,
-      });
-    } catch {
-      return "";
-    }
-  }, [book.title, qrModalOpen, qrTargetUrl]);
-
   const activeOfflinePage =
     storedPack?.pack.pages[
       Math.min(
@@ -363,19 +336,6 @@ export function OfflinePackAndQrPanel({
             </>
           )}
 
-          <Button
-            className="w-auto"
-            data-testid="open-printable-qr-card-btn"
-            fullWidth={false}
-            onClick={() => setQrModalOpen(true)}
-            size="compact"
-            type="button"
-            variant="secondary"
-          >
-            <QrCode aria-hidden="true" className="size-4" />
-            {t("qrCard.openButton")}
-          </Button>
-
           {pendingSyncCount > 0 ? (
             <Button
               className="w-auto"
@@ -416,82 +376,6 @@ export function OfflinePackAndQrPanel({
           <StatusMessage tone={statusBanner.tone}>
             {statusBanner.text}
           </StatusMessage>
-        </div>
-      ) : null}
-
-      {qrModalOpen ? (
-        <div
-          aria-label={t("qrCard.modalTitle")}
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 print:static print:bg-white print:p-0"
-          data-testid="printable-qr-card-modal"
-          role="dialog"
-        >
-          <div className="w-full max-w-md rounded-card border-2 border-primary/30 bg-white p-6 shadow-xl print:max-w-none print:border-black print:shadow-none">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-extrabold uppercase tracking-wide text-primary">
-                  ViRead · {t("qrCard.eyebrow")}
-                </p>
-                <h3
-                  className="viread-learning-content mt-1 text-xl font-extrabold text-ink"
-                  dir="ltr"
-                  lang="vi"
-                >
-                  {book.title}
-                </h3>
-              </div>
-              <button
-                aria-label={tCommon("actions.close")}
-                className="rounded-full p-1.5 text-muted hover:bg-surface-subtle print:hidden"
-                onClick={() => setQrModalOpen(false)}
-                type="button"
-              >
-                <X aria-hidden="true" className="size-5" />
-              </button>
-            </div>
-
-            <div className="my-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-cream/60 p-4">
-              {qrSvgMarkup ? (
-                <div
-                  className="rounded-lg bg-white p-2 shadow-2xs"
-                  data-testid="printable-qr-svg-container"
-                  dangerouslySetInnerHTML={{ __html: qrSvgMarkup }}
-                />
-              ) : null}
-              <p className="mt-3 text-center text-xs font-semibold text-ink">
-                {t("qrCard.scanInstruction")}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2 print:hidden">
-              <Button
-                className="w-auto"
-                fullWidth={false}
-                onClick={() => setQrModalOpen(false)}
-                size="compact"
-                type="button"
-                variant="quiet"
-              >
-                {tCommon("actions.close")}
-              </Button>
-              <Button
-                className="w-auto"
-                data-testid="print-qr-card-btn"
-                fullWidth={false}
-                onClick={() => {
-                  if (typeof window !== "undefined" && window.print) {
-                    window.print();
-                  }
-                }}
-                size="compact"
-                type="button"
-              >
-                <Printer aria-hidden="true" className="size-4" />
-                {t("qrCard.printButton")}
-              </Button>
-            </div>
-          </div>
         </div>
       ) : null}
 

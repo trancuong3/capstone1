@@ -1,0 +1,153 @@
+.ticket {
+  --ink: #152f32;
+  color: var(--ink);
+  background: white;
+  border: 1px dashed #7c9893;
+  border-radius: 12px;
+  padding: 1rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.ticket header {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--ra-color-primary-hover);
+  border-bottom: 1px solid #ccdcd9;
+  padding-bottom: 0.65rem;
+}
+
+.ticket header strong {
+  font-size: 1.125rem;
+  font-weight: 900;
+  letter-spacing: -0.04em;
+}
+
+.ticket header span {
+  margin-inline-start: auto;
+  text-align: end;
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.content {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding-block: 0.8rem;
+}
+
+.caption {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.caption h3 {
+  font-size: 1.35rem;
+  font-weight: 900;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+.destination {
+  margin-block: 0.35rem 0.6rem;
+  color: var(--ra-color-primary-hover);
+  font-weight: 800;
+}
+
+.code {
+  width: min(46%, 210px);
+  flex: none;
+  aspect-ratio: 1;
+  background: white;
+}
+
+.code svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ticket footer {
+  border-top: 1px solid #ccdcd9;
+  padding-top: 0.6rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+@media screen and (max-width: 559px) {
+  .content {
+    flex-direction: column;
+    text-align: center;
+    gap: 0.25rem;
+    padding-bottom: 0.25rem;
+  }
+
+  .caption h3 {
+    font-size: 1.125rem;
+  }
+
+  .code {
+    width: min(100%, 192px);
+  }
+}
+
+@media print {
+  /* The portal is a direct child of body. Keep only the actual ticket in
+     the print flow, including when printing from the browser menu. */
+  body:has(> .portal .ticket) {
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    min-height: 0 !important;
+    display: block !important;
+  }
+
+  body:has(> .portal .ticket) > :not(.portal),
+  .portal :has(.ticket) > :not(.ticket, :has(.ticket)) {
+    display: none !important;
+  }
+
+  .portal :has(.ticket) {
+    display: contents !important;
+  }
+
+  .ticket {
+    box-sizing: border-box;
+    width: min(100%, 125mm);
+    margin: 5mm auto 0;
+    padding: 5mm;
+    border: 0.3mm dashed #555;
+    border-radius: 0;
+    break-inside: avoid;
+  }
+
+  .ticket header,
+  .ticket footer,
+  .destination {
+    color: #111;
+    border-color: #aaa;
+  }
+
+  .caption {
+    font-size: 10pt;
+  }
+
+  .caption h3 {
+    font-size: 15pt;
+  }
+
+  .content {
+    gap: 3mm;
+    padding-block: 3mm;
+  }
+
+  .code {
+    width: 2in;
+    max-width: 48%;
+  }
+}
