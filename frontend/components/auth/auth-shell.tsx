@@ -24,20 +24,22 @@ export function AuthShell({ children }: AuthShellProps) {
       <main className="flex w-full min-w-0 flex-1 items-start justify-center px-5 pt-6 pb-8 sm:min-h-[640px] sm:items-center sm:px-12 sm:py-12">
         <ButtonSizeProvider size="compact">
           <div className="account-spread-inner grid w-full max-w-[560px] items-stretch sm:overflow-hidden sm:rounded-card sm:border sm:border-border sm:bg-white lg:max-w-[1088px] lg:grid-cols-[1.1fr_1fr]">
-            <div
-              aria-hidden="true"
-              className="relative hidden overflow-hidden bg-cream lg:block"
-            >
+            <picture className="relative hidden overflow-hidden bg-cream lg:block">
+              {/* Dưới mốc lg, ảnh 1×1 nội tuyến tránh tải hình minh họa bị ẩn. */}
+              <source
+                media="(width < 64rem)"
+                srcSet="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+              />
               <Image
                 alt=""
                 src="/images/reading-studio.webp"
                 fill
-                loading="lazy"
+                loading="eager"
                 fetchPriority="high"
-                sizes="(min-width: 1024px) 560px, 1px"
+                sizes="560px"
                 className="object-cover object-[41%_center]"
               />
-            </div>
+            </picture>
             <div className="mx-auto flex w-full max-w-[560px] flex-col justify-center">
               {children}
             </div>
