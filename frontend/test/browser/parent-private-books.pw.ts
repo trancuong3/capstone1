@@ -94,7 +94,7 @@ async function loginParent(
 ) {
   await page.goto("/login");
   await page.getByLabel("Email của ba mẹ").fill(email);
-  await page.getByLabel("Mật khẩu").fill(password);
+  await page.getByLabel("Mật khẩu", { exact: true }).fill(password);
   const submitBtn = page.getByRole("button", { name: /^Đăng nhập$/ });
   await expect(submitBtn).toBeEnabled();
   await submitBtn.click();
@@ -119,7 +119,7 @@ async function loginAdmin(page: Page, email: string, password: string) {
   await emailInput.fill("");
   await emailInput.fill(email);
   await expect(emailInput).toHaveValue(email);
-  await page.getByLabel("Mật khẩu").fill(password);
+  await page.getByLabel("Mật khẩu", { exact: true }).fill(password);
   await page.getByRole("button", { name: /^Đăng nhập$/ }).click();
   await page.waitForURL(
     (url) =>
@@ -128,6 +128,13 @@ async function loginAdmin(page: Page, email: string, password: string) {
       timeout: 25_000,
     },
   );
+}
+
+async function openMyBooks(page: Page) {
+  const more = page.getByRole("button", { name: "Thêm", exact: true });
+  if (await more.isVisible()) await more.click();
+  await page.getByRole("link", { name: "Sách của tôi" }).first().click();
+  await page.waitForURL(/\/my-books$/);
 }
 
 async function saveShot(page: Page, name: string) {
@@ -179,8 +186,7 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       info.users.parent_a.password,
       info.users.parent_a.child_alias,
     );
-    await page.getByRole("link", { name: "Sách của tôi" }).first().click();
-    await page.waitForURL(/\/my-books$/);
+    await openMyBooks(page);
     await expect(
       page.getByRole("heading", { name: "Sách của tôi" }),
     ).toBeVisible();
@@ -188,7 +194,7 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     await expect(page.getByText(/Chỉ bạn và các hồ sơ trẻ/)).toBeVisible();
 
     // 2. Create private book
-    await page.getByRole("button", { name: /Tạo sách riêng/ }).click();
+    await page.getByRole("button", { name: /^Tạo sách riêng$/ }).click();
     await page.getByLabel(/Tên sách/).fill(bookTitle);
     await page.getByLabel(/Tác giả/).fill("Gia đình bé An");
     await page.getByRole("button", { name: "Lưu và thêm trang" }).click();
@@ -317,7 +323,9 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
         .first()
         .click();
       await pageB.waitForURL(/\/books$/);
-      await expect(pageB.getByText("Chú Mèo Nhỏ")).toBeVisible();
+      await expect(
+        pageB.getByRole("heading", { name: "Chú Mèo Nhỏ", exact: true }),
+      ).toBeVisible();
       await expect(pageB.getByText(bookTitle)).toHaveCount(0);
 
       // Direct fixture URL /my-books/{bookId} -> blocked (404 empty state)
@@ -356,9 +364,8 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       info.users.parent_a.password,
       info.users.parent_a.child_alias,
     );
-    await page.getByRole("link", { name: "Sách của tôi" }).first().click();
-    await page.waitForURL(/\/my-books$/);
-    await page.getByRole("button", { name: /Tạo sách riêng/ }).click();
+    await openMyBooks(page);
+    await page.getByRole("button", { name: /^Tạo sách riêng$/ }).click();
     await page.getByLabel(/Tên sách/).fill(bookTitle);
     await page.getByRole("button", { name: "Lưu và thêm trang" }).click();
     await page.waitForURL(/\/my-books\/[0-9a-f-]+$/i);
@@ -470,13 +477,22 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       await page
         .getByLabel("Chỉnh sửa văn bản trang")
         .fill("Câu chuyện khu rừng sáng sủa với các bạn nhỏ vui vẻ đọc sách.");
+      const revisionSaved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" &&
+          new URL(response.url()).pathname ===
+            `/books/my-books/${bookId}/submissions/${subV1.id}`,
+      );
       await page
-        .getByRole("button", { name: /Lưu phiên bản mới & kiểm tra lại/ })
+        .getByRole("button", { name: "Lưu thay đổi & kiểm tra lại" })
         .click();
 
       // v2 runs flagged_medium -> NEEDS_ADMIN_REVIEW -> Parent A sends v2 to Admin
-      await expect(page.getByText(/Phiên bản v2/)).toBeVisible({
-        timeout: 30_000,
+      const updateResponse = await revisionSaved;
+      expect(updateResponse.ok()).toBe(true);
+      expect(await updateResponse.json()).toMatchObject({
+        id: subV1.id,
+        submission_version: 2,
       });
       await expect(page.getByText("Cần Admin duyệt").first()).toBeVisible({
         timeout: 45_000,
@@ -554,9 +570,8 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       info.users.parent_a.password,
       info.users.parent_a.child_alias,
     );
-    await page.getByRole("link", { name: "Sách của tôi" }).first().click();
-    await page.waitForURL(/\/my-books$/);
-    await page.getByRole("button", { name: /Tạo sách riêng/ }).click();
+    await openMyBooks(page);
+    await page.getByRole("button", { name: /^Tạo sách riêng$/ }).click();
     await page.getByLabel(/Tên sách/).fill(bookTitle);
     await page.getByRole("button", { name: "Lưu và thêm trang" }).click();
     await page.waitForURL(/\/my-books\/[0-9a-f-]+$/i);
@@ -570,8 +585,15 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
     await expect(
       page.getByText("Kiểm tra lỗi — có thể thử lại").first(),
     ).toBeVisible({ timeout: 45_000 });
-    // Stage 1 & Stage 2 preserved as Hoàn tất!
-    await expect(page.getByText("Hoàn tất").first()).toBeVisible();
+    // The pipeline is collapsed until a parent opens the stage details.
+    const failedPage = page.locator(
+      'article[data-workflow-status="CHECK_FAILED"]',
+    );
+    await failedPage.getByText("Chi tiết kiểm tra", { exact: true }).click();
+    const completedStages = failedPage.getByText("Hoàn tất", { exact: true });
+    await expect(completedStages).toHaveCount(2);
+    await expect(completedStages.first()).toBeVisible();
+    await expect(completedStages.last()).toBeVisible();
     await expect(
       page.getByRole("button", { name: /Thêm trang vào sách/ }),
     ).toBeDisabled();
@@ -607,15 +629,28 @@ test.describe.serial("Parent Private Books Real Full-Stack E2E", () => {
       'article[data-workflow-status="CHECKING"]',
     );
     await expect(checkingCard).toBeVisible();
+    const submissionId = await checkingCard.getAttribute("data-submission-id");
+    expect(submissionId).toBeTruthy();
+    const replaceResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname.endsWith(
+          `/submissions/${submissionId}/file`,
+        ),
+    );
     await checkingCard
       .locator('input[type="file"]')
       .setInputFiles(info.assets.replaced_png);
 
-    // Wait > 4s so the old slow v1 worker finishes AND v2 worker finishes
-    await expect(
-      checkingCard.or(page.locator("article", { hasText: "Phiên bản v2" })),
-    ).toContainText("Phiên bản v2", { timeout: 45_000 });
-    const v2Card = page.locator("article", { hasText: "Phiên bản v2" });
+    const replaced = await replaceResponse;
+    expect(replaced.ok()).toBe(true);
+    expect(await replaced.json()).toMatchObject({
+      id: submissionId,
+      submission_version: 2,
+    });
+    const v2Card = page.locator(
+      `article[data-submission-id="${submissionId}"]`,
+    );
     await expect(v2Card.getByText("Cần Admin duyệt")).toBeVisible({
       timeout: 45_000,
     });
