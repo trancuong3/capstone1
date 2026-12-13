@@ -129,8 +129,28 @@ test("Phase 7: three original errors keep separate ordered retry identities in P
       (word: { status: string }) => word.status,
     ),
   ).toEqual(["MISPRONUNCIATION", "MISPRONUNCIATION", "OMISSION"]);
+  // Each word has its own instruction, capture and write. Check each
+  // acknowledgement before starting the deadline for the quiz itself.
+  const retryStatuses: number[] = [];
+  page.on("response", (response) => {
+    if (
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/reading/events"
+    ) {
+      retryStatuses.push(response.status());
+    }
+  });
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
+  for (const index of [0, 1, 2]) {
+    await expect
+      .poll(() => retryStatuses[index], {
+        message: `Save correction ${index + 1} before opening the quiz`,
+        timeout: 15_000,
+      })
+      .toBe(200);
+  }
   await completeReadingReview(page);
+  expect(retryStatuses).toEqual([200, 200, 200]);
   await expect(page.getByText("0%", { exact: true })).toBeVisible({
     timeout: 60_000,
   });
