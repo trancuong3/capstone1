@@ -5,7 +5,7 @@ import os
 import unittest
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://test:test@127.0.0.1:1/test")
 os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
@@ -13,7 +13,8 @@ os.environ.setdefault("SUPABASE_KEY", "isolated-test-key")
 
 from sqlalchemy import func, select, text
 
-from app.models import OfflineSyncEvent, PageRevisionWord, ProgressReport, ReadingSession
+from app.models import OfflineSyncEvent, PageRevision, PageRevisionWord, ProgressReport, ReadingSession
+from app.repositories.reading_content_repository import ReadingContentRepository
 from parent_private_book_pg_fixture import (
     CHILD_A, CHILD_B, LEGACY_CATALOG_BOOK_ADMIN_CREATED as BOOK,
     LEGACY_CATALOG_PAGE_ID as PAGE, LEGACY_CATALOG_REV_ID as REVISION, DisposablePrivateBookDatabase,
@@ -29,6 +30,50 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.fixture.teardown)
         self.app = self.fixture.build_app()
         self.path = f"/system/progress/{CHILD_A}"
+
+    async def test_reader_omits_ocr_evidence_but_preserves_layout_and_source_snapshot(self):
+        async with self.fixture.client(self.app, "token-parent-a") as parent:
+            created = await parent.post("/reading/sessions", json={
+                "ChildId": str(CHILD_A), "BookId": str(BOOK), "SelectedPageId": str(PAGE),
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+        session_id = UUID(created.json()["Id"])
+        layout = {
+            "paragraph_start_line_indices": [0],
+            "indented_line_indices": [2],
+            "word_box_geometry": {"version": 1},
+            "catalog_tts": {"voice_id": "test", "word_timings": [{"start": 0}]},
+            "source_image_path": None,
+        }
+        evidence = {
+            "word_evidence_v2": ["x" * 100_000],
+            "line_evidence": ["y" * 20_000],
+            "word_review_statuses": ["reviewed"],
+            "word_score_sources": ["test"],
+        }
+        async with self.fixture.sessions() as db:
+            revision = await db.get(PageRevision, REVISION)
+            revision.ProcessingMeta = {**layout, **evidence}
+            await db.commit()
+        async with self.fixture.sessions() as db:
+            repo = ReadingContentRepository(db)
+            [(snapshot, page, revision)] = await repo.session_pages_with_content(session_id)
+            self.assertEqual((snapshot.PageId, page.Id, revision.Id), (PAGE, PAGE, REVISION))
+            self.assertEqual(revision.ProcessingMeta, layout)
+            self.assertTrue(revision.VerifiedText)
+        async with self.fixture.sessions() as db:
+            repo = ReadingContentRepository(db)
+            [(_, revision, eligible)] = await repo.active_book_pages_with_revisions(BOOK)
+            self.assertTrue(eligible)
+            self.assertTrue(revision.VerifiedText)
+            self.assertNotIn("ProcessingMeta", vars(revision))
+        async with self.fixture.sessions() as db:
+            repo = ReadingContentRepository(db)
+            revisions = await repo.revision_snapshots([(PAGE, REVISION)])
+            self.assertNotIn("ProcessingMeta", vars(revisions[PAGE, REVISION]))
+        async with self.fixture.sessions() as db:
+            original = await db.get(PageRevision, REVISION)
+            self.assertEqual(original.ProcessingMeta, {**layout, **evidence})
 
     async def test_concurrent_recovery_uses_real_owned_sessions_only(self):
         start = datetime(2026, 9, 30, 19, tzinfo=timezone.utc)
