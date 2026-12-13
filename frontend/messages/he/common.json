@@ -95,6 +95,13 @@
     "backHome": "חזרה ללוח הבקרה"
   },
   "assistant": {
+    "stepByStep": "שלב אחר שלב",
+    "allSteps": "הצגת הכול",
+    "stepProgress": "שלב {current} מתוך {total}",
+    "previousStep": "השלב הקודם",
+    "nextStep": "השלב הבא",
+    "latestMessage": "מעבר להודעה האחרונה",
+    "followUps": "שאלות המשך",
     "title": "עוזר ViRead",
     "launcherLabel": "שאל את ViRead",
     "openAria": "פתיחת עוזר ViRead",

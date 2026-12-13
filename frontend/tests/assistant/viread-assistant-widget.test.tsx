@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +14,7 @@ import {
   ViReadAssistantWidget,
 } from "@/components/assistant/viread-assistant-widget";
 import { I18nProvider } from "@/components/i18n/i18n-provider";
+import { AssistantRateLimitError } from "@/lib/api/assistant-service";
 import { SELECTED_CHILD_LOCAL_EVENT } from "@/lib/cache/selected-child-storage";
 import { viMessages } from "@/messages/vi";
 import type { ChildProfileDTO } from "@/types/child";
@@ -17,6 +25,12 @@ const navState = vi.hoisted(() => ({
 }));
 
 const sendAssistantMessageMock = vi.hoisted(() => vi.fn());
+const speech = vi.hoisted(() => ({
+  play: vi.fn(),
+  stop: vi.fn(),
+  isPlaying: false,
+}));
+vi.mock("@/hooks/use-speech-player", () => ({ useSpeechPlayer: () => speech }));
 const readAssistantChildContextMock = vi.hoisted(() => vi.fn());
 const selectChildFromAssistantMock = vi.hoisted(() => vi.fn());
 const authState = vi.hoisted(() => ({
@@ -97,6 +111,19 @@ vi.mock("@/lib/assistant/child-gate", async (importOriginal) => {
 });
 
 const PARENT_ID = "91000000-0000-4000-8000-000000000001";
+const guideAnswer = {
+  reply:
+    "Bắt đầu buổi đọc\n1. Chọn **hồ sơ bé**.\n2. Mở kho sách.\n3. Kiểm tra micro.",
+  source_tier: "tier_0_kb",
+  provider_id: "viread_kb",
+  model_id: null,
+  bandwidth_applied: "high",
+  latency_ms: 4,
+  cached: false,
+  role_scope: "parent",
+  quick_actions: [],
+  suggested_prompts: ["Cách kiểm tra micro?"],
+};
 const OTHER_PARENT_ID = "91000000-0000-4000-8000-000000000099";
 const CHILD_ONE: ChildProfileDTO = {
   id: "92000000-0000-4000-8000-000000000001",
@@ -128,6 +155,7 @@ describe("ViReadAssistantWidget", () => {
     navState.pathname = "/dashboard";
     navState.routerPush.mockReset();
     sendAssistantMessageMock.mockReset();
+    speech.play.mockReset();
     readAssistantChildContextMock.mockReset();
     selectChildFromAssistantMock.mockReset();
     authState.userId = PARENT_ID;
@@ -153,6 +181,7 @@ describe("ViReadAssistantWidget", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     window.localStorage.clear();
     window.sessionStorage.clear();
     delete (window as Window & { SpeechRecognition?: unknown })
@@ -193,6 +222,275 @@ describe("ViReadAssistantWidget", () => {
       screen.queryByTestId("viread-assistant-panel"),
     ).not.toBeInTheDocument();
     expect(screen.getByTestId("viread-assistant-launcher")).toBeInTheDocument();
+  });
+
+  it("shows one guide step at a time, keeps the full reply and never navigates on step changes", async () => {
+    const user = userEvent.setup();
+    sendAssistantMessageMock.mockResolvedValueOnce(guideAnswer);
+    renderWidget();
+    await user.click(screen.getByTestId("viread-assistant-launcher"));
+    await user.type(
+      await screen.findByLabelText("Nhập câu hỏi về ViRead"),
+      "Bắt đầu buổi đọc{Enter}",
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Xem từng bước" }),
+    );
+    expect(screen.getByText("Bước 1/3")).toBeInTheDocument();
+    expect(screen.getByText("hồ sơ bé")).toBeInTheDocument();
+    expect(screen.queryByText(/Kiểm tra micro\./)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Bước trước" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Bước tiếp theo" }));
+    expect(screen.getByText("Bước 2/3")).toBeInTheDocument();
+    expect(screen.getByText(/Mở kho sách\./)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Bước tiếp theo" }));
+    expect(
+      screen.getByRole("button", { name: "Bước tiếp theo" }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Bước trước" }));
+    await user.click(screen.getByRole("button", { name: "Xem tất cả" }));
+    expect(screen.getByText("hồ sơ bé")).toBeInTheDocument();
+    expect(screen.getByText(/Kiểm tra micro\./)).toBeInTheDocument();
+    expect(navState.routerPush).not.toHaveBeenCalled();
+    expect(sendAssistantMessageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows page names in every message, suggestion, accessible label and copied reply while keeping real destinations", async () => {
+    const user = userEvent.setup();
+    const copy = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: copy },
+    });
+    sendAssistantMessageMock.mockResolvedValueOnce({
+      ...guideAnswer,
+      reply:
+        "Xem [Trợ giúp & hỗ trợ](/help-support) hoặc mở `/reports/difficult-words`.\n**Kho sách** (/books) có sẵn.\nDùng / help-support hoặc https://viread.example/help-support?ref=hidden#abc.\nGiữ Micro/Camera, 1/2 và `OCR`.",
+      suggested_prompts: [
+        "Mở /settings?",
+        "Lịch sử (/sessions/[sessionId]/report)",
+      ],
+      quick_actions: [
+        { label: "Trợ giúp (/help-support)", href: "/help-support" },
+      ],
+      navigation_offer: {
+        label: "Đi đến /reports",
+        reason: "Mở báo cáo tại /reports.",
+        href: "/reports",
+      },
+    });
+    renderWidget();
+    await user.click(screen.getByTestId("viread-assistant-launcher"));
+    const input = await screen.findByLabelText("Nhập câu hỏi về ViRead");
+    await user.type(input, "Cho mình hỏi về /help-support{Enter}");
+    const panel = screen.getByTestId("viread-assistant-panel");
+    await within(panel).findByTestId("viread-assistant-nav-card");
+    expect(panel.textContent).not.toMatch(
+      /\/\s*(help-support|books|reports|settings|sessions)|viread\.example|hidden#abc|\(\)/,
+    );
+    expect(panel.textContent).toContain("Từ cần luyện");
+    expect(panel.textContent).toContain("Trợ giúp & hỗ trợ");
+    expect(panel.textContent).toContain("Micro/Camera, 1/2");
+    expect(panel.querySelector("code")?.textContent).toBe("OCR");
+    expect(
+      within(panel).getByRole("link", { name: "Trợ giúp" }),
+    ).toHaveAttribute("href", "/help-support");
+    await user.click(within(panel).getByTestId("viread-assistant-copy-btn"));
+    expect(copy.mock.calls[0][0]).not.toMatch(
+      /\/help-support|\/reports|\/books|https?:/,
+    );
+    await user.click(within(panel).getByTestId("viread-assistant-speak-btn"));
+    expect(speech.play.mock.calls[0][0]).toContain("Trợ giúp & hỗ trợ");
+    expect(speech.play.mock.calls[0][0]).not.toMatch(
+      /\/\s*(help-support|books|reports|sessions)|https?:|hidden#abc/,
+    );
+    await user.click(within(panel).getByTestId("viread-assistant-nav-yes"));
+    expect(navState.routerPush).toHaveBeenCalledWith("/reports");
+  });
+
+  it("handles old chat history with paths and removes duplicates in display labels", async () => {
+    window.sessionStorage.setItem(
+      `viread:assistant:history:v1:parent:${PARENT_ID}`,
+      JSON.stringify([
+        {
+          id: "old",
+          role: "assistant",
+          content: "Mở **Trợ giúp & hỗ trợ** (`/help-support`).",
+          messagePath: "/dashboard",
+          roleScope: "parent",
+          suggestedPrompts: ["Mở /settings", "Mở Cài đặt tài khoản"],
+          quickActions: [{ label: "/help-support", href: "/help-support" }],
+        },
+      ]),
+    );
+    const user = userEvent.setup();
+    renderWidget();
+    await user.click(screen.getByTestId("viread-assistant-launcher"));
+    const panel = await screen.findByTestId("viread-assistant-panel");
+    await within(panel).findByRole("link", { name: "Trợ giúp & hỗ trợ" });
+    expect(panel.textContent).not.toMatch(/\/help-support|\/settings|\(\)/);
+    expect(
+      within(panel).getAllByRole("button", { name: "Mở Cài đặt tài khoản" }),
+    ).toHaveLength(1);
+  });
+
+  it("keeps a multiline draft in memory across minimize, respects IME and clears it on account change", async () => {
+    const user = userEvent.setup();
+    renderWidget();
+    await user.click(screen.getByTestId("viread-assistant-launcher"));
+    const input = await screen.findByLabelText("Nhập câu hỏi về ViRead");
+    await user.type(input, "Con học lớp 2{Shift>}{Enter}{/Shift}Đọc hơi chậm");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(sendAssistantMessageMock).not.toHaveBeenCalled();
+    expect(input).toHaveValue("Con học lớp 2\nĐọc hơi chậm");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByTestId("viread-assistant-launcher"));
+    const restored = await screen.findByLabelText("Nhập câu hỏi về ViRead");
+    expect(restored).toHaveValue("Con học lớp 2\nĐọc hơi chậm");
+    await act(async () =>
+      authState.emit("SIGNED_IN", { user: { id: OTHER_PARENT_ID } }),
+    );
+    expect(restored).toHaveValue("");
+  });
+
+  it("cancels exactly one turn and ignores a late result without unlocking the subsequent request", async () => {
+    const user = userEvent.setup();
+    let finishFirst!: (answer: unknown) => void;
+    let finishSecond!: (answer: unknown) => void;
+    sendAssistantMessageMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishSecond = resolve;
+          }),
+      );
+    renderWidget();
+    await user.click(screen.getByTestId("viread-assistant-launcher"));
+    const input = await screen.findByLabelText("Nhập câu hỏi về ViRead");
+    await user.type(input, "Đọc sách{Enter}");
+    await user.click(screen.getByTestId("viread-assistant-cancel"));
+    expect(input).toHaveValue("Đọc sách");
+    await user.click(screen.getByLabelText("Gửi câu hỏi"));
+    expect(sendAssistantMessageMock.mock.calls[1][0].history).toEqual([]);
+    await act(async () =>
+      finishFirst({ ...guideAnswer, reply: "Phản hồi cũ" }),
+    );
+    expect(
+      screen.getByTestId("viread-assistant-loading-card"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Phản hồi cũ")).not.toBeInTheDocument();
+    await act(async () => finishSecond(guideAnswer));
+    expect(screen.getAllByText("Đọc sách")).toHaveLength(1);
+    expect(
+      screen.queryByTestId("viread-assistant-loading-card"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("can switch a slow request to the local guide without losing the next draft or duplicating a late response", async () => {
+    const user = userEvent.setup();
+    let finish!: (answer: unknown) => void;
+    sendAssistantMessageMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderWidget();
+    await user.click(screen.getByTestId("viread-assistant-launcher"));
+    const input = await screen.findByLabelText("Nhập câu hỏi về ViRead");
+    vi.useFakeTimers();
+    fireEvent.change(input, { target: { value: "Quét sách giấy" } });
+    fireEvent.click(screen.getByLabelText("Gửi câu hỏi"));
+    fireEvent.change(input, { target: { value: "Câu hỏi tiếp theo" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    fireEvent.click(screen.getByText("Xem hướng dẫn nhanh ngay"));
+    expect(sendAssistantMessageMock.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(screen.getByText("Chụp & Quét ngay")).toBeInTheDocument();
+    await act(async () => finish({ ...guideAnswer, reply: "Tin cũ đến muộn" }));
+    expect(screen.queryByText("Tin cũ đến muộn")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("viread-assistant-source-meta")).toHaveLength(
+      1,
+    );
+    expect(input).toHaveValue("Câu hỏi tiếp theo");
+  });
+
+  it("counts down a rate limit then replays the same turn without duplicating it or losing a draft", async () => {
+    const user = userEvent.setup();
+    sendAssistantMessageMock
+      .mockRejectedValueOnce(new AssistantRateLimitError("RATE_LIMITED", 2))
+      .mockResolvedValueOnce(guideAnswer);
+    renderWidget();
+    await user.click(screen.getByTestId("viread-assistant-launcher"));
+    const input = await screen.findByLabelText("Nhập câu hỏi về ViRead");
+    vi.useFakeTimers();
+    fireEvent.change(input, { target: { value: "Bắt đầu đọc" } });
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("Gửi câu hỏi"));
+    });
+    const retry = screen.getByRole("button", { name: "Thử lại" });
+    expect(retry).toBeDisabled();
+    expect(screen.getByText(/sau 2 giây/)).toBeVisible();
+    fireEvent.change(input, { target: { value: "Nháp mới" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByText(/sau 1 giây/)).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.queryByText(/đợi vài giây/i)).not.toBeInTheDocument();
+    expect(retry).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(sendAssistantMessageMock.mock.calls[1][0]).toEqual(
+      sendAssistantMessageMock.mock.calls[0][0],
+    );
+    expect(screen.getAllByText("Bắt đầu đọc")).toHaveLength(1);
+    expect(input).toHaveValue("Nháp mới");
+  });
+
+  it("offers live prompts for the selected child without forwarding personal answers to later questions", async () => {
+    const user = userEvent.setup();
+    readAssistantChildContextMock.mockResolvedValue({
+      userId: PARENT_ID,
+      selectedChildId: CHILD_ONE.id,
+      selectedChild: CHILD_ONE,
+      children: [CHILD_ONE],
+    });
+    sendAssistantMessageMock
+      .mockResolvedValueOnce({
+        ...guideAnswer,
+        reply: "Bé An đọc 3 buổi tuần này.",
+        live_grounded: true,
+        provider_id: "viread_live_parent",
+      })
+      .mockResolvedValueOnce(guideAnswer);
+    renderWidget();
+    await user.click(screen.getByTestId("viread-assistant-launcher"));
+    await user.click(
+      await screen.findByRole("button", { name: "Tuần này bé đọc mấy buổi?" }),
+    );
+    await screen.findByText("Bé An đọc 3 buổi tuần này.");
+    expect(sendAssistantMessageMock.mock.calls[0][0].selectedChildId).toBe(
+      CHILD_ONE.id,
+    );
+    await user.type(
+      screen.getByLabelText("Nhập câu hỏi về ViRead"),
+      "Mở ở đâu?{Enter}",
+    );
+    const history = sendAssistantMessageMock.mock.calls[1][0].history;
+    expect(history).toEqual([
+      { role: "user", content: "Tuần này bé đọc mấy buổi?" },
+    ]);
   });
 
   it("adapts compact edge-docked positioning on /reading/* routes to avoid obstructing header, topBar, and reading dock", () => {
@@ -377,7 +675,7 @@ describe("ViReadAssistantWidget", () => {
     );
   });
 
-  it("renders bold/code/italic markdown safely without raw asterisks, refreshes page guides on route change, and preserves draft input on deeper AI click", async () => {
+  it("renders markdown without exposing paths, refreshes page guides on route change, and preserves draft input on deeper AI click", async () => {
     const user = userEvent.setup();
     sendAssistantMessageMock
       .mockResolvedValueOnce({
@@ -422,9 +720,9 @@ describe("ViReadAssistantWidget", () => {
     expect(panel.textContent).not.toContain("**");
     expect(panel.textContent).not.toContain("###");
     expect(panel.querySelector("strong")?.textContent).toBe("Quản lý đọc");
-    expect(panel.querySelector("code")?.textContent).toBe(
-      "/reading-management",
-    );
+    expect(panel.textContent).not.toContain("/reading-management");
+    expect(panel.textContent).not.toContain("()");
+    expect(panel.querySelector("code")).toBeNull();
     expect(panel.querySelector("em")?.textContent).toBe(
       "Lưu ý: kiểm tra email đã xác minh.",
     );

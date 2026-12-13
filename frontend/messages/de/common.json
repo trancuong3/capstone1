@@ -95,6 +95,13 @@
     "backHome": "Zurück zum Dashboard"
   },
   "assistant": {
+    "stepByStep": "Schritt für Schritt",
+    "allSteps": "Alle anzeigen",
+    "stepProgress": "Schritt {current} von {total}",
+    "previousStep": "Vorheriger Schritt",
+    "nextStep": "Nächster Schritt",
+    "latestMessage": "Zur neuesten Nachricht",
+    "followUps": "Weitere Fragen",
     "title": "ViRead-Assistent",
     "launcherLabel": "ViRead fragen",
     "openAria": "ViRead-Assistent öffnen",

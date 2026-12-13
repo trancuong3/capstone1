@@ -95,6 +95,13 @@
     "backHome": "Back to dashboard"
   },
   "assistant": {
+    "stepByStep": "Step by step",
+    "allSteps": "Show all",
+    "stepProgress": "Step {current} of {total}",
+    "previousStep": "Previous step",
+    "nextStep": "Next step",
+    "latestMessage": "Jump to latest message",
+    "followUps": "Follow-up questions",
     "title": "ViRead Assistant",
     "launcherLabel": "Ask ViRead",
     "openAria": "Open ViRead Assistant",

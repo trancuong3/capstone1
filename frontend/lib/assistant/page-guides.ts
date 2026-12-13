@@ -1,15 +1,21 @@
 import { requiresSelectedChildForHref } from "@/lib/assistant/child-gate";
+import { createAssistantDisplayText } from "@/lib/assistant/display-text";
+import {
+  assistantFollowUp,
+  latestUserTopic,
+  normalizeQuery,
+} from "@/lib/assistant/conversation";
 import {
   hasMobileBottomNavPath,
   inferAssistantRoleScope,
   isAdminPath,
   isAuthPath,
   isReadingSessionPath,
-  isSafeAssistantNavigationHref,
   isSafeAssistantQuickActionHref,
 } from "@/lib/assistant/route-helpers";
 import type {
   AssistantChatResponse,
+  AssistantHistoryTurn,
   AssistantNavigationOffer,
   AssistantQuickAction,
   AssistantRoleScope,
@@ -1004,6 +1010,8 @@ const PAGE_GUIDES: readonly PageGuideConfig[] = [
   },
 ];
 
+export const assistantDisplayText = createAssistantDisplayText(PAGE_GUIDES);
+
 const DEFAULT_GUIDE_VI: ResolvedPageGuide = {
   title: "Trợ lý ViRead",
   greeting:
@@ -1144,11 +1152,21 @@ export function resolvePageGuide(
 
   return {
     title: useEn ? matched.titleEn : matched.titleVi,
-    greeting: useEn ? matched.greetingEn : matched.greetingVi,
-    prompts: useEn ? matched.promptsEn : matched.promptsVi,
+    greeting: assistantDisplayText(
+      useEn ? matched.greetingEn : matched.greetingVi,
+      locale,
+      roleScope,
+    ),
+    prompts: (useEn ? matched.promptsEn : matched.promptsVi).map((text) =>
+      assistantDisplayText(text, locale, roleScope),
+    ),
     actions: filterGuideActions(
       matched.actions.map((item) => ({
-        label: useEn ? item.labelEn : item.labelVi,
+        label: assistantDisplayText(
+          useEn ? item.labelEn : item.labelVi,
+          locale,
+          roleScope,
+        ),
         href: item.href,
       })),
       clean,
@@ -1240,55 +1258,7 @@ export function resolveEffectiveBandwidth(
   return detected.profile;
 }
 
-function foldAscii(input: string): string {
-  return input
-    .normalize("NFC")
-    .toLowerCase()
-    .replace(/đ/g, "d")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-const VIETNAMESE_SHORTHAND_MAP: Readonly<Record<string, string>> = {
-  mk: "mat khau",
-  ko: "khong",
-  k: "khong",
-  dc: "duoc",
-  tk: "tai khoan",
-  hs: "ho so",
-  qr: "ma qr",
-  dt: "dien thoai",
-  gd: "gia dinh",
-  bn: "bao nhieu",
-  ntn: "nhu the nao",
-};
-
-function expandVietnameseShorthand(folded: string): string {
-  if (!folded) return "";
-  const tokens = folded.split(" ");
-  const expanded: string[] = [];
-  for (const token of tokens) {
-    if (!token) continue;
-    if (token === "qr" && expanded[expanded.length - 1] === "ma") {
-      expanded.push("qr");
-      continue;
-    }
-    const replacement = VIETNAMESE_SHORTHAND_MAP[token];
-    if (replacement) {
-      expanded.push(...replacement.split(" "));
-    } else {
-      expanded.push(token);
-    }
-  }
-  return expanded.join(" ");
-}
-
-export function normalizeQuery(input: string): string {
-  return expandVietnameseShorthand(foldAscii(input));
-}
+export { normalizeQuery } from "@/lib/assistant/conversation";
 
 const CUSTOMER_PATH_RE =
   /(?:^|[\s"'`(\[])\/(dashboard|books|my-books|book-scanner|children|profile|settings|reports|sessions|reading-management|reading-preparation|reading|entertainment|karaoke|achievements|learning-train|help-support|book-reports|studio\/tasks)(?:\/|\b)/i;
@@ -1597,12 +1567,39 @@ interface OfflineRule {
   readonly keywords: readonly string[];
   readonly replyVi: string;
   readonly replyEn: string;
+  readonly briefVi?: string;
+  readonly briefEn?: string;
   readonly actions: readonly {
     readonly labelVi: string;
     readonly labelEn: string;
     readonly href: string;
   }[];
 }
+
+const SUPPORT_PHRASES = [
+  "tro giup",
+  "mo ho tro",
+  "lien he ho tro",
+  "lien he viread",
+  "email ho tro",
+  "gui phan hoi",
+  "bao loi ky thuat",
+  "gop y",
+  "help support",
+  "help and support",
+  "contact support",
+  "send feedback",
+];
+const BOOK_REPORT_PHRASES = [
+  "bao cao sach",
+  "bao loi sach",
+  "loi chu",
+  "sai chinh ta",
+  "thieu trang",
+  "typo",
+  "book report",
+  "report book",
+];
 
 const OFFLINE_RULES: readonly OfflineRule[] = [
   // --- ADMIN-ONLY RULES ---
@@ -1717,6 +1714,28 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
   {
     scopes: ["parent"],
     keywords: [
+      "bat dau buoi doc",
+      "bat dau doc",
+      "chon sach",
+      "kho sach",
+      "thu vien sach",
+      "start reading",
+      "start a reading session",
+      "choose a book",
+      "book catalog",
+    ],
+    replyVi:
+      "Bắt đầu buổi đọc cùng bé\n1. Chọn đúng hồ sơ bé trên trang Tổng quan.\n2. Mở **Kho sách** (/books) hoặc **Sách của tôi** và chọn một cuốn phù hợp.\n3. Trong **Chuẩn bị đọc**, chọn phạm vi trang, kiểm tra micro rồi bấm **Bắt đầu đọc**.",
+    replyEn:
+      "Start a reading session\n1. Choose the child's profile on the dashboard.\n2. Pick a book in **Books** (/books) or **My Books**.\n3. In **Reading Preparation**, select the page range, check the microphone and start reading.",
+    actions: [
+      { labelVi: "Kho sách", labelEn: "Books", href: "/books" },
+      { labelVi: "Sách của tôi", labelEn: "My Books", href: "/my-books" },
+    ],
+  },
+  {
+    scopes: ["parent"],
+    keywords: [
       "offline pack",
       "reading pack",
       "tai sach offline",
@@ -1775,9 +1794,9 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
       "on tu yeu",
     ],
     replyVi:
-      "Vòng lặp từ yếu Entertainment v4.1 & Child Autopilot (`/entertainment` & `/reports/difficult-words`):\n• Tự động lấy các từ yếu từ buổi đọc gần đây của bé đưa vào Karaoke, Memory Game, Ghép câu và Mô tả tranh AI.\n• Chế độ **Autopilot** (`autoplay=1`) nối nhịp luyện nhẹ nhàng và cập nhật thẳng tiến độ về `/reports/difficult-words`.",
+      "Luyện từ khó qua trò chơi\n• Tự động lấy các từ yếu từ buổi đọc gần đây của bé đưa vào Karaoke, Memory Game, Ghép câu và Mô tả tranh AI.\n• Chế độ **Autopilot** nối nhịp luyện nhẹ nhàng và cập nhật thẳng tiến độ về `/reports/difficult-words`.",
     replyEn:
-      "Difficult-Word Practice Loop (Entertainment v4.1) & Child Autopilot (`/entertainment` & `/reports/difficult-words`):\n• Feeds your child's active weak words into Kids Karaoke, Memory Game, Sentence Shooter, and AI Picture Description.\n• Calm **Autopilot** (`autoplay=1`) pacing syncs mastery progress straight back to `/reports/difficult-words`.",
+      "Practice difficult words through games\n• Feeds your child's active weak words into Kids Karaoke, Memory Game, Sentence Shooter, and AI Picture Description.\n• Calm **Autopilot** pacing syncs mastery progress straight back to `/reports/difficult-words`.",
     actions: [
       {
         labelVi: "Góc giải trí",
@@ -1967,6 +1986,9 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
     scopes: ["parent"],
     keywords: [
       "doc cham",
+      "doc chua tot",
+      "doc chua thao",
+      "doc ngap ngung",
       "be doc cham",
       "danh van",
       "gap ngung",
@@ -2022,6 +2044,35 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
   {
     scopes: ["parent"],
     keywords: [
+      "quet sach",
+      "scan a book",
+      "scan a paper book",
+      "scan book",
+      "scan sach",
+      "book scanner",
+      "chup trang sach",
+      "sharpest ocr page scan",
+      "scan page",
+    ],
+    replyVi:
+      "Quét một trang sách giấy\n1. Chọn hồ sơ bé rồi mở **Quét sách**.\n2. Chọn **Bật camera để quét** và cho phép dùng camera. Nếu đã có ảnh, chọn **Chọn ảnh trang sách**.\n3. Khi dùng camera, đặt sách phẳng, giữ đủ bốn góc trong khung và tránh bóng đổ lên chữ. Bấm **Chụp & Quét ngay**.\n4. Kiểm tra phần chữ nhận diện. Nếu ảnh mờ, chụp lại ở nơi đủ sáng. Nếu quá thời gian xử lý, chọn **Thử lại với ảnh này**.",
+    replyEn:
+      "Scan a paper book page\n1. Choose a child profile and open **Book Scanner**.\n2. Select **Enable camera to scan** and allow camera access. If you already have a photo, choose **Select page image**.\n3. For a camera scan, lay the page flat, keep all four corners in the frame and avoid shadows. Tap **Capture & Scan now**.\n4. Check the recognized text. Retake blurry photos in better light. If the scan times out, choose **Retry with this image**.",
+    briefVi:
+      "Chọn hồ sơ bé, mở **Quét sách** và chọn **Bật camera để quét**. Đặt trang giấy phẳng, đủ sáng rồi bấm **Chụp & Quét ngay**.",
+    briefEn:
+      "Choose a child profile, open **Book Scanner** and select **Enable camera to scan**. Lay the page flat in good light and tap **Capture & Scan now**.",
+    actions: [
+      { labelVi: "Quét sách", labelEn: "Book Scanner", href: "/book-scanner" },
+    ],
+  },
+  {
+    scopes: ["parent"],
+    keywords: [
+      "quet sach va sach cua toi",
+      "sach cua toi va quet sach",
+      "khac nhau giua quet sach",
+      "book scanner vs my books",
       "quet",
       "scan",
       "ocr",
@@ -2129,7 +2180,22 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
   },
   {
     scopes: ["parent"],
-    keywords: ["bao cao sach", "loi chu", "typo", "book report"],
+    keywords: SUPPORT_PHRASES,
+    replyVi:
+      "Liên hệ đội ngũ ViRead\n1. Mở **Trợ giúp & hỗ trợ** và chọn **Gửi phản hồi** trong mục **Liên hệ hỗ trợ**.\n2. Chọn loại yêu cầu, nhập tiêu đề và mô tả vấn đề. Không gửi mật khẩu hay mã xác thực.\n3. Khi có mạng, kiểm tra email liên hệ rồi bấm **Gửi phản hồi**.",
+    replyEn:
+      "Contact the ViRead team\n1. Open **Help & Support** and select **Send feedback** under **Contact support**.\n2. Choose a request type, enter a subject and describe the issue. Leave out passwords and verification codes.\n3. Once online, check your contact email and select **Send feedback**.",
+    actions: [
+      {
+        labelVi: "Trợ giúp & hỗ trợ",
+        labelEn: "Help & Support",
+        href: "/help-support",
+      },
+    ],
+  },
+  {
+    scopes: ["parent"],
+    keywords: BOOK_REPORT_PHRASES,
     replyVi:
       "Báo cáo lỗi sách (`/book-reports`):\n• Khi phát hiện sai chính tả hoặc thiếu trang, ba mẹ có thể gửi báo lỗi ngay tại trang sách và theo dõi tiến độ xử lý tại `/book-reports`.",
     replyEn:
@@ -2185,7 +2251,18 @@ const OFFLINE_RULES: readonly OfflineRule[] = [
   },
   {
     scopes: ["public", "parent"],
-    keywords: ["micro", "mic", "camera", "quyen", "khong nghe", "permission"],
+    keywords: [
+      "micro",
+      "mic",
+      "camera",
+      "quyen",
+      "khong nghe",
+      "permission",
+      "camera khong mo duoc",
+      "khong mo duoc camera",
+      "camera won t open",
+      "micro khong nhan",
+    ],
     replyVi:
       "Khắc phục nhanh Micro / Camera:\n• Chọn hồ sơ bé rồi mở Chuẩn bị buổi đọc để kiểm tra nhanh micro trước khi vào buổi đọc.\n• Bấm biểu tượng ổ khóa trên thanh địa chỉ → Cho phép Microphone & Camera → tải lại trang.\n• Đóng ứng dụng gọi video khác đang chiếm micro.",
     replyEn:
@@ -2252,6 +2329,7 @@ function resolveOfflineNavigationOffer(
   pathname: string,
   roleScope: AssistantRoleScope,
   useEn: boolean,
+  includeCurrent = false,
 ): AssistantNavigationOffer | null {
   const candidates: readonly {
     readonly phrases: readonly string[];
@@ -2418,6 +2496,24 @@ function resolveOfflineNavigationOffer(
 
     // --- PARENT CANDIDATES ---
     {
+      phrases: BOOK_REPORT_PHRASES,
+      href: "/book-reports",
+      scenarioId: "reports_and_session_history",
+      labelVi: "Mở Báo cáo sách",
+      labelEn: "Open Book Reports",
+      reasonVi: "Theo dõi kết quả xử lý lỗi sách đã báo.",
+      reasonEn: "Check for updates on the book issues you reported.",
+    },
+    {
+      phrases: SUPPORT_PHRASES,
+      href: "/help-support",
+      scenarioId: "troubleshooting_mic_bandwidth_offline",
+      labelVi: "Mở Trợ giúp & hỗ trợ",
+      labelEn: "Open Help & Support",
+      reasonVi: "Xem câu hỏi thường gặp hoặc gửi phản hồi cho ViRead.",
+      reasonEn: "Browse common questions or send feedback to ViRead.",
+    },
+    {
       phrases: [
         "doi mat khau",
         "thay doi mat khau",
@@ -2565,7 +2661,15 @@ function resolveOfflineNavigationOffer(
       reasonEn: "Review completed reading sessions and comprehension scores.",
     },
     {
-      phrases: ["quet sach", "book scanner", "chup trang", "scan book", "ocr"],
+      phrases: [
+        "quet sach",
+        "book scanner",
+        "chup trang",
+        "scan book",
+        "scan a book",
+        "scan a paper book",
+        "ocr",
+      ],
       href: "/book-scanner",
       scenarioId: "scanner_vs_my_books",
       labelVi: "Đi đến Quét sách giấy AI",
@@ -2737,9 +2841,10 @@ function resolveOfflineNavigationOffer(
     if (!item.phrases.some((p) => foldedQuery.includes(p))) {
       continue;
     }
-    if (!isSafeAssistantNavigationHref(item.href, pathname, roleScope)) {
+    if (!isSafeAssistantQuickActionHref(item.href, pathname, roleScope)) {
       continue;
     }
+    if (!includeCurrent && item.href === pathname) return null;
     return {
       href: item.href,
       label: useEn ? item.labelEn : item.labelVi,
@@ -2756,9 +2861,24 @@ export function resolveOfflineAssistantReply(
   pathname: string,
   locale: string,
   bandwidth: BandwidthProfile,
+  history: readonly AssistantHistoryTurn[] = [],
+): AssistantChatResponse {
+  const response = offlineGuide(message, pathname, locale, bandwidth, history);
+  return {
+    ...response,
+    reply: assistantDisplayText(response.reply, locale, response.role_scope),
+  };
+}
+
+function offlineGuide(
+  message: string,
+  pathname: string,
+  locale: string,
+  bandwidth: BandwidthProfile,
+  history: readonly AssistantHistoryTurn[],
 ): AssistantChatResponse {
   const useEn = !locale.toLowerCase().startsWith("vi");
-  const folded = normalizeQuery(message);
+  let folded = normalizeQuery(message);
   const pageGuide = resolvePageGuide(pathname, locale);
   const roleScope = inferAssistantRoleScope(pathname);
   const safePageActions = pageGuide.actions.filter((a) =>
@@ -2836,44 +2956,113 @@ export function resolveOfflineAssistantReply(
     };
   }
 
+  const followUp = assistantFollowUp(message);
+  const clarify = (): AssistantChatResponse => ({
+    reply: useEn
+      ? "Which feature do you mean? Type its name or choose a suggestion below."
+      : "Bạn muốn mình hướng dẫn tính năng nào? Bạn có thể nhập tên tính năng hoặc chọn một gợi ý bên dưới.",
+    source_tier: "offline",
+    provider_id: "viread_offline_guide",
+    model_id: null,
+    bandwidth_applied: bandwidth,
+    latency_ms: 1,
+    cached: false,
+    live_grounded: false,
+    role_scope: roleScope,
+    quick_actions: safePageActions.slice(0, 2),
+    suggested_prompts: pageGuide.prompts,
+    navigation_offer: null,
+  });
+  if (followUp) {
+    const previous = history[latestUserTopic(history)]?.content;
+    if (
+      !previous ||
+      detectOfflineScopeBoundary(previous, roleScope) ||
+      detectOfflineOffTopicRequest(previous)
+    ) {
+      return clarify();
+    }
+    folded = normalizeQuery(previous);
+  }
+
   const navigationOffer = resolveOfflineNavigationOffer(
     folded,
     pathname,
     roleScope,
     useEn,
+    followUp === "navigate",
   );
 
-  for (const rule of OFFLINE_RULES) {
-    if (rule.scopes && !rule.scopes.includes(roleScope)) {
-      continue;
-    }
-    if (rule.keywords.some((kw) => folded.includes(kw))) {
-      const actions = rule.actions
-        .filter((a) =>
-          isSafeAssistantQuickActionHref(a.href, pathname, roleScope),
+  if (followUp === "navigate" && navigationOffer) {
+    const target = resolvePageGuide(navigationOffer.href, locale);
+    const here = pathname === navigationOffer.href;
+    return {
+      ...clarify(),
+      reply: here
+        ? useEn
+          ? "You're already on **" + target.title + "**."
+          : "Bạn đang ở **" + target.title + "**."
+        : useEn
+          ? "Open **" + target.title + "** to continue."
+          : "Mở **" + target.title + "** để tiếp tục.",
+      quick_actions: target.actions
+        .filter(
+          (a) =>
+            a.href !== navigationOffer.href &&
+            isSafeAssistantQuickActionHref(a.href, pathname, roleScope),
         )
-        .map((a) => ({
-          label: useEn ? a.labelEn : a.labelVi,
-          href: a.href,
-        }));
-      return {
-        reply: useEn ? rule.replyEn : rule.replyVi,
-        source_tier: "offline",
-        provider_id: "viread_offline_guide",
-        model_id: null,
-        bandwidth_applied: bandwidth,
-        latency_ms: 1,
-        cached: false,
-        live_grounded: false,
-        role_scope: roleScope,
-        quick_actions:
-          actions.length > 0 ? actions : safePageActions.slice(0, 2),
-        suggested_prompts: pageGuide.prompts,
-        navigation_offer: navigationOffer,
-      };
-    }
+        .slice(0, 2),
+      suggested_prompts: target.prompts,
+      navigation_offer: here ? null : navigationOffer,
+    };
   }
 
+  // Prefer a specific phrase over an earlier broad match like "camera".
+  let rule: OfflineRule | undefined;
+  let bestLength = 0;
+  const padded = " " + folded + " ";
+  for (const candidate of OFFLINE_RULES) {
+    if (candidate.scopes && !candidate.scopes.includes(roleScope)) continue;
+    for (const keyword of candidate.keywords) {
+      if (keyword.length > bestLength && padded.includes(" " + keyword + " ")) {
+        rule = candidate;
+        bestLength = keyword.length;
+      }
+    }
+  }
+  if (rule) {
+    const actions = rule.actions
+      .filter((a) =>
+        isSafeAssistantQuickActionHref(a.href, pathname, roleScope),
+      )
+      .map((a) => ({
+        label: useEn ? a.labelEn : a.labelVi,
+        href: a.href,
+      }));
+    const text = useEn ? rule.replyEn : rule.replyVi;
+    const brief = useEn ? rule.briefEn : rule.briefVi;
+    return {
+      reply:
+        followUp === "brief"
+          ? (brief ?? text.split("\n").slice(0, 2).join("\n"))
+          : text,
+      source_tier: "offline",
+      provider_id: "viread_offline_guide",
+      model_id: null,
+      bandwidth_applied: bandwidth,
+      latency_ms: 1,
+      cached: false,
+      live_grounded: false,
+      role_scope: roleScope,
+      quick_actions: actions.length > 0 ? actions : safePageActions.slice(0, 2),
+      suggested_prompts: navigationOffer
+        ? resolvePageGuide(navigationOffer.href, locale).prompts
+        : pageGuide.prompts,
+      navigation_offer: navigationOffer,
+    };
+  }
+
+  if (followUp) return clarify();
   return {
     reply: useEn
       ? "You appear to be offline or the assistant server is unreachable right now. You can still browse ViRead quick tips using the page suggestions below, or retry once your connection is back."

@@ -18,6 +18,8 @@ from app.schemas.assistant import (
     AssistantChatRequest,
     AssistantChatResponse,
     AssistantContextSuggestionsResponse,
+    AssistantNavigationOffer,
+    AssistantQuickAction,
     AssistantRoleScope,
     AssistantSourceTier,
     AssistantStatusResponse,
@@ -42,6 +44,8 @@ from app.services.ai_capability_router import (
     build_tenant_cache_key,
     classify_http_error,
 )
+from app.services.assistant_conversation import LIVE_GUIDE_TOPICS, resolve_conversation_topic
+from app.services.assistant_display import display_actions, display_response, display_text
 from app.services.assistant_kb import (
     KB_ARTICLES,
     build_rag_grounding_block,
@@ -75,7 +79,7 @@ _DEFAULT_GEMINI_FALLBACK = "gemini-flash-lite-latest"
 _DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
 _DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
-_PROMPT_VERSION = "viread-assistant-v6"
+_PROMPT_VERSION = "viread-assistant-v7"
 
 
 @dataclass(frozen=True)
@@ -418,9 +422,9 @@ class ViReadAssistantService:
         return AssistantContextSuggestionsResponse(
             current_path=clean_path,
             page_title=title,
-            greeting=greeting,
-            suggested_prompts=prompts,
-            quick_actions=actions,
+            greeting=display_text(greeting, role_scope, locale),
+            suggested_prompts=[display_text(prompt, role_scope, locale) for prompt in prompts],
+            quick_actions=display_actions(actions, role_scope, locale),
         )
 
     def get_status(self) -> AssistantStatusResponse:
@@ -510,11 +514,17 @@ class ViReadAssistantService:
         role_scope: AssistantRoleScope,
     ) -> str:
         language = _language_name(locale)
+        style = (
+            f"{tuning.style_hint}\n"
+            "Mention pages by their human-readable names in the user's language. "
+            "Paths in the knowledge base are for internal matching only. Never print URLs, "
+            "paths, route templates, links or IDs. The interface provides navigation buttons."
+        )
         if role_scope == "public":
             return (
                 "You are the ViRead (ReadAlong Vision) Guest Onboarding Assistant.\n"
                 f"Reply warmly, clearly, and accurately in {language}.\n"
-                f"{tuning.style_hint}\n"
+                f"{style}\n"
                 "STRICT PUBLIC GUEST SCOPE ISOLATION RULES:\n"
                 "1. Ground every ViRead product description strictly in VERIFIED_VIREAD_KNOWLEDGE below.\n"
                 "2. ONLY reference public guest routes (/, /login, /register, /forgot-password, /reset-password). "
@@ -533,7 +543,7 @@ class ViReadAssistantService:
             return (
                 "You are the ViRead (ReadAlong Vision) Admin Operations Assistant.\n"
                 f"Reply concisely, accurately, and professionally in {language}.\n"
-                f"{tuning.style_hint}\n"
+                f"{style}\n"
                 "STRICT ADMIN WORKSPACE ISOLATION RULES:\n"
                 "1. Ground every admin workflow, button name, and route strictly in VERIFIED_VIREAD_KNOWLEDGE below.\n"
                 "2. ONLY navigate or link within Admin workspace routes (/admin, /admin/books, /admin/books/new, /admin/metadata-quality, "
@@ -551,13 +561,13 @@ class ViReadAssistantService:
         return (
             "You are the official, warm, and enthusiastic ViRead (ReadAlong Vision) Family & Parent Guide Assistant.\n"
             f"Reply naturally, encouragingly, and accurately in {language}.\n"
-            f"{tuning.style_hint}\n"
+            f"{style}\n"
             "STRICT PARENT OWN-SCOPE ISOLATION RULES:\n"
             "1. Ground every feature, button name, and navigation path strictly in the VERIFIED_VIREAD_KNOWLEDGE block below. "
             "Do not deny features listed there (such as 5-Minute Reading Train /learning-train, "
             "Family StoryWeaver /my-books, Duet Reading, Memory Game /entertainment/memory-game, AI Task Center /studio/tasks, or Session Voice Lock).\n"
             "2. When <VERIFIED_OWN_ACCOUNT_SUMMARY> is provided below, ground all child names, grades, session counts, weak words, and private book counts strictly in that verified block; never invent stats or expose raw IDs/emails.\n"
-            "3. Never invent non-existent pages, paid plans, or hidden buttons. If something isn't covered, suggest Help & Support (/help-support) or vireadforyou@gmail.com.\n"
+            "3. Never invent non-existent pages, paid plans, or hidden buttons. If something isn't covered, suggest Help & Support or vireadforyou@gmail.com.\n"
             "4. STRICT OWN-SCOPE RULE: Never mention, link to, or guide parents to Admin routes (/admin/*), guest-only auth routes (/login, /register, /forgot-password), "
             "or another user's/family's account, child profiles, or private pages. Everything stays strictly inside the signed-in parent's own workspace.\n"
             "5. CHILD PROFILE GATE: When guiding parents into child-gated reading, training, achievements, or game flows "
@@ -848,12 +858,44 @@ class ViReadAssistantService:
         live_context: LiveAssistantContext | None = None,
     ) -> AssistantChatResponse:
         _ = actor_uuid
+        response = await self._answer(request, role_scope=role_scope, live_context=live_context)
+        # A single output boundary also covers cached, live and fallback answers.
+        return display_response(response, request.locale)
+
+    async def _answer(
+        self,
+        request: AssistantChatRequest,
+        *,
+        role_scope: AssistantRoleScope,
+        live_context: LiveAssistantContext | None,
+    ) -> AssistantChatResponse:
         started = time.perf_counter()
         bandwidth = request.bandwidth_profile
         tuning = BANDWIDTH_PROFILES[bandwidth]
         clean_path = sanitize_scoped_path(request.current_path, role_scope)
         locale = request.locale or "vi"
         tenant_scope = f"assistant:{role_scope}"
+
+        def instant_reply(
+            reply: str,
+            actions: list[AssistantQuickAction],
+            prompts: list[str],
+            *,
+            provider: str = "viread_kb",
+            offer: AssistantNavigationOffer | None = None,
+        ) -> AssistantChatResponse:
+            return AssistantChatResponse(
+                reply=reply,
+                source_tier="tier_0_kb",
+                provider_id=provider,
+                model_id="grounded-viread-kb-v1",
+                bandwidth_applied=bandwidth,
+                latency_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                role_scope=role_scope,
+                quick_actions=actions,
+                suggested_prompts=prompts,
+                navigation_offer=offer,
+            )
 
         disallowed_reason = detect_disallowed_scope_request(
             request.message,
@@ -866,20 +908,8 @@ class ViReadAssistantService:
                 current_path=clean_path,
                 locale=locale,
             )
-            elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
-            return AssistantChatResponse(
-                reply=boundary_reply,
-                source_tier="tier_0_kb",
-                provider_id="viread_scope_guard",
-                model_id="grounded-viread-kb-v1",
-                bandwidth_applied=bandwidth,
-                latency_ms=elapsed_ms,
-                cached=False,
-                role_scope=role_scope,
-                quick_actions=boundary_actions,
-                suggested_prompts=boundary_prompts,
-                navigation_offer=None,
-                live_grounded=False,
+            return instant_reply(
+                boundary_reply, boundary_actions, boundary_prompts, provider="viread_scope_guard"
             )
 
         if detect_off_topic_request(request.message, role_scope=role_scope):
@@ -888,31 +918,76 @@ class ViReadAssistantService:
                 current_path=clean_path,
                 locale=locale,
             )
-            elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
-            return AssistantChatResponse(
-                reply=off_topic_reply,
-                source_tier="tier_0_kb",
-                provider_id="viread_domain_guard",
-                model_id="grounded-viread-kb-v1",
-                bandwidth_applied=bandwidth,
-                latency_ms=elapsed_ms,
-                cached=False,
-                role_scope=role_scope,
-                quick_actions=off_topic_actions,
-                suggested_prompts=off_topic_prompts,
-                navigation_offer=None,
-                live_grounded=False,
+            return instant_reply(
+                off_topic_reply, off_topic_actions, off_topic_prompts, provider="viread_domain_guard"
             )
 
         live_intent = detect_live_context_intent(request.message, role_scope)
         is_live_query = (live_context is not None) or (live_intent is not None)
+        topic = resolve_conversation_topic(request.message, request.history, role_scope)
+        use_vi = locale.lower().startswith("vi")
+        guide_language = locale.lower().startswith(("vi", "en"))
+        if live_context is None and live_intent is not None:
+            # An unavailable database is not evidence that a child has zero
+            # sessions. Offer the correct workspace without asking a model.
+            offer = resolve_navigation_offer(
+                LIVE_GUIDE_TOPICS[live_intent], role_scope=role_scope,
+                current_path=clean_path, locale=locale, include_current=True,
+            )
+            target = offer.href if offer else clean_path
+            title, _, prompts, actions = get_page_context(target, role_scope=role_scope, locale=locale)
+            if offer:
+                actions = [AssistantQuickAction(label=title, href=target)] + [
+                    action for action in actions if action.href != target
+                ][:2]
+            reply = (
+                f"Mình chưa lấy được dữ liệu mới nhất. Bạn có thể kiểm tra trực tiếp ở **{title}** hoặc thử lại sau."
+                if use_vi else
+                f"I couldn't load the latest data. Check **{title}** directly or try again later."
+            )
+            return instant_reply(
+                reply, actions, prompts, provider="viread_live_unavailable",
+                offer=offer if target != clean_path else None,
+            )
+
+        def page_help(mode: str) -> AssistantChatResponse:
+            _, greeting, prompts, actions = get_page_context(
+                clean_path, role_scope=role_scope, locale=locale
+            )
+            if mode == "clarify":
+                greeting = (
+                    "Bạn muốn mình hướng dẫn tính năng nào? Bạn có thể nhập tên tính năng hoặc chọn một gợi ý bên dưới."
+                    if use_vi else
+                    "Which feature do you mean? Type its name or choose a suggestion below."
+                )
+            elif mode == "thanks":
+                greeting = "Rất vui được giúp bạn!" if use_vi else "Happy to help!"
+            return instant_reply(greeting, actions, prompts, provider="viread_page_guide")
+
+        if not is_live_query and (topic.mode == "clarify" or (
+            topic.mode in ("page", "thanks") and guide_language and not request.force_llm
+        )):
+            return page_help(topic.mode)
 
         navigation_offer = resolve_navigation_offer(
-            request.message,
+            topic.query,
             role_scope=role_scope,
             current_path=clean_path,
             locale=locale,
+            include_current=topic.mode == "navigate",
         )
+        if topic.mode == "navigate" and navigation_offer and not is_live_query:
+            target = navigation_offer.href
+            title, _, prompts, actions = get_page_context(target, role_scope=role_scope, locale=locale)
+            if target == clean_path:
+                reply = f"Bạn đang ở **{title}**." if use_vi else f"You're already on **{title}**."
+                navigation_offer = None
+            else:
+                reply = f"Mở **{title}** để tiếp tục." if use_vi else f"Open **{title}** to continue."
+            return instant_reply(
+                reply, [a for a in actions if a.href != target][:2], prompts,
+                provider="viread_page_guide", offer=navigation_offer,
+            )
 
         # NEVER cache personalized parent stats or live admin telemetry in shared cache.
         cache_key: str | None = None
@@ -953,19 +1028,39 @@ class ViReadAssistantService:
                 )
 
         # Step 1: Retrieve grounded ViRead knowledge filtered strictly by role_scope.
+        # A pasted route should match the same guide as the page name shown
+        # in chat. Scope enforcement and navigation above use the original query.
         matches = retrieve_kb_matches(
-            request.message,
+            display_text(topic.query, role_scope, locale),
             role_scope=role_scope,
             current_path=clean_path,
             top_k=tuning.top_k_context,
+        )
+        if topic.mode in ("navigate", "brief", "steps") and not is_live_query:
+            if not matches or matches[0].score < 0.60:
+                return page_help("clarify")
+            if topic.mode == "navigate":
+                # With no exact destination, present verified choices instead
+                # of turning an ambiguous mention into an automatic redirect.
+                actions = [
+                    AssistantQuickAction(label=a.label_vi if use_vi else a.label_en, href=a.href)
+                    for a in matches[0].article.actions if is_quick_action_href_allowed(a.href, role_scope)
+                ]
+                if not actions:
+                    return page_help("clarify")
+                return instant_reply(
+                    "Bạn muốn mở mục nào?" if use_vi else "Which page would you like to open?",
+                    actions[:3], [], provider="viread_page_guide",
+                )
+        answer_bandwidth: BandwidthProfile = (
+            "low" if topic.mode == "brief" else "high" if topic.mode == "steps" else bandwidth
         )
         kb_reply, quick_actions, suggested_prompts = format_kb_answer(
             matches,
             role_scope=role_scope,
             current_path=clean_path,
             locale=locale,
-            bandwidth=bandwidth,
-            fallback_mode=False,
+            bandwidth=answer_bandwidth,
         )
 
         can_use_llm = (
@@ -1010,25 +1105,12 @@ class ViReadAssistantService:
         is_direct_kb_hit = (
             live_context is None
             and not request.force_llm
-            and not request.history
-            and top_direct_score >= tuning.kb_direct_threshold
-            and locale.lower().startswith(("vi", "en"))
+            and (topic.mode in ("brief", "steps") or top_direct_score >= tuning.kb_direct_threshold)
+            and guide_language
         )
         if is_direct_kb_hit or (not can_use_llm and live_context is None):
-            elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
-            response = AssistantChatResponse(
-                reply=kb_reply,
-                source_tier="tier_0_kb",
-                provider_id="viread_kb",
-                model_id="grounded-viread-kb-v1",
-                bandwidth_applied=bandwidth,
-                latency_ms=elapsed_ms,
-                cached=False,
-                role_scope=role_scope,
-                quick_actions=quick_actions,
-                suggested_prompts=suggested_prompts,
-                navigation_offer=navigation_offer,
-                live_grounded=False,
+            response = instant_reply(
+                kb_reply, quick_actions, suggested_prompts, offer=navigation_offer
             )
             if cache_key:
                 self.response_cache.put(
@@ -1159,17 +1241,9 @@ class ViReadAssistantService:
                 live_grounded=True,
             )
 
-        fallback_reply, fallback_actions, fallback_prompts = format_kb_answer(
-            matches,
-            role_scope=role_scope,
-            current_path=clean_path,
-            locale=locale,
-            bandwidth=bandwidth,
-            fallback_mode=True,
-        )
         elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
         return AssistantChatResponse(
-            reply=fallback_reply,
+            reply=kb_reply,
             source_tier="tier_3_fallback",
             provider_id="viread_kb_fallback",
             model_id="grounded-viread-kb-v1",
@@ -1177,8 +1251,8 @@ class ViReadAssistantService:
             latency_ms=elapsed_ms,
             cached=False,
             role_scope=role_scope,
-            quick_actions=fallback_actions,
-            suggested_prompts=fallback_prompts,
+            quick_actions=quick_actions,
+            suggested_prompts=suggested_prompts,
             navigation_offer=navigation_offer,
             live_grounded=False,
         )
