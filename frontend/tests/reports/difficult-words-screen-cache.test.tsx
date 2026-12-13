@@ -130,7 +130,13 @@ describe("Difficult words session progress", () => {
 
   it("ignores a completion for a different child even when the word matches", async () => {
     render(view);
-    fireEvent.click(await screen.findByText(TEST_FOREIGN_CHILD_ID));
+    const otherChild = await screen.findByText(TEST_FOREIGN_CHILD_ID);
+    // The initial list is persisted in a passive effect after the panel mounts.
+    // Exercise the ignored event only once that baseline has been recorded.
+    await waitFor(() =>
+      expect(cachedWords()?.[0].practice_status).toBe("NOT_PRACTICED"),
+    );
+    fireEvent.click(otherChild);
     expect(screen.getByText("NOT_PRACTICED")).toBeVisible();
     expect(cachedWords()?.[0].practice_status).toBe("NOT_PRACTICED");
   });
