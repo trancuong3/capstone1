@@ -206,6 +206,7 @@
     "createFormTitle": "新しいプライベート書籍の情報",
     "titleLabel": "書籍名 *",
     "titlePlaceholder": "例: アンちゃんのお気に入りの童話",
+    "coverPreview": "ViRead が書名に合わせてイラストを選びます。書名を変えると新しい表紙を確認できます。",
     "authorLabel": "著者 (任意)",
     "authorPlaceholder": "例: アンちゃんの家族",
     "minGradeLabel": "対象学年",
@@ -596,8 +597,8 @@
     "phonicsScore": "フォニックス適合 {score}%"
   },
   "offlinePack": {
-    "heading": "オフライン読書パックと印刷用QRカード",
-    "description": "確認済みのページを端末に保存してオフラインで読むか、紙の本に挟めるQRカードを印刷できます。",
+    "heading": "オフライン読書",
+    "description": "この端末に本を保存しておくと、インターネットに接続していなくても読めます。",
     "readyBadge": "保存済み ({count}ページ)",
     "downloadButton": "オフラインパックを保存",
     "openOfflineReader": "オフラインで読む",
@@ -619,10 +620,19 @@
     "finishAndQueueSync": "完了して同期予約"
   },
   "qrCard": {
-    "openButton": "印刷用QRカード",
-    "modalTitle": "ViRead 印刷用QR読書カード",
-    "eyebrow": "紙の本用QRしおり",
-    "scanInstruction": "スマートフォンのカメラでこのQRコードを読み取ると、ViReadでこの本をすぐに開けます。",
-    "printButton": "QRカードを印刷"
+    "openButton": "QRしおりを作成",
+    "modalTitle": "QRしおりのプレビュー",
+    "eyebrow": "本に挟むQRしおり",
+    "description": "印刷したしおりを本に挟みます。コードを読み取ると、ViReadで本を開いたり、開始ページを指定したりできます。",
+    "destination": "読み取り後に開く場所",
+    "wholeBook": "本全体",
+    "bookOnlyInstruction": "スマートフォンのカメラでコードを読み取ると、ViRead で本の詳細が開きます。必要に応じてログインし、お子さまのプロフィールを選んでください。",
+    "scanInstruction": "スマートフォンのカメラでコードを読み取ります。必要に応じてログインし、お子さまのプロフィールを選んでから「{action}」を押してください。",
+    "printHelp": "プリンターまたは「PDFに保存」を選びます。点線に沿って切り取り、本に挟んでください。",
+    "testLink": "リンクを確認",
+    "printButton": "印刷またはPDFに保存",
+    "localWarning": "このアドレスはこの端末でのみ有効です。印刷前にスマホからアクセスできるアドレスでViReadを開いてください。",
+    "generationError": "QRコードを作成できませんでした。本全体を選ぶか、本を開き直してください。",
+    "printError": "印刷画面を開けませんでした。ブラウザーのメニューから印刷してください。"
   }
 }

@@ -542,7 +542,7 @@
         "gradeOrder": "最小学年は最大学年を超えてはなりません。"
       },
       "authorPlaceholder": "例: シャルル・ペロー",
-      "livePreviewDesc": "独自の表紙画像をアップロードしない場合、ViReadがタイトル・著者・対象学年から鮮明なタイポグラフィ表紙を自動生成します。",
+      "livePreviewDesc": "ViReadは書名に合う絵を選び、表紙の文字を配置します。画像をアップロードすると、その画像が優先されます。",
       "livePreviewHeading": "表紙プレビュー",
       "livePreviewTitleFallback": "新しい書籍のタイトル",
       "namePlaceholder": "例: 長靴をはいた猫（内部管理名）",

@@ -130,7 +130,7 @@ export function AdminNewBookScreen({
           <p className="text-xs text-muted">
             {stagedCoverFile
               ? `Đã chọn: ${stagedCoverFile.name} — sẽ tự động tải lên ngay sau khi tạo sách.`
-              : "Chọn sẵn ảnh bìa JPG, PNG hoặc WEBP (≤ 10 MB) hoặc để trống dùng bìa chữ tự động."}
+              : "Để trống để ViRead chọn tranh theo tên sách, hoặc tải ảnh JPG, PNG hoặc WEBP (≤ 10 MB)."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

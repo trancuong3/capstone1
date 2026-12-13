@@ -542,7 +542,7 @@
         "gradeOrder": "Minimum grade cannot be greater than the maximum grade."
       },
       "authorPlaceholder": "e.g., Charles Perrault",
-      "livePreviewDesc": "When no custom cover image is uploaded, ViRead automatically generates a crisp typographic cover from the title, author, and grade range.",
+      "livePreviewDesc": "ViRead matches an illustration to the title and lays out the cover text. Your own image takes priority when uploaded.",
       "livePreviewHeading": "Book cover preview",
       "livePreviewTitleFallback": "New book title",
       "namePlaceholder": "e.g., Puss in Boots (internal catalog name)",

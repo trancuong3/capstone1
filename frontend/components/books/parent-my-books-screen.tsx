@@ -27,6 +27,7 @@ import {
   type FormEvent,
 } from "react";
 
+import { BookCover } from "@/components/books/book-cover";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { Modal } from "@/components/common/modal";
@@ -573,6 +574,28 @@ function ParentMyBooksContent({
           value={author}
         />
       </div>
+
+      {title.trim() ? (
+        <figure
+          className="flex items-center gap-4 rounded-card border border-border bg-cream p-3"
+          data-testid="new-private-cover-preview"
+        >
+          <BookCover
+            book={{
+              id: "draft",
+              title,
+              author,
+              min_grade: minGrade,
+              max_grade: maxGrade,
+              lifecycle_status: "ACTIVE",
+            }}
+            size="medium"
+          />
+          <figcaption className="text-sm font-semibold leading-relaxed text-ink">
+            {t("myBooks.coverPreview")}
+          </figcaption>
+        </figure>
+      ) : null}
 
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5 text-label font-semibold text-ink">

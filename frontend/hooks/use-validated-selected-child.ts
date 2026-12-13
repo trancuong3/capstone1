@@ -10,6 +10,7 @@ import {
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useChildService } from "@/hooks/use-child-service";
 import { isServiceError } from "@/lib/api/service-error";
+import { qrSelectionPath } from "@/lib/books/qr-book-link";
 import {
   DEFAULT_USER_CACHE_TTL_MS,
   invalidateUserCacheKey,
@@ -166,7 +167,7 @@ export function useValidatedSelectedChild() {
         }
         consumedQueryChildRef.current = true;
       }
-      replaceRef.current("/dashboard?focus=child-selection&reason=missing");
+      replaceRef.current(qrSelectionPath("missing", window.location));
       return () => {
         active = false;
       };
@@ -201,7 +202,7 @@ export function useValidatedSelectedChild() {
           invalidateUserCacheKey(userId, "dashboard-summary");
           invalidateUserCacheKey(userId, "children");
           setState({ status: "redirecting", childId: null });
-          replaceRef.current("/dashboard?focus=child-selection&reason=invalid");
+          replaceRef.current(qrSelectionPath("invalid", window.location));
           return;
         }
         hydrateTeacherVoiceFromChildProfile(child);
@@ -226,7 +227,7 @@ export function useValidatedSelectedChild() {
           invalidateUserCacheKey(userId, "dashboard-summary");
           invalidateUserCacheKey(userId, "children");
           setState({ status: "redirecting", childId: null });
-          replaceRef.current("/dashboard?focus=child-selection&reason=invalid");
+          replaceRef.current(qrSelectionPath("invalid", window.location));
           return;
         }
         if (!hadImmediateChild) {

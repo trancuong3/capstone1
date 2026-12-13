@@ -133,6 +133,26 @@ function renderDashboard(userId?: string) {
 }
 
 describe("DashboardScreen with real API adapters", () => {
+  it("resumes a scanned page only after the parent chooses a profile", async () => {
+    const bookId = "33333333-3333-4333-8333-333333333333";
+    const pageId = "55555555-5555-4555-8555-555555555555";
+    searchParamsMock.set("focus", "child-selection");
+    searchParamsMock.set("reason", "missing");
+    searchParamsMock.set("qrBook", bookId);
+    searchParamsMock.set("qrPage", pageId);
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    const user = userEvent.setup();
+    renderDashboard();
+    const profile = await screen.findByRole("button", {
+      name: `${childFixture.alias}, lớp ${childFixture.grade}`,
+    });
+    expect(routerReplaceMock).not.toHaveBeenCalled();
+    await user.click(profile);
+    expect(routerReplaceMock).toHaveBeenCalledWith(
+      `/books/${bookId}?qr=1&pageId=${pageId}`,
+    );
+  });
+
   it("selects exactly one child without navigating and exposes separate reading actions", async () => {
     apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
     const user = userEvent.setup();

@@ -238,10 +238,22 @@ describe("Mobile My Books Multi-Format Upload (Image/PDF/DOCX) & Responsive Cont
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Tạo sách riêng/i }));
-    await user.type(
-      screen.getByLabelText(/Tên sách/i),
-      "Truyện Cổ Tích Mobile",
-    );
+    const titleField = screen.getByLabelText(/Tên sách/i);
+    expect(screen.queryByTestId("new-private-cover-preview")).toBeNull();
+    await user.type(titleField, "Dế Mèn");
+    expect(
+      screen
+        .getByTestId("new-private-cover-preview")
+        .querySelector("[data-cover-scene]"),
+    ).toHaveAttribute("data-cover-scene", "cricket");
+    await user.clear(titleField);
+    expect(screen.queryByTestId("new-private-cover-preview")).toBeNull();
+    await user.type(titleField, "Truyện Cổ Tích Mobile");
+    expect(
+      screen
+        .getByTestId("new-private-cover-preview")
+        .querySelector("[data-cover-scene]"),
+    ).toHaveAttribute("data-cover-scene", "fairy");
     await user.click(
       screen.getByRole("button", { name: /Lưu và thêm trang/i }),
     );

@@ -1,0 +1,265 @@
+{
+  "defaults": ["reading", "storybook", "balloon"],
+  "ambiguous": [
+    "bà",
+    "bố",
+    "chó",
+    "cá",
+    "cáo",
+    "gà",
+    "má",
+    "mẹ",
+    "ong",
+    "sóng",
+    "thơ",
+    "thỏ",
+    "voi"
+  ],
+  "rules": [
+    {
+      "scene": "giong",
+      "aliases": "thánh gióng|phù đổng thiên vương|ngựa sắt"
+    },
+    { "scene": "coconut", "aliases": "sọ dừa|chàng sọ dừa" },
+    { "scene": "watermelon", "aliases": "mai an tiêm|dưa hấu|watermelon" },
+    {
+      "scene": "cuoi",
+      "aliases": "chú cuội|gốc cây đa&trăng|thằng cuội|cung trăng"
+    },
+    {
+      "scene": "piglets",
+      "aliases": "heo con|lợn con|ba chú heo|ba chú lợn|ba con lợn|three little pigs|piglet"
+    },
+    { "scene": "sheep", "aliases": "chăn cừu|đàn cừu|cừu non|shepherd|sheep" },
+    { "scene": "forest", "aliases": "môi trường|bảo vệ rừng|trái đất xanh" },
+    { "scene": "paris", "aliases": "những người khốn khổ|les misérables" },
+    { "scene": "cricket", "aliases": "dế mèn|dế trũi|chú dế|con dế|cricket" },
+    {
+      "scene": "starfruit",
+      "aliases": "cây khế|ăn khế|quả khế|chim phượng hoàng|starfruit"
+    },
+    {
+      "scene": "tam-cam",
+      "aliases": "tấm cám|cô tấm|cá bống|bống bống bang bang"
+    },
+    {
+      "scene": "mountain-sea",
+      "aliases": "sơn tinh|thủy tinh&sơn|thuỷ tinh&sơn|núi&nước&hùng vương"
+    },
+    { "scene": "red-hood", "aliases": "khăn đỏ|red riding hood" },
+    {
+      "scene": "turtle",
+      "aliases": "hồ gươm|hoàn kiếm|tháp rùa|rùa vàng|sự tích hồ gươm"
+    },
+    {
+      "scene": "bamboo",
+      "aliases": "cây tre|khắc nhập|trăm đốt|rặng tre|lũy tre|luỹ tre|bamboo|tre trăm đốt"
+    },
+    { "scene": "race", "aliases": "rùa&thỏ|tortoise&hare|turtle&rabbit" },
+    {
+      "scene": "school-cat",
+      "aliases": "mèo&đi học|mèo&trường|mèo&lớp|mèo mun|mèo đen|cat&school"
+    },
+    {
+      "scene": "lantern",
+      "aliases": "trung thu|đèn lồng|đèn ông sao|rước đèn|đêm hội trăng rằm|lantern"
+    },
+    { "scene": "lighthouse", "aliases": "hải đăng|người gác đèn|lighthouse" },
+    {
+      "scene": "dew",
+      "aliases": "giọt sương|hạt sương|sương mai|giọt nước|hoa sen|lá sen|chuồn chuồn|dewdrop|lotus"
+    },
+    { "scene": "dragon", "aliases": "rồng|lạc long quân|âu cơ|dragon" },
+    {
+      "scene": "tet",
+      "aliases": "tết|bánh chưng|bánh giầy|bánh dày|lì xì|giao thừa|đón xuân|mừng xuân|lunar new year"
+    },
+    { "scene": "dinosaur", "aliases": "khủng long|kỷ jura|dinosaur|dinosaurs" },
+    {
+      "scene": "space",
+      "aliases": "vũ trụ|phi hành gia|du hành không gian|mặt trăng&bay|thiên hà|hành tinh|thiên văn|sao hỏa|sao hoả|sao kim|tên lửa|ngân hà|hệ mặt trời|space|astronaut|rocket|planet|hoàng tử bé|các vì sao|chòm sao|vì sao trên trời|quả địa cầu"
+    },
+    {
+      "scene": "whale",
+      "aliases": "cá voi|cá heo|đại dương|biển sâu|dưới biển|đáy biển|lòng biển|đáy đại dương|whale|ocean|underwater"
+    },
+    { "scene": "lion", "aliases": "sư tử|chúa sơn lâm|lion" },
+    {
+      "scene": "elephant",
+      "aliases": "voi|chú voi|voi con|con voi|đàn voi|elephant"
+    },
+    { "scene": "fox", "aliases": "cáo|chùm nho|fox|con cáo|chú cáo" },
+    { "scene": "frog", "aliases": "ếch|ếch ngồi đáy giếng|frog" },
+    { "scene": "cat", "aliases": "mèo|mướp|miu|kitten|cat" },
+    { "scene": "dog", "aliases": "chó|cún|cẩu con|chú chó|con chó|puppy|dog" },
+    { "scene": "bear", "aliases": "gấu|bear" },
+    { "scene": "duck", "aliases": "vịt|duck|duckling" },
+    { "scene": "hen", "aliases": "gà|chicken|chick|hen|gà con|gà mẹ|gà trống" },
+    {
+      "scene": "rabbit",
+      "aliases": "thỏ|rabbit|bunny|hare|chú thỏ|thỏ con|thỏ trắng"
+    },
+    {
+      "scene": "bee",
+      "aliases": "ong|ong mật|ong vàng|ong non|mật ong|bee|honeybee|chú ong|đàn ong|con ong"
+    },
+    {
+      "scene": "bird",
+      "aliases": "chim|chim sẻ|chích chòe|sơn ca|họa mi|hoạ mi|chào mào|bird|sparrow"
+    },
+    { "scene": "fairy", "aliases": "bà tiên|cô tiên|nàng tiên|ông bụt" },
+    {
+      "scene": "fish",
+      "aliases": "cá|đàn cá|san hô|thủy cung|fish|coral|con cá|chú cá|cá vàng|cá nhỏ"
+    },
+    { "scene": "turtle", "aliases": "rùa|turtle|tortoise" },
+    {
+      "scene": "train",
+      "aliases": "tàu hỏa|tàu hoả|tàu lửa|đoàn tàu|nhà ga|đường sắt|xe lửa|train|chuyến tàu"
+    },
+    {
+      "scene": "traffic",
+      "aliases": "giao thông|đường phố|xe buýt|xe hơi|ô tô|đèn đỏ|xe cộ|bus|traffic"
+    },
+    {
+      "scene": "science",
+      "aliases": "khoa học|thí nghiệm|kính hiển vi|sinh học|vật lý|phát minh|nhà bác học|science|nhà máy|công nghệ|vật lí|nhà khoa học|robot|rô bốt|trái đất"
+    },
+    {
+      "scene": "math",
+      "aliases": "toán|phép tính|hình học|số học|tập đếm|con số|bàn tính|math|numbers"
+    },
+    {
+      "scene": "family",
+      "aliases": "gia đình|cả nhà|bữa cơm|bố&mẹ|cha&mẹ|family|ông bà|gia đình nhỏ"
+    },
+    { "scene": "grandma", "aliases": "bà|bà ngoại|bà nội|grandma|grandmother" },
+    { "scene": "mother", "aliases": "mẹ|má yêu|lòng mẹ|mẫu tử|mother|mom" },
+    { "scene": "father", "aliases": "bố|cha|ba ơi|ba yêu|bố con|father|dad" },
+    {
+      "scene": "school",
+      "aliases": "trường|lớp học|học trò|học sinh|cô giáo|thầy giáo|đi học|đến lớp|khai giảng|khai trường|tình bạn|bạn bè|đôi bạn|school|friends|sân trường|mầm non|đến trường|cắp sách|mái trường|ngôi trường"
+    },
+    { "scene": "rain", "aliases": "mưa|cầu vồng|chiếc ô|rain|rainbow" },
+    {
+      "scene": "dream",
+      "aliases": "giấc mơ|giấc ngủ|trăng|ngủ ngon|vì sao đêm|bầu trời đêm|chúc ngủ|đêm khuya|moon|bedtime|dream"
+    },
+    {
+      "scene": "flowers",
+      "aliases": "bướm|bông hoa|đóa hoa|đoá hoa|hoa hồng|vườn hoa|mùa xuân|butterfly|flowers"
+    },
+    {
+      "scene": "garden",
+      "aliases": "vườn|hạt mầm|mầm cây|hạt giống|gieo hạt|trồng cây|hướng dương|garden|sunflower|trái cây|rau xanh|mầm non trong vườn"
+    },
+    {
+      "scene": "forest",
+      "aliases": "rừng|hươu|nai|suối|cây xanh|thú rừng|thiên nhiên|forest|deer"
+    },
+    {
+      "scene": "sail",
+      "aliases": "biển|đảo|cánh buồm|thuyền|tàu thủy|tàu thuỷ|hạ long|sóng|sea|sailing|boat|island"
+    },
+    {
+      "scene": "village",
+      "aliases": "quê|làng|ruộng|lúa|cánh đồng|cánh diều|thả diều|trâu|dòng sông|nông thôn|mùa gặt|village|kite"
+    },
+    { "scene": "home", "aliases": "nhà|mái ấm|tổ ấm|bếp lửa|home|house" },
+    {
+      "scene": "balloon",
+      "aliases": "khinh khí cầu|bầu trời|đám mây|ước mơ|bay cao|balloon|sky"
+    },
+    {
+      "scene": "adventure",
+      "aliases": "phiêu lưu|thám hiểm|hành trình|chuyến đi|khám phá|núi|chinh phục|adventure|mountains|cuộc hành trình|thế giới quanh em"
+    },
+    {
+      "scene": "poetry",
+      "aliases": "thơ|đồng dao|ca dao|lục bát|lời ru|tiếng sáo|khúc hát|âm nhạc|poem|poetry|bài thơ|tập thơ|thơ ca|vần điệu"
+    },
+    {
+      "scene": "fairy",
+      "aliases": "công chúa|hoàng tử|phép thuật|thần tiên|lâu đài|cổ tích|fairy|princess|castle"
+    },
+    {
+      "scene": "reading",
+      "aliases": "đọc sách|tiếng việt|tập đọc|thư viện|chữ cái|đánh vần|học vần|reading|library|chữ viết|chữ và số"
+    },
+    {
+      "scene": "storybook",
+      "aliases": "kể chuyện|truyện kể|truyện ngắn|truyện thiếu nhi|chuyện kể|truyện ngụ ngôn|storybook|ngụ ngôn|tuyển tập truyện"
+    }
+  ],
+  "palettes": {
+    "giong": "coral",
+    "coconut": "mint",
+    "watermelon": "sky",
+    "cuoi": "midnight",
+    "piglets": "honey",
+    "sheep": "sky",
+    "forest": "teal",
+    "paris": "coral",
+    "cricket": "mint",
+    "starfruit": "honey",
+    "tam-cam": "mint",
+    "mountain-sea": "rose",
+    "red-hood": "coral",
+    "turtle": "rose",
+    "bamboo": "mint",
+    "race": "honey",
+    "school-cat": "mint",
+    "lantern": "midnight",
+    "lighthouse": "coral",
+    "dew": "mint",
+    "dragon": "coral",
+    "tet": "rose",
+    "dinosaur": "sky",
+    "space": "midnight",
+    "whale": "sky",
+    "lion": "coral",
+    "elephant": "mint",
+    "fox": "rose",
+    "frog": "sky",
+    "cat": "honey",
+    "dog": "sky",
+    "bear": "honey",
+    "duck": "sky",
+    "hen": "honey",
+    "rabbit": "rose",
+    "bee": "honey",
+    "bird": "sky",
+    "fairy": "midnight",
+    "fish": "sky",
+    "train": "honey",
+    "traffic": "mint",
+    "science": "mint",
+    "math": "honey",
+    "family": "coral",
+    "grandma": "teal",
+    "mother": "rose",
+    "father": "honey",
+    "school": "sky",
+    "rain": "sky",
+    "dream": "midnight",
+    "flowers": "sky",
+    "garden": "honey",
+    "sail": "coral",
+    "village": "honey",
+    "home": "midnight",
+    "balloon": "sky",
+    "adventure": "coral",
+    "poetry": "teal",
+    "reading": "coral",
+    "storybook": "teal"
+  },
+  "colors": {
+    "mint": ["#CBF2E6", "#104638", "#227664"],
+    "midnight": ["#172961", "#FFF4CF", "#FFD573"],
+    "teal": ["#103D45", "#FFF5CF", "#FFD990"],
+    "rose": ["#FFE1D9", "#66203A", "#A23949"],
+    "honey": ["#FFEDB7", "#553315", "#8C451E"],
+    "sky": ["#CCEEFB", "#123D60", "#145784"],
+    "coral": ["#FFDAC2", "#642820", "#953E2B"]
+  }
+}
