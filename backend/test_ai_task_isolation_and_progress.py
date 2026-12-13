@@ -417,6 +417,29 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.db._pending_adds.clear()
         self.db._snapshots.clear()
 
+    def test_removed_private_book_keeps_history_without_broken_links(self) -> None:
+        client = _build_test_app(self.state, {"id": self.parent_a})
+        base = "/studio/parent/tasks"
+        self.sub_parent_a.WorkflowStatus = "CANCELLED"
+        item = client.get(f"{base}/{self.sub_parent_a.Id}").json()
+        self.assertEqual(item["book_id"], str(self.private_book_a.Id))
+        self.private_book_a.IsDeleted = True
+        feed = client.get(base).json()["tasks"]
+        related = {str(self.sub_parent_a.Id), str(self.job_parent_a.Id)}
+        self.assertTrue(related.issubset({item["id"] for item in feed}))
+        for item in feed:
+            if item["id"] in related:
+                for row in (item, client.get(f"{base}/{item['id']}").json()):
+                    self.assertIsNone(row["book_id"])
+                    self.assertIsNone(row["book_page_id"])
+                    self.assertIsNone(row["result_href"])
+                    self.assertFalse(row["can_retry"])
+        cancelled = next(item for item in feed if item["id"] == str(self.sub_parent_a.Id))
+        self.assertEqual(cancelled["status"], "CANCELLED")
+        self.assertEqual(cancelled["stage_label_vi"], cancelled["status_label_vi"])
+        scan = next(item for item in feed if item["id"] == str(self.scan_parent_a.Id))
+        self.assertEqual(scan["result_href"], "/book-scanner")
+
     def test_strict_four_actor_and_portal_isolation(self) -> None:
         active_actor = {"id": self.admin_a}
         client = _build_test_app(self.state, active_actor)

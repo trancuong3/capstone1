@@ -109,7 +109,11 @@ class GlobalTasksRepository:
     async def get_book_titles(self, book_ids: set[UUID]) -> dict[UUID, str]:
         if not book_ids:
             return {}
-        query = select(Book).options(load_only(Book.Id, Book.Title, Book.Name)).where(Book.Id.in_(book_ids))
+        query = (
+            select(Book)
+            .options(load_only(Book.Id, Book.Title, Book.Name))
+            .where(Book.Id.in_(book_ids), Book.IsDeleted.is_(False))
+        )
         rows = (await self.db.scalars(query)).all()
         return {
             row.Id: str(row.Title or row.Name or "")

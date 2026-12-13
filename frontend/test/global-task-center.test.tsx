@@ -337,7 +337,7 @@ describe("Global AI Task Center", () => {
     }
   });
 
-  it("opens the specific family book page or submission for old feed links and preserves scanner destinations", async () => {
+  it("opens the specific family book page or submission for old feed links and opens the requested scan from history", async () => {
     const bookId = "22222222-2222-4222-8222-222222222222";
     const service = createMockService(
       makeFeed([
@@ -401,7 +401,7 @@ describe("Global AI Task Center", () => {
       "href",
       `/my-books/${bookId}?task=submission-s-3`,
     );
-    expect(link("scan")).toHaveAttribute("href", "/book-scanner?bookId=123");
+    expect(link("scan")).toHaveAttribute("href", "/studio/tasks?scanId=scan");
     expect(link("wrong-portal")).toBeNull();
   });
 

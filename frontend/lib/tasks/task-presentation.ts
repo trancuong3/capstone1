@@ -171,6 +171,13 @@ export function taskResultHref(
   const path = url.pathname;
   const adminPath = path === "/admin" || path.startsWith("/admin/");
   if (adminPath !== (role === "admin")) return null;
+  if (
+    role === "parent" &&
+    task.job_type === "LOCAL_PAGE_SCAN" &&
+    path === "/book-scanner"
+  ) {
+    return "/studio/tasks?scanId=" + encodeURIComponent(task.id);
+  }
   if (role === "parent" && task.book_id) {
     // The feed still returns a bookId query on the list route, which ignores it.
     const legacy =
