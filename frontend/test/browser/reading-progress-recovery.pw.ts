@@ -208,20 +208,23 @@ test("Progress recovers once and history shows a readable saved passage even wit
   });
   await page.getByRole("link", { name: "Xem chi tiết", exact: true }).click();
   const passage = page.locator("[data-reading-report=true]");
-  await expect(passage.getByText("mèo", { exact: true })).toHaveAttribute(
-    "data-reading-state",
-    "self-corrected",
-  );
-  await expect(passage.getByText("mèo", { exact: true })).toBeInViewport();
+  const corrected = passage.locator(`[data-word-id="${words[3].word_id}"]`);
+  async function expectCorrectedWord() {
+    await expect(corrected).toHaveText(/^mèo(?:↺)?$/);
+    await expect(corrected).toHaveAttribute(
+      "data-reading-state",
+      "self-corrected",
+    );
+    await expect(corrected).toBeInViewport();
+  }
+  await expectCorrectedWord();
   await expect(page.getByText("Chưa đánh giá", { exact: true })).toBeHidden();
   await expect(passage.getByText("cửa", { exact: true })).toHaveAttribute(
     "data-reading-state",
     "incorrect",
   );
   expect(
-    await passage
-      .getByText("mèo", { exact: true })
-      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize)),
+    await corrected.evaluate((el) => parseFloat(getComputedStyle(el).fontSize)),
   ).toBeGreaterThanOrEqual(24);
   await expect(page.getByText("Báo cáo chỉ tải được một phần")).toHaveCount(0);
   await expect(page.getByText(transcript, { exact: true })).toBeHidden();
@@ -234,7 +237,7 @@ test("Progress recovers once and history shows a readable saved passage even wit
   await expect(page.getByText(transcript, { exact: true })).toBeVisible();
   await page.goto(`/sessions/${ids.session}/report`);
   await expect(passage.getByText("cửa", { exact: true })).toBeVisible();
-  await expect(passage.getByText("mèo", { exact: true })).toBeInViewport();
+  await expectCorrectedWord();
   await expect(page.getByText(transcript, { exact: true })).toBeHidden();
   await fits(page);
   await page.screenshot({
