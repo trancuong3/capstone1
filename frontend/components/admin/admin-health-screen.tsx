@@ -414,8 +414,7 @@ function hasAnyWorkerMetrics(service: HealthServiceItemUI): boolean {
   return (
     service.queue_depth != null ||
     service.oldest_pending_job_age_seconds != null ||
-    service.last_success_at != null ||
-    Boolean(service.last_error)
+    service.last_success_at != null
   );
 }
 
@@ -447,6 +446,21 @@ function sanitizeHealthCopy(text: string): string {
     .replace(/\bruntime OCR\b/gi, "hệ thống nhận diện chữ")
     .replace(/\bLocal trainer process\b/gi, "Tiến trình huấn luyện cục bộ")
     .replace(/\bKaraoke processing worker\b/gi, "Tiến trình xử lý bài hát");
+}
+
+function serviceMessage(service: HealthServiceItemUI, t: TranslateFn): string {
+  const message = service.safe_message.trim();
+  // Older cron responses embedded an exception name in the public message.
+  if (/^Worker gặp lỗi gần nhất\s*:/i.test(message)) {
+    return /timeout/i.test(message)
+      ? t("health.workerTimeout")
+      : t("health.workerFailure");
+  }
+  return sanitizeHealthCopy(
+    service.last_error
+      ? message.replaceAll(` (${service.last_error})`, "")
+      : message,
+  );
 }
 
 function getSanitizedServiceLabel(service: HealthServiceItemUI): string {
@@ -494,7 +508,7 @@ function ServiceStatusCard({
     Boolean(service.checked_at) && service.checked_at !== snapshotCheckedAt;
   const bucket = classifyServiceBucket(service);
   const displayLabel = getSanitizedServiceLabel(service);
-  const displaySafeMessage = sanitizeHealthCopy(service.safe_message);
+  const displaySafeMessage = serviceMessage(service, t);
   const displayActionHint = service.action_hint
     ? sanitizeHealthCopy(service.action_hint)
     : null;
@@ -539,9 +553,18 @@ function ServiceStatusCard({
         </p>
       ) : null}
 
-      <p className="text-sm leading-relaxed text-muted break-words">
-        {displaySafeMessage}
-      </p>
+      {service.last_error && bucket === "attention" ? (
+        <div className="rounded-control border border-rose-200 bg-rose-50 px-2.5 py-2 text-rose-900">
+          <p className="text-xs font-bold">{t("health.lastErrorLabel")}</p>
+          <p className="mt-0.5 text-sm leading-relaxed break-words">
+            {displaySafeMessage}
+          </p>
+        </div>
+      ) : (
+        <p className="text-sm leading-relaxed text-muted break-words">
+          {displaySafeMessage}
+        </p>
+      )}
 
       {displayActionHint ? (
         <div className="flex items-start gap-2 rounded-control border border-border/80 bg-surface-subtle/80 px-2.5 py-2 text-xs leading-relaxed text-ink">
@@ -592,14 +615,6 @@ function ServiceStatusCard({
                 {service.last_success_at
                   ? formatDateTime(service.last_success_at)
                   : t("health.notRecorded")}
-              </dd>
-            </div>
-          ) : null}
-          {service.last_error ? (
-            <div className="min-w-0 rounded-control border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-rose-900 sm:col-span-2">
-              <dt className="font-bold">{t("health.lastErrorLabel")}</dt>
-              <dd className="mt-0.5 text-[11px] font-semibold break-words">
-                Đã ghi nhận sự cố kết nối gần đây.
               </dd>
             </div>
           ) : null}
@@ -858,6 +873,7 @@ export function AdminHealthScreen() {
   const [isTabHidden, setIsTabHidden] = useState(false);
 
   const [activeFilter, setActiveFilter] = useState<HealthFilterKey>("all");
+  const attentionFilterRef = useRef<HTMLButtonElement>(null);
   const [localGroupManualOpen, setLocalGroupManualOpen] = useState<
     boolean | null
   >(null);
@@ -1310,20 +1326,22 @@ export function AdminHealthScreen() {
   const counts = useMemo(() => {
     const services = snapshot?.services ?? [];
     let healthy = 0;
-    let attention = 0;
+    const attentionLabels: string[] = [];
     let standby = 0;
     let localOnly = 0;
     for (const service of services) {
       const bucket = classifyServiceBucket(service);
       if (bucket === "healthy") healthy += 1;
-      else if (bucket === "attention") attention += 1;
+      else if (bucket === "attention")
+        attentionLabels.push(getSanitizedServiceLabel(service));
       else if (bucket === "standby") standby += 1;
       else localOnly += 1;
     }
     return {
       all: services.length,
       healthy,
-      attention,
+      attention: attentionLabels.length,
+      attentionLabels,
       standby,
       local_only: localOnly,
     };
@@ -1442,8 +1460,7 @@ export function AdminHealthScreen() {
     (item) => classifyServiceBucket(item) === "attention",
   );
   const autoExpandLocalGroup = activeFilter !== "all" || localOnlyHasAttention;
-  const isLocalGroupExpanded =
-    autoExpandLocalGroup || localGroupManualOpen === true;
+  const isLocalGroupExpanded = localGroupManualOpen ?? autoExpandLocalGroup;
 
   const showAudioCachePanel =
     Boolean(snapshot?.audio_cache) &&
@@ -1466,9 +1483,14 @@ export function AdminHealthScreen() {
     groupedServices.cloudWorkers.length > 0 ||
     groupedServices.localOnlyWorkers.length > 0;
 
-  const toggleKpiFilter = useCallback((bucket: ServiceBucket) => {
-    setActiveFilter((prev) => (prev === bucket ? "all" : bucket));
-  }, []);
+  function selectFilter(filter: HealthFilterKey) {
+    setActiveFilter(filter);
+    setLocalGroupManualOpen(null);
+  }
+
+  function toggleKpiFilter(bucket: ServiceBucket) {
+    selectFilter(activeFilter === bucket ? "all" : bucket);
+  }
 
   const errorDiagnosticParts = useMemo(() => {
     if (!fetchError) return [];
@@ -1724,6 +1746,29 @@ export function AdminHealthScreen() {
                 <p className="text-sm font-medium text-ink/90">
                   {summarySentence}
                 </p>
+                {counts.attention > 0 ? (
+                  <button
+                    className="mt-2 flex min-h-10 max-w-full items-center gap-2 rounded-control border border-amber-200 bg-warning-surface px-3 py-2 text-start text-sm font-bold text-warning hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    onClick={() => {
+                      selectFilter("attention");
+                      attentionFilterRef.current?.focus();
+                    }}
+                    type="button"
+                  >
+                    <AlertTriangle
+                      aria-hidden="true"
+                      className="size-4 shrink-0"
+                    />
+                    <span className="min-w-0 break-words">
+                      {t("health.filters.attention")} ·{" "}
+                      {counts.attentionLabels.join(" · ")}
+                    </span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className="size-4 shrink-0"
+                    />
+                  </button>
+                ) : null}
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-2.5 py-1 font-semibold tabular-nums">
@@ -1847,7 +1892,10 @@ export function AdminHealthScreen() {
                   )}
                   data-testid={`health-filter-${pill.key}`}
                   key={pill.key}
-                  onClick={() => setActiveFilter(pill.key)}
+                  onClick={() => selectFilter(pill.key)}
+                  ref={
+                    pill.key === "attention" ? attentionFilterRef : undefined
+                  }
                   type="button"
                 >
                   <span>{pill.label}</span>
@@ -1879,7 +1927,7 @@ export function AdminHealthScreen() {
               </p>
               <Button
                 fullWidth={false}
-                onClick={() => setActiveFilter("all")}
+                onClick={() => selectFilter("all")}
                 size="admin"
                 variant="outline"
               >
@@ -2129,9 +2177,7 @@ export function AdminHealthScreen() {
                     aria-expanded={isLocalGroupExpanded}
                     className="flex w-full items-center justify-between gap-3 px-4 py-3 text-start transition-colors hover:bg-surface-subtle/70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
                     onClick={() =>
-                      setLocalGroupManualOpen((prev) =>
-                        prev === null ? !isLocalGroupExpanded : !prev,
-                      )
+                      setLocalGroupManualOpen(!isLocalGroupExpanded)
                     }
                     type="button"
                   >

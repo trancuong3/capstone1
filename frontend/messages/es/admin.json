@@ -182,6 +182,8 @@
     "lastSuccessLabel": "Último éxito",
     "notRecorded": "No registrado",
     "lastErrorLabel": "Último error",
+    "workerTimeout": "La última ejecución superó el tiempo de espera.",
+    "workerFailure": "La última ejecución falló. Consulta el registro de la tarea.",
     "secondsUnit": "{seconds} segundos",
     "minutesUnit": "{minutes} minutos",
     "minutesSecondsUnit": "{minutes} minutos {seconds} segundos",

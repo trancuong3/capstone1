@@ -182,6 +182,8 @@
     "lastSuccessLabel": "前回の成功",
     "notRecorded": "未記録",
     "lastErrorLabel": "前回のエラー",
+    "workerTimeout": "前回の処理はタイムアウトしました。",
+    "workerFailure": "前回の処理に失敗しました。タスクのログを確認してください。",
     "secondsUnit": "{seconds}秒",
     "minutesUnit": "{minutes}分",
     "minutesSecondsUnit": "{minutes}分{seconds}秒",

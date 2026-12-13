@@ -182,6 +182,8 @@
     "lastSuccessLabel": "Last success",
     "notRecorded": "Not recorded",
     "lastErrorLabel": "Last error",
+    "workerTimeout": "The last run timed out.",
+    "workerFailure": "The last run failed. Check the task log.",
     "secondsUnit": "{seconds} seconds",
     "minutesUnit": "{minutes} minutes",
     "minutesSecondsUnit": "{minutes} minutes {seconds} seconds",

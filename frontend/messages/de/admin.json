@@ -182,6 +182,8 @@
     "lastSuccessLabel": "Letzter Erfolg",
     "notRecorded": "Nicht aufgezeichnet",
     "lastErrorLabel": "Letzter Fehler",
+    "workerTimeout": "Beim letzten Durchlauf wurde das Zeitlimit überschritten.",
+    "workerFailure": "Der letzte Durchlauf ist fehlgeschlagen. Prüfen Sie das Aufgabenprotokoll.",
     "secondsUnit": "{seconds} Sekunden",
     "minutesUnit": "{minutes} Minuten",
     "minutesSecondsUnit": "{minutes} Minuten {seconds} Sekunden",

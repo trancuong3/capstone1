@@ -123,6 +123,7 @@ def get_worker_telemetry(worker_id: str) -> dict[str, Any]:
         return {
             "last_success_at": entry.get("last_success_at"),
             "last_error": entry.get("last_error"),
+            "last_error_at": entry.get("last_error_at"),
         }
 
 
@@ -170,6 +171,8 @@ def _upsert_heartbeat_sql(table_name: str) -> str:
             last_items_processed = EXCLUDED.last_items_processed,
             last_source = EXCLUDED.last_source,
             updated_at = EXCLUDED.updated_at
+        WHERE system_worker_heartbeats.last_run_at IS NULL
+           OR EXCLUDED.last_run_at >= system_worker_heartbeats.last_run_at
     """
 
 
@@ -349,6 +352,8 @@ def _upsert_heartbeat_batch_sql(table_name: str, row_count: int) -> str:
             last_items_processed = EXCLUDED.last_items_processed,
             last_source = EXCLUDED.last_source,
             updated_at = EXCLUDED.updated_at
+        WHERE system_worker_heartbeats.last_run_at IS NULL
+           OR EXCLUDED.last_run_at >= system_worker_heartbeats.last_run_at
     """
 
 
@@ -382,6 +387,8 @@ async def persist_worker_heartbeats_batch(
             )
         else:
             entry_now = default_now
+        if safe_worker_key in deduped and deduped[safe_worker_key]["at"] > entry_now:
+            continue
         deduped[safe_worker_key] = {
             "worker_key": safe_worker_key,
             "execution_mode": _safe_token(

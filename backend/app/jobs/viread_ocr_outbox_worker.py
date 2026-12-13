@@ -128,7 +128,9 @@ async def _claim_one() -> dict[str, Any] | None:
                     (status IN ('PENDING', 'RETRY') AND available_at <= now())
                     OR (status = 'PROCESSING' AND locked_at < now() - interval '10 minutes')
                 )
-                  AND attempts < :max_attempts
+                  -- Only explicitly retryable storage failures remain RETRY at
+                  -- the cap. Other failures are moved to DEAD by the worker.
+                  AND (attempts < :max_attempts OR status = 'RETRY')
                 ORDER BY created_at, id
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1
@@ -1348,7 +1350,8 @@ def _configured_enabled() -> bool:
     }
 
 
-def _event_outbox_semaphore() -> asyncio.Semaphore:
+def outbox_drain_semaphore() -> asyncio.Semaphore:
+    """Serialize cron and event-driven uploads on this web worker."""
     loop_id = id(asyncio.get_running_loop())
     sem = _EVENT_OUTBOX_SEMAPHORES.get(loop_id)
     if sem is None:
@@ -1362,6 +1365,7 @@ async def run_once(
     source: str = "cron",
     execution_mode: str = "cron_scheduled",
     persist_heartbeat: bool = True,
+    raise_on_error: bool = False,
 ) -> bool:
     """Claim and process a single outbox event. Returns True if an event was claimed."""
     if is_flow2_ingestion_paused():
@@ -1396,9 +1400,14 @@ async def run_once(
             )
         return False
     attempts = int(event["attempts"])
+    finalization: asyncio.Task[bool] | None = None
     try:
         await _process_with_lease(event)
-        await _finish(event["id"], status="DONE", expected_attempts=attempts)
+        finalization = asyncio.create_task(
+            _finish(event["id"], status="DONE", expected_attempts=attempts)
+        )
+        if not await asyncio.shield(finalization):
+            raise OutboxLeaseLost("Outbox event was reclaimed before completion")
         record_worker_success("viread_ocr_outbox")
         if persist_heartbeat:
             await persist_worker_heartbeat_with_factory(
@@ -1444,6 +1453,11 @@ async def run_once(
                 source=source,
             )
     except asyncio.CancelledError:
+        if finalization is not None:
+            # Already materialized. Let the fenced commit finish before the DB
+            # pool closes, without returning the uploaded page to the queue.
+            await asyncio.gather(finalization, return_exceptions=True)
+            raise
         try:
             await asyncio.shield(
                 asyncio.wait_for(
@@ -1454,8 +1468,11 @@ async def run_once(
         except Exception:
             pass
         raise
-    except OutboxLeaseLost:
+    except OutboxLeaseLost as exc:
         await _release_claim_on_cancel(event["id"], expected_attempts=attempts)
+        record_worker_error("viread_ocr_outbox", exc)
+        if raise_on_error:
+            raise
     except Exception as exc:
         if isinstance(exc, (DriveAuthError,)) or (
             isinstance(exc, TrainingStorageError) and exc.retryable
@@ -1485,12 +1502,16 @@ async def run_once(
                 source=source,
                 error_code=error_code,
             )
+        if raise_on_error:
+            # Batch drains own the final heartbeat. Never count a retry as a
+            # success and then erase its error with a subsequent idle poll.
+            raise
     return True
 
 
 async def _drain_scheduled_viread_ocr_outbox(*, max_events: int = 8) -> int:
     await asyncio.sleep(0)
-    sem = _event_outbox_semaphore()
+    sem = outbox_drain_semaphore()
     processed = 0
     had_error: str | None = None
     async with sem:
@@ -1500,11 +1521,12 @@ async def _drain_scheduled_viread_ocr_outbox(*, max_events: int = 8) -> int:
                     source="event",
                     execution_mode="on_demand",
                     persist_heartbeat=False,
+                    raise_on_error=True,
                 )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                had_error = type(exc).__name__
+                had_error = str(getattr(exc, "code", None) or type(exc).__name__)
                 log_diagnostic(
                     logger,
                     logging.WARNING,

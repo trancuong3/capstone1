@@ -182,6 +182,8 @@
     "lastSuccessLabel": "Dernier succès",
     "notRecorded": "Non enregistré",
     "lastErrorLabel": "Dernière erreur",
+    "workerTimeout": "Le délai de la dernière exécution a été dépassé.",
+    "workerFailure": "La dernière exécution a échoué. Consultez le journal de la tâche.",
     "secondsUnit": "{seconds} secondes",
     "minutesUnit": "{minutes} minutes",
     "minutesSecondsUnit": "{minutes} minutes {seconds} secondes",

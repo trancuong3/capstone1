@@ -182,6 +182,8 @@
     "lastSuccessLabel": "הצלחה אחרונה",
     "notRecorded": "לא נותח",
     "lastErrorLabel": "שגיאה אחרונה",
+    "workerTimeout": "תם הזמן שהוקצב להרצה האחרונה.",
+    "workerFailure": "ההרצה האחרונה נכשלה. יש לבדוק את יומן המשימה.",
     "secondsUnit": "{seconds} שניות",
     "minutesUnit": "{minutes} דקות",
     "minutesSecondsUnit": "{minutes} דקות {seconds} שניות",

@@ -76,6 +76,7 @@ DEFAULT_ABANDONED_OCR_PAGE_MAX_AGE_HOURS = 24
 DEFAULT_PARENT_POST_OCR_BACKGROUND_MAX_ITEMS = 25
 
 _CRON_POST_OCR_DRAIN_TASKS: set[asyncio.Task[Any]] = set()
+_CRON_OUTBOX_DRAIN_TASKS: set[asyncio.Task[int]] = set()
 _DEFAULT_VOICE_WORKER_KEEPWARM_TIMEOUT_SECONDS = 4.0
 
 
@@ -130,9 +131,8 @@ async def maybe_ping_local_voice_worker_health(
 
 
 async def shutdown_cron_post_ocr_drain_tasks(*, timeout_seconds: float = 5.0) -> None:
-    if not _CRON_POST_OCR_DRAIN_TASKS:
-        return
-    pending = [task for task in list(_CRON_POST_OCR_DRAIN_TASKS) if not task.done()]
+    drains = _CRON_POST_OCR_DRAIN_TASKS | _CRON_OUTBOX_DRAIN_TASKS
+    pending = [task for task in drains if not task.done()]
     for task in pending:
         task.cancel()
     if pending:
@@ -782,27 +782,57 @@ async def _sweep_viread_ocr_outbox(
     *,
     max_items: int,
     deadline: float,
-) -> int:
-    """Process up to `max_items` Flow 2 verified outbox events within remaining budget."""
+) -> int | None:
+    """Return a finished count, or None when the drain owns its eventual heartbeat."""
+    budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
+    loop = asyncio.get_running_loop()
+    if budget <= 0.25 or max_items <= 0 or any(
+        task.get_loop() is loop and not task.done() for task in _CRON_OUTBOX_DRAIN_TASKS
+    ):
+        return None
+
     run_once_fn = viread_ocr_outbox_worker.run_once
     call_kwargs: dict[str, Any] = (
         {"persist_heartbeat": False}
         if _declares_kwarg(run_once_fn, "persist_heartbeat")
         else {}
     )
-    swept = 0
-    for _ in range(max_items):
-        budget = _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS)
-        if budget <= 0.25:
-            break
-        did_work = await asyncio.wait_for(
-            run_once_fn(**call_kwargs),
-            timeout=budget,
-        )
-        if not did_work:
-            break
-        swept += 1
-    return swept
+    if _declares_kwarg(run_once_fn, "raise_on_error"):
+        call_kwargs["raise_on_error"] = True
+    deferred = False
+
+    async def drain() -> int:
+        swept = 0
+        error_code = None
+        try:
+            async with viread_ocr_outbox_worker.outbox_drain_semaphore():
+                for _ in range(max_items):
+                    if not await run_once_fn(**call_kwargs):
+                        break
+                    swept += 1
+        except Exception as exc:
+            if not deferred:
+                raise
+            record_worker_error("viread_ocr_outbox", exc)
+            error_code = str(getattr(exc, "code", None) or type(exc).__name__)
+            logger.warning("cron_ocr_outbox_background_failed error=%s", type(exc).__name__)
+        if deferred:
+            await _persist_cron_heartbeat(
+                "viread_ocr_outbox", ok=error_code is None,
+                items_processed=swept, error_code=error_code,
+            )
+        return swept
+
+    # The HTTP deadline limits how long cron waits, not the life of a claimed
+    # upload. The worker renews its DB lease and releases it on server shutdown.
+    task = loop.create_task(drain(), name="cron_ocr_outbox_drain")
+    _CRON_OUTBOX_DRAIN_TASKS.add(task)
+    task.add_done_callback(_CRON_OUTBOX_DRAIN_TASKS.discard)
+    try:
+        await asyncio.wait({task}, timeout=budget)
+    finally:
+        deferred = not task.done()
+    return None if deferred else task.result()
 
 
 async def _sweep_viread_ocr_training_maintenance() -> tuple[bool, int]:
@@ -912,6 +942,8 @@ async def run_scheduled_cron_dispatch(
     ) -> None:
         pending_heartbeats[worker_id] = {
             "worker_id": worker_id,
+            # The batch may be flushed after a newer event-driven result.
+            "at": datetime.now(timezone.utc),
             "execution_mode": "cron_scheduled",
             "ok": ok,
             "items_processed": items_processed,
@@ -1090,16 +1122,18 @@ async def run_scheduled_cron_dispatch(
         # 7. Flow 2 verified OCR outbox bounded sweep (up to 5)
         if _remaining_budget(deadline, DEFAULT_SUBSYSTEM_TIMEOUT_SECONDS) > 0.25:
             try:
-                ocr_outbox_swept = await _sweep_viread_ocr_outbox(
+                finished_outbox = await _sweep_viread_ocr_outbox(
                     max_items=max_items_per_sweep,
                     deadline=deadline,
                 )
-                record_worker_success("viread_ocr_outbox")
-                _queue_heartbeat(
-                    "viread_ocr_outbox",
-                    ok=True,
-                    items_processed=ocr_outbox_swept,
-                )
+                if finished_outbox is not None:
+                    ocr_outbox_swept = finished_outbox
+                    record_worker_success("viread_ocr_outbox")
+                    _queue_heartbeat(
+                        "viread_ocr_outbox",
+                        ok=True,
+                        items_processed=ocr_outbox_swept,
+                    )
             except Exception as exc:
                 record_worker_error("viread_ocr_outbox", exc)
                 sweep_errors.append("viread_ocr_outbox")

@@ -182,6 +182,8 @@
     "lastSuccessLabel": "Thành công gần nhất",
     "notRecorded": "Chưa ghi nhận",
     "lastErrorLabel": "Lỗi gần nhất",
+    "workerTimeout": "Lần xử lý gần nhất đã vượt quá thời gian chờ.",
+    "workerFailure": "Lần xử lý gần nhất không thành công. Hãy kiểm tra nhật ký tác vụ.",
     "secondsUnit": "{seconds} giây",
     "minutesUnit": "{minutes} phút",
     "minutesSecondsUnit": "{minutes} phút {seconds} giây",

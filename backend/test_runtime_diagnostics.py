@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -140,6 +142,55 @@ class RuntimeConfigurationDiagnosticsTests(unittest.TestCase):
         self.assertEqual(by_id["admin_ai_workflow"]["status"], "UNAVAILABLE")
         self.assertEqual(by_id["local_trainer_process"]["detail_status"], "disabled")
         self.assertNotIn("secret-db-credential", repr(states))
+
+
+class OutboxQueueDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("""
+            CREATE TABLE viread_ocr_outbox (
+                status TEXT, available_at TEXT, locked_at TEXT, created_at TEXT, updated_at TEXT
+            )
+        """)
+        self.now = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def add_event(self, status, *, available=0, locked=None):
+        def stamp(minutes_ago):
+            return (self.now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%d %H:%M:%S")
+
+        self.db.execute(
+            "INSERT INTO viread_ocr_outbox VALUES (?, ?, ?, ?, ?)",
+            (status, stamp(available), stamp(locked) if locked is not None else None,
+             stamp(29 * 60), stamp(1)),
+        )
+
+    def metrics(self):
+        sql = dict(runtime_diagnostics._NON_OCR_WORKER_QUEUE_BRANCHES)["viread_ocr_outbox"]
+        row = self.db.execute(runtime_diagnostics._sqlite_portable_sql(sql)).fetchone()
+        return runtime_diagnostics._row_to_metric(dict(row), self.now)
+
+    def test_outbox_excludes_backoff_live_leases_and_terminal_events(self):
+        self.add_event("RETRY", available=-15)
+        self.add_event("PENDING", available=-1)
+        self.add_event("PROCESSING", locked=8)
+        self.add_event("DONE")
+        self.add_event("DEAD")
+        metric = self.metrics()
+        self.assertEqual(metric["queue_depth"], 0)
+        self.assertIsNone(metric["oldest_pending_job_age_seconds"])
+        self.assertEqual(metric["last_success_at"], self.now - timedelta(minutes=1))
+
+    def test_outbox_ages_due_work_from_eligibility_and_flags_stalled_work(self):
+        self.add_event("RETRY", available=2)
+        self.assertEqual(self.metrics()["oldest_pending_job_age_seconds"], 120)
+        self.add_event("PENDING", available=17)
+        self.assertEqual(self.metrics()["oldest_pending_job_age_seconds"], 17 * 60)
+        self.add_event("PROCESSING", locked=31)
+        metric = self.metrics()
+        self.assertEqual(metric["queue_depth"], 3)
+        self.assertEqual(metric["oldest_pending_job_age_seconds"], 21 * 60)
 
 
 class StorageHealthTests(unittest.IsolatedAsyncioTestCase):

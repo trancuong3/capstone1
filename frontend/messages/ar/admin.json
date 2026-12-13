@@ -182,6 +182,8 @@
     "lastSuccessLabel": "آخر نجاح",
     "notRecorded": "غير مسجل",
     "lastErrorLabel": "آخر خطأ",
+    "workerTimeout": "انتهت مهلة التشغيل الأخير.",
+    "workerFailure": "فشل التشغيل الأخير. راجع سجل المهمة.",
     "secondsUnit": "{seconds} ثانية",
     "minutesUnit": "{minutes} دقيقة",
     "minutesSecondsUnit": "{minutes} دقيقة {seconds} ثانية",
