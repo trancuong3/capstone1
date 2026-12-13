@@ -46,7 +46,7 @@ async function historyFixture(page: Page) {
     await route.fulfill({
       status,
       headers: {
-        "access-control-allow-origin": "http://127.0.0.1:3106",
+        "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
         "access-control-allow-headers": "authorization,content-type,accept",
         "access-control-allow-methods": "GET,OPTIONS",
       },

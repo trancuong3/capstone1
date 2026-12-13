@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { fulfillPhonicsFixture } from "./phonics-fixture";
-import { ids, installApiFixture } from "./real-data-fixture";
+import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
 const PAGE_1_ID = ids.page;
 const PAGE_1_REV = ids.revision;
@@ -222,7 +222,7 @@ async function installLongReadingSession(
   const now = "2026-11-24T10:00:00Z";
   const base = `/reading/sessions/${ids.session}`;
   const corsHeaders = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers": "authorization,content-type,accept",
     "access-control-allow-methods": "GET,POST,PUT,OPTIONS",
   };

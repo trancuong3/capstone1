@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { ids, installApiFixture } from "./real-data-fixture";
+import { ids, installApiFixture, PLAYWRIGHT_ORIGIN } from "./real-data-fixture";
 
 const PAGE_1_ID = ids.page;
 const PAGE_1_REV = ids.revision;
@@ -77,7 +77,7 @@ async function installHostedVercelReadingSession(
   const base = `/reading/sessions/${ids.session}`;
   const corsHeadersFor = (route: Route) => ({
     "access-control-allow-origin":
-      route.request().headers().origin || "http://127.0.0.1:3106",
+      route.request().headers().origin || PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers": "authorization,content-type,accept",
     "access-control-allow-methods": "GET,POST,PUT,OPTIONS",
     "access-control-expose-headers":

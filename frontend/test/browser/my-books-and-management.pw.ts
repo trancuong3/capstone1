@@ -1,10 +1,15 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { installApiFixture, ids, child } from "./real-data-fixture";
+import {
+  installApiFixture,
+  ids,
+  child,
+  PLAYWRIGHT_ORIGIN,
+} from "./real-data-fixture";
 
 const NOW = "2026-11-22T10:00:00Z";
 const CHILD_2_ID = "22222222-2222-4222-8222-222222222229";
 function respond(route: Route, data: unknown, status = 200) {
-  const origin = route.request().headers()["origin"] ?? "http://127.0.0.1:3106";
+  const origin = route.request().headers()["origin"] ?? PLAYWRIGHT_ORIGIN;
   return route.fulfill({
     status,
     headers: {

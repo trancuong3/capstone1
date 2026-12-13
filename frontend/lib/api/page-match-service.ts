@@ -35,6 +35,7 @@ export interface PageMatchService {
     sessionId: string,
     selectedPageId: string,
     prefetch?: { readonly page: ReadingPageDTO | null },
+    expectedCurrentPageId?: string,
   ): Promise<ReadingPageSelection>;
 }
 
@@ -424,6 +425,7 @@ export function createPageMatchService(): PageMatchService {
     sessionId: string,
     selectedPageId: string,
     prefetch?: { readonly page: ReadingPageDTO | null },
+    expectedCurrentPageId?: string,
   ): Promise<ReadingPageSelection> {
     const progress = await requestApi(
       `/reading/sessions/${encodeURIComponent(sessionId)}/navigate`,
@@ -431,19 +433,33 @@ export function createPageMatchService(): PageMatchService {
       undefined,
       {
         method: "POST",
-        body: { target_page_id: selectedPageId },
+        body: {
+          target_page_id: selectedPageId,
+          expected_current_page_id: expectedCurrentPageId,
+        },
       },
     );
     const selected = progress.pages[progress.current_index];
+    if (
+      progress.session_id !== sessionId ||
+      progress.current_page_id !== selectedPageId ||
+      selected?.page_id !== selectedPageId
+    ) {
+      throw new Error("Navigation returned inconsistent session progress");
+    }
     const prefetchedPage = prefetch?.page;
     const page =
       prefetchedPage &&
-      selected?.page_id === selectedPageId &&
-      progress.current_page_id === selectedPageId &&
       prefetchedPage.page_id === selectedPageId &&
       prefetchedPage.page_revision_id === selected.page_revision_id
         ? prefetchedPage
         : await getCurrentPage(sessionId);
+    if (
+      page.page_id !== selectedPageId ||
+      page.page_revision_id !== selected.page_revision_id
+    ) {
+      throw new Error("Reading page no longer matches the selected revision");
+    }
     return { page, progress };
   }
 

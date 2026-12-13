@@ -5,12 +5,17 @@ import {
   type Route,
   type TestInfo,
 } from "@playwright/test";
-import { ids, installApiFixture, setRole } from "./real-data-fixture";
+import {
+  ids,
+  installApiFixture,
+  setRole,
+  PLAYWRIGHT_ORIGIN,
+} from "./real-data-fixture";
 
 const TIMESTAMP = "2026-11-27T10:15:00Z";
 
 const CORS_HEADERS = {
-  "access-control-allow-origin": "http://127.0.0.1:3106",
+  "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
   "access-control-allow-headers": "authorization,content-type,accept",
   "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
 };

@@ -244,15 +244,14 @@ class SignedImageBatchingTests(unittest.IsolatedAsyncioTestCase):
         repo = MagicMock()
         repo.db = MagicMock()
         repo.db.rollback = AsyncMock()
-        repo.get = AsyncMock(
-            return_value=SimpleNamespace(
+        repo.get_with_readability = AsyncMock(
+            return_value=(SimpleNamespace(
                 Id=book_id,
                 LifecycleStatus="ACTIVE",
                 OwnerParentId=None,
                 ModerationStatus="ACTIVE",
-            )
+            ), True)
         )
-        repo.is_eligible = AsyncMock(return_value=True)
         repo.previews = AsyncMock(
             return_value=[
                 SimpleNamespace(
@@ -535,7 +534,7 @@ class ReadingContentBatchingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(mock_db.add_all.call_args.args[0]), 4)
         mock_db.refresh.assert_not_called()
 
-        # Verify get_session_page uses session_with_ownership_and_book + session_pages_with_content
+        # Verify only the current session snapshot is requested after checking ownership.
         session_row = SimpleNamespace(Id=session.Id, BookId=book_id, CurrentPageId=pages[0].Id)
         session_page_row = SimpleNamespace(
             Id=uuid.uuid4(),
@@ -557,8 +556,8 @@ class ReadingContentBatchingTests(unittest.IsolatedAsyncioTestCase):
             repo, "session_with_ownership_and_book", AsyncMock(return_value=(session_row, book, True))
         ) as m_sess_ctx, patch.object(
             repo,
-            "session_pages_with_content",
-            AsyncMock(return_value=[(session_page_row, pages[0], revisions[0])]),
+            "session_page_with_content",
+            AsyncMock(return_value=(session_page_row, pages[0], revisions[0])),
         ) as m_sess_pages, patch.object(
             repo, "revision_words", AsyncMock(return_value=[word_row])
         ), patch(
@@ -568,7 +567,7 @@ class ReadingContentBatchingTests(unittest.IsolatedAsyncioTestCase):
             page_dto = await service.get_session_page(session.Id, actor_id)
 
         m_sess_ctx.assert_awaited_once_with(session.Id, actor_id)
-        m_sess_pages.assert_awaited_once_with(session.Id)
+        m_sess_pages.assert_awaited_once_with(session.Id, pages[0].Id)
         self.assertEqual(page_dto.page_id, pages[0].Id)
         self.assertEqual(page_dto.image_url, "https://signed/p1.png")
 

@@ -626,7 +626,9 @@ describe("assistant-service and bandwidth detection", () => {
     expect(hasMobileBottomNavPath("/learning-train")).toBe(true);
     expect(hasMobileBottomNavPath("/reading/1")).toBe(false);
     expect(hasMobileBottomNavPath("/children/new")).toBe(false);
-    expect(hasMobileBottomNavPath("/books")).toBe(false);
+    expect(hasMobileBottomNavPath("/books")).toBe(true);
+    expect(hasMobileBottomNavPath("/books/")).toBe(true);
+    expect(hasMobileBottomNavPath("/books/1")).toBe(false);
     expect(hasMobileBottomNavPath("/admin/login")).toBe(false);
   });
 

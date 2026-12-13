@@ -238,6 +238,7 @@ const TEST_AUTH_RUNTIME = {
 
 function renderDashboard() {
   const services = {
+    bookService: { list: vi.fn().mockResolvedValue([]) },
     childService: {
       list: vi.fn().mockResolvedValue([CHILD_1, CHILD_2]),
       create: vi.fn(),

@@ -61,6 +61,22 @@ class ReadingContentService:
             return await self.repository.session(session_id, actor_id=actor_id)
         return await self.repository.session(session_id)
 
+    async def _owned_session_for_read(self, session_id: UUID, actor_id: UUID) -> ReadingSession:
+        await self.require_parent(actor_id)
+        if isinstance(self.repository, ReadingContentRepository):
+            ctx = await self.repository.session_with_ownership_and_book(session_id, actor_id)
+            if ctx is None:
+                raise HTTPException(status_code=404, detail="Reading session not found")
+            session, _book, child_owned = ctx
+            if not child_owned:
+                raise HTTPException(status_code=404, detail="Child profile not found")
+            return session
+        session = await self._repo_session(session_id, actor_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="Reading session not found")
+        await self.require_owned_child(session.ChildId, actor_id)
+        return session
+
     async def _repo_session_for_update(self, session_id: UUID, actor_id: UUID) -> ReadingSession | None:
         if isinstance(self.repository, ReadingContentRepository):
             return await self.repository.session_for_update(session_id, actor_id=actor_id)
@@ -212,20 +228,8 @@ class ReadingContentService:
     async def get_practice_state(self, session_id: UUID, actor_id: UUID):
         from pydantic import ValidationError
         from app.schemas.reading import PracticePageRead, PracticeWordRead, ReadingPracticeStateRead, StoredInitialWordAssessment
-        await self.require_parent(actor_id)
+        session = await self._owned_session_for_read(session_id, actor_id)
         is_real_repo = isinstance(self.repository, ReadingContentRepository)
-        if is_real_repo:
-            ctx = await self.repository.session_with_ownership_and_book(session_id, actor_id)
-            if ctx is None:
-                raise HTTPException(status_code=404, detail="Reading session not found")
-            session, _book, child_owned = ctx
-            if not child_owned:
-                raise HTTPException(status_code=404, detail="Child profile not found")
-        else:
-            session = await self._repo_session(session_id, actor_id)
-            if session is None:
-                raise HTTPException(status_code=404, detail="Reading session not found")
-            await self.require_owned_child(session.ChildId, actor_id)
         reports = await self.repository.comparison_reports(session_id)
         events = await self.repository.events_for_session(session_id)
         selected_rows = await self.repository.session_page_rows(session_id)
@@ -361,13 +365,10 @@ class ReadingContentService:
                 detail="Cannot create reading events for a finished session",
             )
         if isinstance(self.repository, ReadingContentRepository):
-            content_rows = await self.repository.session_pages_with_content(session.Id)
-            if content_rows:
-                selected_tuple = next(
-                    (item for item in content_rows if item[0].PageId == payload.PageId),
-                    None,
-                )
-                if selected_tuple is None or selected_tuple[0].PageRevisionId != payload.PageRevisionId:
+            selected_tuple = await self.repository.session_page_with_content(session.Id, payload.PageId)
+            if selected_tuple is not None:
+                snapshot, page, revision = selected_tuple
+                if snapshot.PageId != payload.PageId or snapshot.PageRevisionId != payload.PageRevisionId:
                     raise HTTPException(
                         status_code=409,
                         detail={
@@ -375,7 +376,6 @@ class ReadingContentService:
                             "message": "Reading events must reference a page and revision in this session's selected range.",
                         },
                     )
-                _, page, revision = selected_tuple
                 if page is None or page.BookId != session.BookId or revision is None:
                     raise HTTPException(status_code=409, detail="Saved page revision is unavailable")
             else:
@@ -915,11 +915,7 @@ class ReadingContentService:
         session_id: UUID,
         actor_id: UUID,
     ) -> SessionSummaryRead:
-        await self.require_parent(actor_id)
-        session = await self._repo_session(session_id, actor_id)
-        if session is None:
-            raise HTTPException(status_code=404, detail="Reading session not found")
-        await self.require_owned_child(session.ChildId, actor_id)
+        session = await self._owned_session_for_read(session_id, actor_id)
         return self._summary(session)
 
     async def get_session_page_for_comparison(
@@ -960,22 +956,14 @@ class ReadingContentService:
             known_book_is_private = is_book_private(book_row)
             known_owner_parent_id = getattr(book_row, "OwnerParentId", None)
 
-            content_rows = await self.repository.session_pages_with_content(session.Id)
-            if content_rows:
-                current_id = session.CurrentPageId or next(
-                    (row.PageId for row, _, _ in content_rows if row.Status == "IN_PROGRESS"),
-                    content_rows[0][0].PageId,
-                )
-                selected_tuple = next(
-                    (item for item in content_rows if item[0].PageId == current_id),
-                    None,
-                )
-                if selected_tuple is None:
+            selected_tuple = await self.repository.session_page_with_content(session.Id, session.CurrentPageId)
+            if selected_tuple is not None:
+                snapshot, page, revision = selected_tuple
+                if session.CurrentPageId is not None and snapshot.PageId != session.CurrentPageId:
                     raise HTTPException(
                         status_code=409,
                         detail="Current page is not part of this session's range",
                     )
-                _, page, revision = selected_tuple
                 if page is None or revision is None or page.BookId != session.BookId:
                     raise HTTPException(status_code=409, detail="Saved page snapshot is unavailable")
                 return await self._build_page_dto(
@@ -1120,18 +1108,14 @@ class ReadingContentService:
             known_book_is_private = is_book_private(book_row)
             known_owner_parent_id = getattr(book_row, "OwnerParentId", None)
 
-            content_rows = await self.repository.session_pages_with_content(session.Id)
-            if content_rows:
-                selected_tuple = next(
-                    (item for item in content_rows if item[0].PageId == page_id),
-                    None,
-                )
-                if selected_tuple is None:
+            selected_tuple = await self.repository.session_page_with_content(session.Id, page_id)
+            if selected_tuple is not None:
+                snapshot, page, revision = selected_tuple
+                if snapshot.PageId != page_id:
                     raise HTTPException(
                         status_code=404,
                         detail="Page is outside this reading session's selected range",
                     )
-                snapshot, page, revision = selected_tuple
                 if revision_id is not None and snapshot.PageRevisionId != revision_id:
                     raise HTTPException(
                         status_code=409,
@@ -1262,11 +1246,7 @@ class ReadingContentService:
     async def get_session_progress(
         self, session_id: UUID, actor_id: UUID
     ) -> ReadingSessionPageProgressDTO:
-        await self.require_parent(actor_id)
-        session = await self._repo_session(session_id, actor_id)
-        if session is None:
-            raise HTTPException(status_code=404, detail="Reading session not found")
-        await self.require_owned_child(session.ChildId, actor_id)
+        session = await self._owned_session_for_read(session_id, actor_id)
         rows = await self.repository.session_page_rows(session.Id)
         if not rows:
             # Stable compatibility response for sessions created before this
@@ -1353,6 +1333,8 @@ class ReadingContentService:
 
         rows = await self.repository.session_page_rows(session.Id)
         if not rows:
+            if payload.expected_current_page_id is not None:
+                raise HTTPException(status_code=409, detail="Legacy session cannot advance to the next page")
             page = await self.get_session_page(session_id, actor_id)
             if payload.target_page_id != page.page_id:
                 raise HTTPException(status_code=409, detail="Legacy session is limited to its selected page")
@@ -1368,6 +1350,17 @@ class ReadingContentService:
         current = next((row for row in rows if row.PageId == current_id), None)
         if current is None:
             raise HTTPException(status_code=409, detail="Saved current page is not in this reading session")
+        if payload.expected_current_page_id is not None:
+            previous = next((row for row in rows if row.PageOrder == target.PageOrder - 1), None)
+            if (
+                previous is None
+                or previous.PageId != payload.expected_current_page_id
+                or (
+                    current.PageId != previous.PageId
+                    and (current.PageId != target.PageId or previous.Status != "COMPLETED")
+                )
+            ):
+                raise HTTPException(status_code=409, detail="The session's current page has changed")
         if current.PageId == target.PageId:
             return self._build_session_progress_dto(session, rows)
 

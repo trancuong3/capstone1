@@ -48,7 +48,13 @@ const {
       requestAccess: requestAccessMock,
       retry: vi.fn(),
     },
-    readingServiceMock: { create: createSessionMock },
+    readingServiceMock: {
+      create: createSessionMock,
+      get: vi.fn(),
+      getCurrentPage: vi.fn(),
+      getPageProgress: vi.fn(),
+      getPracticeState: vi.fn(),
+    },
   };
 });
 vi.mock("next/navigation", () => ({
@@ -134,6 +140,15 @@ beforeEach(() => {
     mediaRecorderSupported: true,
   });
   getPermissionStateMock.mockReset().mockResolvedValue("granted");
+  readingServiceMock.get.mockReset().mockResolvedValue({
+    id: "15000000-0000-4000-8000-000000000099",
+    state: "PAGE_READY",
+    child_id: TEST_CHILD_ID,
+    book_id: TEST_BOOK_ID,
+  });
+  readingServiceMock.getCurrentPage.mockReset().mockResolvedValue({});
+  readingServiceMock.getPageProgress.mockReset().mockResolvedValue({});
+  readingServiceMock.getPracticeState.mockReset().mockResolvedValue({});
   watchPermissionMock.mockReset().mockImplementation(async (onChange) => {
     permissionChange = onChange;
     onChange("prompt");
@@ -161,6 +176,12 @@ describe("Shared reading preparation", () => {
       screen.getByText(new RegExp(childFixture.alias)),
     ).toBeInTheDocument();
     expect(screen.getByText(/Đã nhận diện trang 1 · 91%/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Quay lại chi tiết sách" }),
+    ).toHaveAttribute(
+      "href",
+      `/books/${TEST_BOOK_ID}?pageId=${pagePreviewFixture.page_id}&endPageId=${secondPage.page_id}&confidence=0.91`,
+    );
     expect(
       screen.getByRole("heading", { name: "Kiểm tra micro" }),
     ).toBeInTheDocument();
@@ -194,7 +215,107 @@ describe("Shared reading preparation", () => {
     expect(pushMock).toHaveBeenCalledWith(
       `/reading/15000000-0000-4000-8000-000000000099?state=ready&pageId=${pagePreviewFixture.page_id}`,
     );
+    expect(readingServiceMock.get).toHaveBeenCalledExactlyOnceWith(
+      "15000000-0000-4000-8000-000000000099",
+    );
+    expect(readingServiceMock.getCurrentPage).toHaveBeenCalledExactlyOnceWith(
+      "15000000-0000-4000-8000-000000000099",
+    );
+    expect(readingServiceMock.getPageProgress).toHaveBeenCalledOnce();
+    expect(readingServiceMock.getPracticeState).toHaveBeenCalledOnce();
+    // The old route can stay mounted while Next fetches the reader.
+    expect(start).toBeDisabled();
+    await user.click(start);
+    expect(createSessionMock).toHaveBeenCalledOnce();
   });
+
+  it.each(["rejected", "wrong child", "wrong book", "wrong session"] as const)(
+    "does not prefetch contents when the session check returns %s",
+    async (outcome) => {
+      const user = userEvent.setup();
+      if (outcome === "rejected") {
+        readingServiceMock.get.mockRejectedValueOnce(new Error("Unavailable"));
+      } else {
+        readingServiceMock.get.mockResolvedValueOnce({
+          id:
+            outcome === "wrong session"
+              ? "other"
+              : "15000000-0000-4000-8000-000000000099",
+          state: "PAGE_READY",
+          child_id: outcome === "wrong child" ? "other" : TEST_CHILD_ID,
+          book_id: outcome === "wrong book" ? "other" : TEST_BOOK_ID,
+        });
+      }
+      renderPreparation();
+      await user.click(
+        await screen.findByRole("button", {
+          name: "Kiểm tra và cấp quyền microphone",
+        }),
+      );
+      await user.click(screen.getByRole("button", { name: "Bắt đầu đọc" }));
+      await waitFor(() =>
+        expect(readingServiceMock.get).toHaveBeenCalledOnce(),
+      );
+      expect(readingServiceMock.getCurrentPage).not.toHaveBeenCalled();
+      expect(readingServiceMock.getPageProgress).not.toHaveBeenCalled();
+      expect(readingServiceMock.getPracticeState).not.toHaveBeenCalled();
+    },
+  );
+
+  it("allows retry after a failed create, then locks until navigation finishes", async () => {
+    const user = userEvent.setup();
+    createSessionMock.mockRejectedValueOnce(new Error("Unavailable"));
+    renderPreparation();
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Kiểm tra và cấp quyền microphone",
+      }),
+    );
+    const start = screen.getByRole("button", { name: "Bắt đầu đọc" });
+    await user.click(start);
+    await waitFor(() => expect(start).toBeEnabled());
+    expect(pushMock).not.toHaveBeenCalled();
+    await user.click(start);
+    await waitFor(() => expect(pushMock).toHaveBeenCalledOnce());
+    expect(createSessionMock).toHaveBeenCalledTimes(2);
+    expect(start).toBeDisabled();
+  });
+
+  it.each(["denied", "prompt"] as const)(
+    "does not open a late session when microphone permission changes to %s",
+    async (newPermission) => {
+      const user = userEvent.setup();
+      let resolveSession!: (value: { session_id: string }) => void;
+      createSessionMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSession = resolve;
+          }),
+      );
+      renderPreparation();
+      await user.click(
+        await screen.findByRole("button", {
+          name: "Kiểm tra và cấp quyền microphone",
+        }),
+      );
+      await user.click(screen.getByRole("button", { name: "Bắt đầu đọc" }));
+      await waitFor(() => expect(createSessionMock).toHaveBeenCalledOnce());
+      act(() => permissionChange?.(newPermission));
+      if (newPermission === "prompt") act(() => permissionChange?.("granted"));
+      await act(async () => resolveSession({ session_id: "late-session" }));
+      expect(readingServiceMock.get).not.toHaveBeenCalled();
+      expect(pushMock).not.toHaveBeenCalled();
+      if (newPermission === "denied") {
+        expect(
+          screen.getByRole("button", { name: "Bắt đầu đọc" }),
+        ).toBeDisabled();
+      } else {
+        expect(
+          screen.getByRole("button", { name: "Bắt đầu đọc" }),
+        ).toBeEnabled();
+      }
+    },
+  );
 
   it("blocks session creation when microphone verification fails and handles permission revocation", async () => {
     const user = userEvent.setup();

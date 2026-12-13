@@ -57,6 +57,14 @@ import { createSupabaseAdminAuthService } from "@/lib/supabase/admin-auth-servic
 import { refreshSupabaseAuth } from "@/lib/supabase/proxy";
 import nextConfig from "@/next.config";
 import { proxy } from "@/proxy";
+import {
+  TEST_BOOK_ID,
+  TEST_CHILD_ID,
+  TEST_FOREIGN_CHILD_ID,
+  TEST_PAGE_ID,
+  TEST_REVISION_ID,
+  TEST_SESSION_ID,
+} from "@/test/fixtures/report-data-fixture";
 import type { DashboardSummaryDTO } from "@/types/profile";
 
 function mockSupabaseForProxy(params: {
@@ -436,6 +444,101 @@ describe("Wave 2-3 frontend core auth, cache, API, Next, and nav fixes", () => {
         expect(message).not.toContain("RAW_SQL_OR_STACKTRACE_LEAK");
         expect(message).not.toContain(code);
       }
+    });
+  });
+
+  describe("new reading session handoff", () => {
+    const request = {
+      child_id: TEST_CHILD_ID,
+      book_id: TEST_BOOK_ID,
+      selected_page_id: TEST_PAGE_ID,
+      selected_page_revision_id: TEST_REVISION_ID,
+      end_page_id: TEST_PAGE_ID,
+      mode: "realtime" as const,
+    };
+    const created = {
+      Id: TEST_SESSION_ID,
+      ChildId: TEST_CHILD_ID,
+      BookId: TEST_BOOK_ID,
+      State: "IN_PROGRESS",
+      SelectedPageId: TEST_PAGE_ID,
+      SelectedPageRevisionId: TEST_REVISION_ID,
+      StartPageId: TEST_PAGE_ID,
+      EndPageId: TEST_PAGE_ID,
+      CurrentPageId: TEST_PAGE_ID,
+      StartedAt: "2026-11-11T00:00:00Z",
+      EndedAt: null,
+    };
+    const summary = {
+      id: TEST_SESSION_ID,
+      child_id: TEST_CHILD_ID,
+      book_id: TEST_BOOK_ID,
+      state: "PAGE_READY",
+      started_at: created.StartedAt,
+      ended_at: null,
+      duration_ms: null,
+    };
+    beforeEach(() => {
+      setApiReadCacheEnabled(true);
+      setApiReadCacheActorScope("parent-a");
+    });
+    afterEach(() => {
+      setApiReadCacheActorScope(null);
+      setApiReadCacheEnabled(false);
+    });
+
+    it("uses the verified POST once across route services and forgets it on account change", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(created))
+        .mockResolvedValueOnce(Response.json({}, { status: 404 }));
+      vi.stubGlobal("fetch", fetchMock);
+      await createReadingService().create(request);
+      expect(await createReadingService().get(TEST_SESSION_ID)).toEqual(
+        summary,
+      );
+      expect(fetchMock).toHaveBeenCalledOnce();
+      setApiReadCacheActorScope("parent-b");
+      await expect(
+        createReadingService().get(TEST_SESSION_ID),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("still checks the server when an older API omits the range", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({ ...created, EndPageId: undefined }),
+        )
+        .mockResolvedValueOnce(Response.json(summary));
+      vi.stubGlobal("fetch", fetchMock);
+      await createReadingService().create(request);
+      expect(await createReadingService().get(TEST_SESSION_ID)).toEqual(
+        summary,
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { ChildId: TEST_FOREIGN_CHILD_ID },
+      { BookId: TEST_FOREIGN_CHILD_ID },
+      { SelectedPageRevisionId: TEST_FOREIGN_CHILD_ID },
+      { CurrentPageId: TEST_FOREIGN_CHILD_ID },
+      { EndPageId: TEST_FOREIGN_CHILD_ID },
+    ])("rejects a mismatched creation response %o", async (mismatch) => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ ...created, ...mismatch }))
+        .mockResolvedValueOnce(Response.json({}, { status: 404 }));
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(
+        createReadingService().create(request),
+      ).rejects.toBeDefined();
+      await expect(
+        createReadingService().get(TEST_SESSION_ID),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
   });
 

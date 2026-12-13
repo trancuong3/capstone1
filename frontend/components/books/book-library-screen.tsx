@@ -8,6 +8,7 @@ import {
   SearchX,
   X,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { BookCard } from "@/components/books/book-card";
@@ -24,6 +25,7 @@ import { useBookService } from "@/hooks/use-book-service";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { useReadingManagementService } from "@/hooks/use-reading-management-service";
+import { canPrefetchReadingData } from "@/lib/reading/reading-prefetch";
 import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
 import type {
@@ -49,18 +51,57 @@ export function BookLibraryScreen() {
   const authRuntime = useAuthRuntime();
   const currentUserId = authRuntime.session?.user?.id ?? "";
   const bookService = useBookService();
+  const { prefetch } = useRouter();
+  function warmBook(bookId: string) {
+    if (!canPrefetchReadingData()) return;
+    prefetch?.(`/books/${encodeURIComponent(bookId)}`);
+    // Join these reads on navigation. Failed warmups never replace the
+    // detail screen's own retry/error handling.
+    void Promise.allSettled([
+      bookService.get(bookId),
+      bookService.listPages(bookId),
+    ]);
+  }
   const {
     state: childState,
     selectedChildId: appSelectedChildId,
     retry: retryChild,
   } = useValidatedSelectedChild();
   const readingManagementService = useReadingManagementService();
-  const [catalogState, setCatalogState] = useState<CatalogState>({
-    status: "loading",
-  });
+  const [remoteResult, setRemoteResult] = useState<{
+    owner: string;
+    query: string;
+    result: CatalogState;
+  } | null>(null);
+  const [shelf, setShelf] = useState<{
+    owner: string;
+    books: BookListItemDTO[];
+  } | null>(null);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const effectiveSearch = search.trim() ? debouncedSearch : "";
+  const query = search.trim();
+  const effectiveSearch = query ? debouncedSearch : "";
+  // A parent already has the complete shelf in memory. Show exact local
+  // title/author hits while the API also checks the internal book name.
+  // Only the server can confirm no matches, or an error.
+  const catalogState = useMemo<CatalogState>(() => {
+    if (remoteResult?.owner === currentUserId && remoteResult.query === query) {
+      return remoteResult.result;
+    }
+    if (shelf?.owner === currentUserId) {
+      const needle = query.toLocaleLowerCase("vi");
+      const matches = needle
+        ? shelf.books.filter(
+            (book) =>
+              book.title.toLocaleLowerCase("vi").includes(needle) ||
+              book.author?.toLocaleLowerCase("vi").includes(needle),
+          )
+        : shelf.books;
+      if (matches.length)
+        return { status: "ready", books: matches, hasCatalog: true };
+    }
+    return { status: "loading" };
+  }, [currentUserId, query, remoteResult, shelf]);
   const [page, setPage] = useState(1);
   const knownNonEmptyCatalogRef = useRef<{
     scopeKey: string;
@@ -108,15 +149,18 @@ export function BookLibraryScreen() {
     savedCollectionOwner === selectedChildId ? savedCollections : [];
 
   useEffect(() => {
-    if (!search.trim() || debouncedSearch === search) {
+    if (debouncedSearch === query) {
       return;
     }
     // Chờ phụ huynh ngừng nhập trước khi gọi API, còn thao tác xóa từ khóa có hiệu lực ngay.
-    const timer = globalThis.setTimeout(() => {
-      setDebouncedSearch(search);
-    }, 250);
+    const timer = globalThis.setTimeout(
+      () => {
+        setDebouncedSearch(query);
+      },
+      query ? 250 : 0,
+    );
     return () => globalThis.clearTimeout(timer);
-  }, [debouncedSearch, search]);
+  }, [debouncedSearch, query]);
 
   useEffect(() => {
     collectionScope.current++;
@@ -225,9 +269,7 @@ export function BookLibraryScreen() {
     // Tải lại thư viện khi từ khóa hoặc tài khoản đổi và bỏ phản hồi đến sau khi ngữ cảnh đã thay
     // đổi.
     async function loadCatalog() {
-      setCatalogState((current) =>
-        current.status === "loading" ? current : { status: "loading" },
-      );
+      setRemoteResult(null);
 
       try {
         const books = await bookService.list({
@@ -248,15 +290,20 @@ export function BookLibraryScreen() {
         if (isActive) {
           knownNonEmptyCatalogRef.current = { scopeKey, nonEmpty: hasCatalog };
           setPage(1);
-          setCatalogState({
-            status: "ready",
-            books,
-            hasCatalog,
+          if (!hasFilters) setShelf({ owner: scopeKey, books });
+          setRemoteResult({
+            owner: scopeKey,
+            query: effectiveSearch,
+            result: { status: "ready", books, hasCatalog },
           });
         }
       } catch {
         if (isActive) {
-          setCatalogState({ status: "error" });
+          setRemoteResult({
+            owner: scopeKey,
+            query: effectiveSearch,
+            result: { status: "error" },
+          });
         }
       }
     }
@@ -565,6 +612,7 @@ export function BookLibraryScreen() {
               {visibleBooks.map((book) => (
                 <BookCard
                   book={book}
+                  onOpenIntent={() => warmBook(book.id)}
                   key={book.id}
                   savedTypes={visibleSavedCollections
                     .filter((item) => item.book_id === book.id)

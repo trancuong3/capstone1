@@ -53,6 +53,7 @@ function wav(): Buffer {
 export async function installReadingExperience(
   page: Page,
   options: {
+    openReader?: boolean;
     image?: "valid" | "missing" | "broken" | "bad-boxes" | "untrusted-boxes";
     restored?: boolean;
     terminal?: "correct" | "unresolved";
@@ -601,10 +602,12 @@ export async function installReadingExperience(
       silent: options.silentMicrophone ?? false,
     },
   );
-  await page.goto(`/reading/${ids.session}?state=reading`);
-  await expect(
-    page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }),
-  ).toBeVisible();
+  if (options.openReader !== false) {
+    await page.goto(`/reading/${ids.session}?state=reading`);
+    await expect(
+      page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }),
+    ).toBeVisible();
+  }
   return {
     api,
     events,

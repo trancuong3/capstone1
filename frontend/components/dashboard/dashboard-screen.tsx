@@ -25,6 +25,7 @@ import { StatusMessage } from "@/components/common/status-message";
 import { MobileDashboard } from "@/components/dashboard/mobile-dashboard";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { useAppStore } from "@/components/providers/app-store-provider";
+import { useBookService } from "@/hooks/use-book-service";
 import { useI18n } from "@/hooks/use-i18n";
 import { useProfileService } from "@/hooks/use-profile-service";
 import { selectedQrBookPath } from "@/lib/books/qr-book-link";
@@ -37,6 +38,7 @@ import {
   sanitizeDashboardSummaryForCache,
   writeUserCache,
 } from "@/lib/cache/user-query-cache";
+import { canPrefetchReadingData } from "@/lib/reading/reading-prefetch";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import type { ChildProfileDTO } from "@/types/child";
 import type {
@@ -92,9 +94,10 @@ type DashboardState =
 export function DashboardScreen() {
   const { t } = useI18n();
   const isMobile = useIsMobileViewport();
-  const { push, replace } = useRouter();
+  const { push, replace, prefetch } = useRouter();
   const searchParams = useSearchParams();
   const profileService = useProfileService();
+  const bookService = useBookService();
   const authRuntime = useContext(AuthRuntimeContext);
   const userId =
     authRuntime?.session?.user?.id ?? authRuntime?.initialUserId ?? null;
@@ -258,6 +261,20 @@ export function DashboardScreen() {
     focusRequestHandledRef.current = true;
     focusSelectionSection();
   }, [focusSelectionSection, searchParams, selectedChildId, state.status]);
+
+  // Only warm a shelf for a profile present in this parent's dashboard.
+  // The library joins the same GET even when the user immediately taps it.
+  const hasSelectedChild =
+    state.status === "ready" &&
+    state.children.some((child) => child.id === selectedChildId);
+  useEffect(() => {
+    if (!hasSelectedChild || !userId || !canPrefetchReadingData()) return;
+    prefetch?.("/books");
+  }, [hasSelectedChild, prefetch, userId]);
+  useEffect(() => {
+    if (!hasSelectedChild || !userId || !canPrefetchReadingData()) return;
+    void bookService.list({ include_private: true }).catch(() => undefined);
+  }, [bookService, hasSelectedChild, userId]);
 
   const handleReadingAction = useCallback(
     (destination: "/books" | "/book-scanner" | "/entertainment") => {

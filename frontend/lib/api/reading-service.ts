@@ -58,9 +58,15 @@ export interface ReadingService {
 
 const sessionCreateResponseSchema = z.object({
   Id: z.guid(),
+  ChildId: z.guid().optional(),
+  BookId: z.guid().optional(),
   State: z.literal("IN_PROGRESS"),
   SelectedPageId: z.guid(),
   SelectedPageRevisionId: z.guid(),
+  StartPageId: z.guid().nullish(),
+  EndPageId: z.guid().nullish(),
+  CurrentPageId: z.guid().nullish(),
+  EndedAt: z.null().optional(),
   StartedAt: z.iso.datetime({ offset: true }),
 });
 
@@ -267,7 +273,19 @@ export function createReadingService(): ReadingService {
     ): Promise<ReadingSessionCreateResponseDTO> {
       const response = await requestApi(
         "/reading/sessions",
-        sessionCreateResponseSchema,
+        sessionCreateResponseSchema.refine(
+          (row) =>
+            (!row.ChildId || row.ChildId === input.child_id) &&
+            (!row.BookId || row.BookId === input.book_id) &&
+            (!input.selected_page_id ||
+              row.SelectedPageId === input.selected_page_id) &&
+            (!input.selected_page_revision_id ||
+              row.SelectedPageRevisionId === input.selected_page_revision_id) &&
+            (!row.StartPageId || row.StartPageId === row.SelectedPageId) &&
+            (!row.CurrentPageId || row.CurrentPageId === row.SelectedPageId) &&
+            (!row.EndPageId ||
+              row.EndPageId === (input.end_page_id ?? row.SelectedPageId)),
+        ),
         undefined,
         {
           method: "POST",
@@ -279,6 +297,31 @@ export function createReadingService(): ReadingService {
             selected_page_id: input.selected_page_id,
             selected_page_revision_id: input.selected_page_revision_id,
             end_page_id: input.end_page_id,
+          },
+          // Only a complete, server-confirmed new session is equivalent to
+          // GET /sessions/:id. Older servers fall back to the normal GET.
+          createdResource: (row) => {
+            if (
+              !row.ChildId ||
+              !row.BookId ||
+              !row.StartPageId ||
+              !row.CurrentPageId ||
+              !row.EndPageId ||
+              row.EndedAt !== null
+            )
+              return null;
+            const summary = sessionSummarySchema.safeParse({
+              id: row.Id,
+              child_id: row.ChildId,
+              book_id: row.BookId,
+              state: "PAGE_READY",
+              started_at: row.StartedAt,
+              ended_at: null,
+              duration_ms: null,
+            });
+            return summary.success
+              ? { id: row.Id, value: summary.data, ttlMs: 10_000 }
+              : null;
           },
         },
       );

@@ -287,7 +287,7 @@ class ReadingComparisonServiceTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(service.content.repository, "profile_role", AsyncMock(return_value="parent")),
             patch.object(service.content.repository, "session_with_ownership_and_book", AsyncMock(return_value=(session_obj, book_obj, True))),
-            patch.object(service.content.repository, "session_pages_with_content", AsyncMock(return_value=[(snap_obj, page_obj, rev_obj)])),
+            patch.object(service.content.repository, "session_page_with_content", AsyncMock(return_value=(snap_obj, page_obj, rev_obj))),
             patch.object(service.content.repository, "revision_words", AsyncMock(return_value=[word_row])),
             patch.object(service.content.repository, "book_by_id", AsyncMock(side_effect=AssertionError("compare must not query book_by_id"))),
             patch("app.services.reading_content_service.create_signed_image_url", side_effect=AssertionError("compare must not sign URLs")),

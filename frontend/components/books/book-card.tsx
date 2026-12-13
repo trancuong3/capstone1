@@ -1,6 +1,7 @@
 "use client";
 
 import { Bookmark, Heart } from "lucide-react";
+import { useEffect, useRef } from "react";
 
 import { BookCover } from "@/components/books/book-cover";
 import { ButtonLink } from "@/components/common/button";
@@ -39,6 +40,7 @@ export function formatGradeRange(
 
 interface BookCardProps {
   book: BookListItemDTO;
+  onOpenIntent?: () => void;
   savedTypes?: readonly BookCollectionType[];
   onToggleCollection?: (type: BookCollectionType) => void;
   collectionBusy?: boolean;
@@ -49,6 +51,7 @@ interface BookCardProps {
 // Trình bày ảnh bìa, metadata và lối mở chi tiết từ danh sách sách.
 export function BookCard({
   book,
+  onOpenIntent,
   savedTypes = [],
   onToggleCollection,
   collectionBusy = false,
@@ -57,6 +60,29 @@ export function BookCard({
 }: BookCardProps) {
   const t = useTranslations("books");
   const isMobile = useIsMobileViewport();
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const lastIntentAt = useRef(-Infinity);
+  const cancelHover = () => clearTimeout(hoverTimer.current);
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
+  const warmNow = () => {
+    cancelHover();
+    // A single tap can dispatch pointerdown, focus and a synthetic hover.
+    const now = performance.now();
+    if (now - lastIntentAt.current < 1000) return;
+    lastIntentAt.current = now;
+    onOpenIntent?.();
+  };
+  const intentHandlers = {
+    onFocus: warmNow,
+    onPointerDown: warmNow,
+    onMouseEnter: () => {
+      cancelHover();
+      hoverTimer.current = setTimeout(warmNow, 100);
+    },
+    onMouseLeave: cancelHover,
+  };
 
   if (isMobile) {
     return (
@@ -99,6 +125,7 @@ export function BookCard({
             className="min-w-0 flex-1"
             fullWidth={false}
             href={`/books/${encodeURIComponent(book.id)}`}
+            {...intentHandlers}
             size="touch"
           >
             {t("card.viewBook")}
@@ -192,6 +219,7 @@ export function BookCard({
             aria-label={t("card.readBookAria", { title: book.title })}
             className="min-h-11 w-auto flex-1 px-3 py-1.5 text-xs sm:order-last sm:min-h-12 sm:w-full sm:flex-none sm:px-4 sm:py-2 sm:text-button"
             href={`/books/${encodeURIComponent(book.id)}`}
+            {...intentHandlers}
           >
             {t("card.viewBook")}
           </ButtonLink>

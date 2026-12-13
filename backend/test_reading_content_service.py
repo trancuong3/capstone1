@@ -288,13 +288,27 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
         repo.session.return_value = session
         repo.session_page_rows.return_value = rows
 
-        progress = await service.navigate_session_page(
-            session_id,
-            PARENT_ID,
-            ReadingPageNavigationCreate(target_page_id=second_page_id),
+        with self.assertRaises(HTTPException) as stale:
+            await service.navigate_session_page(
+                session_id,
+                PARENT_ID,
+                ReadingPageNavigationCreate(
+                    target_page_id=second_page_id,
+                    expected_current_page_id=second_page_id,
+                ),
+            )
+        self.assertEqual(stale.exception.status_code, 409)
+        repo.save_session_progress.assert_not_awaited()
+
+        advance = ReadingPageNavigationCreate(
+            target_page_id=second_page_id,
+            expected_current_page_id=PAGE_ID,
         )
+        progress = await service.navigate_session_page(session_id, PARENT_ID, advance)
+        retried = await service.navigate_session_page(session_id, PARENT_ID, advance)
 
         self.assertEqual(progress.current_page_id, second_page_id)
+        self.assertEqual(retried, progress)
         self.assertEqual(progress.current_index, 1)
         self.assertEqual(progress.completed_pages, 1)
         self.assertEqual(rows[0].Status, "COMPLETED")
@@ -919,6 +933,63 @@ class ReadingContentServiceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReadingContentRepositoryQueryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reader_limits_heavy_page_content_to_one_session_snapshot(self):
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        db = MagicMock()
+        db.execute = AsyncMock(return_value=MagicMock())
+        db.execute.return_value.first.return_value = None
+        for requested in (PAGE_ID, None):
+            with self.subTest(requested=requested):
+                db.execute.reset_mock()
+                selected = await ReadingContentRepository(db).session_page_with_content(session_id, requested)
+                self.assertIsNone(selected)
+                db.execute.assert_awaited_once()
+                compiled = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+                self.assertIn("LIMIT", str(compiled))
+                self.assertIn("ORDER BY CASE", str(compiled))
+                self.assertIn(1, compiled.params.values())
+                self.assertIn(session_id, compiled.params.values())
+                self.assertIn(requested or "IN_PROGRESS", compiled.params.values())
+
+    async def test_session_reads_verify_parent_book_and_child_without_an_extra_ownership_query(self):
+        session_id = UUID("77777777-7777-4777-8777-777777777777")
+        now = datetime(2026, 10, 21, 7, 0, tzinfo=timezone.utc)
+        session = SimpleNamespace(
+            Id=session_id, ChildId=CHILD_ID, BookId=BOOK_ID, State="IN_PROGRESS",
+            CurrentPageId=PAGE_ID, StartedAt=now, EndedAt=None,
+        )
+        row = SimpleNamespace(
+            PageId=PAGE_ID, PageRevisionId=REVISION_ID, PageNumber=1,
+            PageOrder=0, Status="IN_PROGRESS", StartedAt=now, CompletedAt=None,
+        )
+        # Historical completion summaries use report_session, which also
+        # authorizes archived results without reopening live book access.
+        for method in ("get_session_summary", "get_session_progress", "get_practice_state"):
+            for owned in (True, False, None):
+                with self.subTest(method=method, owned=owned):
+                    repo = ReadingContentRepository(MagicMock())
+                    repo.profile_role = AsyncMock(return_value="parent")
+                    repo.session = AsyncMock(side_effect=AssertionError("redundant session lookup"))
+                    repo.child_belongs_to_parent = AsyncMock(side_effect=AssertionError("redundant lookup"))
+                    repo.session_with_ownership_and_book = AsyncMock(
+                        return_value=None if owned is None else (session, SimpleNamespace(Id=BOOK_ID), owned)
+                    )
+                    repo.session_page_rows = AsyncMock(return_value=[row])
+                    repo.comparison_reports = AsyncMock(return_value=[])
+                    repo.events_for_session = AsyncMock(return_value=[])
+                    read = getattr(ReadingContentService(repo), method)
+                    if owned:
+                        self.assertIsNotNone(await read(session_id, PARENT_ID))
+                    else:
+                        with self.assertRaises(HTTPException) as caught:
+                            await read(session_id, PARENT_ID)
+                        self.assertEqual(caught.exception.status_code, 404)
+                        repo.session_page_rows.assert_not_awaited()
+                        repo.comparison_reports.assert_not_awaited()
+                        repo.events_for_session.assert_not_awaited()
+                    repo.profile_role.assert_awaited_once_with(PARENT_ID)
+                    repo.session_with_ownership_and_book.assert_awaited_once_with(session_id, PARENT_ID)
+
     async def test_event_attempt_query_scopes_every_identity_and_uses_jsonb(self):
         db = MagicMock()
         db.scalar = AsyncMock(return_value=None)

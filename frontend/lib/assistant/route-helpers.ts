@@ -157,8 +157,7 @@ export function hasMobileBottomNavPath(pathname: string): boolean {
   }
   if (
     pathname === "/children/new" ||
-    pathname === "/books" ||
-    pathname.startsWith("/books/")
+    (pathname.startsWith("/books/") && pathname !== "/books/")
   ) {
     return false;
   }

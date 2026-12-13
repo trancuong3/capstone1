@@ -335,6 +335,8 @@ describe("DashboardScreen with real API adapters", () => {
     });
     apiFetchFixture.mockImplementation(async (input) => {
       await refreshGate;
+      if (new URL(String(input)).pathname === "/books/catalog")
+        return Response.json([]);
       return readyResponse(input);
     });
 
@@ -346,6 +348,11 @@ describe("DashboardScreen with real API adapters", () => {
       name: `${childFixture.alias}, lớp ${childFixture.grade}`,
     });
     expect(cachedChildButton).toBeInTheDocument();
+    expect(
+      apiFetchFixture.mock.calls.some(([url]) =>
+        String(url).includes("/books/catalog"),
+      ),
+    ).toBe(false);
 
     await user.click(cachedChildButton);
     expect(
@@ -360,10 +367,15 @@ describe("DashboardScreen with real API adapters", () => {
     await screen.findByRole("button", {
       name: `${secondChild.alias}, lớp ${secondChild.grade}`,
     });
-    expect(apiFetchFixture).toHaveBeenCalledTimes(1);
-    expect(new URL(String(apiFetchFixture.mock.calls[0]?.[0])).pathname).toBe(
+    expect(
+      apiFetchFixture.mock.calls.map(([url]) => {
+        const { pathname, search } = new URL(String(url));
+        return pathname + search;
+      }),
+    ).toEqual([
       "/profiles/dashboard-summary",
-    );
+      "/books/catalog?include_private=true",
+    ]);
   });
 
   it("falls back cleanly to /profiles/me and /profiles/children when /profiles/dashboard-summary returns 404", async () => {

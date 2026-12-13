@@ -1890,7 +1890,7 @@ function ReadingSessionScreen({
   const activeCachePageId = page?.page_id ?? null;
   const activeCachePageRevisionId = page?.page_revision_id ?? null;
   const pageCueController = useRef<AbortController | null>(null);
-  const readingPaused = uiState === "paused";
+  const suspendPageWarmup = uiState === "paused" || uiState === "complete";
 
   useEffect(() => {
     setSpeechCacheContext?.({
@@ -1911,7 +1911,7 @@ function ReadingSessionScreen({
   ]);
 
   useEffect(() => {
-    if (readingPaused || !activeCachePageId || !page?.words?.length) return;
+    if (suspendPageWarmup || !activeCachePageId || !page?.words?.length) return;
     const controller = new AbortController();
     pageCueController.current = controller;
     void preloadReadingVoiceEngines({
@@ -1931,7 +1931,7 @@ function ReadingSessionScreen({
     activeCacheIsPrivate,
     activeCachePageId,
     activeCachePageRevisionId,
-    readingPaused,
+    suspendPageWarmup,
     page?.words,
   ]);
 
@@ -1941,7 +1941,7 @@ function ReadingSessionScreen({
   const speechPlayerState = speechPlayer.state;
   useEffect(() => {
     if (
-      readingPaused ||
+      suspendPageWarmup ||
       typeof prefetchSpeech !== "function" ||
       !page?.words?.length ||
       speechPlayerIsPlaying ||
@@ -1970,7 +1970,7 @@ function ReadingSessionScreen({
     page?.text,
     page?.words,
     prefetchSpeech,
-    readingPaused,
+    suspendPageWarmup,
     voicePreloadState.ttsStatus,
     speechPlayerIsPlaying,
     speechPlayerState,
@@ -1978,7 +1978,7 @@ function ReadingSessionScreen({
 
   useEffect(() => {
     if (
-      readingPaused ||
+      suspendPageWarmup ||
       typeof prefetchPhonics !== "function" ||
       !page?.words?.length ||
       speechPlayerIsPlaying ||
@@ -2036,7 +2036,7 @@ function ReadingSessionScreen({
     page?.page_revision_id,
     page?.words,
     prefetchPhonics,
-    readingPaused,
+    suspendPageWarmup,
     speechPlayerIsPlaying,
     speechPlayerState,
   ]);
@@ -2851,6 +2851,26 @@ function ReadingSessionScreen({
     upcomingRevisionId,
   ]);
 
+  const applyPageTurn = useCallback(
+    (matchedPage: ReadingPageDTO, progress: ReadingSessionPageProgressDTO) => {
+      setPreviewSnapshot(null);
+      setLatestTranscript(null);
+      setComparisonResult(null);
+      pageRef.current = matchedPage;
+      pageProgressRef.current = progress;
+      setPage(matchedPage);
+      setPageProgress(progress);
+      setPageNavigationError(null);
+      // Resume capture only when the child was already reading.
+      if (resumeCaptureAfterPageTurnRef.current) setCountdown(0);
+      resumeCaptureAfterPageTurnRef.current = false;
+      setCurrentWordId(matchedPage.words[0]?.word_id ?? null);
+      setCanonicalState("LISTENING");
+      setUiState("reading");
+    },
+    [],
+  );
+
   useEffect(() => {
     if (
       loadState.status !== "ready" ||
@@ -2897,20 +2917,7 @@ function ReadingSessionScreen({
     };
     void loadNextPage()
       .then(({ page: matchedPage, progress }) => {
-        if (!active) return;
-        setPreviewSnapshot(null);
-        setLatestTranscript(null);
-        setComparisonResult(null);
-        setPage(matchedPage);
-        setPageProgress(progress);
-        setPageNavigationError(null);
-        // Continue an existing reading capture, never start one merely because
-        // an idle page was marked complete. Wait for the new alignment effect.
-        if (resumeCaptureAfterPageTurnRef.current) setCountdown(0);
-        resumeCaptureAfterPageTurnRef.current = false;
-        setCurrentWordId(matchedPage.words[0]?.word_id ?? null);
-        setCanonicalState("LISTENING");
-        setUiState("reading");
+        if (active) applyPageTurn(matchedPage, progress);
       })
       .catch(() => {
         if (!active) return;
@@ -2922,6 +2929,7 @@ function ReadingSessionScreen({
       active = false;
     };
   }, [
+    applyPageTurn,
     loadState,
     page,
     pageProgress,
@@ -3407,17 +3415,30 @@ function ReadingSessionScreen({
             freezeCompletedPageAssessment(activePage);
           }
           try {
+            if (
+              failedPageProgressKeyRef.current === key &&
+              activePage?.page_id === targetPageId
+            ) {
+              // Retry the same navigation in case the previous response was lost after commit.
+              resumeCaptureAfterPageTurnRef.current = true;
+              if (await completeAndTurnPage(activePage, progress)) return true;
+            }
             await persistPageProgress(targetPageId, targetRevisionId);
             return true;
           } catch {
+            resumeCaptureAfterPageTurnRef.current = false;
             return false;
           }
         },
-        turnPage: () => {
+        turnPage: (key) => {
+          const activePage = pageRef.current;
           if (
             !mountedRef.current ||
             retryModeRef.current ||
-            uiStateRef.current !== "reading"
+            uiStateRef.current !== "reading" ||
+            !activePage ||
+            key !==
+              `${sessionId}:${activePage.page_id}:${activePage.page_revision_id}`
           ) {
             return;
           }
@@ -5996,6 +6017,7 @@ function ReadingSessionScreen({
       if (!mountedRef.current) return "";
       if (
         !resolvedText &&
+        !options.confirmedTranscriptOnly &&
         !passageContainsHelpRef.current &&
         !options.forPassageHelp
       ) {
@@ -7099,6 +7121,7 @@ function ReadingSessionScreen({
       }
 
       freezeCompletedPageAssessment(page);
+      if (await completeAndTurnPage(page, pageProgress)) return;
       const offlineCtx = offlineSessionCtxRef.current;
       const progress = offlineCtx
         ? buildOfflineCompletedCurrentPageProgress(pageProgress, page.page_id)
@@ -7130,6 +7153,44 @@ function ReadingSessionScreen({
     } finally {
       if (mountedRef.current) setIsBusy(false);
     }
+  }
+
+  async function completeAndTurnPage(
+    completedPage: ReadingPageDTO,
+    progress: ReadingSessionPageProgressDTO,
+  ): Promise<boolean> {
+    const nextPage = progress.pages[progress.current_index + 1];
+    const pageMatchService = services.pageMatchService;
+    if (
+      !nextPage ||
+      progress.current_page_id !== completedPage.page_id ||
+      offlineSessionCtxRef.current ||
+      !pageMatchService.selectPageWithProgress
+    ) {
+      return false;
+    }
+
+    // Navigating to the adjacent page completes this page in the same server transaction.
+    const key = `${sessionId}:${completedPage.page_id}:${completedPage.page_revision_id}`;
+    const prepared = nextPagePrefetchRef.current;
+    const selected = await pageMatchService.selectPageWithProgress(
+      sessionId,
+      nextPage.page_id,
+      prepared?.sessionId === sessionId ? prepared : undefined,
+      completedPage.page_id,
+    );
+    savedPageProgressKeysRef.current.add(key);
+    if (failedPageProgressKeyRef.current === key) {
+      failedPageProgressKeyRef.current = null;
+    }
+    if (
+      mountedRef.current &&
+      pageRef.current?.page_id === completedPage.page_id
+    ) {
+      setIsMicRecording(false);
+      applyPageTurn(selected.page, selected.progress);
+    }
+    return true;
   }
 
   function persistPageProgress(
@@ -7281,6 +7342,8 @@ function ReadingSessionScreen({
       await stopListeningAndTranscribe({
         finishAlignment: false,
         preserveAlignment: true,
+        // Leave the recording fallback available when no browser final was
+        // collected (for example, after an assisted or parent turn).
         confirmedTranscriptOnly: Boolean(
           browserTranscriptCollectorRef.current.getTranscript().trim(),
         ),
@@ -7292,6 +7355,11 @@ function ReadingSessionScreen({
       if (engine) applyRealtimeSnapshot(finishPassageAlignment(engine));
 
       freezeCompletedPageAssessment(completedPage);
+      if (await completeAndTurnPage(completedPage, progress)) {
+        completionSucceeded = true;
+        resolveCompletion(true);
+        return;
+      }
       const nextProgress = await persistPageProgress(
         completedPageId,
         completedRevisionId,
@@ -7309,6 +7377,7 @@ function ReadingSessionScreen({
         await handleLastPageAutoComplete();
       }
     } catch {
+      failedPageProgressKeyRef.current = completionKey;
       resumeCaptureAfterPageTurnRef.current = false;
       if (mountedRef.current) {
         setIsMicRecording(false);

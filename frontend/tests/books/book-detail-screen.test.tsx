@@ -16,13 +16,20 @@ import {
   TEST_CHILD_ID,
 } from "@/test/fixtures/report-data-fixture";
 
-const { pushMock, replaceMock, searchParamsMock } = vi.hoisted(() => ({
-  pushMock: vi.fn(),
-  replaceMock: vi.fn(),
-  searchParamsMock: vi.fn(() => new URLSearchParams()),
-}));
+const { pushMock, prefetchMock, replaceMock, searchParamsMock } = vi.hoisted(
+  () => ({
+    pushMock: vi.fn(),
+    prefetchMock: vi.fn(),
+    replaceMock: vi.fn(),
+    searchParamsMock: vi.fn(() => new URLSearchParams()),
+  }),
+);
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: pushMock, replace: replaceMock }),
+  useRouter: () => ({
+    push: pushMock,
+    prefetch: prefetchMock,
+    replace: replaceMock,
+  }),
   useSearchParams: () => searchParamsMock(),
 }));
 vi.mock("@/lib/supabase/client", () => ({
@@ -72,6 +79,7 @@ function renderDetail() {
 }
 beforeEach(() => {
   pushMock.mockReset();
+  prefetchMock.mockReset();
   replaceMock.mockReset();
   searchParamsMock.mockReset().mockReturnValue(new URLSearchParams());
 });
@@ -114,6 +122,80 @@ describe("BookDetailScreen with real API adapters", () => {
     expect(dialog.getByRole("alert")).toHaveTextContent("menu trình duyệt");
   });
 
+  it("honors both ends of the range returned from microphone preparation", async () => {
+    searchParamsMock.mockReturnValue(
+      new URLSearchParams({
+        pageId: pagePreviewFixture.page_id,
+        endPageId: pagePreviewFixture.page_id,
+      }),
+    );
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    renderDetail();
+    expect(await screen.findByLabelText("Trang kết thúc")).toHaveValue(
+      pagePreviewFixture.page_id,
+    );
+    expect(screen.getByText(/Phạm vi đọc: Trang 1–1/)).toBeInTheDocument();
+    expect(prefetchMock).toHaveBeenLastCalledWith(
+      `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${pagePreviewFixture.page_id}&endPageId=${pagePreviewFixture.page_id}`,
+    );
+  });
+
+  it.each(["missing", pagePreviewFixture.page_id])(
+    "requires a new selection if the returned end page %s is missing or precedes the start",
+    async (endPageId) => {
+      searchParamsMock.mockReturnValue(
+        new URLSearchParams({ pageId: secondPage.page_id, endPageId }),
+      );
+      apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+      const user = userEvent.setup();
+      renderDetail();
+      const end = await screen.findByLabelText("Trang kết thúc");
+      expect(end).toHaveValue("");
+      expect(
+        screen.getByRole("button", { name: "Chuẩn bị đọc" }),
+      ).toBeDisabled();
+      expect(prefetchMock).not.toHaveBeenCalled();
+      await user.selectOptions(end, secondPage.page_id);
+      expect(
+        screen.getByRole("button", { name: "Chuẩn bị đọc" }),
+      ).toBeEnabled();
+    },
+  );
+
+  it("shows the verified title while previews are pending without enabling an unverified range", async () => {
+    let releasePreview!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      releasePreview = resolve;
+    });
+    searchParamsMock.mockReturnValue(
+      new URLSearchParams({
+        pageId: secondPage.page_id,
+        confidence: "0.91",
+      }),
+    );
+    apiFetchFixture.mockImplementation(async (input) => {
+      if (new URL(String(input)).pathname.endsWith("/preview")) await delayed;
+      return readyResponse(input);
+    });
+    renderDetail();
+    expect(
+      await screen.findByRole("heading", { name: bookFixture.title }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Trang vừa quét không nằm/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Chuẩn bị đọc" })).toBeDisabled();
+    expect(prefetchMock).not.toHaveBeenCalled();
+    releasePreview();
+    expect(
+      await screen.findByRole("button", { name: "Chọn trang 2" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(prefetchMock).toHaveBeenCalledWith(
+      `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${secondPage.page_id}&endPageId=${secondPage.page_id}&confidence=0.91`,
+    );
+    expect(pushMock).not.toHaveBeenCalled();
+  });
+
   it("preserves page selection and opens shared preparation without creating a session", async () => {
     apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
     const user = userEvent.setup();
@@ -132,6 +214,9 @@ describe("BookDetailScreen with real API adapters", () => {
       secondPage.page_id,
     );
     expect(screen.getByText(/Phạm vi đọc: Trang 2–2/)).toBeInTheDocument();
+    expect(prefetchMock).toHaveBeenLastCalledWith(
+      `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${secondPage.page_id}&endPageId=${secondPage.page_id}`,
+    );
 
     await user.click(screen.getByRole("button", { name: "Chuẩn bị đọc" }));
     expect(pushMock).toHaveBeenCalledWith(
@@ -194,6 +279,7 @@ describe("BookDetailScreen with real API adapters", () => {
       screen.getByRole("button", { name: "Chọn trang 1" }),
     ).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByRole("button", { name: "Chuẩn bị đọc" })).toBeDisabled();
+    expect(prefetchMock).not.toHaveBeenCalled();
     expect(pushMock).not.toHaveBeenCalled();
   });
 

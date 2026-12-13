@@ -31,6 +31,7 @@ import { useBookService } from "@/hooks/use-book-service";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
+import { canPrefetchReadingData } from "@/lib/reading/reading-prefetch";
 import { preloadReadingVoiceEngines } from "@/lib/reading/voice-preloader";
 import type { BookDetailDTO, BookPagePreviewDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
@@ -42,6 +43,7 @@ type DetailState =
       book: BookDetailDTO;
       child: ChildProfileDTO;
       pages: BookPagePreviewDTO[];
+      previewLoading: boolean;
       previewUnavailable: boolean;
     }
   | { status: "not-found" }
@@ -69,6 +71,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const targetPageId = searchParams.get("pageId");
+  const targetEndPageId = searchParams.get("endPageId");
   const confidenceParam = searchParams.get("confidence");
   const targetConfidenceValue =
     confidenceParam === null ? Number.NaN : Number(confidenceParam);
@@ -116,6 +119,17 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           .catch((error: unknown) => ({ ok: false as const, error }));
 
         const book = await bookPromise;
+        if (!isActive) return;
+        // Preview signing may take longer than metadata. Show the book now,
+        // keeping reading disabled until the server confirms the page range.
+        setState({
+          status: "ready",
+          book,
+          child: selectedChild,
+          pages: [],
+          previewLoading: true,
+          previewUnavailable: false,
+        });
 
         let pages: BookPagePreviewDTO[] = [];
         let previewUnavailable = false;
@@ -140,6 +154,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             book,
             child: selectedChild,
             pages,
+            previewLoading: false,
             previewUnavailable,
           });
           // Nếu có targetPageId truyền từ dashboard sang thì ưu tiên chọn trang đó
@@ -163,8 +178,14 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           } else {
             setThumbnailPage(1);
           }
+          const endPage = targetEndPageId
+            ? pages.find((candidate) => candidate.page_id === targetEndPageId)
+            : pages.at(-1);
+          // Never silently expand a saved range if a page has since been withdrawn.
           setSelectedEndPageId(
-            pages[pages.length - 1]?.page_id ?? startPage?.page_id ?? null,
+            startPage && endPage && endPage.page_number >= startPage.page_number
+              ? endPage.page_id
+              : null,
           );
         }
       } catch (error) {
@@ -197,10 +218,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     currentUserId,
     requestKey,
     targetPageId,
+    targetEndPageId,
   ]);
 
   useEffect(() => {
-    if (state.status !== "ready") return;
+    if (state.status !== "ready" || state.previewLoading) return;
     const initialPage = selectedPage ?? state.pages[0] ?? null;
     void preloadReadingVoiceEngines({
       bookId: state.book.id,
@@ -232,18 +254,69 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     }
   }, [state, targetPageId]);
 
-  // Dùng hồ sơ bé và phạm vi trang đang chọn để điều hướng sang phiên đọc của cuốn này.
+  const pages = state.status === "ready" ? state.pages : [];
+  const selectedEndPage =
+    pages.find((candidate) => candidate.page_id === selectedEndPageId) ?? null;
+  const selectedRangePages =
+    selectedPage && selectedEndPage
+      ? pages.filter(
+          (candidate) =>
+            candidate.page_number >= selectedPage.page_number &&
+            candidate.page_number <= selectedEndPage.page_number,
+        )
+      : [];
+  const selectedRangeHasGap =
+    Boolean(selectedPage && targetEndPageId && !selectedEndPage) ||
+    selectedRangePages.some(
+      (candidate, index) =>
+        candidate.page_number !==
+        (index === 0
+          ? selectedPage?.page_number
+          : (selectedRangePages[index - 1]?.page_number ?? 0) + 1),
+    ) ||
+    Boolean(
+      selectedPage &&
+      selectedEndPage &&
+      (selectedRangePages[0]?.page_number !== selectedPage.page_number ||
+        selectedRangePages[selectedRangePages.length - 1]?.page_number !==
+          selectedEndPage.page_number),
+    );
+  const preparationParams =
+    state.status === "ready" &&
+    !state.previewLoading &&
+    state.book.id === bookId &&
+    childState.status === "ready" &&
+    state.child.id === childState.child.id &&
+    selectedPage &&
+    selectedEndPage &&
+    !selectedRangeHasGap
+      ? new URLSearchParams({
+          bookId: state.book.id,
+          pageId: selectedPage.page_id,
+          endPageId: selectedEndPage.page_id,
+        })
+      : null;
+  if (targetConfidence !== null && selectedPage?.page_id === targetPageId) {
+    preparationParams?.set("confidence", String(targetConfidence));
+  }
+  const preparationHref = preparationParams
+    ? `/reading-preparation?${preparationParams.toString()}`
+    : null;
+
+  useEffect(() => {
+    if (preparationHref && canPrefetchReadingData()) {
+      router.prefetch?.(preparationHref);
+    }
+  }, [preparationHref, router]);
+
   function handleStartReading() {
     if (
       state.status !== "ready" ||
-      !state.child ||
+      !preparationHref ||
       !selectedPage ||
-      !selectedEndPageId ||
-      selectedRangeHasGap ||
       startState === "starting"
-    ) {
+    )
       return;
-    }
 
     setStartState("starting");
     // Immediately start preloading STT (WASM/Android) & TTS voices on click so
@@ -254,15 +327,21 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       pageRevisionId: selectedPage.current_verified_revision_id,
       isPrivateBook: state.book.visibility_scope === "PARENT_PRIVATE",
     });
-    const params = new URLSearchParams({
-      bookId: state.book.id,
-      pageId: selectedPage.page_id,
-      endPageId: selectedEndPageId,
-    });
-    if (targetConfidence !== null) {
-      params.set("confidence", String(targetConfidence));
+    // Keep the current history entry in sync for the browser's Back button,
+    // without adding an extra step or storing any profile or media data.
+    if (
+      selectedEndPage &&
+      (selectedPage.page_id !== (targetPageId ?? pages[0]?.page_id) ||
+        selectedEndPage.page_id !== (targetEndPageId ?? pages.at(-1)?.page_id))
+    ) {
+      const url = new URL(window.location.href);
+      url.searchParams.set("pageId", selectedPage.page_id);
+      url.searchParams.set("endPageId", selectedEndPage.page_id);
+      if (selectedPage.page_id !== targetPageId)
+        url.searchParams.delete("confidence");
+      window.history.replaceState(null, "", url);
     }
-    router.push(`/reading-preparation?${params.toString()}`);
+    router.push(preparationHref);
   }
 
   const booksHref = "/books";
@@ -386,7 +465,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     );
   }
 
-  const { book, child, pages, previewUnavailable } = state;
+  const { book, child, previewLoading, previewUnavailable } = state;
   // Keep the reader in the book bundle so opening a downloaded pack does
   // not need a network navigation or a cached copy of authenticated HTML.
   if (
@@ -416,31 +495,13 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       </div>
     );
   }
-  const selectedEndPage =
-    pages.find((candidate) => candidate.page_id === selectedEndPageId) ?? null;
-  const selectedRangePages =
-    selectedPage && selectedEndPage
-      ? pages.filter(
-          (candidate) =>
-            candidate.page_number >= selectedPage.page_number &&
-            candidate.page_number <= selectedEndPage.page_number,
-        )
-      : [];
-  const selectedRangeHasGap =
-    selectedRangePages.some(
-      (candidate, index) =>
-        candidate.page_number !==
-        (index === 0
-          ? selectedPage?.page_number
-          : (selectedRangePages[index - 1]?.page_number ?? 0) + 1),
-    ) ||
-    Boolean(
-      selectedPage &&
-      selectedEndPage &&
-      (selectedRangePages[0]?.page_number !== selectedPage.page_number ||
-        selectedRangePages[selectedRangePages.length - 1]?.page_number !==
-          selectedEndPage.page_number),
-    );
+  const previewSkeleton = previewLoading ? (
+    <div aria-busy="true" role="status" className="flex gap-3">
+      <span className="sr-only">{t("detail.loadingText")}</span>
+      <Skeleton className="h-28 w-20 rounded-card" />
+      <Skeleton className="h-28 w-20 rounded-card" />
+    </div>
+  ) : null;
 
   const bookSummary =
     book.title === "Chú Mèo Nhỏ"
@@ -534,7 +595,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           </p>
         </div>
 
-        {targetPageId && !selectedPage ? (
+        {!previewLoading && targetPageId && !selectedPage ? (
           <StatusMessage
             title={t("detail.matchedPageMissingTitle")}
             tone="warning"
@@ -594,6 +655,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                 }}
                 value={selectedEndPageId ?? ""}
               >
+                {!selectedEndPageId && (
+                  <option value="" disabled>
+                    {t("detail.noPageSelected")}
+                  </option>
+                )}
                 {pages
                   .filter((candidate) =>
                     selectedPage
@@ -619,6 +685,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
         </div>
 
         <div className="flex flex-col gap-3">
+          {previewSkeleton}
           {previewUnavailable ? (
             <div className="flex flex-col gap-2.5">
               <StatusMessage
@@ -739,13 +806,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           <Button
             id="start-reading-button"
             className="min-h-12 w-full"
-            disabled={
-              !selectedPage ||
-              !selectedEndPageId ||
-              !child ||
-              selectedRangeHasGap ||
-              pages.length === 0
-            }
+            disabled={!preparationHref}
             isLoading={startState === "starting"}
             onClick={handleStartReading}
           >
@@ -890,13 +951,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             <Button
               id="start-reading-button"
               className="min-h-12 w-full sm:min-h-16 sm:w-[360px]"
-              disabled={
-                !selectedPage ||
-                !selectedEndPageId ||
-                !child ||
-                selectedRangeHasGap ||
-                pages.length === 0
-              }
+              disabled={!preparationHref}
               isLoading={startState === "starting"}
               onClick={handleStartReading}
             >
@@ -922,7 +977,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             child={child}
           />
 
-          {targetPageId && !selectedPage ? (
+          {!previewLoading && targetPageId && !selectedPage ? (
             <StatusMessage
               title={t("detail.matchedPageMissingTitle")}
               tone="warning"
@@ -981,6 +1036,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                 }}
                 value={selectedEndPageId ?? ""}
               >
+                {!selectedEndPageId && (
+                  <option value="" disabled>
+                    {t("detail.noPageSelected")}
+                  </option>
+                )}
                 {pages
                   .filter((candidate) =>
                     selectedPage
@@ -1018,6 +1078,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           ) : null}
 
           <div className="order-3">
+            {previewSkeleton}
             {previewUnavailable ? (
               <div className="mb-4 flex flex-col gap-3">
                 <StatusMessage

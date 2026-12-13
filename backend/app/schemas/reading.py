@@ -195,6 +195,7 @@ class SessionSummaryRead(BaseModel):
 
 class ReadingPageNavigationCreate(BaseModel):
     target_page_id: UUID
+    expected_current_page_id: UUID | None = None
 
 
 class ReadingSessionPageProgressItem(BaseModel):

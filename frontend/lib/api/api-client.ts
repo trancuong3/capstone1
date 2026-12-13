@@ -13,6 +13,7 @@ import {
   invalidateApiReadCacheByPrefix,
   invalidateReadingDataCache,
   runCoalescedApiGet,
+  setCachedApiRead,
 } from "@/lib/api/read-cache";
 import {
   COLD_START_RETRY_DELAY_MS,
@@ -685,7 +686,7 @@ function invalidateReadCacheForMutationPath(path: string): void {
 }
 
 /** Only public DTOs validated by the supplied schema can reach a component. */
-export interface RequestApiOptions {
+export interface RequestApiOptions<T = unknown> {
   readonly method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   readonly body?: unknown;
   readonly bypassCache?: boolean;
@@ -694,6 +695,12 @@ export interface RequestApiOptions {
   readonly maxRetries?: number;
   readonly retryDelayMs?: number;
   readonly retryOnColdStart?: boolean;
+  /** A POST may already contain the validated GET representation of the new resource. */
+  readonly createdResource?: (response: T) => {
+    readonly id: string;
+    readonly value: unknown;
+    readonly ttlMs: number;
+  } | null;
 }
 
 /**
@@ -704,7 +711,7 @@ export async function requestApi<T>(
   path: string,
   schema: ZodType<T>,
   signal?: AbortSignal,
-  requestOptions: RequestApiOptions = {},
+  requestOptions: RequestApiOptions<T> = {},
 ): Promise<T> {
   if (!path.startsWith("/") || path.startsWith("//")) {
     throw failure(0);
@@ -1015,12 +1022,32 @@ export async function requestApi<T>(
   };
 
   if (method !== "GET") {
+    const locale = getActiveLocale();
     invalidateReadCacheForMutationPath(path);
+    let result: T;
     try {
-      return await executeFetch(signal);
+      result = await executeFetch(signal);
     } finally {
       invalidateReadCacheForMutationPath(path);
     }
+    if (
+      method === "POST" &&
+      requestOptions.createdResource &&
+      requestGeneration === getApiActorGeneration()
+    ) {
+      const resource = requestOptions.createdResource(result);
+      if (resource) {
+        setCachedApiRead(
+          `${path}/${encodeURIComponent(resource.id)}`,
+          token,
+          resource.value,
+          resource.ttlMs,
+          Date.now(),
+          locale,
+        );
+      }
+    }
+    return result;
   }
 
   return runCoalescedApiGet(path, token, signal, executeFetch, {

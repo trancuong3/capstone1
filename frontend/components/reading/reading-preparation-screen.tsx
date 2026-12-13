@@ -26,6 +26,7 @@ import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
+import { canPrefetchReadingData } from "@/lib/reading/reading-prefetch";
 import { subscribeSpeechPreferences } from "@/lib/reading/speech-preferences";
 import {
   getVoicePreloadState,
@@ -139,7 +140,9 @@ export function ReadingPreparationScreen({
   const verificationRequestIdRef = useRef(0);
   const contextKeyRef = useRef("");
   const permissionStateRef = useRef<MicrophonePermissionUiState>("checking");
+  const permissionGenerationRef = useRef(0);
   const startInFlightRef = useRef(false);
+  const startGenerationRef = useRef(0);
   const permissionCleanupRef = useRef<(() => void) | null>(null);
   const contextKey = `${selectedChildId ?? ""}|${bookId ?? ""}|${pageId ?? ""}|${endPageId ?? ""}`;
   const [requestKey, setRequestKey] = useState(0);
@@ -178,6 +181,10 @@ export function ReadingPreparationScreen({
     contextKeyRef.current = contextKey;
     verificationRequestIdRef.current += 1;
     verificationInFlightRef.current = false;
+    startGenerationRef.current += 1;
+    startInFlightRef.current = false;
+    setIsStarting(false);
+    setIsVerifying(false);
     setMicrophoneVerified(false);
     setPermissionMessage(null);
     setStartError(null);
@@ -309,6 +316,13 @@ export function ReadingPreparationScreen({
       .watchMicrophonePermissionState((nextState) => {
         if (!active || !mountedRef.current) return;
         const previousState = permissionStateRef.current;
+        if (
+          nextState !== "granted" &&
+          (previousState === "granted" || nextState === "denied")
+        ) {
+          // A later grant cannot authorize a request started before revocation.
+          permissionGenerationRef.current += 1;
+        }
         permissionStateRef.current = nextState;
         setPermissionState(nextState);
         if (nextState === "granted") {
@@ -340,7 +354,26 @@ export function ReadingPreparationScreen({
       permissionCleanupRef.current?.();
       permissionCleanupRef.current = null;
     };
-  }, [childState.status, selectedChildKey, devicePermissionService, t]);
+  }, [
+    childState.status,
+    selectedChildKey,
+    contextKey,
+    devicePermissionService,
+    t,
+  ]);
+
+  // Overlap the profile check with the microphone step. The click still
+  // checks the selected child and joins the scoped GET or starts a fresh one.
+  useEffect(() => {
+    if (
+      !selectedChildKey ||
+      state.status !== "ready" ||
+      !state.data.rangeValid ||
+      !canPrefetchReadingData()
+    )
+      return;
+    void childService.get(selectedChildKey).catch(() => undefined);
+  }, [childService, selectedChildKey, state]);
 
   const handleVerifyMicrophone = useCallback(async () => {
     if (verificationInFlightRef.current || childState.status !== "ready")
@@ -408,17 +441,24 @@ export function ReadingPreparationScreen({
       return;
     }
     startInFlightRef.current = true;
+    const generation = ++startGenerationRef.current;
+    const permissionGeneration = permissionGenerationRef.current;
+    const isCurrent = () =>
+      mountedRef.current &&
+      generation === startGenerationRef.current &&
+      permissionGeneration === permissionGenerationRef.current &&
+      contextKeyRef.current === contextKey &&
+      selectedChildIdRef.current === childState.child.id &&
+      permissionStateRef.current !== "denied";
+    let navigating = false;
     setIsStarting(true);
     setStartError(null);
     try {
       const currentChild = await childService.get(childState.child.id);
+      if (!isCurrent()) return;
       if (currentChild.id !== childState.child.id) {
         clearSelectedChild();
         router.replace("/dashboard?focus=child-selection&reason=invalid");
-        return;
-      }
-      if (selectedChildIdRef.current !== childState.child.id) {
-        router.replace("/dashboard?focus=child-selection&reason=change");
         return;
       }
       hydrateTeacherVoiceFromChildProfile(currentChild);
@@ -431,22 +471,52 @@ export function ReadingPreparationScreen({
           state.data.startPage.current_verified_revision_id,
         end_page_id: state.data.endPage.page_id,
       });
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
+      // Authorize the session while Next loads the reader. No page contents
+      // are read until the reader has a valid session response.
+      const sessionId = session.session_id;
+      void readingService
+        .get(sessionId)
+        .then((summary) => {
+          if (
+            !isCurrent() ||
+            !canPrefetchReadingData() ||
+            summary.id !== sessionId ||
+            summary.child_id !== currentChild.id ||
+            summary.book_id !== state.data.book.id ||
+            summary.state !== "PAGE_READY"
+          )
+            return;
+          // On a slow route transition, let the reader join these in-flight
+          // requests. A faster transition already runs them in the reader.
+          return Promise.allSettled([
+            readingService.getCurrentPage(sessionId),
+            readingService.getPageProgress(sessionId),
+            readingService.getPracticeState?.(sessionId),
+          ]);
+        })
+        .catch(() => undefined);
       router.push(
         `/reading/${encodeURIComponent(session.session_id)}?state=ready&pageId=${encodeURIComponent(state.data.startPage.page_id)}`,
       );
+      navigating = true;
     } catch {
-      if (mountedRef.current) {
+      if (isCurrent()) {
         setStartError(t("preparation.createSessionFailed"));
       }
     } finally {
-      startInFlightRef.current = false;
-      if (mountedRef.current) setIsStarting(false);
+      // push() returns before the new route mounts. Unlocking here on success
+      // lets another tap create a second session on slow connections.
+      if (!navigating && generation === startGenerationRef.current) {
+        startInFlightRef.current = false;
+        if (mountedRef.current) setIsStarting(false);
+      }
     }
   }, [
     childService,
     childState,
     clearSelectedChild,
+    contextKey,
     isVerifying,
     microphoneVerified,
     readingService,
@@ -549,7 +619,13 @@ export function ReadingPreparationScreen({
   }
 
   const data = state.data;
-  const detailHref = `/books/${encodeURIComponent(data.book.id)}${pageId ? `?pageId=${encodeURIComponent(pageId)}` : ""}`;
+  const detailParams = new URLSearchParams();
+  if (pageId) detailParams.set("pageId", pageId);
+  if (endPageId) detailParams.set("endPageId", endPageId);
+  if (pageId && data.confidence !== null) {
+    detailParams.set("confidence", String(data.confidence));
+  }
+  const detailHref = `/books/${encodeURIComponent(data.book.id)}${detailParams.size ? `?${detailParams.toString()}` : ""}`;
   const statusText = microphoneVerified
     ? t("preparation.micReady")
     : permissionState === "granted"

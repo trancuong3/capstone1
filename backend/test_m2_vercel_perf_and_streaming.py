@@ -1498,8 +1498,7 @@ class TestM2RollbackOrmExpiryAndPolish(unittest.IsolatedAsyncioTestCase):
                     ]
                 )
             )
-            cat_repo.get = AsyncMock(return_value=get_book)  # type: ignore[method-assign]
-            cat_repo.is_eligible = AsyncMock(return_value=True)  # type: ignore[method-assign]
+            cat_repo.get_with_readability = AsyncMock(return_value=(get_book, True))  # type: ignore[method-assign]
             with (
                 patch("app.services.book_service.is_local_storage_enabled", return_value=False),
                 patch(

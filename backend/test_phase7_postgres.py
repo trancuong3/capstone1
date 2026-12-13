@@ -36,6 +36,7 @@ from app.models import (
 )
 from app.models.reading_comparison_report import ReadingComparisonReport
 from app.repositories.reading_content_repository import ReadingContentRepository
+from app.repositories.book_repository import CatalogRepository
 from app.repositories.book_content_quality_repository import BookContentQualityRepository
 from app.services.book_content_quality_service import BookContentQualityService
 from app.policies.book_approval import BOOK_APPROVAL_POLICY_VERSION
@@ -277,13 +278,51 @@ class Phase7PostgresTests(unittest.IsolatedAsyncioTestCase):
         async def navigate():
             async with self.sessions() as db:
                 return await ReadingContentService(ReadingContentRepository(db)).navigate_session_page(
-                    self.session_id, self.actor, ReadingPageNavigationCreate(target_page_id=self.pages[1]))
+                    self.session_id, self.actor, ReadingPageNavigationCreate(
+                        target_page_id=self.pages[1], expected_current_page_id=self.pages[0]
+                    ))
         results = await asyncio.gather(*(navigate() for _ in range(10)))
         self.assertTrue(all(result.current_page_id == self.pages[1] and result.completed_pages == 1 for result in results))
         async with self.sessions() as db:
             rows = list((await db.scalars(select(ReadingSessionPage).where(ReadingSessionPage.SessionId == self.session_id))).all())
             self.assertEqual(len(rows), 2)
             self.assertEqual(sum(row.Status == "COMPLETED" for row in rows), 1)
+
+    async def test_reader_selects_one_snapshot_and_preserves_range_and_ownership_checks(self):
+        async with self.sessions() as db:
+            repo = ReadingContentRepository(db)
+            service = ReadingContentService(repo)
+            book, readable = await CatalogRepository(db).get_with_readability(self.book, self.actor)
+            self.assertEqual(book.Id, self.book)
+            self.assertTrue(readable)
+            self.assertEqual((await service.get_session_summary(self.session_id, self.actor)).id, self.session_id)
+            self.assertEqual((await service.get_session_progress(self.session_id, self.actor)).total_pages, 2)
+            for read in (service.get_session_summary, service.get_session_progress, service.get_completion_summary):
+                with self.assertRaises(HTTPException) as denied:
+                    await read(self.session_id, self.foreign_actor)
+                self.assertEqual(denied.exception.status_code, 404)
+            with self.assertRaises(HTTPException) as outside:
+                await service.get_page_for_comparison(uuid4(), self.session_id, self.actor)
+            self.assertEqual(outside.exception.status_code, 404)
+            with self.assertRaises(HTTPException) as stale:
+                await service.get_page_for_comparison(self.pages[1], self.session_id, self.actor, self.revisions[0])
+            self.assertEqual(stale.exception.status_code, 409)
+            second = await service.get_page_for_comparison(
+                self.pages[1], self.session_id, self.actor, self.revisions[1]
+            )
+            self.assertEqual(second.page_id, self.pages[1])
+            first = await service.get_session_page_for_comparison(self.session_id, self.actor)
+            self.assertEqual(first.page_id, self.pages[0])
+            await service.navigate_session_page(
+                self.session_id, self.actor, ReadingPageNavigationCreate(
+                    target_page_id=self.pages[1], expected_current_page_id=self.pages[0]
+                )
+            )
+            current = await service.get_session_page_for_comparison(self.session_id, self.actor)
+            self.assertEqual(current.page_id, self.pages[1])
+            no_selection = await repo.session_page_with_content(self.session_id, None)
+            self.assertEqual(no_selection[0].PageId, self.pages[1])
+            self.assertIsNone(await repo.session_page_with_content(uuid4(), None))
 
     async def test_real_api_database_load_at_one_five_ten_twenty_sessions(self):
         app = FastAPI()

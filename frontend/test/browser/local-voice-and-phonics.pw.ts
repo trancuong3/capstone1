@@ -4,6 +4,7 @@ import {
   ids,
   installApiFixture,
   readyVoiceStatus,
+  PLAYWRIGHT_ORIGIN,
 } from "./real-data-fixture";
 
 function fixtureWav(seconds: number, withSignal = false): string {
@@ -40,7 +41,7 @@ async function installVoiceAndPhonicsFixture(
   await installApiFixture(page);
 
   const corsHeaders = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers":
       "authorization,content-type,accept,x-voice-policy-mode,x-allow-google-stt-fallback,x-allow-google-tts-fallback,x-voice-region,x-voice-session-id,x-voice-page-id,x-voice-turn-id",
     "access-control-allow-methods": "GET,POST,PUT,OPTIONS",

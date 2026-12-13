@@ -5,6 +5,7 @@ import {
   ids,
   installApiFixture,
   setRole,
+  PLAYWRIGHT_ORIGIN,
 } from "./real-data-fixture";
 import { installReadingExperience } from "./reading-experience-fixture";
 import { previewDetail, songDetail, songId } from "../karaoke-fixtures";
@@ -83,6 +84,96 @@ async function selectChildAndOpenBooks(page: Page) {
   await page.getByRole("button", { name: "Chọn sách" }).click();
   await expect(page).toHaveURL(/\/books$/);
 }
+
+test("Book range survives browser Back and the link from microphone preparation", async ({
+  page,
+}) => {
+  await installApiFixture(page);
+  const pages = [1, 2, 3].map((n) => ({
+    page_id: `55555555-5555-4555-8555-55555555555${n}`,
+    page_number: n,
+    lifecycle_status: "ACTIVE",
+    current_verified_revision_id: `66666666-6666-4666-8666-66666666666${n}`,
+    preview_url: "http://127.0.0.1:8000/test-page.svg",
+  }));
+  await page.route(
+    `http://127.0.0.1:8000/books/catalog/${ids.book}/preview`,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        headers: { "access-control-allow-origin": PLAYWRIGHT_ORIGIN },
+        json: pages,
+      });
+    },
+  );
+  await selectChildAndOpenBooks(page);
+  await page.getByRole("link", { name: `Đọc sách ${book.title}` }).click();
+  const end = page.getByLabel("Trang kết thúc", { exact: true });
+  await expect(end).toHaveValue(pages[2].page_id);
+  await end.selectOption(pages[1].page_id);
+  const prepare = page.getByRole("button", { name: "Chuẩn bị đọc" });
+  await prepare.click();
+  const back = page.getByRole("link", { name: "Quay lại chi tiết sách" });
+  await expect(back).toBeVisible();
+  await expect(page.getByText("Đọc trang 1–2", { exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(end).toHaveValue(pages[1].page_id);
+  await expect(prepare).toBeEnabled();
+  await page.getByRole("button", { name: "Chọn trang 2" }).click();
+  await prepare.click();
+  await expect(back).toBeVisible();
+  await back.click();
+  await expect(
+    page.getByRole("button", { name: "Chọn trang 2" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(end).toHaveValue(pages[1].page_id);
+});
+
+test("Mobile library menu and reading actions are clear of the assistant", async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== "mobile",
+    "Touch targets on small screens",
+  );
+  const api = await installApiFixture(page);
+  api.previewStatus = 200;
+  await selectChildAndOpenBooks(page);
+  const assistant = page.getByTestId("viread-assistant-launcher-wrap");
+  const navigation = page.getByTestId("mobile-bottom-nav");
+  const more = navigation.getByRole("button", { name: "Thêm", exact: true });
+  await expect(assistant).toBeVisible();
+  await expect(more).toBeVisible();
+  const clearOfAssistant = async (control: typeof assistant) => {
+    await expect
+      .poll(async () => {
+        const [a, b] = await Promise.all([
+          assistant.boundingBox(),
+          control.boundingBox(),
+        ]);
+        return Boolean(a && b && a.y + a.height <= b.y);
+      })
+      .toBe(true);
+  };
+  for (const width of [320, 390, 607]) {
+    await page.setViewportSize({ width, height: 844 });
+    await clearOfAssistant(navigation);
+    await more.tap();
+    const dialog = page.getByRole("dialog", { name: "Tính năng khác" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Đóng", exact: true }).tap();
+    await expect(dialog).toBeHidden();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("link", { name: `Đọc sách ${book.title}` }).tap();
+  const prepare = page.getByRole("button", { name: "Chuẩn bị đọc" });
+  await expect(prepare).toBeEnabled();
+  await clearOfAssistant(prepare);
+  await prepare.tap();
+  const start = page.getByRole("button", { name: "Bắt đầu đọc", exact: true });
+  await expect(start).toBeDisabled();
+  await clearOfAssistant(start);
+});
 
 test("Parent dashboard → catalog → real book metadata with unavailable preview", async ({
   page,
@@ -787,7 +878,7 @@ for (const routeGroup of ["parent", "admin"] as const) {
         const url = new URL(request.url());
         const pathname = url.pathname;
         const headers = {
-          "access-control-allow-origin": "http://127.0.0.1:3106",
+          "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
           "access-control-allow-headers": "authorization,content-type,accept",
           "access-control-allow-methods": "GET,OPTIONS",
         };
@@ -840,7 +931,7 @@ for (const routeGroup of ["parent", "admin"] as const) {
         const url = new URL(request.url());
         const pathname = url.pathname;
         const headers = {
-          "access-control-allow-origin": "http://127.0.0.1:3106",
+          "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
           "access-control-allow-headers": "authorization,content-type,accept",
           "access-control-allow-methods": "GET,OPTIONS",
         };

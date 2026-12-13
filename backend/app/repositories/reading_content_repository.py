@@ -533,10 +533,27 @@ class ReadingContentRepository:
             return None
         return row[0], row[1], bool(row[2])
 
-    async def session_pages_with_content(
-        self, session_id: UUID
-    ) -> list[tuple[ReadingSessionPage, BookPage | None, PageRevision | None]]:
-        """Fetch session page snapshots together with their BookPage and PageRevision."""
+    async def session_page_with_content(
+        self, session_id: UUID, page_id: UUID | None
+    ) -> tuple[ReadingSessionPage, BookPage | None, PageRevision | None] | None:
+        """Join only one snapshot to the page and its potentially large revision.
+
+        If the requested page is absent, return the first snapshot so callers
+        can reject the mismatch. Only a legacy session has no snapshots at all.
+        """
+        preferred = (
+            ReadingSessionPage.PageId == page_id
+            if page_id is not None
+            else ReadingSessionPage.Status == "IN_PROGRESS"
+        )
+        snapshot_id = (
+            select(ReadingSessionPage.Id)
+            .where(ReadingSessionPage.SessionId == session_id)
+            .order_by(case((preferred, 0), else_=1), ReadingSessionPage.PageOrder, ReadingSessionPage.Id)
+            .limit(1)
+            .correlate(None)
+            .scalar_subquery()
+        )
         result = await self.db.execute(
             select(ReadingSessionPage, BookPage, PageRevision)
             .options(_reader_revision_metadata())
@@ -548,10 +565,10 @@ class ReadingContentRepository:
                     PageRevision.PageId == ReadingSessionPage.PageId,
                 ),
             )
-            .where(ReadingSessionPage.SessionId == session_id)
-            .order_by(ReadingSessionPage.PageOrder, ReadingSessionPage.Id)
+            .where(ReadingSessionPage.Id == snapshot_id)
         )
-        return [(row[0], row[1], row[2]) for row in result.all()]
+        row = result.first()
+        return (row[0], row[1], row[2]) if row is not None else None
 
     async def sessions_for_parent(self, parent_id: UUID) -> list[ReadingSession]:
         result = await self.db.execute(

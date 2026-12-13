@@ -124,16 +124,15 @@ class M2SignedUrlCachingTests(unittest.IsolatedAsyncioTestCase):
         repo = MagicMock()
         repo.db = MagicMock()
         repo.db.rollback = AsyncMock()
-        repo.get = AsyncMock(
-            return_value=SimpleNamespace(
+        repo.get_with_readability = AsyncMock(
+            return_value=(SimpleNamespace(
                 Id=book_id,
                 LifecycleStatus="ACTIVE",
                 VisibilityScope="CATALOG",
                 OwnerParentId=None,
                 ModerationStatus="ACTIVE",
-            )
+            ), True)
         )
-        repo.is_eligible = AsyncMock(return_value=True)
         repo.previews = AsyncMock(return_value=[page_row])
         repo.page = AsyncMock(return_value=page_row)
         repo.revisions = AsyncMock(

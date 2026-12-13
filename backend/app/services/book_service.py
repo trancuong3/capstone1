@@ -298,9 +298,10 @@ class CatalogService:
     async def _require_readable_book(
         self, book_id: UUID, *, actor_id: UUID | None = None
     ) -> Book:
-        book = await self.repository.get(book_id)
-        if book is None:
+        result = await self.repository.get_with_readability(book_id, actor_id)
+        if result is None:
             raise HTTPException(status_code=404, detail="Resource not found")
+        book, readable = result
         if is_book_private(book):
             if actor_id is None or getattr(book, "OwnerParentId", None) != actor_id:
                 raise HTTPException(status_code=404, detail="Resource not found")
@@ -314,7 +315,7 @@ class CatalogService:
                 )
             if book.LifecycleStatus != "ACTIVE":
                 raise HTTPException(status_code=409, detail={"code": "CONTENT_INACTIVE"})
-            if not await self.repository.is_readable(book_id, actor_id):
+            if not readable:
                 raise HTTPException(
                     status_code=409,
                     detail={
@@ -325,7 +326,7 @@ class CatalogService:
             return book
         if book.LifecycleStatus != "ACTIVE":
             raise HTTPException(status_code=409, detail={"code": "CONTENT_INACTIVE"})
-        if not await self.repository.is_eligible(book_id):
+        if not readable:
             raise HTTPException(
                 status_code=409,
                 detail={

@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { ids, installApiFixture, setRole } from "./real-data-fixture";
+import {
+  ids,
+  installApiFixture,
+  setRole,
+  PLAYWRIGHT_ORIGIN,
+} from "./real-data-fixture";
 
 test("Admin uploads two real PNGs, keeps page images distinct and replaces only the selected revision", async ({
   page,
@@ -18,7 +23,7 @@ test("Admin uploads two real PNGs, keeps page images distinct and replaces only 
   const uploads: string[] = [];
   let replacement = "";
   const headers = {
-    "access-control-allow-origin": "http://127.0.0.1:3106",
+    "access-control-allow-origin": PLAYWRIGHT_ORIGIN,
     "access-control-allow-headers": "authorization,content-type,accept",
     "access-control-allow-methods": "GET,POST,OPTIONS",
   };

@@ -48,6 +48,44 @@ class CatalogSafetySqlTests(unittest.TestCase):
 
 
 class CatalogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_detail_fetches_the_book_and_its_readability_in_one_query(self):
+        db = MagicMock()
+        db.scalar = AsyncMock(side_effect=AssertionError("unexpected second lookup"))
+        db.execute = AsyncMock(return_value=MagicMock())
+        book = book_row()
+        db.execute.return_value.first.return_value = (book, True)
+        result = await CatalogService(db)._require_readable_book(BOOK, actor_id=ACTOR)
+        self.assertIs(result, book)
+        db.execute.assert_awaited_once()
+        query = db.execute.await_args.args[0].compile(dialect=postgresql.dialect())
+        self.assertIn(ACTOR, query.params.values())
+        self.assertIn(BOOK, query.params.values())
+        self.assertIn("books.is_deleted IS false", str(query))
+        self.assertIn("books.owner_parent_id =", str(query))
+        self.assertIn("adminaiworkflows.safetyinputhash", str(query))
+        self.assertIn("adminaiworkflows.finalapprovedtexthash", str(query))
+
+    async def test_combined_readability_query_keeps_owner_and_safety_errors_distinct(self):
+        for scope, owner, moderation, readable, expected in (
+            ("PARENT_PRIVATE", PAGE, "ACTIVE", True, 404),
+            ("PARENT_PRIVATE", ACTOR, "SUSPENDED", True, 409),
+            ("PARENT_PRIVATE", ACTOR, "ACTIVE", False, 409),
+            ("CATALOG", None, "ACTIVE", False, 409),
+        ):
+            with self.subTest(scope=scope, owner=owner, moderation=moderation):
+                book = book_row()
+                book.VisibilityScope = scope
+                book.OwnerParentId = owner
+                book.ModerationStatus = moderation
+                db = MagicMock()
+                db.execute = AsyncMock(return_value=MagicMock())
+                db.execute.return_value.first.return_value = (book, readable)
+                db.scalar = AsyncMock(side_effect=AssertionError("unexpected second lookup"))
+                with self.assertRaises(HTTPException) as caught:
+                    await CatalogService(db).previews(BOOK, actor_id=ACTOR)
+                self.assertEqual(caught.exception.status_code, expected)
+                db.execute.assert_awaited_once()
+
     async def test_parent_role_is_checked_at_backend(self):
         repository = MagicMock()
         repository.role = AsyncMock(return_value="admin")
@@ -99,15 +137,14 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_book_returns_404(self):
         repository = MagicMock()
-        repository.get = AsyncMock(return_value=None)
+        repository.get_with_readability = AsyncMock(return_value=None)
         with self.assertRaises(HTTPException) as caught:
             await CatalogService(repository=repository).get(BOOK)
         self.assertEqual(caught.exception.status_code, 404)
 
     async def test_ineligible_book_returns_child_safety_block_code(self):
         repository = MagicMock()
-        repository.get = AsyncMock(return_value=book_row())
-        repository.is_eligible = AsyncMock(return_value=False)
+        repository.get_with_readability = AsyncMock(return_value=(book_row(), False))
         with self.assertRaises(HTTPException) as caught:
             await CatalogService(repository=repository).get(BOOK)
         self.assertEqual(caught.exception.status_code, 409)
@@ -117,8 +154,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_relative_image_does_not_create_a_fake_preview_url(self):
         repository = MagicMock()
-        repository.get = AsyncMock(return_value=book_row())
-        repository.is_eligible = AsyncMock(return_value=True)
+        repository.get_with_readability = AsyncMock(return_value=(book_row(), True))
         repository.previews = AsyncMock(return_value=[SimpleNamespace(
             Id=PAGE, PageNumber=1, LifecycleStatus="ACTIVE",
             CurrentVerifiedRevisionId=REVISION, ImagePath="bucket/page.png",
@@ -130,8 +166,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_absolute_preview_maps_actual_verified_revision(self):
         repository = MagicMock()
-        repository.get = AsyncMock(return_value=book_row())
-        repository.is_eligible = AsyncMock(return_value=True)
+        repository.get_with_readability = AsyncMock(return_value=(book_row(), True))
         repository.previews = AsyncMock(return_value=[SimpleNamespace(
             Id=PAGE, PageNumber=2, ImagePath="https://example.test/page.png",
             LifecycleStatus="ACTIVE", CurrentVerifiedRevisionId=REVISION,
@@ -145,8 +180,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         for image_path in ("https://[bad/page.png", "https://example.test:bad/page.png", "https://user:password@example.test/page.png", "javascript:alert(1)"):
             with self.subTest(image_path=image_path):
                 repository = MagicMock()
-                repository.get = AsyncMock(return_value=book_row())
-                repository.is_eligible = AsyncMock(return_value=True)
+                repository.get_with_readability = AsyncMock(return_value=(book_row(), True))
                 repository.previews = AsyncMock(return_value=[SimpleNamespace(
                     Id=PAGE, PageNumber=1, LifecycleStatus="ACTIVE",
                     CurrentVerifiedRevisionId=REVISION, ImagePath=image_path,

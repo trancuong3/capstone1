@@ -920,11 +920,15 @@ class _InMemoryAsyncSession(AsyncSession):
             child_owned = child is not None and child.ParentId == actor_id
             return [(sess, book, child_owned)]
 
-        # 8. ReadingContentRepository.session_pages_with_content
+        # 8. ReadingContentRepository.session_page_with_content
         if len(descs) == 3 and entities[0] is ReadingSessionPage and entities[1] is BookPage and entities[2] is PageRevision:
             sid = self._uuid_param(params, "sessionid")
             rows = self.world.session_pages.get(sid, []) if sid else []
-            rows_sorted = sorted(rows, key=lambda r: (r.PageOrder, str(r.Id)))
+            requested = self._uuid_param(params, "pageid")
+            def rank(row):
+                preferred = row.PageId == requested if requested else row.Status == "IN_PROGRESS"
+                return (not preferred, row.PageOrder, str(row.Id))
+            rows_sorted = sorted(rows, key=rank)[:1]
             return [
                 (sp, self.world.pages.get(sp.PageId), self.world.revisions.get(sp.PageRevisionId))
                 for sp in rows_sorted
@@ -953,6 +957,15 @@ class _InMemoryAsyncSession(AsyncSession):
             return pairs
 
         # 10. Book queries
+        if names == ["Book", "readable"]:
+            # Both Profile.Id and Book.Id occur in the same SQL statement.
+            bid = next((v for v in params.values() if isinstance(v, UUID) and v in self.world.books), None)
+            actor_id = self._uuid_param(params, "owner_parent_id", "ownerparentid")
+            book = self.world.books.get(bid) if bid else None
+            if book is None or book.IsDeleted:
+                return []
+            return [(book, self.world.is_book_readable_for(book, actor_id))]
+
         if descs == [(Book, "Book")]:
             has_book_id_filter = "books.id =" in sql or "books.id=" in sql
             bid = self._uuid_param(params, "id") if has_book_id_filter else None

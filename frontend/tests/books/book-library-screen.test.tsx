@@ -1,4 +1,11 @@
-import { render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookLibraryScreen } from "@/components/books/book-library-screen";
@@ -26,9 +33,16 @@ vi.mock("@/lib/supabase/client", () => ({
     },
   }),
 }));
-const { replaceMock } = vi.hoisted(() => ({ replaceMock: vi.fn() }));
+const { replaceMock, prefetchMock } = vi.hoisted(() => ({
+  replaceMock: vi.fn(),
+  prefetchMock: vi.fn(),
+}));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: replaceMock, push: vi.fn() }),
+  useRouter: () => ({
+    replace: replaceMock,
+    push: vi.fn(),
+    prefetch: prefetchMock,
+  }),
 }));
 vi.mock("@/lib/supabase/config", () => ({
   getApiBaseUrl: () => "http://127.0.0.1:8000",
@@ -68,6 +82,39 @@ function renderLibrary() {
   );
 }
 describe("BookLibraryScreen with real API adapters", () => {
+  it("starts only the intended book's requests on keyboard focus, without creating a session", async () => {
+    const user = userEvent.setup();
+    const secondBook = { ...outOfGradeBookFixture, min_grade: 1 };
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/books/catalog/${TEST_BOOK_ID}`)
+        return Response.json(bookFixture);
+      if (path.endsWith("/preview")) return Response.json([]);
+      return catalogResponse(input, false, [bookFixture, secondBook]);
+    });
+    renderLibrary();
+    const link = await screen.findByRole("link", {
+      name: `Đọc sách ${bookFixture.title}`,
+    });
+    const paths = () =>
+      apiFetchFixture.mock.calls.map(
+        ([input]) => new URL(String(input)).pathname,
+      );
+    expect(paths().filter((path) => path.includes("/catalog/"))).toEqual([]);
+    link.focus();
+    await waitFor(() =>
+      expect(paths()).toContain(`/books/catalog/${TEST_BOOK_ID}/preview`),
+    );
+    expect(paths()).toContain(`/books/catalog/${TEST_BOOK_ID}`);
+    fireEvent.pointerDown(link);
+    expect(prefetchMock).toHaveBeenCalledExactlyOnceWith(
+      `/books/${TEST_BOOK_ID}`,
+    );
+    await user.tab();
+    expect(paths().some((path) => path.includes(secondBook.id))).toBe(false);
+    expect(paths()).not.toContain("/reading/sessions");
+  });
+
   it("renders the selected child's catalog returned by the backend", async () => {
     apiFetchFixture.mockImplementation(async (input) =>
       catalogResponse(input, false, [bookFixture, outOfGradeBookFixture]),
@@ -145,6 +192,44 @@ describe("BookLibraryScreen with real API adapters", () => {
         new URL(String(input)).searchParams.has("grade"),
       ),
     ).toBe(false);
+  });
+
+  it("filters immediately while the API can still add matches by internal book name", async () => {
+    const user = userEvent.setup();
+    const other = { ...outOfGradeBookFixture, min_grade: 1 };
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      if (new URL(String(input)).searchParams.get("search")) {
+        await pending;
+        return Response.json([bookFixture, other]);
+      }
+      return catalogResponse(input, false, [bookFixture, other]);
+    });
+    renderLibrary();
+    await screen.findByRole("heading", { name: other.title });
+    await user.type(screen.getByRole("searchbox"), "báo cáo");
+    expect(screen.queryByRole("heading", { name: other.title })).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: bookFixture.title }),
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(
+        apiFetchFixture.mock.calls.some(
+          ([url]) =>
+            new URL(String(url)).searchParams.get("search") === "báo cáo",
+        ),
+      ).toBe(true),
+    );
+    expect(
+      screen.getByRole("heading", { name: bookFixture.title }),
+    ).toBeVisible();
+    await act(async () => finish());
+    expect(
+      await screen.findByRole("heading", { name: other.title }),
+    ).toBeVisible();
   });
 
   it("forwards search text and exposes a no-result recovery", async () => {

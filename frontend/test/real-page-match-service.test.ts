@@ -134,6 +134,35 @@ describe("real PageMatchService", () => {
     );
   });
 
+  it.each([
+    { session_id: wordId },
+    { current_page_id: wordId },
+    { current_index: 1 },
+    { pages: [{ ...progress.pages[0], page_id: wordId }] },
+  ])(
+    "rejects inconsistent navigation progress before showing content (%j)",
+    async (change) => {
+      fetchMock
+        .mockResolvedValueOnce(Response.json({ ...progress, ...change }))
+        .mockResolvedValueOnce(Response.json(page));
+      await expect(
+        createPageMatchService().selectPageWithProgress!(sessionId, pageId),
+      ).rejects.toThrow();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not combine the selected progress with a different revision returned by a later read", async () => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json(progress))
+      .mockResolvedValueOnce(
+        Response.json({ ...page, page_revision_id: wordId }),
+      );
+    await expect(
+      createPageMatchService().selectPageWithProgress!(sessionId, pageId),
+    ).rejects.toThrow();
+  });
+
   it("uses a matching prefetch once navigation is confirmed, including one that finishes during the write", async () => {
     const service = createPageMatchService();
     const prepared: { page: ReadingPageDTO | null } = { page: null };
@@ -149,11 +178,16 @@ describe("real PageMatchService", () => {
       sessionId,
       pageId,
       prepared,
+      "55555555-5555-4555-8555-555555555555",
     );
 
     expect(result.progress).toEqual(progress);
     expect(result.page).toBe(prepared.page);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      target_page_id: pageId,
+      expected_current_page_id: "55555555-5555-4555-8555-555555555555",
+    });
   });
 
   it("requests the session's current page when the prefetched revision differs", async () => {

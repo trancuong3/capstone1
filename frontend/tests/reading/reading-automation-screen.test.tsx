@@ -538,10 +538,9 @@ describe("automatic reading flow on the reading screen", () => {
       TEST_SESSION_ID,
       pageFive.page_id,
       expect.objectContaining({ page: pageFive }),
+      pageFour.page_id,
     );
-    expect(
-      services.readingService.completeCurrentPage,
-    ).toHaveBeenCalledExactlyOnceWith(TEST_SESSION_ID, pageFour.page_id);
+    expect(services.readingService.completeCurrentPage).not.toHaveBeenCalled();
     expect(services.readingService.getPageProgress).toHaveBeenCalledTimes(1);
     expect(speechRecorderMock.cancel).toHaveBeenCalledWith({
       retainStream: false,

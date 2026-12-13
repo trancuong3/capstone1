@@ -218,7 +218,9 @@ describe("Books UI with real service HTTP test doubles", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: book.title }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Ảnh xem trước chưa sẵn sàng")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Ảnh xem trước chưa sẵn sàng"),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Chuẩn bị đọc" })).toBeDisabled();
   });
 

@@ -250,6 +250,18 @@ class CatalogRepository:
             select(Book).where(Book.Id == book_id, Book.IsDeleted.is_(False))
         )
 
+    async def get_with_readability(
+        self, book_id: UUID, actor_id: UUID | None
+    ) -> tuple[Book, bool] | None:
+        """Read metadata and the existing catalog/owner policy in the same snapshot."""
+        row = (
+            await self.db.execute(
+                select(Book, self.readable_book(actor_id).label("readable"))
+                .where(Book.Id == book_id, Book.IsDeleted.is_(False))
+            )
+        ).first()
+        return (row[0], bool(row[1])) if row is not None else None
+
     async def is_eligible(self, book_id: UUID) -> bool:
         return (await self.db.scalar(select(Book.Id).where(Book.Id == book_id, self.eligible_book()))) is not None
 

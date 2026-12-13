@@ -52,6 +52,7 @@ function wav(): Buffer {
 
 interface AutopilotHarness {
   completeCalls: string[];
+  pageWrites: string[];
   finishCalls: () => number;
   generationCalls: () => number;
   comparedPageIds: string[];
@@ -66,6 +67,7 @@ async function installAutopilotSession(
   page: Page,
   options: {
     failFirstComplete?: boolean;
+    loseFirstNavigationResponse?: boolean;
     initialState?: "ready" | "reading" | "question";
     customFirstPageWords?: readonly string[];
     customFirstPageEntries?: ReadonlyArray<{
@@ -92,9 +94,11 @@ async function installAutopilotSession(
   let currentIndex = 0;
   const completedPages = [false, false];
   let failCompleteRemaining = options.failFirstComplete ? 1 : 0;
+  let loseNavigationResponse = options.loseFirstNavigationResponse ?? false;
   let failAnswerRemaining = options.failAnswerCount ?? 0;
   let presenceEnabled = false;
   const completeCalls: string[] = [];
+  const pageWrites: string[] = [];
   let finishCalls = 0;
   let generationCalls = 0;
   const comparedPageIds: string[] = [];
@@ -301,6 +305,7 @@ async function installAutopilotSession(
     }
     if (path.startsWith(base + "/pages/") && path.endsWith("/complete")) {
       const pageId = path.split("/")[5] ?? "";
+      pageWrites.push("complete");
       completeCalls.push(pageId);
       if (failCompleteRemaining > 0) {
         failCompleteRemaining -= 1;
@@ -315,11 +320,33 @@ async function installAutopilotSession(
       return json(route, progress());
     }
     if (path === base + "/navigate") {
+      pageWrites.push("navigate");
       const body = route.request().postDataJSON() as {
         target_page_id?: string;
+        expected_current_page_id?: string;
       };
       const idx = pages.findIndex((p) => p.page_id === body?.target_page_id);
+      if (
+        body.expected_current_page_id &&
+        (pages[idx - 1]?.page_id !== body.expected_current_page_id ||
+          (currentIndex !== idx - 1 &&
+            (currentIndex !== idx || !completedPages[idx - 1])))
+      ) {
+        return json(route, { detail: "Stale page" }, 409);
+      }
+      if (idx === currentIndex + 1 && !completedPages[currentIndex]) {
+        completeCalls.push(pages[currentIndex].page_id);
+        if (failCompleteRemaining > 0) {
+          failCompleteRemaining -= 1;
+          return json(route, { detail: "Temporary network outage" }, 503);
+        }
+        completedPages[currentIndex] = true;
+      }
       if (idx >= 0) currentIndex = idx;
+      if (loseNavigationResponse) {
+        loseNavigationResponse = false;
+        return route.abort("connectionreset");
+      }
       if (options.pageWriteDelayMs)
         await new Promise((resolve) =>
           setTimeout(resolve, options.pageWriteDelayMs),
@@ -772,6 +799,7 @@ async function installAutopilotSession(
 
   return {
     completeCalls,
+    pageWrites,
     finishCalls: () => finishCalls,
     generationCalls: () => generationCalls,
     comparedPageIds,
@@ -795,7 +823,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     page,
   }) => {
     const harness = await installAutopilotSession(page, {
-      pageWriteDelayMs: 600,
+      pageWriteDelayMs: 1_100,
       omitRecognitionEndOnStop: true,
       disableMediaRecorder: true,
     });
@@ -835,6 +863,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     );
     expect(milliseconds).toBeLessThan(2_000);
     expect(harness.completeCalls).toEqual([PAGE_1_ID]);
+    expect(harness.pageWrites).toEqual(["navigate"]);
     expect(harness.currentPageIndex()).toBe(1);
   });
 
@@ -1055,55 +1084,60 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
     });
   });
 
-  test("G10: Save failure during auto-advance stays on page with Chưa lưu notice, recovers on retry and persists across reload", async ({
-    page,
-  }) => {
-    const harness = await installAutopilotSession(page, {
-      initialState: "reading",
-      failFirstComplete: true,
+  for (const committed of [false, true]) {
+    test(`G10: Save failure during auto-advance stays on page with Chưa lưu notice, recovers on retry and persists across reload (${committed ? "lost response" : "before commit"})`, async ({
+      page,
+    }) => {
+      const harness = await installAutopilotSession(page, {
+        initialState: "reading",
+        failFirstComplete: !committed,
+        loseFirstNavigationResponse: committed,
+      });
+
+      await page
+        .getByRole("button", { name: "Bé đọc với nhận diện giọng nói" })
+        .click();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            (
+              window as unknown as {
+                __autopilotSpeech: { count: () => number };
+              }
+            ).__autopilotSpeech.count(),
+          ),
+        )
+        .toBe(1);
+
+      await page.evaluate(() =>
+        (
+          window as unknown as {
+            __autopilotSpeech: { say: (t: string) => void };
+          }
+        ).__autopilotSpeech.say("Bé mèo nhỏ đang"),
+      );
+
+      // Stays on page 1 with clear Chưa lưu message
+      await expect(page.getByText(/Chưa lưu được trang này/i)).toBeVisible();
+      await expect(page.getByLabel("Trang sách 1")).toBeVisible();
+      expect(harness.completeCalls).toHaveLength(1);
+      expect(harness.currentPageIndex()).toBe(committed ? 1 : 0);
+
+      // Child retries saving -> succeeds and turns to page 2
+      await page
+        .getByRole("button", { name: "Đánh dấu trang đã đọc xong" })
+        .click();
+      await expect(page.getByLabel("Trang sách 2")).toBeVisible({
+        timeout: 15_000,
+      });
+      expect(harness.completeCalls).toHaveLength(committed ? 1 : 2);
+      expect(harness.pageWrites).toEqual(["navigate", "navigate"]);
+
+      // Reload preserves page 2 progress from backend
+      await page.reload();
+      await expect(page.getByLabel("Trang sách 2")).toBeVisible();
     });
-
-    await page
-      .getByRole("button", { name: "Bé đọc với nhận diện giọng nói" })
-      .click();
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (
-            window as unknown as {
-              __autopilotSpeech: { count: () => number };
-            }
-          ).__autopilotSpeech.count(),
-        ),
-      )
-      .toBe(1);
-
-    await page.evaluate(() =>
-      (
-        window as unknown as {
-          __autopilotSpeech: { say: (t: string) => void };
-        }
-      ).__autopilotSpeech.say("Bé mèo nhỏ đang"),
-    );
-
-    // Stays on page 1 with clear Chưa lưu message
-    await expect(page.getByText(/Chưa lưu được trang này/i)).toBeVisible();
-    await expect(page.getByLabel("Trang sách 1")).toBeVisible();
-    expect(harness.completeCalls).toHaveLength(1);
-
-    // Child retries saving -> succeeds and turns to page 2
-    await page
-      .getByRole("button", { name: "Đánh dấu trang đã đọc xong" })
-      .click();
-    await expect(page.getByLabel("Trang sách 2")).toBeVisible({
-      timeout: 15_000,
-    });
-    expect(harness.completeCalls).toHaveLength(2);
-
-    // Reload preserves page 2 progress from backend
-    await page.reload();
-    await expect(page.getByLabel("Trang sách 2")).toBeVisible();
-  });
+  }
 
   test("G14: Parent can independently toggle Hỗ trợ tự động, Tự chuyển trang, and opt-in Nhắc ba mẹ qua email", async ({
     page,
@@ -1733,7 +1767,7 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
         ).__autopilotSpeech.count(),
       ),
     ).toBe(countPaused);
-    expect(harness.ttsRequests.length).toBe(ttsPaused);
+    expect(harness.ttsRequests.slice(ttsPaused)).toEqual([]);
   });
 
   test("AUTO-READ-03: offline during page save keeps transcript and online triggers idempotent single retry", async ({
