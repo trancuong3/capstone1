@@ -9,7 +9,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, case, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import defer, load_only
 
 from app.database.config import APP_ENVIRONMENT
 from app.models import OcrInferenceJob, OcrWorkerHeartbeat
@@ -86,6 +86,42 @@ class OcrInferenceJobRepository:
         if lock:
             query = query.with_for_update()
         return await self.db.scalar(query)
+
+    async def expired_scan_images(
+        self, *, job_kind: str, cutoff: datetime, limit: int
+    ) -> list[OcrInferenceJob]:
+        # Filter before LIMIT so cleaned records cannot hide newer pending images.
+        # A missing JSON key (SQL NULL) still needs cleanup.
+        query = (
+            select(OcrInferenceJob)
+            .options(
+                load_only(
+                    OcrInferenceJob.Id,
+                    OcrInferenceJob.ImageBucket,
+                    OcrInferenceJob.ImagePath,
+                    OcrInferenceJob.ProcessingMeta,
+                    raiseload=True,
+                )
+            )
+            .where(
+                OcrInferenceJob.JobKind == job_kind,
+                OcrInferenceJob.Status.in_(("SUCCEEDED", "DEAD_LETTER", "CANCELLED")),
+                OcrInferenceJob.CreatedAt <= cutoff,
+                OcrInferenceJob.ImagePath.startswith("local-scans/"),
+                OcrInferenceJob.ProcessingMeta["temp_image_cleaned"].astext.is_distinct_from("true"),
+            )
+            .order_by(OcrInferenceJob.CreatedAt.asc(), OcrInferenceJob.Id.asc())
+            .limit(max(1, min(int(limit), 500)))
+        )
+        return list((await self.db.scalars(query)).all())
+
+    async def lock_scan_cleanup_metadata(self, job_id: UUID) -> OcrInferenceJob | None:
+        return await self.db.scalar(
+            select(OcrInferenceJob)
+            .options(load_only(OcrInferenceJob.Id, OcrInferenceJob.ProcessingMeta, raiseload=True))
+            .where(OcrInferenceJob.Id == job_id)
+            .with_for_update()
+        )
 
     async def get_by_idempotency(
         self,
