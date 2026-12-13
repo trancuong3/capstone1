@@ -57,7 +57,9 @@ class ReadingProgressDatabaseTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         async with self.fixture.sessions() as db:
             repo = ReadingContentRepository(db)
-            [(snapshot, page, revision)] = await repo.session_pages_with_content(session_id)
+            selected = await repo.session_page_with_content(session_id, PAGE)
+            self.assertIsNotNone(selected)
+            snapshot, page, revision = selected
             self.assertEqual((snapshot.PageId, page.Id, revision.Id), (PAGE, PAGE, REVISION))
             self.assertEqual(revision.ProcessingMeta, layout)
             self.assertTrue(revision.VerifiedText)

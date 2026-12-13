@@ -293,13 +293,13 @@ def _create_local_supabase_auth_app(sync_db_url: str) -> FastAPI:
             with conn.cursor() as cur:
                 if target_id:
                     cur.execute(
-                        "SELECT id::text, role, displayname FROM public.profiles WHERE id = %s::uuid AND active = 1",
+                        "SELECT id::text, role, displayname, active FROM public.profiles WHERE id = %s::uuid AND active = 1",
                         (target_id,),
                     )
                 else:
-                    cur.execute("SELECT id::text, role, displayname FROM public.profiles WHERE active = 1")
-                for rid, role, displayname in cur.fetchall():
-                    rows.append({"id": rid, "role": role, "displayname": displayname})
+                    cur.execute("SELECT id::text, role, displayname, active FROM public.profiles WHERE active = 1")
+                for rid, role, displayname, active in cur.fetchall():
+                    rows.append({"id": rid, "role": role, "displayname": displayname, "active": active})
         finally:
             conn.close()
 

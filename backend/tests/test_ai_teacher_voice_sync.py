@@ -476,10 +476,7 @@ class AiTeacherVoiceSyncTests(unittest.IsolatedAsyncioTestCase):
             get_owned_child=AsyncMock(return_value=male_child),
             list_skill_evidence=AsyncMock(return_value=[]),
             list_difficult_word_attempts=AsyncMock(return_value=[]),
-            list_picture_sessions=AsyncMock(return_value=[]),
-            list_shooter_sessions=AsyncMock(return_value=[]),
-            list_karaoke_sessions=AsyncMock(return_value=[]),
-            list_memory_sessions=AsyncMock(return_value=[]),
+            list_game_sessions=AsyncMock(return_value=[[], [], [], []]),
         )
         adaptive_svc = AdaptiveLearningService(fake_repo)  # type: ignore[arg-type]
         recs = await adaptive_svc.get_entertainment_recommendations(child_id, parent_id)
