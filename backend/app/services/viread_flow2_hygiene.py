@@ -144,9 +144,10 @@ def sanitize_and_validate_vietocr_label(
 def open_image_exif_safe(raw_bytes: bytes) -> Image.Image:
     """Open image bytes with EXIF orientation transposed consistently into RGB."""
     with Image.open(BytesIO(raw_bytes)) as source:
-        source.load()
-        transposed = ImageOps.exif_transpose(source)
-        return transposed.convert("RGB")
+        # Pillow loads the pixels before applying orientation. Its context
+        # closes the file but leaves decoded pixels usable by the caller.
+        ImageOps.exif_transpose(source, in_place=True)
+        return source if source.mode == "RGB" else source.convert("RGB")
 
 
 def compute_line_crop_box(
@@ -247,6 +248,26 @@ def validate_line_word_geometry(
     return True, None
 
 
+def line_geometry_rejection(width: int, height: int, page_height: int | None) -> str | None:
+    """Reject impossible lines before allocating a crop or float32 edge maps."""
+    aspect_ratio = round(width / height, 3) if height > 0 else 0.0
+    if width < MIN_LINE_WIDTH_PX or height < MIN_LINE_HEIGHT_PX:
+        return "IMAGE_TOO_SMALL"
+    if height > MAX_LINE_HEIGHT_PX:
+        return "IMAGE_TOO_TALL_MULTILINE"
+    if (
+        page_height is not None
+        and page_height > 0
+        and (height / float(page_height)) > MAX_PAGE_HEIGHT_FRACTION
+    ):
+        return "IMAGE_TOO_TALL_FOR_PAGE"
+    if aspect_ratio < MIN_LINE_ASPECT_RATIO:
+        return "INVALID_ASPECT_RATIO"
+    if aspect_ratio > MAX_LINE_ASPECT_RATIO:
+        return "INVALID_ASPECT_RATIO_TOO_WIDE"
+    return None
+
+
 def validate_flow2_line_crop(
     image_rgb: Image.Image,
     label: str | None = None,
@@ -256,11 +277,15 @@ def validate_flow2_line_crop(
     """Validate line crop geometry, contrast, sharpness, and label-vs-width plausibility."""
     width, height = image_rgb.size
     aspect_ratio = round(width / height, 3) if height > 0 else 0.0
+    invalid = line_geometry_rejection(width, height, page_height)
+    if invalid:
+        return False, {"width": width, "height": height, "aspect_ratio": aspect_ratio}, invalid
     gray = image_rgb.convert("L")
     stat = ImageStat.Stat(gray)
     stddev = round(float(stat.stddev[0]) if stat.stddev else 0.0, 3)
 
     arr = np.asarray(gray, dtype=np.float32)
+    gray.close()
     if arr.shape[0] >= 3 and arr.shape[1] >= 3:
         lap = (
             arr[:-2, 1:-1]
@@ -289,20 +314,6 @@ def validate_flow2_line_crop(
     if px_per_char is not None:
         metrics["px_per_char"] = px_per_char
 
-    if width < MIN_LINE_WIDTH_PX or height < MIN_LINE_HEIGHT_PX:
-        return False, metrics, "IMAGE_TOO_SMALL"
-    if height > MAX_LINE_HEIGHT_PX:
-        return False, metrics, "IMAGE_TOO_TALL_MULTILINE"
-    if (
-        page_height is not None
-        and page_height > 0
-        and (height / float(page_height)) > MAX_PAGE_HEIGHT_FRACTION
-    ):
-        return False, metrics, "IMAGE_TOO_TALL_FOR_PAGE"
-    if aspect_ratio < MIN_LINE_ASPECT_RATIO:
-        return False, metrics, "INVALID_ASPECT_RATIO"
-    if aspect_ratio > MAX_LINE_ASPECT_RATIO:
-        return False, metrics, "INVALID_ASPECT_RATIO_TOO_WIDE"
     if stddev < MIN_LINE_STDDEV:
         return False, metrics, "LOW_CONTRAST_OR_BLANK"
     if edge_variance < MIN_LINE_EDGE_VARIANCE:

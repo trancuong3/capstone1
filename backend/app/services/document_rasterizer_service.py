@@ -10,6 +10,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+from functools import wraps
 import unicodedata
 import weakref
 import xml.etree.ElementTree as ET
@@ -98,6 +100,23 @@ def _is_constrained_web_runtime() -> bool:
     }
     remote_ocr = (os.getenv("VIREAD_OCR_MODE") or "").strip().lower() == "remote_worker"
     return render or disable_heavy or remote_ocr
+
+
+# One lock across uploads, per-page rasterization and training crops. Take it
+# inside the worker thread: cancelling an asyncio caller cannot stop Pillow.
+_PAGE_MEMORY_LOCK = threading.Lock()
+
+
+def limit_page_memory(fn):
+    """Serialize only pixel work on small web instances, never storage or DB I/O."""
+    @wraps(fn)
+    def guarded(*args, **kwargs):
+        if not _is_constrained_web_runtime():
+            return fn(*args, **kwargs)
+        with _PAGE_MEMORY_LOCK:
+            return fn(*args, **kwargs)
+
+    return guarded
 
 
 _RASTERIZER_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]]" = (
@@ -512,19 +531,23 @@ def _assert_pil_image_within_pixel_budget(image: Image.Image) -> None:
 
 
 def _flatten_to_rgb(image: Image.Image) -> Image.Image:
-    transposed = ImageOps.exif_transpose(image)
+    # A mode conversion produces its own result. Borrow upright non-RGB
+    # input instead of making a second, full-size copy before conversion.
+    borrow = image.mode != "RGB" and image.getexif().get(274, 1) in (None, 1)
+    transposed = image if borrow else ImageOps.exif_transpose(image)
     owns_transposed = transposed is not image
     try:
         if transposed.mode in ("RGBA", "LA") or (
             transposed.mode == "P" and "transparency" in transposed.info
         ):
-            rgba = transposed.convert("RGBA")
+            rgba = transposed if transposed.mode == "RGBA" else transposed.convert("RGBA")
             try:
                 canvas = Image.new("RGB", rgba.size, (255, 255, 255))
-                canvas.paste(rgba, mask=rgba.getchannel("A"))
+                canvas.paste(rgba, mask=rgba)
                 return canvas
             finally:
-                rgba.close()
+                if rgba is not transposed:
+                    rgba.close()
         if transposed.mode != "RGB":
             return transposed.convert("RGB")
         owns_transposed = False
@@ -555,7 +578,9 @@ def _normalize_pil_frame(
     output_format: Literal["jpeg", "png"] | None = None,
 ) -> tuple[bytes, str, str, int, int]:
     _assert_pil_image_within_pixel_budget(frame)
-    canvas = _flatten_to_rgb(frame)
+    # The caller owns the frame. Saving/resizing never mutates its pixels.
+    upright_rgb = frame.mode == "RGB" and frame.getexif().get(274, 1) in (None, 1)
+    canvas = frame if upright_rgb else _flatten_to_rgb(frame)
     owns_canvas = canvas is not frame
     try:
         width, height = canvas.size
@@ -629,11 +654,7 @@ def _iter_image_pages(
                             detail="Document exceeds the 30-page limit per upload",
                         )
                     _assert_pil_image_within_pixel_budget(frame)
-                    frame_copy = frame.copy()
-                    try:
-                        out_bytes, ctype, ext, w, h = _normalize_pil_frame(frame_copy)
-                    finally:
-                        frame_copy.close()
+                    out_bytes, ctype, ext, w, h = _normalize_pil_frame(frame)
                     yielded += 1
                     yield RasterizedDocumentPage(
                         source_page=index,
@@ -649,17 +670,21 @@ def _iter_image_pages(
                 _assert_pil_image_within_pixel_budget(img)
                 img.load()
                 out_bytes, ctype, ext, w, h = _normalize_pil_frame(img)
-                yielded += 1
-                yield RasterizedDocumentPage(
-                    source_page=1,
-                    image_bytes=out_bytes,
-                    content_type=ctype,
-                    extension=ext,
-                    width=w,
-                    height=h,
-                )
-                del out_bytes
-                gc.collect()
+        if source_format != "TIFF":
+            # Drop decoded pixels before pausing for storage. The input stream
+            # belongs to the caller and must remain open.
+            del img
+            yielded += 1
+            yield RasterizedDocumentPage(
+                source_page=1,
+                image_bytes=out_bytes,
+                content_type=ctype,
+                extension=ext,
+                width=w,
+                height=h,
+            )
+            del out_bytes
+            gc.collect()
     except HTTPException:
         raise
     except Image.DecompressionBombError as exc:

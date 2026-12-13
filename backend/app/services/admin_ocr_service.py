@@ -44,6 +44,7 @@ from app.schemas.book import (
 from app.services.document_rasterizer_service import (
     MAX_DOCUMENT_BYTES,
     iter_rasterized_spooled_document,
+    limit_page_memory,
     rasterize_uploaded_document,
     rasterizer_concurrency_gate,
     spool_upload_file,
@@ -497,6 +498,7 @@ class AdminOcrService:
                 pass
 
     @staticmethod
+    @limit_page_memory
     def _verify_and_normalize_image_bytes(
         data: bytes,
         declared_type: str,
@@ -510,11 +512,12 @@ class AdminOcrService:
             with Image.open(BytesIO(data)) as image:
                 image_format = image.format or ""
                 orientation = image.getexif().get(274, 1)
-                canonical_image = ImageOps.exif_transpose(image)
-                width, height = canonical_image.size
+                # Decode even upright images so corrupt/truncated files still fail.
+                ImageOps.exif_transpose(image, in_place=True)
+                width, height = image.size
                 if orientation not in (None, 1):
                     output = BytesIO()
-                    save_image = canonical_image
+                    save_image = image
                     save_options: dict[str, object] = {}
                     if image_format == "JPEG":
                         if save_image.mode not in ("RGB", "L"):
@@ -2123,6 +2126,7 @@ class AdminOcrService:
                     source_sha256,
                     page_iter,
                 ):
+                    @limit_page_memory
                     def _next_page(it):
                         return next(it, None)
 
@@ -4512,6 +4516,7 @@ class AdminOcrService:
                     doc_file_name = _sanitize_upload_file_name(_file_name or getattr(file, "filename", None))
                     resolved_file_name = _file_name
 
+                    @limit_page_memory
                     def _next_page(it):
                         return next(it, None)
 
