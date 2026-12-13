@@ -356,6 +356,14 @@
     "listenAction": "Listen to sample",
     "continueReading": "Resume"
   },
+  "reviewTransition": {
+    "title": "Quiz time!",
+    "hint": "Say your answer out loud or tap the one you choose.",
+    "reading": "Reading",
+    "practice": "Word practice",
+    "corrected": "{count, plural, one {Reread # word correctly} other {Reread # words correctly}}",
+    "questions": "Questions"
+  },
   "comprehension": {
     "insufficientSource": "There is not enough reading text to make a question yet. Try again after the content syncs.",
     "heading": "Let's answer together",

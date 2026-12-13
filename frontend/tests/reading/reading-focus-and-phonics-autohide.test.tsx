@@ -334,6 +334,46 @@ describe("Reading focus decluttering & phonics auto-hide", () => {
     expect(onDismissCompanion).toHaveBeenCalledTimes(1);
   });
 
+  it("gives teacher playback priority over a stale celebration and keeps live teaching cues", () => {
+    const page = makePage(["Nắng", "sáng", "rồi."], 1);
+    const props = {
+      bookTitle: "Chuyện buổi sáng",
+      currentWordId: page.words[0]!.word_id,
+      exitHref: "/books",
+      isListening: false,
+      onFinish: vi.fn(),
+      onHelp: vi.fn(),
+      onPause: vi.fn(),
+      page,
+      companionBubble: {
+        mood: "celebrating" as const,
+        title: "Con giỏi lắm!",
+        message: "Con đã tự sửa được lỗi rồi!",
+      },
+    };
+
+    const { rerender } = render(<ReadingLayout {...props} isPlayingSample />);
+    expect(screen.queryByTestId("reading-companion-bubble")).toBeNull();
+    rerender(<ReadingLayout {...props} isReadingWord />);
+    expect(screen.queryByTestId("reading-companion-bubble")).toBeNull();
+    rerender(<ReadingLayout {...props} isCompanionSpeaking />);
+    expect(screen.queryByTestId("reading-companion-bubble")).toBeNull();
+    rerender(
+      <ReadingLayout
+        {...props}
+        isCompanionSpeaking
+        companionBubble={{
+          mood: "teaching",
+          title: "Cùng đọc nhé",
+          message: "Mình thử đọc từng tiếng nhé.",
+        }}
+      />,
+    );
+    expect(screen.getByTestId("reading-companion-bubble")).toHaveTextContent(
+      "Mình thử đọc từng tiếng nhé.",
+    );
+  });
+
   it("auto-hides phonics card after spelling completes, pauses auto-hide on Meaning tab, and keeps utility tools collapsed by default", async () => {
     const multiSentencePage = makePage(
       ["Nắng", "vàng", "chiếu", "nhẹ.", "Mèo", "nhỏ", "nằm", "ngoan."],

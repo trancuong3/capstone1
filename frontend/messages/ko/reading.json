@@ -356,6 +356,14 @@
     "listenAction": "예시 듣기",
     "continueReading": "이어 읽기"
   },
+  "reviewTransition": {
+    "title": "퀴즈 시간이에요!",
+    "hint": "정답을 말하거나 원하는 답을 눌러 보세요.",
+    "reading": "글 읽기",
+    "practice": "낱말 연습",
+    "corrected": "{count, plural, other {다시 읽어 맞힌 낱말 #개}}",
+    "questions": "문제"
+  },
   "comprehension": {
     "insufficientSource": "문제를 만들 만큼 읽은 내용이 아직 없어요. 내용이 동기화된 뒤 다시 시도해 보세요.",
     "heading": "함께 대답해 봐요",
