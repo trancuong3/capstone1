@@ -98,6 +98,21 @@ test("Phase 7: native capture, real reading API and PostgreSQL preserve the firs
   ).toEqual({ microphoneRequests: 0, activeTracks: 0 });
 });
 
+test("Phase 7: off-topic speech produces no first-pass errors or retry events", async ({
+  page,
+}) => {
+  await openScenario(page, "unrelated");
+  await capture(page);
+  await page.getByRole("button", { name: "Kết thúc buổi đọc" }).click();
+  await page.getByRole("button", { name: "Lưu và dừng", exact: true }).click();
+  await completeReadingReview(page);
+  await expect.poll(async () => (await evidence(page)).stt_calls).toBe(1);
+  const saved = await evidence(page);
+  expect(saved.reports).toEqual([]);
+  expect(saved.events).toEqual([]);
+  expect(saved.score).toBeNull();
+});
+
 test("Phase 7: three original errors keep separate ordered retry identities in PostgreSQL", async ({
   page,
 }) => {
@@ -105,11 +120,15 @@ test("Phase 7: three original errors keep separate ordered retry identities in P
   await capture(page);
   await save(page);
   const before = await evidence(page);
+  // "Ba chó vàng" is off-topic and must not count as three mistakes.
+  // The short attempt "Ba chó" substitutes two words and omits the third.
+  expect(before.reports).toHaveLength(1);
+  expect(before.reports[0].transcript).toBe("Ba chó");
   expect(
     before.reports[0].summary.initial_assessment.map(
       (word: { status: string }) => word.status,
     ),
-  ).toEqual(["MISPRONUNCIATION", "MISPRONUNCIATION", "MISPRONUNCIATION"]);
+  ).toEqual(["MISPRONUNCIATION", "MISPRONUNCIATION", "OMISSION"]);
   await page.getByRole("button", { name: "Đồng ý, đọc lại" }).click();
   await completeReadingReview(page);
   await expect(page.getByText("0%", { exact: true })).toBeVisible({
@@ -163,8 +182,11 @@ test("Phase 7: offline recovery replays a committed retry without duplicating th
     page.getByRole("button", { name: "Thử lưu lại", exact: true }),
   ).toBeVisible({ timeout: 30_000 });
   expect((await evidence(page)).events).toHaveLength(1);
+  expect(received).toHaveLength(1);
   await page.context().setOffline(false);
-  await page.getByRole("button", { name: "Thử lưu lại", exact: true }).click();
+  // The online handler automatically retries the pending event. A second
+  // manual click would race it and can arrive after the review has opened.
+  await expect.poll(() => received.length).toBe(2);
   await completeReadingReview(page);
   await expect(page.getByText("67%", { exact: true })).toBeVisible({
     timeout: 30_000,
