@@ -797,10 +797,18 @@ test.describe("[M3-target] Authenticated catalog concurrency, scoped cache & res
 
     const reportsSection = page.getByTestId("session-primary-reading-report");
     await expect(reportsSection).toBeVisible();
-    const additionalComparisons = reportsSection.locator("details").first();
-    await additionalComparisons.locator("summary").click();
-    await additionalComparisons.locator("li button").last().click();
-    await page.getByRole("alertdialog").getByRole("button").last().click();
+    const otherReadings = reportsSection.getByText("Lượt đọc khác (1)", {
+      exact: true,
+    });
+    await otherReadings.click();
+    await reportsSection
+      .getByRole("button", { name: "Xóa báo cáo", exact: true })
+      .click();
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Xác nhận xóa", exact: true })
+      .click();
+    await expect(otherReadings).toHaveCount(0);
 
     await expect
       .poll(
