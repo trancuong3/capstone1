@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from app.jobs.viread_ocr_training_auto_worker import (
@@ -31,6 +31,28 @@ from sqlalchemy import text
 
 
 class TrainingCapacityTests(unittest.TestCase):
+    def test_invalid_settings_cannot_be_pinned_to_a_new_job(self):
+        from fastapi import HTTPException
+
+        for profile in ("FLOW1_EXTERNAL_TRDG", "FLOW2_ADMIN_VERIFIED"):
+            for name, value in (
+                ("VIETOCR_TRAINING_STEPS", "1"), ("VIETOCR_TRAINING_BATCH_SIZE", "0"),
+                ("VIETOCR_TRAINING_FREEZE_EPOCHS", "-1"), ("VIETOCR_TRAINING_SEED", "-1"),
+                ("VIETOCR_TRAINING_SEED", "4294967296"), ("VIETOCR_TRAINING_STEPS", "bad-setting"),
+            ):
+                with self.subTest(profile=profile, setting=name, value=value), patch.dict(os.environ, {name: value}):
+                    with self.assertRaises(HTTPException) as error:
+                        _training_config(profile, REPO_ROOT)
+                    self.assertEqual(error.exception.status_code, 503)
+                    self.assertIn(name, error.exception.detail)
+                    self.assertNotIn("bad-setting", error.exception.detail)
+
+    def test_training_seed_accepts_zero_and_defaults_when_unset_or_blank(self):
+        for value, expected in (("0", 0), ("   ", 20261113), ("4294967295", 4294967295)):
+            with self.subTest(value=value), patch.dict(os.environ, {"VIETOCR_TRAINING_SEED": value}):
+                config, _ = _training_config("FLOW1_EXTERNAL_TRDG", REPO_ROOT)
+                self.assertEqual(config["seed"], expected)
+
     def test_training_config_pins_colab_runtime_dependencies(self):
         config, config_sha256 = _training_config("FLOW2_ADMIN_VERIFIED", REPO_ROOT)
         expected = hashlib.sha256(
@@ -163,6 +185,159 @@ class _RecordingSession:
 
 
 class TrainingReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_worker_checks_job_before_downloading_any_training_data(self):
+        from app.jobs import viread_ocr_training_auto_worker as worker
+        from ai.vietocr_v2.contracts import canonical_sha256
+
+        config, _ = _training_config("FLOW2_ADMIN_VERIFIED", REPO_ROOT)
+        config["trainer_sha256"] = "0" * 64
+        job = {"id": uuid4(), "profile": "FLOW2_ADMIN_VERIFIED", "config_sha256": canonical_sha256(config),
+               "metadata": {"training_config": config}}
+        with patch.object(worker, "_materialize_dataset", side_effect=AssertionError("download started")) as get_data:
+            with self.assertRaisesRegex(ValueError, "WORKER_CODE_OR_DEPENDENCY_LOCK_MISMATCH"):
+                await worker._process_local_job(job, {})
+        get_data.assert_not_awaited()
+
+    async def test_local_worker_replaces_partial_files_and_refuses_archived_snapshots(self):
+        from app.jobs import viread_ocr_training_auto_worker as worker
+
+        data = (b"train", b"validation")
+        samples = [dict(source_flow="FLOW1_VERIFIED", source_group_id=f"group-{i}", split=split,
+                        image_storage_path=f"ref-{i}", image_sha256=hashlib.sha256(raw).hexdigest(),
+                        label="Bé đi học", source_annotation_id=f"id-{i}")
+                   for i, (raw, split) in enumerate(zip(data, ("train", "validation")))]
+        content = json.dumps({"source_flow": "FLOW1_VERIFIED", "samples": samples}).encode()
+        digest = hashlib.sha256(content).hexdigest()
+        job = {"dataset_version_id": uuid4(), "manifest_sha256": digest}
+        dataset = {"manifest_storage_path": "receipt", "version_sha256": digest, "dataset_status": "ACTIVE"}
+        db = AsyncMock()
+        db.__aenter__.return_value = db
+        first, second = MagicMock(), MagicMock()
+        first.mappings.return_value.first.return_value = dataset
+        second.mappings.return_value.all.return_value = samples
+        db.execute.side_effect = [first, second, first, second]
+        objects = {"receipt": content, "ref-0": data[0], "ref-1": data[1]}
+        async def get_object(key, *, expected_sha256):
+            self.assertEqual(hashlib.sha256(objects[key]).hexdigest(), expected_sha256)
+            return objects[key]
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(worker, "AsyncSessionLocal", return_value=db), \
+             patch.object(worker, "_download_training_object", side_effect=get_object) as download:
+            root = Path(temp)
+            (root / "dataset-receipt.json").write_bytes(b"{")
+            partial = root / "source-images" / (samples[0]["image_sha256"] + ".png")
+            partial.parent.mkdir()
+            partial.write_bytes(b"tr")
+            _, receipt, _ = await worker._materialize_dataset(job, root)
+            self.assertEqual(receipt.read_bytes(), content)
+            self.assertEqual(partial.read_bytes(), data[0])
+            dataset["dataset_status"] = "ARCHIVED"
+            download.reset_mock()
+            with self.assertRaisesRegex(ValueError, "DATASET_CONSENT_REVOKED"):
+                await worker._materialize_dataset(job, root)
+            download.assert_not_awaited()
+
+    async def test_local_recovery_does_not_register_a_candidate_from_another_snapshot(self):
+        from app.jobs import viread_ocr_training_auto_worker as worker
+
+        config, digest = _training_config("FLOW2_ADMIN_VERIFIED", REPO_ROOT)
+        job = {"id": uuid4(), "profile": "FLOW2_ADMIN_VERIFIED", "config_sha256": digest,
+               "manifest_sha256": "b" * 64, "parent_checkpoint_sha256": worker.ORIGINAL_SHA256,
+               "metadata": {"training_config": config}}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "viread-vietocr-training" / str(job["id"])
+            folder.mkdir(parents=True)
+            candidate = {"config_sha256": digest, "manifest_sha256": "c" * 64, "profile": job["profile"],
+                         "parent_checkpoint_sha256": worker.ORIGINAL_SHA256,
+                         "checkpoint_sha256": hashlib.sha256(b"weights").hexdigest()}
+            (folder / "candidate.pth").write_bytes(b"weights")
+            (folder / "candidate.json").write_text(json.dumps(candidate), encoding="utf-8")
+            with (patch.object(worker, "_work_root", return_value=root),
+                  patch.object(worker, "_materialize_dataset", return_value=(None, None, folder)),
+                  patch.object(worker, "_active_parent", return_value="original"),
+                  patch.dict(sys.modules, {"torch": SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True))}),
+                  patch.object(worker, "_register_candidate", side_effect=AssertionError("wrong candidate")) as register):
+                with self.assertRaisesRegex(ValueError, "CANDIDATE_LINEAGE_MISMATCH"):
+                    await worker._process_local_job(job, {})
+            register.assert_not_awaited()
+
+    async def test_job_completion_types_nullable_worker_id_for_asyncpg(self):
+        from app.jobs import viread_ocr_training_auto_worker as worker
+
+        session = _RecordingSession()
+        with patch.object(worker, "AsyncSessionLocal", return_value=session):
+            await worker._set_job(uuid4(), status="CANDIDATE", worker_id="fixture")
+        sql, params = session.calls[0]
+        self.assertIn("CAST(:worker_id AS text) IS NULL", sql)
+        self.assertIn("worker_id=:worker_id", sql)
+        self.assertIn("lease_expires_at > now()", sql)
+        self.assertEqual(params["worker_id"], "fixture")
+        self.assertTrue(session.committed)
+
+    async def test_local_benchmark_uses_verified_weights_for_original_parent(self):
+        from app.jobs import viread_ocr_training_auto_worker as worker
+        from ai.vietocr_v2 import benchmark, contracts
+
+        original = b"fixture original"
+        original_sha = hashlib.sha256(original).hexdigest()
+        receipt = b"fixture locked receipt"
+        receipt_sha = hashlib.sha256(receipt).hexdigest()
+        locked_id = uuid4()
+        locked = {"id": locked_id, "version_sha256": receipt_sha, "manifest_storage_path": "receipt"}
+        active = {"checkpoint_sha256": original_sha, "profile": "ORIGINAL", "storage_path": None}
+        job = {"created_by": uuid4(), "locked_test_version_id": locked_id,
+               "locked_test_manifest_sha256": receipt_sha, "parent_checkpoint_sha256": original_sha,
+               "profile": "FLOW2_ADMIN_VERIFIED"}
+        db = MagicMock()
+        db.__aenter__.return_value = db
+        db.commit = AsyncMock()
+        results = []
+        for row in (locked, [], active, active, {"status": "CANDIDATE"}):
+            result = MagicMock()
+            result.mappings.return_value.first.return_value = row
+            result.mappings.return_value.all.return_value = row
+            results.append(result)
+        db.execute = AsyncMock(side_effect=results)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            verified_path = root / f"original-{original_sha}.pth"
+            verified_path.write_bytes(original)
+            candidate = root / "candidate.pth"
+            candidate.write_bytes(b"candidate")
+            def run_benchmark(**kwargs):
+                for key in ("original_checkpoint", "parent_checkpoint", "active_checkpoint"):
+                    self.assertEqual(Path(kwargs[key]), verified_path)
+                return {"candidate_checkpoint_sha256": contracts.sha256_file(candidate),
+                        "locked_manifest_sha256": receipt_sha,
+                        "outputs": [{"sample_id": "a", "group_id": "b", "original": "abc",
+                                     "candidate": "abc", "parent": "abc", "active": "abc"}]}
+            with (
+                patch.object(worker, "AsyncSessionLocal", return_value=db),
+                patch.object(worker, "ORIGINAL_SHA256", original_sha),
+                patch.object(contracts, "ORIGINAL_CHECKPOINT_SHA256", original_sha),
+                patch.object(worker, "_download_training_object", AsyncMock(return_value=receipt)),
+                patch.object(benchmark, "run_locked_benchmark", side_effect=run_benchmark),
+                patch.object(worker.VireadOcrTrainingService, "benchmark", AsyncMock(return_value={"ok": True})),
+            ):
+                result = await worker._benchmark_candidate(job, uuid4(), candidate, root)
+            self.assertEqual(result, {"ok": True})
+
+    async def test_manual_trigger_preserves_locked_test_storage_errors(self):
+        from app.jobs import viread_ocr_training_auto_worker as worker
+        from fastapi import HTTPException
+
+        with (
+            patch.object(worker, "_expire_exhausted_jobs", AsyncMock()),
+            patch.object(worker, "_ensure_automatic_locked_test",
+                         AsyncMock(side_effect=HTTPException(507, "Insufficient storage"))),
+            patch.object(worker, "_schedule_ready_flow2_detailed", AsyncMock(return_value={})) as schedule,
+            self.assertRaises(HTTPException) as error,
+        ):
+            await worker.trigger_flow2_schedule_once(uuid4())
+        self.assertEqual(error.exception.status_code, 507)
+        schedule.assert_not_awaited()
+
     async def test_reconciliation_metadata_json_does_not_create_an_unbound_sql_parameter(self):
         from app.jobs import viread_ocr_training_auto_worker as worker
 
@@ -356,6 +531,18 @@ class TrainingReconciliationTests(unittest.IsolatedAsyncioTestCase):
         ):
             res1 = await _schedule_ready_flow2_detailed(ready_locked, actor_id=actor_id)
         self.assertEqual(res1["scheduled"], 1)
+        self.assertGreaterEqual(sum("pg_advisory_xact_lock" in sql for sql, _ in calls1), 2)
+        self.assertGreaterEqual(sum("SELECT EXISTS" in sql for sql, _ in calls1), 2)
+        # The snapshot releases its read transaction. A job can appear before insertion.
+        sess_race, calls_race = _make_session(locked_test_unconsumed=True)
+        with (
+            patch.object(worker, "AsyncSessionLocal", return_value=sess_race),
+            patch.object(worker, "VireadOcrTrainingService", return_value=fake_svc),
+            patch.object(worker, "_has_unresolved_training_job", AsyncMock(side_effect=[False, True])),
+        ):
+            raced = await _schedule_ready_flow2_detailed(ready_locked, actor_id=actor_id)
+        self.assertEqual(raced["reason"], "UNRESOLVED_TRAINING_JOB_EXISTS")
+        self.assertFalse(any("INSERT INTO public.viread_ocr_training_jobs" in sql for sql, _ in calls_race))
         self.assertEqual(res1["locked_test_version_id"], locked_id)
         self.assertEqual(res1["locked_test_manifest_sha256"], locked_sha)
         self.assertEqual(res1["evaluation_status"], "LOCKED_TEST_PINNED")
@@ -429,6 +616,7 @@ class TrainingReconciliationTests(unittest.IsolatedAsyncioTestCase):
         locked_id = str(uuid4())
         locked_sha = "e" * 64
         new_job_id = uuid4()
+        previously_trained = uuid4()
         calls = []
 
         class _Mappings:
@@ -470,7 +658,7 @@ class TrainingReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 if "SELECT EXISTS" in sql:
                     return _Result(scalar=False)
                 if "external_count" in sql:
-                    return _Result(rows=[{
+                    dataset = {
                         "dataset_version_id": dataset_id,
                         "version_sha256": "d" * 64,
                         "created_by": actor_id,
@@ -480,12 +668,17 @@ class TrainingReconciliationTests(unittest.IsolatedAsyncioTestCase):
                         "external_validation": 100,
                         "trdg_train": 16_000,
                         "trdg_validation": 4_000,
-                    }])
+                    }
+                    if (params or {}).get("requested_id") is not None:
+                        return _Result(rows=[dataset])
+                    return _Result(rows=[{**dataset, "dataset_version_id": previously_trained}, dataset])
                 if "FROM public.viread_ocr_active_model" in sql:
                     return _Result(scalar="b" * 64)
                 if "FROM public.viread_ocr_dataset_versions locked" in sql:
                     return _Result(scalar=locked_id)
                 if "SELECT generation" in sql:
+                    if params["dataset_id"] == previously_trained:
+                        return _Result(row={"generation": 1, "disposition": None})
                     return _Result(row=None)
                 if "INSERT INTO public.viread_ocr_training_jobs" in sql:
                     return _Result(scalar=new_job_id)
@@ -506,9 +699,48 @@ class TrainingReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("locked_test_version_id IS NOT DISTINCT FROM CAST(:locked_test_id AS uuid)", prior_sql)
         self.assertEqual(prior_params["locked_test_id"], locked_id)
         _, ins_params = next((s, p) for s, p in calls if "INSERT INTO public.viread_ocr_training_jobs" in s)
+        self.assertEqual(ins_params["dataset_id"], dataset_id)
         self.assertEqual(ins_params["locked_test_id"], locked_id)
         self.assertEqual(ins_params["locked_test_sha"], locked_sha)
         self.assertEqual(json.loads(ins_params["metadata"])["evaluation_status"], "LOCKED_TEST_PINNED")
+
+        calls.clear()
+        with (
+            patch.object(worker, "AsyncSessionLocal", return_value=_Flow1Session()),
+            patch.object(worker, "local_training_capacity", return_value=(False, {"reason": "LOCAL_TRAINING_DISABLED"})),
+            patch.object(worker, "_expire_exhausted_jobs", AsyncMock()),
+            patch.object(worker, "_ensure_automatic_locked_test", AsyncMock(return_value=ready_locked)),
+        ):
+            result = await worker.trigger_flow1_schedule_once(actor_id=actor_id, dataset_version_id=dataset_id)
+        self.assertEqual(result["job_id"], str(new_job_id))
+        self.assertEqual(result["dataset_version_id"], str(dataset_id))
+        self.assertEqual(result["status"], "WAITING_FOR_COLAB_WORKER")
+        sql, params = next((s, p) for s, p in calls if "external_count" in s)
+        self.assertEqual(params["requested_id"], dataset_id)
+        self.assertIn("version.id=CAST(:requested_id AS uuid)", sql)
+        self.assertIn("dataset_status", sql)
+        self.assertIn("sample_count", sql)
+
+    async def test_manual_flow1_trigger_requires_admin_and_exact_dataset(self):
+        from app.api.routes import admin_viread_training as routes
+        from app.jobs import viread_ocr_training_auto_worker as worker
+        from fastapi import HTTPException
+
+        db = AsyncMock()
+        actor_id, version_id = uuid4(), uuid4()
+        with (
+            patch.object(routes.VireadOcrTrainingService, "_admin", AsyncMock()) as require_admin,
+            patch.object(worker, "trigger_flow1_schedule_once", AsyncMock(return_value={"scheduled": 1})) as enqueue,
+        ):
+            result = await routes.trigger_viread_flow1_training(version_id, actor_id, db)
+            require_admin.assert_awaited_once_with(actor_id)
+            db.rollback.assert_awaited_once()
+            enqueue.assert_awaited_once_with(actor_id=actor_id, dataset_version_id=version_id)
+            self.assertEqual(result["scheduled"], 1)
+            require_admin.side_effect = HTTPException(403, "Admin only")
+            with self.assertRaises(HTTPException):
+                await routes.trigger_viread_flow1_training(version_id, actor_id, db)
+            self.assertEqual(enqueue.await_count, 1)
 
     def test_overview_manifest_cache_is_bounded_lru_and_ttl(self):
         from app.services import viread_ocr_training_service as svc_mod

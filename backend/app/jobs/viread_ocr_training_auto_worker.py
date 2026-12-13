@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException
 from sqlalchemy import text
 
 from app.database.session import AsyncSessionLocal
@@ -96,10 +97,15 @@ def _sha256_file_sync(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _write_bytes_if_missing_sync(path: Path, data: bytes) -> None:
+def _valid_cached_file(path: Path, digest: str) -> bool:
+    return path.is_file() and _sha256_file_sync(path) == digest
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.is_file():
-        path.write_bytes(data)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_bytes(data)
+    temporary.replace(path)
 
 
 def _read_json_sync(path: Path) -> Any:
@@ -107,8 +113,7 @@ def _read_json_sync(path: Path) -> Any:
 
 
 def _write_json_sync(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    _write_bytes_atomic(path, json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8"))
 
 
 def _write_handle_chunk_sync(handle, data: bytes, aggregate_digest) -> None:
@@ -404,6 +409,21 @@ async def _resolve_unconsumed_locked_test(
     return str(version_id), str(manifest_sha)
 
 
+def _training_int_setting(name: str, default: int, minimum: int, maximum: int | None = None) -> int:
+    """Reject invalid server settings before pinning a job that no worker can run."""
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise HTTPException(status_code=503, detail=f"{name} must be an integer") from None
+    if value < minimum or (maximum is not None and value > maximum):
+        bounds = f"between {minimum} and {maximum}" if maximum is not None else f"at least {minimum}"
+        raise HTTPException(status_code=503, detail=f"{name} must be {bounds}")
+    return value
+
+
 def _training_config(profile: str, repo_root: Path) -> tuple[dict[str, Any], str]:
     repo_root = repo_root.resolve()
     if str(repo_root) not in sys.path:
@@ -411,20 +431,13 @@ def _training_config(profile: str, repo_root: Path) -> tuple[dict[str, Any], str
     from ai.vietocr_v2.contracts import canonical_sha256
 
     is_flow2 = _is_flow2_profile(profile)
-    default_steps = "5000"
-    default_batch_size = "16" if is_flow2 else "8"
-    default_freeze_epochs = "3" if is_flow2 else "5"
-    steps = int((os.getenv("VIETOCR_TRAINING_STEPS") or "").strip() or default_steps)
-    batch_size = int((os.getenv("VIETOCR_TRAINING_BATCH_SIZE") or "").strip() or default_batch_size)
-    freeze_epochs = int((os.getenv("VIETOCR_TRAINING_FREEZE_EPOCHS") or "").strip() or default_freeze_epochs)
-
     config = {
         "config_schema_version": "viread-training-job-config-v2",
         "profile": profile,
-        "steps": steps,
-        "batch_size": batch_size,
-        "freeze_epochs": freeze_epochs,
-        "seed": int(os.getenv("VIETOCR_TRAINING_SEED", "20261113")),
+        "steps": _training_int_setting("VIETOCR_TRAINING_STEPS", 5000, 2),
+        "batch_size": _training_int_setting("VIETOCR_TRAINING_BATCH_SIZE", 16 if is_flow2 else 8, 1),
+        "freeze_epochs": _training_int_setting("VIETOCR_TRAINING_FREEZE_EPOCHS", 3 if is_flow2 else 5, 1),
+        "seed": _training_int_setting("VIETOCR_TRAINING_SEED", 20261113, 0, 2**32 - 1),
         "fp16": True, "scheduler": "CosineAnnealingLR", "optimizer": "AdamW",
         "preprocessing": "opencv-line-v1",
         "architecture_sha256": ORIGINAL_ARCHITECTURE_SHA256,
@@ -455,7 +468,8 @@ async def _set_job(job_id: UUID, *, status: str, target: str | None = None,
                 available_at=now() + (:retry_delay * interval '1 second'),
                 metadata=metadata || CAST(:metadata AS jsonb), updated_at=now()
             WHERE id=:id
-              AND (:worker_id IS NULL OR (worker_id=:worker_id AND status='LOCAL_RUNNING' AND lease_expires_at > now()))
+              AND (CAST(:worker_id AS text) IS NULL
+                   OR (worker_id=:worker_id AND status='LOCAL_RUNNING' AND lease_expires_at > now()))
         """), {"id": job_id, "status": status, "target": target, "run_id": run_id,
               "error_code": error_code, "retry_delay": retry_delay,
               "metadata": json.dumps(metadata or {}), "worker_id": worker_id})
@@ -491,11 +505,21 @@ def dataset_snapshot_count_matches(declared_count: int, materialized_count: int 
 
 
 async def _schedule_ready_flow1(locked_test: dict[str, Any] | None = None) -> int:
+    result = await _schedule_ready_flow1_detailed(locked_test)
+    return int(result["scheduled"])
+
+
+async def _schedule_ready_flow1_detailed(
+    locked_test: dict[str, Any] | None = None,
+    *,
+    dataset_version_id: UUID | None = None,
+    actor_id: UUID | None = None,
+) -> dict[str, Any]:
     """Enqueue an immutable Flow 1 job when its training dataset meets its contract."""
     async with AsyncSessionLocal() as db:
         await db.execute(text("SELECT pg_advisory_xact_lock(hashtext('viread_training_job_schedule'))"))
         if await _has_unresolved_training_job(db):
-            return 0
+            return {"scheduled": 0, "reason": "UNRESOLVED_TRAINING_JOB_EXISTS"}
         result = await db.execute(text("""
             SELECT version.id AS dataset_version_id, version.version_sha256,
                    version.created_by, version.created_at,
@@ -508,12 +532,15 @@ async def _schedule_ready_flow1(locked_test: dict[str, Any] | None = None) -> in
             FROM public.viread_ocr_dataset_versions version
             JOIN public.viread_ocr_samples sample ON sample.dataset_version_id=version.id
             WHERE version.source_flow='FLOW2_EXTERNAL_TRDG' AND version.is_locked_test=FALSE
-            GROUP BY version.id ORDER BY version.created_at, version.id
-            LIMIT 100
-        """))
+              AND (CAST(:requested_id AS uuid) IS NULL OR version.id=CAST(:requested_id AS uuid))
+              AND COALESCE(to_jsonb(version)->>'dataset_status', 'ACTIVE')='ACTIVE'
+              AND (version.created_by IS NOT NULL OR CAST(:actor_id AS uuid) IS NOT NULL)
+            GROUP BY version.id HAVING count(*)=version.sample_count
+            ORDER BY version.created_at, version.id
+        """), {"requested_id": dataset_version_id, "actor_id": actor_id})
         datasets = [dict(row) for row in result.mappings().all()]
-        selected = None
-        counts = None
+        eligible = []
+        reason = "NO_ELIGIBLE_FLOW1_DATASET"
         for dataset in datasets:
             counts = {
                 "FLOW2_EXTERNAL": dataset["external_count"],
@@ -523,21 +550,19 @@ async def _schedule_ready_flow1(locked_test: dict[str, Any] | None = None) -> in
                 "FLOW2_TRDG_train": dataset["trdg_train"],
                 "FLOW2_TRDG_validation": dataset["trdg_validation"],
             }
-            ready, _reason = flow1_dataset_readiness(counts)
+            ready, problem = flow1_dataset_readiness(counts)
             if ready:
-                selected = dataset
-                break
-        if not selected:
-            return 0
+                eligible.append((dataset, counts))
+            elif problem:
+                reason = problem
+        if not eligible:
+            return {"scheduled": 0, "reason": reason}
         parent = await db.execute(text("""
             SELECT checkpoint_sha256 FROM public.viread_ocr_active_model WHERE singleton=TRUE
         """))
         parent_sha = parent.scalar_one_or_none()
         if not parent_sha:
-            return 0
-        local_ready, hardware = await asyncio.to_thread(local_training_capacity)
-        target = "LOCAL" if local_ready else "COLAB"
-        initial_status = "QUEUED" if local_ready else "WAITING_FOR_COLAB_WORKER"
+            return {"scheduled": 0, "reason": "NO_ACTIVE_PARENT_MODEL"}
         repo_root = Path(__file__).resolve().parents[3]
         training_config, config_sha = await asyncio.to_thread(
             _training_config, "FLOW1_EXTERNAL_TRDG", repo_root
@@ -546,25 +571,30 @@ async def _schedule_ready_flow1(locked_test: dict[str, Any] | None = None) -> in
         evaluation_status = (
             "LOCKED_TEST_PINNED" if (locked_test_id and locked_test_sha) else "WAITING_FOR_HOLDOUT"
         )
-        prior = await db.execute(text("""
-            SELECT generation, metadata->>'candidate_disposition' AS disposition
-            FROM public.viread_ocr_training_jobs
-            WHERE profile='FLOW1_EXTERNAL_TRDG' AND dataset_version_id=:dataset_id
-              AND manifest_sha256=:manifest_sha AND config_sha256=:config_sha
-              AND parent_checkpoint_sha256=:parent_sha
-              AND locked_test_version_id IS NOT DISTINCT FROM CAST(:locked_test_id AS uuid)
-            ORDER BY generation DESC LIMIT 1 FOR UPDATE
-        """), {"dataset_id": selected["dataset_version_id"], "manifest_sha": selected["version_sha256"],
-              "config_sha": config_sha, "parent_sha": parent_sha,
-              "locked_test_id": locked_test_id})
-        prior_row = prior.mappings().first()
-        generation = next_job_generation(
-            int(prior_row["generation"]) if prior_row else None,
-            prior_row["disposition"] if prior_row else None,
-        )
-        if generation is None:
+        for selected, counts in eligible:
+            prior = await db.execute(text("""
+                SELECT generation, metadata->>'candidate_disposition' AS disposition
+                FROM public.viread_ocr_training_jobs
+                WHERE profile='FLOW1_EXTERNAL_TRDG' AND dataset_version_id=:dataset_id
+                  AND manifest_sha256=:manifest_sha AND config_sha256=:config_sha
+                  AND parent_checkpoint_sha256=:parent_sha
+                  AND locked_test_version_id IS NOT DISTINCT FROM CAST(:locked_test_id AS uuid)
+                ORDER BY generation DESC LIMIT 1 FOR UPDATE
+            """), {"dataset_id": selected["dataset_version_id"], "manifest_sha": selected["version_sha256"],
+                  "config_sha": config_sha, "parent_sha": parent_sha, "locked_test_id": locked_test_id})
+            prior_row = prior.mappings().first()
+            generation = next_job_generation(
+                int(prior_row["generation"]) if prior_row else None,
+                prior_row["disposition"] if prior_row else None,
+            )
+            if generation is not None:
+                break
+        else:
             await db.commit()
-            return 0
+            return {"scheduled": 0, "reason": "ALREADY_TRAINED_FOR_CURRENT_DATASET_AND_CONFIG"}
+        local_ready, hardware = await asyncio.to_thread(local_training_capacity)
+        target = "LOCAL" if local_ready else "COLAB"
+        initial_status = "QUEUED" if local_ready else "WAITING_FOR_COLAB_WORKER"
         inserted = await db.execute(text("""
             INSERT INTO public.viread_ocr_training_jobs
                 (profile, dataset_version_id, manifest_sha256, config_sha256, parent_checkpoint_sha256,
@@ -580,14 +610,36 @@ async def _schedule_ready_flow1(locked_test: dict[str, Any] | None = None) -> in
               "locked_test_id": locked_test_id, "locked_test_sha": locked_test_sha,
               "target": target, "status": initial_status,
               "generation": generation,
-              "actor_id": selected["created_by"], "metadata": json.dumps({
+              "actor_id": actor_id or selected["created_by"], "metadata": json.dumps({
                   "hardware": hardware, "train_count": counts["FLOW2_EXTERNAL_train"] + counts["FLOW2_TRDG_train"],
                   "validation_count": counts["FLOW2_EXTERNAL_validation"] + counts["FLOW2_TRDG_validation"],
                   "components": {key: value for key, value in counts.items() if not key.endswith(("_train", "_validation"))},
                   "training_config": training_config,
                   "evaluation_status": evaluation_status})})
+        new_job_id = inserted.scalar_one_or_none()
         await db.commit()
-        return 1 if inserted.scalar_one_or_none() else 0
+        return {
+            "scheduled": int(new_job_id is not None),
+            "reason": "JOB_ENQUEUED" if new_job_id else "JOB_CONFLICT",
+            "job_id": str(new_job_id) if new_job_id else None,
+            "status": initial_status if new_job_id else None,
+            "target": target,
+            "dataset_version_id": str(selected["dataset_version_id"]),
+            "manifest_sha256": selected["version_sha256"],
+            "evaluation_status": evaluation_status,
+            "locked_test_version_id": locked_test_id,
+            "train_count": counts["FLOW2_EXTERNAL_train"] + counts["FLOW2_TRDG_train"],
+            "validation_count": counts["FLOW2_EXTERNAL_validation"] + counts["FLOW2_TRDG_validation"],
+        }
+
+
+async def trigger_flow1_schedule_once(*, actor_id: UUID, dataset_version_id: UUID) -> dict[str, Any]:
+    """Allow an Admin to queue a specific registered version with background scheduling disabled."""
+    await _expire_exhausted_jobs()
+    locked_test = await _ensure_automatic_locked_test(actor_id=actor_id)
+    return await _schedule_ready_flow1_detailed(
+        locked_test, actor_id=actor_id, dataset_version_id=dataset_version_id,
+    )
 
 
 async def _schedule_ready_flow2_detailed(
@@ -631,6 +683,11 @@ async def _schedule_ready_flow2_detailed(
         manifest_sha = overview.get("manifest_sha256")
         if not dataset_id or not manifest_sha:
             return {"scheduled": 0, "reason": "NO_ELIGIBLE_FLOW2_SAMPLES"}
+        # Building the snapshot commits/releases its transaction. Serialize again
+        # before checking the parent, locked test and inserting a new job.
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtext('viread_training_job_schedule'))"))
+        if await _has_unresolved_training_job(db):
+            return {"scheduled": 0, "reason": "UNRESOLVED_TRAINING_JOB_EXISTS"}
         result = await db.execute(text("""
             SELECT count(*) FILTER (WHERE split='train')::integer AS train_count,
                    count(*) FILTER (WHERE split='validation')::integer AS validation_count
@@ -754,11 +811,7 @@ async def _schedule_ready_flow2(
 async def trigger_flow2_schedule_once(actor_id: UUID | None = None) -> dict[str, Any]:
     """On-demand trigger for Flow 2 snapshot & job scheduling (works when background pollers are off)."""
     await _expire_exhausted_jobs()
-    try:
-        locked_test = await _ensure_automatic_locked_test(actor_id=actor_id)
-    except Exception as exc:
-        logger.debug("Automatic locked test check skipped during manual Flow 2 trigger: %s", type(exc).__name__)
-        locked_test = None
+    locked_test = await _ensure_automatic_locked_test(actor_id=actor_id)
     result = await _schedule_ready_flow2_detailed(locked_test, actor_id=actor_id)
     return {
         **result,
@@ -966,14 +1019,19 @@ async def _release_local_claim_on_cancel(job_id: UUID, worker_id: str) -> None:
 
 
 async def _materialize_dataset(job: dict[str, Any], run_dir: Path) -> tuple[Path, Path, Path]:
-    from ai.vietocr_v2.contracts import DatasetRow, write_jsonl
+    from ai.vietocr_v2.contracts import training_row_from_sample, verified_external_annotations, write_jsonl
 
     async with AsyncSessionLocal() as db:
         dataset_result = await db.execute(text("""
-            SELECT manifest_storage_path, version_sha256, source_flow
+            SELECT manifest_storage_path, version_sha256, source_flow,
+                   COALESCE(to_jsonb(viread_ocr_dataset_versions)->>'dataset_status', 'ACTIVE') AS dataset_status
             FROM public.viread_ocr_dataset_versions WHERE id=:id AND is_locked_test=FALSE
         """), {"id": job["dataset_version_id"]})
         dataset = dataset_result.mappings().first()
+        if not dataset or dataset["version_sha256"] != job["manifest_sha256"]:
+            raise ValueError("DATASET_MANIFEST_MISMATCH")
+        if str(dataset.get("dataset_status") or "ACTIVE").upper() != "ACTIVE":
+            raise ValueError("DATASET_CONSENT_REVOKED")
         samples_result = await db.execute(text("""
             SELECT source_flow, source_group_id, split, image_storage_path,
                    image_sha256, label, source_annotation_id
@@ -982,8 +1040,6 @@ async def _materialize_dataset(job: dict[str, Any], run_dir: Path) -> tuple[Path
             ORDER BY source_group_id, source_annotation_id, id
         """), {"id": job["dataset_version_id"]})
         samples = [dict(row) for row in samples_result.mappings().all()]
-    if not dataset or dataset["version_sha256"] != job["manifest_sha256"]:
-        raise ValueError("DATASET_MANIFEST_MISMATCH")
     if {row["split"] for row in samples} < {"train", "validation"}:
         raise ValueError("TRAIN_VALIDATION_REQUIRED")
     receipt_bytes = await _download_training_object(
@@ -994,31 +1050,21 @@ async def _materialize_dataset(job: dict[str, Any], run_dir: Path) -> tuple[Path
         raise ValueError("DATASET_RECEIPT_HASH_MISMATCH")
     receipt_path = run_dir / "dataset-receipt.json"
     image_dir = run_dir / "source-images"
-    await asyncio.to_thread(_write_bytes_if_missing_sync, receipt_path, receipt_bytes)
+    annotations = verified_external_annotations(json.loads(receipt_bytes))
+    await asyncio.to_thread(_write_bytes_atomic, receipt_path, receipt_bytes)
     await asyncio.to_thread(image_dir.mkdir, parents=True, exist_ok=True)
     rows = []
-    for index, sample in enumerate(samples):
+    for sample in samples:
         image_path = image_dir / f"{sample['image_sha256']}.png"
-        if not await asyncio.to_thread(image_path.is_file):
+        if not await asyncio.to_thread(_valid_cached_file, image_path, sample["image_sha256"]):
             image_bytes = await _download_training_object(
                 sample["image_storage_path"],
                 expected_sha256=sample["image_sha256"],
             )
             if hashlib.sha256(image_bytes).hexdigest() != sample["image_sha256"]:
                 raise ValueError("DATASET_IMAGE_HASH_MISMATCH")
-            await asyncio.to_thread(_write_bytes_if_missing_sync, image_path, image_bytes)
-        rows.append(
-            DatasetRow(
-                image=image_path.as_posix(),
-                label=sample["label"],
-                group_id=sample["source_group_id"],
-                source_flow=sample["source_flow"],
-                split=sample["split"],
-                image_sha256=sample["image_sha256"],
-                verified=sample["source_flow"] == "FLOW1_VERIFIED",
-                annotation_id=sample["source_annotation_id"] or f"admin:{index}",
-            )
-        )
+            await asyncio.to_thread(_write_bytes_atomic, image_path, image_bytes)
+        rows.append(training_row_from_sample(sample, image_path, annotations))
     manifest_path = run_dir / "training.jsonl"
     await asyncio.to_thread(write_jsonl, manifest_path, rows)
     return manifest_path, receipt_path, run_dir
@@ -1075,7 +1121,7 @@ async def _register_candidate(job: dict[str, Any], candidate: dict[str, Any]) ->
                 parent_checkpoint_sha256=candidate["parent_checkpoint_sha256"],
                 manifest_sha256=candidate["manifest_sha256"], config_sha256=candidate["config_sha256"],
                 architecture_sha256=candidate["architecture_sha256"], vocabulary_sha256=candidate["vocabulary_sha256"],
-            ))
+            ), commit=False)
             run_id = UUID(str(created["run_id"]))
             await db.execute(text("UPDATE public.viread_ocr_training_jobs SET run_id=:run_id WHERE id=:id"),
                              {"run_id": run_id, "id": UUID(str(job["id"]))})
@@ -1157,19 +1203,19 @@ async def _benchmark_candidate(job: dict[str, Any], run_id: UUID, candidate_path
     if hashlib.sha256(receipt_bytes).hexdigest() != locked["version_sha256"]:
         raise ValueError("LOCKED_TEST_RECEIPT_HASH_MISMATCH")
     receipt_path = run_dir / "locked-test-receipt.json"
-    await asyncio.to_thread(_write_bytes_if_missing_sync, receipt_path, receipt_bytes)
+    await asyncio.to_thread(_write_bytes_atomic, receipt_path, receipt_bytes)
     cache = run_dir / "locked-test-images"
     await asyncio.to_thread(cache.mkdir, parents=True, exist_ok=True)
     for row in locked_rows:
         image_path = cache / row["image_sha256"]
-        if not await asyncio.to_thread(image_path.is_file):
+        if not await asyncio.to_thread(_valid_cached_file, image_path, row["image_sha256"]):
             data = await _download_training_object(
                 row["image_storage_path"],
                 expected_sha256=row["image_sha256"],
             )
             if hashlib.sha256(data).hexdigest() != row["image_sha256"]:
                 raise ValueError("LOCKED_TEST_IMAGE_HASH_MISMATCH")
-            await asyncio.to_thread(_write_bytes_if_missing_sync, image_path, data)
+            await asyncio.to_thread(_write_bytes_atomic, image_path, data)
     original_path = run_dir / f"original-{ORIGINAL_CHECKPOINT_SHA256}.pth"
     if not await asyncio.to_thread(original_path.exists):
         from vietocr.tool.utils import download_weights
@@ -1181,6 +1227,8 @@ async def _benchmark_candidate(job: dict[str, Any], run_id: UUID, candidate_path
     if await asyncio.to_thread(_sha256_file_sync, original_path) != ORIGINAL_CHECKPOINT_SHA256:
         raise ValueError("ORIGINAL_CHECKPOINT_HASH_MISMATCH")
     parent_path = await _active_parent(job, run_dir)
+    if parent_path == "original":
+        parent_path = str(original_path)
     async with AsyncSessionLocal() as db:
         active_result = await db.execute(text("""
             SELECT checkpoint_sha256, profile FROM public.viread_ocr_active_model
@@ -1233,15 +1281,41 @@ async def _benchmark_candidate(job: dict[str, Any], run_id: UUID, candidate_path
     return registered
 
 
+async def _validate_local_training_config(job: dict[str, Any]) -> dict[str, Any]:
+    config = job.get("metadata", {}).get("training_config")
+    if not isinstance(config, dict):
+        raise ValueError("TRAINING_CONFIG_MISSING")
+    repo_root = Path(__file__).resolve().parents[3]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from ai.vietocr_v2.contracts import canonical_sha256
+
+    if canonical_sha256(config) != job.get("config_sha256"):
+        raise ValueError("JOB_CONFIG_FINGERPRINT_MISMATCH")
+    if (config.get("profile") != job.get("profile")
+            or int(config.get("steps", 0)) < 2
+            or int(config.get("batch_size", 0)) < 1
+            or int(config.get("freeze_epochs", 0)) < 1
+            or config.get("optimizer") != "AdamW"
+            or config.get("scheduler") != "CosineAnnealingLR"
+            or config.get("preprocessing") != "opencv-line-v1"
+            or config.get("architecture_sha256") != ORIGINAL_ARCHITECTURE_SHA256
+            or config.get("vocabulary_sha256") != ORIGINAL_VOCAB_SHA256):
+        raise ValueError("JOB_TRAINING_PARAMETERS_MISMATCH")
+    from ai.vietocr_v2.colab_worker import verify_worker_source_lock
+
+    await asyncio.to_thread(verify_worker_source_lock, config)
+    return config
+
+
 async def _process_local_job(job: dict[str, Any], progress: dict[str, Any]) -> None:
     job_id = UUID(str(job["id"]))
-    work_root = _work_root() / "viread-vietocr-training"
-    run_dir = work_root / str(job_id)
-    manifest, receipt, run_dir = await _materialize_dataset(job, run_dir)
-    parent = await _active_parent(job, run_dir)
+    config = await _validate_local_training_config(job)
     import torch
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA_UNAVAILABLE_AFTER_CLAIM")
+    work_root = _work_root() / "viread-vietocr-training"
+    run_dir = work_root / str(job_id)
     candidate_record = run_dir / "candidate.json"
     stable_candidate = run_dir / "candidate.pth"
     has_persisted_candidate = await asyncio.to_thread(
@@ -1253,37 +1327,10 @@ async def _process_local_job(job: dict[str, Any], progress: dict[str, Any]) -> N
             raise ValueError("PERSISTED_CANDIDATE_HASH_MISMATCH")
         candidate["candidate_path"] = str(stable_candidate)
     else:
-        config = job.get("metadata", {}).get("training_config")
-        if not isinstance(config, dict):
-            raise ValueError("TRAINING_CONFIG_MISSING")
-        repo_root = Path(__file__).resolve().parents[3]
-        if str(repo_root) not in sys.path:
-            sys.path.insert(0, str(repo_root))
-        from ai.vietocr_v2.contracts import canonical_sha256
-
-        if canonical_sha256(config) != job.get("config_sha256"):
-            raise ValueError("JOB_CONFIG_FINGERPRINT_MISMATCH")
-        if (config.get("profile") != job.get("profile")
-                or int(config.get("steps", 0)) < 2
-                or int(config.get("batch_size", 0)) < 1
-                or int(config.get("freeze_epochs", 0)) < 1
-                or config.get("optimizer") != "AdamW"
-                or config.get("scheduler") != "CosineAnnealingLR"
-                or config.get("preprocessing") != "opencv-line-v1"
-                or config.get("architecture_sha256") != ORIGINAL_ARCHITECTURE_SHA256
-                or config.get("vocabulary_sha256") != ORIGINAL_VOCAB_SHA256):
-            raise ValueError("JOB_TRAINING_PARAMETERS_MISMATCH")
-        trainer_sha, req_sha, colab_req_sha = await asyncio.to_thread(
-            lambda: (
-                _sha256_file_sync(repo_root / "ai" / "vietocr_v2" / "train.py"),
-                _sha256_file_sync(repo_root / "ai" / "vietocr_v2" / "requirements.txt"),
-                _sha256_file_sync(repo_root / "ai" / "vietocr_v2" / "requirements-colab.txt"),
-            )
-        )
-        if (trainer_sha != config.get("trainer_sha256")
-                or req_sha != config.get("requirements_sha256")
-                or colab_req_sha != config.get("colab_requirements_sha256")):
-            raise ValueError("WORKER_CODE_OR_DEPENDENCY_LOCK_MISMATCH")
+        if job.get("run_id"):
+            raise ValueError("PERSISTED_CANDIDATE_REQUIRED_FOR_RUN_RECOVERY")
+        manifest, receipt, run_dir = await _materialize_dataset(job, run_dir)
+        parent = await _active_parent(job, run_dir)
         from ai.vietocr_v2.train import run_training
         progress.update({"stage": "training", "completed_steps": 0,
                          "total_steps": int(config["steps"])})
@@ -1300,11 +1347,15 @@ async def _process_local_job(job: dict[str, Any], progress: dict[str, Any]) -> N
             progress_callback=lambda completed, total: progress.update(
                 {"stage": "training", "completed_steps": completed, "total_steps": total}),
         )
-        await asyncio.to_thread(shutil.copyfile, candidate["candidate_path"], stable_candidate)
+        temporary = stable_candidate.with_suffix(".pth.tmp")
+        await asyncio.to_thread(shutil.copyfile, candidate["candidate_path"], temporary)
+        await asyncio.to_thread(temporary.replace, stable_candidate)
         candidate["candidate_path"] = str(stable_candidate)
         await asyncio.to_thread(_write_json_sync, candidate_record, candidate)
     if candidate.get("config_sha256") != job.get("config_sha256"):
         raise ValueError("CANDIDATE_CONFIG_FINGERPRINT_MISMATCH")
+    if any(candidate.get(key) != job[key] for key in ("profile", "manifest_sha256", "parent_checkpoint_sha256")):
+        raise ValueError("CANDIDATE_LINEAGE_MISMATCH")
     run_id = await _register_candidate(job, candidate)
     benchmark = None
     if job.get("locked_test_version_id") and job.get("locked_test_manifest_sha256"):
