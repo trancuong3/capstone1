@@ -131,6 +131,18 @@ _VALID_EXECUTION_MODES: frozenset[str] = frozenset(
 )
 
 
+def _cloud_ai_failure_details(failures: dict[str, str]) -> tuple[str, str, str]:
+    """Report each affected feature and use its group's longest failure streak for the hint."""
+    code = next(iter(failures.values()))
+    details = ", ".join(f"{name} ({error})" for name, error in failures.items())
+    hint = (
+        "Dịch vụ phản hồi quá chậm. Kiểm tra kết nối và thử lại tính năng bị ảnh hưởng."
+        if code == "PROVIDER_TIMEOUT"
+        else "Kiểm tra khóa API, hạn mức hoặc tên mô hình của dịch vụ AI bị ảnh hưởng."
+    )
+    return code, details, hint
+
+
 def _remote_ocr_health_timeout_seconds() -> float:
     raw = (os.getenv("VIREAD_HEALTH_OCR_TIMEOUT_SECONDS") or "").strip()
     if raw:
@@ -1607,6 +1619,7 @@ class AdminSystemService:
         remote_ocr_mode = is_remote_ocr_mode()
         ocr_timeout = _remote_ocr_health_timeout_seconds()
         tts_cache_enabled = is_tts_cache_enabled()
+        ai_snap = get_cloud_ai_health_snapshot()
 
         async def _probe_db() -> bool:
             try:
@@ -1630,7 +1643,6 @@ class AdminSystemService:
                         "action_hint": "Kiểm tra lại OCR_CLOUD_CORRECTION_ENABLED và biến khóa API đám mây.",
                         "last_error": "INVALID_CLOUD_OCR_CONFIG",
                     }
-                ai_snap = get_cloud_ai_health_snapshot()
                 if cfg.gemini_enabled or cfg.groq_enabled:
                     providers = (
                         "Gemini & Groq"
@@ -1653,28 +1665,7 @@ class AdminSystemService:
                         )
                         model_parts.append(f"Groq: {groq_primary}")
                     model_summary = ", ".join(model_parts)
-                    snap_error = ai_snap.get("last_error")
-                    if (
-                        ai_snap.get("status") == "DEGRADED"
-                        and snap_error
-                        and snap_error != "AI_NOT_CONFIGURED"
-                    ):
-                        err_code = str(snap_error)
-                        return {
-                            "status": "DEGRADED",
-                            "detail_status": "failed",
-                            "operational_state": "Degraded",
-                            "safe_message": (
-                                f"AI đám mây ({providers}; {model_summary}) đang gặp lỗi liên tiếp ({err_code})."
-                            ),
-                            "service_group": "ocr",
-                            "execution_mode": "cloud_ai",
-                            "criticality": "important",
-                            "action_hint": (
-                                "Kiểm tra khóa API (GEMINI_API_KEY / GROQ_API_KEY), hạn mức hoặc tên model AI trong biến môi trường."
-                            ),
-                            "last_error": err_code,
-                        }
+
                     return {
                         "status": "HEALTHY",
                         "detail_status": "cloud_ready",
@@ -2300,6 +2291,30 @@ class AdminSystemService:
             persisted_hb_res if isinstance(persisted_hb_res, dict) else {}
         )
 
+        # Read both groups from the same snapshot. A model cooldown ending is not proof of recovery.
+        cloud_failures: dict[str, str] = {}
+        ocr_failures: dict[str, str] = {}
+        cloud_ocr_ready = local_ocr_info.get("detail_status") == "cloud_ready"
+        for name, meta in sorted(
+            (ai_snap.get("services") or {}).items(),
+            key=lambda item: int(item[1].get("consecutive_failures") or 0),
+            reverse=True,
+        ):
+            if int(meta.get("consecutive_failures") or 0) < 2:
+                continue
+            group = ocr_failures if cloud_ocr_ready and name in {"ocr_ai", "ocr_layout"} else cloud_failures
+            group[name] = str(meta.get("last_error_code") or "CLOUD_AI_UNAVAILABLE")
+        if ocr_failures:
+            code, details, hint = _cloud_ai_failure_details(ocr_failures)
+            local_ocr_info.update(
+                status="DEGRADED",
+                detail_status="failed",
+                operational_state="Degraded",
+                safe_message=f"AI nhận diện chữ đám mây gặp lỗi liên tiếp ở {details}.",
+                action_hint=hint,
+                last_error=code,
+            )
+
         checked_at = datetime.now(timezone.utc)
         items = [
             AdminHealthItemRead(
@@ -2382,42 +2397,25 @@ class AdminSystemService:
             ),
         ]
 
-        # Surface runtime Cloud AI failures (e.g. Child Progress / Tutor Questions) even when
-        # OCR cloud correction is disabled (`local_ocr` stays cleanly `local_only`).
-        if local_ocr_info.get("detail_status") == "local_only":
-            cloud_ai_snap = get_cloud_ai_health_snapshot()
-            failing_cloud = [
-                (svc, meta)
-                for svc, meta in (cloud_ai_snap.get("services") or {}).items()
-                if int(meta.get("consecutive_failures") or 0) >= 2
-            ]
-            if failing_cloud:
-                err_code = str(
-                    cloud_ai_snap.get("last_error")
-                    or failing_cloud[0][1].get("last_error_code")
-                    or "CLOUD_AI_UNAVAILABLE"
+        # Keep all failures not already represented by the OCR row, including when cloud OCR is disabled.
+        if cloud_failures:
+            code, details, hint = _cloud_ai_failure_details(cloud_failures)
+            items.append(
+                AdminHealthItemRead(
+                    id="cloud_ai",
+                    label="AI đám mây (Gemini / Groq)",
+                    status="DEGRADED",
+                    detail_status="failed",
+                    operational_state="Degraded",
+                    checked_at=checked_at,
+                    safe_message=f"Dịch vụ AI đám mây gặp lỗi liên tiếp ở {details}.",
+                    last_error=code,
+                    service_group="core",
+                    execution_mode="cloud_ai",
+                    criticality="important",
+                    action_hint=hint,
                 )
-                failing_names = ", ".join(sorted(svc for svc, _ in failing_cloud))
-                items.append(
-                    AdminHealthItemRead(
-                        id="cloud_ai",
-                        label="Cloud AI (Gemini / Groq)",
-                        status="DEGRADED",
-                        detail_status="failed",
-                        operational_state="Degraded",
-                        checked_at=checked_at,
-                        safe_message=(
-                            f"Dịch vụ Cloud AI ({failing_names}) đang gặp lỗi liên tiếp ({err_code})."
-                        ),
-                        last_error=err_code,
-                        service_group="ocr",
-                        execution_mode="cloud_ai",
-                        criticality="important",
-                        action_hint=(
-                            "Kiểm tra khóa API (GEMINI_API_KEY / GROQ_API_KEY), hạn mức hoặc tên model AI trong biến môi trường."
-                        ),
-                    )
-                )
+            )
 
         if not tts_cache_enabled:
             cache_item = AdminHealthItemRead(

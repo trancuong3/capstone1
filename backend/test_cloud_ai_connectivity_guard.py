@@ -269,60 +269,112 @@ class CloudAiConnectivityGuardTests(unittest.TestCase):
         )
         self.assertEqual(out_disabled.ai_fallback_reason, "AI_DISABLED")
 
+    def _admin_services(self, *, cloud_ocr: bool = True):
+        env = {
+            "RENDER": "true",
+            "LOCAL_OCR_ENABLED": "false",
+            "OCR_CLOUD_CORRECTION_ENABLED": str(cloud_ocr).lower(),
+            "GEMINI_API_KEY": "test-key",
+        }
+        repo = AsyncMock()
+        repo.probe_database.return_value = True
+        voice = AsyncMock()
+        voice.probe_tts.return_value = ("HEALTHY", "TTS ready")
+        voice.probe_stt.return_value = ("HEALTHY", "STT ready")
+        storage = AsyncMock(
+            return_value={
+                "id": "storage",
+                "label": "Supabase Storage",
+                "status": "HEALTHY",
+                "detail_status": "healthy",
+                "safe_message": "OK",
+                "service_group": "core",
+                "execution_mode": "always_on",
+                "criticality": "core",
+            }
+        )
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("app.api.routes.system.probe_storage_health", new=storage),
+            patch("app.api.routes.system.collect_ocr_health", return_value=[]),
+            patch.object(AdminSystemService, "_probe_audio_cache_isolated", return_value=(None, None)),
+        ):
+            health = _run(AdminSystemService(repo, voice).health())
+        return {item.id: item for item in health.services}
+
     def test_cooldown_and_admin_health_reflect_cloud_ai_failures_and_recovery(self) -> None:
         record_cloud_ai_outcome(
-            "child_progress", "gemini", "gemini-2.5-flash-lite", ok=False, error_code="MODEL_UNAVAILABLE", http_status=404
+            "child_progress",
+            "gemini",
+            "gemini-2.5-flash-lite",
+            ok=False,
+            error_code="MODEL_UNAVAILABLE",
+            http_status=404,
         )
         record_cloud_ai_outcome(
             "child_progress", "gemini", "gemini-2.5-flash", ok=False, error_code="MODEL_UNAVAILABLE", http_status=404
         )
         self.assertTrue(is_model_in_cooldown("gemini", "gemini-2.5-flash-lite"))
 
-        with patch.dict(
-            os.environ,
-            {
-                "RENDER": "true",
-                "OCR_CLOUD_CORRECTION_ENABLED": "true",
-                "GEMINI_API_KEY": "test-key",
-            },
-            clear=False,
-        ):
-            snap = get_cloud_ai_health_snapshot()
-            self.assertEqual(snap["status"], "DEGRADED")
-            self.assertEqual(snap["last_error"], "MODEL_UNAVAILABLE")
+        snap = get_cloud_ai_health_snapshot(env={"GEMINI_API_KEY": "test-key"})
+        self.assertEqual(snap["status"], "DEGRADED")
+        self.assertEqual(snap["last_error"], "MODEL_UNAVAILABLE")
 
-            repo = AsyncMock()
-            repo.probe_database.return_value = True
-            voice = AsyncMock()
-            voice.probe_tts.return_value = ("HEALTHY", "TTS ready")
-            voice.probe_stt.return_value = ("HEALTHY", "STT ready")
-            storage = AsyncMock(
-                return_value={
-                    "id": "storage",
-                    "label": "Supabase Storage",
-                    "status": "HEALTHY",
-                    "detail_status": "healthy",
-                    "safe_message": "OK",
-                    "service_group": "core",
-                    "execution_mode": "always_on",
-                    "criticality": "core",
-                }
-            )
-            with patch("app.api.routes.system.probe_storage_health", new=storage):
-                health = _run(AdminSystemService(repo, voice).health())
-            local_ocr_item = next(item for item in health.services if item.id == "local_ocr")
-            self.assertEqual(local_ocr_item.status, "DEGRADED")
-            self.assertEqual(local_ocr_item.last_error, "MODEL_UNAVAILABLE")
+        items = self._admin_services()
+        self.assertEqual(items["local_ocr"].status, "HEALTHY")
+        self.assertIsNone(items["local_ocr"].last_error)
+        self.assertEqual(items["cloud_ai"].status, "DEGRADED")
+        self.assertEqual(items["cloud_ai"].service_group, "core")
+        self.assertEqual(items["cloud_ai"].last_error, "MODEL_UNAVAILABLE")
+        self.assertIn("child_progress", items["cloud_ai"].safe_message)
 
-            # Recovery clears consecutive failure state.
+        record_cloud_ai_outcome("child_progress", "gemini", DEFAULT_GEMINI_PRIMARY_MODEL, ok=True)
+        recovered = self._admin_services()
+        self.assertEqual(recovered["local_ocr"].status, "HEALTHY")
+        self.assertNotIn("cloud_ai", recovered)
+
+    def test_ocr_and_other_cloud_failures_recover_independently(self) -> None:
+        for feature in ("ocr_ai", "ocr_layout"):
+            with self.subTest(feature=feature):
+                reset_cloud_ai_telemetry()
+                for _ in range(2):
+                    record_cloud_ai_outcome(
+                        "tutor_questions",
+                        "gemini",
+                        DEFAULT_GEMINI_PRIMARY_MODEL,
+                        ok=False,
+                        error_code="PROVIDER_QUOTA",
+                    )
+                    record_cloud_ai_outcome(
+                        feature, "gemini", DEFAULT_GEMINI_PRIMARY_MODEL, ok=False, error_code="PROVIDER_TIMEOUT"
+                    )
+                items = self._admin_services()
+                self.assertEqual(items["cloud_ai"].last_error, "PROVIDER_QUOTA")
+                self.assertNotIn(feature, items["cloud_ai"].safe_message)
+                self.assertEqual(items["local_ocr"].status, "DEGRADED")
+                self.assertEqual(items["local_ocr"].last_error, "PROVIDER_TIMEOUT")
+                self.assertIn(feature, items["local_ocr"].safe_message)
+                self.assertNotIn("tutor_questions", items["local_ocr"].safe_message)
+                self.assertNotIn("API_KEY", items["local_ocr"].action_hint)
+
+                # A success on the same model clears its cooldown, but only the matching feature recovers.
+                record_cloud_ai_outcome("tutor_questions", "gemini", DEFAULT_GEMINI_PRIMARY_MODEL, ok=True)
+                items = self._admin_services()
+                self.assertNotIn("cloud_ai", items)
+                self.assertEqual(items["local_ocr"].status, "DEGRADED")
+                record_cloud_ai_outcome(feature, "gemini", DEFAULT_GEMINI_PRIMARY_MODEL, ok=True)
+                self.assertEqual(self._admin_services()["local_ocr"].status, "HEALTHY")
+
+    def test_disabled_cloud_ocr_keeps_outstanding_cloud_alerts_visible(self) -> None:
+        for _ in range(2):
             record_cloud_ai_outcome(
-                "child_progress", "gemini", DEFAULT_GEMINI_PRIMARY_MODEL, ok=True, http_status=200
+                "ocr_layout", "gemini", DEFAULT_GEMINI_PRIMARY_MODEL, ok=False, error_code="PROVIDER_TIMEOUT"
             )
-            with patch("app.api.routes.system.probe_storage_health", new=storage):
-                recovered = _run(AdminSystemService(repo, voice).health())
-            recovered_item = next(item for item in recovered.services if item.id == "local_ocr")
-            self.assertEqual(recovered_item.status, "HEALTHY")
-            self.assertIsNone(recovered_item.last_error)
+        items = self._admin_services(cloud_ocr=False)
+        self.assertEqual(items["local_ocr"].detail_status, "local_only")
+        self.assertEqual(items["cloud_ai"].last_error, "PROVIDER_TIMEOUT")
+        self.assertIn("ocr_layout", items["cloud_ai"].safe_message)
+        self.assertNotIn("API_KEY", items["cloud_ai"].action_hint)
 
 
 if __name__ == "__main__":
