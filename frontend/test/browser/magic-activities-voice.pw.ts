@@ -127,7 +127,12 @@ async function micStates(page: Page) {
   );
 }
 
-for (const variant of ["quest", "chant", "weak-quest"] as const) {
+for (const variant of [
+  "quest",
+  "chant",
+  "weak-quest",
+  "missed-meter",
+] as const) {
   test(`Magic ${variant} · real capture, cancellation, no-mic completion and disposal`, async ({
     page,
   }, testInfo) => {
@@ -136,7 +141,8 @@ for (const variant of ["quest", "chant", "weak-quest"] as const) {
       weak && !process.env.VIREAD_TEST_SHERPA_DIR,
       "Recovery after a failed practice write needs the local STT model.",
     );
-    const game = weak ? "quest" : variant;
+    const missedMeter = variant === "missed-meter";
+    const game = weak || missedMeter ? "quest" : variant;
     const quest = game === "quest";
     const prefix = quest ? "magic-" : "magic-chant-";
     const control = (suffix: string) => page.getByTestId(prefix + suffix);
@@ -155,6 +161,15 @@ for (const variant of ["quest", "chant", "weak-quest"] as const) {
     page.on("pageerror", (err) => errors.push(err.message));
     await installApiFixture(page);
     await installMicrophone(page, quest && !weak ? 1 : 0.03);
+    if (missedMeter) {
+      // The animation thread can miss a syllable while MediaRecorder keeps it.
+      // Silence only the live meter, leaving the microphone and codec intact.
+      await page.addInitScript(() => {
+        AnalyserNode.prototype.getFloatTimeDomainData = (samples) => {
+          samples.fill(0);
+        };
+      });
+    }
     // Optional offline integration run. The worker verifies the pinned model hashes.
     const modelDir = process.env.VIREAD_TEST_SHERPA_DIR;
     const modelFiles = new Set([
@@ -292,16 +307,22 @@ for (const variant of ["quest", "chant", "weak-quest"] as const) {
     expect(submissions).toHaveLength(0);
     await control("speak-btn").click();
     await expect(page.getByRole("meter")).toBeVisible();
-    // Poll at frame rate: a short Vietnamese syllable can fit completely
-    // between two of Playwright's default assertion retries.
-    await page.waitForFunction(
-      () => {
-        const meter = document.querySelector('[role="meter"]');
-        return Number(meter?.getAttribute("aria-valuenow")) > 0;
-      },
-      undefined,
-      { polling: "raf", timeout: 5000 },
-    );
+    if (missedMeter) {
+      await expect(page.getByRole("meter")).toHaveAttribute(
+        "aria-valuenow",
+        "0",
+      );
+    } else {
+      // A short syllable can fit between two default assertion retries.
+      await page.waitForFunction(
+        () => {
+          const meter = document.querySelector('[role="meter"]');
+          return Number(meter?.getAttribute("aria-valuenow")) > 0;
+        },
+        undefined,
+        { polling: "raf", timeout: 5000 },
+      );
+    }
     await page.screenshot({
       path: testInfo.outputPath("listening.png"),
     });

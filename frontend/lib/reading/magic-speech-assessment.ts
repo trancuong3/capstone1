@@ -113,7 +113,12 @@ export async function assessMagicSpeech(
   target: MagicSpeechTarget,
   capture: MagicRecording,
 ): Promise<MagicSpeechResult> {
-  const { signal, quality, nativeFinal } = capture;
+  const { signal, nativeFinal } = capture;
+  // The live analyser samples animation frames. A busy UI can miss an entire
+  // syllable that MediaRecorder captured. Let the decoded signal decide in
+  // that case, without sending stale silence or a zero duration to either STT.
+  const silentMeter = capture.quality?.status === "SILENCE";
+  const quality = silentMeter ? undefined : capture.quality;
   const { source, context, evaluatePracticeWord } = target;
   signal.throwIfAborted();
   const isEcho = (text: string) =>
@@ -136,7 +141,9 @@ export async function assessMagicSpeech(
       return unclear("unusable_capture");
     recording = await prepareShortWordAudio(capture.audio);
     signal.throwIfAborted();
-    if (!recording?.size) return unclear("empty_capture");
+    // An unsupported codec can return the original blob without verified PCM.
+    if (!recording?.size || (silentMeter && !recording.pcm16k?.length))
+      return unclear("empty_capture");
     const deviceOnly = isServerSttConfirmedUnavailable();
     const wasm = await tryTranscribeWithWarmWasm(recording, {
       signal,
