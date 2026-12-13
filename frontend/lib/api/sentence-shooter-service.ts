@@ -13,8 +13,10 @@ import type {
 } from "@/types/sentence-shooter";
 
 const difficultySchema = z.enum(["easy", "medium", "challenge"]);
+// Older books and OCR words have canonical PostgreSQL IDs without RFC version bits.
+const catalogIdSchema = z.guid();
 const bookSchema = z.object({
-  id: z.uuid(),
+  id: catalogIdSchema,
   name: z.string().nullable(),
   title: z.string(),
   author: z.string().nullable(),
@@ -33,7 +35,7 @@ const learningModeSchema = z.enum([
   "GRAMMAR_FOCUS",
 ]);
 const tokenSchema = z.object({
-  id: z.uuid(),
+  id: catalogIdSchema,
   text: z.string(),
   is_difficult_word: z.boolean().optional(),
 });
@@ -85,7 +87,7 @@ const shotSchema = z.object({
   practiced_difficult_words: z.array(z.string()).optional(),
 });
 const hintSchema = z.object({
-  target_token_id: z.uuid(),
+  target_token_id: catalogIdSchema,
   hint_count: z.number().int().min(1),
   message: z.string(),
 });

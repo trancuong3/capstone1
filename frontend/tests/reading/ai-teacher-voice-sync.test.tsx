@@ -1220,36 +1220,34 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     });
   });
 
-  it("SentenceShooterScreen passes { bookId, cacheScope: 'CATALOG', utteranceKind: 'game_sample' } without bypassSessionLock on in-round and result sentence playback", async () => {
+  it.each([false, true])(
+    "SentenceShooterScreen respects book privacy and the voice lock during round and result playback (private: %s)",
+    checkShooterVoice,
+  );
+
+  async function checkShooterVoice(isPrivateBook: boolean) {
     const user = userEvent.setup();
     const bookId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const cacheScope = isPrivateBook ? "PRIVATE" : "CATALOG";
+    const shooterBook = {
+      id: bookId,
+      name: "Hai mươi mốt bông hoa",
+      title: "Hai mươi mốt bông hoa",
+      author: "ViRead",
+      min_grade: 1,
+      max_grade: 3,
+      available_rounds: 3,
+      visibility_scope: isPrivateBook ? "PARENT_PRIVATE" : "CATALOG",
+    };
     const sessionId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     const roundId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
     const tok1 = "12121212-1212-4212-8212-121212121212";
 
     const shooterService = {
-      listBooks: vi.fn().mockResolvedValue([
-        {
-          id: bookId,
-          name: "Hai mươi mốt bông hoa",
-          title: "Hai mươi mốt bông hoa",
-          author: "ViRead",
-          min_grade: 1,
-          max_grade: 3,
-          available_rounds: 3,
-        },
-      ]),
+      listBooks: vi.fn().mockResolvedValue([shooterBook]),
       createSession: vi.fn().mockResolvedValue({
         session_id: sessionId,
-        book: {
-          id: bookId,
-          name: "Hai mươi mốt bông hoa",
-          title: "Hai mươi mốt bông hoa",
-          author: "ViRead",
-          min_grade: 1,
-          max_grade: 3,
-          available_rounds: 3,
-        },
+        book: shooterBook,
         difficulty: "easy",
         total_rounds: 3,
         completed_rounds: 0,
@@ -1313,15 +1311,7 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
       hint: vi.fn(),
       result: vi.fn().mockResolvedValue({
         session_id: sessionId,
-        book: {
-          id: bookId,
-          name: "Hai mươi mốt bông hoa",
-          title: "Hai mươi mốt bông hoa",
-          author: "ViRead",
-          min_grade: 1,
-          max_grade: 3,
-          available_rounds: 3,
-        },
+        book: shooterBook,
         difficulty: "easy",
         status: "COMPLETED",
         total_rounds: 3,
@@ -1381,7 +1371,8 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     await user.click(replayRoundBtn);
     expect(speechPlayerPlayMock).toHaveBeenCalledWith("Hoa.", {
       bookId,
-      cacheScope: "CATALOG",
+      isPrivateBook,
+      cacheScope,
       utteranceKind: "game_sample",
     });
 
@@ -1395,10 +1386,11 @@ describe("AI Teacher Voice Selection & 100% System-Wide Synchronization", () => 
     await user.click(resultReadBtn);
     expect(speechPlayerPlayMock).toHaveBeenCalledWith("Hoa.", {
       bookId,
-      cacheScope: "CATALOG",
+      isPrivateBook,
+      cacheScope,
       utteranceKind: "game_sample",
     });
-  });
+  }
 
   it("DifficultWordPracticePanel and TtsPlayback/SpeechService never attach stale reading session_id or synthetic practice_* session_id", async () => {
     const user = userEvent.setup();

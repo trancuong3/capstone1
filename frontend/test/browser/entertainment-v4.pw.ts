@@ -55,12 +55,13 @@ const PICTURE_SESSION_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const PICTURE_ATTEMPT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
 const PICTURE_BOOK_PAGE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
 
-const SHOOTER_BOOK_ID = ids.book;
+// Legacy book and OCR IDs must round-trip through the lobby, shots and result.
+const SHOOTER_BOOK_ID = "00000000-0000-0000-0000-000000000101";
 const SHOOTER_SESSION_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
 const SHOOTER_ROUND_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
 const SHOOTER_TOKEN_1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3";
 const SHOOTER_TOKEN_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4";
-const SHOOTER_TOKEN_3 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb5";
+const SHOOTER_TOKEN_3 = "60000000-0000-0000-0000-000000000007";
 
 const MEMORY_SESSION_ID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
 const MEMORY_ATTEMPT_RECALL_ID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc2";

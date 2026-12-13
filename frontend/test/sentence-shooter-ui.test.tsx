@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
 import { SentenceShooterScreen } from "@/components/entertainment/sentence-shooter/sentence-shooter-screen";
+import { createSentenceShooterService } from "@/lib/api/sentence-shooter-service";
 import { WithSelectedChild } from "@/test/fixtures/selected-child-test-provider";
 import {
   childFixture,
@@ -151,6 +152,51 @@ function renderScreenWithBook(bookId: string) {
 }
 
 describe("Sentence Shooter", () => {
+  it("keeps the entire shelf playable when a stored book and its words use legacy PostgreSQL IDs", async () => {
+    const storedBook = {
+      ...book,
+      id: "00000000-0000-0000-0000-000000000101",
+      title: "Sách lưu từ trước",
+    };
+    const storedWord = "60000000-0000-0000-0000-000000000007";
+    const storedRound = {
+      ...round,
+      tokens: [{ id: storedWord, text: "sách." }, ...round.tokens.slice(1)],
+    };
+    fetchMock
+      .mockResolvedValueOnce(Response.json([book, storedBook]))
+      .mockResolvedValueOnce(
+        Response.json({ ...session, book: storedBook, round: storedRound }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          target_token_id: storedWord,
+          hint_count: 1,
+          message: "Tìm từ sách nhé!",
+        }),
+      );
+    const service = createSentenceShooterService();
+    const shelf = await service.listBooks(TEST_CHILD_ID, "easy", 3);
+    expect(shelf).toEqual([book, storedBook]);
+    const game = await service.createSession({
+      child_id: TEST_CHILD_ID,
+      book_id: shelf[1]!.id,
+      difficulty: "easy",
+      total_rounds: 3,
+    });
+    expect(game.book.id).toBe(storedBook.id);
+    expect(game.round.tokens[0]?.id).toBe(storedWord);
+    const hint = await service.hint(game.session_id, game.round.round_id);
+    expect(hint.target_token_id).toBe(storedWord);
+  });
+
+  it("rejects malformed book IDs even when supporting legacy PostgreSQL IDs", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json([{ ...book, id: "bad-id" }]));
+    await expect(
+      createSentenceShooterService().listBooks(TEST_CHILD_ID, "easy", 3),
+    ).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+  });
+
   it("keeps a playable book selected for a Hub focus link even if no review words matched", async () => {
     window.history.replaceState(
       null,
