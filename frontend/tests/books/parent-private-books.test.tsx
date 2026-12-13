@@ -312,6 +312,118 @@ describe("Parent Private Books UI (Sách của tôi)", () => {
     expect(screen.queryByText("Sách Bí Mật Nhà An")).not.toBeInTheDocument();
   });
 
+  it("prefills and submits the saved book source without changing contribution settings", async () => {
+    const uploads: FormData[] = [];
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === `/books/my-books/${BOOK_ID}`) {
+        return Response.json({
+          book: makeBookSummary({
+            source_declaration: "[SELF_AUTHORED] Gia đình tự viết",
+          }),
+          pages: [],
+          submissions: [],
+        });
+      }
+      if (pathname.endsWith("/submissions") && init?.body instanceof FormData) {
+        uploads.push(init.body);
+        return Response.json(
+          {
+            book_id: BOOK_ID,
+            batch_id: BATCH_ID,
+            source_format: "PDF",
+            total_pages: 1,
+            replayed_idempotency: false,
+            submissions: [],
+          },
+          { status: 202 },
+        );
+      }
+      throw new Error(`Unexpected fetch ${pathname}`);
+    });
+
+    const user = userEvent.setup();
+    render(
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+        <AppServicesProvider>
+          <ParentPrivateBookManager bookId={BOOK_ID} />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>,
+    );
+    expect(await screen.findByLabelText("Khai báo nguồn nội dung")).toHaveValue(
+      "SELF_AUTHORED",
+    );
+    expect(screen.getByLabelText("Ghi chú nguồn hoặc bản quyền")).toHaveValue(
+      "Gia đình tự viết",
+    );
+    await user.upload(
+      screen.getByLabelText(/Chọn tệp trang sách hoặc tài liệu/),
+      new File(["pdf"], "trang.pdf", { type: "application/pdf" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: /Tải lên & kiểm tra/ }),
+    );
+    await waitFor(() => expect(uploads).toHaveLength(1));
+    expect(uploads[0].get("source_type")).toBe("SELF_AUTHORED");
+    expect(uploads[0].get("source_note")).toBe("Gia đình tự viết");
+    expect([...uploads[0].keys()].sort()).toEqual([
+      "file",
+      "idempotency_key",
+      "source_note",
+      "source_type",
+    ]);
+  });
+
+  it("keeps a manual source across refreshes and resets it when opening a different book", async () => {
+    const secondId = "aa000000-0000-4000-8000-000000000002";
+    apiFetchFixture.mockImplementation(async (input) => {
+      const second = new URL(String(input)).pathname.endsWith(secondId);
+      return Response.json({
+        book: makeBookSummary({
+          id: second ? secondId : BOOK_ID,
+          source_declaration: second
+            ? null
+            : "[OTHER] Tài liệu do thư viện cung cấp",
+        }),
+        pages: [],
+        submissions: [],
+      });
+    });
+    const manager = (bookId: string) => (
+      <AuthRuntimeContext.Provider value={makeAuthRuntime("parent-a")}>
+        <AppServicesProvider>
+          <ParentPrivateBookManager bookId={bookId} />
+        </AppServicesProvider>
+      </AuthRuntimeContext.Provider>
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(manager(BOOK_ID));
+    const source = await screen.findByLabelText("Khai báo nguồn nội dung");
+    const note = screen.getByLabelText("Ghi chú nguồn hoặc bản quyền");
+    expect(source).toHaveValue("OTHER");
+    expect(note).toHaveValue("Tài liệu do thư viện cung cấp");
+    await user.selectOptions(source, "PUBLIC_DOMAIN");
+    expect(note).toHaveValue("");
+    await user.type(note, "Truyện dân gian");
+    await user.click(
+      screen.getByRole("button", { name: "Làm mới trạng thái" }),
+    );
+    expect(await screen.findByLabelText("Khai báo nguồn nội dung")).toHaveValue(
+      "PUBLIC_DOMAIN",
+    );
+    expect(screen.getByLabelText("Ghi chú nguồn hoặc bản quyền")).toHaveValue(
+      "Truyện dân gian",
+    );
+
+    rerender(manager(secondId));
+    expect(await screen.findByLabelText("Khai báo nguồn nội dung")).toHaveValue(
+      "OWNED_PHYSICAL_BOOK",
+    );
+    expect(screen.getByLabelText("Ghi chú nguồn hoặc bản quyền")).toHaveValue(
+      "",
+    );
+  });
+
   it("locks Thêm trang when flagged, sends exact snapshot to Admin, handles retry on error, and allows add after Admin approval", async () => {
     let currentDetail: ParentPrivateBookDetailDTO = {
       book: makeBookSummary({ flagged_submission_count: 1 }),
