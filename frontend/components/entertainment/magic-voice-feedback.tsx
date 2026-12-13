@@ -5,6 +5,22 @@ import { useEffect, useRef } from "react";
 import { useTranslations } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
 
+// At the end of the page, scroll-margin alone cannot move the feedback
+// above the floating assistant. Reserve real space for the measured nav too.
+export const MAGIC_PANEL_LAYOUT =
+  "mx-auto mb-[var(--viread-mobile-nav-height,0px)] flex w-full min-w-0 max-w-[1040px] flex-col gap-3 py-1 sm:gap-4 sm:px-6 sm:py-5";
+
+export const MAGIC_STAGE_SCROLL =
+  "scroll-mt-16 scroll-mb-[calc(var(--viread-mobile-nav-height,env(safe-area-inset-bottom))+11rem)] sm:scroll-mt-20";
+
+// In landscape, put the meter alongside the controls to keep the hint in view.
+export const MAGIC_VOICE_STAGE = cn(
+  MAGIC_STAGE_SCROLL,
+  "flex flex-col items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 sm:p-4",
+  "[@media(max-height:520px)]:flex-row [@media(max-height:520px)]:p-2",
+  "[@media(max-height:520px)]:[&>[role=meter]]:basis-1/3 [@media(max-height:520px)]:[&>:last-child]:flex-1",
+);
+
 /** Reveal the new controls above the fixed navigation only on a step change. */
 export function useMagicStageVisibility(step: string | null) {
   const stage = useRef<HTMLDivElement>(null);
@@ -39,7 +55,7 @@ export function MagicHeard({ heard }: { heard: string }) {
   const t = useTranslations("difficultWords");
   return heard ? (
     <p
-      className="min-w-0 max-w-full flex-1 text-center text-sm font-bold text-ink"
+      className="min-w-0 max-w-full flex-1 self-center text-center text-sm font-bold text-ink"
       data-testid="magic-heard"
       role="status"
     >

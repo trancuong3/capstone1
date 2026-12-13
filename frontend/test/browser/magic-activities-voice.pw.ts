@@ -248,6 +248,19 @@ for (const variant of ["quest", "chant", "weak-quest"] as const) {
         .poll(() =>
           element.evaluate((node, minimum) => {
             const box = node.getBoundingClientRect();
+            // The floating assistant can cover the end of a retry hint even
+            // when the centre of the line is fully visible.
+            const assistant = document
+              .querySelector('[data-testid="viread-assistant-launcher-wrap"]')
+              ?.getBoundingClientRect();
+            if (
+              assistant &&
+              box.right > assistant.left &&
+              box.left < assistant.right &&
+              box.bottom > assistant.top &&
+              box.top < assistant.bottom
+            )
+              return false;
             return (
               box.height >= minimum &&
               box.bottom <= innerHeight &&
@@ -275,6 +288,7 @@ for (const variant of ["quest", "chant", "weak-quest"] as const) {
     );
     await expect.poll(() => micStates(page)).toEqual(["ended"]);
     await expect(control("speak-btn")).toBeEnabled();
+    await expectUncovered(control(quest ? "status-message" : "status"), 1);
     expect(submissions).toHaveLength(0);
     await control("speak-btn").click();
     await expect(page.getByRole("meter")).toBeVisible();
