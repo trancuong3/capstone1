@@ -6,9 +6,8 @@ import { installReadingExperience } from "./reading-experience-fixture";
 // API and the time spent choosing a book, outside the measured interval.
 const delayMs = Number(process.env.READING_API_DELAY_MS ?? 0);
 const thinkMs = Number(process.env.READING_THINK_MS ?? 0);
-// Benchmark the same scenario against a build predating the POST handoff.
-const expectedSummaryGets =
-  process.env.READING_EXPECT_SUMMARY_GET === "1" ? 1 : 0;
+// The baseline fetched both the book and the session summary a second time.
+const baseline = process.env.READING_EXPECT_SUMMARY_GET === "1";
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const catalog = "/books/catalog";
 const metadata = `${catalog}/${ids.book}`;
@@ -180,6 +179,6 @@ test("dashboard to reader keeps the selected child, page and one session", async
     body: JSON.stringify(sample),
     contentType: "application/json",
   });
-  expect(counts).toEqual([1, 1, 1, expectedSummaryGets, 1, 1, 1]);
+  expect(counts).toEqual([1, baseline ? 1 : 0, 1, baseline ? 1 : 0, 1, 1, 1]);
   expect(errors).toEqual([]);
 });

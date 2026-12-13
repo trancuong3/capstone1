@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBookService } from "@/lib/api/book-service";
+import {
+  invalidateApiReadCacheByPrefix,
+  setApiReadCacheActorScope,
+  setApiReadCacheEnabled,
+} from "@/lib/api/read-cache";
 
 vi.mock("@/lib/supabase/client", () => ({
   createBrowserSupabaseClient: () => ({
@@ -33,6 +38,58 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("real BookService", () => {
+  it("uses the current parent's shelf for metadata but still verifies the page range", async () => {
+    setApiReadCacheEnabled(true);
+    setApiReadCacheActorScope("family-one");
+    const ownBook = { ...book, visibility_scope: "PARENT_PRIVATE" };
+    fetchMock
+      .mockResolvedValueOnce(Response.json([ownBook]))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    const service = createBookService();
+    await service.list({ include_private: true });
+    expect(await service.get(id)).toEqual(ownBook);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await expect(service.listPages(id)).rejects.toMatchObject({
+      code: "RESOURCE_NOT_FOUND",
+    });
+    setApiReadCacheActorScope("family-two");
+    await expect(service.get(id)).rejects.toMatchObject({
+      code: "RESOURCE_NOT_FOUND",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("never extends shelf freshness or reuses a missing or invalidated entry", async () => {
+    setApiReadCacheEnabled(true);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const otherId = "22222222-2222-4222-8222-222222222223";
+    const service = createBookService();
+    fetchMock
+      .mockResolvedValueOnce(Response.json([book]))
+      .mockResolvedValueOnce(Response.json({ ...book, id: otherId }))
+      .mockResolvedValueOnce(Response.json({ ...book, title: "Updated" }))
+      .mockResolvedValueOnce(Response.json([book]))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    try {
+      await service.list({ include_private: true });
+      expect((await service.get(otherId)).id).toBe(otherId);
+      clock.mockReturnValue(now + 59_000);
+      expect(await service.get(id)).toEqual(book);
+      clock.mockReturnValue(now + 61_000);
+      expect((await service.get(id)).title).toBe("Updated");
+      await service.list({ include_private: true });
+      invalidateApiReadCacheByPrefix("/books");
+      await expect(service.get(id)).rejects.toMatchObject({
+        code: "RESOURCE_NOT_FOUND",
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("preserves PostgreSQL UUIDs in the shared Parent book contract", async () => {
     const storedId = "00000000-0000-0000-0000-000000000101";
     const storedBook = { ...book, id: storedId };

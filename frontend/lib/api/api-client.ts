@@ -9,6 +9,7 @@ import {
 } from "@/lib/api/browser-auth";
 import {
   getApiActorGeneration,
+  getCachedApiRead,
   invalidateApiReadCache,
   invalidateApiReadCacheByPrefix,
   invalidateReadingDataCache,
@@ -695,6 +696,8 @@ export interface RequestApiOptions<T = unknown> {
   readonly maxRetries?: number;
   readonly retryDelayMs?: number;
   readonly retryOnColdStart?: boolean;
+  /** A validated list can already contain this GET's full representation. */
+  readonly cachedListItem?: { readonly path: string; readonly id: string };
   /** A POST may already contain the validated GET representation of the new resource. */
   readonly createdResource?: (response: T) => {
     readonly id: string;
@@ -1050,10 +1053,28 @@ export async function requestApi<T>(
     return result;
   }
 
+  const locale = getActiveLocale();
+  const item = requestOptions.cachedListItem;
+  if (item && !requestOptions.bypassCache && !signal?.aborted) {
+    const list = getCachedApiRead<unknown>(
+      item.path,
+      token,
+      Date.now(),
+      locale,
+    );
+    if (Array.isArray(list)) {
+      const row = list.find((entry) => entry?.id === item.id);
+      if (row !== undefined) {
+        const parsed = schema.safeParse(row);
+        // Never extend the source TTL by copying it into the detail cache.
+        if (parsed.success) return parsed.data;
+      }
+    }
+  }
   return runCoalescedApiGet(path, token, signal, executeFetch, {
     bypassCache: requestOptions.bypassCache,
     cacheTtlMs: requestOptions.cacheTtlMs,
-    locale: getActiveLocale(),
+    locale,
   });
 }
 

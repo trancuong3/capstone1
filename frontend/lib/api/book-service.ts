@@ -80,7 +80,13 @@ export function createBookService(): BookService {
         `/books/catalog/${encodeURIComponent(bookId)}`,
         parentBookSchema,
         undefined,
-        { cacheTtlMs: BOOK_READ_TTL_MS },
+        {
+          cacheTtlMs: BOOK_READ_TTL_MS,
+          cachedListItem: {
+            path: "/books/catalog?include_private=true",
+            id: bookId,
+          },
+        },
       ),
     listPages: (bookId) =>
       requestApi(
