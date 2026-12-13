@@ -2,8 +2,8 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/viread_canvas" />
     <item
-        android:width="120dp"
-        android:height="120dp"
+        android:width="220dp"
+        android:height="220dp"
         android:drawable="@drawable/viread_splash_logo"
         android:gravity="center" />
 </layer-list>

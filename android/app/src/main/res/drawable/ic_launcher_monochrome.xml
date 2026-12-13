@@ -1,18 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Single-tone monochrome mark inside 66x66dp safe zone for Android 13+ themed icons -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="4.2"
-        android:strokeLineJoin="round"
-        android:strokeLineCap="round"
-        android:pathData="M32,36L52.5,40.5L52.5,72L32,67.5ZM76,36L55.5,40.5L55.5,72L76,67.5ZM54,40.5L54,73" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,29.5m-3.2,0a3.2,3.2 0 1,1 6.4,0a3.2,3.2 0 1,1 -6.4,0" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Themed icon. Glasses and an open book remain legible without colour. -->
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M29,38Q29,32 35,36L41,39Q54,33 67,39L73,36Q79,32 79,38L77,48Q81,54 76,63L55,68L32,63Q27,54 31,48ZM43,42A10,10 0,1 0,43,62A10,10 0,1 0,43,42ZM65,42A10,10 0,1 0,65,62A10,10 0,1 0,65,42Z" />
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M43,47A5,5 0,1 0,43,57A5,5 0,1 0,43,47ZM65,47A5,5 0,1 0,65,57A5,5 0,1 0,65,47ZM36,67L52,71L52,81L36,76ZM72,67L56,71L56,81L72,76ZM53,35Q42,36 44,27Q53,27 53,35ZM55,35Q56,27 65,27Q66,35 55,35Z" />
 </vector>

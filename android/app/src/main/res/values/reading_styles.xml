@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="ViReadPanelButton" parent="@android:style/Widget.Material.Button">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">10dp</item>
+        <item name="android:background">@drawable/panel_secondary</item>
+        <item name="android:backgroundTint">@null</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textColor">@color/viread_primary_hover</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:paddingHorizontal">16dp</item>
+        <item name="android:paddingVertical">12dp</item>
+        <item name="android:gravity">center</item>
+    </style>
+    <style name="ViReadPanelButton.Primary">
+        <item name="android:layout_marginTop">22dp</item>
+        <item name="android:background">@drawable/panel_primary</item>
+        <item name="android:textColor">@color/viread_white</item>
+    </style>
+    <style name="ViReadDialog" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/viread_primary</item>
+        <item name="android:colorPrimary">@color/viread_primary</item>
+        <item name="android:windowBackground">@drawable/panel_dialog</item>
+        <item name="android:textColorPrimary">@color/viread_ink</item>
+        <item name="android:textColorSecondary">@color/viread_muted</item>
+    </style>
+</resources>

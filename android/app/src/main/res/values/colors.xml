@@ -1,14 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="viread_primary">#087467</color>
-    <color name="viread_primary_hover">#07584F</color>
-    <color name="viread_teal">#0F766E</color>
-    <color name="viread_navy">#153A53</color>
-    <color name="viread_surface">#F6FAF8</color>
-    <color name="viread_canvas">#FFFAF0</color>
-    <color name="viread_sky">#D9F4EB</color>
-    <color name="viread_ink">#233E40</color>
-    <color name="viread_muted">#52676B</color>
-    <color name="viread_border">#CEDED8</color>
+    <color name="viread_primary">#006E63</color>
+    <color name="viread_primary_hover">#00554F</color>
+    <color name="viread_navy">#113A41</color>
+    <color name="viread_canvas">#F3F9F8</color>
+    <color name="viread_sky">#D0F3E9</color>
+    <color name="viread_ink">#15383F</color>
+    <color name="viread_muted">#49636B</color>
+    <color name="viread_border">#C9DEDC</color>
     <color name="viread_white">#FFFFFF</color>
+    <color name="viread_gold">#FFB942</color>
 </resources>
