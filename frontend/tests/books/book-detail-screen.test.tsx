@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookDetailScreen } from "@/components/books/book-detail-screen";
@@ -40,7 +40,11 @@ vi.mock("@/lib/supabase/config", () => ({
   getApiBaseUrl: () => "http://127.0.0.1:8000",
 }));
 beforeEach(() => installApiFetchFixture());
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 const secondPage = {
   ...pagePreviewFixture,
@@ -72,6 +76,44 @@ beforeEach(() => {
   searchParamsMock.mockReset().mockReturnValue(new URLSearchParams());
 });
 describe("BookDetailScreen with real API adapters", () => {
+  it("prints an access reminder for a private book with no pages and handles an unavailable printer", async () => {
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://viread.vercel.app");
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/books/catalog/${TEST_BOOK_ID}`) {
+        return Response.json({
+          ...bookFixture,
+          visibility_scope: "PARENT_PRIVATE",
+        });
+      }
+      if (path.endsWith("/preview")) return Response.json([]);
+      return readyResponse(input);
+    });
+    const user = userEvent.setup();
+    renderDetail();
+    await user.click(
+      await screen.findByRole("button", { name: "Tạo phiếu QR" }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.queryByRole("radio")).toBeNull();
+    const ticket = dialog.getByTestId("printable-qr-ticket");
+    expect(ticket).toHaveTextContent("Cả cuốn sách");
+    expect(ticket).toHaveTextContent("Chỉ phụ huynh sở hữu");
+    expect(ticket).not.toHaveTextContent("Chuẩn bị đọc");
+    expect(ticket).not.toHaveTextContent(childFixture.alias);
+    expect(
+      dialog.getByRole("link", { name: "Mở thử liên kết" }),
+    ).toHaveAttribute(
+      "href",
+      `https://viread-frontend.vercel.app/books/${TEST_BOOK_ID}?qr=1`,
+    );
+    vi.spyOn(window, "print").mockImplementation(() => {
+      throw new Error("Unavailable");
+    });
+    await user.click(dialog.getByRole("button", { name: /In hoặc lưu PDF/ }));
+    expect(dialog.getByRole("alert")).toHaveTextContent("menu trình duyệt");
+  });
+
   it("preserves page selection and opens shared preparation without creating a session", async () => {
     apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
     const user = userEvent.setup();

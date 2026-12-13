@@ -461,6 +461,10 @@ export function AdminVireadTrainingScreen() {
         );
       } else if (result.reason === "NO_ELIGIBLE_FLOW2_SAMPLES") {
         setMessage(t("training.notices.flow2NoEligibleSamples"));
+      } else if (result.reason === "LOCKED_TEST_REQUIRED_BEFORE_TRAINING") {
+        setMessage(t("training.notices.flow2LockedRequired"));
+      } else if (result.reason === "NO_ACTIVE_PARENT_MODEL") {
+        setMessage(t("training.notices.flow2ParentRequired"));
       } else if (result.reason === "FLOW2_INGESTION_PAUSED") {
         setMessage(t("training.notices.flow2Paused"));
       } else {
@@ -696,6 +700,11 @@ export function AdminVireadTrainingScreen() {
   const flow2Holdout =
     data?.storage_summary?.flow2_holdout_samples ??
     sourceCount(["FLOW1_VERIFIED"], "holdout");
+  const flow2HasRequiredData =
+    flow2Train > 0 &&
+    flow2Validation > 0 &&
+    (data?.locked_test?.status === "READY" ||
+      data?.locked_test?.status === "READY_TO_CREATE");
   const runtimeModel = data?.runtime_model ?? null;
 
   const tabs: ReadonlyArray<{
@@ -1122,13 +1131,9 @@ export function AdminVireadTrainingScreen() {
                   <div className="flex flex-wrap gap-2 pt-1">
                     <AdminBadge
                       dot
-                      tone={
-                        flow2Train > 0 && flow2Validation > 0
-                          ? "success"
-                          : "warning"
-                      }
+                      tone={flow2HasRequiredData ? "success" : "warning"}
                     >
-                      {flow2Train > 0 && flow2Validation > 0
+                      {flow2HasRequiredData
                         ? t("training.eligibleTrain")
                         : t("training.notEligibleTrain")}
                     </AdminBadge>
@@ -1301,6 +1306,17 @@ export function AdminVireadTrainingScreen() {
                         {t("training.lockedTestReady", {
                           samples: formatNumber(data.locked_test.sample_count),
                           groups: formatNumber(data.locked_test.group_count),
+                        })}
+                      </p>
+                    ) : data.locked_test.status === "READY_TO_CREATE" ? (
+                      <p className="mt-1.5 text-sm text-ink tabular-nums">
+                        {t("training.lockedTestCanCreate", {
+                          samples: formatNumber(
+                            data.locked_test.eligible_sample_count,
+                          ),
+                          groups: formatNumber(
+                            data.locked_test.eligible_group_count,
+                          ),
                         })}
                       </p>
                     ) : (

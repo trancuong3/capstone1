@@ -167,14 +167,6 @@
 .parent-nav-links a[href="/reports/difficult-words"] svg {
   color: #9b541e;
 }
-.catalog-volume:nth-child(3n + 2) .catalog-jacket {
-  border-inline-start-color: #c3773a;
-  background: #fff2d7;
-}
-.catalog-volume:nth-child(3n) .catalog-jacket {
-  border-inline-start-color: #578aa8;
-  background: #e6f3fa;
-}
 @media (min-width: 768px) {
   .family-dashboard {
     width: min(100%, 1120px);
@@ -488,27 +480,6 @@
   border-radius: 6px;
   background: transparent;
 }
-.reader-cover-art [data-cover-part="spine"] {
-  width: 6px;
-}
-.reader-cover-art [data-cover-part="body"] {
-  padding: 4px;
-  align-items: center;
-  justify-content: center;
-}
-.reader-cover-art [data-cover-part="header"] {
-  justify-content: center;
-}
-.reader-cover-art [data-cover-part="monogram"] {
-  width: 24px;
-  height: 24px;
-  font-size: 10px;
-}
-.reader-cover-art [data-cover-part="grade"],
-.reader-cover-art [data-cover-part="title-block"],
-.reader-cover-art [data-cover-part="footer"] {
-  display: none;
-}
 .catalog-volume {
   border-bottom: 1px solid var(--ra-color-border);
   padding-bottom: 20px;
@@ -517,11 +488,10 @@
   width: 76px;
   height: 104px;
   border-radius: 4px 8px 8px 4px;
-  border-inline-start: 4px solid var(--ra-color-primary);
-  background: var(--ra-color-cream);
+  background-color: var(--ra-color-cream);
 }
 .catalog-jacket img {
-  padding: 0;
+  object-fit: contain;
 }
 .reader-sheet[data-render-mode="text"] .reader-bookplate {
   flex-direction: row;
@@ -570,45 +540,9 @@
   [data-reading-panel="text"] [data-word-id] {
     border-bottom-width: 2px;
   }
-  .catalog-jacket[data-cover-source="METADATA_RENDER"] > div:first-child {
-    width: 5px;
-  }
-  .catalog-jacket[data-cover-source="METADATA_RENDER"] > div:nth-child(2) {
-    padding: 6px;
-  }
-  .catalog-jacket[data-cover-source="METADATA_RENDER"] p {
-    font-size: 11px;
-    line-height: 1.2;
-  }
-  .catalog-jacket[data-cover-source="METADATA_RENDER"]
-    > div:nth-child(2)
-    > div:first-child,
-  .catalog-jacket[data-cover-source="METADATA_RENDER"]
-    > div:nth-child(2)
-    > div:last-child {
-    display: none;
-  }
   .detail-cover-jacket {
     height: 100%;
     border-radius: 6px;
-  }
-  .detail-cover-jacket[data-cover-source="METADATA_RENDER"] > div:first-child {
-    width: 6px;
-  }
-  .detail-cover-jacket[data-cover-source="METADATA_RENDER"] > div:nth-child(2) {
-    padding: 8px 6px;
-  }
-  .detail-cover-jacket[data-cover-source="METADATA_RENDER"] p {
-    font-size: 11px;
-    line-height: 1.2;
-  }
-  .detail-cover-jacket[data-cover-source="METADATA_RENDER"]
-    > div:nth-child(2)
-    > div:first-child,
-  .detail-cover-jacket[data-cover-source="METADATA_RENDER"]
-    > div:nth-child(2)
-    > div:last-child {
-    display: none;
   }
 }
 @media (min-width: 768px) {
@@ -620,10 +554,6 @@
     width: 100%;
     height: 208px;
     border-radius: 3px 8px 8px 3px;
-    border-inline-start-width: 6px;
-  }
-  .catalog-jacket img {
-    padding: 16px;
   }
 }
 @media (min-width: 768px) {
@@ -682,66 +612,6 @@
     height: auto;
     min-height: 132px;
     border-radius: 8px;
-  }
-  .reader-sheet[data-render-mode="illustrated"]
-    .reader-cover-art
-    [data-cover-part="spine"],
-  .reader-sheet[data-render-mode="image-reference"]
-    .reader-cover-art
-    [data-cover-part="spine"] {
-    width: 12px;
-  }
-  .reader-sheet[data-render-mode="illustrated"]
-    .reader-cover-art
-    [data-cover-part="body"],
-  .reader-sheet[data-render-mode="image-reference"]
-    .reader-cover-art
-    [data-cover-part="body"] {
-    padding: 14px;
-    align-items: stretch;
-    justify-content: space-between;
-  }
-  .reader-sheet[data-render-mode="illustrated"]
-    .reader-cover-art
-    [data-cover-part="header"],
-  .reader-sheet[data-render-mode="image-reference"]
-    .reader-cover-art
-    [data-cover-part="header"] {
-    justify-content: space-between;
-  }
-  .reader-sheet[data-render-mode="illustrated"]
-    .reader-cover-art
-    [data-cover-part="monogram"],
-  .reader-sheet[data-render-mode="image-reference"]
-    .reader-cover-art
-    [data-cover-part="monogram"] {
-    width: 32px;
-    height: 32px;
-    font-size: 12px;
-  }
-  .reader-sheet[data-render-mode="illustrated"]
-    .reader-cover-art
-    [data-cover-part="grade"],
-  .reader-sheet[data-render-mode="image-reference"]
-    .reader-cover-art
-    [data-cover-part="grade"] {
-    display: inline-flex;
-  }
-  .reader-sheet[data-render-mode="illustrated"]
-    .reader-cover-art
-    [data-cover-part="title-block"],
-  .reader-sheet[data-render-mode="image-reference"]
-    .reader-cover-art
-    [data-cover-part="title-block"] {
-    display: block;
-  }
-  .reader-sheet[data-render-mode="illustrated"]
-    .reader-cover-art
-    [data-cover-part="footer"],
-  .reader-sheet[data-render-mode="image-reference"]
-    .reader-cover-art
-    [data-cover-part="footer"] {
-    display: flex;
   }
   .reader-sheet[data-render-mode="illustrated"] .reader-leaf,
   .reader-sheet[data-render-mode="image-reference"] .reader-leaf {

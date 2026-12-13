@@ -69,6 +69,39 @@ describe("Wave 3 — Offline Packs, Printable QR, Spotlight & Lục Bát Cadence
     await clearAllOfflineReadingPacks();
   });
 
+  it.each([2, 23, 38, 49, 80, 100, 120, 149, 170, 210])(
+    "stores both readable QR format words for a %i-byte payload",
+    (length) => {
+      const matrix = encodeQrMatrix("a".repeat(length));
+      const n = matrix.length;
+      // Read from the scanner's perspective, most significant bit first.
+      const first = [
+        ...matrix[8].slice(0, 6),
+        matrix[8][7],
+        matrix[8][8],
+        matrix[7][8],
+        ...matrix
+          .slice(0, 6)
+          .reverse()
+          .map((row) => row[8]),
+      ];
+      const second = [
+        ...matrix
+          .slice(n - 7)
+          .reverse()
+          .map((row) => row[8]),
+        ...matrix[8].slice(n - 8),
+      ];
+      const word = first.reduce((bits, bit) => (bits << 1) | Number(bit), 0);
+      // Valid, masked BCH words for error correction level M, masks 0–7.
+      expect([
+        0x5412, 0x5125, 0x5e7c, 0x5b4b, 0x45f9, 0x40ce, 0x4f97, 0x4aa0,
+      ]).toContain(word);
+      expect(second).toEqual(first);
+      expect(matrix[n - 8][8]).toBe(true);
+    },
+  );
+
   it("encodes valid ISO/IEC 18004 QR matrix with 3 finder patterns and renders crisp SVG", () => {
     const matrix = encodeQrMatrix(
       "https://viread-frontend.vercel.app/books/123?qr=1",

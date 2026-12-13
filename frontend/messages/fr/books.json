@@ -206,6 +206,7 @@
     "createFormTitle": "Informations sur le nouveau livre privé",
     "titleLabel": "Titre du livre *",
     "titlePlaceholder": "Ex. : Contes préférés d'An",
+    "coverPreview": "ViRead illustre la couverture en fonction du titre. Modifiez le titre pour voir la nouvelle couverture.",
     "authorLabel": "Auteur (facultatif)",
     "authorPlaceholder": "Ex. : Famille d'An",
     "minGradeLabel": "À partir de la classe",
@@ -596,8 +597,8 @@
     "phonicsScore": "Décodage {score}%"
   },
   "offlinePack": {
-    "heading": "Pack de lecture hors ligne et Carte QR",
-    "description": "Enregistrez les pages verifiees sur cet appareil pour lire sans reseau ou imprimez une carte QR pour le livre papier.",
+    "heading": "Lecture hors ligne",
+    "description": "Enregistrez ce livre sur cet appareil pour le lire sans connexion.",
     "readyBadge": "Enregistre ({count} pages)",
     "downloadButton": "Telecharger le pack hors ligne",
     "openOfflineReader": "Lire hors ligne",
@@ -619,10 +620,19 @@
     "finishAndQueueSync": "Terminer et Synchroniser"
   },
   "qrCard": {
-    "openButton": "Carte QR imprimable",
-    "modalTitle": "Carte QR de lecture ViRead",
-    "eyebrow": "Marque-page QR pour livre papier",
-    "scanInstruction": "Scannez ce code QR avec l'appareil photo pour ouvrir directement ce livre dans ViRead.",
-    "printButton": "Imprimer la carte QR"
+    "openButton": "Créer une fiche QR",
+    "modalTitle": "Aperçu de la fiche QR",
+    "eyebrow": "Marque-page QR",
+    "description": "Glissez la fiche imprimée dans le livre. Scannez le code pour ouvrir le livre dans ViRead ou présélectionner la page de départ.",
+    "destination": "Que doit ouvrir le code ?",
+    "wholeBook": "Livre entier",
+    "bookOnlyInstruction": "Scannez le code avec votre téléphone pour ouvrir la fiche du livre dans ViRead. Si nécessaire, connectez-vous et choisissez un profil enfant.",
+    "scanInstruction": "Scannez le code avec votre téléphone. Si nécessaire, connectez-vous et choisissez un profil enfant, puis appuyez sur « {action} ».",
+    "printHelp": "Choisissez une imprimante ou Enregistrer au format PDF. Découpez le long des pointillés et glissez la fiche dans le livre.",
+    "testLink": "Tester le lien",
+    "printButton": "Imprimer ou enregistrer en PDF",
+    "localWarning": "Cette adresse ne fonctionne que sur cet appareil. Avant d’imprimer, ouvrez ViRead à une adresse accessible depuis votre téléphone.",
+    "generationError": "Impossible de créer le code QR. Essayez le livre entier ou rouvrez le livre.",
+    "printError": "La boîte de dialogue ne s’ouvre pas. Essayez Imprimer dans le menu du navigateur."
   }
 }

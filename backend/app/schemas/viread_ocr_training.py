@@ -6,6 +6,8 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 HexSha256 = str
+# A sealed dataset must be evaluated in full in one paired benchmark report.
+MAX_DATASET_SAMPLES = 60_000
 
 
 def _valid_sha(value: str) -> str:
@@ -80,7 +82,7 @@ class BenchmarkCreate(BaseModel):
     locked_test_manifest_sha256: HexSha256
     parent_checkpoint_sha256: HexSha256 | None = None
     active_checkpoint_sha256: HexSha256 | None = None
-    outputs: list[BenchmarkOutput] = Field(min_length=1, max_length=10000)
+    outputs: list[BenchmarkOutput] = Field(min_length=1, max_length=MAX_DATASET_SAMPLES)
 
     @field_validator("locked_test_manifest_sha256", "parent_checkpoint_sha256", "active_checkpoint_sha256")
     @classmethod
@@ -117,7 +119,7 @@ class DatasetSampleInput(BaseModel):
 class DatasetImport(BaseModel):
     source_flow: Literal["FLOW2_EXTERNAL", "FLOW2_TRDG", "FLOW2_EXTERNAL_TRDG", "LOCKED_TEST"]
     # Flow 1 targets up to 50k TRDG rows plus real samples in one independent manifest.
-    samples: list[DatasetSampleInput] = Field(min_length=1, max_length=60000)
+    samples: list[DatasetSampleInput] = Field(min_length=1, max_length=MAX_DATASET_SAMPLES)
     split_seed: str = Field(default="viread-vietocr-v2-split-v1", min_length=1, max_length=160)
     provenance: dict[str, Any] = Field(default_factory=dict)
 

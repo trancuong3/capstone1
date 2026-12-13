@@ -356,6 +356,14 @@
     "listenAction": "サンプルを聞く",
     "continueReading": "再開"
   },
+  "reviewTransition": {
+    "title": "クイズの時間だよ！",
+    "hint": "答えを声に出すか、選んだ答えをタップしてね。",
+    "reading": "音読",
+    "practice": "ことばの練習",
+    "corrected": "{count, plural, other {#語を正しく読み直せたよ}}",
+    "questions": "クイズ"
+  },
   "comprehension": {
     "insufficientSource": "問題を作るための読んだ文章がまだ足りません。内容が同期されたら、もう一度試してね。",
     "heading": "一緒に答えましょう",

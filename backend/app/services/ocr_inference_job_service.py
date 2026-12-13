@@ -3604,7 +3604,7 @@ class OcrInferenceJobService:
             try:
                 job_id = getattr(job, "Id", None)
                 if isinstance(self.db, AsyncSession) and job_id is not None:
-                    persisted = await self.repo.get(job_id, lock=True)
+                    persisted = await self.repo.lock_scan_cleanup_metadata(job_id)
                     if persisted is not None:
                         persisted_meta = dict(persisted.ProcessingMeta or {})
                         persisted_meta["temp_image_cleaned"] = True

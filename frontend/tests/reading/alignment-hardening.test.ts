@@ -28,6 +28,41 @@ const status = (e: RealtimeAlignmentEngine, id: string) =>
   e.getSnapshot().statusByWordId.get(id)?.status;
 
 describe("alignment hardening: self-correction, restart, jumps", () => {
+  it.each(["à", "ơ", "ưm", "ừm", "ờ", "ừ", "ờm", "hmm"])(
+    "ignores the hesitation %s before normal reading without inventing a correction",
+    (hesitation) => {
+      const e = engineFor("Người bạn tốt");
+      e.addFinalTranscript(`Người ${hesitation}`);
+      expect(e.getTrailingMismatch()).toBeNull();
+      const result = e.addFinalTranscript("bạn tốt");
+      expect(result.currentWordId).toBeNull();
+      expect(result.selfCorrectedSlipWordIds?.size).toBe(0);
+      expect(result.spelledOutWordIds?.size).toBe(0);
+      expect(status(e, "w1")).toBe("MATCH");
+    },
+  );
+
+  it("keeps printed interjections but does not call an unrelated insertion a self-correction", () => {
+    const e = engineFor("Bà ơi cháu chào bà ạ");
+    const result = e.addFinalTranscript("Bà ơi cháu xin chào bà ạ");
+    expect(result.currentWordId).toBeNull();
+    expect(result.selfCorrectedSlipWordIds?.size).toBe(0);
+    expect(status(e, "w3")).toBe("MATCH");
+    const printed = engineFor("Mẹ à con đây");
+    expect(printed.addFinalTranscript("Mẹ à con đây").currentWordId).toBeNull();
+    expect(status(printed, "w1")).toBe("MATCH");
+  });
+
+  it("keeps the vowel cue in both preview and final when the child sounds out 'mơ'", () => {
+    const e = engineFor("mơ đẹp");
+    expect(e.previewAlignment("ơ").spellingInProgress).toBe(true);
+    expect(e.addFinalTranscript("ơ").spellingInProgress).toBe(true);
+    const result = e.addFinalTranscript("mờ ơ mơ");
+    expect(result.spelledOutWordIds?.has("w0")).toBe(true);
+    expect(result.selfCorrectedSlipWordIds?.size).toBe(0);
+    expect(status(e, "w0")).toBe("MATCH");
+  });
+
   it("upgrades a word the child fixes after moving on, without counting twice", () => {
     const e = engineFor("Mẹ nấu cơm cho cả nhà ăn");
     e.addFinalTranscript("Mẹ nấu cớm cho cơm cho cả nhà ăn");

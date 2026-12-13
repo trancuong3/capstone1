@@ -11,14 +11,21 @@ import {
   Volume2,
   XCircle,
 } from "lucide-react";
-import Image from "next/image";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { BookChildHeader } from "@/components/books/book-child-header";
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
+import { ReadingReviewOwl } from "@/components/reading/reading-review-transition";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
@@ -76,6 +83,7 @@ import type {
 
 interface ComprehensionQuestionProps {
   child: ChildProfileDTO;
+  initialLoading?: ReactNode;
   onComplete: () => void;
   sessionId: string;
 }
@@ -369,6 +377,7 @@ function isSkipQuestionVoiceCommand(transcript: string): boolean {
 
 export function ComprehensionQuestion({
   child,
+  initialLoading,
   onComplete,
   sessionId,
 }: ComprehensionQuestionProps) {
@@ -391,7 +400,8 @@ export function ComprehensionQuestion({
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const questionGenProgress = useAiProgress({
-    active: loadState.status === "loading",
+    active:
+      loadState.status === "loading" && !(loadKey === 0 && initialLoading),
     stages: [
       { atPct: 0, label: tCommon("aiProgress.generatingQuestion") },
       { atPct: 58, label: tCommon("aiProgress.analyzing") },
@@ -1400,6 +1410,10 @@ export function ComprehensionQuestion({
     }
   }, [loadState, result, selectedAnswer]);
 
+  if (loadKey === 0 && loadState.status === "loading" && initialLoading) {
+    return initialLoading;
+  }
+
   const handleToggleVoicePause = () => {
     if (voicePausedByUser) {
       voicePausedRef.current = false;
@@ -1447,29 +1461,24 @@ export function ComprehensionQuestion({
         mobileLabel={t("session.mobileLabel")}
       />
       <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 sm:gap-5">
-        <div className="rounded-2xl border border-border/90 bg-white px-4 py-3.5 shadow-xs sm:px-6 sm:py-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3">
-              <Image
-                alt=""
-                aria-hidden="true"
-                className="size-11 shrink-0 sm:size-13"
-                height={52}
-                src="/images/figma/owl-mascot.svg"
-                width={52}
-              />
-              <div className="min-w-0">
-                <h1 className="text-xl leading-tight font-extrabold tracking-tight text-ink sm:text-[26px]">
+        <div className="rounded-2xl border border-primary/20 bg-linear-to-br from-sky via-cream to-[#fff1bf] px-4 py-3.5 shadow-xs sm:px-6 sm:py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+            <div className="flex min-w-0 flex-1 basis-64 items-center gap-2 sm:gap-4">
+              <ReadingReviewOwl className="h-auto w-18 shrink-0 sm:w-24" />
+              <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                <h1 className="text-lg leading-tight font-extrabold tracking-tight text-balance text-primary-hover sm:text-[26px]">
                   {t("comprehension.heading")}
                 </h1>
+                {voiceStatusPill}
               </div>
             </div>
-            {voiceStatusPill}
             {loadState.status === "ready" && (
               <Button
                 type="button"
                 variant="secondary"
                 fullWidth={false}
+                size="touch"
+                className="mx-auto rounded-full sm:mx-0"
                 disabled={turnLocked}
                 onClick={() => void skipQuestions("remaining")}
               >

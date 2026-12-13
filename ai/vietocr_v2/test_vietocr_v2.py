@@ -682,6 +682,26 @@ def test_run_training_saves_step0_baseline_so_worse_steps_preserve_parent(tmp_pa
     assert res_es["early_stopped"] is True
     assert res_es["early_stopping_patience"] == 2
 
+    # An interruption before the first periodic save must leave a usable baseline.
+    monkeypatch.setitem(train_mod.PROFILES["FLOW2_ADMIN_VERIFIED"], "valid_every", 200)
+    val_losses[:] = [0.50, 0.25]
+    interrupted = tmp_path / "run_interrupted"
+    options = dict(profile="FLOW2_ADMIN_VERIFIED", manifest_path=str(manifest_path), output_dir=str(interrupted),
+                   parent_checkpoint=str(parent_path), total_steps=3, dataset_receipt_path=str(receipt_path),
+                   dataset_version_sha256=receipt_sha, batch_size=2, freeze_epochs=1, use_fp16=False)
+
+    def interrupt(step, total):
+        assert (step, total) == (1, 3)
+        raise InterruptedError("restart")
+
+    with pytest.raises(InterruptedError):
+        train_mod.run_training(**options, progress_callback=interrupt, progress_interval_steps=1)
+    assert (interrupted / "latest.pt").is_file()
+    resumed = train_mod.run_training(**options, resume=True)
+    assert resumed["steps"] == 3
+    assert resumed["step0_validation_loss"] == pytest.approx(0.50)
+    assert resumed["best_validation_loss"] == pytest.approx(0.25)
+
 
 def test_paired_group_bootstrap_bit_parity_and_speed():
     import math

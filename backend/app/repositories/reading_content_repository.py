@@ -3,8 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, case, exists, literal, not_, or_, select
+from sqlalchemy import Text, and_, case, exists, func, literal, not_, or_, select
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only, with_expression
 
 from app.database.role_cache import get_cached_profile_role
 from app.models import (
@@ -20,6 +22,21 @@ from app.policies.book_access import (
     is_private_book_readable_by,
     is_private_page_readable,
 )
+
+
+def _reader_revision_metadata():
+    """Keep source, layout and narration data without transferring the OCR review trail."""
+    meta = PageRevision.ProcessingMeta
+    review_keys = array(
+        ["word_evidence_v2", "line_evidence", "word_review_statuses", "word_score_sources"],
+        type_=Text,
+    )
+    # Subtraction preserves the difference between an absent source snapshot and
+    # an explicitly null one. Never apply the JSONB delete operator to a scalar.
+    return with_expression(
+        PageRevision.ProcessingMeta,
+        case((func.jsonb_typeof(meta) == "object", meta.op("-")(review_keys))),
+    )
 
 
 class ReadingContentRepository:
@@ -133,6 +150,13 @@ class ReadingContentRepository:
                 PageRevision,
                 case((eligible_expr, True), else_=False).label("is_eligible"),
             )
+            .options(
+                load_only(
+                    BookPage.Id, BookPage.PageNumber, BookPage.CurrentVerifiedRevisionId,
+                    raiseload=True,
+                ),
+                load_only(PageRevision.Id, PageRevision.VerifiedText, raiseload=True),
+            )
             .outerjoin(
                 PageRevision,
                 and_(
@@ -231,7 +255,7 @@ class ReadingContentRepository:
         page_id: UUID,
         revision_id: UUID | None = None,
     ) -> PageRevision | None:
-        query = select(PageRevision).where(
+        query = select(PageRevision).options(_reader_revision_metadata()).where(
             PageRevision.PageId == page_id,
             PageRevision.VerificationStatus == "VERIFIED",
         )
@@ -373,7 +397,9 @@ class ReadingContentRepository:
         unique_keys = set(keys)
         rev_ids = list(dict.fromkeys(rev_id for _, rev_id in unique_keys))
         result = await self.db.execute(
-            select(PageRevision).where(PageRevision.Id.in_(rev_ids))
+            select(PageRevision)
+            .options(load_only(PageRevision.PageId, PageRevision.Id, raiseload=True))
+            .where(PageRevision.Id.in_(rev_ids))
         )
         return {
             (row.PageId, row.Id): row
@@ -456,6 +482,7 @@ class ReadingContentRepository:
         """Only a page/revision actually assessed in the authorized session is reportable."""
         row = (await self.db.execute(
             select(BookPage, PageRevision, ReadingSessionPage.PageNumber)
+            .options(_reader_revision_metadata())
             .select_from(ReadingComparisonReport)
             .join(BookPage, BookPage.Id == ReadingComparisonReport.PageId)
             .join(PageRevision, and_(
@@ -512,6 +539,7 @@ class ReadingContentRepository:
         """Fetch session page snapshots together with their BookPage and PageRevision."""
         result = await self.db.execute(
             select(ReadingSessionPage, BookPage, PageRevision)
+            .options(_reader_revision_metadata())
             .outerjoin(BookPage, BookPage.Id == ReadingSessionPage.PageId)
             .outerjoin(
                 PageRevision,

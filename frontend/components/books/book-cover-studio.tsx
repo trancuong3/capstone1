@@ -51,7 +51,7 @@ type CropPresetKey = "FULL" | "CENTER" | "TOP" | "CUSTOM";
 const SOURCE_LABELS: Record<string, string> = {
   USER_UPLOAD: "Ảnh bìa tự tải lên",
   AI_GENERATED: "Ảnh bìa tạo bằng AI",
-  METADATA_RENDER: "Bìa chữ tiếng Việt tự động",
+  METADATA_RENDER: "Bìa minh họa tự động",
 };
 
 function normalizeError(error: unknown, fallback: string): string {
@@ -121,6 +121,12 @@ export function BookCoverStudio({
   }, []);
 
   const [summary, setSummary] = useState<BookAssetsSummaryDTO | null>(null);
+  // A save may complete before the initial summary or with autoLoad disabled.
+  // An explicit null means the previous image has been removed.
+  const [change, setChange] = useState<{
+    bookId: string;
+    cover: BookPresentationAssetDTO | null;
+  } | null>(null);
   const [loadedBookId, setLoadedBookId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<
     "upload" | "delete" | "ai" | null
@@ -228,15 +234,7 @@ export function BookCoverStudio({
         crop: activeCrop,
         rotation,
       });
-      setSummary((prev) =>
-        prev
-          ? {
-              ...prev,
-              active_cover: saved,
-              effective_cover_source: "USER_UPLOAD",
-            }
-          : prev,
-      );
+      setChange({ bookId, cover: saved });
       onCoverUpdated?.(saved);
       taskCenter?.markTargetAlertsSeen({
         bookId,
@@ -271,16 +269,7 @@ export function BookCoverStudio({
     setNotice(null);
     try {
       const res = await service.deleteCover(bookId);
-      setSummary((prev) =>
-        prev
-          ? {
-              ...prev,
-              active_cover: null,
-              effective_cover_source: "METADATA_RENDER",
-              metadata_fallback: res.metadata_fallback,
-            }
-          : prev,
-      );
+      setChange({ bookId, cover: null });
       onCoverUpdated?.(null);
       taskCenter?.markTargetAlertsSeen({
         bookId,
@@ -327,16 +316,7 @@ export function BookCoverStudio({
       );
       emitStudioTasksChanged({ portal: actorRole });
       if (res.status === "SUCCEEDED" && res.cover) {
-        setSummary((prev) =>
-          prev
-            ? {
-                ...prev,
-                active_cover: res.cover,
-                effective_cover_source: "AI_GENERATED",
-                style_bible: res.style_bible ?? prev.style_bible,
-              }
-            : prev,
-        );
+        setChange({ bookId, cover: res.cover });
         onCoverUpdated?.(res.cover);
         setNotice({
           tone: "info",
@@ -364,7 +344,7 @@ export function BookCoverStudio({
         tone: "error",
         message: normalizeError(
           error,
-          "Không thể gọi dịch vụ tạo bìa AI lúc này. Bìa chữ tiếng Việt vẫn được giữ nguyên.",
+          "Chưa thể tạo bìa AI lúc này. ViRead vẫn giữ bìa hiện tại.",
         ),
       });
     } finally {
@@ -372,13 +352,19 @@ export function BookCoverStudio({
     }
   };
 
-  const activeCoverAsset = summary?.active_cover ?? null;
-  const effectiveCoverUrl = activeCoverAsset?.media_url ?? initialCoverUrl;
-  const effectiveSourceType: AssetSourceType =
-    summary?.effective_cover_source ??
-    (effectiveCoverUrl
-      ? (initialCoverSourceType ?? "USER_UPLOAD")
-      : "METADATA_RENDER");
+  const currentChange = change?.bookId === bookId ? change : null;
+  const currentSummary = summary?.book_id === bookId ? summary : null;
+  const effectiveCoverUrl = currentChange
+    ? (currentChange.cover?.media_url ?? null)
+    : currentSummary
+      ? (currentSummary.active_cover?.media_url ?? null)
+      : initialCoverUrl;
+  const effectiveSourceType: AssetSourceType = currentChange
+    ? (currentChange.cover?.source_type ?? "METADATA_RENDER")
+    : (currentSummary?.effective_cover_source ??
+      (effectiveCoverUrl
+        ? (initialCoverSourceType ?? "USER_UPLOAD")
+        : "METADATA_RENDER"));
   const hasRealCover =
     Boolean(effectiveCoverUrl) && effectiveSourceType !== "METADATA_RENDER";
   const isInitialLoading = autoLoad && loadedBookId !== bookId;
@@ -439,15 +425,15 @@ export function BookCoverStudio({
           </h3>
           <p className="mt-0.5 text-xs text-muted">
             {actorRole === "parent"
-              ? "Thay đổi ảnh bìa độc lập hoàn toàn, không làm kiểm tra lại OCR hay kiểm duyệt an toàn các trang sách đã thêm."
-              : "Tải lên, cắt khung 3:4, xoay ảnh hoặc tạo bìa AI miễn phí. Ảnh bìa tự tải lên luôn được ưu tiên cao nhất."}
+              ? "ViRead chọn tranh theo tên sách. Bạn có thể thay bìa mà không cần duyệt lại các trang đã thêm."
+              : "ViRead chọn tranh theo tên sách. Bạn có thể dùng ảnh riêng hoặc tạo tranh mới bằng AI khi dịch vụ sẵn sàng."}
           </p>
         </div>
         <span
           className="inline-flex items-center rounded-full border border-border bg-canvas px-2.5 py-1 text-xs font-bold text-ink"
           data-testid="cover-source-badge"
         >
-          {SOURCE_LABELS[effectiveSourceType] ?? "Bìa chữ tiếng Việt tự động"}
+          {SOURCE_LABELS[effectiveSourceType] ?? SOURCE_LABELS.METADATA_RENDER}
         </span>
       </div>
 
@@ -494,7 +480,6 @@ export function BookCoverStudio({
                 coverSourceType={effectiveSourceType}
                 coverUrl={effectiveCoverUrl}
                 grade={gradeText}
-                showTitle
               />
             )}
           </div>
@@ -730,7 +715,7 @@ export function BookCoverStudio({
                   aria-hidden="true"
                   className="size-3.5 text-primary"
                 />
-                Tạo bìa bằng AI (miễn phí 0 VND)
+                Tạo tranh riêng bằng AI
               </p>
               {summary ? (
                 <span className="text-caption font-semibold text-muted">
@@ -743,6 +728,7 @@ export function BookCoverStudio({
             <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 aria-label="Gợi ý cảnh cho bìa AI"
+                maxLength={280}
                 className="min-h-11 flex-1 rounded-control border border-border bg-white px-3 text-base text-ink placeholder:text-muted sm:text-xs"
                 onChange={(event) => setAiPromptHint(event.target.value)}
                 placeholder="Gợi ý cảnh tùy chọn (ví dụ: mèo con bên cửa sổ nắng sớm)…"

@@ -356,6 +356,14 @@
     "listenAction": "Beispiel anhören",
     "continueReading": "Fortsetzen"
   },
+  "reviewTransition": {
+    "title": "Zeit für ein Quiz!",
+    "hint": "Sag deine Antwort laut oder tippe sie an.",
+    "reading": "Lesen",
+    "practice": "Wörter üben",
+    "corrected": "{count, plural, one {# Wort richtig nachgelesen} other {# Wörter richtig nachgelesen}}",
+    "questions": "Fragen"
+  },
   "comprehension": {
     "insufficientSource": "Es gibt noch nicht genug gelesenen Text für eine Frage. Versuche es nach der Synchronisierung erneut.",
     "heading": "Lass uns gemeinsam antworten",

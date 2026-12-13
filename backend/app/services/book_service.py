@@ -19,6 +19,7 @@ from app.policies.book_access import (
     private_page_image_url,
     private_page_image_urls_async,
 )
+from app.repositories.book_assets_repository import is_bundled_default_cover
 from app.repositories.book_repository import (
     AdminCatalogRepository,
     BookRepository,
@@ -117,6 +118,8 @@ async def _resolve_cover_map(
         # Snapshot chosen scalar attributes before releasing DB read transaction.
         chosen: dict[UUID, tuple[int, UUID, str | None, str, object]] = {}
         for asset in rows:
+            if is_bundled_default_cover(asset):
+                continue
             raw_source = str(getattr(asset, "SourceType", "") or "")
             rank = _COVER_PRIORITY.get(raw_source, 0)
             prev = chosen.get(asset.BookId)

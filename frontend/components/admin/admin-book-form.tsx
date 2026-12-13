@@ -453,7 +453,7 @@ export function AdminBookForm({
                         : t(
                             "books.form.livePreviewDesc",
                             undefined,
-                            "Khi chưa tải ảnh bìa riêng, ViRead tự tạo bìa chữ tiếng Việt sắc nét theo tiêu đề, tác giả và khối lớp.",
+                            "ViRead chọn tranh theo tên sách và tự dàn chữ trên bìa. Nếu tải ảnh riêng lên, bạn sẽ thấy ảnh đó ở đây.",
                           )}
                     </p>
                   </div>

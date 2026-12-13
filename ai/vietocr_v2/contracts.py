@@ -134,6 +134,41 @@ def validate_rows(rows: Iterable[DatasetRow], *, expected_flow: Flow | None = No
     return materialized
 
 
+def verified_external_annotations(receipt: dict[str, Any]) -> dict[str, str]:
+    """The DB exposes the sample ID. The hash-checked receipt holds the human annotation ID."""
+    annotations: dict[str, str] = {}
+    for sample in receipt.get("samples", []):
+        if sample.get("source_flow", receipt.get("source_flow")) != "FLOW2_EXTERNAL":
+            continue
+        annotation = sample.get("annotation_id")
+        if sample.get("verified") is not True or not isinstance(annotation, str) or not annotation.strip():
+            raise DatasetContractError("external receipt requires a verified human annotation")
+        digest = sample["image_sha256"]
+        if digest in annotations:
+            raise DatasetContractError("duplicate external image in registered receipt")
+        annotations[digest] = annotation
+    return annotations
+
+
+def training_row_from_sample(sample: dict[str, Any], image: Path, annotations: dict[str, str]) -> DatasetRow:
+    """Reconstruct a training row identically for Colab and the local GPU worker."""
+    flow = sample["source_flow"]
+    digest = sample["image_sha256"]
+    annotation = sample.get("source_annotation_id") or sample.get("sample_id")
+    if flow == "FLOW2_EXTERNAL":
+        annotation = annotations.get(digest)
+        if not annotation:
+            raise DatasetContractError("external image has no verified annotation in the registered receipt")
+    if sample["split"] not in {"train", "validation"}:
+        raise DatasetContractError("only train and validation samples can enter the training manifest")
+    return DatasetRow.from_mapping({
+        "image": image.as_posix(), "label": sample["label"],
+        "group_id": sample.get("group_id") or sample["source_group_id"],
+        "source_flow": flow, "split": sample["split"], "image_sha256": digest,
+        "verified": flow in {"FLOW1_VERIFIED", "FLOW2_EXTERNAL"}, "annotation_id": annotation,
+    })
+
+
 def load_jsonl(path: str | Path, *, expected_flow: Flow | None = None, verify_files: bool = True) -> list[DatasetRow]:
     manifest = Path(path)
     rows: list[DatasetRow] = []

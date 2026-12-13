@@ -356,6 +356,14 @@
     "listenAction": "Écouter l'exemple",
     "continueReading": "Reprendre"
   },
+  "reviewTransition": {
+    "title": "Place au quiz !",
+    "hint": "Dis ta réponse à voix haute ou touche celle que tu as choisie.",
+    "reading": "Lecture",
+    "practice": "Entraînement",
+    "corrected": "{count, plural, one {# mot bien relu} other {# mots bien relus}}",
+    "questions": "Questions"
+  },
   "comprehension": {
     "insufficientSource": "Il manque du texte lu pour préparer une question. Réessaie après la synchronisation.",
     "heading": "Répondons ensemble",

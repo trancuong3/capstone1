@@ -531,6 +531,50 @@ describe("AdminVireadTrainingScreen - Flow 2 Google Drive & Safety Controls", ()
     });
   });
 
+  it("requires an independent locked test even when train and validation are populated", async () => {
+    mockService.triggerFlow2 = vi.fn().mockResolvedValue({
+      scheduled: 0,
+      reason: "LOCKED_TEST_REQUIRED_BEFORE_TRAINING",
+    });
+    renderScreen();
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("tab", { name: /Huấn luyện & Đánh giá/i }),
+    );
+    expect(
+      screen.getByText("Chưa đủ điều kiện huấn luyện"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/185\/200.*26\/30/)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", {
+        name: /Tạo đợt dữ liệu & Xếp hàng huấn luyện/i,
+      }),
+    );
+    expect(
+      await screen.findByText(/Cần một bộ Locked Test độc lập chưa sử dụng/i),
+    ).toBeInTheDocument();
+  });
+
+  it("explains a missing parent model when the server cannot queue training", async () => {
+    mockService.triggerFlow2 = vi.fn().mockResolvedValue({
+      scheduled: 0,
+      reason: "NO_ACTIVE_PARENT_MODEL",
+    });
+    renderScreen();
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("tab", { name: /Huấn luyện & Đánh giá/i }),
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: /Tạo đợt dữ liệu & Xếp hàng huấn luyện/i,
+      }),
+    );
+    expect(
+      await screen.findByText(/Chưa có mô hình gốc đang hoạt động/i),
+    ).toBeInTheDocument();
+  });
+
   it("triggers Flow 2 training snapshot/job, renders blockers, and enables Production eval on READY_TO_CREATE", async () => {
     const base = makeOverview();
     mockService.triggerFlow2 = vi.fn().mockResolvedValue({
@@ -603,6 +647,11 @@ describe("AdminVireadTrainingScreen - Flow 2 Google Drive & Safety Controls", ()
     });
 
     // Production Locked Test button is enabled for READY_TO_CREATE
+    expect(screen.getByText("Đủ dữ liệu huấn luyện")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Có thể tạo Locked Test từ 210 mẫu thuộc 31 nhóm/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/185\/200.*26\/30/)).not.toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /Chạy Production Locked Test/i }),
     ).not.toBeDisabled();

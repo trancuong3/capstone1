@@ -29,7 +29,9 @@ import yaml
 from app.repositories.viread_ocr_training_repository import VireadOcrTrainingRepository
 from app.schemas.viread_ocr_training import BenchmarkCreate, DatasetImport, DatasetSampleInput, ModelDecisionRequest, TrainingRunComplete, TrainingRunCreate
 from app.services.admin_ocr_service import AdminOcrService
-from app.services.storage_service import create_signed_image_url, delete_object, download_object, hash_storage_object, upload_object
+from app.services.storage_service import (
+    create_signed_image_url, create_signed_image_urls, delete_object, download_object, hash_storage_object, upload_object,
+)
 from app.services.training_storage import (
     StorageProvider,
     TrainingArtifactStoreRouter,
@@ -1117,7 +1119,10 @@ class VireadOcrTrainingService:
             "flow2_parent_candidates_synced": parent_cand_counts.get("SYNCED", 0),
             "flow2_parent_candidates_rejected": parent_cand_counts.get("REJECTED", 0),
             "flow2_parent_candidates_revoked": parent_cand_counts.get("REVOKED", 0),
-            "dataset_ready_for_training": flow2_train_count > 0 and flow2_validation_count > 0,
+            "dataset_ready_for_training": bool(
+                flow2_train_count > 0 and flow2_validation_count > 0
+                and locked_test and locked_test.get("status") in {"READY", "READY_TO_CREATE"}
+            ),
             "evaluation_ready_for_model_replacement": bool(locked_test and locked_test.get("status") == "READY"),
             "outbox_pending": outbox_map.get("PENDING", 0) + outbox_map.get("PROCESSING", 0),
             "outbox_retry": outbox_map.get("RETRY", 0),
@@ -1232,9 +1237,12 @@ class VireadOcrTrainingService:
             raise HTTPException(status_code=422, detail="Dataset sample IDs must be unique")
         if len({item["image_sha256"] for item in samples}) != len(samples):
             raise HTTPException(status_code=422, detail="Dataset image content must be unique within a version")
+        locked_annotations: set[str] = set()
         for item in samples:
             path = item["image_storage_path"]
             item_flow = item.get("source_flow") or payload.source_flow
+            if payload.source_flow != "FLOW2_EXTERNAL_TRDG" and item_flow != payload.source_flow:
+                raise HTTPException(status_code=422, detail="Sample source does not match the dataset")
             if payload.source_flow == "FLOW2_EXTERNAL_TRDG" and item_flow not in {"FLOW2_EXTERNAL", "FLOW2_TRDG"}:
                 raise HTTPException(status_code=422, detail="Flow 1 combined datasets must label each sample as external or TRDG")
             if item_flow == "FLOW2_EXTERNAL":
@@ -1253,6 +1261,16 @@ class VireadOcrTrainingService:
                 valid_split = item["split"] == "locked_test"
             if not valid or not valid_split:
                 raise HTTPException(status_code=422, detail="Dataset source, provenance, path, verification, or split contract is invalid")
+            if item_flow == "LOCKED_TEST":
+                # The seal, DB and benchmark all key their outputs by the verified
+                # annotation ID. Preserve an importer's distinct row ID for audit.
+                annotation_id = item["annotation_id"].strip()
+                if not annotation_id or annotation_id in locked_annotations:
+                    raise HTTPException(status_code=422, detail="Locked Test annotation IDs must be unique and non-blank")
+                locked_annotations.add(annotation_id)
+                if item["sample_id"] != annotation_id:
+                    item["provenance"]["source_sample_id"] = item["sample_id"]
+                item["sample_id"] = item["annotation_id"] = annotation_id
             # Locked Test is a sealed record of the verified annotation. Normalize
             # Unicode canonically, but do not silently rewrite its whitespace.
             normalized_label = unicodedata.normalize("NFC", item["label"])
@@ -2388,12 +2406,16 @@ class VireadOcrTrainingService:
     ) -> dict[str, Any]:
         await self._admin(actor_id)
         dataset = await self.repo.one("""
-            SELECT id, source_flow, version_sha256, sample_count, is_locked_test, manifest_storage_path, provenance
+            SELECT id, source_flow, version_sha256, sample_count, is_locked_test, manifest_storage_path, provenance,
+                   COALESCE(to_jsonb(viread_ocr_dataset_versions)->>'dataset_status', 'ACTIVE') AS dataset_status
             FROM public.viread_ocr_dataset_versions WHERE id=:id
         """, {"id": dataset_id})
         if not dataset:
             raise HTTPException(status_code=404, detail="Dataset version not found")
         dataset = dict(dataset)
+        if job_id is not None and str(dataset.get("dataset_status") or "ACTIVE").upper() != "ACTIVE":
+            await self._release_read_txn()
+            raise HTTPException(status_code=409, detail="DATASET_CONSENT_REVOKED")
         items = await self.repo.all("""
             SELECT COALESCE(sample.source_annotation_id, sample.id::text) AS sample_id,
                    sample.source_annotation_id, sample.source_flow,
@@ -2407,6 +2429,9 @@ class VireadOcrTrainingService:
             WHERE sample.dataset_version_id=:dataset_id
             ORDER BY group_id, sample.source_annotation_id, sample.id LIMIT :limit OFFSET :offset
         """, {"dataset_id": dataset_id, "limit": limit, "offset": offset})
+        # The worker lease and the immutable page have already been checked.
+        # Free the row lock/connection before signing storage URLs.
+        await self._release_read_txn()
         dataset["manifest_url"] = await self._artifact_download_url_async(
             dataset["manifest_storage_path"],
             expected_sha256=dataset["version_sha256"],
@@ -2442,19 +2467,29 @@ class VireadOcrTrainingService:
                 signed_shards.append(shard_copy)
             if signed_shards:
                 dataset["pack_shards"] = signed_shards
+        storage_items = []
         for item in items:
-            item["image_url"] = await self._artifact_download_url_async(
-                item["image_storage_path"],
-                expected_sha256=item["image_sha256"],
-                job_id=job_id,
-                worker_id=worker_id,
-            )
+            reference = item["image_storage_path"]
+            if job_id is not None and item["split"] == "holdout":
+                item["image_url"] = None
+            elif is_gdrive_ref(reference):
+                item["image_url"] = self._artifact_download_url(
+                    reference, expected_sha256=item["image_sha256"], job_id=job_id, worker_id=worker_id,
+                )
+            else:
+                storage_items.append(item)
             item["storage_provider"] = (
                 StorageProvider.GOOGLE_DRIVE.value
-                if is_gdrive_ref(item["image_storage_path"])
+                if is_gdrive_ref(reference)
                 else StorageProvider.SUPABASE_LEGACY.value
             )
-            item["drive_file_id"] = drive_file_id_from_reference(item["image_storage_path"])
+            item["drive_file_id"] = drive_file_id_from_reference(reference)
+        if storage_items:
+            urls = await asyncio.to_thread(
+                create_signed_image_urls, [item["image_storage_path"] for item in storage_items],
+            )
+            for item, url in zip(storage_items, urls, strict=True):
+                item["image_url"] = url
         return {"dataset": dataset, "items": items, "limit": limit, "offset": offset,
                 "next_offset": offset + len(items) if offset + len(items) < int(dataset["sample_count"]) else None}
 
@@ -2483,7 +2518,9 @@ class VireadOcrTrainingService:
         return {"source_flow": source_flow, "image_storage_path": path, "image_sha256": digest,
                 "byte_count": len(data), "content_type": content_type}
 
-    async def create_run(self, actor_id: UUID, payload: TrainingRunCreate) -> dict[str, Any]:
+    async def create_run(
+        self, actor_id: UUID, payload: TrainingRunCreate, *, commit: bool = True,
+    ) -> dict[str, Any]:
         await self._admin(actor_id)
         dataset = await self.repo.one(
             """
@@ -2588,7 +2625,8 @@ class VireadOcrTrainingService:
                   "manifest_sha": payload.manifest_sha256, "config_sha": payload.config_sha256,
                   "architecture_sha": payload.architecture_sha256, "vocabulary_sha": payload.vocabulary_sha256,
                   "actor_id": actor_id})
-            await self.repo.commit()
+            if commit:
+                await self.repo.commit()
             return row or {"run_id": run_id, "status": "CREATED", "profile": payload.profile}
         except Exception:
             await self.repo.rollback()

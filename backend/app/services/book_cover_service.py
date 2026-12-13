@@ -26,7 +26,11 @@ from app.database.config import (
 from app.database.role_cache import get_cached_profile_role
 from app.models import Book, BookPresentationAsset, SmartStudioJob
 from app.policies.book_access import is_book_private
-from app.repositories.book_assets_repository import BookAssetsRepository, is_missing_v2_table_error
+from app.repositories.book_assets_repository import (
+    BookAssetsRepository,
+    is_bundled_default_cover,
+    is_missing_v2_table_error,
+)
 from app.repositories.book_repository import CatalogRepository
 from app.schemas.book_assets import (
     BookAssetsSummaryResponse,
@@ -49,6 +53,7 @@ from app.services.ai_capability_router import (
     _validate_local_worker_url,
     get_default_ai_router,
 )
+from app.services.book_cover_direction import COVER_COLORS, cover_palette, cover_prompt, cover_scene
 from app.services.book_style_bible import BookStyleBibleService
 from app.services.gpu_workload_scheduler import (
     GpuWorkloadScheduler,
@@ -100,52 +105,6 @@ _DANGEROUS_SIGNATURES = (
     b"pk\x03\x04",
     b"pk\x05\x06",
 )
-
-_METADATA_PALETTES: list[dict[str, str]] = [
-    {
-        "palette_id": "warm-sunrise",
-        "primary_color": "#FFF3E0",
-        "secondary_color": "#F4A261",
-        "accent_color": "#B84A27",
-        "motif": "sunbeam",
-    },
-    {
-        "palette_id": "meadow-leaf",
-        "primary_color": "#ECF8F2",
-        "secondary_color": "#52B788",
-        "accent_color": "#1B6B4D",
-        "motif": "leaves",
-    },
-    {
-        "palette_id": "sky-voyage",
-        "primary_color": "#EAF5FF",
-        "secondary_color": "#4EA8DE",
-        "accent_color": "#1D4E89",
-        "motif": "clouds",
-    },
-    {
-        "palette_id": "honey-star",
-        "primary_color": "#FFF9E6",
-        "secondary_color": "#E9C46A",
-        "accent_color": "#8C5A00",
-        "motif": "stars",
-    },
-    {
-        "palette_id": "berry-story",
-        "primary_color": "#FDF0F5",
-        "secondary_color": "#E57A9E",
-        "accent_color": "#8E294F",
-        "motif": "ribbon",
-    },
-    {
-        "palette_id": "lotus-teal",
-        "primary_color": "#EAF7F7",
-        "secondary_color": "#2A9D8F",
-        "accent_color": "#19535F",
-        "motif": "waves",
-    },
-]
-
 
 @dataclass(frozen=True)
 class ProcessedCoverImage:
@@ -350,20 +309,20 @@ def validate_and_process_cover_image(
 
 def build_metadata_cover_fallback(book: Book) -> MetadataCoverFallbackRead:
     """Build deterministic high-craft Vietnamese metadata cover (never marked AI-generated)."""
-    seed_input = f"{book.Id}:{book.Title}".encode("utf-8")
-    digest = hashlib.sha256(seed_input).digest()
-    palette = _METADATA_PALETTES[digest[0] % len(_METADATA_PALETTES)]
+    motif, _ = cover_scene(book.Title)
+    palette_id = cover_palette(motif)
+    paper, ink, accent = COVER_COLORS[palette_id]
     grade_label = (
         f"Lớp {book.MinGrade}"
         if book.MinGrade == book.MaxGrade
         else f"Lớp {book.MinGrade}–{book.MaxGrade}"
     )
     return MetadataCoverFallbackRead(
-        palette_id=palette["palette_id"],
-        primary_color=palette["primary_color"],
-        secondary_color=palette["secondary_color"],
-        accent_color=palette["accent_color"],
-        motif=palette["motif"],
+        palette_id=palette_id,
+        primary_color=paper,
+        secondary_color=ink,
+        accent_color=accent,
+        motif=motif,
         title=book.Title,
         author=book.Author,
         grade_label=grade_label,
@@ -473,7 +432,7 @@ def detect_image_generation_provider(
             reason_code="BLOCKED_NO_IMAGE_PROVIDER",
             message_vi=(
                 "Sách riêng của gia đình chỉ sử dụng máy xử lý cục bộ để bảo vệ quyền riêng tư, "
-                "hiện chưa có Local Image Worker. Ba mẹ có thể chụp/tải ảnh bìa hoặc dùng bìa chữ tiếng Việt."
+                "hiện chưa có Local Image Worker. Ba mẹ có thể chụp/tải ảnh bìa hoặc dùng bìa minh họa theo tên sách."
             ),
         )
 
@@ -485,7 +444,7 @@ def detect_image_generation_provider(
         reason_code="BLOCKED_NO_IMAGE_PROVIDER",
         message_vi=(
             "Chưa cấu hình nhà cung cấp tạo ảnh AI miễn phí (Cloudflare Workers AI hoặc Local Image Worker). "
-            "Hệ thống giữ bìa chữ tiếng Việt tự động và không giả lập ảnh AI."
+            "ViRead vẫn giữ bìa hiện tại."
         ),
     )
 
@@ -751,7 +710,9 @@ class BookCoverService:
         covers, degraded = await self.repo.list_active_covers(book_id)
         if degraded or not covers:
             return None, "METADATA_RENDER", degraded
-        approved = [c for c in covers if c.ModerationStatus == "APPROVED"]
+        approved = [
+            c for c in covers if c.ModerationStatus == "APPROVED" and not is_bundled_default_cover(c)
+        ]
         if not approved:
             return None, "METADATA_RENDER", False
         approved.sort(
@@ -1060,9 +1021,9 @@ class BookCoverService:
             removed_count=len(removed),
             metadata_fallback=fallback,
             message_vi=(
-                "Đã gỡ ảnh bìa hiện tại và chuyển về bìa chữ tiếng Việt tự động."
+                "Đã gỡ ảnh bìa hiện tại và chuyển về bìa minh họa tự động."
                 if removed
-                else "Sách hiện đang dùng bìa chữ tiếng Việt tự động."
+                else "Sách hiện đang dùng bìa minh họa tự động."
             ),
         )
 
@@ -1609,9 +1570,7 @@ class BookCoverService:
                 honest_ai_generated=False,
             )
 
-        prompt = style_bible.bible.prompt_prefix
-        if safe_hint:
-            prompt = f"{prompt} Scene focus: {safe_hint}."
+        prompt = cover_prompt(fallback.title, style_bible.bible, safe_hint)
 
         job: SmartStudioJob | None = None
         if existing_job_id is not None:
@@ -1694,7 +1653,7 @@ class BookCoverService:
             await generate_image_via_router_and_scheduler(
                 prompt=prompt,
                 negative_prompt=_DEFAULT_NEGATIVE_PROMPT,
-                width=512,
+                width=576,
                 height=768,
                 steps=4,
                 tenant_scope=tenant_scope,
@@ -1719,7 +1678,7 @@ class BookCoverService:
                 job.Stage = "WAITING_FOR_QUOTA"
                 job.ErrorCode = "IMAGE_PROVIDER_QUOTA_EXCEEDED"
                 job.ErrorMessageVi = (
-                    "Hạn mức tạo ảnh AI miễn phí tạm thời đã hết. Hệ thống giữ bìa chữ tiếng Việt tự động."
+                    "Hạn mức tạo ảnh AI miễn phí tạm thời đã hết. ViRead vẫn giữ bìa hiện tại."
                 )
                 await self.db.commit()
             return BookCoverGenerateResponse(
@@ -1729,7 +1688,7 @@ class BookCoverService:
                 model_id=resolved_model,
                 message_vi=(
                     "Hạn mức tạo ảnh AI miễn phí tạm thời đã hết. "
-                    "Hệ thống giữ bìa chữ tiếng Việt tự động và không giả lập ảnh AI."
+                    "ViRead vẫn giữ bìa hiện tại."
                 ),
                 cover=None,
                 metadata_fallback=fallback,
@@ -1751,7 +1710,7 @@ class BookCoverService:
                 model_id=resolved_model,
                 message_vi=(
                     "Nhà cung cấp tạo ảnh AI tạm thời không phản hồi ảnh hợp lệ. "
-                    "Hệ thống giữ bìa chữ tiếng Việt tự động."
+                    "ViRead vẫn giữ bìa hiện tại."
                 ),
                 cover=None,
                 metadata_fallback=fallback,
@@ -1831,7 +1790,7 @@ class BookCoverService:
                 model_id=resolved_model,
                 message_vi=(
                     "Ảnh bìa AI tạo ra chứa ký tự/chữ không hợp lệ nên đã bị từ chối tự động. "
-                    "Hệ thống giữ bìa chữ tiếng Việt tự động để đảm bảo không lỗi dấu."
+                    "ViRead vẫn giữ bìa hiện tại."
                 ),
                 cover=None,
                 metadata_fallback=fallback,

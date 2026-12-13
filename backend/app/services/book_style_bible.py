@@ -23,6 +23,7 @@ from app.schemas.book_assets import (
     StyleBibleCharacterRead,
     StyleBibleContentRead,
 )
+from app.services.book_cover_direction import phrase_text
 from app.services.cloud_ai_defaults import (
     DEFAULT_GEMINI_ALIAS_MODEL,
     DEFAULT_GEMINI_FALLBACK_MODEL,
@@ -54,19 +55,19 @@ _GENRE_RULES: list[tuple[str, tuple[str, ...], list[str], str]] = [
     ),
     (
         "Thơ & Đồng dao thiếu nhi",
-        ("thơ", "đồng dao", "vè", "ru con", "khúc hát", "nhịp điệu", "lúc lắc", "rồng rắn"),
+        ("thơ", "đồng dao", "ca dao", "vè", "ru con", "khúc hát", "nhịp điệu", "lúc lắc", "rồng rắn"),
         ["#52B788", "#F9C74F", "#4EA8DE", "#FFFBF0", "#3D5A80"],
         "Minh họa sách tranh thơ thiếu nhi pastel nhẹ nhàng, bố cục thoáng, giàu nhịp điệu",
     ),
     (
         "Truyện loài vật & Thiên nhiên",
-        ("mèo", "chó", "thỏ", "gấu", "vịt", "gà", "chim", "cá", "ong", "kiến", "khu vườn", "vườn", "rừng", "hoa"),
+        ("mèo", "chó", "thỏ", "gấu", "vịt", "gà", "chim", "cá", "ong", "kiến", "vườn", "rừng", "hoa", "dế mèn", "giọt sương", "khủng long", "rùa"),
         ["#6AB04C", "#F6B93B", "#74B9FF", "#FFF9EC", "#6D4C41"],
         "Minh họa gouache và màu nước sinh động về thiên nhiên, nhân vật loài vật biểu cảm đáng yêu",
     ),
     (
         "Phiêu lưu & Khám phá",
-        ("chuyến", "hành trình", "phiêu lưu", "khám phá", "biển", "đảo", "vũ trụ", "bầu trời", "con tàu"),
+        ("chuyến", "hành trình", "phiêu lưu", "khám phá", "biển", "đảo", "vũ trụ", "bầu trời", "con tàu", "hải đăng", "phi hành gia"),
         ["#219EBC", "#FFB703", "#FB8500", "#F1FAEE", "#023047"],
         "Minh họa sách truyện phiêu lưu thiếu nhi rực rỡ, chiều sâu không gian rõ nét, thân thiện",
     ),
@@ -79,6 +80,9 @@ _GENRE_RULES: list[tuple[str, tuple[str, ...], list[str], str]] = [
 ]
 
 _CHARACTER_PATTERNS: list[tuple[str, str, list[str]]] = [
+    ("Mèo Mun", "Chú mèo mun hiếu kỳ", ["lông đen mềm", "đôi mắt tròn sáng", "cặp sách nhỏ"]),
+    ("Dế Mèn", "Chú dế đi thám hiểm", ["râu dài", "đôi càng khỏe", "ba lô nhỏ"]),
+    ("Cá voi", "Chú cá voi hiền lành", ["lưng xanh thẫm", "bụng trắng", "vây rộng"]),
     ("Mèo con", "Chú mèo nhỏ nhanh nhẹn, hiếu kỳ và thân thiện", ["lông cam vàng mềm", "đôi mắt tròn sáng", "nơ cổ nhỏ"]),
     ("Thỏ trắng", "Bạn thỏ nhỏ hiền lành, thích giúp đỡ mọi người", ["tai dài màu trắng kem", "áo gile pastel", "nụ cười tươi"]),
     ("Vịt con", "Chú vịt nhỏ đáng yêu, hồn nhiên", ["lông vàng nhạt", "mỏ cam tròn", "dáng đi lon ton"]),
@@ -93,8 +97,13 @@ _CHARACTER_PATTERNS: list[tuple[str, str, list[str]]] = [
 ]
 
 _SETTING_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("Ngọn hải đăng trên đảo, ánh đèn quét qua sóng biển", ("hải đăng", "người gác đèn")),
+    ("Phố đêm Trung thu lung linh đèn lồng", ("trung thu", "đèn lồng", "đèn ông sao")),
+    ("Giọt sương trên lá sen giữa bình minh", ("giọt sương", "hạt sương", "lá sen")),
+    ("Vũ trụ lung linh các vì sao và hành tinh", ("vũ trụ", "hành tinh", "phi hành gia", "ngân hà")),
+    ("Đại dương trong xanh và rạn san hô", ("đại dương", "cá voi", "cá heo", "san hô")),
     ("Khu vườn nắng sớm ngập hoa lá", ("vườn", "hoa", "cây", "bướm", "ong", "lá")),
-    ("Mái trường tiểu học rộn ràng", ("trường", "lớp", "bảng", "sân trường", "đi học", "thầy", "cô")),
+    ("Mái trường tiểu học rộn ràng", ("trường", "lớp học", "sân trường", "đi học", "thầy giáo", "cô giáo")),
     ("Ngôi nhà ấm cúng của gia đình", ("nhà", "bếp", "cửa sổ", "mẹ", "bà", "phòng", "tối")),
     ("Con đường làng quê yên bình", ("làng", "đồng", "lúa", "sông", "cầu", "tre", "khế")),
     ("Khu rừng xanh tươi thân thiện", ("rừng", "suối", "núi", "hang", "thú")),
@@ -125,7 +134,7 @@ def compute_style_context_hash(
         if _normalize_nfc(text)
     ]
     payload = {
-        "v": 2,
+        "v": 3,
         "title": _normalize_nfc(title),
         "author": _normalize_nfc(author),
         "min_grade": int(min_grade),
@@ -146,9 +155,11 @@ def analyze_book_style_deterministic(
 ) -> StyleBibleContentRead:
     """0 VND deterministic Vietnamese children's book Style Bible builder."""
     clean_title = _normalize_nfc(title) or "Truyện thiếu nhi"
-    clean_author = _normalize_nfc(author)
-    combined_raw = " ".join([clean_title, clean_author, *(_normalize_nfc(t) for t in (sample_texts or []))])
-    combined_lower = combined_raw.lower()
+    # Authors are credits, not characters. Search the title before any sample
+    # and keep page boundaries so phrases cannot span two unrelated pages.
+    samples = [_normalize_nfc(t)[:600] for t in (sample_texts or [])[:8]]
+    combined_raw = "\n".join([clean_title, *samples])
+    evidence = (phrase_text(clean_title), "\n".join(map(phrase_text, samples)))
 
     genre = "Truyện thiếu nhi Việt Nam"
     color_palette = ["#F4A261", "#2A9D8F", "#E9C46A", "#FFF8F0", "#264653"]
@@ -156,12 +167,13 @@ def analyze_book_style_deterministic(
         "Minh họa sách tranh thiếu nhi Việt Nam màu nước ấm áp, đường nét bo tròn thân thiện, "
         "ánh sáng dịu mắt và bố cục rõ ràng"
     )
-    for candidate_genre, keywords, palette, style_desc in _GENRE_RULES:
-        if any(kw in combined_lower for kw in keywords):
-            genre = candidate_genre
-            color_palette = list(palette)
-            art_style = style_desc
-            break
+    matched_genre = next(
+        (rule for text in evidence for rule in _GENRE_RULES if any(f" {kw} " in text for kw in rule[1])),
+        None,
+    )
+    if matched_genre:
+        genre, _, palette, art_style = matched_genre
+        color_palette = list(palette)
 
     if max_grade <= 2:
         age_group = f"Lớp {min_grade}–{max_grade} (6–8 tuổi, sách tranh hình khối rõ, ít chi tiết rối)"
@@ -195,7 +207,7 @@ def analyze_book_style_deterministic(
     for char_name, desc, traits in _CHARACTER_PATTERNS:
         if len(characters) >= 4:
             break
-        if char_name.lower() in combined_lower and char_name.lower() not in seen_names:
+        if any(phrase_text(char_name) in text for text in evidence) and char_name.lower() not in seen_names:
             seen_names.add(char_name.lower())
             characters.append(
                 StyleBibleCharacterRead(
@@ -215,11 +227,11 @@ def analyze_book_style_deterministic(
         )
 
     settings: list[str] = []
-    for setting_label, keywords in _SETTING_KEYWORDS:
-        if any(kw in combined_lower for kw in keywords):
-            settings.append(setting_label)
-        if len(settings) >= 3:
-            break
+    for text in evidence:
+        for setting_label, keywords in _SETTING_KEYWORDS:
+            if setting_label not in settings and any(f" {kw} " in text for kw in keywords):
+                settings.append(setting_label)
+    settings = settings[:3]
     if not settings:
         settings.append("Không gian truyện thiếu nhi Việt Nam tươi sáng, gần gũi thiên nhiên")
 
@@ -474,7 +486,7 @@ class BookStyleBibleService:
             sample_texts=combined_samples,
         )
         provider_name = "local_deterministic"
-        model_id: str | None = "vietnamese-storybook-rules-v2"
+        model_id: str | None = "vietnamese-storybook-rules-v3"
 
         if allow_cloud_refine:
             allowed, api_key, gemini_model = self._cloud_refinement_allowed(book)

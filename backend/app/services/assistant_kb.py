@@ -284,6 +284,8 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "khong nghe",
             "khong thu tieng",
             "khong mo duoc camera",
+            "camera khong mo duoc",
+            "camera won t open",
             "khong nhan giong",
             "loi micro",
             "loi camera",
@@ -807,6 +809,11 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "khong nghe",
             "khong thu tieng",
             "khong mo duoc camera",
+            "camera khong mo duoc",
+            "camera won t open",
+            "micro khong nhan",
+            "mic khong nhan",
+            "mic khong nghe",
             "khong nhan giong",
             "loi micro",
             "loi camera",
@@ -857,14 +864,65 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
     ),
     KbArticle(
+        id="scan_paper_book",
+        title_vi="Cách quét trang sách giấy bằng camera",
+        title_en="How to scan a paper book with the camera",
+        scopes=_PARENT_ONLY,
+        route_prefixes=("/book-scanner",),
+        keywords=(
+            "quet sach",
+            "quet sach giay",
+            "scan sach",
+            "scan book",
+            "scan a book",
+            "scan a paper book",
+            "book scanner",
+            "chup trang sach",
+            "meo chup trang sach de ocr chuan nhat",
+            "sharpest ocr page scan",
+            "scan page",
+        ),
+        short_answer_vi=(
+            "Chọn hồ sơ bé, mở **Quét sách** và chọn **Bật camera để quét**. "
+            "Đặt trang giấy phẳng, đủ sáng rồi bấm **Chụp & Quét ngay**."
+        ),
+        detailed_answer_vi=(
+            "Quét một trang sách giấy\n"
+            "1. Chọn hồ sơ bé rồi mở **Quét sách**.\n"
+            "2. Chọn **Bật camera để quét** và cho phép dùng camera. Nếu đã có ảnh, chọn **Chọn ảnh trang sách**.\n"
+            "3. Khi dùng camera, đặt sách phẳng, giữ đủ bốn góc trong khung và tránh bóng đổ lên chữ. Bấm **Chụp & Quét ngay**.\n"
+            "4. Kiểm tra phần chữ nhận diện. Nếu ảnh mờ, chụp lại ở nơi đủ sáng. Nếu quá thời gian xử lý, chọn **Thử lại với ảnh này**."
+        ),
+        short_answer_en=(
+            "Choose a child profile, open **Book Scanner** and select **Enable camera to scan**. "
+            "Lay the page flat in good light and tap **Capture & Scan now**."
+        ),
+        detailed_answer_en=(
+            "Scan a paper book page\n"
+            "1. Choose a child profile and open **Book Scanner**.\n"
+            "2. Select **Enable camera to scan** and allow camera access. If you already have a photo, choose **Select page image**.\n"
+            "3. For a camera scan, lay the page flat, keep all four corners in the frame and avoid shadows. Tap **Capture & Scan now**.\n"
+            "4. Check the recognized text. Retake blurry photos in better light. If the scan times out, choose **Retry with this image**."
+        ),
+        actions=(KbAction("Mở Quét sách", "Open Book Scanner", "/book-scanner"),),
+        followups_vi=(
+            "Camera không mở được thì xử lý sao?",
+            "Hàng chờ OCR hoạt động thế nào?",
+            "Quét nhanh và Sách của tôi khác nhau thế nào?",
+        ),
+        followups_en=(
+            "What if the camera won't open?",
+            "How does the offline OCR queue work?",
+            "How is Quick Scan different from My Books?",
+        ),
+    ),
+    KbArticle(
         id="book_scanner_and_my_books",
         title_vi="Quét sách giấy (OCR) và Sách của tôi",
         title_en="Book Scanner (OCR) and My Books",
         scopes=_PARENT_ONLY,
         route_prefixes=("/book-scanner", "/my-books"),
         keywords=(
-            "quet sach",
-            "scan sach",
             "ocr",
             "sach cua toi",
             "sach rieng",
@@ -872,17 +930,18 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "upload sach",
             "pdf",
             "docx",
-            "chup trang sach",
             "hang cho ocr",
             "offline ocr",
             "dong gop ocr",
             "quet nhanh hay sach cua toi",
+            "quet nhanh va sach cua toi",
+            "quet sach va sach cua toi",
+            "sach cua toi va quet sach",
             "khac nhau giua quet sach",
             "quick scan vs my books",
-            "book scanner",
+            "book scanner vs my books",
             "my books",
             "private book",
-            "scan page",
             "upload pdf",
         ),
         short_answer_vi=(
@@ -1001,6 +1060,9 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "muc tieu",
             "muc tieu tuan",
             "lich doc",
+            "dat lich nhac doc",
+            "lich nhac doc",
+            "reading reminder",
             "nhac doc",
             "email nhac doc",
             "ke hoach doc",
@@ -1180,50 +1242,67 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
     ),
     KbArticle(
-        id="book_reports_and_support",
-        title_vi="Báo lỗi nội dung sách và liên hệ hỗ trợ ViRead",
-        title_en="Report book content issues and contact ViRead support",
+        id="book_content_reports",
+        title_vi="Báo lỗi sách",
+        title_en="Report a book issue",
         scopes=_PARENT_ONLY,
-        route_prefixes=("/help-support", "/book-reports"),
+        route_prefixes=("/book-reports", "/books"),
         keywords=(
-            "bao loi sach",
-            "sai chinh ta",
-            "bao cao sach",
-            "gui phan hoi",
-            "lien he ho tro",
-            "lien he viread",
-            "email ho tro",
-            "gop y",
-            "bao loi ky thuat",
-            "tro giup va ho tro",
-            "report book",
-            "contact support",
-            "send feedback",
-            "help and support",
+            "bao loi sach", "sai chinh ta", "bao cao sach", "bao loi chu sai trong sach",
+            "loi chu", "thieu trang", "report book", "book report", "typo in a book",
+        ),
+        short_answer_vi="Chọn **Báo lỗi sách** ở cuốn sách cần sửa. Bạn có thể theo dõi phản hồi trong **Báo cáo sách**.",
+        detailed_answer_vi=(
+            "Báo lỗi nội dung sách\n"
+            "1. Mở cuốn sách có lỗi rồi chọn **Báo lỗi sách**.\n"
+            "2. Ghi số trang và mô tả chỗ sai hoặc trang bị thiếu rồi gửi báo cáo.\n"
+            "3. Mở **Báo cáo sách** để theo dõi kết quả xử lý."
+        ),
+        short_answer_en="Select **Report Book** on the affected book. You can follow up in **Book Reports**.",
+        detailed_answer_en=(
+            "Report a book issue\n"
+            "1. Open the affected book and select **Report Book**.\n"
+            "2. Include the page number and describe the typo or missing page, then submit your report.\n"
+            "3. Check **Book Reports** for updates."
+        ),
+        actions=(
+            KbAction("Xem Báo cáo sách", "Open Book Reports", "/book-reports"),
+            KbAction("Mở Kho sách", "Open Books", "/books"),
+        ),
+        followups_vi=("Liên hệ hỗ trợ ViRead thế nào?", "Cách chọn sách cho bé?"),
+        followups_en=("How do I contact support?", "How do I choose a book?"),
+    ),
+    KbArticle(
+        id="book_reports_and_support",
+        title_vi="Liên hệ hỗ trợ ViRead và gửi phản hồi",
+        title_en="Contact ViRead support and send feedback",
+        scopes=_PARENT_ONLY,
+        route_prefixes=("/help-support",),
+        keywords=(
+            "gui phan hoi", "lien he ho tro", "lien he viread", "email ho tro",
+            "gop y", "bao loi ky thuat", "tro giup", "tro giup o dau", "mo ho tro",
+            "tro giup va ho tro", "tro giup ho tro", "help-support",
+            "contact support", "send feedback", "help and support", "help support",
         ),
         short_answer_vi=(
-            "Gửi phản hồi hoặc báo lỗi nội dung sách:\n"
-            "• Báo lỗi chữ/trang sách trong thư viện: bấm nút báo lỗi ngay trên trang sách hoặc theo dõi các báo cáo tại Báo cáo sách (/book-reports).\n"
-            "• Gửi yêu cầu hỗ trợ / góp ý: mở Trợ giúp & hỗ trợ (/help-support) → bấm Gửi phản hồi, hoặc liên hệ trực tiếp email vireadforyou@gmail.com.\n"
-            "• Lưu ý bảo mật: tuyệt đối không gửi mật khẩu hay mã xác thực trong nội dung phản hồi."
+            "Mở **Trợ giúp & hỗ trợ**, chọn **Gửi phản hồi** và mô tả vấn đề. "
+            "Nhớ kiểm tra email liên hệ và không gửi mật khẩu hay mã xác thực."
         ),
         detailed_answer_vi=(
-            "Khi phát hiện lỗi chính tả, nhận diện trang sách hoặc gặp sự cố kỹ thuật:\n"
-            "1. Báo lỗi nội dung sách: dùng chức năng báo lỗi sách (ghi rõ tên sách, số trang và đoạn chữ sai) và theo dõi trạng thái xử lý tại /book-reports.\n"
-            "2. Gửi phản hồi hỗ trợ: vào /help-support → bấm Gửi phản hồi, chọn loại yêu cầu (Báo lỗi kỹ thuật, Hỏi đáp, Góp ý...), nhập tiêu đề, mô tả và email liên hệ.\n"
-            "3. Email hỗ trợ chính thức: vireadforyou@gmail.com. Không bao giờ chia sẻ mật khẩu hoặc mã OTP."
+            "Liên hệ đội ngũ ViRead\n"
+            "1. Mở trang **Trợ giúp & hỗ trợ**. Trong mục **Liên hệ hỗ trợ**, chọn **Gửi phản hồi**.\n"
+            "2. Chọn loại yêu cầu, nhập tiêu đề và mô tả vấn đề. Không gửi mật khẩu hay mã xác thực.\n"
+            "3. Kiểm tra email liên hệ rồi bấm **Gửi phản hồi**. Bạn cũng có thể viết thư đến vireadforyou@gmail.com."
         ),
         short_answer_en=(
-            "Report book errors or contact ViRead support:\n"
-            "• Flag typos or OCR mismatches using the book report dialog and track status at Book Reports (/book-reports).\n"
-            "• Send technical issues or feedback via Help & Support (/help-support) or email vireadforyou@gmail.com.\n"
-            "• Never include passwords or verification codes in support messages."
+            "Open **Help & Support**, select **Send feedback** and describe your issue. "
+            "Check your contact email and leave out passwords and verification codes."
         ),
         detailed_answer_en=(
-            "Getting help or reporting book issues:\n"
-            "1. Book content errors: submit a report specifying book title, page number, and issue, then monitor updates at /book-reports.\n"
-            "2. Support feedback: open /help-support → Send Feedback to reach the ViRead team via email.\n"
-            "3. Official support email: vireadforyou@gmail.com (never share passwords or OTP codes)."
+            "Contact the ViRead team\n"
+            "1. Open **Help & Support** and select **Send feedback** under **Contact support**.\n"
+            "2. Choose a request type, enter a subject and describe the issue. Leave out passwords and verification codes.\n"
+            "3. Check the contact email and select **Send feedback**. You can also email vireadforyou@gmail.com."
         ),
         actions=(
             KbAction("Mở Trợ giúp & hỗ trợ", "Open Help & Support", "/help-support"),
@@ -1552,6 +1631,9 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         route_prefixes=("/reading", "/reading-preparation", "/settings"),
         keywords=(
             "khoa giong doc",
+            "doi giong doc",
+            "chon giong doc",
+            "change reading voice",
             "khong doi duoc giong doc",
             "doi giong doc giua buoi",
             "session voice lock",
@@ -1716,22 +1798,22 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "account scope",
         ),
         short_answer_vi=(
-            "Mỗi tài khoản ViRead được cách ly dữ liệu nghiêm ngặt (Supabase Auth + RLS): khách chưa đăng nhập chỉ xem trang công khai (/login, /register), còn phụ huynh chỉ truy cập được hồ sơ bé, sách riêng tư (/my-books), tác vụ AI (/studio/tasks) và cài đặt (/settings) của chính mình — tuyệt đối không xem tài khoản người khác hay /admin/*."
+            "Mỗi gia đình chỉ xem được hồ sơ bé, sách riêng, tác vụ AI và cài đặt của chính mình. Khách cần đăng nhập để mở những mục này."
         ),
         detailed_answer_vi=(
             "Nguyên tắc an toàn, phân quyền & riêng tư của ViRead:\n"
-            "1. Phạm vi Khách (Guest) vs Phụ huynh (Parent): khách chưa đăng nhập chỉ dùng hướng dẫn chung và các trang công khai (/login, /register, /forgot-password); phụ huynh đã đăng nhập mới truy cập không gian gia đình của chính mình.\n"
+            "1. Khách có thể xem hướng dẫn chung. Sau khi đăng nhập, ba mẹ có thể mở không gian riêng của gia đình.\n"
             "2. Đúng phạm vi người dùng (Own-Scope): mọi hồ sơ bé (/children), sách tự quét (/my-books), buổi đọc (/sessions), tác vụ AI (/studio/tasks) và cài đặt bảo mật (/settings) được bảo vệ theo tài khoản đang đăng nhập.\n"
             "3. Chặn rò rỉ chéo: Trợ lý AI không bao giờ điều hướng hay tiết lộ khu vực quản trị (/admin/*) hoặc dữ liệu người dùng khác."
         ),
         short_answer_en=(
-            "ViRead strictly isolates every account's data: signed-out guests stay on public auth routes, and parents only access their own child profiles, private books (/my-books), AI tasks (/studio/tasks), and settings (/settings) — never another user's data or /admin/*."
+            "Each family has its own child profiles, private books, AI tasks and settings. Sign in to access your family workspace."
         ),
         detailed_answer_en=(
             "ViRead security, guest vs parent boundaries & isolation guarantees:\n"
-            "1. Guest vs Parent Scope: signed-out guests only see public auth routes (/login, /register, /forgot-password), while signed-in parents manage their own family workspace.\n"
+            "1. Guests can browse general help. Signed-in parents can access their own family workspace.\n"
             "2. Strict own-scope access enforced across API and Supabase RLS layers for /children, /my-books, /sessions, /studio/tasks, and /settings.\n"
-            "3. The assistant strictly blocks navigation to /admin/* or another user's private pages."
+            "3. The assistant cannot open the admin workspace or another family’s pages."
         ),
         actions=(
             KbAction("Cài đặt tài khoản", "Account Settings", "/settings"),
@@ -1975,6 +2057,9 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         route_prefixes=("/reading-preparation", "/reading", "/reports/difficult-words"),
         keywords=(
             "be doc cham",
+            "doc chua tot",
+            "doc chua thao",
+            "doc ngap ngung",
             "doc yeu",
             "doc vap",
             "hay vap tu",
@@ -2042,6 +2127,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         route_prefixes=("/learning-train", "/dashboard"),
         keywords=(
             "chuyen tau doc",
+            "doc 5 phut",
             "chuyen tau 5 phut",
             "tau doc 5 phut",
             "luyen doc 5 phut",
@@ -2098,6 +2184,9 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "storyweaver",
             "family storyweaver",
             "sang tac truyen",
+            "tao truyen",
+            "viet truyen",
+            "create a story",
             "tao truyen ai",
             "truyen cho be",
             "readability",
@@ -2109,7 +2198,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
         short_answer_vi=(
             "Family StoryWeaver & Huy hiệu Độ đọc:\n"
-            "• Family StoryWeaver (trong Sách của tôi /my-books): ba mẹ nhập chủ đề, chọn lớp (1–5), chế độ đọc (như Đối thoại đọc đôi DUET_DIALOGUE) và tối đa 6 từ muốn bé luyện → AI dệt truyện 3–4 trang an toàn cho bé.\n"
+            "• Trong **Sách của tôi**, chọn **Family StoryWeaver**. Nhập chủ đề, chọn lớp và chế độ đọc, rồi thêm tối đa 6 từ muốn bé luyện. ViRead sẽ tạo truyện ngắn cho bé.\n"
             "• Huy hiệu Độ đọc Tiếng Việt (Readability Badge): hiển thị sách Phù hợp / Hơi khó / Dễ so với lớp của bé kèm điểm sẵn sàng ngữ âm."
         ),
         detailed_answer_vi=(
@@ -2119,7 +2208,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         ),
         short_answer_en=(
             "Family StoryWeaver & Vietnamese Readability Badge:\n"
-            "• Family StoryWeaver (inside My Books /my-books): enter a theme, grade (1–5), mode (such as DUET_DIALOGUE), and up to 6 practice words to generate a child-safe 3–4 page story.\n"
+            "• In **My Books**, choose **Family StoryWeaver**. Enter a theme, choose a grade and reading mode, then add up to six words to practice. ViRead will create a short story.\n"
             "• Readability Badge: shows whether a book is Matched, Too Hard, or Too Easy for your child's grade plus a phonics readiness score."
         ),
         detailed_answer_en=(
@@ -2317,6 +2406,8 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "goi doc ngoai tuyen",
             "tai sach ngoai tuyen",
             "tai sach offline",
+            "doc sach ngoai tuyen",
+            "doc sach offline",
             "tai sach offline ma qr",
             "doc sach khi mat mang",
             "in the qr",
@@ -2606,12 +2697,12 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
             "audit logs",
         ),
         short_answer_vi=(
-            "Trợ lý ViRead ở chế độ Quản trị chỉ điều hướng và giải đáp trong phạm vi /admin/* (/admin/books, /admin/metadata-quality, /admin/karaoke, /admin/parents, /admin/tasks, /admin/viread-training, /admin/audit-logs, /admin/health) — tách biệt hoàn toàn khỏi giao diện đọc/chơi của phụ huynh & bé."
+            "Trong khu vực Quản trị, mình có thể giúp bạn quản lý sách, kiểm tra chất lượng, theo dõi tác vụ và xem tình trạng hệ thống."
         ),
         detailed_answer_vi=(
             "Chính sách bảo mật và phân tách vai trò cho Admin:\n"
-            "1. Mọi lối tắt và gợi ý điều hướng chỉ nằm trong hệ thống trang /admin/*.\n"
-            "2. Trợ lý không mở giao diện khách hàng (/dashboard, /books, /children, /reading/*, /entertainment, /achievements, /learning-train) hoặc trang đăng nhập khách (/login, /register).\n"
+            "1. Các nút mở nhanh chỉ dẫn đến những trang quản trị mà bạn có quyền sử dụng.\n"
+            "2. Trợ lý không mở trang đọc sách, trò chơi hay tài khoản riêng của gia đình.\n"
             "3. Mọi thao tác quản trị quan trọng đều được ghi nhận tại Nhật ký kiểm toán (/admin/audit-logs)."
         ),
         short_answer_en=(
@@ -2620,7 +2711,7 @@ KB_ARTICLES: tuple[KbArticle, ...] = (
         detailed_answer_en=(
             "Admin workspace isolation rules:\n"
             "1. Navigation offers and quick actions stay strictly inside /admin/*.\n"
-            "2. Customer pages (/dashboard, /books, /children, /reading/*, /entertainment, /achievements, /learning-train) and guest auth routes are blocked.\n"
+            "2. Family reading, games and guest sign-in pages are separate from this workspace.\n"
             "3. Sensitive admin actions are recorded in /admin/audit-logs."
         ),
         actions=(
@@ -3137,7 +3228,7 @@ PAGE_CONTEXT_SPECS: tuple[PageContextSpec, ...] = (
         scopes=_PARENT_ONLY,
         title_vi="Quét sách giấy",
         title_en="Book Scanner",
-        greeting_vi="Tôi có thể hướng dẫn chụp trang sách rõ chữ, so sánh với Sách của tôi và hàng chờ OCR.",
+        greeting_vi="Bạn muốn quét một trang sách, chụp ảnh rõ chữ hơn hay tìm trang đang chờ nhận diện?",
         greeting_en="I can share tips for sharp page scans, My Books comparison, and the OCR queue.",
         prompts_vi=(
             "Quét nhanh (/book-scanner) và Sách của tôi (/my-books) khác gì nhau?",
@@ -4130,13 +4221,13 @@ def format_scope_boundary_reply(
     elif reason == "customer_area":
         if use_en:
             reply = (
-                "Admin mode is strictly isolated from parent/customer reading and game pages (/dashboard, /books, /children, /reading/*, /entertainment, /achievements, /learning-train). "
-                "To manage catalog books, karaoke, parents, or tasks as Admin, please use /admin/books, /admin/karaoke, /admin/parents, or /admin/tasks."
+                "Family reading and games are separate from the admin workspace. "
+                "I can help you manage books, songs, parent accounts or background tasks here."
             )
         else:
             reply = (
-                "Chế độ Quản trị (/admin) được tách biệt hoàn toàn khỏi giao diện đọc sách và trò chơi của phụ huynh/bé (/dashboard, /books, /children, /reading/*, /entertainment, /achievements, /learning-train). "
-                "Nếu bạn cần quản lý sách, karaoke, phụ huynh hay tác vụ hệ thống, hãy thao tác trực tiếp tại /admin/books, /admin/karaoke, /admin/parents hoặc /admin/tasks nhé."
+                "Khu vực Quản trị không mở các trang đọc sách và trò chơi riêng của gia đình. "
+                "Mình có thể giúp bạn quản lý sách, bài hát, tài khoản phụ huynh hoặc theo dõi tác vụ tại đây."
             )
     elif reason == "guest_to_customer_area":
         if use_en:
@@ -4779,6 +4870,7 @@ _NAV_RULES: tuple[_NavRule, ...] = (
     _NavRule(
         href="/learning-train",
         phrases=(
+            "doc 5 phut",
             "chuyen tau doc",
             "chuyen tau 5 phut",
             "tau doc 5 phut",
@@ -4796,7 +4888,7 @@ _NAV_RULES: tuple[_NavRule, ...] = (
     ),
     _NavRule(
         href="/book-scanner",
-        phrases=("quet sach", "chup trang sach", "ocr sach", "scan book", "book scanner"),
+        phrases=("quet sach", "chup trang sach", "ocr sach", "scan book", "scan a book", "scan a paper book", "book scanner"),
         label_vi="Đi đến Quét sách giấy AI",
         label_en="Go to AI Book Scanner",
         reason_vi="Chụp hoặc tải ảnh trang sách giấy để AI trích xuất chữ cho bé đọc.",
@@ -4816,7 +4908,7 @@ _NAV_RULES: tuple[_NavRule, ...] = (
     ),
     _NavRule(
         href="/my-books",
-        phrases=("sach cua toi", "tu sach gia dinh", "smart studio", "storyweaver", "my books"),
+        phrases=("sach cua toi", "tu sach gia dinh", "smart studio", "storyweaver", "my books", "tao truyen", "viet truyen", "create a story"),
         label_vi="Đi đến Sách của tôi",
         label_en="Go to My Books",
         reason_vi="Mở tủ sách gia đình đã quét hoặc sáng tác truyện Family StoryWeaver.",
@@ -4827,6 +4919,8 @@ _NAV_RULES: tuple[_NavRule, ...] = (
     _NavRule(
         href="/books",
         phrases=(
+            "doc sach ngoai tuyen",
+            "doc sach offline",
             "kho sach",
             "thu vien sach",
             "chon sach",
@@ -4907,7 +5001,7 @@ _NAV_RULES: tuple[_NavRule, ...] = (
     ),
     _NavRule(
         href="/book-reports",
-        phrases=("bao cao sach", "bao loi sach", "book reports"),
+        phrases=("bao cao sach", "bao loi sach", "loi chu", "sai chinh ta", "thieu trang", "book reports", "report book", "typo in a book"),
         label_vi="Đi đến Báo cáo sách",
         label_en="Go to Book Reports",
         reason_vi="Theo dõi các báo lỗi chính tả hoặc nội dung sách bạn đã gửi.",
@@ -4957,6 +5051,8 @@ _NAV_RULES: tuple[_NavRule, ...] = (
     _NavRule(
         href="/reading-management",
         phrases=(
+            "nhac doc",
+            "reading reminder",
             "quan ly doc",
             "muc tieu tuan",
             "thoi quen doc",
@@ -4974,6 +5070,10 @@ _NAV_RULES: tuple[_NavRule, ...] = (
     _NavRule(
         href="/reading-preparation",
         phrases=(
+            "doi giong doc",
+            "chon giong doc",
+            "change reading voice",
+            "doc chua tot",
             "chuan bi doc",
             "reading preparation",
             "quyen micro",
@@ -5006,7 +5106,11 @@ _NAV_RULES: tuple[_NavRule, ...] = (
     ),
     _NavRule(
         href="/help-support",
-        phrases=("tro giup", "ho tro", "lien he", "bao loi", "gop y", "slow 3g", "mang cham", "ngoai tuyen", "help support"),
+        phrases=(
+            "tro giup", "mo ho tro", "lien he", "email ho tro", "bao loi", "gop y", "gui phan hoi",
+            "slow 3g", "mang cham", "ngoai tuyen", "help support", "help-support", "help and support",
+            "contact support", "send feedback",
+        ),
         label_vi="Đi đến Trợ giúp & Hỗ trợ",
         label_en="Go to Help & Support",
         reason_vi="Xem hướng dẫn nhanh hoặc gửi phản hồi trực tiếp cho đội ngũ ViRead.",
@@ -5053,6 +5157,7 @@ def resolve_navigation_offer(
     role_scope: AssistantRoleScope,
     current_path: str,
     locale: str = "vi",
+    include_current: bool = False,
 ) -> AssistantNavigationOffer | None:
     """Return a single safe own-scope navigation offer when user asks how/where to navigate or act."""
     if detect_disallowed_scope_request(message, role_scope=role_scope) is not None:
@@ -5071,7 +5176,7 @@ def resolve_navigation_offer(
         phrase in folded for phrase in ("doi mat khau", "change password", "thay doi mat khau")
     ):
         target_href = "/forgot-password" if "quen" in folded else "/login"
-        if clean_current != target_href and is_navigation_href_allowed(target_href, role_scope):
+        if (include_current or clean_current != target_href) and is_navigation_href_allowed(target_href, role_scope):
             return AssistantNavigationOffer(
                 label=(
                     ("Sign in to change password" if target_href == "/login" else "Go to Password Reset")
@@ -5095,7 +5200,7 @@ def resolve_navigation_offer(
 
     for rule in _NAV_RULES:
         if any(phrase in folded for phrase in rule.phrases):
-            if clean_current == rule.href:
+            if clean_current == rule.href and not include_current:
                 return None
             if not is_navigation_href_allowed(rule.href, role_scope):
                 continue
@@ -5312,7 +5417,10 @@ def retrieve_kb_matches(
                 keyword_hits += 2
                 exact_faq_hit = True
             elif f" {folded_kw} " in f" {folded_query} ":
-                weight = 0.88 if " " in folded_kw else 0.68
+                # A specific phrase like "camera khong mo duoc" should beat
+                # an incidental "quet sach" even on the scanner page.
+                words = len(folded_kw.split())
+                weight = min(0.98, 0.86 + 0.03 * words) if words > 1 else 0.68
                 best_keyword_score = max(best_keyword_score, weight)
                 keyword_hits += 1
 
@@ -5342,13 +5450,15 @@ def retrieve_kb_matches(
             )
             else 0.0
         )
-        multi_hit_bonus = min(0.14, max(0, keyword_hits - 1) * 0.06)
+        multi_hit_bonus = min(0.03, max(0, keyword_hits - 1) * 0.01)
 
         combined = min(
             1.0,
             max(
-                best_keyword_score + multi_hit_bonus + route_bonus,
-                token_overlap * 0.62 + bigram_overlap * 0.30 + route_bonus,
+                best_keyword_score + multi_hit_bonus + route_bonus * 0.25,
+                # Phrases in the FAQ index carry more intent than words found
+                # in the body of a general overview or the current page.
+                token_overlap * 0.56 + bigram_overlap * 0.25 + route_bonus,
             ),
         )
         if exact_faq_hit:
@@ -5385,7 +5495,6 @@ def format_kb_answer(
     current_path: str,
     locale: str = "vi",
     bandwidth: BandwidthProfile = "high",
-    fallback_mode: bool = False,
 ) -> tuple[str, list[AssistantQuickAction], list[str]]:
     """Build a crisp, bandwidth-tuned grounded answer from matched KB articles."""
     use_en = _prefer_english(locale)
@@ -5439,31 +5548,14 @@ def format_kb_answer(
         body = top.short_answer_en if use_en else top.short_answer_vi
     else:
         body = top.detailed_answer_en if use_en else top.detailed_answer_vi
-        if len(matches) >= 2 and matches[1].score >= 0.55 and not fallback_mode:
-            second = matches[1].article
-            extra_title = second.title_en if use_en else second.title_vi
-            extra_short = second.short_answer_en if use_en else second.short_answer_vi
-            body = f"{body}\n\n{extra_title}:\n{extra_short}"
 
-    actions_out: list[AssistantQuickAction] = []
-    seen_hrefs: set[str] = set()
-    for match in matches[:2]:
-        for action in match.article.actions:
-            if action.href in seen_hrefs:
-                continue
-            if not _is_href_allowed_for_scope(action.href, role_scope):
-                continue
-            seen_hrefs.add(action.href)
-            actions_out.append(
-                AssistantQuickAction(
-                    label=action.label_en if use_en else action.label_vi,
-                    href=action.href,
-                )
-            )
-            if len(actions_out) >= 3:
-                break
-        if len(actions_out) >= 3:
-            break
+    # Other matches are useful grounding for the model, but their answers and
+    # links often refer to unrelated tasks. Keep the visible guide focused.
+    actions_out = [
+        AssistantQuickAction(label=action.label_en if use_en else action.label_vi, href=action.href)
+        for action in top.actions
+        if _is_href_allowed_for_scope(action.href, role_scope)
+    ]
 
     if not actions_out:
         actions_out = page_actions[:2]

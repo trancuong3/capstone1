@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from typing import Any
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy import desc, func, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
@@ -36,6 +36,26 @@ COVER_PRIORITY_RANK = {
     "AI_GENERATED": 1,
     "METADATA_RENDER": 2,
 }
+
+
+def is_bundled_default_cover(asset: BookPresentationAsset) -> bool:
+    """Identify only the pack renderer's v1 assets, historically stored as USER_UPLOAD.
+
+    Both UUIDs are assigned by the seed script. User uploads receive fresh
+    IDs, including uploads for these exact books. Never change stored media.
+    """
+    metadata = getattr(asset, "MetadataJson", None)
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("pack_slug"), str):
+        return False
+    namespace = f"viread:books:children-pack:book:{metadata['pack_slug']}"
+    return (
+        asset.SourceType == "USER_UPLOAD"
+        and asset.AssetRole == "COVER"
+        and asset.AssetVersion == 1
+        and asset.BookPageId is None
+        and asset.BookId == uuid5(NAMESPACE_URL, namespace)
+        and asset.Id == uuid5(NAMESPACE_URL, f"{namespace}:cover:v1")
+    )
 
 
 def is_missing_v2_table_error(exc: BaseException) -> bool:
@@ -213,7 +233,9 @@ class BookAssetsRepository:
         covers, degraded = await self.list_active_covers(book_id)
         if degraded or not covers:
             return None, degraded
-        approved = [c for c in covers if c.ModerationStatus == "APPROVED"]
+        approved = [
+            c for c in covers if c.ModerationStatus == "APPROVED" and not is_bundled_default_cover(c)
+        ]
         if not approved:
             return None, False
         approved.sort(
@@ -236,6 +258,7 @@ class BookAssetsRepository:
             c.SourceType == "USER_UPLOAD"
             and c.ModerationStatus == "APPROVED"
             and c.IsActive
+            and not is_bundled_default_cover(c)
             for c in covers
         )
 

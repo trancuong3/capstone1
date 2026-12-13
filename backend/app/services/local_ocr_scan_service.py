@@ -1274,7 +1274,7 @@ async def cleanup_expired_local_scan_objects(
     Active/queued jobs (`QUEUED`, `CLAIMED`, `RUNNING`, `FAILED_RETRYABLE`) are NEVER cleaned up
     while waiting for the remote OCR worker (even when the laptop worker is turned off for 24-72+ hours).
     """
-    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession
     from app.database.session import AsyncSessionLocal
 
     current = now or datetime.now(timezone.utc)
@@ -1283,18 +1283,16 @@ async def cleanup_expired_local_scan_objects(
 
     async def _sweep(session: Any) -> int:
         nonlocal cleaned
-        query = (
-            select(OcrInferenceJob)
-            .where(
-                OcrInferenceJob.JobKind == JOB_KIND_LOCAL_SCAN,
-                OcrInferenceJob.Status.in_(("SUCCEEDED", "DEAD_LETTER", "CANCELLED")),
-                OcrInferenceJob.CreatedAt <= cutoff,
-            )
-            .order_by(OcrInferenceJob.CreatedAt.asc())
-            .limit(max(1, min(int(limit), 500)))
-        )
-        rows = list((await session.scalars(query)).all())
         job_svc = OcrInferenceJobService(session)
+        rows = await job_svc.repo.expired_scan_images(
+            job_kind=JOB_KIND_LOCAL_SCAN, cutoff=cutoff, limit=limit
+        )
+        if isinstance(session, AsyncSession):
+            # Keep the cleanup snapshots across rollbacks and release the pool
+            # permit before Storage I/O. The marker is merged under a fresh lock.
+            for row in rows:
+                session.expunge(row)
+            await session.rollback()
         changed = False
         for row in rows:
             image_path = str(getattr(row, "ImagePath", "") or "")

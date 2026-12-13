@@ -356,6 +356,14 @@
     "listenAction": "Nghe mẫu",
     "continueReading": "Đọc tiếp"
   },
+  "reviewTransition": {
+    "title": "Đến giờ đố vui!",
+    "hint": "Con có thể nói hoặc chạm vào đáp án mình chọn nhé.",
+    "reading": "Đọc bài",
+    "practice": "Luyện từ",
+    "corrected": "{count, plural, other {Đọc lại đúng # từ}}",
+    "questions": "Câu hỏi"
+  },
   "comprehension": {
     "insufficientSource": "Chưa đủ nội dung đã đọc để tạo câu hỏi. Bé hãy thử lại khi nội dung đã đồng bộ nhé.",
     "heading": "Mình cùng trả lời nhé",

@@ -13,7 +13,9 @@ from uuid import UUID, uuid4
 
 from fastapi import UploadFile
 from PIL import Image, ImageDraw
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     Book,
@@ -727,6 +729,51 @@ class TestOcrPipelineHardening(unittest.TestCase):
             self.assertEqual(result["total_source_pages"], 3)
             self.assertEqual(result["queued_count"], 3)
             self.assertEqual(len(result["job_ids"]), 3)
+
+        asyncio.run(_scenario())
+
+    def test_scan_cleanup_filters_before_limit_and_omits_ocr_payloads(self):
+        async def _scenario() -> None:
+            db = MagicMock(spec=AsyncSession)
+            job = OcrInferenceJob(
+                Id=uuid4(),
+                ImagePath="local-scans/old-temp.jpg",
+                ImageBucket="viread-private-books",
+                ProcessingMeta={"keep": 1},
+            )
+            db.scalars.return_value = MagicMock()
+            db.scalars.return_value.all.return_value = [job]
+            persisted = OcrInferenceJob(Id=job.Id, ProcessingMeta={"keep": 2})
+            db.scalar.return_value = persisted
+
+            released_at_delete = []
+
+            def check_storage_call(*_args, **_kwargs):
+                released_at_delete.append(db.rollback.await_count)
+
+            with patch(
+                "app.services.ocr_inference_job_service.storage_service.delete_object",
+                side_effect=check_storage_call,
+            ) as delete:
+                cleaned = await cleanup_expired_local_scan_objects(db=db, limit=1)
+
+            select_queries = [db.scalars.await_args.args[0], db.scalar.await_args.args[0]]
+            sql = [
+                str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+                for query in select_queries
+            ]
+            for query in sql:
+                self.assertNotIn("result_payload", query)
+                self.assertNotIn("engine_diagnostics", query)
+            self.assertIn("local-scans/", sql[0])
+            self.assertIn("temp_image_cleaned", sql[0])
+            self.assertIn("IS DISTINCT FROM 'true'", sql[0])
+            self.assertIn("LIMIT 1", sql[0])
+            self.assertIn("FOR UPDATE", sql[1])
+            delete.assert_called_once_with(job.ImagePath, bucket_name=job.ImageBucket)
+            self.assertEqual(released_at_delete, [1])
+            self.assertEqual(cleaned, 1)
+            self.assertEqual(persisted.ProcessingMeta, {"keep": 2, "temp_image_cleaned": True})
 
         asyncio.run(_scenario())
 

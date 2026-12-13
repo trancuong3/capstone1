@@ -439,6 +439,87 @@ describe("ReadingScreen fencing, EchoGuard onsetAt, audioQuality, self-correctio
     );
   });
 
+  it("retires the child's praise when the teacher takes over, even if the old mic sends a late final", async () => {
+    const rec = await renderAndStart(
+      makePage(["Người", "bạn", "tốt", "bụng."]),
+    );
+    act(() => rec.sayWithMeta("Người bàn bạn"));
+    expect(screen.getByTestId("reading-companion-bubble")).toHaveTextContent(
+      /tự sửa/i,
+    );
+
+    const sample = Promise.withResolvers<void>();
+    speechPlayerMock.playWithWordTimings.mockImplementationOnce(
+      (_words, options) => {
+        speechPlayerMock.isPlaying = true;
+        options.onPlay();
+        options.onWordChange(2);
+        return sample.promise;
+      },
+    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Nghe đọc mẫu cả trang" }),
+      );
+    });
+    expect(
+      screen.getByText(/Đang phát âm toàn bộ trang sách/),
+    ).toBeInTheDocument();
+    act(() => rec.sayWithMeta("tột tốt"));
+    expect(
+      screen.queryByTestId("reading-companion-bubble"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "tốt" })).not.toHaveClass(
+      "bg-success-surface",
+    );
+
+    await act(async () => {
+      speechPlayerMock.isPlaying = false;
+      sample.resolve();
+    });
+    expect(
+      screen.queryByTestId("reading-companion-bubble"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "bạn" })).toHaveAttribute(
+      "data-reading-state",
+      "self-corrected",
+    );
+  });
+
+  it("does not congratulate a fluent reader for fixing a hesitation or a stray word", async () => {
+    const rec = await renderAndStart(
+      makePage(["Người", "bạn", "tốt", "bụng."]),
+    );
+    act(() => rec.sayWithMeta("Người à bạn"));
+    expect(screen.getByRole("button", { name: "bạn" })).toHaveClass(
+      "bg-success-surface",
+    );
+    expect(screen.queryByTestId("reading-companion-bubble")).toBeNull();
+    act(() => rec.sayWithMeta("cũng tốt"));
+    expect(screen.getByRole("button", { name: "tốt" })).toHaveClass(
+      "bg-success-surface",
+    );
+    expect(screen.queryByTestId("reading-companion-bubble")).toBeNull();
+  });
+
+  it("clears the previous correction as soon as the child moves on with fluent reading", async () => {
+    const rec = await renderAndStart(
+      makePage(["Người", "bạn", "tốt", "bụng."]),
+    );
+    act(() => rec.sayWithMeta("Người bàn bạn"));
+    expect(screen.getByTestId("reading-companion-bubble")).toHaveTextContent(
+      /tự sửa/i,
+    );
+
+    act(() => rec.sayWithMeta("tốt"));
+    expect(screen.getByRole("button", { name: "tốt" })).toHaveClass(
+      "bg-success-surface",
+    );
+    expect(screen.queryByTestId("reading-companion-bubble")).toBeNull();
+    expect(speechRecorderMock.stop).not.toHaveBeenCalled();
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+  });
+
   it("asks 1 short clarifying question when 'chữ này con chưa biết' has 2 plausible nearby targets, and stops mic cleanly on 'nghỉ một chút'", async () => {
     const page = makePage(["Mèo", "con", "ngủ."], 19);
     const rec = await renderAndStart(page);

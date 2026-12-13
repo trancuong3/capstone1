@@ -95,6 +95,13 @@
     "backHome": "返回仪表板"
   },
   "assistant": {
+    "stepByStep": "分步查看",
+    "allSteps": "查看全部",
+    "stepProgress": "第 {current} 步，共 {total} 步",
+    "previousStep": "上一步",
+    "nextStep": "下一步",
+    "latestMessage": "跳至最新消息",
+    "followUps": "继续提问",
     "title": "ViRead 助手",
     "launcherLabel": "问 ViRead",
     "openAria": "打开 ViRead 助手",

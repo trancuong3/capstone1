@@ -206,6 +206,7 @@
     "createFormTitle": "New private book info",
     "titleLabel": "Book title *",
     "titlePlaceholder": "e.g., An's favorite fairy tales",
+    "coverPreview": "ViRead picks an illustration to match the title. Change the title to preview a new cover.",
     "authorLabel": "Author (optional)",
     "authorPlaceholder": "e.g., An's family",
     "minGradeLabel": "Suitable from grade",
@@ -596,8 +597,8 @@
     "phonicsScore": "Phonics {score}%"
   },
   "offlinePack": {
-    "heading": "Offline Reading Pack & Printable QR Card",
-    "description": "Save verified pages on this device for offline reading without internet, or print a QR card to slip inside the physical book.",
+    "heading": "Offline reading",
+    "description": "Save this book on this device to read without an internet connection.",
     "readyBadge": "Saved ({count} pages)",
     "downloadButton": "Download offline pack",
     "openOfflineReader": "Read offline now",
@@ -619,10 +620,19 @@
     "finishAndQueueSync": "Finish & Queue Sync"
   },
   "qrCard": {
-    "openButton": "Printable QR Card",
-    "modalTitle": "ViRead Printable QR Reading Card",
-    "eyebrow": "Physical Book QR Bookmark",
-    "scanInstruction": "Scan this QR code with a phone camera to jump straight to this book in ViRead.",
-    "printButton": "Print QR Card"
+    "openButton": "Create QR card",
+    "modalTitle": "Preview QR card",
+    "eyebrow": "QR bookmark",
+    "description": "Tuck the printed card inside the book. Scan it to open the book in ViRead or preselect a starting page.",
+    "destination": "Where should the code open?",
+    "wholeBook": "Whole book",
+    "bookOnlyInstruction": "Scan with your phone camera to open the book details in ViRead. Sign in and choose a child profile if prompted.",
+    "scanInstruction": "Scan with your phone camera. Sign in and choose a child profile if prompted, then select “{action}”.",
+    "printHelp": "Choose a printer or Save as PDF in the print dialog. Cut along the dashed line and tuck the card inside the book.",
+    "testLink": "Test link",
+    "printButton": "Print or save PDF",
+    "localWarning": "This address only works on this device. Before printing, open ViRead at an address your phone can reach.",
+    "generationError": "Could not create a QR code for this link. Try the whole book or reopen the book.",
+    "printError": "The print dialog could not open. Try Print from your browser menu."
   }
 }
