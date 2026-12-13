@@ -29,6 +29,7 @@ import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewpo
 import { publishBottomBarHeight } from "@/components/layout/bottom-bar-height";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useBookService } from "@/hooks/use-book-service";
+import { useChildService } from "@/hooks/use-child-service";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { isServiceError } from "@/lib/api/service-error";
@@ -68,6 +69,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const authRuntime = useAuthRuntime();
   const currentUserId = authRuntime.session?.user?.id ?? "";
   const bookService = useBookService();
+  const childService = useChildService();
   const { state: childState, retry: retryChild } = useValidatedSelectedChild();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -304,11 +306,25 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     ? `/reading-preparation?${preparationParams.toString()}`
     : null;
 
+  // Let rapid selection changes settle. An immediate click should only start
+  // the real navigation, without a second server request for the same route.
   useEffect(() => {
-    if (preparationHref && canPrefetchReadingData()) {
-      router.prefetch?.(preparationHref);
-    }
-  }, [preparationHref, router]);
+    if (!preparationHref || startState !== "idle" || !canPrefetchReadingData())
+      return;
+    const timer = setTimeout(() => router.prefetch?.(preparationHref), 220);
+    return () => clearTimeout(timer);
+  }, [preparationHref, router, startState]);
+
+  // Warm the existing, scoped child read while a valid range is visible.
+  // Starting a session still validates this profile and the mic permission.
+  const profileId =
+    preparationHref && childState.status === "ready"
+      ? childState.child.id
+      : null;
+  useEffect(() => {
+    if (!profileId || !currentUserId || !canPrefetchReadingData()) return;
+    void childService.get(profileId).catch(() => undefined);
+  }, [profileId, currentUserId, childService]);
 
   function handleStartReading() {
     if (
@@ -757,6 +773,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
         <div className="rounded-card border border-border bg-white p-4 shadow-xs">
           {book.visibility_scope === "PARENT_PRIVATE" ? (
             <ButtonLink
+              prefetch={false}
               href={`/my-books/${encodeURIComponent(book.id)}`}
               size="touch"
               variant="secondary"
@@ -769,7 +786,12 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
               className="flex flex-col gap-2"
               role="group"
             >
-              <ButtonLink href="/book-reports" size="touch" variant="quiet">
+              <ButtonLink
+                prefetch={false}
+                href="/book-reports"
+                size="touch"
+                variant="quiet"
+              >
                 <ClipboardList aria-hidden="true" className="size-4" />{" "}
                 {t("detail.myReportsButton")}
               </ButtonLink>
@@ -899,6 +921,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           {book.visibility_scope === "PARENT_PRIVATE" ? (
             <div className="order-last flex flex-wrap gap-2 border-t border-border pt-4">
               <ButtonLink
+                prefetch={false}
                 href={`/my-books/${encodeURIComponent(book.id)}`}
                 variant="secondary"
                 className="min-h-11 w-full text-xs sm:min-h-12 sm:w-auto sm:text-button"
@@ -913,6 +936,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
               className="order-last flex flex-wrap gap-2 border-t border-border pt-4"
             >
               <ButtonLink
+                prefetch={false}
                 href="/book-reports"
                 variant="quiet"
                 className="min-h-11 w-auto px-3.5 py-2 text-xs sm:min-h-12 sm:px-4 sm:py-2 sm:text-button"

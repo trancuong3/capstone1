@@ -405,6 +405,7 @@ export function BookLibraryScreen() {
               <ButtonLink
                 className="min-h-11 w-auto shrink-0 gap-1.5 px-3 py-1.5 text-xs"
                 fullWidth={false}
+                prefetch={false}
                 href="/my-books"
                 size="touch"
                 variant="secondary"
@@ -450,6 +451,7 @@ export function BookLibraryScreen() {
                 <ButtonLink
                   className="min-h-11 gap-2 sm:min-h-12"
                   fullWidth={false}
+                  prefetch={false}
                   href="/my-books"
                   size="compact"
                   variant="secondary"

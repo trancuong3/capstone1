@@ -1,4 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookDetailScreen } from "@/components/books/book-detail-screen";
@@ -218,8 +225,10 @@ describe("BookDetailScreen with real API adapters", () => {
       secondPage.page_id,
     );
     expect(screen.getByText(/Phạm vi đọc: Trang 2–2/)).toBeInTheDocument();
-    expect(prefetchMock).toHaveBeenLastCalledWith(
-      `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${secondPage.page_id}&endPageId=${secondPage.page_id}`,
+    await waitFor(() =>
+      expect(prefetchMock).toHaveBeenLastCalledWith(
+        `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${secondPage.page_id}&endPageId=${secondPage.page_id}`,
+      ),
     );
 
     await user.click(screen.getByRole("button", { name: "Chuẩn bị đọc" }));
@@ -231,6 +240,31 @@ describe("BookDetailScreen with real API adapters", () => {
         ([input]) => !String(input).includes("/reading/sessions"),
       ),
     ).toBe(true);
+  });
+
+  it("does not race the actual navigation with a new prefetch when a parent picks a page and starts immediately", async () => {
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    renderDetail();
+    const select = await screen.findByLabelText("Trang kết thúc");
+    const start = screen.getByRole("button", { name: "Chuẩn bị đọc" });
+    prefetchMock.mockClear();
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(select, {
+        target: { value: pagePreviewFixture.page_id },
+      });
+      expect(prefetchMock).not.toHaveBeenCalled();
+      fireEvent.click(start);
+      expect(pushMock).toHaveBeenCalledWith(
+        `/reading-preparation?bookId=${TEST_BOOK_ID}&pageId=${pagePreviewFixture.page_id}&endPageId=${pagePreviewFixture.page_id}`,
+      );
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(prefetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("selects and preserves the exact OCR page without trusting childId query input", async () => {

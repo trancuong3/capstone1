@@ -124,6 +124,7 @@ export function FiveMinuteTrainCtaCard({
           <ButtonLink
             className="min-h-12 w-full @[560px]:w-auto"
             data-testid="five-minute-train-launch-btn"
+            prefetch={false}
             href={href}
             size="compact"
           >
