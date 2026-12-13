@@ -90,9 +90,13 @@ class MetadataQualityRepositoryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(db.execute.await_count, 1)
         self.assertEqual(db.scalar.await_count, 1)
+        summary_statement = db.execute.await_args.args[0]
+        summary_sql = str(summary_statement.compile(dialect=postgresql.dialect())).lower()
+        self.assertIn("books.is_deleted is false", summary_sql)
         group_statement = db.scalar.await_args.args[0]
         compiled_group = group_statement.compile(dialect=postgresql.dialect())
         group_sql = str(compiled_group).lower()
+        self.assertIn("books.is_deleted is false", group_sql)
         self.assertIn("books.title", group_sql)
         self.assertIn("books.author", group_sql)
         self.assertIn("having count(books.id) > ", group_sql)
@@ -119,6 +123,10 @@ class MetadataQualityRepositoryTests(unittest.IsolatedAsyncioTestCase):
         compiled = statement.compile(dialect=postgresql.dialect())
         sql = str(compiled).lower()
         where_clause = sql.split("where", 1)[1]
+        self.assertIn("books.is_deleted is false", where_clause)
+        count_statement = db.scalar.await_args.args[0]
+        count_sql = str(count_statement.compile(dialect=postgresql.dialect())).lower()
+        self.assertIn("books.is_deleted is false", count_sql)
         self.assertIn("regexp_replace", where_clause)
         self.assertIn("books.title", where_clause)
         self.assertNotIn("books.lifecyclestatus =", where_clause)
@@ -133,6 +141,7 @@ class MetadataQualityRepositoryTests(unittest.IsolatedAsyncioTestCase):
         # Both the current and candidate records must have non-empty normalized
         # title and author values before they can be treated as duplicate candidates.
         self.assertGreaterEqual(sql.count("length("), 4)
+        self.assertIn("books_1.is_deleted is false", sql)
         self.assertIn("books.author", sql)
         self.assertIn("books.title", sql)
         self.assertIn(
