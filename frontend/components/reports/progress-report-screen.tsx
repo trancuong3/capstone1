@@ -174,6 +174,28 @@ function metricDeltaFor(
   return null;
 }
 
+function clearProgressReads(childId: string) {
+  invalidateApiReadCacheByPrefix(
+    `/system/progress/${encodeURIComponent(childId)}`,
+  );
+}
+
+// /periods và /sync trả danh sách rỗng hoặc null nếu chưa có dữ liệu.
+// Với hai API này, 404 có nghĩa là hồ sơ không còn truy cập được.
+function childAccessError(error: unknown) {
+  return isServiceError(error) && [401, 403, 404].includes(error.status)
+    ? error
+    : null;
+}
+
+// Báo cáo theo kỳ có thể chưa tồn tại (404) dù vẫn được phép xem hồ sơ.
+function checkReportAccess(childId: string, error: unknown) {
+  if (isServiceError(error) && [401, 403].includes(error.status)) {
+    clearProgressReads(childId);
+    throw error;
+  }
+}
+
 // Kỳ mới nhất được xếp theo ngày kết thúc, ngày bắt đầu rồi thời điểm tạo lại.
 function isNewerPeriod(
   latest: ProgressPeriodOptionDTO,
@@ -259,12 +281,9 @@ function ProgressReportContent({
           );
         }
         function loadProgress(childId: string) {
-          if (retry > 0)
-            invalidateApiReadCacheByPrefix(
-              `/system/progress/${encodeURIComponent(childId)}`,
-            );
+          if (retry > 0) clearProgressReads(childId);
           return {
-            periods: reportService.listPeriods(childId).catch(() => null),
+            periods: reportService.listPeriods(childId).catch(childAccessError),
             report: loadReport(childId),
           };
         }
@@ -297,6 +316,10 @@ function ProgressReportContent({
         const requests = prefetched ?? loadProgress(child.id);
         const periods = await requests.periods;
         if (!active) return;
+        if (isServiceError(periods)) {
+          clearProgressReads(child.id);
+          throw periods;
+        }
         let report: ProgressReportDTO | null = null;
         let reportStatus: Loaded["reportStatus"] = "empty";
         let periodsValue: ProgressPeriodsDTO = periods ?? {
@@ -306,37 +329,40 @@ function ProgressReportContent({
         if (!window && periods?.needs_sync) {
           try {
             report = await reportService.syncLatest(child.id);
-            if (!active) return;
-            if (report) {
-              const { id, child_id, period_start, period_end, generated_at } =
-                report;
-              periodsValue = {
-                ...periods,
-                needs_sync: false,
-                items: [
-                  { id, child_id, period_start, period_end, generated_at },
-                  ...periods.items.filter(
-                    (item) =>
-                      item.period_start !== period_start ||
-                      item.period_end !== period_end,
-                  ),
-                ],
-              };
-              reportStatus = "ready";
-            } else {
-              const previous = await requests.report;
-              if (previous.ok) {
-                report = previous.value;
-                reportStatus = "ready";
-              } else {
-                reportStatus = "error";
-              }
+          } catch (error) {
+            if (childAccessError(error)) {
+              clearProgressReads(child.id);
+              throw error;
             }
-          } catch {
-            // Keep a previously saved report readable, with an explicit retry action.
-            const previous = await requests.report;
-            if (previous.ok) report = previous.value;
+            // Giữ bản đã lưu trong lúc lỗi tạm thời và cho phép thử lại.
             reportStatus = "error";
+          }
+          if (!active) return;
+          if (report) {
+            const { id, child_id, period_start, period_end, generated_at } =
+              report;
+            periodsValue = {
+              ...periods,
+              needs_sync: false,
+              items: [
+                { id, child_id, period_start, period_end, generated_at },
+                ...periods.items.filter(
+                  (item) =>
+                    item.period_start !== period_start ||
+                    item.period_end !== period_end,
+                ),
+              ],
+            };
+            reportStatus = "ready";
+          } else {
+            const previous = await requests.report;
+            if (previous.ok) {
+              report = previous.value;
+              if (reportStatus !== "error") reportStatus = "ready";
+            } else {
+              checkReportAccess(child.id, previous.failure);
+              reportStatus = "error";
+            }
           }
         } else {
           let outcome = await requests.report;
@@ -356,17 +382,9 @@ function ProgressReportContent({
               latest.period_end,
             );
             if (latestWindow && latestWindow !== "invalid") {
-              invalidateApiReadCacheByPrefix(
-                `/system/progress/${encodeURIComponent(child.id)}`,
-              );
+              clearProgressReads(child.id);
               if (outcome.ok) report = outcome.value;
               outcome = await loadReport(child.id, latestWindow);
-              if (
-                !outcome.ok &&
-                isServiceError(outcome.failure) &&
-                [401, 403].includes(outcome.failure.status)
-              )
-                report = null;
             }
           }
           if (outcome.ok) {
@@ -377,6 +395,7 @@ function ProgressReportContent({
                 : "ready";
           } else {
             const error = outcome.failure;
+            checkReportAccess(child.id, error);
             reportStatus =
               isServiceError(error) && error.status === 404
                 ? window || (periods && !latest)
@@ -464,13 +483,19 @@ function ProgressReportContent({
             },
           };
         });
-    } catch {
-      if (!request.signal.aborted)
+    } catch (error) {
+      if (request.signal.aborted) return;
+      const denied = childAccessError(error);
+      if (denied) {
+        clearProgressReads(child.id);
+        setState({ status: denied.status === 404 ? "not-found" : "error" });
+      } else {
         setState((current) =>
           current.status === "loaded"
             ? { ...current, periodsError: true }
             : current,
         );
+      }
     } finally {
       if (paging.current === request) {
         paging.current = null;

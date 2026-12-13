@@ -579,6 +579,73 @@ describe("Saved reading progress UI", () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each([
+    { request: "periods", status: 403 },
+    { request: "sync", status: 404 },
+    { request: "sync", status: 403 },
+    { request: "next page", status: 404 },
+    { request: "report", status: 403 },
+    { request: "saved fallback", status: 403 },
+  ])(
+    "retires the previous report when access is lost during $request ($status)",
+    async ({ request, status }) => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.endsWith("/periods")) {
+          if (request === "periods") return Response.json({}, { status });
+          return Response.json({
+            items: [option],
+            next_cursor: "page-2",
+            needs_sync: request === "sync" || request === "saved fallback",
+          });
+        }
+        if (url.endsWith("/sync") && request === "saved fallback")
+          return Response.json({}, { status: 500 });
+        if (
+          url.endsWith(`/system/progress/${TEST_CHILD_ID}`) &&
+          (request === "report" || request === "saved fallback")
+        )
+          return Response.json({}, { status });
+        if (url.endsWith("/sync") || url.includes("cursor=page-2"))
+          return Response.json({}, { status });
+        return respond(url);
+      });
+      renderReport();
+      if (request === "next page") {
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("button", { name: "Tải thêm kỳ" }));
+      }
+      expect(
+        await screen.findByText(
+          status === 404 ? "Không tìm thấy báo cáo" : "Chưa tải được báo cáo",
+        ),
+      ).toBeVisible();
+      expect(screen.queryByText("4 buổi")).not.toBeInTheDocument();
+      expect(
+        screen.queryByLabelText("Kỳ báo cáo đã lưu"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("heading", { name: `Tiến bộ của ${child.alias}` }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("keeps a saved report readable if synchronization fails temporarily", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/periods"))
+        return Response.json({
+          items: [option],
+          next_cursor: null,
+          needs_sync: true,
+        });
+      if (url.endsWith("/sync")) return Response.json({}, { status: 500 });
+      return respond(url);
+    });
+    renderReport();
+    expect(await screen.findByText("4 buổi")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Thử lại" })).toBeEnabled();
+  });
+
   it("keeps an explicit historical period read-only even when the latest period needs repair", async () => {
     fetchMock.mockImplementation(async (url: string) =>
       url.endsWith("/periods")
