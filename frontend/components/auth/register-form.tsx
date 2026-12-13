@@ -17,8 +17,14 @@ import { useI18n } from "@/hooks/use-i18n";
 import { AuthServiceError } from "@/lib/api/auth-service";
 import type { AuthMockScenario, ParentRegistrationInput } from "@/types/auth";
 
+export type RegistrationDetails = Pick<
+  ParentRegistrationInput,
+  "displayName" | "email"
+>;
+
 interface RegisterFormProps {
-  onEmailConfirmationRequired: () => void;
+  initialDetails?: RegistrationDetails;
+  onEmailConfirmationRequired: (details: RegistrationDetails) => void;
   scenario: AuthMockScenario;
 }
 
@@ -28,6 +34,7 @@ type RegisterErrorKind = "validation" | "safe";
 
 /** Biểu mẫu tạo tài khoản phụ huynh, kiểm tra dữ liệu bằng Zod trước khi gọi AuthService. */
 export function RegisterForm({
+  initialDetails,
   onEmailConfirmationRequired,
   scenario,
 }: RegisterFormProps) {
@@ -79,8 +86,8 @@ export function RegisterForm({
     trigger,
   } = useForm<RegisterValues>({
     defaultValues: {
-      displayName: "",
-      email: "",
+      displayName: initialDetails?.displayName ?? "",
+      email: initialDetails?.email ?? "",
       password: "",
       confirmPassword: "",
     },
@@ -124,7 +131,10 @@ export function RegisterForm({
 
       // Khi bật xác nhận email, hoàn tất đăng ký chưa đồng nghĩa đã có phiên đăng nhập.
       if (result.status === "email-confirmation-required") {
-        onEmailConfirmationRequired();
+        onEmailConfirmationRequired({
+          displayName: values.displayName,
+          email: values.email,
+        });
         return;
       }
 
@@ -160,7 +170,12 @@ export function RegisterForm({
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     // Khóa ngay trước validation để hai lần submit cùng nhịp không khởi chạy hai luồng.
-    if (registrationPending.current) return;
+    if (
+      !isHydrated ||
+      authRuntime.status === "initializing" ||
+      registrationPending.current
+    )
+      return;
     registrationPending.current = true;
     try {
       await submitRegistration(event);
@@ -225,7 +240,7 @@ export function RegisterForm({
         label={t("auth.fields.password")}
         placeholder={t("auth.placeholders.passwordMinLength", { min: 8 })}
         type={showPassword ? "text" : "password"}
-        {...register("password")}
+        {...register("password", { deps: "confirmPassword" })}
       />
       <TextField
         autoComplete="new-password"

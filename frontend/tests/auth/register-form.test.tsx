@@ -121,6 +121,42 @@ describe("RegisterForm", () => {
     expect(replaceMock).not.toHaveBeenCalled();
   });
 
+  it("clears a mismatch when the original password is corrected", async () => {
+    const user = userEvent.setup();
+    const service = createAuthServiceFixture();
+    renderRegisterForm(service);
+    await fillValidRegistration(user);
+    const confirm = screen.getByLabelText("Nhập lại mật khẩu mới");
+    await user.type(confirm, "x");
+    await user.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
+    expect(confirm).toHaveAttribute("aria-invalid", "true");
+    await user.type(screen.getByLabelText("Mật khẩu"), "x");
+    await waitFor(() =>
+      expect(confirm).toHaveAttribute("aria-invalid", "false"),
+    );
+    expect(service.registerParent).not.toHaveBeenCalled();
+  });
+
+  it("ignores direct form submission before auth initialization", async () => {
+    const service = createAuthServiceFixture();
+    const { container } = render(
+      withAuthFixture(
+        <RegisterForm
+          onEmailConfirmationRequired={confirmationMock}
+          scenario="default"
+        />,
+        service,
+        { status: "initializing" },
+      ),
+    );
+    await fillValidRegistration(userEvent.setup());
+    await act(async () => {
+      fireEvent.submit(container.querySelector("form")!);
+    });
+    expect(service.registerParent).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
+  });
+
   it("does not show confirmation for an unexpected provider rejection", async () => {
     const service = createAuthServiceFixture();
     // Lỗi vận chuyển/nhà cung cấp vẫn cần cho phép thử lại.
@@ -173,6 +209,28 @@ describe("RegisterForm", () => {
     );
     expect(service.signOut).toHaveBeenCalledOnce();
     expect(replaceMock).not.toHaveBeenCalled();
+  });
+
+  it("lets parents correct the email without retaining either password", async () => {
+    const service = createAuthServiceFixture();
+    service.registerParent.mockResolvedValue({
+      status: "email-confirmation-required",
+      session: null,
+    });
+    const user = userEvent.setup();
+    render(withAuthFixture(<RegisterScreen scenario="default" />, service));
+    await fillValidRegistration(user);
+    await user.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
+    await user.click(await screen.findByRole("button", { name: "Quay lại" }));
+    expect(screen.getByLabelText("Họ và tên ba mẹ")).toHaveValue(
+      "Nguyễn Minh Anh",
+    );
+    expect(screen.getByLabelText("Email của ba mẹ")).toHaveValue(
+      "minhanh@example.com",
+    );
+    expect(screen.getByLabelText("Mật khẩu")).toHaveValue("");
+    expect(screen.getByLabelText("Nhập lại mật khẩu mới")).toHaveValue("");
+    expect(service.registerParent).toHaveBeenCalledOnce();
   });
 
   it("maps a provider validation error to a safe message", async () => {

@@ -1,4 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LoginForm } from "@/components/auth/login-form";
@@ -83,6 +89,82 @@ describe("LoginForm", () => {
       expect(replaceMock).toHaveBeenCalledWith("/admin/books"),
     );
   });
+
+  it("accepts only one submit while validating and releases the lock on failure", async () => {
+    const user = userEvent.setup();
+    const service = createAuthServiceFixture();
+    const pending = Promise.withResolvers<typeof authSessionFixture>();
+    service.signIn.mockReturnValueOnce(pending.promise);
+    const { container } = renderLoginForm("default", service);
+    await fillValidLogin(user);
+    const form = container.querySelector("form")!;
+    await act(async () => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(service.signIn).toHaveBeenCalledOnce();
+    expect(service.getCurrentRole).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Google/ })).toBeDisabled();
+    await act(async () => pending.reject(new Error("offline")));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Đăng nhập" }));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledOnce());
+    expect(service.signIn).toHaveBeenCalledTimes(2);
+  });
+
+  it("prevents a simultaneous password login while OAuth is pending", async () => {
+    const user = userEvent.setup();
+    const service = createAuthServiceFixture();
+    const oauth = Promise.withResolvers<void>();
+    service.signInWithOAuth.mockReturnValueOnce(oauth.promise);
+    const { container } = renderLoginForm("default", service);
+    await fillValidLogin(user);
+    await user.click(screen.getByRole("button", { name: /Google/ }));
+    const submit = screen.getByRole("button", { name: "Đăng nhập" });
+    expect(submit).toBeDisabled();
+    await act(async () => {
+      fireEvent.submit(container.querySelector("form")!);
+    });
+    expect(service.signIn).not.toHaveBeenCalled();
+    await act(async () => oauth.reject(new Error("offline")));
+    expect(submit).toBeEnabled();
+    await user.click(submit);
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledOnce());
+  });
+
+  it.each([null, "parent"] as const)(
+    "ignores a superseded callback role result (%s) once the session changes",
+    async (role) => {
+      const service = createAuthServiceFixture();
+      const lookup = Promise.withResolvers<"parent" | null>();
+      service.getCurrentRole.mockReturnValueOnce(lookup.promise);
+      const view = render(
+        withAuthFixture(
+          <LoginForm isAuthCallback scenario="default" />,
+          service,
+          {
+            session: authSessionFixture,
+          },
+        ),
+      );
+      await waitFor(() =>
+        expect(service.getCurrentRole).toHaveBeenCalledOnce(),
+      );
+      view.rerender(
+        withAuthFixture(
+          <LoginForm isAuthCallback scenario="default" />,
+          service,
+          {
+            session: null,
+          },
+        ),
+      );
+      await act(async () => lookup.resolve(role));
+      expect(replaceMock).not.toHaveBeenCalled();
+      expect(refreshMock).not.toHaveBeenCalled();
+      expect(service.signOut).not.toHaveBeenCalled();
+    },
+  );
 
   it("completes a verified signup callback using the profile role", async () => {
     const service = createAuthServiceFixture();
