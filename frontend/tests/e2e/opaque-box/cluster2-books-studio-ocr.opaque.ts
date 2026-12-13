@@ -1799,7 +1799,7 @@ test.describe("F-19: Smart Book Studio V2", () => {
 });
 
 // ===========================================================================
-// F-20: ViRead OCR Training (5 Tier 1 + 5 Tier 2 = 10 tests)
+// F-20: ViRead OCR Training
 // ===========================================================================
 
 test.describe("F-20: ViRead OCR Training", () => {
@@ -1838,6 +1838,17 @@ test.describe("F-20: ViRead OCR Training", () => {
     try {
       const errors = attachPageErrorCollector(admin.page);
       const state = createCluster2ApiState({ role: "admin" });
+      state.trainingOverview = makeVireadTrainingOverview({
+        jobs: [],
+        locked_test: {
+          ...state.trainingOverview.locked_test,
+          status: "READY_TO_CREATE",
+          version_id: null,
+          manifest_sha256: null,
+          sample_count: 0,
+          group_count: 0,
+        },
+      });
       await installApiMock(admin.page, createCluster2ApiHandler(state));
 
       await admin.page.goto("/admin/viread-training", {
@@ -1846,6 +1857,12 @@ test.describe("F-20: ViRead OCR Training", () => {
       await admin.page
         .getByRole("tab", { name: /Huấn luyện & Đánh giá/ })
         .click();
+      await expect(
+        admin.page.getByText("Đủ dữ liệu huấn luyện", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        admin.page.getByText(/Có thể tạo Locked Test từ 220 mẫu thuộc 35 nhóm/),
+      ).toBeVisible();
       await admin.page
         .getByRole("button", { name: "Tạo đợt dữ liệu & Xếp hàng huấn luyện" })
         .click();
@@ -1877,13 +1894,17 @@ test.describe("F-20: ViRead OCR Training", () => {
       await admin.page
         .getByRole("button", { name: "Chạy kiểm thử nhanh trên ứng viên" })
         .click();
-      await expect(admin.page.getByText(/Pilot/)).toBeVisible();
+      await expect(
+        admin.page.getByText(/^Đã đưa Pilot vào hàng đợi: 220 mẫu, 35 nhóm\./),
+      ).toBeVisible();
 
       await admin.page
         .getByRole("button", { name: "Phê duyệt model" })
         .first()
         .click();
-      await expect(admin.page.getByText(/Đã phê duyệt/i)).toBeVisible();
+      await expect(
+        admin.page.getByText(/^Đã ghi nhận quyết định phê duyệt\./),
+      ).toBeVisible();
 
       await admin.page
         .getByRole("button", { name: "Xóa tác vụ cũ" })
@@ -1893,6 +1914,7 @@ test.describe("F-20: ViRead OCR Training", () => {
       await expect(modal).toBeVisible();
       await modal.getByRole("button", { name: "Xóa tác vụ cũ" }).click();
 
+      await expect(admin.page.getByText(/^Đã xóa tác vụ cũ\./)).toBeVisible();
       expect(state.trainingOverview.jobs).toHaveLength(0);
       errors.assertNoErrors();
     } finally {
@@ -1914,13 +1936,21 @@ test.describe("F-20: ViRead OCR Training", () => {
       });
       await admin.page.getByRole("tab", { name: "Kho lưu trữ" }).click();
 
-      await expect(
-        admin.page.getByText("admin-ocr@viread.local"),
-      ).toBeVisible();
+      for (const label of [
+        "Tài khoản Google",
+        "Tài khoản chủ sở hữu kho lưu trữ",
+      ]) {
+        const row = admin.page.locator("dl > div").filter({
+          has: admin.page.getByText(label, { exact: true }),
+        });
+        await expect(row.locator("dd")).toHaveText("admin-ocr@viread.local");
+      }
       await admin.page
         .getByRole("button", { name: "Kiểm tra kết nối & dung lượng" })
         .click();
-      await expect(admin.page.getByText(/Kết nối ổn định/)).toBeVisible();
+      await expect(
+        admin.page.getByRole("status").filter({ hasText: "Kết nối ổn định" }),
+      ).toBeVisible();
 
       await admin.page
         .getByRole("button", { name: "Kiểm thử Upload / Đọc / Xóa" })
@@ -1938,9 +1968,11 @@ test.describe("F-20: ViRead OCR Training", () => {
   test("[T1-F20-05] Flow 1 model replacement uploads weights + comparison JSON on mobile 390x844 @mobile", async ({
     browser,
   }) => {
-    const admin = await createRoleContext(browser, "admin", {
-      viewport: { width: 390, height: 844 },
-    });
+    const admin = await createRoleContext(
+      browser,
+      test.info().project.name === "mobile-chromium" ? "android" : "admin",
+      { appRole: "admin", viewport: { width: 390, height: 844 } },
+    );
     try {
       const errors = attachPageErrorCollector(admin.page);
       const state = createCluster2ApiState({ role: "admin" });
@@ -2154,6 +2186,106 @@ test.describe("F-20: ViRead OCR Training", () => {
       await expect(
         admin.page.getByRole("tab", { name: "Tổng quan & Runtime" }),
       ).toBeVisible();
+    } finally {
+      await admin.dispose();
+    }
+  });
+
+  test("[T2-F20-06] Flow 2 shows the Locked Test deficit and explains a blocked queue request @mobile", async ({
+    browser,
+  }) => {
+    const admin = await createRoleContext(
+      browser,
+      test.info().project.name === "mobile-chromium" ? "android" : "admin",
+      { appRole: "admin" },
+    );
+    try {
+      const errors = attachPageErrorCollector(admin.page);
+      const state = createCluster2ApiState({ role: "admin" });
+      state.trainingOverview = makeVireadTrainingOverview({
+        jobs: [],
+        storage_summary: {
+          ...state.trainingOverview.storage_summary,
+          dataset_ready_for_training: false,
+          evaluation_ready_for_model_replacement: false,
+        },
+        locked_test: {
+          ...state.trainingOverview.locked_test,
+          status: "NEEDS_DATA",
+          version_id: null,
+          manifest_sha256: null,
+          sample_count: 0,
+          group_count: 0,
+          eligible_sample_count: 15,
+          eligible_group_count: 4,
+          missing_sample_count: 185,
+          missing_group_count: 26,
+        },
+      });
+      state.faults["POST /books/admin/viread-training/flow2/trigger"] = {
+        status: 200,
+        body: { scheduled: 0, reason: "LOCKED_TEST_REQUIRED_BEFORE_TRAINING" },
+      };
+      await installApiMock(admin.page, createCluster2ApiHandler(state));
+      await admin.page.goto("/admin/viread-training", {
+        waitUntil: "domcontentloaded",
+      });
+      await admin.page
+        .getByRole("tab", { name: /Huấn luyện & Đánh giá/ })
+        .click();
+      await expect(
+        admin.page.getByText("Chưa đủ điều kiện huấn luyện", { exact: true }),
+      ).toBeVisible();
+      await expect(admin.page.getByText(/185\/200.*26\/30/)).toBeVisible();
+      await admin.page
+        .getByRole("button", { name: "Tạo đợt dữ liệu & Xếp hàng huấn luyện" })
+        .click();
+      await expect(
+        admin.page.getByText(/^Cần một bộ Locked Test độc lập chưa sử dụng\./),
+      ).toBeVisible();
+      await expect(admin.page.getByText(/^Đã tạo đợt dữ liệu/)).toHaveCount(0);
+      errors.assertNoErrors();
+    } finally {
+      await admin.dispose();
+    }
+  });
+
+  test("[T2-F20-07] Flow 2 reports a missing parent model even with enough data", async ({
+    browser,
+  }) => {
+    const admin = await createRoleContext(browser, "admin");
+    try {
+      const errors = attachPageErrorCollector(admin.page);
+      const state = createCluster2ApiState({ role: "admin" });
+      state.trainingOverview = makeVireadTrainingOverview({
+        active_model: null,
+        runtime_model: null,
+        jobs: [],
+        runs: [],
+        benchmarks: [],
+      });
+      state.faults["POST /books/admin/viread-training/flow2/trigger"] = {
+        status: 200,
+        body: { scheduled: 0, reason: "NO_ACTIVE_PARENT_MODEL" },
+      };
+      await installApiMock(admin.page, createCluster2ApiHandler(state));
+      await admin.page.goto("/admin/viread-training", {
+        waitUntil: "domcontentloaded",
+      });
+      await admin.page
+        .getByRole("tab", { name: /Huấn luyện & Đánh giá/ })
+        .click();
+      await expect(
+        admin.page.getByText("Đủ dữ liệu huấn luyện", { exact: true }),
+      ).toBeVisible();
+      await admin.page
+        .getByRole("button", { name: "Tạo đợt dữ liệu & Xếp hàng huấn luyện" })
+        .click();
+      await expect(
+        admin.page.getByText(/^Chưa có mô hình gốc đang hoạt động\./),
+      ).toBeVisible();
+      await expect(admin.page.getByText(/^Đã tạo đợt dữ liệu/)).toHaveCount(0);
+      errors.assertNoErrors();
     } finally {
       await admin.dispose();
     }
