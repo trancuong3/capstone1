@@ -25,9 +25,12 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.sql import operators
 
 from app.api.routes import reading as reading_routes
 from app.api.routes import reading_management as reading_management_routes
+from app.models import Book, GameSession, Profile
+from app.repositories.book_repository import CatalogRepository
 from app.repositories.reading_comparison_repository import ReadingComparisonRepository
 from app.repositories.reading_content_repository import ReadingContentRepository
 from app.repositories.reading_management_repository import ReadingManagementRepository
@@ -104,12 +107,42 @@ class AuditWave3RbacReadingGamesPresenceTests(unittest.IsolatedAsyncioTestCase):
                 [f"children/{child_id}/avatar/valid.png"],
             )
 
-        # SentenceShooterRepository bundle queries must enforce Profile.Active == 1
-        shot_src = inspect.getsource(SentenceShooterRepository.load_shot_bundle)
-        result_src = inspect.getsource(SentenceShooterRepository.load_result_bundle)
-        self.assertIn("Profile.Active == 1", shot_src)
-        self.assertIn("Profile.Active == 1", result_src)
-        self.assertIn("eligible_book", result_src)
+    async def test_aud010_shots_and_results_require_an_active_parent_and_readable_book(self) -> None:
+        actor_id, session_id = uuid4(), uuid4()
+        db = MagicMock()
+        db.execute = AsyncMock(return_value=SimpleNamespace(first=lambda: None))
+        repo = SentenceShooterRepository(db)
+        await repo.load_shot_bundle(actor_id, session_id, uuid4(), uuid4())
+        await repo.load_result_bundle(actor_id, session_id)
+        self.assertEqual(db.execute.await_count, 2)
+
+        def required_filters(clause):
+            # Only flatten AND. A check inside an OR or a nested subquery
+            # cannot establish that the outer session requires an active owner.
+            if getattr(clause, "operator", None) is operators.and_:
+                for child in clause.get_children():
+                    yield from required_filters(child)
+            else:
+                yield clause
+
+        def sql_and_values(clause):
+            compiled = clause.compile(dialect=postgresql.dialect())
+            return str(compiled), compiled.params
+
+        required = {
+            "actor": Profile.Id == actor_id,
+            "parent": Profile.Role == "parent",
+            "active": Profile.Active == 1,
+            "session": GameSession.Id == session_id,
+            "not deleted": Book.IsDeleted.is_(False),
+            # Eligible catalog books or moderated private books owned by this actor.
+            "readable": CatalogRepository.readable_book(actor_id).self_group(),
+        }
+        for bundle, call in zip(("shot", "result"), db.execute.await_args_list, strict=True):
+            filters = [sql_and_values(c) for c in required_filters(call.args[0].whereclause)]
+            for name, guard in required.items():
+                with self.subTest(bundle=bundle, guard=name):
+                    self.assertIn(sql_and_values(guard), filters)
 
     async def test_aud011_sentence_shooter_accepts_duplicate_word_tokens_and_picture_ai_fails_closed(
         self,
