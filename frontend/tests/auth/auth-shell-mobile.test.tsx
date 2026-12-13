@@ -20,6 +20,24 @@ vi.mock("next/navigation", () => ({
 }));
 
 describe("F3 auth mobile-native layout and touch targets", () => {
+  it.each([LoginScreen, RegisterScreen])(
+    "shares the same owl across compact and desktop layouts for %s",
+    (Screen) => {
+      render(
+        withAuthFixture(
+          <Screen scenario="default" />,
+          createAuthServiceFixture(),
+        ),
+      );
+      const owls = screen
+        .getByRole("main")
+        .querySelectorAll('img[src="/images/reading-owl.webp"][alt=""]');
+      expect(owls).toHaveLength(2);
+      expect(owls[0].parentElement).toHaveClass("hidden", "lg:flex");
+      expect(owls[1]).toHaveClass("lg:hidden");
+    },
+  );
+
   it("renders LoginScreen unboxed on mobile canvas with >=44px password toggle and single-mounted form", () => {
     const { container } = render(
       withAuthFixture(
