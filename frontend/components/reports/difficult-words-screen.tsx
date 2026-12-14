@@ -474,6 +474,8 @@ export function DifficultWordsScreen({
     if (state.status !== "ready") {
       return { total: 0, completed: 0, remaining: 0, percent: 0 };
     }
+    // Phần trăm tính trên toàn bộ danh sách từ của bé đã tải. Bộ lọc trạng thái và nhóm sách
+    // chỉ thay đổi các mục đang xem.
     const total = state.words.length;
     const completed = state.words.filter(
       (word) => word.practice_status === "COMPLETED",
@@ -485,6 +487,7 @@ export function DifficultWordsScreen({
 
   const practiceQueueWords = useMemo(() => {
     if (state.status !== "ready") return [];
+    // Khi mở luyện từ một cuốn, giữ lượt tiếp theo trong cùng nhóm nếu nhóm vẫn còn dữ liệu.
     if (activeBookKey) {
       const matchingGroup = groupDifficultWordsByBook(state.words).find(
         (group) => group.key === activeBookKey,

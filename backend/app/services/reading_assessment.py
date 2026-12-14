@@ -161,6 +161,8 @@ def aggregate_assessment(session_id, reports, events) -> dict:
     return {
         "assessment": ReadingAssessmentMetrics(
             first_pass_correct=len(correct_words), first_pass_incorrect=len(errors),
+            # Lỗi gốc chỉ được gỡ khỏi nhóm chưa tự sửa khi có lượt đúng độc lập. Đọc đúng sau
+            # trợ giúp vẫn được liệt kê riêng.
             self_corrected_words=len(corrected), unresolved_words=len(errors - corrected),
             retry_attempts=len(evaluated_attempts),
             skipped_after_retry_limit=sum(len(attempts) >= 3 for attempts in failed_attempts.values()),

@@ -92,6 +92,8 @@ def validate_draft(raw: Any, pages: list[SourcePage], seed: str) -> DraftQuestio
     if question_type == "CLOZE" and "____" not in prompt:
         return None
 
+    # Dẫn chứng phải nằm trong trang nguồn và chứa đáp án. Loại cả câu hỏi vô tình nêu sẵn đáp
+    # án.
     located = _locate_evidence(
         evidence, pages, page_number if isinstance(page_number, int) else None
     )
@@ -104,6 +106,8 @@ def validate_draft(raw: Any, pages: list[SourcePage], seed: str) -> DraftQuestio
         return None
     page, start, end = located
 
+    # Đổi thứ tự lựa chọn phải đổi luôn chỉ số đúng để lượt trả lời và lịch sử dùng cùng một đáp
+    # án.
     shuffled, new_correct = _shuffled(choices, correct_index, f"{seed}:{prompt}")
     return DraftQuestion(
         type=question_type,

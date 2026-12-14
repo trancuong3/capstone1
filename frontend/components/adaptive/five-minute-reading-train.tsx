@@ -284,6 +284,8 @@ export function FiveMinuteReadingTrain({
           setLoadStatus("no-children");
           return;
         }
+        // Chỉ nhận mã bé còn có trong danh sách của tài khoản hiện tại, rồi mới tải chuyến tàu
+        // và giọng đọc tương ứng.
         const preferredId =
           activeChildId && children.some((c) => c.id === activeChildId)
             ? activeChildId
@@ -376,6 +378,8 @@ export function FiveMinuteReadingTrain({
           : await listenToTrainReading(target, controller.signal, (stop) => {
               turn.stop = stop;
             });
+        // Lượt đã hủy không chuyển toa. Chưa khớp thì cho đọc lại, còn mic không dùng được thì
+        // mở cách chơi bằng chạm.
         if (controller.signal.aborted || result === "cancelled") return;
         if (result === "retry") {
           setRetryWordKey(key);
@@ -466,6 +470,8 @@ export function FiveMinuteReadingTrain({
     rhythmPhrases.every((_, idx) => Boolean(tappedPhraseIndices[idx]));
   const car3Ready = car3VoiceDone || allPhrasesTapped;
 
+  // Phân biệt cả chuyến chỉ chạm với chuyến có kết hợp giọng nói để máy chủ diễn giải đúng bằng
+  // chứng kỹ năng.
   const resolveInteractionMode = (): TrainInteractionMode => {
     if (noMicMode && !usedVoiceStep) return "NO_MIC_TOUCH";
     if (usedVoiceStep && (usedTouchStep || noMicMode)) return "MIXED";
@@ -486,6 +492,8 @@ export function FiveMinuteReadingTrain({
     );
     const mode = resolveInteractionMode();
     try {
+      // Gửi ba trạng thái hoàn thành cùng mã ổn định theo bài và chế độ. Chờ máy chủ trả kết
+      // quả mới hiện chặng cuối.
       const result = await adaptiveService.completeDailyFiveMinuteTrain(
         plan.child_id,
         {

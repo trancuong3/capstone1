@@ -33,6 +33,8 @@ class WordGlossaryCache(Base):
             "safety_suitability IN ('SUITABLE', 'SUITABLE_WITH_GUIDANCE')",
             name="ck_word_glossary_cache_safety",
         ),
+        # Khóa dùng chung chỉ phân biệt từ và nhóm lớp. Tra trong câu cụ thể cần bỏ qua kết quả
+        # chung này.
         UniqueConstraint(
             "normalized_word",
             "grade_band",
@@ -72,6 +74,7 @@ class ChildFavoriteWord(Base):
             "times_used_in_games >= 0",
             name="ck_child_favorite_words_times_used",
         ),
+        # Một bé lưu lại cùng từ đã chuẩn hóa thì dùng lại mục trong sổ. Bé khác có sổ riêng.
         UniqueConstraint(
             "child_profile_id",
             "normalized_word",

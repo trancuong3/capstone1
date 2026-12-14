@@ -1596,6 +1596,8 @@ class AdaptiveLearningService:
             w.strip() for w in payload.practiced_words if isinstance(w, str) and w.strip()
         ][:10]
 
+        # Chỉ chạm tạo bằng chứng ước tính. Lượt có giọng nói được ghi là đã quan sát với độ tin
+        # cậy tùy chế độ.
         if payload.interaction_mode == "NO_MIC_TOUCH":
             evidence_type = "ESTIMATED"
             base_conf = 0.58
@@ -1609,6 +1611,8 @@ class AdaptiveLearningService:
         completion_token = (payload.client_completion_id or payload.train_id).strip()[:48]
         difficulty = max(1, min(5, int(child.Grade)))
 
+        # Chuẩn hóa từng điểm về khoảng 0–1. Khi giao diện chỉ gửi cờ hoàn thành, dùng điểm mặc
+        # định của đúng hoạt động.
         def _car_score(car_key: str, default: float = 0.85) -> float:
             raw = payload.car_scores.get(car_key, default)
             try:

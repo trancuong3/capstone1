@@ -148,6 +148,8 @@ async def record_child_skill_evidence(
     parent_id: UUID = Depends(require_parent_id),
     db: AsyncSession = Depends(get_db),
 ) -> SkillEvidenceRead:
+    # Kết quả kỹ năng đi theo bé và hoạt động nguồn. Lịch sử một phiên đọc vẫn được ghi ở API
+    # đọc.
     return await _service(db).record_evidence(child_id, parent_id, payload)
 
 
@@ -168,6 +170,8 @@ async def get_child_daily_five_minute_train(
         if isinstance(teacher_gender, str) and teacher_gender in ("female", "male")
         else None
     )
+    # Tải đề cho ba toa theo hồ sơ bé. Chỉ đường dẫn complete dưới đây mới ghi kết quả của
+    # chuyến tàu.
     return await _service(db).get_daily_five_minute_train(
         child_id,
         parent_id,
@@ -225,6 +229,8 @@ async def complete_child_magic_word_quest(
     parent_id: UUID = Depends(require_parent_id),
     db: AsyncSession = Depends(get_db),
 ) -> MagicQuestCompleteRead:
+    # Giới hạn riêng lượt chốt nhiệm vụ theo phụ huynh và bé. Dịch vụ nhận quest_id để đối chiếu
+    # với đề đã cấp.
     _enforce_child_quest_rate_limit(
         "magic_word_quest_complete", parent_id, child_id, default_max=20, default_window=60.0
     )

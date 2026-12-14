@@ -737,6 +737,8 @@ def compute_word_practice_progress(
             has_isolated_correct_in_streak = False
         # UNCERTAIN, NO_CLEAR_AUDIO, ENGINE_ERROR never reset or penalize streak.
 
+    # Nếu toàn bộ chuỗi đúng đến từ hoạt động có ngữ cảnh thì cần hai lần. Có một lần đúng khi
+    # luyện riêng là đủ.
     has_contextual_entertainment_only = (
         consecutive_correct > 0
         and not has_isolated_correct_in_streak
@@ -944,6 +946,8 @@ class _WordAccumulator:
             else self.normalized_word
         )
         display_text = clean_difficult_word_display_text(raw_display) or self.normalized_word
+        # Trọng số phản ánh mức cần ôn. Nghe mẫu có thể tăng độ ưu tiên nhưng không tăng số lần
+        # gặp lỗi bên dưới.
         difficulty_score = round(
             self.mispronunciation_count * 2.0
             + self.omission_count * 2.0
@@ -1550,6 +1554,8 @@ class DifficultWordsService:
                             continue
                         idx = item.get("book_index")
                         item_status = item.get("status")
+                        # Với báo cáo cũ, bỏ phần sau từ cuối đã đọc tới. Các vị trí này có thể
+                        # chỉ là đoạn bé chưa đọc.
                         if not isinstance(idx, int) or idx > last_idx:
                             continue
                         if item_status not in ("SUBSTITUTE", "DELETE"):
@@ -1978,6 +1984,8 @@ class DifficultWordsService:
             resolved_status = first_status
             resolved_source = "SERVER_STT"
 
+            # Khi hai nguồn nhận dạng đưa ra kết luận trái nhau theo các điều kiện dưới đây, giữ
+            # trạng thái chưa chắc chắn.
             if (
                 (first_status == "CORRECT" and browser_disagrees)
                 or (first_status == "INCORRECT" and browser_status == "CORRECT")
@@ -2045,6 +2053,8 @@ class DifficultWordsService:
                 resolved_status = "ENGINE_ERROR"
                 resolved_source = "ENGINE_ERROR"
 
+        # Với âm cuối dễ lẫn, chỉ giữ kết luận sai khi cả máy chủ và trình duyệt đủ tin cậy cùng
+        # nghe một cách đọc.
         if resolved_status == "INCORRECT" and has_confusable_nasal_ending(display_text, spoken_transcript):
             corroborated = (
                 resolved_source == "SERVER_STT"
@@ -2736,6 +2746,8 @@ class DifficultWordsService:
                     page_revision_id=page_revision_id,
                     word_id=resolved_word_hint,
                 )
+        # Khi không có bảng riêng, chỉ còn cách lưu qua một từ xác định trong phiên. Nếu cũng
+        # thiếu đích đó, báo chưa thể lưu.
         if not storage_ready and retry_target is None:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

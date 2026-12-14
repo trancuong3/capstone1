@@ -90,4 +90,6 @@ async def evaluate_alignment(
     db: AsyncSession = Depends(get_db),
 ) -> AlignmentEvaluateResponse:
     _apply_no_store(response)
+    # Đối chiếu mẫu theo cấu hình giọng của bé. Gọi thử trên màn hình không thay đổi hồ sơ đã
+    # lưu.
     return await RegionalPhoneticService(db).evaluate_alignment(parent_id, child_id, payload)

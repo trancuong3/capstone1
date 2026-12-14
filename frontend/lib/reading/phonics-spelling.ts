@@ -525,6 +525,8 @@ export function matchPhonicsSpelling(
     const token = normalizeVietnameseWord(tokens[i]);
     if (!token) break;
 
+    // Chỉ kết thúc lượt đánh vần khi đã có âm gợi ý thật rồi mới tới tiếng đích. Đọc lặp một
+    // tiếng chưa đủ.
     if (token === target && i >= 1 && realCueCount >= 1) {
       if (!startsWithTarget || distinctCueCount >= 1) {
         lastMatchIndex = i;

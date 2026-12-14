@@ -189,6 +189,7 @@ export class SentenceReinforcementTracker {
     options: SentenceExtractionOptions = {},
   ): ActiveSentenceReinforcement | null {
     const span = extractSentenceForWord(words, triggerWordId, options);
+    // Nhiều từ khó trong cùng câu chỉ cần một lượt củng cố khi câu đã hoàn tất.
     if (!span || this.completedKeys.has(span.sentenceKey)) return null;
     this.activeMatched = new Set();
     this.spellingBuffer = null;
@@ -225,6 +226,8 @@ export class SentenceReinforcementTracker {
     }
 
     let newlyMatched = 0;
+    // Nếu kết quả thu bị tách giữa lúc đánh vần, chỉ nối phần trước khi con trỏ vẫn thuộc cùng
+    // tiếng.
     if (this.spellingBuffer && this.spellingBuffer.cursor === cursor) {
       const combined = [...this.spellingBuffer.tokens, ...tokens];
       const bufferedMatch = matchPhonicsSpelling(combined, expected[cursor]);

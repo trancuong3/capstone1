@@ -4512,6 +4512,8 @@ function analyzeResolvedClause(
     inlineLetter < choices.length
   ) {
     const letterChoice = choices[inlineLetter];
+    // Nếu bé nói chữ cái của một đáp án nhưng đọc nội dung đáp án khác, hỏi lại trước khi gửi
+    // lựa chọn.
     if (letterChoice.id !== contentRes.choice.id) {
       return {
         type: "CONFLICT",
@@ -4650,6 +4652,8 @@ export function analyzeComprehensionVoiceInput(
     return { type: "STOP" };
   }
 
+  // Xử lý lệnh nghe lại hoặc dừng trước. Khi bé đổi ý, chỉ dùng phần đã sửa để đối chiếu các
+  // lựa chọn hiện tại.
   const { clause, hadRevision } = extractSelfCorrectedTail(
     rawNormalized,
     choices,

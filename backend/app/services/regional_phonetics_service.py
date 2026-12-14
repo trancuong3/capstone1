@@ -338,6 +338,8 @@ def evaluate_dual_score_alignment(
 
     aligned_steps.reverse()
 
+    # Cùng một phép căn chỉnh sinh hai bộ đếm. Tiếng khớp theo quy tắc vùng chỉ được cộng vào
+    # điểm khoan dung.
     strict_correct = 0
     regional_correct = 0
     regional_matches: list[RegionalVariantMatch] = []
@@ -585,6 +587,8 @@ class RegionalPhoneticService:
         )
         profile = coerce_phonetic_profile(settings.get(PHONETIC_PROFILE_SETTINGS_KEY))
 
+        # Giới hạn số câu đúng theo số vòng. Lượt nói thêm ở pha B chỉ cộng thưởng, không tăng
+        # số câu nghe đúng.
         attempted = max(1, payload.rounds_attempted)
         correct = min(max(0, payload.rounds_correct), attempted)
         accuracy = round(correct / attempted, 4)

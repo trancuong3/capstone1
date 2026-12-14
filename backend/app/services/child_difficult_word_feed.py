@@ -545,6 +545,8 @@ class ChildDifficultWordFeed:
         reinforced_today: set[str] = set()
         for row in evidence_rows:
             practice_words, score_raw, created_at = row
+            # Lịch sử cũ có thể lưu điểm trên thang 100. Đưa về cùng thang 0–1 trước khi xét mốc
+            # 0,75.
             score = float(score_raw or 0.0)
             if score > 1.0:
                 score = score / 100.0
@@ -585,6 +587,8 @@ class ChildDifficultWordFeed:
             # vừa được ôn qua hoạt động khác.
             raw_priority = max(0.25, acc.weighted_errors + recency_bonus + (1.5 if acc.has_active_incorrect else 0.0))
             rc = int(reinforced_counts.get(norm, 0))
+            # Ưu tiên xoay vòng từ. Một từ đã ôn tốt hôm nay chỉ giữ 45% độ ưu tiên, không bị
+            # xóa khỏi lịch sử.
             if norm in reinforced_today:
                 priority = round(raw_priority * 0.45, 3)
             elif rc > 0:

@@ -421,6 +421,7 @@ def build_vietnamese_phonics_steps(raw_input: str) -> list[dict[str, Any]]:
 
     focus_idx = _pick_focus_index(slices)
     parts = decomposed[focus_idx]
+    # Khôi phục vần để đọc từng âm, đồng thời giữ cách viết gốc cho bước ghép tiếng có dấu.
     canonical_rhyme = _resolve_underlying_rhyme(parts.onset, parts.rhyme)
     nucleus, coda = split_vietnamese_rhyme(canonical_rhyme)
     is_checked_coda = coda in {"c", "ch", "p", "t"}
@@ -493,6 +494,8 @@ def build_vietnamese_phonics_steps(raw_input: str) -> list[dict[str, Any]]:
     )
 
     # Step E: Multi-syllable context phrase blend
+    # Với từ nhiều tiếng, sau khi đánh vần tiếng trọng tâm cần đọc lại trọn cụm để bé nghe trong
+    # ngữ cảnh.
     if len(slices) > 1:
         normalized_phrase = " ".join(norm for _surface, norm in slices)
         steps.append(

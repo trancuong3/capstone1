@@ -1045,6 +1045,8 @@ export function DifficultWordPracticePanel({
       if (reason === "incorrect") incorrectCountRef.current += 1;
       if (reason === "incorrect" || (reason === "unclear" && heardSpeech))
         heardFailuresRef.current += 1;
+      // Sau một lần đã nghe thấy bé nhưng chưa đạt, ưu tiên thử trong cụm ngắn nếu có. Im lặng
+      // có bộ đếm trợ giúp riêng.
       const switchToPhrase =
         contextPhrase &&
         !phraseTurnRef.current &&
@@ -1265,6 +1267,8 @@ export function DifficultWordPracticePanel({
         if (nextPracticeStatus) {
           lastKnownPracticeStatusRef.current = nextPracticeStatus;
         }
+        // Yêu cầu làm mới tiến độ đầy đủ khi từ vừa chuyển sang hoàn thành. Các lượt còn lại
+        // vẫn cập nhật lịch sử tại chỗ.
         if (
           nextPracticeStatus === "COMPLETED" &&
           prevPracticeStatus !== "COMPLETED"
@@ -1439,6 +1443,8 @@ export function DifficultWordPracticePanel({
               spokenTokens,
               tokenizeVietnameseText(word.display_text),
             );
+          // Nếu đã luyện trong cụm mà vẫn chưa đạt, dừng vòng lặp. Còn từ khác trong hàng đợi
+          // thì mời bé chuyển sang từ đó.
           if (
             phraseTurnRef.current &&
             !askedForHelp &&

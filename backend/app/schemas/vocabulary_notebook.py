@@ -35,6 +35,8 @@ def normalize_glossary_word(raw: str) -> tuple[str, str]:
         raise ValueError("INVALID_GLOSSARY_WORD")
     if not _HAS_LETTER_RE.search(cleaned):
         raise ValueError("INVALID_GLOSSARY_WORD")
+    # Chỉ giới hạn số tiếng của mục từ. Câu giúp phân biệt nghĩa nằm ở context_sentence và được
+    # xử lý riêng.
     tokens = cleaned.split(" ")
     if len(tokens) > 6:
         raise ValueError("INVALID_GLOSSARY_WORD")
@@ -86,6 +88,8 @@ class WordExplainRequest(BaseModel):
     def _validate_context(cls, value: str | None) -> str | None:
         if value is None:
             return None
+        # Thu gọn khoảng trắng trước khi cắt ngữ cảnh. Không dùng câu đã cắt làm khóa lưu trong
+        # sổ từ.
         cleaned = unicodedata.normalize("NFC", value).strip()
         cleaned = re.sub(r"\s+", " ", cleaned)
         return cleaned[:300] if cleaned else None

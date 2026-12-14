@@ -567,6 +567,8 @@ async def record_entertainment_vocal_word_practice(
     saved_count = 0
 
     for norm, display in cleaned_pairs:
+        # Một hoạt động có thể cho nhiều từ. Ghép mã nguồn với từ chuẩn hóa để phát lại kết quả
+        # không sinh thêm lượt đúng.
         det_req_id = uuid5(
             NAMESPACE_URL,
             f"viread:ent-vocal:{source_module}:{source_record_id}:{norm}",
@@ -622,6 +624,8 @@ async def record_entertainment_vocal_word_practice(
                     type(exc).__name__,
                 )
 
+    # Chỉ bổ sung bằng chứng kỹ năng khi có ít nhất một lượt luyện mới, tránh cộng lại điểm cho
+    # bản gửi trùng.
     if saved_count > 0:
         try:
             async with db.begin_nested():
