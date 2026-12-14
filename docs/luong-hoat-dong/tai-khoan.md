@@ -2,6 +2,8 @@
 
 [Quay về sơ đồ chung](README.md) · [Hồ sơ bé và lịch sử đọc](tien-bo-va-lich-su.md)
 
+Để đối chiếu từng bước, xem [đăng ký, email xác nhận và tạo hồ sơ](dang-ky-va-tao-ho-so.md) hoặc [đăng nhập, phân quyền, khôi phục mật khẩu và kết thúc phiên](dang-nhap-va-phien.md).
+
 ## 1. Đăng ký tài khoản phụ huynh
 
 ```mermaid

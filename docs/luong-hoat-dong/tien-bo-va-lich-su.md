@@ -2,6 +2,8 @@
 
 [Quay về sơ đồ chung](README.md) · [Tài khoản và hồ sơ bé](tai-khoan.md) · [Luyện từ khó](luyen-tu-kho.md) · [Lịch sử karaoke](karaoke.md)
 
+Xem [cách tính điểm từng kỳ](tien-bo-chi-tiet.md), [phân trang và đồng bộ](lich-su-va-dong-bo.md), [chấm từng từ](luyen-tu-va-cham-doc.md), [điểm trò chơi và thành tích](hoat-dong-va-thanh-tich.md) hoặc [nhắc đọc và thông báo](nhac-doc-va-thong-bao.md).
+
 Muốn kiểm tra một buổi đọc, bắt đầu từ **mã phiên**. Muốn kiểm tra số liệu theo kỳ, bắt đầu từ **mã bé và khoảng ngày**. Một phiên đã kết thúc có thể vẫn còn trang chưa đọc xong hoặc chưa đủ lời đọc để tính điểm.
 
 ## 1. Từ lúc chọn sách đến khi chốt phiên
@@ -64,7 +66,7 @@ Các đường dẫn dưới đây tính từ gốc API. [Bộ định tuyến](
 
 [Quy tắc tổng hợp](../../backend/app/services/reading_assessment.py) giữ điểm lần đầu và số từ tự sửa riêng. Một lần đọc đúng sau khi nghe mẫu được ghi nhận là có trợ giúp. Từ chưa nghe rõ không tính vào mẫu số của tỷ lệ đúng. Nếu không có từ nào chấm được, điểm để trống.
 
-- [Danh sách phiên](../../frontend/components/reports/session-history-screen.tsx) gọi `GET /reading/history?child_id=…`, mặc định 20 phiên một trang. Đường dẫn có thể đi kèm con trỏ `cursor`. Tổng ở danh sách chỉ tính trên trang hiện tại.
+- [Danh sách phiên](../../frontend/components/reports/session-history-screen.tsx) gọi `GET /reading/history?child_id=…&limit=10`. Màn hình lấy 10 phiên mỗi trang. API mặc định 20 nếu bỏ `limit`. Khi sang trang 2, màn hình dùng `page=2`, API nhận `cursor=page-2`. Tổng chỉ tính trên trang hiện tại, trước khi lọc theo trạng thái hoặc tên sách.
 - [Chi tiết phiên](../../frontend/components/reports/session-detail-screen.tsx) gọi `GET /reading/history/{session_id}`. [Dịch vụ lịch sử](../../frontend/lib/api/session-service.ts) kiểm tra cả mã phiên trong sự kiện và mã câu hỏi trong câu trả lời. Từng phần có trạng thái riêng nếu dữ liệu cũ bị thiếu.
 - [Báo cáo từng trang](../../frontend/components/reports/session-reading-reports.tsx) gọi `GET /reading/sessions/{session_id}/reports`. Khi mở một trang, ứng dụng lấy `GET /reading/history/{session_id}/pages/{page_id}?revision_id=…`. Nếu bản trang không khớp, [đoạn văn xem lại](../../frontend/components/reports/report-passage.tsx) có thể dùng các từ gốc đã lưu trong lần chấm.
 - [Ranh giới tài khoản](../../frontend/components/reports/report-account-boundary.tsx) tạo lại màn hình khi đổi phụ huynh. Lịch sử kiểm tra hồ sơ và từng bản ghi trước khi dùng bản tạm. Nếu mất quyền, ứng dụng loại dữ liệu tạm liên quan.
@@ -76,7 +78,7 @@ Các đường dẫn dưới đây tính từ gốc API. [Bộ định tuyến](
 | [Tiến bộ theo kỳ](../../frontend/components/reports/progress-report-screen.tsx) | [Báo cáo tự động](../../backend/app/services/reading_progress_snapshot.py) lấy 30 ngày theo giờ Việt Nam, kết thúc vào ngày bắt đầu của phiên hoàn tất gần nhất. Chỉ tính phiên có mốc kết thúc hợp lệ. Mỗi phiên được cộng tối đa 90 phút. |
 | [Đánh giá của bé](../../frontend/components/reports/child-progress-assessment.tsx) | [Dịch vụ đánh giá](../../backend/app/services/child_progress_service.py) tính 7 đến 90 ngày kết thúc hôm nay và so với kỳ liền trước có cùng độ dài. Thời gian hoạt động có thể được điều chỉnh theo các mốc đọc để giảm ảnh hưởng của quãng nghỉ dài. [Điểm](../../backend/app/services/child_progress/scoring.py) được tính trước nhận xét. |
 | [Mục tiêu và kế hoạch](../../backend/app/services/reading_management_service.py) | Mục tiêu xét các phiên kết thúc trong kỳ. Kế hoạch xét ngày bắt đầu, lịch và sách được chỉ định. Thời lượng trùng nhau được gộp trước khi cộng số phút. |
-| [Hộ chiếu](../../backend/app/services/family_pedagogy_service.py) và [khu vườn](../../backend/app/services/phoneme_garden_service.py) | Hộ chiếu theo dõi chuỗi ngày đọc và các mốc thành tích. Khu vườn giữ thành tích từ đã đạt, kể cả khi từ đó quay lại danh sách cần ôn sau lần đọc mới. |
+| [Hộ chiếu](../../backend/app/services/family_pedagogy_service.py) | Hộ chiếu theo dõi chuỗi ngày đọc và các mốc từng đạt. Một từ đã đọc đúng trước đó vẫn có thể quay lại danh sách cần ôn. [Vườn chữ cũ](hoat-dong-va-thanh-tich.md) đã ngừng phục vụ trên ứng dụng. |
 | [Lịch sử hát](karaoke.md) | Lượt hát có mã riêng, ghi vào `karaoke_practice_sessions` và có thể góp vào báo cáo kỹ năng. Không tạo một phiên đọc sách chỉ vì bé hát xong. |
 
 **Ví dụ về kỳ báo cáo**. Phiên hoàn tất gần nhất bắt đầu ngày 30/11. Ngày 02/12, phụ huynh mở ứng dụng và chọn đánh giá 30 ngày. Báo cáo tự động vẫn có kỳ 01/11–30/11. Phần đánh giá tính 03/11–02/12.

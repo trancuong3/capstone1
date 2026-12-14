@@ -26,6 +26,21 @@ flowchart TD
     D --> K["Lịch sử hát và báo cáo kỹ năng"]
 ```
 
+## Đọc sâu theo tình huống
+
+| Bạn cần kiểm tra điều gì? | Tài liệu và ví dụ |
+| --- | --- |
+| Phụ huynh đã xác nhận email nhưng chưa thấy hồ sơ bé | [Đăng ký và tạo hồ sơ](dang-ky-va-tao-ho-so.md) lần theo tài khoản xác thực, hồ sơ phụ huynh, hồ sơ bé và ảnh đại diện. |
+| Đăng nhập thành công nhưng về sai trang hoặc mất quyền | [Đăng nhập và phiên](dang-nhap-va-phien.md) đi qua mật khẩu, Google, Facebook, Android, quyền quản trị, PIN và đăng xuất. |
+| Bài đã tải lên nhưng bé chưa thấy trong thư viện | [Karaoke quản trị](karaoke-quan-tri.md) chỉ cách kiểm tra bản nháp, tác vụ xử lý, lời, âm thanh, bước duyệt và bản phát hành. |
+| Bé hát xong, số sao trên sân khấu khác lịch sử | [Điểm karaoke và luyện tập](karaoke-diem-va-luyen-tap.md) phân biệt các chế độ, cách chấm lời, nhịp, điểm chi tiết, đọc vè và từ cần ôn. |
+| Nghe mẫu sai giọng, mic thu cả lời phát hoặc chữ sáng lệch | [Giọng đọc và micro](giong-doc-va-micro.md) lần theo nguồn âm thanh, thời điểm thu và kết quả nhận dạng. |
+| Đã đọc lại đúng mà điểm lần đầu chưa đổi | [Luyện từ và chấm đọc](luyen-tu-va-cham-doc.md) giải thích từ bị bỏ qua, kết quả chưa chắc chắn, cách chốt trang và từng lần luyện. |
+| Cần tính lại điểm phụ huynh thấy trong báo cáo | [Tiến bộ chi tiết](tien-bo-chi-tiet.md) có ví dụ tính điểm, chọn kỳ, xử lý chỉ số còn thiếu, mục tiêu và kế hoạch đọc. |
+| Không thấy buổi đọc hoặc lo lưu trùng sau khi có mạng | [Lịch sử và đồng bộ](lich-su-va-dong-bo.md) đi từ lúc mở phiên tới phân trang, xem lại, trả lời câu hỏi và gửi lại dữ liệu. |
+| Muốn so số sao với kỹ năng hoặc dấu mốc của bé | [Hoạt động và thành tích](hoat-dong-va-thanh-tich.md) tính điểm từng trò, giải thích hộ chiếu đọc và ghi rõ các màn hình đã ngừng dùng. |
+| Bé đã đọc nhưng gia đình vẫn nhận lời nhắc | [Nhắc đọc và thông báo](nhac-doc-va-thong-bao.md) phân biệt lịch trên thiết bị, cảnh báo khi đang đọc và email cho phụ huynh. |
+
 ## Cách lần theo lỗi
 
 1. **Xác định đúng hồ sơ.** Xem [lựa chọn bé](../../frontend/hooks/use-validated-selected-child.ts) và [trạng thái tài khoản](../../frontend/components/reports/report-account-boundary.tsx). Đường dẫn có mã bé chỉ giúp chọn dữ liệu. API vẫn phải kiểm tra quyền.

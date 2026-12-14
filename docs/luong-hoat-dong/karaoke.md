@@ -2,6 +2,8 @@
 
 [Quay về sơ đồ chung](README.md) · [Cách chọn và xác minh hồ sơ bé](tai-khoan.md) · [Báo cáo của bé](tien-bo-va-lich-su.md)
 
+Xem chi tiết [quản trị và xuất bản](karaoke-quan-tri.md), [cách bé luyện, nhận điểm và lưu từng lượt hát](karaoke-diem-va-luyen-tap.md) và [cách tách lời phát khỏi tiếng mic](giong-doc-va-micro.md).
+
 ## 1. Quản trị viên chuẩn bị bài hát
 
 ```mermaid

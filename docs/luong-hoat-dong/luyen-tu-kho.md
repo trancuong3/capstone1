@@ -2,6 +2,8 @@
 
 [Quay về sơ đồ chung](README.md) · [Cách lưu lịch sử và tiến bộ](tien-bo-va-lich-su.md)
 
+Khi điều tra lỗi, tách [phát mẫu và thu mic](giong-doc-va-micro.md) khỏi [chấm một lần đọc và xác định từ cần ôn](luyen-tu-va-cham-doc.md).
+
 ## 1. Theo dấu một từ
 
 Giả sử bé lớp 2 chọn **làm** trong đoạn “...may bị gió làm rách quai nên...”. Thẻ luyện sử dụng ba giá trị khác nhau.
