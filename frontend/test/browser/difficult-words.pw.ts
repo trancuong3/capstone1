@@ -721,6 +721,70 @@ test("Difficult word hints keep the selected word separate from a seven-word exc
   expect(fixtureState.evaluateRequests).toHaveLength(0);
 });
 
+test("Difficult words let children look up a private-book word without a spelling model", async ({
+  page,
+}) => {
+  const { wordListA, jsonRespond, fixtureState } =
+    await installDifficultWordsE2EFixture(page);
+  const first = wordListA[0]!;
+  first.display_text = "robot";
+  first.normalized_word = "robot";
+  first.sources = [
+    {
+      ...first.sources![0]!,
+      visibility_scope: "PARENT_PRIVATE",
+      context_phrase: "Bé thấy robot biết đi.",
+    },
+  ];
+  const lookups: unknown[] = [];
+  const analyses: unknown[] = [];
+  await page.route("**/voice/phonics/analyze", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    analyses.push(route.request().postDataJSON());
+    return jsonRespond(route, { supported: false, source: "none" });
+  });
+  await page.route(
+    `**/vocabulary/children/${ids.child}/explain`,
+    async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      lookups.push(route.request().postDataJSON());
+      return jsonRespond(route, {
+        word: "robot",
+        normalized_word: "robot",
+        grade_band: "GRADE_1_2",
+        definition_vi: "Máy có thể tự làm một số việc.",
+        example_sentence_vi: "Robot giúp bé nhặt bóng.",
+        spoken_tts_text: "Robot. Máy có thể tự làm một số việc.",
+        source_provider: "FALLBACK",
+      });
+    },
+  );
+  await page.goto(`/reports/difficult-words?childId=${ids.child}&word=robot`);
+  const card = page.getByTestId("phonics-lesson-card");
+  const notice = card.getByTestId("phonics-lesson-unsupported");
+  await expect(notice).toContainText("Chưa có mẫu đánh vần");
+  await expect(notice.getByRole("button", { name: /Nghe từ/i })).toBeEnabled();
+  await expect(
+    card.getByRole("button", { name: /Nghe đánh vần/i }),
+  ).toHaveCount(0);
+  await card.getByTestId("phonics-tab-meaning").press("Enter");
+  await expect(card.getByTestId("glossary-definition-text")).toHaveText(
+    "Máy có thể tự làm một số việc.",
+  );
+  await expect(card.getByTestId("glossary-example-text")).toContainText(
+    "Robot giúp bé nhặt bóng.",
+  );
+  expect(lookups).toEqual([{ word: "robot", grade_override: 2 }]);
+  // Thiết bị chỉ phát tại chỗ có thể bỏ qua bước hỏi AI.
+  for (const analysis of analyses) {
+    expect(analysis).toMatchObject({ text: "robot" });
+    expect(analysis).not.toHaveProperty("context_phrase");
+  }
+  await card.getByTestId("phonics-tab-spelling").press("Space");
+  await expect(notice).toBeVisible();
+  expect(fixtureState.evaluateRequests).toHaveLength(0);
+});
+
 test("Difficult words end-to-end flow: select child, practice, evaluate, persist across reload, and check 4 responsive widths", async ({
   page,
 }, testInfo) => {

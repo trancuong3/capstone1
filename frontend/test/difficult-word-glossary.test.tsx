@@ -30,6 +30,16 @@ const { explain, save, play, spell, stop, cancel, reports } = vi.hoisted(
   }),
 );
 
+const analyze = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/api/speech-service", async (original) => ({
+  ...(await original<typeof import("@/lib/api/speech-service")>()),
+  createSpeechService: () => ({ analyzePhonics: analyze }),
+}));
+vi.mock("@/lib/reading/device-teacher-voice", async (original) => ({
+  ...(await original<typeof import("@/lib/reading/device-teacher-voice")>()),
+  requiresDeviceTeacherVoice: () => false,
+}));
+
 vi.mock("@/hooks/use-report-services", () => ({
   useReportServices: () => ({ difficultWordService: reports }),
 }));
@@ -107,6 +117,7 @@ function openPractice(
 describe("Luyện từ khó – đánh vần và tra nghĩa theo từ đang chọn", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    analyze.mockReset().mockResolvedValue(null);
     explain.mockReset().mockResolvedValue(explanation);
     save.mockReset().mockResolvedValue({ id: "notebook-item" });
     spell.mockResolvedValue(undefined);
@@ -132,6 +143,90 @@ describe("Luyện từ khó – đánh vần và tra nghĩa theo từ đang ch�
     ]);
     expect(explain).not.toHaveBeenCalled();
   });
+
+  it("ghép lại cả câu ngắn sau khi đánh vần, chỉ tra tiếng bé chọn", async () => {
+    const sentence = "Hai mươi mốt bông hoa.";
+    explain.mockResolvedValueOnce({
+      ...explanation,
+      word: "mốt",
+      normalized_word: "mốt",
+    });
+    openPractice("mốt", sentence);
+    fireEvent.click(screen.getByRole("button", { name: /Nghe đánh vần/i }));
+    await waitFor(() => expect(spell).toHaveBeenCalledTimes(1));
+    const lesson = spell.mock.calls[0]![0] as SupportedPhonicsLessonPlan;
+    expect(lesson.focusSyllable).toBe("mốt");
+    expect(lesson.steps.at(-1)?.spokenText).toBe("hai mươi mốt bông hoa.");
+    fireEvent.click(screen.getByTestId("phonics-tab-meaning"));
+    await screen.findByTestId("glossary-definition-text");
+    expect(explain).toHaveBeenCalledWith(
+      childFixture.id,
+      { word: "mốt", context_sentence: sentence, grade_override: 2 },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it.each([
+    "…gió làm rách quai…",
+    "...gió làm rách quai...",
+    "Bé đi học. Gió làm rách quai.",
+    "Gió làm rách quai Bé đi học",
+  ])(
+    "chỉ ghép cụm chứa từ khi ngữ cảnh bị cắt hoặc lẫn câu khác – %s",
+    async (context) => {
+      openPractice("làm", context);
+      fireEvent.click(screen.getByRole("button", { name: /Nghe đánh vần/i }));
+      await waitFor(() => expect(spell).toHaveBeenCalledTimes(1));
+      const lesson = spell.mock.calls[0]![0] as SupportedPhonicsLessonPlan;
+      expect(lesson.focusSyllable).toBe("làm");
+      expect(lesson.steps.at(-1)?.spokenText).toBe("làm rách quai.");
+    },
+  );
+
+  it.each([
+    ["CATALOG", "robot biết đi"],
+    ["PARENT_PRIVATE", null],
+    ["UNKNOWN", null],
+  ])(
+    "áp dụng giới hạn ngữ cảnh riêng cho đánh vần và tra nghĩa – %s",
+    async (scope, expectedContext) => {
+      const sentence = "Bé đi học. ".repeat(16) + "Bé thấy robot biết đi.";
+      explain.mockResolvedValueOnce({
+        ...explanation,
+        word: "robot",
+        normalized_word: "robot",
+      });
+      openPractice("robot", sentence, scope);
+      await waitFor(() =>
+        expect(analyze).toHaveBeenCalledWith("robot", {
+          contextPhrase: expectedContext,
+          signal: expect.any(AbortSignal),
+        }),
+      );
+      fireEvent.click(screen.getByTestId("phonics-tab-meaning"));
+      await screen.findByTestId("glossary-definition-text");
+      expect(explain).toHaveBeenCalledWith(
+        childFixture.id,
+        {
+          word: "robot",
+          context_sentence: scope === "CATALOG" ? sentence : null,
+          grade_override: 2,
+        },
+        expect.any(AbortSignal),
+      );
+    },
+  );
+
+  it.each(["123", "x".repeat(81)])(
+    "không mở tra nghĩa cho dữ liệu ngoài giới hạn từ điển – %s",
+    async (word) => {
+      openPractice(word, "");
+      await screen.findByTestId("phonics-lesson-unsupported");
+      expect(screen.queryByTestId("phonics-tab-meaning")).toBeNull();
+      expect(explain).not.toHaveBeenCalled();
+      if (word.length > 80) expect(analyze).not.toHaveBeenCalled();
+    },
+  );
 
   it("tách bảy tiếng trong câu khỏi từ tra, đọc và lưu đúng từ cho đúng hồ sơ", async () => {
     openPractice("la\u0300m");

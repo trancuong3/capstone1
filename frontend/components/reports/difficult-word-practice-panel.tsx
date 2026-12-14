@@ -479,42 +479,50 @@ export function DifficultWordPracticePanel({
   const rawContextPhrase =
     explicitContextPhrase ?? primarySource?.context_phrase ?? null;
   const contextPhrase = shortWordContext(word.display_text, rawContextPhrase);
-  // Từ cần tra khác với câu minh họa. Chỉ gửi ngữ cảnh công khai, dùng cụm
-  // chứa đúng từ đang luyện nếu đoạn trích vượt giới hạn của từ điển.
+  // Từ điển nhận câu dài hơn API đánh vần. Nếu vượt giới hạn, chỉ lấy
+  // cụm còn đủ từ đích. Cả hai API đều bỏ câu trích của sách chưa rõ quyền.
   const excerpt = rawContextPhrase?.normalize("NFC").trim() || null;
-  const glossaryContext =
-    !isPublicBookSource || !excerpt
-      ? null
-      : excerpt.length <= 300
-        ? excerpt
-        : contextPhrase && contextPhrase.length <= 300
-          ? contextPhrase
-          : null;
+  function publicContext(maxLength: number): string | null {
+    if (!isPublicBookSource || !excerpt) return null;
+    if (excerpt.length <= maxLength) return excerpt;
+    return contextPhrase && contextPhrase.length <= maxLength
+      ? contextPhrase
+      : null;
+  }
+  const glossaryContext = publicContext(300);
+  const aiPhonicsContext = publicContext(160);
   const staticPhonicsLesson = useMemo(() => {
-    // Đánh vần đúng tiếng được chọn, sau đó ghép vào cụm ngắn đang hiển thị.
-    // Từ nhiều tiếng có bài đánh vần riêng nên giữ nguyên cả từ.
-    if (contextPhrase) {
-      const targetNorm = normalizeVietnameseWord(word.display_text);
-      const ctxTokens = tokenizeVietnameseText(contextPhrase);
-      const focusIdx = ctxTokens.findIndex((t) => t === targetNorm);
-      if (focusIdx >= 0 && ctxTokens.length > 1) {
-        const withCtx = buildPhonicsLesson(contextPhrase, {
-          focusSyllableIndex: focusIdx,
-        });
-        if (withCtx.supported) {
-          return withCtx;
-        }
-      }
+    // Khi bé đọc lại, lời nhắc chỉ dài tối đa ba tiếng. Riêng bước ghép
+    // cuối bài nên đọc trọn câu ngắn, ví dụ “Hai mươi mốt bông hoa”.
+    // Máy chủ lấy tối đa ba tiếng mỗi bên và cắt ở 120 ký tự. Dấu lửng,
+    // nhiều câu hoặc chữ hoa sau chữ thường có thể báo hiệu OCR ghép câu.
+    const completePhrase =
+      excerpt &&
+      excerpt.length < 120 &&
+      /^[^.!?…;\r\n]+[.!?]?$/u.test(excerpt) &&
+      !/\p{Ll}\s+\p{Lu}/u.test(excerpt)
+        ? excerpt
+        : null;
+    const target = normalizeVietnameseWord(word.display_text);
+    for (const phrase of [completePhrase, contextPhrase]) {
+      if (!phrase) continue;
+      const tokens = tokenizeVietnameseText(phrase);
+      const focusSyllableIndex = tokens.indexOf(target);
+      if (focusSyllableIndex < 0 || tokens.length < 2 || tokens.length > 7)
+        continue;
+      const lesson = buildPhonicsLesson(phrase, { focusSyllableIndex });
+      if (lesson.supported && lesson.focusSyllable === target) return lesson;
     }
+    // Từ nhiều tiếng có bài đánh vần riêng nên giữ nguyên cả từ.
     return buildPhonicsLesson(word.display_text);
-  }, [contextPhrase, word.display_text]);
+  }, [contextPhrase, excerpt, word.display_text]);
 
-  // Khóa bài đánh vần theo cả từ và câu minh họa được phép dùng. Kết quả đến trễ của một
-  // thẻ khác không được thay bài hiện tại.
-  const aiPhonicsLookupKey = `${word.display_text}::${glossaryContext ?? ""}`;
+  // Khóa theo đúng ngữ cảnh gửi đi để không dùng lại bài của thẻ khác.
+  const aiPhonicsLookupKey = `${word.display_text}::${aiPhonicsContext ?? ""}`;
   const shouldFetchAiPhonics =
     !staticPhonicsLesson.supported &&
     staticPhonicsLesson.canPlayWholeWord &&
+    word.display_text.normalize("NFC").trim().length <= 80 &&
     !requiresDeviceTeacherVoice() &&
     typeof speechService.analyzePhonics === "function";
 
@@ -523,7 +531,7 @@ export function DifficultWordPracticePanel({
     let active = true;
     const controller = new AbortController();
     void speechService.analyzePhonics!(word.display_text, {
-      contextPhrase: glossaryContext,
+      contextPhrase: aiPhonicsContext,
       signal: controller.signal,
     })
       .then((resolved) => {
@@ -549,8 +557,8 @@ export function DifficultWordPracticePanel({
       controller.abort();
     };
   }, [
+    aiPhonicsContext,
     aiPhonicsLookupKey,
-    glossaryContext,
     shouldFetchAiPhonics,
     speechService,
     word.display_text,

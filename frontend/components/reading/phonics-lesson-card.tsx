@@ -154,6 +154,15 @@ export function PhonicsLessonCard({
   )
     .normalize("NFC")
     .trim();
+  // Khi thiếu mẫu đánh vần, chỉ mở từ điển nếu màn gọi đã xác định
+  // một từ hợp lệ. Không tự lấy cả đoạn OCR, số hoặc mã làm từ tra.
+  const canShowGlossary =
+    lesson.supported ||
+    (Boolean(glossaryWord?.trim()) &&
+      targetWord.length <= 80 &&
+      targetWord.split(/\s+/u).length <= 6 &&
+      /\p{L}/u.test(targetWord) &&
+      !/\p{Nd}/u.test(targetWord));
   const requestKey = `${effectiveChildId ?? "preview"}:${effectiveChildGrade ?? "auto"}:${targetWord.toLowerCase()}:${contextSentence ?? ""}:${reloadNonce}`;
 
   const stopMeaningAudio = () => {
@@ -181,7 +190,13 @@ export function PhonicsLessonCard({
   );
 
   useEffect(() => {
-    if (activeTab !== "MEANING" || !targetWord || !effectiveChildId) return;
+    if (
+      activeTab !== "MEANING" ||
+      !canShowGlossary ||
+      !targetWord ||
+      !effectiveChildId
+    )
+      return;
     // Giữ cả lỗi của lần tra hiện tại. Nút Thử lại đổi khóa và gửi đúng một
     // yêu cầu mới, tránh tự gọi lần nữa khi React vừa hiển thị lỗi.
     if (explanationState?.key === requestKey) {
@@ -221,6 +236,7 @@ export function PhonicsLessonCard({
     return () => controller.abort();
   }, [
     activeTab,
+    canShowGlossary,
     contextSentence,
     effectiveChildGrade,
     effectiveChildId,
@@ -230,8 +246,11 @@ export function PhonicsLessonCard({
     targetWord,
   ]);
 
+  // Khi màn Luyện từ khó đã truyền từ cần tra, bé vẫn mở được nghĩa
+  // và lưu vào sổ trong lúc chờ AI hoặc khi không có mẫu đánh vần.
+  let unsupportedNotice = null;
   if (!lesson.supported) {
-    return (
+    unsupportedNotice = (
       <section
         aria-label={t("phonics.regionAria")}
         className={cn(
@@ -274,7 +293,7 @@ export function PhonicsLessonCard({
                 {t("phonics.listenWord")}
               </Button>
             ) : null}
-            {onClose ? (
+            {onClose && !canShowGlossary ? (
               <button
                 type="button"
                 aria-label={t("phonics.closeAria")}
@@ -304,28 +323,29 @@ export function PhonicsLessonCard({
         ) : null}
       </section>
     );
+    if (!canShowGlossary) return unsupportedNotice;
   }
 
   const activeStep =
-    activeStepIndex !== null &&
-    activeStepIndex >= 0 &&
-    activeStepIndex < lesson.steps.length
+    lesson.supported && activeStepIndex !== null
       ? lesson.steps[activeStepIndex]
       : null;
-
-  const isMultiSyllable = lesson.syllables.length > 1;
-  const focusStart = lesson.focusRangeInPhrase.start;
-  const focusEnd = lesson.focusRangeInPhrase.end;
-  const prefixText = isMultiSyllable
-    ? lesson.cleanPhrase.slice(0, focusStart)
+  const focusRange =
+    lesson.supported && lesson.syllables.length > 1
+      ? lesson.focusRangeInPhrase
+      : null;
+  const prefixText = focusRange
+    ? lesson.cleanPhrase.slice(0, focusRange.start)
     : "";
-  const suffixText = isMultiSyllable ? lesson.cleanPhrase.slice(focusEnd) : "";
+  const suffixText = focusRange ? lesson.cleanPhrase.slice(focusRange.end) : "";
 
-  const onsetWrittenLen = lesson.rhyme.written
-    ? Math.max(0, lesson.focusSyllable.length - lesson.rhyme.written.length)
-    : 0;
-  const onsetSlice = lesson.focusSyllable.slice(0, onsetWrittenLen);
-  const rhymeSlice = lesson.focusSyllable.slice(onsetWrittenLen);
+  const focusSyllable = lesson.supported ? lesson.focusSyllable : targetWord;
+  const onsetWrittenLen =
+    lesson.supported && lesson.rhyme.written
+      ? Math.max(0, focusSyllable.length - lesson.rhyme.written.length)
+      : 0;
+  const onsetSlice = focusSyllable.slice(0, onsetWrittenLen);
+  const rhymeSlice = focusSyllable.slice(onsetWrittenLen);
 
   const highlightKind = activeStep?.highlightPart ?? null;
 
@@ -425,7 +445,7 @@ export function PhonicsLessonCard({
 
   return (
     <section
-      aria-label={t("phonics.titleAria", { syllable: lesson.focusSyllable })}
+      aria-label={t("phonics.titleAria", { syllable: focusSyllable })}
       className={cn(
         "relative overflow-hidden rounded-2xl border-2 border-primary/25 bg-gradient-to-br from-sky/70 via-white to-emerald-50/50 p-4 shadow-sm transition-opacity duration-200",
         compact &&
@@ -450,7 +470,7 @@ export function PhonicsLessonCard({
                 </>
               )}
             </span>
-            {activeTab === "PHONICS" ? (
+            {lesson.supported && activeTab === "PHONICS" ? (
               <span
                 className="viread-learning-content rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-950"
                 dir="ltr"
@@ -525,7 +545,7 @@ export function PhonicsLessonCard({
               </button>
             </div>
 
-            {compact && activeTab === "PHONICS" ? (
+            {lesson.supported && compact && activeTab === "PHONICS" ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 {onPlayWord ? (
                   <Button
@@ -621,7 +641,7 @@ export function PhonicsLessonCard({
           </div>
         </div>
 
-        {!compact && activeTab === "PHONICS" ? (
+        {lesson.supported && !compact && activeTab === "PHONICS" ? (
           <div className="flex flex-wrap items-center gap-2">
             {onPlayWord ? (
               <Button
@@ -771,7 +791,7 @@ export function PhonicsLessonCard({
         ) : null}
       </div>
 
-      {activeTab === "PHONICS" ? (
+      {activeTab === "PHONICS" && lesson.supported ? (
         <>
           {/* Thẻ có thể nằm cạnh danh sách từ trên màn hình rộng. Chia cột theo
               chỗ trống trong thẻ để bé luôn đọc được phần ghép vần cuối mỗi bước. */}
@@ -881,6 +901,8 @@ export function PhonicsLessonCard({
             </p>
           ) : null}
         </>
+      ) : activeTab === "PHONICS" ? (
+        unsupportedNotice
       ) : (
         <div
           className={cn(
