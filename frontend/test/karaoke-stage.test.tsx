@@ -828,6 +828,35 @@ describe("child karaoke microphone lifecycle", () => {
     expect(breakdown).toHaveTextContent("Bỏ qua0");
   });
 
+  it("counts each wrong lyric once when the child repeats one word over the next notes", async () => {
+    const { capture } = await scoredStage();
+    const feedback = screen.getByTestId("karaoke-live-feedback");
+    // The reference is “Bé hát vui”. Each final covers one distinct timed syllable.
+    act(() => {
+      phrase(capture, 1, 1.5);
+      capture.onresult?.(finalResults("bé"));
+    });
+    act(() => {
+      phrase(capture, 1.8, 2.5);
+      capture.onresult?.(finalResults("bé", "bé"));
+    });
+    expect(feedback).toHaveTextContent("Chưa đúng: 1");
+    act(() => {
+      phrase(capture, 2.6, 4);
+      capture.onresult?.(finalResults("bé", "bé", "bé"));
+      capture.onresult?.(finalResults("bé", "bé", "bé"));
+    });
+    expect(feedback).toHaveTextContent("Đúng: 1");
+    expect(feedback).toHaveTextContent("Chưa đúng: 2");
+    expect(feedback).toHaveTextContent("Bỏ qua: 0");
+    expect(feedback).toHaveTextContent("Tỉ lệ đúng: 33%");
+    clickButton("Kết thúc & chấm điểm");
+    act(() => capture.onend?.());
+    const breakdown = screen.getByTestId("karaoke-score-breakdown");
+    expect(breakdown).toHaveTextContent("Chưa đúng2");
+    expect(breakdown).toHaveTextContent("Bỏ qua0");
+  });
+
   it("keeps missing recognition pending and finishes unassessed instead of assigning zero", async () => {
     const { capture } = await scoredStage();
     for (const ms of [
