@@ -878,6 +878,8 @@ export function evaluateProKaraokePerformance(
 
   const liveLyrics = input.liveLyricsScore ?? null;
   const lyricsEvaluated = liveLyrics?.evaluatedWords ?? 0;
+  // Phân biệt không có bộ nhận dạng với việc đã nghe được giọng nhưng không khớp tiếng nào khi
+  // nhận dạng đang bật.
   const hummedWithoutWordsUnderActiveStt = Boolean(
     input.sttActive &&
     dspUsable &&
@@ -1076,6 +1078,8 @@ export function evaluateProKaraokePerformance(
 
   // Khi đủ dữ liệu: cao độ 45%, nhịp 30%, lời 25%.
   // Nếu thiếu thành phần, chuẩn hóa lại trên các trọng số còn lại thay vì cho phần thiếu điểm 0.
+  // Bảng phân tích ưu tiên cao độ, rồi đến nhịp và lời. Chia lại tỷ trọng theo các phần có thể
+  // đo để phần thiếu không bị tính thành điểm 0.
   const rawPitchW = hasPitch ? 0.45 : 0;
   const rawRhythmW = hasRhythm ? 0.3 : 0;
   const rawLyricsW = hasLyrics ? 0.25 : 0;

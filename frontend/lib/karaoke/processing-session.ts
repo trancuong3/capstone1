@@ -187,6 +187,8 @@ export class KaraokeProcessingSession {
   private async applyOwnedReady(job: ProcessingJob, epoch: number) {
     const owned = this.owned;
     const local = this.queue.getSnapshot();
+    // Chỉ tự áp dụng tác vụ READY do phiên hiện tại khởi tạo khi cả nháp và phần nhập cục bộ
+    // vẫn khớp. Mở lại trang chỉ giúp theo dõi tác vụ cũ.
     if (
       !owned ||
       job.status !== "READY" ||

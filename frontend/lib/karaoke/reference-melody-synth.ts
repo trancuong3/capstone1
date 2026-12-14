@@ -198,6 +198,8 @@ export function createReferenceMelodySynth(): ReferenceMelodySynth {
         lastTriggeredKey = null;
         return;
       }
+      // Khi tua về đầu đoạn luyện, cho phép phát lại nốt trước đó. Trong cùng một lượt phát,
+      // mỗi nốt chỉ được gợi âm một lần.
       if (currentMs < lastCurrentMs - 150) {
         lastTriggeredKey = null;
       }
@@ -234,6 +236,8 @@ export function createReferenceMelodySynth(): ReferenceMelodySynth {
 
     playWarmupSequence(keyShift, onStep) {
       stop();
+      // Chuỗi khởi động đi theo tông bé đã chọn. Dừng hoặc rời sân khấu phải hủy cả các nốt còn
+      // đang đợi.
       const steps: { step: Exclude<WarmupStepKey, null>; midi: number }[] = [
         { step: "low", midi: 60 + keyShift }, // Đô 4 (Thấp)
         { step: "mid", midi: 67 + keyShift }, // Son 4 (Vừa)

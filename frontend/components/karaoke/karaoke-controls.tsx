@@ -15,6 +15,8 @@ export function KaraokeControls({
 }) {
   const t = useTranslations("entertainment");
 
+  // Chờ trình phát có dữ liệu rồi mới bật các nút. Khi bài kết thúc, nút phát đổi thành phát
+  // lại trên cùng bộ điều khiển.
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap gap-3">

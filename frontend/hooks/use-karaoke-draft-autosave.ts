@@ -19,6 +19,8 @@ export function useKaraokeDraftAutosave(
     queue.getSnapshot,
     queue.getSnapshot,
   );
+  // Tạm ngừng hàng đợi khi rời nháp. Các nút cần ghi theo đúng thứ tự dùng flush hoặc
+  // enqueueMutation trên chính hàng đợi này.
   useEffect(() => {
     queue.activate();
     return queue.suspend;

@@ -72,6 +72,8 @@ class Lyrics(Contract):
             raise ValueError("Duplicate lyric line ID")
         if sum(len(line.text) for line in self.lines) > 50_000:
             raise ValueError("Lyrics are too long")
+        # Câu và tiếng cùng dùng một tập mã. Trình sửa dựa vào mã này để đưa quản trị viên đến
+        # đúng vị trí có cảnh báo.
         ids = {line.id for line in self.lines}
         count = 0
         syllable_characters = 0

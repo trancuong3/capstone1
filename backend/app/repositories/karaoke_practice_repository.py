@@ -201,6 +201,8 @@ class KaraokePracticeRepository:
             # and INSUFFICIENT_EVIDENCE sessions!
             # Tính thành tích trên toàn bộ các lượt hát trọn bài đủ dữ liệu trong bộ lọc.
             # Danh sách bên trên vẫn hiển thị cả lượt luyện từng đoạn và được phân trang.
+            # Kỷ lục được tính trên toàn bộ lượt phù hợp của bé và bài, độc lập với giới hạn số
+            # dòng lịch sử vừa tải.
             best_row = (
                 await self.db.execute(
                     select(

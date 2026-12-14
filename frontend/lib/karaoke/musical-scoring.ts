@@ -821,6 +821,8 @@ export function evaluateMusicalPerformance(
       : linesInScope.flatMap((entry) => expectedOnsetsForLine(entry.line));
     const tapList = taps ?? [];
 
+    // Gõ nhịp cần có mốc đích và ít nhất hai lần gõ, đồng thời đạt 15% số mốc. Thiếu dữ liệu
+    // thì để trống điểm.
     if (
       beatTargets.length === 0 ||
       tapList.length < Math.max(2, Math.ceil(beatTargets.length * 0.15))
@@ -1226,6 +1228,8 @@ export function evaluateMusicalPerformance(
   const rhythmScore = rhythmEval.score;
   // Chỉ tính điểm cao độ khi có giai điệu chuẩn để đối chiếu. Sau đó chọn chế độ và phân bổ
   // trọng số theo các thành phần đo được.
+  // Chỉ tính điểm cao độ khi có giai điệu tham chiếu. Độ đều của giọng là phản hồi riêng, không
+  // thay điểm hát đúng nốt.
   const pitchScore =
     pitchEval.basis === "REFERENCE_MELODY" ? pitchEval.score : null;
   const pitchBasis = pitchScore === null ? "UNAVAILABLE" : pitchEval.basis;
@@ -1286,6 +1290,8 @@ export function evaluateMusicalPerformance(
 
   // Honest full-song completion scaling: singing only 30% of lines cannot claim
   // a near-perfect full-song score even if the 30% sung portion was accurate.
+  // Với bài có ít nhất hai câu và có điểm nhịp, điều chỉnh điểm cả bài theo tỷ lệ câu đã hát
+  // nếu chưa đạt 85%. Luyện đoạn tính riêng.
   if (
     practiceMode === "FULL_SONG" &&
     rhythmScore !== null &&

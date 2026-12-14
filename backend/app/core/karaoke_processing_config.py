@@ -89,6 +89,8 @@ class KaraokeProcessingConfig:
         ):
             values[field] = _integer(env, name, 0, 1 if enabled or worker else 0, 100000)
         config = cls(**values)
+        # Worker cần kịp gia hạn nhiều lần trước khi mất quyền xử lý. Cấu hình sai có thể khiến
+        # bài đang chạy bị giao lại.
         if config.heartbeat_seconds * 3 >= config.lease_seconds:
             raise KaraokeConfigurationError("KARAOKE_WORKER_HEARTBEAT_SECONDS")
         if len(config.pipeline_version) > 80 or any(c.isspace() for c in config.pipeline_version):

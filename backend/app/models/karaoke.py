@@ -52,6 +52,8 @@ class KaraokeSong(Base):
     )
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
     status = Column(String(16), nullable=False, default="DRAFT", server_default="DRAFT")
+    # Thư viện của bé lần theo mã này. Quản trị viên có thể sửa một nháp khác trong lúc bản đã
+    # phát hành vẫn được nghe.
     published_version_id = Column(UUID(as_uuid=True), nullable=True)
     revision = Column(Integer, nullable=False, default=1, server_default="1")
     creation_request_id = Column(UUID(as_uuid=True))
@@ -94,6 +96,8 @@ class KaraokeSongVersion(Base):
     )
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid4)
     song_id = Column(UUID(as_uuid=True), ForeignKey("karaoke_songs.id", ondelete="RESTRICT"), nullable=False)
+    # Số phiên bản phân biệt các lần phát hành. Mỗi lần lưu nháp chỉ tăng revision của bài,
+    # không tự tạo phiên bản mới.
     version_no = Column(Integer, nullable=False)
     state = Column(String(16), nullable=False, default="DRAFT", server_default="DRAFT")
     title = Column(String(200), nullable=False, default="", server_default="")

@@ -36,6 +36,8 @@ export default async function Page({
 }) {
   const { songId } = await params;
   const { version } = await searchParams;
+  // Nếu mở từ thẻ bài, giữ mã phiên bản mà bé đã chọn. Trình phát dùng mã đó để nhận biết bài
+  // vừa được phát hành lại.
   if (
     !z.guid().safeParse(songId).success ||
     (version !== undefined && !z.guid().safeParse(version).success)

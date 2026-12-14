@@ -208,6 +208,8 @@ class KaraokeProcessingService:
             # Complete fingerprint, not just text: catches edits racing media I/O.
             if content_fingerprint(state.draft) != content_fingerprint(initial.draft):
                 fail(409, "STALE_INPUT")
+            # Khóa cả nháp và tác vụ đang chờ để phân biệt bấm chạy hai lần với việc bài đã đổi
+            # đầu vào. Kết quả cũ phải chuyển sang STALE.
             active = await self.repository.outstanding(state.draft.id, lock=True)
             if active:
                 if snapshot_matches(state, active):
@@ -368,6 +370,8 @@ class KaraokeProcessingService:
     # Chốt sản phẩm worker theo token thuê công việc và trạng thái job, loại kết quả từ worker đã mất quyền xử lý.
     async def finish_worker_result(self, claimed, result):
         """Finish a lease and optionally apply the verified output in the same transaction."""
+        # Nhập nhanh có thể cho worker chép kết quả về nháp ngay trong giao dịch này. Bước nghe
+        # duyệt vẫn bắt buộc trước khi phát hành.
         opted_in = (getattr(claimed, "provenance", None) or {}).get("simple_auto_apply") is True
         if not opted_in:
             return await self.repository.finish(
@@ -498,6 +502,8 @@ class KaraokeProcessingService:
         provided = set(request.acknowledged_flag_ids)
         if not provided <= expected:
             fail(422, "INVALID_FLAG_ACKNOWLEDGMENT")
+        # Quản trị viên phải xác nhận đủ tập cảnh báo của đúng kết quả, đã nghe và đã sửa các
+        # lỗi cấu trúc. Chỉ đánh dấu đã nghe chưa đủ.
         if not request.confirmed_listened or provided != expected or content_issues(draft):
             fail(422, "REVIEW_REQUIRED")
 

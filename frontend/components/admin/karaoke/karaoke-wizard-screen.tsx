@@ -167,6 +167,8 @@ export function KaraokeWizardScreen({
   async function advanced() {
     setSwitchError("");
     try {
+      // Đợi hàng đợi lưu xong rồi mới rời trình hướng dẫn. Nếu lưu lỗi, ở lại để quản trị viên
+      // giữ được phần vừa nhập.
       await controller.flush();
       router.push(
         detail

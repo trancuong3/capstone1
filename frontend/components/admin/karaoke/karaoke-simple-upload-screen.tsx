@@ -732,6 +732,8 @@ export function KaraokeSimpleUploadScreen({
     setNotice("");
 
     try {
+      // Gắn mã lượt nhập vào địa chỉ trước khi gửi tệp. Nếu tải lại trang sau khi máy chủ nhận
+      // bài, có thể tìm lại biên nhận thay vì tạo bài mới.
       if (importService.resumeSimpleImport) {
         uploadIntent.current ??= crypto.randomUUID();
         const url = new URL(window.location.href);
@@ -1188,6 +1190,8 @@ export function KaraokeSimpleUploadScreen({
           publishRevision = reviewedSource.revision;
         }
 
+        // Khi có chỉnh sửa, chỉ xác nhận dấu nội dung và cảnh báo từ phản hồi lưu mới nhất.
+        // Dùng dữ liệu cũ sẽ duyệt nhầm bản.
         const reviewInfo = reviewedSource.processing_review;
         // Dùng dấu nhận diện nội dung do máy chủ trả sau lần lưu gần nhất. Nếu thiếu dấu
         // này thì dừng và yêu cầu tải lại phần cần duyệt.

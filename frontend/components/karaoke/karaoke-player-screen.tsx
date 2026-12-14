@@ -242,6 +242,8 @@ function ChildKaraokeSession({
     pendingResume.current = undefined;
   }, [ready, seek]);
 
+  // Lấy mốc nhịp và giai điệu đúng phiên bản đang hát. Nếu chưa có, sân khấu có thể lấy nhịp từ
+  // mốc lời.
   const onLoadMusicalProfile = useCallback(async () => {
     try {
       return await practiceService.getMusicalProfile(
@@ -256,6 +258,8 @@ function ChildKaraokeSession({
 
   // Đọc thành tích trọn bài của đúng bé và bài hát. Thiếu lịch sử vẫn cho bé hát, không tự
   // đặt một kỷ lục bằng 0.
+  // Tải tối đa mười lượt gần nhất. Kỷ lục và tổng lượt do máy chủ tổng hợp trên toàn bộ lịch sử
+  // phù hợp của bé trong bài này.
   const onLoadPracticeHistory =
     useCallback(async (): Promise<KaraokePracticeHistorySummary | null> => {
       try {

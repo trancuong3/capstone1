@@ -105,6 +105,8 @@ class SimpleProcessingStartRequest(Contract):
         return parsed
 
 
+# Tác vụ tạo ra sản phẩm riêng. Khi chép sang nháp, cần chỉ rõ cả tác vụ lẫn phiên bản và lần
+# lưu mà quản trị viên đang xem.
 class SimpleProcessingApplyRequest(Contract):
     expected_revision: StrictInt = Field(ge=1)
     draft_version_id: UUID

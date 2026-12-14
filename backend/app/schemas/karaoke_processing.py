@@ -76,6 +76,8 @@ class JobRead(Contract):
     applied_revision: int | None = None
     safe_error_code: SafeError | None = None
     retry_policy: RetryPolicy
+    # Màn hình chỉ bật thao tác áp dụng khi máy chủ còn cho phép với nháp hiện tại, kể cả khi
+    # tiến độ đã đạt 100%.
     can_apply: bool
     quality_flags: list[QualityFlag] = Field(default_factory=list, max_length=301)
 

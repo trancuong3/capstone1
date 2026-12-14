@@ -173,6 +173,8 @@ export class KaraokeDraftSaveQueue {
         this.checkIdentity(detail);
         if (detailKey(detail) !== snapshotKey(payload))
           throw new Error("Chưa đối chiếu được nội dung đã lưu.");
+        // Nếu người dùng gõ thêm trong lúc lưu, phản hồi cũ chỉ cập nhật revision. Hàng đợi giữ
+        // bản mới hơn cho vòng ghi kế tiếp.
         const latest = this.view.generation === item.generation;
         if (latest) this.pending = null;
         this.set({
@@ -225,6 +227,8 @@ export class KaraokeDraftSaveQueue {
     if (this.queued || this.disposed || !this.active)
       throw new Error("Đợi yêu cầu đang chạy kết thúc trước khi đối chiếu.");
     this.checkIdentity(detail);
+    // Sau khi mất phản hồi, chỉ bỏ phần đang nhập khi nội dung máy chủ khớp hoặc người dùng chủ
+    // động bỏ thay đổi.
     if (
       this.pending &&
       !discardLocal &&

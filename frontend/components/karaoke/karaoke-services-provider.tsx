@@ -29,6 +29,8 @@ export function useAdminKaraoke() {
   return value;
 }
 
+// Hai layout dùng hai context khác nhau. Phần phát cho bé chỉ nhận dịch vụ đọc danh mục và lấy
+// bài hát.
 const ParentContext = createContext<KaraokeService | null>(null);
 /** Cấp adapter thư viện/phát nhạc cho cây giao diện bé, tách context với các thao tác quản trị. */
 export function ParentKaraokeServicesProvider({

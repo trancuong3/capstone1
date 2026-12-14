@@ -244,6 +244,8 @@ export function KaraokeScoreCard({
   onApplySuggestedKeyShift?: (nextShift: number) => void;
 }) {
   const t = useTranslations("entertainment");
+  // Bảng xếp hạng chi tiết chỉ hiện khi có điểm cao độ hoặc nhịp và đang hát ngoài chế độ luyện
+  // câu. Lịch sử nhận báo cáo riêng từ bộ chấm dùng để lưu.
   const hasProAcoustic = Boolean(
     proScore &&
     proScore.kind === "scored" &&
@@ -256,6 +258,8 @@ export function KaraokeScoreCard({
   const evaluatedWords = score?.evaluatedWords ?? 0;
   const totalWords = score?.totalWords ?? 0;
 
+  // Khi chỉ nhận diện được một phần lời, tính tỷ lệ trên những tiếng đã đánh giá. Phần chưa
+  // nhận diện không tự biến thành tiếng sai.
   const lyricsPoints =
     overallAccuracy ??
     (!practice && score?.kind === "partial" && evaluatedWords > 0

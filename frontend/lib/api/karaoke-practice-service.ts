@@ -165,6 +165,8 @@ export function createKaraokePracticeService() {
                 ),
               }
             : {}),
+          // Giới hạn 60 câu và rút gọn chữ, lời khuyên trước khi gửi. Mã cùng vị trí câu giúp
+          // máy chủ đối chiếu với lời đã phát hành.
           segments: ev.segments.slice(0, 60).map((seg) => ({
             line_index: seg.lineIndex,
             line_id: seg.lineId,

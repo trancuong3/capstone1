@@ -127,6 +127,8 @@ export function KaraokeEditorScreen({
   const dirty = fingerprint(metadata, lyrics) !== saved;
   const draft = detail?.draft;
 
+  // Một lần xác nhận nghe chỉ có giá trị với bản đang xem. Khi nhận nháp mới, bỏ cả vị trí
+  // nghe, nguồn đang chọn và xác nhận hai bản khớp lời.
   const clearListening = useCallback(() => {
     setHeard(false);
     setHeardGuide(false);
@@ -486,6 +488,8 @@ export function KaraokeEditorScreen({
     );
   }
   const disabled = !!busy || conflict;
+  // Kiểm tra và nghe thử phải cùng trỏ đến lần lưu hiện tại. Sau khi sửa lời hoặc tệp, quản trị
+  // viên cần lưu và kiểm tra lại.
   const canPublish =
     !disabled &&
     !dirty &&
@@ -727,6 +731,8 @@ export function KaraokeEditorScreen({
                     {(player) => {
                       function chooseTrack(nextGuide: boolean) {
                         if (nextGuide === guidePreview) return;
+                        // Nhớ vị trí trước khi tạm dừng để chuyển qua lại giữa nhạc nền và
+                        // giọng mẫu ngay tại câu cần đối chiếu.
                         setPreviewPositionMs(player?.getCurrentMs() ?? 0);
                         player?.pause();
                         setGuidePreview(nextGuide);

@@ -164,6 +164,8 @@ def _filter_lyrics_for_practice(
         ):
             continue
         scoped[index] = line
+    # Nếu báo cáo không có danh sách câu, chỉ dùng phần lời giao với đoạn luyện. Nếu có, đối
+    # chiếu lại vị trí và mã câu với bản đã phát hành.
     segments = report_payload.get("segments") if isinstance(report_payload, dict) else None
     if not isinstance(segments, list) or not segments:
         return {"lines": list(scoped.values())}
@@ -176,6 +178,8 @@ def _filter_lyrics_for_practice(
         if not line or (segment.get("line_id") is not None and segment["line_id"] != line.get("id")):
             continue
         score = segment.get("lyrics_score")
+        # Chấp nhận câu có điểm lời từ 60. Chỉ khi thiếu điểm lời mới dùng mức GOOD hoặc GREAT
+        # để xét từ đã luyện.
         if (_is_number(score) and score >= 60) or (score is None and segment.get("status") in ("GOOD", "GREAT")):
             selected[index] = line
     return {"lines": list(selected.values())}
@@ -327,6 +331,8 @@ class KaraokePracticeService:
                 "playback_rate": payload.playback_rate,
                 "headphone_mode": payload.headphone_mode,
             }
+            # Điểm gửi lên theo thang 100. Mỗi kỹ năng có dữ liệu mới tạo một bản ghi theo thang
+            # 0–1, kèm độ tin cậy riêng.
             skill_entries = (
                 (
                     "rhythm_timing",
@@ -406,6 +412,8 @@ class KaraokePracticeService:
                 return _same_practice_attempt(previous, payload)
             # Ghi nhận ôn từ sau khi lưu thành công. Lượt gõ nhịp và lượt thiếu dữ liệu
             # không chứng minh bé đã hát lời. Điểm lời phải đạt từ 55 trở lên.
+            # Sau khi lưu lượt hát mới, chỉ chuyển từ sang lịch sử luyện khi có lời đạt ít nhất
+            # 55 điểm. Gửi lại lượt đã lưu sẽ trở về sớm ở trên.
             if (
                 practiced_words
                 and payload.scoring_mode != "INSUFFICIENT_EVIDENCE"

@@ -435,6 +435,8 @@ class KaraokeService:
             # Wizard cũ đã ghi xác nhận gắn với fingerprint. Các bản nháp khác phải xác nhận ở lần xuất bản.
             if not getattr(payload, "confirmed_listened", False) and not reviewed_current(current.draft):
                 raise HTTPException(422, "Karaoke listening review is required")
+        # Bản có cả nhạc nền và giọng mẫu dùng chung mốc lời. Chỉ nhận xác nhận đã đối chiếu hai
+        # nguồn khi nháp thực sự có đủ cặp.
         layout = getattr(initial.draft, "audio_layout", None)
         shared = getattr(payload, "confirmed_shared_timing", False)
         if layout == "PAIR" and not shared:
@@ -457,6 +459,8 @@ class KaraokeService:
             state = await self._state(song_id, payload, lock=True)
             if content_issues(state.draft) or await self._publication_issues(state):
                 raise HTTPException(422, "Karaoke draft is not ready to publish")
+            # Chuyển bản cũ sang SUPERSEDED và trỏ thư viện sang phiên bản mới trong cùng lần
+            # ghi. Các lượt hát trước vẫn giữ mã phiên bản cũ.
             if state.published:
                 state.published.state = "SUPERSEDED"
             if shared:
@@ -730,6 +734,8 @@ class KaraokeService:
             difficult_words = await self._load_child_difficult_words(actor_id, child_id)
             # Chỉ ưu tiên các bài chứa từ khó trong một khoảng cố định đầu danh sách. Xếp
             # hạng trước khi cắt trang giúp bé không gặp lại cùng bài ở trang kế tiếp.
+            # Chỉ ưu tiên các bài chứa từ cần ôn trong vùng đầu danh sách. Xếp hạng trước khi
+            # cắt trang để kết quả không xáo trộn khi bé bấm xem thêm.
             rank_window = bool(difficult_words) and offset < RECOMMENDATION_WINDOW
             states, total = await self.repository.list_states(
                 search=search, status=None, grade=grade,

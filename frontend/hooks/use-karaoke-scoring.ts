@@ -1024,6 +1024,8 @@ class KaraokeMicSession {
     this.stopVocalRecorderForReplay();
     this.release(true);
     this.attempt?.flushPlayedOmissions(this.getTime());
+    // Khi dừng thu, chốt một lần phần lời và tín hiệu âm thanh. Từ cùng dữ liệu này tạo báo cáo
+    // lưu lịch sử và bảng phân tích chi tiết để bé xem.
     const result = this.attempt?.result(!!this.savedSong || !!error) ?? null;
     // Từ cùng dữ liệu đã thu, tạo báo cáo âm nhạc để lưu lịch sử và bảng điểm chi tiết để
     // phản hồi trên sân khấu. Kiểm tra phần nào có kết quả trước khi báo đủ dữ liệu.

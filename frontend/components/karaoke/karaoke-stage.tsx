@@ -795,6 +795,8 @@ export function KaraokeStage({
         : null;
 
   // Only credit focus words whose lyric tokens were actually recognized as "matched" by STT!
+  // Từ cần ôn trên thẻ chỉ là gợi ý. Muốn đưa vào kết quả nhận diện, mọi tiếng của từ phải khớp
+  // liền nhau trong cùng một câu hát.
   const sungMatchedFocusWords = useMemo(() => {
     if (!songMatchedFocusWords.length) return [];
     const lineScores =
@@ -890,6 +892,8 @@ export function KaraokeStage({
       return;
     // Chốt một lần cho mỗi kết quả đã tính xong. Lưu cả tốc độ, phạm vi luyện và chế độ tai
     // nghe để lần gửi lại giữ nguyên dữ liệu ban đầu.
+    // Chặn gửi hai lần khi React dựng lại cùng kết quả. Khi cần thử lưu lại, dùng nguyên lượt
+    // đã tạo cùng mã và phạm vi luyện.
     lastSubmittedScoreRef.current = completedMusicalEval;
     setBestFullSongScore((prev) =>
       mergeBestFullSongScore(prev, completedMusicalEval),
@@ -1467,6 +1471,8 @@ export function KaraokeStage({
       });
     }
 
+    // Sau khi hát cả bài, chỉ tự đưa bé về câu ở mức PRACTICE. Đếm ngược năm giây để bé có thể
+    // hủy trước khi luyện chậm và lặp.
     const weakest = currentMusicalScore?.weakestSegment ?? null;
     if (!weakest || weakest.status !== "PRACTICE") {
       return;
