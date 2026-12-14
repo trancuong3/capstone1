@@ -197,8 +197,17 @@ const memoryPacks = new Map<string, StoredPackRecord>();
 const memoryBlobs = new Map<string, StoredBlobRecord>();
 const memorySessions = new Map<string, OfflineSessionDescriptor>();
 const storeListeners = new Set<() => void>();
+// All visible cards ask for the same partition. Share only the in-flight
+// IndexedDB scan, so a later visit still observes changes from other tabs.
+const packListRequests = new Map<
+  string,
+  Promise<StoredOfflineBookPackSummary[]>
+>();
+let packListVersion = 0;
 
 function notifyListeners(): void {
+  packListVersion += 1;
+  packListRequests.clear();
   for (const listener of storeListeners) {
     try {
       listener();
@@ -785,6 +794,29 @@ export async function listOfflineBookPacks(
     return [];
   }
   const partitionKey = buildOfflinePartitionKey(parentId, childId);
+  const active = packListRequests.get(partitionKey);
+  if (active) return active;
+  const version = packListVersion;
+  const pending = readPackSummaries(
+    parentId,
+    childId,
+    partitionKey,
+    version,
+  ).finally(() => {
+    if (packListRequests.get(partitionKey) === pending) {
+      packListRequests.delete(partitionKey);
+    }
+  });
+  packListRequests.set(partitionKey, pending);
+  return pending;
+}
+
+async function readPackSummaries(
+  parentId: string,
+  childId: string,
+  partitionKey: string,
+  version: number,
+): Promise<StoredOfflineBookPackSummary[]> {
   const byBookKey = new Map<string, StoredPackRecord>();
 
   for (const [k, rec] of memoryPacks.entries()) {
@@ -807,6 +839,7 @@ export async function listOfflineBookPacks(
           const rows = (req.result as StoredPackRecord[] | undefined) ?? [];
           for (const rec of rows) {
             if (
+              version === packListVersion &&
               rec &&
               rec.partitionKey === partitionKey &&
               rec.parentAccountId === parentId &&
@@ -830,6 +863,9 @@ export async function listOfflineBookPacks(
     });
   }
 
+  if (version !== packListVersion) {
+    return listOfflineBookPacks(parentId, childId);
+  }
   return Array.from(byBookKey.values())
     .sort((a, b) => b.downloadedAt - a.downloadedAt)
     .map(toSummary);

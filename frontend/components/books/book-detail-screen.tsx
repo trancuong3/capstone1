@@ -17,7 +17,7 @@ import { BookPageThumbnail } from "@/components/books/book-page-thumbnail";
 import { BookContentReportDialog } from "@/components/books/book-content-report-dialog";
 import { OfflinePackAndQrPanel } from "@/components/books/offline-pack-and-qr-panel";
 import { PrintableBookQr } from "@/components/books/printable-book-qr";
-import { ReadingScreen } from "@/components/reading/reading-screen";
+import { InlineOfflineBook } from "@/components/books/inline-offline-book";
 import type { OfflineSessionDescriptor } from "@/lib/offline/reading-pack-store";
 import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
 import { Button, ButtonLink } from "@/components/common/button";
@@ -494,23 +494,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     book.id === bookId
   ) {
     return (
-      <div data-testid="inline-offline-book">
-        <Button
-          type="button"
-          variant="quiet"
-          fullWidth={false}
-          onClick={() => setOfflineSession(null)}
-        >
-          <ArrowLeft aria-hidden="true" className="size-4" />
-          {book.title}
-        </Button>
-        <ReadingScreen
-          initialUiState="reading"
-          reconnectMode="recover"
-          sessionId={offlineSession.sessionId}
-          syncPageToUrl={false}
-        />
-      </div>
+      <InlineOfflineBook
+        title={book.title}
+        onClose={() => setOfflineSession(null)}
+        sessionId={offlineSession.sessionId}
+      />
     );
   }
   const previewSkeleton = previewLoading ? (

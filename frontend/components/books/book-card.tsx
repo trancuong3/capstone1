@@ -7,7 +7,10 @@ import { useEffect, useRef } from "react";
 import { BookCover } from "@/components/books/book-cover";
 import { ButtonLink } from "@/components/common/button";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
-import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
+import {
+  OfflinePackControls,
+  type OfflinePackSingleProps,
+} from "@/components/offline/offline-pack-controls";
 import { useTranslations } from "@/hooks/use-i18n";
 import { translateMessage } from "@/lib/i18n/formatter";
 import { DEFAULT_LOCALE } from "@/lib/i18n/locales";
@@ -42,6 +45,10 @@ export function formatGradeRange(
 interface BookCardProps {
   book: BookListItemDTO;
   onOpenIntent?: () => void;
+  offlineReader?: Pick<
+    OfflinePackSingleProps,
+    "onOpenOffline" | "prepareOfflineReader"
+  >;
   savedTypes?: readonly BookCollectionType[];
   onToggleCollection?: (type: BookCollectionType) => void;
   collectionBusy?: boolean;
@@ -70,6 +77,7 @@ function ViewBookLabel({ text }: { text: string }) {
 export function BookCard({
   book,
   onOpenIntent,
+  offlineReader,
   savedTypes = [],
   onToggleCollection,
   collectionBusy = false,
@@ -104,9 +112,18 @@ export function BookCard({
     onMouseLeave: cancelHover,
   };
 
+  const downloads = (
+    <OfflinePackControls
+      bookId={book.id}
+      bookTitle={book.title}
+      compact
+      {...offlineReader}
+    />
+  );
+
   if (isMobile) {
     return (
-      <article className="flex min-w-0 flex-col gap-3.5 rounded-card border border-border bg-white p-4 shadow-xs">
+      <article className="group/book flex min-w-0 flex-col gap-3.5 rounded-card border border-border bg-white p-4 shadow-xs">
         <div className="flex items-start gap-3.5">
           <BookCover
             book={book}
@@ -142,7 +159,7 @@ export function BookCard({
         <div className="flex w-full items-center gap-2 border-t border-border/60 pt-3">
           <ButtonLink
             aria-label={t("card.readBookAria", { title: book.title })}
-            className="min-w-0 flex-1"
+            className="min-w-0 flex-1 group-has-[[data-offline-ready]]/book:hidden"
             fullWidth={false}
             href={`/books/${encodeURIComponent(book.id)}`}
             {...intentHandlers}
@@ -199,13 +216,13 @@ export function BookCard({
             </div>
           ) : null}
         </div>
-        <OfflinePackControls bookId={book.id} bookTitle={book.title} compact />
+        {downloads}
       </article>
     );
   }
 
   return (
-    <article className="catalog-volume group flex h-full min-w-0 flex-row items-stretch gap-3 rounded-card border border-border bg-white p-2.5 sm:flex-col sm:items-start sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0">
+    <article className="catalog-volume group group/book flex h-full min-w-0 flex-row items-stretch gap-3 rounded-card border border-border bg-white p-2.5 sm:flex-col sm:items-start sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0">
       <BookCover
         book={book}
         hero
@@ -237,7 +254,7 @@ export function BookCard({
         <div className="mt-auto flex w-full items-center gap-1.5 pt-1 sm:flex-col sm:items-stretch sm:gap-2 sm:pt-0">
           <ButtonLink
             aria-label={t("card.readBookAria", { title: book.title })}
-            className="min-h-11 w-auto flex-1 px-3 py-1.5 text-xs sm:order-last sm:min-h-12 sm:w-full sm:flex-none sm:px-4 sm:py-2 sm:text-button"
+            className="min-h-11 w-auto flex-1 px-3 py-1.5 text-xs group-has-[[data-offline-ready]]/book:hidden sm:order-last sm:min-h-12 sm:w-full sm:flex-none sm:px-4 sm:py-2 sm:text-button"
             href={`/books/${encodeURIComponent(book.id)}`}
             {...intentHandlers}
           >
@@ -295,7 +312,7 @@ export function BookCard({
             </div>
           ) : null}
         </div>
-        <OfflinePackControls bookId={book.id} bookTitle={book.title} compact />
+        {downloads}
       </div>
     </article>
   );

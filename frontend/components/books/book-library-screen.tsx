@@ -25,6 +25,7 @@ import { useBookService } from "@/hooks/use-book-service";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
 import { useReadingManagementService } from "@/hooks/use-reading-management-service";
+import type { OfflineSessionDescriptor } from "@/lib/offline/reading-pack-store";
 import { canPrefetchReadingData } from "@/lib/reading/reading-prefetch";
 import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
@@ -41,6 +42,16 @@ type CatalogState =
 
 const BOOKS_PAGE_SIZE = 9;
 
+// Keep the full reading screen out of the initial shelf download. The pack
+// control prepares this chunk when the family saves a book for offline use.
+const loadOfflineReader = () =>
+  import("@/components/books/inline-offline-book");
+type ShelfReader = {
+  session: OfflineSessionDescriptor;
+  title: string;
+  Reader: Awaited<ReturnType<typeof loadOfflineReader>>["InlineOfflineBook"];
+};
+
 // Điều phối thư viện theo hồ sơ bé và phạm vi sách của tài khoản. Tìm kiếm gọi API, còn lọc lớp áp
 // dụng trên kết quả đã tải.
 export function BookLibraryScreen() {
@@ -51,6 +62,7 @@ export function BookLibraryScreen() {
   const authRuntime = useAuthRuntime();
   const currentUserId = authRuntime.session?.user?.id ?? "";
   const bookService = useBookService();
+  const [offlineBook, setOfflineBook] = useState<ShelfReader | null>(null);
   const { prefetch } = useRouter();
   function warmBook(bookId: string) {
     if (!canPrefetchReadingData()) return;
@@ -362,6 +374,21 @@ export function BookLibraryScreen() {
     );
   }
 
+  if (
+    offlineBook &&
+    offlineBook.session.parentAccountId ===
+      (currentUserId || authRuntime.initialUserId) &&
+    offlineBook.session.childProfileId === selectedChildId
+  ) {
+    return (
+      <offlineBook.Reader
+        title={offlineBook.title}
+        sessionId={offlineBook.session.sessionId}
+        onClose={() => setOfflineBook(null)}
+      />
+    );
+  }
+
   return (
     <section
       className={cn(
@@ -615,6 +642,18 @@ export function BookLibraryScreen() {
                 <BookCard
                   book={book}
                   onOpenIntent={() => warmBook(book.id)}
+                  offlineReader={{
+                    prepareOfflineReader: loadOfflineReader,
+                    onOpenOffline: async (session) => {
+                      if (session.bookId !== book.id) return;
+                      const { InlineOfflineBook } = await loadOfflineReader();
+                      setOfflineBook({
+                        session,
+                        title: book.title,
+                        Reader: InlineOfflineBook,
+                      });
+                    },
+                  }}
                   key={book.id}
                   savedTypes={visibleSavedCollections
                     .filter((item) => item.book_id === book.id)

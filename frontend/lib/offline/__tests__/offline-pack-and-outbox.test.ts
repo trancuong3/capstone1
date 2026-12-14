@@ -237,6 +237,88 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     }
   });
 
+  it("shares simultaneous shelf scans only within the same family and child", async () => {
+    const open = vi.fn(() => {
+      throw new Error("Unavailable in this test");
+    });
+    vi.stubGlobal("indexedDB", { open });
+    await Promise.all([
+      ...Array.from({ length: 9 }, () =>
+        listOfflineBookPacks(PARENT_A, CHILD_A1),
+      ),
+      listOfflineBookPacks(PARENT_A, CHILD_A2),
+      listOfflineBookPacks(PARENT_B, CHILD_B1),
+    ]);
+    expect(open).toHaveBeenCalledTimes(3);
+    await listOfflineBookPacks(PARENT_A, CHILD_A1);
+    expect(open).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not return a stale shelf when the store is cleared during a scan", async () => {
+    const manifest = makeManifest({ bookId: "book-cleared" });
+    await saveOfflineBookPack({
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+      manifest,
+    });
+    expect(await listOfflineBookPacks(PARENT_A, CHILD_A1)).toHaveLength(1);
+    const pending = listOfflineBookPacks(PARENT_A, CHILD_A1);
+    resetOfflinePackStoreForTests();
+    expect(await pending).toEqual([]);
+  });
+
+  it("prepares the reader on download and opens the saved book on the shelf after losing connectivity", async () => {
+    const user = userEvent.setup();
+    const manifest = makeManifest({ bookId: "book-card" });
+    const openOffline = vi.fn();
+    let ready!: () => void;
+    const loading = new Promise<void>((done) => {
+      ready = done;
+    });
+    const prepare = vi.fn(() => loading);
+    const fetchManifest = vi.fn(async () => manifest);
+    const providerProps: React.ComponentProps<typeof I18nProvider> = {
+      initialLocale: "vi",
+      initialMessages: viMessages,
+      children: React.createElement(OfflinePackControls, {
+        compact: true,
+        bookId: manifest.book_id,
+        parentAccountId: PARENT_A,
+        childProfileId: CHILD_A1,
+        onOpenOffline: openOffline,
+        prepareOfflineReader: prepare,
+        fetchManifest,
+        fetchBinary: async () => null,
+      }),
+    };
+    render(React.createElement(I18nProvider, providerProps));
+    expect(prepare).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("offline-pack-download-btn"));
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(fetchManifest).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("offline-pack-delete-btn")).toBeNull();
+    ready();
+    await screen.findByTestId("offline-pack-delete-btn");
+    expect(fetchManifest).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("offline-pack-open-reader-btn")).toBeNull();
+    setNavigatorOnline(false);
+    window.dispatchEvent(new Event("offline"));
+    await user.click(await screen.findByTestId("offline-pack-open-reader-btn"));
+    await waitFor(() => expect(openOffline).toHaveBeenCalledOnce());
+    const descriptor = openOffline.mock.calls[0][0];
+    expect(descriptor).toMatchObject({
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+      bookId: manifest.book_id,
+    });
+    const restored = await resolveOfflineReadingSessionFallback({
+      sessionId: descriptor.sessionId,
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+    });
+    expect(restored?.currentPage.text).toBe("Mèo con đi học");
+  });
+
   it("strictly isolates packs, images, and PRIVATE TTS clips by (parent, child) partition", async () => {
     const inlineAudioB64 = Buffer.from("ID3-private-clip").toString("base64");
     const privManifest = makeManifest({

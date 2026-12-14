@@ -9,7 +9,14 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { Button } from "@/components/common/button";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
@@ -36,6 +43,7 @@ import {
   type OfflineSessionDescriptor,
 } from "@/lib/offline/reading-pack-store";
 import { registerOfflineServiceWorker } from "@/lib/offline/register-offline-sw";
+import { canPrefetchReadingData } from "@/lib/reading/reading-prefetch";
 import {
   SHERPA_WASM_MODEL_BYTES,
   detectBrowserWasmSttSupport,
@@ -58,7 +66,10 @@ export interface OfflinePackSingleProps {
   readonly bookTitle?: string;
   readonly estimatedPageCount?: number;
   readonly compact?: boolean;
-  readonly onOpenOffline?: (session: OfflineSessionDescriptor) => void;
+  readonly onOpenOffline?: (
+    session: OfflineSessionDescriptor,
+  ) => void | Promise<void>;
+  readonly prepareOfflineReader?: () => Promise<unknown>;
   readonly parentAccountId?: string | null;
   readonly childProfileId?: string | null;
   readonly child?: ChildProfileDTO | null;
@@ -192,6 +203,8 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     ).trim() || null;
   const effectiveChildObj =
     explicitChild ?? appStore?.validatedSelectedChild ?? null;
+  const compact = props.mode !== "weekly-plan" && props.compact;
+  const opening = useRef(false);
 
   const [packs, setPacks] = useState<StoredOfflineBookPackSummary[]>([]);
   const [wasmStatus, setWasmStatus] = useState<WasmModelCacheStatus | null>(
@@ -202,7 +215,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
   );
   const [isWarmingWasm, setIsWarmingWasm] = useState(false);
   const [busyAction, setBusyAction] = useState<
-    "idle" | "downloading" | "deleting"
+    "idle" | "downloading" | "deleting" | "opening"
   >("idle");
   const [weeklyProgress, setWeeklyProgress] = useState<{
     done: number;
@@ -256,7 +269,8 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
   }, [effectiveChildId, effectiveParentId]);
 
   useEffect(() => {
-    if (!wasmSupported) return;
+    // The shelf shows no voice-model status. Only query it on the full panel.
+    if (compact || !wasmSupported) return;
     let active = true;
     void getWasmModelCacheStatus().then((status) => {
       if (active) setWasmStatus(status);
@@ -264,7 +278,30 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     return () => {
       active = false;
     };
-  }, [wasmSupported]);
+  }, [compact, wasmSupported]);
+
+  const prepareReader =
+    props.mode === "weekly-plan" ? undefined : props.prepareOfflineReader;
+  const currentPack =
+    props.mode === "weekly-plan"
+      ? null
+      : (packs.find(
+          (item) =>
+            item.bookId === props.bookId &&
+            item.parentAccountId === effectiveParentId &&
+            item.childProfileId === effectiveChildId,
+        ) ?? null);
+  useEffect(() => {
+    if (
+      prepareReader &&
+      currentPack &&
+      !isOfflineNow &&
+      canPrefetchReadingData()
+    ) {
+      // A previously downloaded pack also needs its reader on a new visit.
+      void prepareReader().catch(() => undefined);
+    }
+  }, [currentPack, isOfflineNow, prepareReader]);
 
   const handleWarmWasmModel = useCallback(async () => {
     if (isWarmingWasm) return;
@@ -281,6 +318,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
   }, [isWarmingWasm]);
 
   const wasmLabel = useMemo(() => {
+    if (compact) return "";
     if (!wasmSupported) {
       return t("offlinePack.wasmStt.unsupported");
     }
@@ -297,7 +335,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       });
     }
     return t("offlinePack.wasmStt.notDownloaded");
-  }, [isWarmingWasm, t, wasmStatus, wasmSupported]);
+  }, [compact, isWarmingWasm, t, wasmStatus, wasmSupported]);
 
   if (props.mode === "weekly-plan") {
     const weeklyBookIds = Array.from(
@@ -477,8 +515,6 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     return null;
   }
 
-  const currentPack =
-    packs.find((item) => item.bookId === props.bookId) ?? null;
   const estBytes = currentPack
     ? currentPack.storedBytes
     : estimateOfflineBookPackBytes(props.estimatedPageCount ?? 4);
@@ -491,6 +527,9 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     setErrorText(null);
     try {
       void registerOfflineServiceWorker();
+      // Finish loading the reader before marking a new pack ready. The
+      // connection may disappear as soon as the download badge appears.
+      await prepareReader?.();
       await downloadAndSaveOfflineBookPack({
         parentAccountId: effectiveParentId,
         childProfileId: effectiveChildId,
@@ -549,18 +588,52 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     });
     // A new dynamic Next route would require a server payload even though
     // this device already has every page. Keep the authenticated view mounted.
-    props.onOpenOffline?.(session);
+    await props.onOpenOffline?.(session);
   };
+
+  const openReader =
+    currentPack && isOfflineNow && props.onOpenOffline ? (
+      <Button
+        data-testid="offline-pack-open-reader-btn"
+        variant="primary"
+        disabled={busyAction !== "idle"}
+        isLoading={busyAction === "opening"}
+        onClick={() => {
+          if (opening.current || busyAction !== "idle") return;
+          opening.current = true;
+          setBusyAction("opening");
+          setErrorText(null);
+          void handleOpenOfflineReader()
+            .catch(() => setErrorText(t("common.states.error")))
+            .finally(() => {
+              opening.current = false;
+              setBusyAction("idle");
+            });
+        }}
+        className={
+          compact ? "min-h-11 w-full px-3 text-sm" : "min-h-12 w-full sm:w-auto"
+        }
+      >
+        {t("offlinePack.controls.openOfflineNow")}
+      </Button>
+    ) : null;
 
   if (props.compact) {
     return (
       <div
         data-testid={`offline-card-controls-${props.bookId}`}
+        data-offline-ready={openReader ? true : undefined}
         className={cn(
           "flex w-full flex-wrap items-center gap-1.5",
           props.className,
         )}
       >
+        {errorText ? (
+          <p role="alert" className="text-xs font-semibold text-danger">
+            {errorText}
+          </p>
+        ) : null}
+        {openReader}
         {currentPack ? (
           <>
             <span className="inline-flex min-h-9 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800">
@@ -708,20 +781,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
               : t("offlinePack.controls.downloadSingle")}
         </Button>
 
-        {currentPack && isOfflineNow && props.onOpenOffline ? (
-          <Button
-            data-testid="offline-pack-open-reader-btn"
-            variant="primary"
-            onClick={() =>
-              void handleOpenOfflineReader().catch(() =>
-                setErrorText(t("common.states.error")),
-              )
-            }
-            className="min-h-12 w-full sm:w-auto"
-          >
-            {t("offlinePack.controls.openOfflineNow")}
-          </Button>
-        ) : null}
+        {openReader}
 
         {currentPack ? (
           <Button
