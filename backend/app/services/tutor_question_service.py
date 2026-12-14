@@ -235,6 +235,8 @@ class TutorQuestionService:
                 status.HTTP_409_CONFLICT, "Reading session must be finished first"
             )
 
+        # Mở lại phần đọc hiểu sẽ dùng bộ câu hỏi đã lưu trong phiên, nhờ đó thứ tự và câu
+        # đã trả lời không đổi sau khi tải lại.
         existing = await self._tutor_questions(session_id)
         if existing:
             response = TutorQuestionSetRead(
@@ -256,6 +258,8 @@ class TutorQuestionService:
         await self.repository.release()
         result = await self.generator.generate(pages, seed=str(session_id))
         # Re-check under a row lock: a concurrent request may have won the race.
+        # Trong khi chờ tạo câu hỏi, thiết bị khác có thể đã lưu kết quả. Khóa phiên và kiểm
+        # tra lần nữa trước khi thêm câu hỏi mới.
         locked = await self.repository.owned_session_for_update(session_id, actor_id)
         if locked is None:
             raise self._not_found()
@@ -322,6 +326,8 @@ class TutorQuestionService:
         if session is None:
             raise self._not_found()
 
+        # Ghép câu hỏi và câu trả lời đã lưu để tiếp tục từ câu đầu tiên bé chưa trả lời và
+        # chưa bỏ qua.
         questions = await self._tutor_questions(session_id)
         answers = await self.repository.answers([q.Id for q in questions])
         completed_ids = {answer.QuestionId for answer in answers if _completed(answer)}
@@ -469,6 +475,8 @@ class TutorQuestionService:
 
     async def _skip_unanswered(self, question_ids: list[UUID]) -> None:
         # The caller holds the same question locks as submit_answer.
+        # Ghi một dấu bỏ qua cho câu còn mở, để trống điểm và giữ nguyên kết quả các câu đã
+        # trả lời.
         answers = await self.repository.answers(question_ids)
         completed = {a.QuestionId for a in answers if _completed(a)}
         for question_id in question_ids:
@@ -506,6 +514,8 @@ class TutorQuestionService:
             else None
         )
 
+        # Sau khi đã công bố đáp án, mọi lần gửi lại đều nhận kết quả đã chấm. Điều này giữ
+        # nguyên lựa chọn đầu tiên nếu mất phản hồi.
         previous = await self.repository.answers([question.Id])
         if any(_skipped(item) for item in previous):
             await self.repository.release()
@@ -544,6 +554,8 @@ class TutorQuestionService:
         child_id_val = getattr(session, "ChildId", None)
         story_hint = None if is_correct else await self._build_story_hint(question)
 
+        # Lưu câu trả lời và điểm trước khi ghi bằng chứng kỹ năng. Mã câu trả lời vừa lưu
+        # giúp truy lại đúng lần chấm trong lịch sử.
         record = ComprehensionAnswer(
             QuestionId=question_id_val,
             Answer=answer,

@@ -200,6 +200,8 @@ def _sort_attempts_chronologically(attempts_for_word: list[Any]) -> list[Any]:
     )
 
 
+# Kiểm tra cả các chuỗi luyện trước đây để giữ thành tích bé đã đạt. Một từ cần ôn lại vẫn
+# có thể đã nở hoa trong khu vườn.
 def is_word_monotonically_mastered(attempts_for_word: list[Any]) -> bool:
     """Evaluate `is_word_mastered_across_contexts` monotonically across attempt history.
 
@@ -271,6 +273,8 @@ class PhonemeGardenService:
         parent_id: UUID,
         child_id: UUID,
     ) -> PhonemeGardenSummaryResponse:
+        # Xác minh hồ sơ trước khi ghép lịch sử các phiên đọc với bằng chứng luyện âm của
+        # bé.
         child_alias, child_grade = await self._verify_child_ownership(parent_id, child_id)
         sessions = await self._load_child_sessions(child_id)
         all_attempts = await self._load_all_phonics_attempts(
@@ -609,6 +613,8 @@ class PhonemeGardenService:
             spec.key: [] for spec in BED_SPECS
         }
 
+        # Gom theo từ đã chuẩn hóa rồi mới phân loại âm. Số lượt thử của một từ không làm
+        # tăng số từ khác nhau trong luống.
         for norm in sorted(by_word.keys()):
             category_key, _label = classify_vietnamese_phonics_category(norm)
             if category_key == "general" or category_key not in practiced_by_bed:
@@ -669,6 +675,8 @@ class PhonemeGardenService:
         parent_id: UUID,
         sessions: list[Any],
     ) -> tuple[list[BookStampRead], int, datetime | None]:
+        # Chỉ tạo dấu sách từ phiên đã kết thúc và có mã sách. Nhóm các phiên cùng cuốn để
+        # giữ ngày hoàn tất lần đầu và đếm số lần đọc.
         finished_sessions = [
             s
             for s in sessions

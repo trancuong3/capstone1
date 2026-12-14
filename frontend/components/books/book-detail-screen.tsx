@@ -254,6 +254,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       pageRevisionId: selectedPage.current_verified_revision_id,
       isPrivateBook: state.book.visibility_scope === "PARENT_PRIVATE",
     });
+    // Bước này chỉ chuyển lựa chọn sách và khoảng trang. Màn chuẩn bị sẽ kiểm tra lại hồ sơ
+    // trước khi tạo phiên trên máy chủ.
     const params = new URLSearchParams({
       bookId: state.book.id,
       pageId: selectedPage.page_id,

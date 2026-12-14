@@ -102,6 +102,8 @@ class MilestoneStampRead(BaseModel):
     unlocked_at: datetime | None = None
 
 
+# Phần tổng hợp trả riêng tiến độ theo nhóm âm, dấu cho từng đầu sách và dấu theo cột mốc để
+# các số đếm không bị lẫn.
 class PhonemeGardenSummaryResponse(BaseModel):
     """PARENT_PRIVATE summary of a child's 7-Bed Phoneme Garden & Book Stamp Album."""
 

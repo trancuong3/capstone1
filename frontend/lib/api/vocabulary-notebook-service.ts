@@ -144,6 +144,8 @@ export function buildLocalPreviewExplanation(
 
 export function createVocabularyNotebookService(): VocabularyNotebookService {
   return {
+    // Từ cần tra và câu minh họa là hai trường riêng. Chỉ gửi câu khi bên gọi xác định được
+    // phép dùng ngữ cảnh của sách.
     explainWord(childId, input, signal) {
       return requestApi(
         `${basePath}/children/${encodeURIComponent(childId)}/explain`,
@@ -174,6 +176,8 @@ export function createVocabularyNotebookService(): VocabularyNotebookService {
       );
     },
 
+    // Lưu cả lời giải đang hiển thị và tham chiếu sách, trang nếu có để lần mở lại sổ từ
+    // vẫn nhận đúng nghĩa bé vừa học.
     saveWord(childId, input, signal) {
       return requestApi(
         `${basePath}/children/${encodeURIComponent(childId)}/notebook`,

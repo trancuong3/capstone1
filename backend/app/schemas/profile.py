@@ -254,6 +254,8 @@ class DashboardProfileSummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+# Bản tóm tắt mang cả mã bé và trạng thái có thể đọc tiếp. Mã phiên dùng để mở đúng lịch sử
+# ngay từ bảng điều khiển.
 class DashboardLatestSessionSummary(BaseModel):
     """Latest reading session + book title per child for instant FamilyReadingDesk hydration."""
 

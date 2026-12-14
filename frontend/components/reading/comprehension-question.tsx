@@ -619,6 +619,8 @@ export function ComprehensionQuestion({
     (value: ComprehensionQuestionViewModelUI) => Promise<void>
   >(async () => undefined);
 
+  // Ghi dấu bỏ qua cho câu hiện tại hoặc cả phần còn lại trước khi chuyển tiếp. Nếu lưu
+  // lỗi, giữ nguyên câu để bé có thể thử lại.
   const skipQuestions = useCallback(
     async (scope: "current" | "remaining") => {
       const active = activeQuestionRef.current;
@@ -659,6 +661,8 @@ export function ComprehensionQuestion({
     [advanceToNextQuestion, comprehensionService, sessionId, stopAllVoice],
   );
 
+  // Khóa lượt trả lời để thao tác chạm và nhận dạng giọng nói đến cùng lúc không gửi hai
+  // đáp án cho một câu.
   const submitAnswer = useCallback(
     async (answer: string) => {
       const active = activeQuestionRef.current;
@@ -712,6 +716,8 @@ export function ComprehensionQuestion({
       if (signal.aborted || activeQuestionRef.current !== active) return;
 
       // The server can replay the original choice after a lost response.
+      // Nếu phản hồi lần đầu bị mất, máy chủ có thể trả lại đáp án bé đã nộp trước đó. Đánh
+      // dấu lựa chọn theo bản ghi đó.
       const recorded = active.choices.find(
         (choice) => choice.value === graded.submitted_answer,
       );
@@ -1326,6 +1332,8 @@ export function ComprehensionQuestion({
       })
       .catch((error: unknown) => {
         if (!active) return;
+        // Máy chủ đã có đủ câu trả lời hoặc dấu bỏ qua thì tới thẳng báo cáo, kể cả khi bé
+        // vừa tải lại trang.
         if (error instanceof ComprehensionCompletedError) {
           onCompleteRef.current();
         } else {

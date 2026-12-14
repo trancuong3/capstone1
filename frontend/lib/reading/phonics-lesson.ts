@@ -696,6 +696,8 @@ export function buildPhonicsLesson(
     }
   }
 
+  // Tách cấu trúc của tiếng cần tập sau khi đã xác định vị trí trong cụm. Cụm gốc vẫn được
+  // giữ để ghép lại vào cuối bài.
   const focusIdx = pickFocusIndex(syllableSlices, options);
   const focusSlice = syllableSlices[focusIdx];
   const parts = decomposeVietnameseSyllable(focusSlice.normalized)!;
@@ -738,6 +740,8 @@ export function buildPhonicsLesson(
     : null;
   const toneMeta = TONE_INFO[parts.tone];
 
+  // Dựng lần lượt bước ghép vần, ghép âm đầu và đặt thanh phù hợp với tiếng. Cùng danh sách
+  // này điều khiển phần chữ và lời đọc mẫu.
   const steps: PhonicsLessonStep[] = [];
 
   // Step A: Build compound rhyme (2+ chars, e.g. `ôt` -> `"ô, tờ, ốt."`, `ôi` -> `"ô, i, ôi."`)

@@ -244,6 +244,8 @@ class FamilyPedagogyRepository:
         await self.db.delete(note)
         await self.db.commit()
 
+    # Lấy tối đa một nghìn phiên bắt đầu trong 120 ngày gần đây để tính thói quen đọc. Mục
+    # tiêu, từ đã đọc đúng và câu trả lời có truy vấn riêng.
     async def load_passport_facts(self, child_id: UUID) -> dict:
         since = datetime.now(timezone.utc) - timedelta(days=120)
         sessions_res = await self.db.execute(
@@ -301,6 +303,8 @@ class FamilyPedagogyRepository:
         except SQLAlchemyError:
             mastered_words = 0
 
+        # Đếm theo mã câu hỏi có đáp án đúng để các bản ghi lặp của cùng một câu không làm
+        # tăng số dấu thành tích.
         comp_correct = int(
             await self.db.scalar(
                 select(func.count(func.distinct(ComprehensionAnswer.QuestionId)))

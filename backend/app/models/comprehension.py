@@ -4,6 +4,8 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.database.session import Base
 
+# Gắn câu hỏi với phiên và đoạn nguồn của đúng bản trang để phần đọc hiểu trong lịch sử vẫn
+# có ngữ cảnh sau khi sách được sửa.
 class ComprehensionQuestion(Base):
     __tablename__ = "comprehensionquestions"
 
@@ -22,6 +24,8 @@ class ComprehensionQuestion(Base):
     answers = relationship("ComprehensionAnswer", back_populates="question", cascade="all, delete-orphan")
 
 
+# Mỗi câu trả lời trỏ về câu hỏi của phiên. Khi bé bỏ qua, điểm và dấu đúng sai được để
+# trống.
 class ComprehensionAnswer(Base):
     __tablename__ = "comprehensionanswers"
 

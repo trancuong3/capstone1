@@ -667,6 +667,8 @@ async def get_dashboard_summary(
     repository = ProfileRepository(db)
     service = ProfileService(repository)
     try:
+        # Gom phiên gần nhất theo từng bé trong tài khoản để màn chính chọn đúng liên kết
+        # đọc tiếp hoặc xem lại.
         summary = await service.get_dashboard_summary(current_parent_id)
     except ProfileNotFoundError:
         raise HTTPException(

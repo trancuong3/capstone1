@@ -29,6 +29,8 @@ export interface ReadingPlansSectionProps {
   ) => void;
 }
 
+// Hiển thị số ngày đạt yêu cầu trên các ngày đã lên lịch của tuần. Nhiều phiên cùng ngày
+// vẫn chỉ có thể hoàn thành một ngày.
 export function ReadingPlansSection({
   plans,
   page,

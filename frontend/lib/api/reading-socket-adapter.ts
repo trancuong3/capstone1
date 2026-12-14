@@ -25,6 +25,8 @@ export interface ReadingSocketAdapter {
   getSafetySnapshot(state: ReadingUiState): ReadingRealtimeSnapshotUI;
 }
 
+// Bộ điều hợp này mô phỏng trạng thái điều khiển tại máy. Chỉ phản hồi của API kết thúc
+// phiên mới xác nhận lịch sử đã được lưu trực tuyến.
 export function createReadingSocketAdapter(): ReadingSocketAdapter {
   return {
     subscribe(): ReadingSocketUnsubscribe {

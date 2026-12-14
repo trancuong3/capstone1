@@ -30,6 +30,8 @@ export interface ReadingGoalsSectionProps {
   ) => void;
 }
 
+// Dùng giá trị và tỷ lệ máy chủ đã tính theo từng kỳ mục tiêu. Phân trang danh sách ở đây
+// không làm thay đổi số buổi đã ghi nhận.
 export function ReadingGoalsSection({
   goals,
   page,

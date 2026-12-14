@@ -36,6 +36,8 @@ def _apply_no_store(response: Response) -> None:
         response.headers[key] = value
 
 
+# Truy vấn thành tích theo bé của phụ huynh đang đăng nhập. Dịch vụ dựng khu vườn từ các lần
+# đọc và luyện đã lưu.
 @router.get(
     "/children/{child_id}/summary",
     response_model=PhonemeGardenSummaryResponse,

@@ -110,6 +110,8 @@ export function createChildService(): ChildService {
       );
     },
 
+    // Màn chuẩn bị đọc và chi tiết phiên đều dùng mã bé để tra hồ sơ. Nơi gọi phải đối
+    // chiếu phản hồi với lựa chọn hiện tại trước khi hiển thị.
     async get(childId: string, signal?: AbortSignal): Promise<ChildProfileDTO> {
       return requestChildApi(
         `/profiles/children/${encodeURIComponent(childId)}`,

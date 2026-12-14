@@ -22,6 +22,8 @@ export interface ReadingPagePickerModalProps {
   readonly onClose: () => void;
 }
 
+// Phân biệt trang đang xem trước trong bộ chọn với trang đang đọc. Màn đọc chỉ lưu trang
+// đích sau khi bé xác nhận lựa chọn.
 export function ReadingPagePickerModal({
   pages,
   pickerIndex,

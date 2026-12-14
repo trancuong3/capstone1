@@ -143,6 +143,8 @@ export function PhonicsLessonCard({
   const [isPlayingMeaning, setIsPlayingMeaning] = useState(false);
   const [notebookDrawerOpen, setNotebookDrawerOpen] = useState(false);
 
+  // Ưu tiên từ được chọn trên thẻ luyện khi tra nghĩa. Cụm trong bài đánh vần chỉ giúp bé
+  // ghép tiếng vào ngữ cảnh.
   const targetWord = (
     glossaryWord?.trim() ||
     lesson.cleanPhrase ||
@@ -187,6 +189,8 @@ export function PhonicsLessonCard({
     }
 
     const controller = new AbortController();
+    // Tách từ cần giải thích khỏi câu minh họa và gửi kèm lớp của bé. Hủy yêu cầu khi đổi
+    // thẻ để lời giải cũ không xuất hiện ở từ mới.
     void resolvedGlossaryService
       .explainWord(
         effectiveChildId,
@@ -383,6 +387,8 @@ export function PhonicsLessonCard({
     }
   };
 
+  // Chỉ đánh dấu đã lưu sau khi sổ từ của đúng bé nhận được từ, lời giải và nguồn sách nếu
+  // có. Tra nghĩa riêng lẻ chưa ghi vào sổ.
   const handleSaveToNotebook = async () => {
     if (!effectiveChildId || !targetWord || isSavingWord || isWordSaved) return;
     setSaveErrorKey(null);
