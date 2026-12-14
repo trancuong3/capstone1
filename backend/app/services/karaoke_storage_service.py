@@ -92,6 +92,8 @@ class KaraokeStorage:
             signed = result.get("signedURL") or result.get("signedUrl") or result.get("signed_url")
             if not isinstance(signed, str) or not signed:
                 raise ValueError("Missing signed URL")
+            # Kho lưu trữ có thể trả đường dẫn tương đối. Ghép với địa chỉ đã cấu hình rồi đối
+            # chiếu nguồn trước khi đưa liên kết cho trình phát.
             base = (SUPABASE_URL or "").rstrip("/")
             if signed.startswith("/storage/v1/"):
                 signed = base + signed

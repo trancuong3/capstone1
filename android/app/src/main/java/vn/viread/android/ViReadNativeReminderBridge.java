@@ -151,6 +151,8 @@ public final class ViReadNativeReminderBridge implements WebViewCompat.WebMessag
             boolean isMainFrame,
             @NonNull ReplySender replySender) {
         TrustedNavigation nav = navigationProvider.get();
+        // Chỉ nhận lịch từ trang chính đáng tin cậy của ứng dụng, tránh để khung nhúng khác đổi
+        // báo thức của bé.
         if (!isMainFrame || nav == null || sourceOrigin == null || !nav.isTrusted(sourceOrigin)) {
             return;
         }
@@ -225,6 +227,8 @@ public final class ViReadNativeReminderBridge implements WebViewCompat.WebMessag
             @NonNull String userId,
             @Nullable JSONArray rawItems,
             long nowMillis) {
+        // Đồng bộ theo cả danh sách. Hủy báo thức cũ trước
+        // để lịch vừa tắt hoặc bị xóa không tiếp tục reo.
         cancelAllAlarmIntents(context);
         JSONArray sanitizedList = new JSONArray();
         if (rawItems != null) {

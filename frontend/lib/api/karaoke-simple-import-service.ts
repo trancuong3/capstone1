@@ -190,6 +190,8 @@ export function createKaraokeSimpleImportService() {
     ): Promise<SimpleImportResult> {
       const form = new FormData();
       form.set("audio", input.audio);
+      // Mã tạo bài theo suốt quá trình tải tệp và khôi phục lượt nhập. Gửi lại cùng mã nếu
+      // chưa nhận được phản hồi để máy chủ nhận ra bản nháp đã tạo.
       if (input.creation_request_id) {
         form.set(
           "creation_request_id",
@@ -320,6 +322,8 @@ export function createKaraokeSimpleImportService() {
         },
       );
     },
+    // Xuất bản là yêu cầu riêng sau khi đã nghe và xác nhận nội dung. Dùng phiên bản mới
+    // nhất do bước lưu hoặc duyệt trả về.
     simplePublish(
       songId: string,
       input: SimplePublishInput,

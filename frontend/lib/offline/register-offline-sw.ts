@@ -23,6 +23,8 @@ export function canRegisterOfflineServiceWorker(): boolean {
   );
 }
 
+// Chỉ đăng ký một lần để tải tài nguyên ngoại tuyến. Việc lưu và gửi kết quả của từng bé do
+// hàng đợi sự kiện đảm nhiệm.
 export function registerOfflineServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (!canRegisterOfflineServiceWorker()) {
     return Promise.resolve(null);

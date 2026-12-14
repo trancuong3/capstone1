@@ -30,6 +30,8 @@ export default async function RegisterPage({
 }: RegisterPageProps) {
   const { mode, scenario } = resolveAuthRuntime((await searchParams).state);
 
+  // Biểu mẫu đăng ký dùng chung phiên với bộ theo dõi xác thực. Kết quả của lần gửi quyết định
+  // mở hướng dẫn email hay tạo hồ sơ bé.
   return (
     <AuthServiceProvider mode={mode} scenario={scenario}>
       <RegisterScreen scenario={scenario} />

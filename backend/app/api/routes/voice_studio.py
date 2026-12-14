@@ -187,6 +187,8 @@ async def timed_text_to_speech(
     if getattr(speech, "used_fallback_voice", False) and fallback_reason:
         response.headers["X-Voice-Fallback-Reason"] = str(fallback_reason)
 
+    # Ghép bản thu với chỉ số từ và mốc bắt đầu, kết thúc. Giao diện dùng cả tốc độ của bản lưu
+    # để đồng bộ phần tô chữ.
     return TimedSpeechRead(
         audio_base64=base64.b64encode(speech.audio).decode("ascii"),
         content_type=speech.content_type,

@@ -148,6 +148,8 @@ export class KaraokeDraftSaveQueue {
     )
       throw new Error("Bản phản hồi không khớp bản nháp hiện tại.");
   }
+  // Ghi tuần tự từng bản đang chờ, luôn dùng số phiên bản máy chủ vừa xác nhận. Nếu có sửa
+  // tiếp trong khi chờ, vòng lặp sẽ lưu phần mới theo phiên bản kế tiếp.
   private async drain() {
     this.clearTimer();
     this.guard();
@@ -171,6 +173,8 @@ export class KaraokeDraftSaveQueue {
         this.checkIdentity(detail);
         if (detailKey(detail) !== snapshotKey(payload))
           throw new Error("Chưa đối chiếu được nội dung đã lưu.");
+        // Nếu người dùng gõ thêm trong lúc lưu, phản hồi cũ chỉ cập nhật revision. Hàng đợi giữ
+        // bản mới hơn cho vòng ghi kế tiếp.
         const latest = this.view.generation === item.generation;
         if (latest) this.pending = null;
         this.set({
@@ -199,6 +203,8 @@ export class KaraokeDraftSaveQueue {
     ) => Promise<{ value: T; detail?: AdminKaraokeDetail }>,
   ): Promise<T> =>
     this.serial(async () => {
+      // Trước thao tác thay đổi nhạc hoặc xuất bản, chờ lưu xong các chỉnh sửa để hàm gọi
+      // nhận đúng bản nháp mới nhất.
       await this.drain();
       try {
         const result = await action(
@@ -221,6 +227,8 @@ export class KaraokeDraftSaveQueue {
     if (this.queued || this.disposed || !this.active)
       throw new Error("Đợi yêu cầu đang chạy kết thúc trước khi đối chiếu.");
     this.checkIdentity(detail);
+    // Sau khi mất phản hồi, chỉ bỏ phần đang nhập khi nội dung máy chủ khớp hoặc người dùng chủ
+    // động bỏ thay đổi.
     if (
       this.pending &&
       !discardLocal &&

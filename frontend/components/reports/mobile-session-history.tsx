@@ -45,6 +45,8 @@ export function MobileSessionHistory({
   nextPage,
 }: MobileSessionHistoryProps) {
   const t = useTranslations("reports");
+  // Giữ mã bé khi chuyển trang trên điện thoại để các
+  // nút trước và sau luôn truy vấn cùng một lịch sử.
   const childQuery = `childId=${encodeURIComponent(child.id)}`;
 
   return (

@@ -92,6 +92,8 @@ class ProfileRepository:
         ids = list(dict.fromkeys(child_ids))
         if not ids:
             return []
+        # Xếp lượt đọc riêng cho từng bé thuộc phụ huynh. Khi hai phiên bắt đầu cùng lúc,
+        # dùng ID để chọn nhất quán một dòng mới nhất.
         ranked = (
             select(
                 ReadingSession.Id.label("session_id"),
@@ -143,6 +145,8 @@ class ProfileRepository:
             .where(ChildProfile.ParentId == parent_id)
             .subquery()
         )
+        # Nối ngoài để phụ huynh vừa đăng ký vẫn nhận hồ sơ và bé chưa đọc vẫn hiện trong
+        # danh sách. Chỉ mang theo phiên đứng đầu của từng bé.
         stmt = (
             select(Profile, ChildProfile, ReadingSession, Book.Title)
             .outerjoin(ChildProfile, ChildProfile.ParentId == Profile.Id)

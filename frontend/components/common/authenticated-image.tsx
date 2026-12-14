@@ -69,6 +69,8 @@ export function AuthenticatedImage({
       })
       .catch(() => {
         if (!active || controller.signal.aborted) return;
+        // Ảnh riêng có thể lỗi vì phiên đăng nhập vừa đổi. Làm mới thông tin xác thực và thử
+        // lại một lần cho đúng nguồn ảnh này.
         if (retriedSrcRef.current !== src) {
           retriedSrcRef.current = src;
           invalidateBrowserTokenCache();
@@ -80,6 +82,7 @@ export function AuthenticatedImage({
       });
 
     return () => {
+      // Khi đổi ảnh hoặc rời trang, hủy yêu cầu và thu hồi đường dẫn tạm đã tạo trên máy.
       active = false;
       controller.abort(new DOMException("Aborted", "AbortError"));
       if (createdBlob) {

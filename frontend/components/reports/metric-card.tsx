@@ -17,6 +17,8 @@ const DELTA_TONE_CLASSES: Record<MetricCardDelta["tone"], string> = {
   neutral: "bg-canvas text-muted",
 };
 
+// Giữ trạng thái thiếu dữ liệu của từng chỉ số và chỉ hiển thị mức thay đổi khi màn báo cáo
+// có số liệu đối chiếu.
 export function MetricCard({ metric, delta }: MetricCardProps) {
   return (
     <article className="report-metric flex h-full min-w-0 flex-col gap-1 px-3! py-2!">

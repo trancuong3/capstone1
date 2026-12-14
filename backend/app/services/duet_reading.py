@@ -51,6 +51,7 @@ def build_duet_segments_for_page(
     segments: list[ReadingDuetSegmentDTO] = []
 
     # 1. Studio V2 BlocksJson path when valid canonical blocks map to word indices
+    # Ưu tiên chỉ số từ của từng khối đã duyệt để cả hai người cùng nhìn đúng đoạn tới lượt đọc.
     if isinstance(blocks_json, list) and blocks_json:
         kept_blocks = [
             blk
@@ -133,6 +134,8 @@ def build_duet_segments_for_page(
     normalized_kind = (page_kind or "").strip().upper()
     grouped_word_runs: list[tuple[str, list[int]]] = []
 
+    # Khi thiếu khối, chia thơ và truyện tranh theo dòng.
+    # Văn xuôi phía dưới tách theo đoạn và dấu câu.
     if normalized_kind in {"POEM", "COMIC"} and len(line_order) >= 2:
         default_btype = "POEM_BODY" if normalized_kind == "POEM" else "DIALOGUE"
         # For poems > 4 lines, pair 2 lines per turn; otherwise 1 line per turn.

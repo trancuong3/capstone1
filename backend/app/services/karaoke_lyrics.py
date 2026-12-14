@@ -37,6 +37,8 @@ def timing_issues(lyrics: Lyrics, duration_ms: int | None):
         if not line.syllables:
             add("SYLLABLES_REQUIRED", line)
             continue
+        # Ghép các tiếng lại trước khi so chữ. Một câu có mốc hợp lệ vẫn có thể bị thiếu hoặc
+        # lặp tiếng khi sửa phần lời.
         if canonical_lyric_text(" ".join(s.text for s in line.syllables)) != canonical_lyric_text(line.text):
             add("SYLLABLE_TEXT_MISMATCH", line)
         previous_syllable_end = line.start_ms or 0

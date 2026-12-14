@@ -111,6 +111,7 @@ def generate_rule_based(
     every AI provider is disabled, rate limited or offline.
     """
 
+    # Giữ cách xáo trộn ổn định với cùng seed và lấy từ gây nhiễu từ các trang bé vừa đọc.
     rng = _stable_random(seed)
     vocabulary: dict[str, str] = {}
     for page in pages:

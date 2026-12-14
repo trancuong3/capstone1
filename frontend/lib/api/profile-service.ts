@@ -334,6 +334,8 @@ export function createProfileService(): ProfileService {
       return normalizeParentProfile(response);
     },
 
+    // Tóm tắt sau đăng nhập gồm danh sách bé và phiên mới nhất theo từng ID. Với máy chủ cũ
+    // trả 404, ghép dữ liệu hồ sơ và danh sách bé từ các API riêng.
     async getDashboardSummary(
       signal?: AbortSignal,
     ): Promise<DashboardSummaryDTO> {
@@ -497,6 +499,8 @@ export function createProfileService(): ProfileService {
         );
       }
 
+      // Đổi email đăng nhập là thao tác trên Supabase Auth. Liên kết xác nhận đưa phụ huynh
+      // về hồ sơ để kiểm tra thay đổi.
       const { error } = await supabase.auth.updateUser(
         { email: normalizedEmail },
         { emailRedirectTo: getProfileEmailRedirectUrl() },

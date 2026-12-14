@@ -13,6 +13,8 @@ MODEL_SHA256 = {
 }
 
 
+# Băm theo từng khối để kiểm tra đúng phiên bản các tệp mô hình mà không nạp toàn bộ trọng
+# số vào bộ nhớ cùng lúc.
 def verify_model_files(model_path):
     root = Path(model_path).resolve(strict=True)
     for name, expected in MODEL_SHA256.items():

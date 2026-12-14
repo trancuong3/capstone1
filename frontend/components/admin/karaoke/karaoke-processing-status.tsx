@@ -61,6 +61,8 @@ function ProcessingStatusBody({
 }: Props) {
   const t = useTranslations("admin");
   const tCommon = useTranslations("common");
+  // Mỗi tác vụ có lựa chọn xác nhận chi phí riêng. Chỉ
+  // dùng lựa chọn này khi chính sách thử lại yêu cầu.
   const [costAcknowledged, setCostAcknowledged] = useState(false);
   const candidate = job.status === "READY" || job.status === "NEEDS_REVIEW";
   const isProcessingActive =
@@ -86,6 +88,8 @@ function ProcessingStatusBody({
     failed: job.status === "FAILED" || job.status === "CANCELLED",
   });
   const costUnknown = job.retry_policy === "EXPLICIT_COST_ACK";
+  // Có lỗi yêu cầu đổi đầu vào trước. Chỉ hiện nút thử lại khi chính sách của máy chủ cho phép
+  // dùng lại dữ liệu hiện có.
   const retry =
     ["FAILED", "CANCELLED", "STALE"].includes(job.status) &&
     job.retry_policy !== "NEEDS_INPUT_CHANGE";

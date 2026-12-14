@@ -20,5 +20,7 @@ export async function generateMetadata(): Promise<Metadata> {
 
 /** Điểm vào thư viện bài hát quản trị, nằm trong nhóm route yêu cầu role admin. */
 export default function Page() {
+  // Từ danh sách này có thể lọc bài, mở nháp hoặc ẩn bản đã phát hành. Việc xác nhận đổi trạng
+  // thái nằm ở màn hình thư viện.
   return <KaraokeLibraryScreen />;
 }

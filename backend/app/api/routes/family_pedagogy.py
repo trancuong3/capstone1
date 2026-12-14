@@ -84,6 +84,8 @@ async def delete_parent_pin(
     return await _service(db).delete_pin(parent_id, payload.pin)
 
 
+# Hộ chiếu đọc là bản tổng hợp để gia đình xem thành tích. Việc mở hộ chiếu không tạo thêm
+# sự kiện hay phiên đọc.
 @router.get(
     "/children/{child_id}/reading-passport",
     response_model=ReadingPassportRead,

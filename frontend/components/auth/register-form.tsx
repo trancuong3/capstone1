@@ -123,6 +123,8 @@ export function RegisterForm({
     let hasAuthenticated = false;
 
     try {
+      // Chỉ gửi tên, email và mật khẩu. Trường nhập lại dùng để đối chiếu trên biểu mẫu.
+      // Supabase tạo hồ sơ phụ huynh qua trigger khi tạo người dùng.
       const result = await authService.registerParent({
         displayName: values.displayName,
         email: values.email,
@@ -130,6 +132,8 @@ export function RegisterForm({
       });
 
       // Khi bật xác nhận email, hoàn tất đăng ký chưa đồng nghĩa đã có phiên đăng nhập.
+      // Chưa có phiên thì dừng ở bước hướng dẫn kiểm tra hộp thư. Chỉ giữ tên và email để điền
+      // lại, không chuyển mật khẩu sang màn tiếp theo.
       if (result.status === "email-confirmation-required") {
         onEmailConfirmationRequired({
           displayName: values.displayName,
@@ -138,6 +142,8 @@ export function RegisterForm({
         return;
       }
 
+      // Nhánh có phiên đi thẳng tới bước tạo hồ sơ bé. Nhánh chờ email ở trên quay về
+      // LoginForm qua đường dẫn xác nhận.
       hasAuthenticated = true;
       const role = await authService.getCurrentRole();
       if (role !== "parent") {
@@ -147,6 +153,8 @@ export function RegisterForm({
       router.replace("/children/new?from=register");
       router.refresh();
     } catch (error) {
+      // Lỗi sau khi được cấp phiên khác lỗi nhập liệu. Cần đóng phiên vừa cấp nếu tài khoản
+      // không qua bước xác nhận vai trò phụ huynh.
       if (hasAuthenticated) {
         try {
           await authService.signOut();

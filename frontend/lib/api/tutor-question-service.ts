@@ -91,6 +91,8 @@ export function createComprehensionService(): ComprehensionService {
         await delayWithSignal(1_200, signal);
         return generate();
       });
+      // Chỉ dùng bộ câu hỏi nếu máy chủ xác nhận đúng mã phiên vừa đọc. Hai yêu cầu mở báo
+      // cáo có thể hoàn thành khác thứ tự.
       if (result.session_id.toLowerCase() !== sessionId.toLowerCase()) {
         throw new Error("Review response does not match the reading session.");
       }
@@ -109,6 +111,8 @@ export function createComprehensionService(): ComprehensionService {
         undefined,
         { bypassCache: true },
       );
+      // Phân biệt bộ câu hỏi đã làm xong với trường hợp chưa có câu hỏi nào. Màn đọc chỉ tự
+      // chuyển sang báo cáo trong trường hợp đầu.
       if (next.completed && next.total > 0 && next.question === null) {
         throw new ComprehensionCompletedError();
       }
@@ -145,6 +149,8 @@ export function createComprehensionService(): ComprehensionService {
       });
     },
 
+    // Gửi lựa chọn cùng cả mã phiên và mã câu hỏi, sau đó dùng câu trả lời máy chủ đã ghi
+    // để khôi phục khi mất phản hồi.
     async submitAnswer(
       sessionId: string,
       questionId: string,

@@ -29,6 +29,8 @@ export default async function Page({
 }) {
   const query = await searchParams;
   const { mode, scenario } = resolveAdminAuthRuntime(query.state);
+  // Giữ đích được yêu cầu cho tới khi xác minh xong quyền quản trị. Màn đăng nhập sẽ kiểm tra
+  // lại đích trước khi điều hướng.
   const nextPath = Array.isArray(query.next) ? query.next[0] : query.next;
 
   return (

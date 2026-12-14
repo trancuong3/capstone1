@@ -942,6 +942,8 @@ export async function awaitSttReadyBeforeListening(
   maxWaitMs = 1_500,
 ): Promise<boolean> {
   if (typeof window === "undefined") return true;
+  // Trên Android có cầu nối giọng nói, hỏi khả năng của thiết bị rồi kết thúc bước chờ, không
+  // chặn mic để nạp thêm mô hình trình duyệt.
   if (isAndroidNativeSpeechAvailable()) {
     await getAndroidSpeechCapabilities().catch(() => null);
     return true;
@@ -992,6 +994,8 @@ export async function awaitSttReadyBeforeListening(
     1_500,
     Math.max(0, maxWaitMs - (Date.now() - startedAt)),
   );
+  // Thời gian đợi đã bao gồm bước kiểm tra dịch vụ. Nếu đã hết giờ, trả trạng thái hiện tại để
+  // màn đọc có thể xử lý tiếp.
   if (remainingWaitMs <= 0) return wasmClient.isReady();
   return new Promise<boolean>((resolve) => {
     let settled = false;
@@ -1116,6 +1120,8 @@ export async function tryTranscribeWithWarmWasm(
   } = {},
 ): Promise<{ readonly handled: boolean; readonly text: string }> {
   options.signal?.throwIfAborted();
+  // Phân biệt thiết bị không nhận xử lý với trường hợp đã xử lý nhưng không nghe rõ. Bên gọi
+  // dựa vào handled để quyết định đường nhận dạng tiếp theo.
   if (
     options.deviceOnly
       ? !detectBrowserWasmSttSupport().supported ||

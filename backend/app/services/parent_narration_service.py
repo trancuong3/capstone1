@@ -281,6 +281,8 @@ def align_words_with_acoustic_or_syllable_fallback(
     speech_end_ms = safe_duration
     source: AlignmentSource = "syllable_duration"
 
+    # Ưu tiên khoảng có tiếng trong bản thu để ước lượng mốc tô từ. Nếu không đủ tín hiệu, vẫn
+    # chia thời lượng theo độ dài âm tiết.
     if rms_frames_20ms and len(rms_frames_20ms) >= 6:
         peak = max(rms_frames_20ms)
         if peak >= 0.004:
@@ -678,6 +680,8 @@ class ParentNarrationService:
         duration_ms: int | None = None,
     ) -> NarrationUploadResponse:
         fmt = validate_audio_payload(audio_bytes, max_bytes=MAX_NARRATION_BYTES)
+        # Kiểm tra trang sách riêng của phụ huynh trước khi ghép giọng kể với phần chữ và tạo
+        # mốc cho từng từ.
         _book, page = await self._require_owned_private_book_page(parent_id, book_id, page_id)
 
         canonical_text = (page_text or "").strip()
@@ -746,10 +750,13 @@ class ParentNarrationService:
             await self._db.commit()
         except Exception:
             await self._db.rollback()
+            # Nếu ghi dữ liệu thất bại, dọn tệp vừa tải lên khi nó khác tệp cũ để vẫn có thể
+            # phát lại bản trước.
             if new_storage_path != old_storage_path:
                 await _delete_private_audio_bytes(new_storage_path)
             raise
 
+        # Chỉ dọn bản thu cũ sau khi bản ghi mới đã lưu thành công.
         if old_storage_path and old_storage_path != new_storage_path:
             await _delete_private_audio_bytes(old_storage_path)
 

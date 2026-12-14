@@ -69,6 +69,8 @@ class TutorAnswerRequest(BaseModel):
         return value
 
 
+# Chỉ phản hồi sau khi nộp mới có thể kèm đáp án đúng. Mã câu trả lời giúp giao diện nhận
+# lại kết quả đã lưu nếu phải gửi lại.
 class TutorAnswerResultRead(BaseModel):
     answer_id: UUID
     question_id: UUID

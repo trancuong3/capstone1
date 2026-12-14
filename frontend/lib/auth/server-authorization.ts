@@ -44,6 +44,8 @@ export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
     requestHeaders.get(VIREAD_SSR_AUTH_HEADER),
     cookieHash,
   );
+  // Chỉ dùng ngay danh tính khi có cả vai trò đã xác minh. Nếu proxy chỉ chuyển ID, vẫn
+  // phải đọc profiles để biết tài khoản còn quyền truy cập hay không.
   if (verifiedHeader?.role) {
     return {
       id: verifiedHeader.userId,
@@ -68,6 +70,8 @@ export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
   }
 
   // Thiếu bàn giao quyền của request này thì phải đọc lại hồ sơ từ database.
+  // Nếu lần chuyển tiếp chỉ xác nhận được danh tính, đọc lại hồ sơ đang hoạt động trước khi cho
+  // layout dựng nội dung.
   const client = supabase ?? (await createServerSupabaseClient());
   const { data: profile, error: profileError } = await client
     .from("profiles")

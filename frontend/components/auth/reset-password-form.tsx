@@ -75,6 +75,8 @@ export function ResetPasswordForm({
       await authService.resetPassword({ newPassword: values.newPassword });
       onSuccess();
     } catch (error) {
+      // Phân biệt liên kết sai với liên kết hết hạn để chuyển sang hướng dẫn xin lại. Lỗi khác
+      // vẫn cho phép sửa trên biểu mẫu.
       if (error instanceof AuthServiceError) {
         if (error.reason === "invalid-recovery-context") {
           onRecoveryFailure("invalid-token");

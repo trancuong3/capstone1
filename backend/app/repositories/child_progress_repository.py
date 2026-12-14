@@ -51,6 +51,8 @@ class ChildProgressRepository:
             )
         )
 
+    # Lấy dữ liệu từ đầu kỳ trước để dịch vụ so sánh hai khoảng ngày liền nhau bằng cùng một
+    # tập phiên của bé.
     async def sessions(self, child_id: UUID, since: datetime) -> list[SessionRow]:
         result = await self.db.execute(
             select(
@@ -85,6 +87,8 @@ class ChildProgressRepository:
         )
         return [ReportRow(*row) for row in result.all()]
 
+    # Xác định bé qua phiên gốc khi lấy sự kiện luyện lại. Các sự kiện phải ghép với bản
+    # chấm của đúng trang trước khi tính tự sửa.
     async def word_retries(self, child_id: UUID, since: datetime) -> list[RetryEventRow]:
         result = await self.db.execute(
             select(
@@ -101,6 +105,8 @@ class ChildProgressRepository:
             .where(
                 ReadingSession.ChildId == child_id,
                 ReadingSession.StartedAt >= since,
+                # Cần cả lần nghe mẫu để phân biệt bé tự sửa với đọc đúng sau trợ giúp trong
+                # cùng một phiên.
                 ReadingEvent.Type.in_(("WORD_RETRY", "READ_EXAMPLE")),
             )
             .order_by(ReadingEvent.CreatedAt.desc(), ReadingEvent.Id.desc())
@@ -124,6 +130,8 @@ class ChildProgressRepository:
         )
         return [AnswerRow(*row) for row in result.all()]
 
+    # Chỉ bổ sung lượt luyện từ đã hoàn tất. Hệ thống cũ chưa có bảng này vẫn tính được các
+    # chỉ số từ phiên đọc.
     async def practice_attempts(
         self, child_id: UUID, since: datetime
     ) -> list[PracticeAttemptEvidenceRow]:
@@ -164,6 +172,8 @@ class ChildProgressRepository:
                     )
                     for row in result.all()
                 ]
+        # Lịch sử luyện riêng chỉ bổ trợ cho phân tích âm. Nếu nguồn này lỗi vẫn giữ phần bằng
+        # chứng từ các trang đã đọc.
         except SQLAlchemyError:
             return []
 

@@ -59,6 +59,8 @@ export function createSupabaseAdminAuthService(
           throw new AdminAuthError("safe-error");
         }
       })().catch((error) => {
+        // Cho phép lần đăng nhập sau khởi tạo lại khi lần trước lỗi. Chỉ bỏ tham chiếu nếu nó
+        // vẫn thuộc đúng lần khởi tạo vừa thất bại.
         if (initialization === attempt) {
           initialization = null;
         }
@@ -101,6 +103,8 @@ export function createSupabaseAdminAuthService(
       let hasProfileError = false;
 
       try {
+        // Tra cứu theo ID người vừa đăng nhập. Tài khoản phụ huynh có thông tin đăng nhập
+        // hợp lệ vẫn bị từ chối ở khu vực quản trị.
         const { data, error } = await supabase
           .from("profiles")
           .select("role, displayname, active")

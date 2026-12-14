@@ -672,6 +672,8 @@ export function SessionReadingReports({
       setPageCache(new Map());
       setDeleteError(null);
       try {
+        // Đối chiếu lượt tải sau khi nhận báo cáo để kết
+        // quả của phiên cũ không thay danh sách đang mở.
         const result = await getSessionReports(sessionId);
         if (!active || loadGenerationRef.current !== generation) return;
         if (result.reports.length === 0) {
@@ -717,6 +719,8 @@ export function SessionReadingReports({
   // for this session, avoiding eager N-page Promise.all bursts.
   useEffect(() => {
     if (!activeGroup) return;
+    // Chỉ tải bản nội dung của trang đang xem. Nhớ cặp trang và phiên bản đã yêu cầu để
+    // không gọi lại khi đổi qua lại giữa các lần đọc.
     const key = activeGroup.key;
     if (requestedPageKeysRef.current.has(key)) return;
     requestedPageKeysRef.current.add(key);
@@ -736,6 +740,10 @@ export function SessionReadingReports({
     )
       .then((page) => {
         if (loadGenerationRef.current !== generation) return;
+        // Kiểm tra lại hai mã trước khi lưu nội dung trang vào bộ
+        // nhớ của phiên. Báo cáo cần khớp phiên bản tại thời điểm
+        // bé đọc. So sánh cả mã trang và mã bản sửa để đoạn tô
+        // màu không bị lệch khi sách được cập nhật sau buổi đọc.
         const revisionMatches =
           page.page_id === activeGroup.pageId &&
           page.page_revision_id === activeGroup.pageRevisionId;
@@ -765,6 +773,10 @@ export function SessionReadingReports({
     setDeletingId(targetId);
     setDeleteError(null);
     try {
+      // Chỉ loại bản so sánh khỏi giao diện sau khi máy chủ cho
+      // phép xóa. Khi không còn báo cáo nào, chuyển sang trạng
+      // thái trống. Chờ máy chủ chấp nhận xóa rồi mới bỏ bản so
+      // sánh khỏi nhóm. Bản chốt lần đầu được bảo vệ ở API.
       await deleteReadingReport(targetId);
       setState((current) => {
         if (current.status !== "ready") return current;

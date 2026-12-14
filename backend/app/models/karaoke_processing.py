@@ -54,6 +54,8 @@ class KaraokeProcessingJob(Base):
     base_audio_sha256 = Column(String(64), nullable=False)
     base_reference_sha256 = Column(String(64))
     input_lyrics = Column(JSONB, nullable=False)
+    # So sánh riêng nội dung và cả bộ mốc. Sửa một mốc dù giữ nguyên chữ cũng có thể làm kết quả
+    # chờ áp dụng hết hiệu lực.
     lyrics_text_sha256 = Column(String(64), nullable=False)
     lyrics_snapshot_sha256 = Column(String(64), nullable=False)
     input_audio_path = Column(Text, nullable=False)
@@ -68,6 +70,8 @@ class KaraokeProcessingJob(Base):
     stage = Column(String(32), nullable=False, default="QUEUED", server_default="QUEUED")
     attempt_count = Column(Integer, nullable=False, default=0, server_default="0")
     next_attempt_at = Column(DateTime(timezone=True))
+    # Worker chỉ được chốt kết quả với mã nhận việc còn hiệu lực. Tiến trình cũ chạy xong muộn
+    # phải nhường lượt đã được giao lại.
     lease_token = Column(UUID(as_uuid=True))
     lease_expires_at = Column(DateTime(timezone=True))
     heartbeat_at = Column(DateTime(timezone=True))

@@ -99,6 +99,8 @@ function adaptFramingPreservingQuotedText(
   if (!text.includes("“") && !text.includes('"')) {
     return adaptTextToTeacherPersona(text, gender);
   }
+  // Chỉ thay cách xưng hô ở lời dẫn của giáo viên. Giữ nguyên phần trích nguyên văn để bé nghe
+  // đúng chữ trong sách.
   return text
     .split(QUOTED_BOOK_SEGMENT_RE)
     .map((segment) => {

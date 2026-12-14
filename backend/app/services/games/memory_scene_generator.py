@@ -1110,6 +1110,8 @@ def generate_scene_spec(
     seed = max(0, int(scene_seed))
     normalized_focus = _normalize_focus_words(focus_words)
 
+    # Cùng chủ đề, lớp, độ khó, bộ từ và giá trị khởi tạo sẽ tạo lại cùng cảnh để có thể đối
+    # chiếu câu trả lời.
     seed_material = f"v4|{theme_key}|{grade}|{difficulty}|{seed}|{'|'.join(normalized_focus)}"
     seed_bytes = hashlib.sha256(seed_material.encode("utf-8")).digest()
     rng = random.Random(int.from_bytes(seed_bytes[:8], "big"))

@@ -48,6 +48,11 @@ const service = {
   evaluatePracticeWord: evaluate,
   getPracticeHistory: async () => ({ storage_ready: true, items: [] }),
 };
+vi.mock("@/lib/api/vocabulary-notebook-service", () => ({
+  createVocabularyNotebookService: () => ({
+    explainWord: () => new Promise<never>(() => {}),
+  }),
+}));
 vi.mock("@/hooks/use-report-services", () => ({
   useReportServices: () => ({ difficultWordService: service }),
 }));
@@ -186,9 +191,11 @@ describe("hands-free word coaching", () => {
           ),
         );
       await start(undefined, target, selectWord, [target, next]);
-      expect(screen.queryByText("một bông hoa", { exact: true })).toBeNull();
+      expect(screen.queryByTestId("practice-phrase-prompt")).toBeNull();
       await say("mốt");
-      expect(screen.getByText("một bông hoa", { exact: true })).toBeVisible();
+      const prompt = screen.getByTestId("practice-phrase-prompt");
+      expect(prompt).toBeVisible();
+      expect(prompt).toHaveTextContent(/^một bông hoa$/);
       await say(status === "CORRECT" ? "một bông hoa" : "mốt bông hoa");
       if (status !== "CORRECT") {
         expect(screen.getByText(/Từ này chưa luyện xong/)).toBeVisible();
@@ -201,6 +208,18 @@ describe("hands-free word coaching", () => {
       expect(evaluate).toHaveBeenCalledTimes(2);
     },
   );
+
+  it("ngắt mic khi mở nghĩa và không chấm giọng đọc ví dụ thành bài của bé", async () => {
+    await start();
+    expect(recorder.start).toHaveBeenCalledTimes(1);
+    recorder.cancel.mockClear();
+    fireEvent.click(screen.getByTestId("phonics-tab-meaning"));
+    expect(recorder.cancel).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Dừng ghi âm" })).toBeNull();
+    await tick(15_000);
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(recorder.start).toHaveBeenCalledTimes(1);
+  });
 
   it("models only the target after a final help request and pauses on the next request", async () => {
     await start();

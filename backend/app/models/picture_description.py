@@ -110,6 +110,8 @@ class PictureDescriptionAttempt(Base):
             "stars BETWEEN 0 AND 3",
             name="ck_picturedescriptionattempts_stars",
         ),
+        # Mỗi lần mô tả mới có số thứ tự riêng trong phiên. Điểm tốt nhất nằm trên phiên, còn
+        # điểm từng lần nằm ở bảng này.
         UniqueConstraint(
             "sessionid",
             "attemptnumber",

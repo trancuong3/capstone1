@@ -40,6 +40,8 @@ function firstValue(value: string | string[] | undefined): string | undefined {
 /** Chuyển lựa chọn URL sang thư viện karaoke; quyền parent đã được layout cha kiểm tra. */
 export default async function Page(props: KaraokePageProps) {
   const query = await props?.searchParams;
+  // Liên kết từ khu vui chơi có thể mở ngay phần đọc vè. Việc tự phát còn phụ thuộc tùy chọn
+  // của gia đình trong thư viện.
   const initialMode =
     firstValue(query?.mode) === "magic-chant" ? "magic-chant" : undefined;
   const autoPlay = firstValue(query?.autoplay) === "1";

@@ -16,6 +16,8 @@ import {
 const DEFAULT_SERVER_PERSONA: TeacherPersona = getTeacherPersona("female");
 
 function subscribeTeacherPersona(listener: () => void): () => void {
+  // Giọng xưng hô có thể đổi theo thiết lập chung hoặc theo phiên đang đọc. Theo dõi cả hai để
+  // lời dẫn đổi cùng giọng phát.
   const unsubPolicy = subscribeVoicePolicy(listener);
   const unsubLock = subscribeVoiceLock(listener);
   const unsubSpeech = subscribeSpeechPreferences(listener);

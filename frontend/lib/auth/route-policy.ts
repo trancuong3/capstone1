@@ -118,6 +118,8 @@ export function getProtectedRouteRedirect(
   return role === area ? null : getRoleHome(role);
 }
 
+// Trước khi biết vai trò, chỉ giữ đường dẫn nội bộ thuộc vùng được bảo vệ. Sau đăng nhập,
+// sanitizeNextPath kiểm tra thêm vùng đó có khớp với vai trò hay không.
 export function isSafeRelativeNextCandidate(
   raw: string | null | undefined,
 ): string | null {
@@ -135,6 +137,8 @@ export function sanitizeNextPath(
   const parsed = parseSafeRelativeUrl(raw);
   if (!parsed) return getRoleHome(role);
 
+  // Kể cả một đường dẫn nội bộ cũng có thể thuộc khu vực của vai trò khác. Chỉ khôi phục trang
+  // và bộ lọc khi đúng khu vực.
   const area = getProtectedRouteArea(parsed.pathname);
   if (area !== role) {
     return getRoleHome(role);

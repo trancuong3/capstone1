@@ -48,6 +48,8 @@ def encode(samples, sample_rate, output):
     return verify_encoded_clock(samples.mean(axis=1), decoded.mean(axis=1), sample_rate)
 
 
+# Tách giọng để căn lời và cộng các kênh còn lại làm nhạc nền. Hai bản được mã hóa và kiểm
+# tra thời gian riêng trước khi trả cho tác vụ karaoke.
 def separate(source, workspace, model_path):
     import torch
     from demucs.apply import apply_model

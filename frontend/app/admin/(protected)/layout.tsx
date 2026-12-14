@@ -15,6 +15,8 @@ export default async function ProtectedAdminLayout({
 }) {
   const identity = await requireAppRole("admin");
 
+  // Chỉ sau khi xác minh quyền mới đăng ký nhận tiến độ
+  // công việc theo đúng tài khoản quản trị vừa xác định.
   return (
     <AiTaskCenterProvider
       actorId={identity.id}

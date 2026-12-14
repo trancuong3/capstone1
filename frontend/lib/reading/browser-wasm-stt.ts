@@ -762,6 +762,8 @@ export class BrowserWasmSttClient {
       ? this.subscribeProgress(options.onProgress)
       : null;
     try {
+      // Dùng chung một lần nạp bộ nhận dạng cho các yêu cầu đến sát nhau. Nếu khởi tạo lỗi, lần
+      // sau có thể thử lại.
       if (!this.readyPromise) {
         this.ready = false;
         // Keep shared init independent of individual caller aborts so a TTS pause
@@ -853,6 +855,7 @@ export class BrowserWasmSttClient {
     if (options.signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
     }
+    // Đưa âm thanh về mẫu 16 kHz rồi kiểm tra tín hiệu hủy lần nữa trước khi nhận dạng bản thu.
     const samples16k = await decodeAudioBlobTo16kFloat32(audio);
     if (options.signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");

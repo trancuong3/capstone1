@@ -40,6 +40,8 @@ class ComprehensionAnswerResponse(ComprehensionAnswerBase):
     CreatedAt: datetime
     model_config = ConfigDict(from_attributes=True)
 
+# Khi tải câu hỏi qua giao diện cũ, loại các đáp án lưu trong máy chủ để bé chỉ xem kết quả
+# sau khi làm bài.
 class ComprehensionQuestionPublic(BaseModel):
     """Safe legacy read response: never expose stored grading answers.
 

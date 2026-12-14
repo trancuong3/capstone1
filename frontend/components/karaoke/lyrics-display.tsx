@@ -16,6 +16,8 @@ export function LyricsDisplay({
   ended?: boolean;
 }) {
   const t = useTranslations("entertainment");
+  // Khoảng nghỉ giữa hai câu có thể không có câu đang hát. Vẫn tìm câu kế tiếp theo vị trí nhạc
+  // để bé nhìn trước lời.
   const active = activeLyricIndex(lines, currentMs);
   const next = lines.find((l) => l.start_ms !== null && l.start_ms > currentMs);
   return (

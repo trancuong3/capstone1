@@ -17,6 +17,8 @@ class ReadingComparisonRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    # Khóa phiên trước khi kiểm tra và ghi báo cáo để hai yêu cầu chốt cùng trang không cùng
+    # tạo kết quả đầu tiên.
     async def lock_session(
         self, session_id: UUID, *, actor_id: UUID | None = None
     ) -> ReadingSession | None:
@@ -30,6 +32,8 @@ class ReadingComparisonRepository:
             .with_for_update(of=ReadingSession).execution_options(populate_existing=True)
         )
 
+    # Tìm lần chốt đầu tiên cho đúng cặp trang và phiên bản. Các lần so sánh tạm thời cũ
+    # không được dùng để tính điểm lần đầu.
     async def finalized_for_page(
         self, session_id: UUID, page_id: UUID, revision_id: UUID,
     ) -> ReadingComparisonReport | None:
@@ -43,6 +47,8 @@ class ReadingComparisonRepository:
                 return row
         return None
 
+    # Đối chiếu cả nội dung nhận dạng và phiên bản trang khi máy khách gửi lại yêu cầu so
+    # sánh chưa chốt.
     async def find_exact(
         self,
         session_id: UUID,

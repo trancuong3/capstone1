@@ -387,6 +387,8 @@ class FamilyPedagogyService:
         now_vn = self._now().astimezone(VIETNAM_TZ)
         today_vn = now_vn.date()
 
+        # Tính chuỗi ngày theo giờ Việt Nam từ các phiên đã hoàn tất. Đọc cùng một cuốn
+        # nhiều lần tăng số buổi nhưng chỉ thêm một đầu sách.
         raw_sessions = facts["sessions"]
         finished_sessions = [row for row in raw_sessions if row[2] in FINISHED_STATES]
         session_dates = [local_date(row[3]) for row in finished_sessions if row[3] is not None]
@@ -408,6 +410,8 @@ class FamilyPedagogyService:
                 self.EndedAt = row[4]
 
         light_sessions = [_LightSession(r) for r in finished_sessions]
+        # Xét từng mục tiêu theo chu kỳ riêng, rồi lấy chuỗi tốt nhất để xét dấu thành tích
+        # trong hộ chiếu.
         for goal in facts["goals"]:
             try:
                 cycles = goal_cycles(goal, now_vn, count=14)

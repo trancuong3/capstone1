@@ -31,6 +31,8 @@ export function SessionEventList({ events }: SessionEventListProps) {
     );
   }
 
+  // Tách lượt luyện lại khỏi các sự kiện đọc khác để phụ huynh theo dõi số lần thử, từ gốc
+  // và lời máy nghe được.
   const retryEvents = events.filter((event) => event.type === "WORD_RETRY");
   const readingEvents = events.filter((event) => event.type !== "WORD_RETRY");
 

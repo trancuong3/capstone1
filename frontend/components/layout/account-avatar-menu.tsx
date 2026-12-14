@@ -426,6 +426,8 @@ export function AccountAvatarMenu({
                   className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-start text-sm font-semibold text-danger transition-colors outline-none hover:bg-danger-surface focus-visible:ring-2 focus-visible:ring-danger focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]"
                   disabled={isSigningOut}
                   onClick={() => {
+                    // Đóng menu trước khi chuyển yêu cầu cho màn hình quản lý phiên. Màn
+                    // hình đó chịu trách nhiệm kết thúc đăng nhập và xử lý lỗi.
                     close();
                     onSignOut();
                   }}

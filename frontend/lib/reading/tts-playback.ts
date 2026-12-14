@@ -2192,6 +2192,8 @@ export class TtsPlayback {
       nextVoiceKey !== this.lastPreferencesVoiceKey;
     this.lastPreferencesVoiceKey = nextVoiceKey;
     this.timedCooldownUntil = 0;
+    // Khi đổi giọng, bỏ lựa chọn nguồn phát cũ cho lượt kế tiếp. Câu đã bắt đầu vẫn giữ giọng
+    // tại thời điểm phát.
     if (voiceOrPolicyChanged) {
       this.sessionDeviceTransport.clear();
       if (this.current?.deviceTeacherTransport && !this.current.started) {
@@ -2206,6 +2208,8 @@ export class TtsPlayback {
 
   stop = (): void => {
     if (activeGuidancePlayback?.owner === this) activeGuidancePlayback = null;
+    // Tách lượt hiện tại trước khi hủy tải và ngừng tô chữ. Phản hồi cũ không được tiếp tục
+    // phát sau khi bé chuyển từ.
     const operation = this.current;
     this.current = null;
     if (operation) clearTimeout(operation.startTimer);
@@ -2262,6 +2266,8 @@ export class TtsPlayback {
   }
 
   private ensure(operation: Operation): void {
+    // Sau mỗi lần chờ, kiểm tra cả tín hiệu hủy lẫn danh tính lượt phát để không cập nhật nhầm
+    // thẻ đánh vần mới.
     operation.controller.signal.throwIfAborted();
     if (this.current !== operation) throw stopped();
   }
@@ -4394,6 +4400,8 @@ export class TtsPlayback {
     this.run(
       async (operation) => {
         if (!lesson.steps.length) throw unavailable();
+        // Khoảng nghỉ thuộc bước vừa phát. Bước cuối kết thúc ngay để giao diện có thể chuyển
+        // sang nghe bé hoặc mở lời giải.
         const waitAfterStep = async (step: PhonicsLessonStep) => {
           if (step === lesson.steps.at(-1)) return;
           const gap = clampPhonicsStepPauseMs(step.pauseAfterMs);
@@ -4452,6 +4460,8 @@ export class TtsPlayback {
               operation.voice.speed,
               lesson.steps,
             );
+            // Tách phần đánh vần của chính từ khỏi cụm ví dụ cuối. Hai bài cùng từ có thể dùng
+            // lại âm vần mà vẫn phát đúng ngữ cảnh riêng.
             const coreWasmSteps = lesson.steps.filter(
               (s) => s.kind !== "context_phrase",
             );
@@ -4589,6 +4599,8 @@ export class TtsPlayback {
 
             // Fast path 2: Streaming step-by-step WASM synthesis (with <20ms lead-phoneme
             // micro-split on cold Step 0 so the first phoneme speaks immediately!)
+            // Nếu bộ đọc tại chỗ trả âm thanh từng bước, có thể phát bước đầu trong khi các
+            // bước sau đang được tạo. Hủy bài cũng hủy luồng này.
             if (typeof streamClient.synthesizePhonicsStream === "function") {
               let anyAudioPlayed = false;
               const streamController = new AbortController();
@@ -4967,6 +4979,8 @@ export class TtsPlayback {
               typeof wasmClient.synthesizePhonics === "function"
             ) {
               try {
+                // Với bài đặt chế độ tạm thời, bỏ qua bộ đệm bản âm thanh ghép ở đây để không
+                // đọc lại nội dung từ lần lưu trước.
                 let cachedWasmPhonics = isEphemeral
                   ? null
                   : (this.wasmPhonicsCache.get(wasmPhonicsKey) ?? null);
@@ -5219,6 +5233,8 @@ export class TtsPlayback {
         }
 
         // Preferred path: single combined step-timed WAV from `/voice/text-to-speech/phonics`
+        // Ở đường máy chủ, yêu cầu bản đọc có mốc cho từng bước. Phần cụm ngữ cảnh cuối được
+        // tách khỏi phần đánh vần dùng chung.
         if (this.speech.synthesizePhonics) {
           const coreSteps = lesson.steps.filter(
             (s) => s.kind !== "context_phrase",
@@ -5563,6 +5579,8 @@ export class TtsPlayback {
             phonics: SynthesizedPhonicsSpeech,
             currentTime: number,
           ) => {
+            // Đối chiếu thời gian phát thực với các mốc rồi báo khi đổi bước. Vẫn giữ cùng chỉ
+            // số thì không tô lại thẻ mỗi khung hình.
             const idx = findActivePhonicsStepIndex(
               phonics.stepTimings,
               currentTime,
@@ -6323,6 +6341,8 @@ export class TtsPlayback {
             nextTimedPrefetch = null;
             this.ensure(operation);
             synthesizedTimedOk = true;
+            // Giữ âm thanh và mốc theo từng đoạn của trang để khi bé chọn một từ có thể phát
+            // lại đúng phần đã nghe.
             if (timed.words?.length) {
               this.recordPageSampleSegment(
                 operation,
@@ -6503,6 +6523,8 @@ export class TtsPlayback {
               });
               return;
             }
+            // Chỉ khởi động lại toàn bài theo đường dự phòng này khi chưa phát xong đoạn nào,
+            // tránh lặp phần bé vừa nghe.
             if (!completedChunks && fallback && !isDeadLocalWorkerNoCloud) {
               this.timedCooldownUntil = Date.now() + 15_000;
               await fallback();

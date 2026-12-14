@@ -65,6 +65,7 @@ export interface SentenceShooterShotDTO {
   readonly round_completed: boolean;
   readonly session_completed: boolean;
   readonly next_expected_position: number;
+  // Sao vừa nhận thuộc vòng này, còn total_stars và score là số cộng dồn của cả phiên.
   readonly stars_awarded: number;
   readonly score?: number;
   readonly completed_sentence: string | null;

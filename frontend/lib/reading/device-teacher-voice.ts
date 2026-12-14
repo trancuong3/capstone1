@@ -26,6 +26,8 @@ export function requiresDeviceTeacherVoice(): boolean {
 
 /** Use the same Vietnamese model across routes, including Android WebView. */
 export function getDeviceTeacherTransport(): SessionDeviceTtsTransport | null {
+  // Khi cần phát giọng trên thiết bị, thử khả năng tổng hợp trong trình duyệt trước rồi mới xét
+  // cầu nối Android.
   if (detectBrowserWasmTtsSupport().supported) return "wasm_tts";
   return isAndroidNativeSpeechAvailable() ? "android_native" : null;
 }

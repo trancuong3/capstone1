@@ -110,6 +110,7 @@ async def create_picture_session(
     upload_bytes: bytes | None = None
     if resolved_image is not None:
         try:
+            # Đọc dư một byte để phát hiện ảnh vượt giới hạn trước khi tạo phiên mô tả.
             upload_bytes = await resolved_image.read(MAX_UPLOAD_BYTES + 1)
         finally:
             await resolved_image.close()
@@ -156,4 +157,6 @@ async def evaluate_picture_description(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    # Khi bé thử lại, giữ cùng mã phiên để so với câu
+    # trước và cập nhật thành tích tốt nhất của bức tranh.
     return await _service(db).evaluate_attempt(actor_id, session_id, payload)

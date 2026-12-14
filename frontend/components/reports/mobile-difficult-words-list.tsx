@@ -55,6 +55,8 @@ const QUICK_FILTERS = [
   { value: "COMPLETED", key: "screen.quickCompleted" },
 ] as const;
 
+// Dùng cùng danh sách đã lọc và nhóm sách với màn hình lớn để bé tiếp tục đúng từ đang
+// luyện khi đổi cách hiển thị.
 export function MobileDifficultWordsList({
   child,
   childrenProfiles,

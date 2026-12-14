@@ -75,6 +75,8 @@ export function useReadingPresence({
       else if (effect.type === "ARM_ALERT") {
         if (!service) continue;
         // Failure to arm is silent: no alert means no email, never a false one.
+        // Giữ cả yêu cầu đang chờ theo mã lần vắng. Bé có
+        // thể trở lại trước khi máy chủ trả mã cảnh báo.
         alertsRef.current.set(
           effect.episodeId,
           service
@@ -83,6 +85,8 @@ export function useReadingPresence({
             .catch(() => null),
         );
       } else {
+        // Xác nhận hoặc hủy phải đợi đúng yêu cầu tạo cảnh báo. Nếu tạo thất bại thì không có
+        // mã để gửi tiếp.
         const pending = alertsRef.current.get(effect.episodeId);
         if (!pending || !service) continue;
         if (effect.type === "CONFIRM_ALERT") {
@@ -145,6 +149,7 @@ export function useReadingPresence({
 
   // Camera + monitor lifecycle.
   useEffect(() => {
+    // Chỉ theo dõi khi phụ huynh đã bật tính năng và có dịch vụ cho phiên hiện tại.
     if (!optedIn || !service) return;
     const monitor = new PresenceMonitor(
       newEpisodeId ?? (() => crypto.randomUUID()),
@@ -179,6 +184,8 @@ export function useReadingPresence({
       active = false;
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("viread:android-background", onBackground);
+      // Dừng nguồn camera khi rời phiên hoặc tắt theo
+      // dõi để lần đọc sau không nhận mẫu từ phiên cũ.
       source.stop();
       // Leaving the screen / switching off cancels anything still waiting.
       optedInRef.current = false;

@@ -161,6 +161,8 @@ async def deliver_claimed_occurrences(
         return 0
 
     # Release the open DB read transaction once before any external HTTP/SMTP calls.
+    # Trả kết nối trước khi tra email phụ huynh để việc chờ dịch vụ bên ngoài không giữ phiên
+    # đọc của cơ sở dữ liệu.
     await _release_repository_db(repository)
 
     # Phase 1: Resolve memoized recipients & locales for every claimed occurrence.
@@ -241,6 +243,8 @@ async def deliver_claimed_occurrences(
             send_outcomes[idx] = outcome if isinstance(outcome, BaseException) else None
 
     # Phase 3: Sequentially persist each delivery outcome on the single AsyncSession.
+    # Ghi lần lượt theo mã lượt nhắc. Thiếu địa chỉ hoặc cấu hình thì dừng, lỗi tra cứu tạm thời
+    # có thể hẹn lại nếu còn lượt thử.
     for idx, (occurrence_id, attempts, _send_kwargs, lookup_error) in enumerate(
         resolved_items
     ):
@@ -320,6 +324,8 @@ async def process_due_reminders_once(
     try:
         async with AsyncSessionLocal() as session:
             repository = ReadingManagementRepository(session)
+            # Lịch lặp chỉ mô tả ngày và giờ. Tạo các lượt đến hạn trước, rồi mới nhận các lượt
+            # đủ điều kiện gửi trong đợt này.
             await repository.create_due_occurrences_for_worker(now)
             claims = await repository.claim_due_email_occurrences(
                 now,

@@ -204,6 +204,7 @@ export function wordStateForPage(props: WordEvidence) {
     index: number,
   ): WordPresentationState => {
     const id = word.word_id;
+    // Ưu tiên kết quả đọc lại đã xác nhận để màn xem lại không tô sai một từ bé vừa tự sửa.
     if (props.selfCorrectedWordIds?.has(id)) return "self-corrected";
     if (id === props.activeRetryWordId) return "current";
     if (props.unresolvedWordIds?.has(id)) return "unresolved";

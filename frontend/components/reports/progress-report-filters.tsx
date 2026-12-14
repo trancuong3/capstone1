@@ -45,6 +45,8 @@ export function ProgressReportFilters({
   const childSelectId = useId();
   const periodSelectId = useId();
 
+  // Khóa kỳ bằng cả hai ngày, kể cả khi mở đường dẫn tới kỳ cũ chưa xuất hiện trong trang
+  // lựa chọn vừa tải.
   const key = selectedPeriod
     ? `${selectedPeriod.period_start}/${selectedPeriod.period_end}`
     : "latest";

@@ -592,6 +592,8 @@ class ParentEmailNotificationService:
             )
             return 0
 
+        # Thu hồi lượt gửi bị kẹt rồi loại yêu cầu thử lại
+        # đã lỗi thời trước khi xét hạn mức và giờ yên tĩnh.
         recover_fn = getattr(self.repo, "recover_stale_sending", None)
         if recover_fn is not None:
             await recover_fn(now, stale_after=SENDING_STALE_AFTER)
@@ -687,6 +689,8 @@ class ParentEmailNotificationService:
                 prefs = effective_preferences(bundle.preferences)
                 zone = safe_zone(prefs.timezone)
                 local_now = now.astimezone(zone)
+                # Dùng giờ của người nhận khi quyết định tạm hoãn gửi. Việc dọn yêu cầu cũ ở
+                # trên vẫn diễn ra trong giờ yên tĩnh.
                 if is_in_quiet_hours(
                     local_now.hour, prefs.quiet_hours_start, prefs.quiet_hours_end
                 ):
@@ -902,6 +906,8 @@ class ParentEmailNotificationService:
 
         # 1. Weekly Progress Digest (highest signal, at most once/week on chosen weekday,
         # plus clean recovery if a transient failure on digest evening rolls past midnight).
+        # Xét tổng kết tuần trước thư thành tích và nhắc quay lại. Mỗi loại đều phải kiểm tra
+        # phần hạn mức còn lại.
         if prefs.weekly_digest_enabled and remaining_weekly_budget > 0 and _can_send_more():
             digest_key: str | None = None
             digest_week_token = week_token
@@ -1014,6 +1020,8 @@ class ParentEmailNotificationService:
             prefs.weekly_digest_enabled
             and local_now.weekday() == prefs.digest_weekday
         )
+        # Tránh nhắc bé quay lại vào ngày tổng kết hoặc
+        # khi đợt này đã gửi loại thư khác cho gia đình.
         if (
             prefs.inactivity_alert_enabled
             and remaining_weekly_budget > 0

@@ -720,6 +720,8 @@ class MagicWordQuestService:
     ) -> tuple[list[dict[str, Any]], MagicQuestProviderTier]:
         gemini_key = read_secret_env("GEMINI_API_KEY")
         groq_key = read_secret_env("GROQ_API_KEY")
+        # Thiếu dịch vụ sinh câu thì dựng bài từ mẫu. Kết quả AI cũng phải qua kiểm tra từ đích
+        # trước khi dùng.
         if not gemini_key and not groq_key:
             return self._deterministic_specs(round_targets, child_grade, variant), "DETERMINISTIC_FALLBACK"
 
@@ -1057,6 +1059,8 @@ class MagicWordQuestService:
 
         child_grade = max(1, min(5, int(child.Grade)))
         child_id_val = child.Id
+        # Đối chiếu chữ ký bài với hồ sơ, lớp, danh sách từ
+        # và thời hạn trước khi nhận kết quả hoàn thành.
         verify_magic_quest_claims(
             quest_sig=payload.quest_sig,
             quest_id=payload.quest_id,
@@ -1069,6 +1073,8 @@ class MagicWordQuestService:
 
         quest_key = str(payload.quest_id)
         now_mono = time.monotonic()
+        # Bộ nhớ tạm nhận ra bài vừa chốt trong tiến trình này. Ghi kỹ năng bên dưới dùng mã bài
+        # làm nguồn để đối chiếu.
         with _CACHE_LOCK:
             prior = _COMPLETED_QUEST_IDS.get(quest_key)
             if prior is not None and prior[0] > now_mono:
@@ -1081,6 +1087,8 @@ class MagicWordQuestService:
                     ephemeral_cleared=True,
                 )
 
+        # Điểm điền từ bằng số lần chọn đúng chia tổng số lần chọn, kể cả lần sai. Chưa chọn lần
+        # nào thì điểm bằng 0.
         total_taps = max(1, payload.tap_correct_count + payload.tap_mistake_count)
         cloze_score = round(max(0.0, min(1.0, payload.tap_correct_count / float(total_taps))), 4)
         clean_words = [
@@ -1119,6 +1127,8 @@ class MagicWordQuestService:
         else:
             already_recorded = True
 
+        # Chỉ ghi thêm kỹ năng đánh vần khi dùng giọng và có lượt nói đúng hoặc đã mở gợi ý. Tỷ
+        # lệ nói đúng dùng tổng số vòng làm mẫu số.
         if payload.mic_mode == "VOICE" and (payload.spoken_correct_count > 0 or payload.used_phonics_hint):
             phonics_score = round(
                 max(0.2, min(1.0, payload.spoken_correct_count / float(max(1, payload.total_rounds)))), 4

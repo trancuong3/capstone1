@@ -98,6 +98,8 @@ export function AppStoreProvider({
     child: null,
   }));
 
+  // Tách lúc khôi phục phiên ban đầu khỏi lúc đổi phụ huynh. Chỉ trường hợp đầu mới được
+  // giữ lại lựa chọn bé đang chờ xác minh.
   useEffect(() => {
     const previousUserId = previousUserIdRef.current;
     previousUserIdRef.current = activeUserId;
@@ -136,9 +138,13 @@ export function AppStoreProvider({
   }, [activeUserId, authRuntime.lastEvent]);
 
   useEffect(() => {
+    // Đồng bộ lựa chọn giữa các tab theo ID phụ huynh. Khi nhận ID bé khác, bỏ thông tin
+    // chi tiết của bé trước trong khi chờ tải lại.
     const storageKey = getSelectedChildStorageKey(activeUserId);
     if (!activeUserId || typeof window === "undefined") return;
 
+    // Tab khác chỉ thông báo mã bé. Nếu mã vừa nhận khác với hồ sơ đang hiển thị, bỏ hồ sơ cũ
+    // cho đến khi xác minh lại.
     function applySyncedChildId(nextChildId: string | null) {
       writeSessionSelectedChildId(activeUserId, nextChildId);
       setSelection((current) => {
@@ -300,6 +306,8 @@ export function AppStoreProvider({
     setSelection({ userId: activeUserId, childId: null, child: null });
   }, [activeUserId]);
 
+  // Yêu cầu xác minh có thể trả về sau khi phụ huynh đã đổi bé. Đối chiếu cả hai ID trước
+  // khi dùng hồ sơ này cho phiên đọc và báo cáo.
   const setValidatedSelectedChild = useCallback(
     (child: ChildProfileDTO) => {
       setSelection((current) => {
@@ -311,6 +319,8 @@ export function AppStoreProvider({
           current.userId === null && activeUserId !== null
             ? (current.childId ?? readSessionSelectedChildId(activeUserId))
             : current.childId;
+        // Đối chiếu cả tài khoản lẫn mã bé khi yêu cầu kết thúc. Nhờ vậy phản hồi đến muộn sau
+        // khi đổi bé không ghi đè lựa chọn hiện tại.
         if (effectiveUserId !== activeUserId || effectiveChildId !== child.id) {
           return current;
         }

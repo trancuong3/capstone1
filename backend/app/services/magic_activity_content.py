@@ -76,6 +76,8 @@ def choose_activity_line(
     ]
     # A word from another grade can have just one example in the current range.
     # Fill out the rotation so two turns never replay the exact same line.
+    # Khi thiếu câu phù hợp, thử thêm mẫu có sẵn. Vẫn phải kiểm tra độ dài và vị trí trọn vẹn
+    # của từ mục tiêu.
     if len(usable) < 3:
         usable.extend(
             line
@@ -122,6 +124,8 @@ def discard_completed_content(cache, parent_id: UUID, child_id: UUID, words: lis
     owner = (str(parent_id), str(child_id))
     expected = tuple(dict.fromkeys(normalize_focus_phrase(word) for word in words))
     for key in list(cache):
+        # Chỉ dọn nội dung của đúng phụ huynh, bé và bộ từ đã luyện để không ảnh hưởng bài đang
+        # mở của hồ sơ khác.
         if key[:2] != owner:
             continue
         if tuple(dict.fromkeys(word for word, _weak in key[4])) == expected:

@@ -213,6 +213,8 @@ export function ReadingManagementScreen({ requestedChildId }: Props) {
     if (!childId) {
       return;
     }
+    // Mỗi lần chọn bé tạo một lượt tải mới cho mục tiêu, kế hoạch và tủ sách. Chỉ cập nhật
+    // khi yêu cầu vẫn thuộc hồ sơ đang mở.
     const requestId = ++requestIdRef.current;
     const controller = new AbortController();
     Promise.all([

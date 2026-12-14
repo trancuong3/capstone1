@@ -165,6 +165,8 @@ class ReadingContentService:
 
         # Page completion and first-pass assessment use durable evidence.
         # Raw spoken-word counts stay unknown when only an assessment is saved.
+        # Số trang đã hoàn thành và điểm lần đầu đều lấy từ bằng chứng đã lưu. Giới hạn
+        # trang được chọn chưa chứng minh bé đọc hết.
         page_rows = await self.repository.session_page_rows(session.Id)
         reports = await self.repository.comparison_reports(session.Id)
         events = await self.repository.events_for_session(session.Id)
@@ -231,6 +233,8 @@ class ReadingContentService:
         selected_rows = await self.repository.session_page_rows(session_id)
         selected = {(row.PageId, row.PageRevisionId) for row in selected_rows}
 
+        # Cùng một chữ có thể xuất hiện nhiều lần. Phải ghép lượt đọc lại theo cả trang,
+        # phiên bản và mã từ khi khôi phục phiên.
         retry_events_by_word: dict[tuple[UUID | None, UUID | None, UUID | None], list[ReadingEvent]] = {}
         for event in events:
             if event.SessionId == session_id and event.Type == "WORD_RETRY":
@@ -338,6 +342,8 @@ class ReadingContentService:
         if session is None:
             raise HTTPException(status_code=404, detail="Reading session not found")
         await self.require_owned_child(session.ChildId, actor_id)
+        # Khi phiên đã đóng, chỉ cho phép lấy lại kết quả trùng khớp đã lưu nếu thiết bị bị
+        # mất phản hồi. Từ chối ghi thêm lượt mới.
         if session.State in {"COMPLETED", "FINISHED", "ABORTED"}:
             # Another client may finish after an event committed but its HTTP
             # response was lost. A read-only replay is still safe after finish.
@@ -361,6 +367,8 @@ class ReadingContentService:
                 detail="Cannot create reading events for a finished session",
             )
         if isinstance(self.repository, ReadingContentRepository):
+            # Đối chiếu trang và phiên bản với phạm vi đã chọn của phiên trước khi chấp nhận
+            # sự kiện cho từng từ.
             content_rows = await self.repository.session_pages_with_content(session.Id)
             if content_rows:
                 selected_tuple = next(
@@ -459,6 +467,8 @@ class ReadingContentService:
                 session.Id, payload.PageId, payload.PageRevisionId,
                 payload.WordId, payload.Type, attempt,
             )
+            # Nếu gửi lại số thứ tự đã có, so cả kết quả, dữ liệu kèm theo và thời gian thu. Chỉ
+            # trả bản cũ khi nội dung tương đương.
             if existing is not None:
                 if (
                     existing.Status != payload.Status
@@ -480,6 +490,8 @@ class ReadingContentService:
                 previous = await self.repository.retry_events_for_word(
                     session.Id, payload.PageId, payload.PageRevisionId, payload.WordId,
                 )
+                # Số lần thử tăng cả khi chưa nghe rõ, còn giới hạn ba lần chỉ đếm kết quả sai.
+                # Giữ cả lỗi cũ từng lưu thiếu số thứ tự.
                 incorrect_attempts = set()
                 unkeyed_incorrect_count = 0
                 for previous_event in previous:
@@ -492,6 +504,8 @@ class ReadingContentService:
                         # Historical failed rows still count even if an older
                         # writer omitted the attempt identity. Never edit them.
                         unkeyed_incorrect_count += 1
+                # Sau ba lần sai hoặc khi đã sửa đúng, dừng nhận lượt mới cho từ này. Những
+                # lượt còn lại phải gửi theo số thứ tự kế tiếp.
                 if len(incorrect_attempts) + unkeyed_incorrect_count >= 3:
                     raise HTTPException(status_code=409, detail="This word has reached three incorrect retry results")
                 if any(event.Status == "CONFIRMED" for event in previous):
@@ -830,6 +844,8 @@ class ReadingContentService:
             Mode=mode,
             ClientMeta=payload.ClientMeta or {},
         )
+        # Cố định thứ tự và bản nội dung đã duyệt của từng trang ngay khi mở phiên. Chỉ
+        # trang đầu bắt đầu tính thời gian đọc.
         page_rows = [
             ReadingSessionPage(
                 PageId=snapshot_page.Id,
@@ -891,6 +907,8 @@ class ReadingContentService:
             raise HTTPException(status_code=404, detail="Reading session not found")
         await self.require_owned_child(session.ChildId, actor_id)
 
+        # Kết thúc phiên giữ nguyên bằng chứng từng trang. Bé có thể chủ động dừng giữa
+        # trang hoặc trước khi hết phạm vi đã chọn.
         if session.State not in ("COMPLETED", "FINISHED"):
             rows = await self.repository.session_page_rows(session.Id)
             ended_at = datetime.now(timezone.utc)
@@ -1268,6 +1286,8 @@ class ReadingContentService:
             raise HTTPException(status_code=404, detail="Reading session not found")
         await self.require_owned_child(session.ChildId, actor_id)
         rows = await self.repository.session_page_rows(session.Id)
+        # Phiên cũ chỉ biết trang đã chọn. Vẫn trả vị trí đọc nhưng không suy ra rằng bé đã
+        # hoàn thành trang đó.
         if not rows:
             # Stable compatibility response for sessions created before this
             # feature: expose their selected page as a one-page range.
@@ -1305,6 +1325,8 @@ class ReadingContentService:
         actor_id: UUID,
     ) -> ReadingSessionPageProgressDTO:
         await self.require_parent(actor_id)
+        # Khóa phiên để thao tác xác nhận chỉ áp dụng cho
+        # trang vẫn đang mở khi máy chủ xử lý yêu cầu.
         session = await self._repo_session_for_update(session_id, actor_id)
         if session is None:
             raise HTTPException(status_code=404, detail="Reading session not found")
@@ -1322,6 +1344,8 @@ class ReadingContentService:
             (row.PageId for row in rows if row.Status == "IN_PROGRESS"),
             rows[0].PageId,
         )
+        # Chỉ cho xác nhận trang đang mở. Một yêu cầu đến chậm từ trang trước không được đánh
+        # dấu trang mới là đã xong.
         if page_id != current_id:
             raise HTTPException(
                 status_code=409,
@@ -1331,6 +1355,8 @@ class ReadingContentService:
         if current is None:
             raise HTTPException(status_code=404, detail="Page is outside this session's selected range")
 
+        # Giữ nguyên thời điểm hoàn thành đầu tiên nếu
+        # máy khách gửi lại xác nhận của cùng trang.
         if current.Status != "COMPLETED":
             current.Status = "COMPLETED"
             current.CompletedAt = current.CompletedAt or datetime.now(timezone.utc)
@@ -1368,10 +1394,14 @@ class ReadingContentService:
         current = next((row for row in rows if row.PageId == current_id), None)
         if current is None:
             raise HTTPException(status_code=409, detail="Saved current page is not in this reading session")
+        # Đi tới chính trang hiện tại là thao tác lặp, trả nguyên tiến độ trước khi xét điều
+        # kiện hoàn thành trang cũ.
         if current.PageId == target.PageId:
             return self._build_session_progress_dto(session, rows)
 
         now = datetime.now(timezone.utc)
+        # Chỉ khi đi tới đúng trang kế tiếp mới tự đánh dấu trang hiện tại đã xong. Quay lại
+        # hay nhảy xa không tạo bằng chứng hoàn thành.
         if target.PageOrder == current.PageOrder + 1:
             # Explicitly continuing to the next page is the completion action.
             # Merely opening or revisiting a page is not completion.
@@ -1383,6 +1413,8 @@ class ReadingContentService:
         if target.Status == "PENDING":
             target.Status = "IN_PROGRESS"
             target.StartedAt = target.StartedAt or now
+        # Lưu trang đích cùng các thay đổi trạng thái
+        # trước khi trả vị trí mới cho giao diện.
         session.CurrentPageId = target.PageId
         await self.repository.save_session_progress(session, rows)
         return self._build_session_progress_dto(session, rows)

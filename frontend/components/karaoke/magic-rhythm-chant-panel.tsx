@@ -551,6 +551,8 @@ export function MagicRhythmChantPanel({
     [],
   );
 
+  // Chốt số nhịp và kết quả của dòng cuối cùng trước khi React cập nhật màn hình. Số sao
+  // tạm tính sẽ được thay bằng kết quả máy chủ nếu lưu thành công.
   const enterFinale = useCallback(
     async (overrides?: {
       readonly spokenCorrect?: number;
@@ -591,6 +593,8 @@ export function MagicRhythmChantPanel({
         purgeAllForActiveChild: true,
       });
 
+      // Một bài vè chỉ gửi hoàn thành một lần khi còn hạn. Phản hồi cũ không được thay đổi
+      // số sao của bài bé vừa chuyển sang.
       if (completionSentForChantRef.current === chant.chant_id) return;
       completionSentForChantRef.current = chant.chant_id;
 
@@ -846,6 +850,8 @@ export function MagicRhythmChantPanel({
     startVoiceCapture,
   );
 
+  // So thời điểm gõ với nhịp gần nhất. Đủ số nhịp thì chuyển sang đọc từ, hoặc phát mẫu nếu
+  // thiết bị đang ở chế độ không dùng mic.
   const handleBeatTap = () => {
     if (!currentLine || lineStep !== "CLAP_BEATS") return;
     const now = Date.now();
@@ -906,6 +912,8 @@ export function MagicRhythmChantPanel({
     void playEphemeralSpeech(currentLine.target_word, { wordSample: true });
   };
 
+  // Trong chế độ không có mic, bé nghe lại rồi hoàn tất dòng. Không cộng lượt nghe này vào
+  // số từ đã nhận dạng đúng.
   const handleNoMicCompleteLine = async () => {
     if (!currentLine) return;
     clearTimers();

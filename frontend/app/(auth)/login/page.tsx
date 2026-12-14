@@ -28,6 +28,8 @@ interface LoginPageProps {
 export default async function LoginPage({ searchParams }: LoginPageProps) {
   const params = await searchParams;
   const { mode, scenario } = resolveAuthRuntime(params.state);
+  // Liên kết xác nhận đăng ký mang auth_callback=signup. LoginForm vẫn chờ Supabase trả
+  // phiên hợp lệ trước khi đọc vai trò và chuyển trang.
   const authCallback = Array.isArray(params.auth_callback)
     ? params.auth_callback[0]
     : params.auth_callback;

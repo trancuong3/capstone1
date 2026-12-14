@@ -124,6 +124,8 @@ class TutorQuestionGenerator:
         return max(1, min(wanted, capacity))
 
     async def generate(self, pages: list[SourcePage], *, seed: str) -> GenerationResult:
+        # Bỏ trang chưa có từ trước khi tính sức chứa
+        # của bộ câu hỏi. Phiên trống trả về bộ rỗng.
         pages = [page for page in pages if page.tokens]
         if not pages:
             return GenerationResult([], "RULE_BASED", "none")
@@ -186,6 +188,8 @@ class TutorQuestionGenerator:
                 if error.code in {"PROVIDER_AUTHENTICATION", "PROVIDER_QUOTA"}:
                     skip_families.add(family)
                 continue
+            # Chỉ dùng câu hỏi đối chiếu được với trang đã đọc. Nếu các nguồn đều thất bại, sinh
+            # theo quy tắc từ chính các trang này.
             questions = validate_drafts(payload, pages, count=count, seed=seed)
             if questions:
                 if record_telemetry:

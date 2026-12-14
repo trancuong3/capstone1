@@ -85,6 +85,8 @@ export function setAutomationPreferences(
   const next = sanitize({ ...getAutomationPreferences(), ...update });
   cached = next;
   try {
+    // Lưu lựa chọn tự động trên trình duyệt để lần đọc tiếp theo dùng lại. Đây là thiết lập
+    // hành vi, tách khỏi số lượt luyện của bé.
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
     // The choice still applies for this page view.

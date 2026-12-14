@@ -36,6 +36,8 @@ export function gradeWords(
   for (const word of words) {
     const status = snapshot.statusByWordId.get(word.word_id)?.status;
     let state = gradeWord(status, helpedWordIds.has(word.word_id));
+    // Nếu bé đã bỏ qua từ, kết quả khớp đến muộn không
+    // được biến từ đó thành một lần tự đọc đúng.
     if (gaveUpWordIds.has(word.word_id)) {
       state = helpedWordIds.has(word.word_id) ? "ASSISTED" : "SKIPPED";
     }

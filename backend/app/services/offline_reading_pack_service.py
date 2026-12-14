@@ -273,6 +273,8 @@ class OfflineReadingPackService:
         query = select(ChildProfile.Id, ChildProfile.Grade, ChildProfile.Settings).where(
             ChildProfile.Id == child_id, ChildProfile.ParentId == actor_id,
         )
+        # Khóa hồ sơ trong lúc đồng bộ để các lô gửi đồng thời của cùng bé nhìn thấy cùng
+        # ánh xạ giữa phiên trên thiết bị và phiên đã lưu.
         if for_update:
             # Separate batches for this child must observe the same outbox session mapping.
             query = query.with_for_update()
@@ -430,6 +432,8 @@ class OfflineReadingPackService:
                 )
         return matched
 
+    # Kiểm tra cả quyền trên hồ sơ và quyền đọc sách trước khi tạo gói mang theo bản trang
+    # và cấu hình giọng đọc của bé.
     async def build_pack_manifest(
         self,
         *,
@@ -847,6 +851,8 @@ class OfflineReadingPackService:
             )
         return hit.content, hit.content_type
 
+    # Sự kiện mở trang cũng có loại PAGE_READ. Chỉ lưu kết quả lần đầu khi có cả lời đọc,
+    # bằng chứng từng từ và đúng bản trang đã duyệt.
     async def _save_offline_first_pass(
         self,
         session: ReadingSession,
@@ -859,6 +865,8 @@ class OfflineReadingPackService:
         transcript = unicodedata.normalize("NFC", item.transcript or "").strip()
         if not transcript or not evidence:
             return
+        # Bằng chứng từng từ phải thuộc chính bản trang đã đọc trên máy. Không đem các mã từ cũ
+        # chấm vào bản mới trên máy chủ.
         if (revision is None or revision.PageId != item.page_id
                 or revision.VerificationStatus != "VERIFIED" or session.BookId != item.book_id):
             # A stale outbox may point to a removed revision. Never grade a different one.
@@ -910,6 +918,8 @@ class OfflineReadingPackService:
                 )
             clean_idem_key = stripped or None
 
+        # Kiểm tra quyền trước khi xử lý cả lô. Những mã sách và trang do thiết bị gửi lên
+        # cần được đối chiếu lại dù gói đã từng tải thành công.
         await self._require_owned_child(child_id, actor_id, for_update=True)
 
         # 1. Batch-verify book & page ownership/existence across all incoming events.
@@ -1013,6 +1023,8 @@ class OfflineReadingPackService:
         ).all()
         existing_by_event_id = {row.ClientEventId: row for row in existing_ledger_rows}
 
+        # Nạp các mã phiên đã đồng bộ ở lô trước. Nếu phiên bắt đầu trực tuyến rồi mất mạng,
+        # dùng lại phiên ban đầu của bé để lịch sử không bị tách đôi.
         # 4. Preload existing client_session_id -> server_session_id mappings so multi-batch
         # offline sessions attach to the exact same ReadingSession without duplicating.
         incoming_client_sessions = list(
@@ -1079,6 +1091,8 @@ class OfflineReadingPackService:
         for item in payload.events:
             # In-request duplicate guard
             in_req_prev = seen_in_request.get(item.client_event_id)
+            # Phát hiện cả sự kiện lặp trong lô hiện tại lẫn sự kiện đã ghi từ lần gửi
+            # trước. Một mã sự kiện không được chuyển sang phiên khác.
             if in_req_prev is not None:
                 if in_req_prev.client_session_id != item.client_session_id:
                     raise HTTPException(status_code=409, detail="Offline event belongs to another session")
@@ -1092,6 +1106,8 @@ class OfflineReadingPackService:
             # Persistent ledger duplicate guard
             existing = existing_by_event_id.get(item.client_event_id)
             if existing is not None and existing.ServerSessionId is not None:
+                # Mã sự kiện đã có chỉ được coi là gửi lại nếu bé và phiên cục bộ cũng khớp.
+                # Dùng nhầm phiên phải báo xung đột.
                 if existing.ChildId != child_id or existing.ClientSessionId != item.client_session_id:
                     raise HTTPException(status_code=409, detail="Offline event belongs to another session")
                 deduplicated_count += 1
@@ -1149,6 +1165,8 @@ class OfflineReadingPackService:
             if reading_session is not None and reading_session.BookId != item.book_id:
                 raise HTTPException(status_code=409, detail="Book does not match reading session")
             if reading_session is not None and reading_session.Id in online_sessions:
+                # Khi mất mạng giữa buổi đọc trực tuyến, tôn trọng
+                # tập trang và bản sửa đã chốt lúc mở phiên.
                 allowed = selected_pages.get(reading_session.Id)
                 if allowed and (item.page_id, item.page_revision_id) not in allowed:
                     raise HTTPException(status_code=409, detail="Page does not match session snapshot")
@@ -1156,6 +1174,8 @@ class OfflineReadingPackService:
                     raise HTTPException(status_code=409, detail="Reading session already closed")
                 if allowed:
                     effective_rev_id = item.page_revision_id
+            # Xác nhận lại thao tác kết thúc đã thành công mà vẫn giữ giờ kết thúc cũ nếu
+            # thiết bị gửi lại sau khi mất phản hồi.
             if (reading_session is not None and reading_session.State in ("COMPLETED", "FINISHED")
                     and item.event_kind == "SESSION_FINISH"):
                 # A lost response must not turn a completed session into a stuck
@@ -1201,6 +1221,8 @@ class OfflineReadingPackService:
                 server_session_by_client_id[item.client_session_id] = reading_session
             else:
                 reading_session.CurrentPageId = item.page_id
+                # Dùng thời điểm bé thực sự kết thúc trên thiết bị để báo cáo đúng kỳ ngay
+                # cả khi nhiều ngày sau mới có mạng.
                 if item.event_kind == "SESSION_FINISH" and reading_session.State not in (
                     "COMPLETED",
                     "FINISHED",
@@ -1305,6 +1327,8 @@ class OfflineReadingPackService:
                 reading_event_id = reading_event.Id
 
             fluency_assessment_id: UUID | None = None
+            # Điểm gửi kèm trang hoặc lúc kết thúc đi vào đánh giá lưu loát. Điểm lần đọc đầu
+            # vẫn cần lời đọc và kết quả theo từ.
             if item.score is not None and item.event_kind in (
                 "PAGE_READ",
                 "SESSION_FINISH",
@@ -1425,6 +1449,8 @@ class OfflineReadingPackService:
             seen_in_request[item.client_event_id] = applied_dto
             results.append(applied_dto)
 
+        # Ghi phiên, kết quả và dấu đã xử lý trong cùng
+        # giao dịch trước khi trả xác nhận cho thiết bị.
         await self.db.commit()
 
         session_ids = list(dict.fromkeys(r.server_session_id for r in results))

@@ -10,6 +10,8 @@ export function readProfileRole(profile: unknown): ParentRole | null {
     !("role" in profile)
   )
     return null;
+  // Chỉ hai vai trò mà ứng dụng nhận biết mới được dùng để chọn trang đích. Hồ sơ lỗi hoặc chưa
+  // cấp quyền trả về null.
   return profile.role === "parent" || profile.role === "admin"
     ? profile.role
     : null;

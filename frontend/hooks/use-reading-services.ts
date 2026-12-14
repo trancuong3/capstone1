@@ -7,6 +7,8 @@ import {
   type AppServices,
 } from "@/components/providers/app-services-provider";
 
+// Màn đọc dùng chung các dịch vụ từ lúc mở phiên đến khi gửi lượt luyện và trả lời câu hỏi.
+// Chỉ readingService ghi tiến độ từng trang.
 export type ReadingServices = Pick<
   AppServices,
   | "bookService"

@@ -88,10 +88,14 @@ export function AdminLoginScreen({
   const submit = handleSubmit(async (values) => {
     setNoticeErrorKey(null);
     try {
+      // Dịch vụ quản trị đã kiểm tra cả vai trò và trạng thái hồ sơ. Chỉ khi bước đó thành
+      // công mới thay trang đăng nhập trong lịch sử trình duyệt.
       await auth.signIn(values);
       replace(sanitizeNextPath(nextPath, "admin"));
       refresh();
     } catch (error) {
+      // Phân biệt tài khoản không thuộc nhóm quản trị với sai thông tin đăng nhập. Lỗi còn lại
+      // chỉ hiện thông báo chung.
       setNoticeErrorKey(
         isAdminAuthError(error) && error.reason === "forbidden"
           ? "login.errors.forbidden"

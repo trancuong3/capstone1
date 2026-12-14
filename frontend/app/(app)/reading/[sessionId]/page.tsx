@@ -34,6 +34,8 @@ function firstValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
+// Mã phiên xác định lượt đọc cần khôi phục. Trang trong đường dẫn chỉ là gợi ý, màn đọc còn
+// phải đối chiếu vị trí đã lưu trên máy chủ.
 export default async function ReadingPage({
   params,
   searchParams,

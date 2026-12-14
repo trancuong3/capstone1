@@ -103,6 +103,8 @@ export function resolveVoiceGender(
   voiceId?: string | null,
   explicitGender?: string | null,
 ): VoiceGender {
+  // Ưu tiên lựa chọn giới tính rõ ràng trước khi suy từ mã giọng để câu xưng hô của giáo viên
+  // nhất quán với phần phát mẫu.
   const fromExplicit = normalizeVoiceGender(explicitGender);
   if (fromExplicit) return fromExplicit;
 

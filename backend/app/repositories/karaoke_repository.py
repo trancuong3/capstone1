@@ -175,6 +175,8 @@ class KaraokeRepository:
         ))
         return await self.state(song.id) if song else None
 
+    # Sau khi trình duyệt đóng, tiến trình phục hồi chỉ nhận lượt nhập còn dang dở của quản trị
+    # viên đang hoạt động và đã hết hạn giữ việc.
     async def next_pending_import(self):
         return (await self.db.execute(
             select(KaraokeSong.created_by, KaraokeSong.creation_request_id)
@@ -224,6 +226,8 @@ class KaraokeRepository:
         ]
         # Flush business changes under the row lock; publication FK is deferred.
         await self.db.flush()
+        # Đổi nhạc, nguồn tham chiếu hoặc lời sẽ làm lưới nhịp và giai điệu đã phân tích mất giá
+        # trị. Dọn chúng trong cùng giao dịch lưu.
         for version_id in changed_analysis_ids:
             await KaraokePracticeRepository(self.db).clear_stale_analysis(version_id)
         result = await self.db.execute(update(KaraokeSong).where(

@@ -251,6 +251,8 @@ def _is_usable_async_db(db: Any) -> bool:
     return isinstance(db, AsyncSession)
 
 
+# Gộp lượt luyện riêng, hoạt động giải trí và lỗi của lần đọc đầu thành cùng dạng dữ liệu để
+# chọn từ bé cần ôn trong trò chơi.
 async def load_unified_weak_word_attempts(
     db: AsyncSession | Any,
     child_id: UUID,
@@ -431,6 +433,8 @@ async def load_unified_weak_word_attempts(
     return [*attempts, *synthetic_errors]
 
 
+# Chỉ xét những lần nghe rõ đúng hoặc sai. Một lần đọc đúng khi luyện riêng và chuỗi đọc
+# đúng trong ngữ cảnh có ngưỡng khác nhau.
 def is_word_mastered_across_contexts(attempts_for_word: list[Any]) -> bool:
     """Apply the 2-tier graduation contract:
     - 1 consecutive CORRECT in isolated Difficult Word Practice (`AssessmentVersion == 1`) graduates, OR
@@ -502,6 +506,8 @@ async def list_active_weak_words_for_child(
             for r in rows
         )
         days_since = max(0, (now - last_ts).days)
+        # Giảm ưu tiên những từ vừa đọc tốt cho tới ngày cần ôn lại. Khoảng cách giữa các
+        # lần ôn tăng theo số lần đọc đúng.
         target_interval = 1 if correct == 0 else (3 if correct == 1 else 7)
         if mastered and days_since < target_interval:
             # Recently mastered and not yet due for spaced review -> deprioritize
@@ -561,6 +567,8 @@ async def record_entertainment_vocal_word_practice(
     saved_count = 0
 
     for norm, display in cleaned_pairs:
+        # Một hoạt động có thể cho nhiều từ. Ghép mã nguồn với từ chuẩn hóa để phát lại kết quả
+        # không sinh thêm lượt đúng.
         det_req_id = uuid5(
             NAMESPACE_URL,
             f"viread:ent-vocal:{source_module}:{source_record_id}:{norm}",
@@ -616,6 +624,8 @@ async def record_entertainment_vocal_word_practice(
                     type(exc).__name__,
                 )
 
+    # Chỉ bổ sung bằng chứng kỹ năng khi có ít nhất một lượt
+    # luyện mới, tránh cộng lại điểm cho bản gửi trùng.
     if saved_count > 0:
         try:
             async with db.begin_nested():

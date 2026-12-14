@@ -53,6 +53,8 @@ export async function wipeOfflineAccountData(
   const parentId = options.parentAccountId?.trim() || null;
   const childId = options.childProfileId?.trim() || null;
 
+  // Dọn cả bản sách đã tải và các lượt đọc đang chờ đồng bộ theo phạm vi được yêu cầu. Dữ
+  // liệu chưa gửi của gia đình cũ không được gửi bằng phiên mới.
   notifyServiceWorkerPurge(parentId);
 
   const [removedPacks, removedOutboxEvents] = await Promise.all([

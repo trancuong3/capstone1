@@ -30,6 +30,8 @@ export default async function Page({
 }) {
   const { songId } = await params;
   if (!z.guid().safeParse(songId).success) notFound();
+  // Chỉ khi yêu cầu sửa nâng cao mới đi thẳng vào trình chỉnh sửa. Các trường hợp khác để
+  // workspace chọn theo nháp và tác vụ đang có.
   const { mode } = await searchParams;
   return (
     <KaraokeWorkspaceScreen

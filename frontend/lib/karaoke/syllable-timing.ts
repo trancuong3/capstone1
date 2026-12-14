@@ -113,6 +113,7 @@ export function markSyllable(
 ): KaraokeLine {
   const syllables = line.syllables?.map((s) => ({ ...s }));
   if (!syllables?.[index]) return line;
+  // Khi đánh dấu đầu tiếng mới, có thể khép tiếng liền trước nếu tiếng đó chưa có mốc kết thúc.
   syllables[index][edge] = Math.round(at);
   if (
     closePrevious &&
@@ -135,6 +136,8 @@ export function copySyllableTiming(
     canonicalLyricText(source.text) !== canonicalLyricText(target.text)
   )
     return null;
+  // Sao chép điệp khúc theo độ lệch giữa hai đầu câu và tạo mã tiếng mới để lần chỉnh sau chỉ
+  // tác động lên câu đích.
   const offset = target.start_ms - source.start_ms;
   return {
     ...target,

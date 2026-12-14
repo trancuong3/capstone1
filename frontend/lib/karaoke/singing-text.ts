@@ -33,6 +33,8 @@ export function tokenizeSingingText(text: string): string[] {
   const tokens = text.normalize("NFC").match(singingTokens) ?? [];
   return tokens
     .map((token) => {
+      // Giữ nguyên số có dấu để tránh hiểu nhầm thành tiếng đếm. Mỗi tiếng còn lại đi qua cùng
+      // phép chuẩn hóa với lời chuẩn.
       if (/^[+-]\d/.test(token)) return token;
       const normalized = normalizeVietnameseWord(token);
       return countingWords[normalized] ?? normalized;

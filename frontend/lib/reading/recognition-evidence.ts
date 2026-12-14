@@ -43,6 +43,8 @@ export function isConfidentPhonicsBrowserRead(
     return false;
   }
   const expected = normalizeShortWordTranscript(target);
+  // Nhánh xác nhận đánh vần trên trình duyệt chỉ áp dụng
+  // cho một tiếng và phải dùng hết chuỗi âm nhận được.
   if (!expected || /\s/u.test(expected)) return false;
   const tokens = tokenizeVietnameseText(text);
   if (tokens.length < 2) return false;
@@ -96,6 +98,8 @@ export function hasHighConfidenceKeytermResult(
     transcript.words?.filter((word) => !word.type || word.type === "word") ??
     [];
   const hasScoredWord = words.some((w) => w.logprob != null);
+  // Nếu máy nhận dạng không có điểm tin cậy theo từ, cần thêm kết quả đúng từ trình duyệt để
+  // củng cố lần gợi từ.
   if (!hasScoredWord) {
     return browserStatus === "CORRECT";
   }

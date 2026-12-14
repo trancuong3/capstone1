@@ -78,6 +78,8 @@ def quality_flags(job):
     flags = report.get("flags", [])
     if not isinstance(flags, list) or len(flags) > 301:
         raise ValueError("Invalid quality report")
+    # Mỗi cảnh báo phải có mã riêng vì thao tác xác nhận so sánh tập mã đã nghe với toàn bộ cảnh
+    # báo của kết quả gốc.
     result = [QualityFlag.model_validate(flag) for flag in flags]
     if len({flag.id for flag in result}) != len(result):
         raise ValueError("Duplicate quality flag")

@@ -40,6 +40,8 @@ function isSessionFreshForResume(
   return nowMs - parsed <= MAX_RESUMABLE_SESSION_AGE_MS;
 }
 
+// Phiên phải thuộc đúng bé trên bàn đọc. Dùng trạng thái máy chủ để mở tiếp phiên còn đọc
+// được hoặc xem lại chi tiết phiên cũ.
 function mapSummarySessionToRecent(
   childId: string,
   session: DashboardLatestSessionDTO | null | undefined,
@@ -82,6 +84,8 @@ export function FamilyReadingDesk({
   );
 
   useEffect(() => {
+    // Chỉ truy vấn lịch sử riêng khi bảng điều khiển chưa có dữ liệu tổng hợp. Luồng dự
+    // phòng cũng kiểm tra tuổi phiên trước khi cho đọc tiếp.
     if (!childId || summarySource === "dashboard-summary") return;
     let current = true;
     async function load(id: string) {

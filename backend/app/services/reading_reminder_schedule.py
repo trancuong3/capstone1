@@ -15,6 +15,8 @@ def local_schedule_to_utc(
     zone = ZoneInfo(timezone_name)
     wall_time = datetime.combine(local_date, local_time.replace(tzinfo=None))
     candidates: set[datetime] = set()
+    # Thử cả hai cách hiểu giờ địa phương rồi đổi ngược từ UTC. Bỏ giờ không tồn tại và chỉ lấy
+    # lần đầu nếu đồng hồ lùi.
     for fold in (0, 1):
         local = wall_time.replace(tzinfo=zone, fold=fold)
         utc_value = local.astimezone(timezone.utc)

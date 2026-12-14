@@ -26,6 +26,8 @@ def _apply_no_store(response: Response) -> None:
     response.headers["Vary"] = "Authorization"
 
 
+# Chuẩn bị gói sách cho đúng bé và tài khoản đang tải. Bản trang trong gói được dùng lại để
+# đối chiếu khi gửi kết quả sau này.
 @router.get(
     "/children/{child_id}/books/{book_id}/pack-manifest",
     response_model=OfflineReadingPackManifestResponse,
@@ -97,6 +99,8 @@ async def get_offline_pack_page_tts_audio(
     )
 
 
+# Nhận các sự kiện thiết bị đã xếp hàng lúc mất mạng. Dịch vụ trả kết quả từng sự kiện để
+# thiết bị biết mục nào có thể gỡ khỏi hàng đợi.
 @router.post(
     "/children/{child_id}/sync-outbox",
     response_model=OfflineSyncOutboxResponse,
@@ -117,6 +121,8 @@ async def sync_offline_reading_outbox(
         payload=payload,
         idempotency_key=resolved_header,
     )
+    # Chỉ cập nhật tiến bộ khi lô gửi có yêu cầu kết
+    # thúc phiên và các sự kiện đã được lưu thành công.
     if any(event.event_kind == "SESSION_FINISH" for event in payload.events):
         await update_saved_progress(db, child_id, actor_id)
     return result

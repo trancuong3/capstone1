@@ -186,6 +186,10 @@ function SimpleWorkspace({
     );
   if (!loaded)
     return <AdminLoading label={t("karaoke.workspace.loadingCapabilities")} />;
+  // Khi mở bài đã xuất bản mà chưa có nháp, yêu cầu tạo bản nháp trước. Mọi thao tác sau đó
+  // chỉnh bản nháp và giữ nguyên bài bé đang hát.
+  // Bài đang phát hành có thể chưa có nháp. Tạo nháp dựa trên revision đã đọc để không sửa trực
+  // tiếp bản mà bé đang nghe.
   if (loaded.detail && !loaded.detail.draft)
     return (
       <Card className="bg-white p-5">

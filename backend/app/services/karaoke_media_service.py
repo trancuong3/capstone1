@@ -120,6 +120,8 @@ def distribute_syllables_for_line(
     return syllables
 
 
+# Chuẩn hóa các mốc câu theo thứ tự phát và giới hạn trong thời lượng bài. Dữ liệu ở đây
+# được dùng chung khi đọc lời đồng bộ từ nhiều định dạng.
 def _build_monotonic_timed_lines(
     raw_entries: list[tuple[str, int, int | None]],
     duration_ms: int,
@@ -486,6 +488,8 @@ def extract_mp3_metadata(data: bytes, filename: str = "") -> dict:
                             elif key == "ar" and not author:
                                 author = value
 
+        # Ưu tiên lời có thời gian trong thẻ SYLT. Nếu không có, thử tìm mốc LRC trong phần
+        # lời văn bản USLT trước khi yêu cầu quản trị viên căn thủ công.
         # Priority 1: SYLT synced lyrics -> standard ViRead v1 lyrics JSON.
         sylt_frames = tags.getall("SYLT") if hasattr(tags, "getall") else []
         sylt_frame = _pick_preferred_lang_frame(

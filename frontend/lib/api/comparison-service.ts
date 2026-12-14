@@ -126,6 +126,8 @@ export interface ComparisonPageReference {
   }[];
 }
 
+// Khi gửi kết quả từng từ, đánh dấu chốt lần đầu cho đúng bản trang. Nếu chỉ có lời đọc,
+// máy chủ vẫn hỗ trợ so sánh tạm thời.
 export async function compareTranscript(
   sessionId: string,
   transcript: string,

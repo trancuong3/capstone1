@@ -277,6 +277,8 @@ export function BookPageContent(props: BookPageContentProps) {
 
   const handleSelectWord = useCallback(
     (word: ReadingPageWordDTO) => {
+      // Nếu màn đọc bên ngoài điều khiển cuộn, chỉ báo từ đã chọn. Nếu vùng văn bản tự điều
+      // khiển, nối lại chế độ cuộn theo từ trước khi báo.
       if (!isManagedByParent) {
         resumeAutoFollow();
       }

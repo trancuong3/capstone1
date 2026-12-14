@@ -15,6 +15,8 @@ class ReadingSession(Base):
     SelectedPageRevisionId = Column("selectedpagerevisionid", UUID(as_uuid=True), ForeignKey("pagerevisions.id", ondelete="SET NULL"))
     StartPageId = Column("startpageid", UUID(as_uuid=True), ForeignKey("bookpages.id", ondelete="SET NULL"))
     EndPageId = Column("endpageid", UUID(as_uuid=True), ForeignKey("bookpages.id", ondelete="SET NULL"))
+    # Trang hiện tại chỉ vị trí để đọc tiếp. Muốn đếm số trang đã đọc xong phải lấy trạng
+    # thái của từng ReadingSessionPage.
     CurrentPageId = Column("currentpageid", UUID(as_uuid=True), ForeignKey("bookpages.id", ondelete="SET NULL"))
     State = Column("state", String, nullable=False)
     Mode = Column("mode", String, nullable=False)
@@ -59,6 +61,8 @@ class ReadingEvent(Base):
     session = relationship("ReadingSession", back_populates="events")
 
 
+# Gắn điểm, mức bất định và phiên bản mô hình với phiên đọc để có thể diễn giải kết quả cũ
+# khi thuật toán thay đổi.
 class FluencyAssessment(Base):
     __tablename__ = "fluencyassessments"
 

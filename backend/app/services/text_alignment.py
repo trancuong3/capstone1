@@ -23,6 +23,8 @@ def normalize_text(text: str) -> list[str]:
     return [_NUMERAL_TO_VIET_WORD.get(tok, tok) for tok in text.split()]
 
 
+# Căn lời nghe được với văn bản gốc và giữ cả hai hệ chỉ số. Báo cáo cần vị trí trong sách kể cả
+# khi bé đọc thừa.
 def align_text(reference_text: str, transcript: str) -> dict:
     reference = normalize_text(reference_text)
     spoken = normalize_text(transcript)
@@ -280,6 +282,7 @@ def summarize_alignment(
             item["before_spoken_index"]
         )
 
+    # Loại khoảng nghỉ trước câu mới để tránh coi việc lấy hơi đúng dấu câu là ngập ngừng.
     if hesitations and reference_text:
         sentence_starts = _sentence_start_indices(reference_text)
         hesitations = [

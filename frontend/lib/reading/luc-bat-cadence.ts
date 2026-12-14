@@ -138,6 +138,8 @@ export function analyzeLucBatPage(page: ReadingPageDTO): LucBatPageGuide {
   while (idx < sortedLines.length - 1) {
     const lineA = sortedLines[idx];
     const lineB = sortedLines[idx + 1];
+    // Xét từng cặp sáu và tám tiếng. Kiểm tra thanh bằng ở các vị trí gieo vần rồi mới đánh dấu
+    // hai tiếng thứ sáu có cùng vần hay không.
     if (lineA.words.length === 6 && lineB.words.length === 8) {
       const luc6 = lineA.words[5];
       const bat6 = lineB.words[5];

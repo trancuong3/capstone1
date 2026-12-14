@@ -127,6 +127,8 @@ export function KaraokeEditorScreen({
   const dirty = fingerprint(metadata, lyrics) !== saved;
   const draft = detail?.draft;
 
+  // Một lần xác nhận nghe chỉ có giá trị với bản đang xem. Khi nhận nháp mới, bỏ cả vị trí
+  // nghe, nguồn đang chọn và xác nhận hai bản khớp lời.
   const clearListening = useCallback(() => {
     setHeard(false);
     setHeardGuide(false);
@@ -250,6 +252,8 @@ export function KaraokeEditorScreen({
     request: (signal: AbortSignal) => Promise<T>,
     success: (value: T) => void,
   ) {
+    // Chỉ cho một thao tác ghi diễn ra. Nếu phiên bản trên máy chủ đã đổi, báo xung đột để
+    // người sửa tải lại thay vì ghi lên nội dung của người khác.
     if (action.current) return false;
     const controller = new AbortController();
     action.current = controller;
@@ -469,6 +473,7 @@ export function KaraokeEditorScreen({
   }
   /** Chỉ nghe duyệt nội dung đã lưu và không xung đột; bỏ player cũ để dừng âm thanh của bản trước. */
   function loadPreview(role?: AudioRole) {
+    // Chỉ tải bản nghe thử đã lưu và không có xung đột để âm thanh khớp với lời đang chỉnh.
     if (!songId || !detail || !draft || dirty || conflict) return;
     // Removing the old player immediately stops audio and invalidates prior review.
     setPreview(null);
@@ -483,6 +488,8 @@ export function KaraokeEditorScreen({
     );
   }
   const disabled = !!busy || conflict;
+  // Kiểm tra và nghe thử phải cùng trỏ đến lần lưu hiện tại. Sau khi sửa lời hoặc tệp, quản trị
+  // viên cần lưu và kiểm tra lại.
   const canPublish =
     !disabled &&
     !dirty &&
@@ -724,6 +731,8 @@ export function KaraokeEditorScreen({
                     {(player) => {
                       function chooseTrack(nextGuide: boolean) {
                         if (nextGuide === guidePreview) return;
+                        // Nhớ vị trí trước khi tạm dừng để chuyển qua lại giữa nhạc nền và
+                        // giọng mẫu ngay tại câu cần đối chiếu.
                         setPreviewPositionMs(player?.getCurrentMs() ?? 0);
                         player?.pause();
                         setGuidePreview(nextGuide);

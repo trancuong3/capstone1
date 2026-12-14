@@ -878,6 +878,8 @@ export function evaluateProKaraokePerformance(
 
   const liveLyrics = input.liveLyricsScore ?? null;
   const lyricsEvaluated = liveLyrics?.evaluatedWords ?? 0;
+  // Phân biệt không có bộ nhận dạng với việc đã nghe được giọng nhưng không khớp tiếng nào khi
+  // nhận dạng đang bật.
   const hummedWithoutWordsUnderActiveStt = Boolean(
     input.sttActive &&
     dspUsable &&
@@ -1030,6 +1032,8 @@ export function evaluateProKaraokePerformance(
           maxPitchCombo: 0,
         };
 
+  // Điểm phân tích chi tiết có ba thành phần độc lập. Thiếu cả ba thì không xếp hạng. Khi
+  // chỉ thiếu một phần, các phần còn lại vẫn có thể dùng để phản hồi.
   const hasPitch = pitchEval.score !== null;
   const hasRhythm = rhythmEval.score !== null;
   const hasLyrics = lyricsScore !== null;
@@ -1074,6 +1078,8 @@ export function evaluateProKaraokePerformance(
 
   // Khi đủ dữ liệu: cao độ 45%, nhịp 30%, lời 25%.
   // Nếu thiếu thành phần, chuẩn hóa lại trên các trọng số còn lại thay vì cho phần thiếu điểm 0.
+  // Bảng phân tích ưu tiên cao độ, rồi đến nhịp và lời. Chia lại tỷ trọng theo các phần có thể
+  // đo để phần thiếu không bị tính thành điểm 0.
   const rawPitchW = hasPitch ? 0.45 : 0;
   const rawRhythmW = hasRhythm ? 0.3 : 0;
   const rawLyricsW = hasLyrics ? 0.25 : 0;
@@ -1138,6 +1144,8 @@ export function evaluateProKaraokePerformance(
             )
           : null;
 
+      // Tính lại trọng số cho từng câu theo dữ liệu của chính câu đó. Một câu thiếu mốc cao
+      // độ không nên nhận điểm thấp chỉ vì không đo được.
       const wP = lp?.score !== null && lp?.score !== undefined ? 0.45 : 0;
       const wR = lr?.score !== null && lr?.score !== undefined ? 0.3 : 0;
       const wL = ll !== null ? 0.25 : 0;

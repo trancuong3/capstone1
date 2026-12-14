@@ -102,6 +102,8 @@ def resolve_verified_catalog_tts_url(
 
     Returns `None` unconditionally for private books, unverified revisions, or blank text.
     """
+    # Chỉ tìm đường dẫn âm thanh công khai cho nội dung thuộc danh mục công khai và đã xác minh.
+    # Sách riêng phải đi theo luồng có quyền.
     if not is_public_catalog or not is_verified:
         return None
     normalized = normalize_catalog_tts_text(text)

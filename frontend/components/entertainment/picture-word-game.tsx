@@ -49,6 +49,7 @@ function shuffle<T>(list: readonly T[]) {
 function uniqueCards(cards: readonly WordCard[]) {
   const words = new Set<string>();
   const hints = new Set<string>();
+  // Loại từ trùng, che đáp án trong gợi ý và bỏ thẻ không có đủ manh mối để bé phân biệt.
   return cards.flatMap(({ word, hint, illustration, priority }) => {
     const key = normalizeVietnameseText(word);
     if (!key || words.has(key)) return [];
@@ -76,6 +77,8 @@ function deal(cards: readonly WordCard[]) {
   const questions = shuffle(cards).sort(
     (a, b) => Number(!!b.priority) - Number(!!a.priority),
   );
+  // Mỗi lượt có tối đa năm câu. Một câu ghép đáp án với
+  // tối đa hai thẻ khác rồi xáo vị trí để bé tự chọn.
   return questions.slice(0, 5).map((answer) => {
     const others = shuffle(cards.filter((card) => card !== answer)).slice(0, 2);
     return { answer, choices: shuffle([answer, ...others]) };

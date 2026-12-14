@@ -31,6 +31,8 @@ export class SingingSignalClassifier {
     const rms = Math.sqrt(energy / samples.length);
     // Noise suppression can output exact zero when a working microphone falls
     // silent. Require prior audible input on this same live, unmuted track.
+    // Mẫu toàn số 0 có thể do thiết bị chưa gửi tín hiệu. Chỉ cân nhắc khoảng lặng khi
+    // trước đó đã từng đo được mức giọng.
     if (rms < 0.00001) {
       if (this.voiceLevel === 0) return "uncertain";
       return nowMs - this.lastVoice >= quietConfirmationMs
@@ -134,6 +136,8 @@ export function monitorSingingTrack(
       previousWall = now;
       const mediaDelta = media - from;
       if (wallDelta <= 0) return;
+      // So mức tiến của đồng hồ nhạc với thời gian đo mic để nhận ra tua bài hoặc nhạc bị
+      // kẹt. Không biến khoảng không quan sát được thành bằng chứng bé im lặng.
       if (mediaDelta < 0 || mediaDelta > 2 * wallDelta + 60) {
         clearPendingQuiet("uncertain");
         return;

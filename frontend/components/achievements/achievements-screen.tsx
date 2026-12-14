@@ -76,6 +76,8 @@ export function ChildPhonemeGardenSection({
     };
   }, [childId, reloadNonce, resolvedService]);
 
+  // Chỉ hiện khu vườn của hồ sơ đang chọn. Khi chuyển bé, đợi kết quả mới trước khi hiển
+  // thị số từ và thành tích.
   const isCurrentChild = summaryState.childId === childId;
   if (!isCurrentChild || summaryState.status === "loading") {
     return (
@@ -179,6 +181,8 @@ export function AchievementsScreen({
     ) {
       return null;
     }
+    // Đối chiếu mã bé với danh sách của tài khoản trước khi mở thành tích. Khi chưa chọn
+    // bé, dùng hồ sơ đầu tiên còn khả dụng.
     const preferredId = selectedChildId ?? requestedChildId ?? null;
     if (preferredId) {
       const matched = childrenState.children.find((c) => c.id === preferredId);

@@ -55,6 +55,8 @@ export function setChildModeLockedForUser(
 ): void {
   if (!userId || typeof window === "undefined") return;
   try {
+    // Lưu trạng thái theo tài khoản trong phiên của tab này. Thông báo bên dưới giúp các thành
+    // phần đang mở đọc lại trạng thái khóa.
     if (locked) {
       window.sessionStorage.setItem(storageKey(userId), "1");
     } else {
@@ -91,6 +93,8 @@ export function subscribeChildModeLock(listener: () => void): () => void {
  */
 export function isParentProtectedRoute(pathname: string): boolean {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  // Bé vẫn có thể luyện từ khó khi khu vực báo cáo dành cho phụ huynh đang khóa. Kiểm tra ngoại
+  // lệ trước khi xét tiền tố /reports.
   if (
     clean === "/reports/difficult-words" ||
     clean.startsWith("/reports/difficult-words/")

@@ -44,6 +44,8 @@ export function ReadingPassportPanel({
     readonly childId: string;
     readonly value: ParentEncouragementNoteDTO | null;
   } | null>(null);
+  // Trong lúc đổi hồ sơ, ẩn hộ chiếu đọc và lời nhắn của bé trước cho tới khi có dữ liệu
+  // khớp với bé mới.
   const isLoading = loadedState?.childId !== childId;
   const passport =
     loadedState?.childId === childId ? loadedState.passport : null;
@@ -90,6 +92,8 @@ export function ReadingPassportPanel({
   }, []);
 
   useEffect(() => {
+    // Chỉ tải hộ chiếu và lời động viên khi mở bảng. Cùng kiểm tra lượt tải trước khi ghép
+    // hai kết quả vào hồ sơ.
     if (!isExpanded || loadedState?.childId === childId) return;
     let active = true;
     Promise.all([

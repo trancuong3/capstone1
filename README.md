@@ -52,6 +52,7 @@ Bản demo web chạy trên **Vercel**. [ViRead Project Hub](https://trancuong3.
 ## Phát triển và đóng góp
 
 - [Cài đặt, cấu hình và chạy thử](docs/DEVELOPMENT.md) · [Quy trình đóng góp](CONTRIBUTING.md)
+- [Sơ đồ luồng đăng ký, đăng nhập, karaoke, luyện từ khó, tiến bộ và lịch sử đọc](docs/luong-hoat-dong/README.md)
 - [Phương pháp hướng dẫn đánh vần và đọc thành tiếng](docs/reading/PEDAGOGY_AND_TUTOR_BEHAVIOR_SPEC.md) · [Hướng dẫn Hát vui](docs/karaoke-auto-import/KARAOKE_USER_GUIDE.md)
 - [Cấu hình OCR](docs/admin-ocr-local-deployment.md) · [Ngôn ngữ giao diện](docs/features/internationalization/SUPPORTED_LANGUAGES.md) · [Phát hành Android](docs/android/RELEASE_SIGNING.md)
 

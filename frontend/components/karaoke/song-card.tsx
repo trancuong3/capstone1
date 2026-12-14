@@ -143,6 +143,8 @@ export function SongCard({
   const t = useTranslations("entertainment");
   const isMobile = useIsMobileViewport();
   const [failedCoverUrl, setFailedCoverUrl] = useState<string | null>(null);
+  // Máy chủ đã đối chiếu lời bài hát với từ khó của bé. Thẻ chỉ hiện các từ khớp có nội
+  // dung và giữ nguyên phiên bản khi bé mở bài.
   const matchedWords = (song.matched_difficult_words ?? [])
     .map((word) => word.trim())
     .filter(Boolean);

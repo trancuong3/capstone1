@@ -163,6 +163,8 @@ export class ReadingEvidencePipeline {
     this.engine.markUncertain();
   }
 
+  // Trước khi cộng lời đọc vào kết quả lần đầu, kiểm tra lượt thu, thứ tự, đoạn trùng và
+  // tiếng vọng để cùng một lời đọc không bị chấm hai lần.
   ingestFinal(segment: EvidenceSegment): EvidenceOutcome {
     const reject = (reason: EvidenceRejectReason): EvidenceOutcome => {
       this.rejectedSegments += 1;

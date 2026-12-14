@@ -95,6 +95,9 @@ public final class OAuthLoopbackServer {
                 try (Socket client = socket.accept()) {
                     client.setSoTimeout(CLIENT_TIMEOUT_MS);
                     boolean completed = handleClient(client, expectedNonce, listener);
+                    // Yêu cầu sai đường dẫn hoặc sai mã của lượt đăng
+                    // nhập chưa kết thúc việc chờ. Chỉ thoát sau khi
+                    // nhận được kết quả hợp lệ hoặc hết thời gian chờ.
                     if (completed) {
                         return;
                     }

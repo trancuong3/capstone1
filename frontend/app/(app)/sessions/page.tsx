@@ -30,6 +30,8 @@ interface SessionsPageProps {
 export default async function SessionsPage({
   searchParams,
 }: SessionsPageProps) {
+  // Đọc mã bé và số trang từ đường dẫn để nút quay lại của trình duyệt khôi phục đúng vị
+  // trí trong lịch sử.
   const query = await searchParams;
   return (
     <SessionHistoryScreen

@@ -34,6 +34,8 @@ class QuestionProvider(Protocol):
         ...
 
 
+# Đổi lỗi HTTP thành nhóm lỗi để bộ sinh quyết định thử
+# mô hình khác hay chuyển sang câu hỏi theo quy tắc.
 def _http_error(provider: str, status_code: int) -> QuestionProviderError:
     if status_code in (401, 403):
         return QuestionProviderError(provider=provider, code="PROVIDER_AUTHENTICATION")

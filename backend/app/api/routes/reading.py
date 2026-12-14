@@ -118,6 +118,8 @@ async def get_sessions(
         return sessions
     return sessions[safe_offset : (safe_offset + safe_limit if safe_limit is not None else None)]
 
+# Bắt đầu phiên cho bé và cố định phạm vi trang ngay khi chọn sách. Các lần đọc tiếp dùng
+# lại mã phiên do máy chủ cấp.
 @router.post("/sessions", response_model=ReadingSessionResponse)
 async def create_session(
     session_in: ReadingSessionCreate,
@@ -156,6 +158,8 @@ async def get_session_current_page(
     )
 
 
+# Khi mở lại phiên, giao diện lấy vị trí đọc và trạng
+# thái từng trang trước khi cho phép điều hướng.
 @router.get(
     "/sessions/{session_id}/progress",
     response_model=ReadingSessionPageProgressDTO,
@@ -218,6 +222,8 @@ async def get_reading_page(
     )
 
 
+# Chốt phiên trước khi xử lý cảnh báo và cập nhật tiến bộ. Nếu bước tổng hợp gặp lỗi, màn
+# Tiến bộ có thể tính lại từ phiên đã lưu.
 @router.post("/sessions/{session_id}/finish", response_model=SessionSummaryRead)
 async def finish_session(
     session_id: UUID,
@@ -264,6 +270,8 @@ async def create_reading_event(
     )
 
 
+# Dựng lại danh sách từ cần luyện từ lần đọc đầu và các lần đọc lại đã lưu để bé tiếp tục
+# trên thiết bị khác.
 @router.get("/sessions/{session_id}/practice-state", response_model=ReadingPracticeStateRead)
 async def get_reading_practice_state(
     session_id: UUID,
@@ -320,6 +328,8 @@ class HistoryRepository:
     # Dùng mã phiên để phân định các phiên trùng thời điểm bắt đầu. Đọc thêm một dòng để biết còn
     # trang kế tiếp.
     async def sessions(self, child_id: UUID, actor_id: UUID, offset: int, limit: int):
+        # Sắp theo giờ bắt đầu rồi theo mã để các phiên cùng thời điểm vẫn có thứ tự xác định
+        # khi sang trang.
         result = await self.db.execute(
             select(ReadingSession).join(ChildProfile, ReadingSession.ChildId == ChildProfile.Id)
             .where(ReadingSession.ChildId == child_id, ChildProfile.ParentId == actor_id)
@@ -461,6 +471,8 @@ class HistoryService:
                 raw_ms = (end_dt - start_dt) // timedelta(milliseconds=1)
                 # Preserve negative-duration validation errors (501); only cap absurd
                 # positive wall-clock spans from abandoned/resumed sessions.
+                # Danh sách chỉ có giờ mở và đóng, chưa tải các mốc hoạt động để loại quãng nghỉ
+                # dài như ở màn chi tiết.
                 duration = (
                     min(raw_ms, MAX_SESSION_MINUTES * 60 * 1000)
                     if raw_ms >= 0
@@ -479,6 +491,8 @@ class HistoryService:
     @staticmethod
     def safe_event_metadata(event) -> dict[str, object]:
         """Expose only the retry fields needed by a parent-facing history view."""
+        # Chỉ trả các trường mô tả lượt luyện được phép hiển thị. Dữ liệu chẩn đoán và thông
+        # tin thiết bị phải ở lại máy chủ.
         if event.Type != "WORD_RETRY" or not isinstance(event.Metadata, dict):
             return {}
 
@@ -529,6 +543,8 @@ class HistoryService:
             page = int(match.group(1))
             if not 1 <= page <= 100000:
                 raise HTTPException(status_code=422, detail="Invalid cursor")
+        # Lấy thêm một dòng để biết còn trang sau. Chỉ ghép
+        # tên sách cho các phiên thật sự trả về lần này.
         rows = await self.repository.sessions(child_id, actor_id, (page - 1) * limit, limit)
         page_rows = rows[:limit]
         books_map: dict[UUID, CatalogBookResponse] = {}
@@ -569,6 +585,8 @@ class HistoryService:
                     # Never expose arbitrary diagnostic/device/account metadata.
                     metadata=self.safe_event_metadata(event),
                 )
+                # Không hiển thị sự kiện của phiên khác hoặc có mốc cuối sớm hơn mốc đầu. Các sự
+                # kiện đọc được vẫn dùng bình thường.
                 if dto.session_id != session_id or (dto.end_ms is not None and dto.end_ms < dto.start_ms):
                     continue
                 event_dtos.append(dto)
@@ -590,6 +608,8 @@ class HistoryService:
         comprehension = []
         question_partial = False
         answers_by_question: dict[UUID, ComprehensionAnswer] | None = None
+        # Lấy câu trả lời mới nhất của từng câu hỏi trong một lượt truy vấn để chi tiết
+        # phiên không phải đọc lại cơ sở dữ liệu cho từng câu.
         if isinstance(HistoryRepository, type) and isinstance(self.repository, HistoryRepository):
             answers_by_question = await self.repository.answers_for_questions(
                 [question.Id for question in questions]
@@ -631,6 +651,8 @@ class HistoryService:
                     difficulty=difficulty, answered=answer is not None,
                 )
                 comprehension.append(HistoryComprehensionRead(question=question_dto, answer=answer_dto))
+                # Thiếu vị trí dẫn chứng, độ khó hoặc dữ liệu câu trả lời thì giữ phần câu hỏi
+                # đọc được và đánh dấu chưa đầy đủ.
                 question_partial |= source_span is None or difficulty is None or (answer is not None and answer_dto is None)
             except ValidationError:
                 continue
@@ -650,7 +672,11 @@ class HistoryService:
         assessment_bundle = aggregate_assessment(session_id, reports, events)
         assessment_metrics = assessment_bundle["assessment"]
         summary_data = summary.model_dump()
+        # Khi có mốc hoạt động trên trang, ưu tiên thời lượng tính từ các mốc ấy để giảm ảnh
+        # hưởng của thời gian bé để màn hình mở.
         if row.EndedAt is not None and row.StartedAt is not None:
+            # Màn chi tiết còn có thời gian của từng trang. Dùng cả các mốc này khi ước tính
+            # phút hoạt động nên thời lượng có thể khác ở danh sách.
             activity_ts = [
                 ts
                 for ts in (
@@ -678,6 +704,8 @@ class HistoryService:
         return SessionDetailRead(
             **summary_data,
             assessment=assessment_metrics,
+            # Số trang đã chọn lấy từ phạm vi của phiên. Phiên cũ chưa lưu danh sách trang cần
+            # để trống thay vì suy đoán bé đọc xong.
             selected_range_pages=len(page_rows) if page_rows else None,
             pages_completed=(
                 sum(1 for page_row in page_rows if page_row.Status == "COMPLETED")
@@ -744,6 +772,8 @@ async def get_owned_session_book(
     return await HistoryService(HistoryRepository(db)).book(session_id, actor_id)
 
 
+# Trang xem lại phải khớp cả phiên, trang và bản nội dung đã được chấm. Sách có thể đã được
+# biên tập sau khi bé đọc.
 @router.get("/history/{session_id}/pages/{page_id}", response_model=ReadingPageDTO)
 async def get_owned_report_page(
     session_id: UUID,
@@ -760,6 +790,8 @@ async def get_owned_report_page(
     )
 
 
+# Cùng một API nhận cả yêu cầu so sánh tạm thời và lần chốt kết quả đầu tiên. Trường
+# finalize quyết định cách lưu bằng chứng.
 @router.post(
     "/sessions/{session_id}/compare",
     response_model=ReadingComparisonReportRead,
@@ -1370,6 +1402,8 @@ async def get_book_offline_reading_pack(
     )
 
 
+# Đường đồng bộ theo cả phiên dành cho máy khách lưu gói đọc cũ. Gói gửi từng sự kiện sử
+# dụng sync-outbox ở bộ định tuyến ngoại tuyến.
 @router.post("/offline-sync", response_model=OfflineReadingSyncResponse)
 async def sync_offline_reading_session(
     payload: OfflineReadingSyncRequest,

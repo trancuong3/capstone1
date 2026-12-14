@@ -198,6 +198,8 @@ export interface MemorySessionDTO {
   readonly status: MemorySessionStatus;
   readonly hints_used: number;
   readonly peek_count: number;
+  // Kỷ lục hai giai đoạn độc lập. Muốn giải thích vì sao bé được số sao ở một lần cụ thể, đọc
+  // đúng lượt trong attempts.
   readonly best_factual_score: number;
   readonly best_creative_score: number;
   readonly stars: number;

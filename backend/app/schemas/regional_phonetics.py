@@ -69,6 +69,8 @@ class RegionalVariantMatch(BaseModel):
     book_index: int | None = None
 
 
+# Trả hai tỷ lệ trên cùng đoạn để phụ huynh phân biệt
+# khớp chính tả với phát âm được chấp nhận theo vùng.
 class AlignmentEvaluateResponse(BaseModel):
     phonetic_profile: PhoneticProfile
     strict_sgk_accuracy: float = Field(

@@ -115,6 +115,8 @@ export function useKaraokePlayer(
     [],
   );
 
+  // Tạo phần tử âm thanh mới khi nguồn hoặc thời lượng thay đổi. Gắn đủ sự kiện rồi mới
+  // giao URL và bắt đầu tải để không bỏ lỡ thông tin bài hát.
   useEffect(() => {
     blocked.current = false;
     segmentEnd.current = null;
@@ -135,6 +137,8 @@ export function useKaraokePlayer(
       if (disposed) return;
       const time = Math.round(audio.currentTime * 1000);
       let loopedOrStopped = false;
+      // Khi tới cuối đoạn luyện, quay lại đầu đoạn nếu đang lặp. Nếu chỉ luyện một lượt,
+      // báo hết đoạn riêng để phần chấm dừng đúng lúc.
       if (segmentEnd.current !== null && time >= segmentEnd.current) {
         loopedOrStopped = true;
         if (segmentLoop.current !== null) {
@@ -281,6 +285,8 @@ export function useKaraokePlayer(
     document.addEventListener("viread:android-background", onAndroidBackground);
     audio.src = url;
     audio.load();
+    // Khi đổi bản thu, hủy yêu cầu phát còn chờ, gỡ bộ nghe sự kiện và bỏ nguồn cũ. Promise
+    // hoàn tất muộn không được tự phát lại bản trước.
     return () => {
       disposed = true;
       blocked.current = false;

@@ -321,6 +321,8 @@ class ChildDifficultWordFeed:
 
         if not callable(getattr(self.db, "execute", None)):
             return []
+        # Mỗi nguồn cung cấp một phần lịch sử. Gom theo từ chuẩn hóa để cùng một từ xuất
+        # hiện ở nhiều trang vẫn chỉ có một mục đề xuất.
         report_rows, event_rows, practice_rows, evidence_rows = await read_optional_sources(
             self.db,
             (
@@ -505,6 +507,8 @@ class ChildDifficultWordFeed:
             )
 
         mastered_at: dict[str, datetime] = {}
+        # Ghi mốc hai lần đúng gần nhất. Lỗi đọc phát sinh sau mốc này có thể đưa từ trở lại
+        # danh sách cần luyện.
         for norm, items in attempts_by_word.items():
             items.sort(key=lambda item: (item[0], item[1]), reverse=True)
             recent_two = [item[2] for item in items[:2]]
@@ -541,6 +545,8 @@ class ChildDifficultWordFeed:
         reinforced_today: set[str] = set()
         for row in evidence_rows:
             practice_words, score_raw, created_at = row
+            # Lịch sử cũ có thể lưu điểm trên thang 100.
+            # Đưa về cùng thang 0–1 trước khi xét mốc 0,75.
             score = float(score_raw or 0.0)
             if score > 1.0:
                 score = score / 100.0
@@ -577,8 +583,12 @@ class ChildDifficultWordFeed:
                 age_days = max(0.0, (ref_now - acc.last_seen_at).total_seconds() / 86400.0)
                 recency_bonus = 2.0 / (1.0 + age_days / 7.0)
 
+            # Ưu tiên lỗi mới và lượt luyện sai còn tồn tại, đồng thời giảm ưu tiên những từ
+            # vừa được ôn qua hoạt động khác.
             raw_priority = max(0.25, acc.weighted_errors + recency_bonus + (1.5 if acc.has_active_incorrect else 0.0))
             rc = int(reinforced_counts.get(norm, 0))
+            # Ưu tiên xoay vòng từ. Một từ đã ôn tốt hôm nay chỉ giữ 45% độ ưu tiên, không bị
+            # xóa khỏi lịch sử.
             if norm in reinforced_today:
                 priority = round(raw_priority * 0.45, 3)
             elif rc > 0:
