@@ -76,6 +76,8 @@ async function requestChildApi<T>(
 }
 
 async function runChildMutation<T>(operation: () => Promise<T>): Promise<T> {
+  // Xóa dữ liệu cũ trước khi sửa hồ sơ và xóa lại sau khi kết thúc, kể cả khi mạng lỗi khiến
+  // trình duyệt chưa biết máy chủ đã ghi hay chưa.
   clearUserCache();
   try {
     return await operation();

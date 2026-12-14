@@ -200,6 +200,8 @@ class ProfileService:
                 "contact_info_status": "lookup_failed",
             }
 
+        # Thông tin liên hệ đến từ hệ thống xác thực. Khi tra cứu tạm lỗi, giữ trạng thái chưa
+        # đọc được để giao diện không kết luận email chưa xác nhận.
         status_value = contact.get("contact_info_status")
         if status_value not in CONTACT_INFO_STATUSES:
             status_value = "lookup_failed"

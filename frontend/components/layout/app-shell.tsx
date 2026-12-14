@@ -425,6 +425,8 @@ export function AppShell({ children }: AppShellProps) {
       ) {
         return;
       }
+      // Chỉ gửi các phiên đang chờ của đúng người dùng khi mạng trở lại. Việc gửi lại bất đồng
+      // bộ có thể hoàn tất sau khi màn hình đổi tài khoản.
       const pending = await listPendingOfflineSessions(userId);
       if (!disposed && pending.length > 0) {
         await syncPendingOfflineSessions(userId);
@@ -549,6 +551,8 @@ export function AppShell({ children }: AppShellProps) {
    */
   async function handleSignOut() {
     if (isSigningOut) return;
+    // Nếu bé đang dùng máy thì yêu cầu mở khóa trước. Chỉ khi thoát chế độ trẻ em mới tiếp tục
+    // dọn dữ liệu và đăng xuất.
     if (isChildModeLocked) {
       setPinModalMode("unlock");
       return;

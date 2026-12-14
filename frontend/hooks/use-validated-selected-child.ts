@@ -156,6 +156,8 @@ export function useValidatedSelectedChild() {
     let active = true;
     const requestEpoch = ++requestEpochRef.current;
 
+    // Nếu chưa có lựa chọn, thử nhận mã bé từ liên kết một lần. Mã này vẫn phải đi qua bước tìm
+    // hồ sơ theo tài khoản.
     if (!selectedChildId) {
       // Chỉ lấy mã bé từ đường dẫn khi chưa có lựa chọn. Mã này vẫn phải qua bước xác minh
       // hồ sơ như khi chọn trên giao diện.
@@ -223,6 +225,8 @@ export function useValidatedSelectedChild() {
       })
       .catch((error: unknown) => {
         if (!active || requestEpoch !== requestEpochRef.current) return;
+        // Xóa lựa chọn khi hồ sơ không còn hợp lệ hoặc mất quyền. Lỗi mạng tạm thời giữ nguyên
+        // mã để còn có thể thử lại.
         if (
           isServiceError(error) &&
           ["AUTH_REQUIRED", "FORBIDDEN", "RESOURCE_NOT_FOUND"].includes(

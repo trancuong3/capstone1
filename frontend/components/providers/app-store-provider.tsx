@@ -143,6 +143,8 @@ export function AppStoreProvider({
     const storageKey = getSelectedChildStorageKey(activeUserId);
     if (!activeUserId || typeof window === "undefined") return;
 
+    // Tab khác chỉ thông báo mã bé. Nếu mã vừa nhận khác với hồ sơ đang hiển thị, bỏ hồ sơ cũ
+    // cho đến khi xác minh lại.
     function applySyncedChildId(nextChildId: string | null) {
       writeSessionSelectedChildId(activeUserId, nextChildId);
       setSelection((current) => {
@@ -317,6 +319,8 @@ export function AppStoreProvider({
           current.userId === null && activeUserId !== null
             ? (current.childId ?? readSessionSelectedChildId(activeUserId))
             : current.childId;
+        // Đối chiếu cả tài khoản lẫn mã bé khi yêu cầu kết thúc. Nhờ vậy phản hồi đến muộn sau
+        // khi đổi bé không ghi đè lựa chọn hiện tại.
         if (effectiveUserId !== activeUserId || effectiveChildId !== child.id) {
           return current;
         }

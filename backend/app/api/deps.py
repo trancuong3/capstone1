@@ -429,6 +429,8 @@ async def get_current_parent_id(
     )
     # Bản ghi còn hạn chỉ giúp nhận ra ID tài khoản nhanh hơn. Các dependency
     # require_parent_id và require_admin_id vẫn kiểm tra quyền trước khi vào API tương ứng.
+    # Kết quả tra cứu này chỉ giúp lấy ID tài khoản. Bước kiểm tra vai trò hiện tại và quyền
+    # truy cập hồ sơ bé vẫn chạy ở nơi gọi.
     if cache_ttl > 0:
         cached = _get_cached_actor_id(token_digest)
         if cached is not None:

@@ -59,6 +59,8 @@ export function createSupabaseAdminAuthService(
           throw new AdminAuthError("safe-error");
         }
       })().catch((error) => {
+        // Cho phép lần đăng nhập sau khởi tạo lại khi lần trước lỗi. Chỉ bỏ tham chiếu nếu nó
+        // vẫn thuộc đúng lần khởi tạo vừa thất bại.
         if (initialization === attempt) {
           initialization = null;
         }

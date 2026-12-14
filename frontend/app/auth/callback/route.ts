@@ -177,6 +177,8 @@ function resolvePublicOrigin(request: NextRequest): string | null {
 // cookie. Cả hai giá trị đều phải qua sanitizeNextPath sau khi biết vai trò.
 function readRequestedNext(request: NextRequest): string | null {
   const queryNext = request.nextUrl.searchParams.get("next");
+  // Đường dẫn đi kèm yêu cầu được xét trước cookie đã lưu khi bấm đăng nhập. Khi biết vai trò,
+  // kiểm tra lại đích ở bước cuối.
   if (queryNext !== null) {
     return queryNext;
   }
@@ -235,6 +237,8 @@ export async function GET(request: NextRequest) {
 
   // OAuth trên trình duyệt ngoài của Android phải chuyển nguyên mã về WebView.
   // WebView giữ PKCE code_verifier nên mới đổi được mã lấy phiên hợp lệ.
+  // Nếu trình duyệt ngoài nhận kết quả thay cho ứng dụng, chuyển mã về đúng ngữ cảnh Android.
+  // WebView mới giữ dữ liệu của lần bắt đầu đăng nhập.
   if (appShell === "android" && !/ViReadAndroid\//i.test(userAgent)) {
     const deepLinkParams = new URLSearchParams();
     if (providerError && /^[A-Za-z0-9._~-]{1,128}$/.test(providerError)) {
@@ -283,6 +287,8 @@ export async function GET(request: NextRequest) {
     }
 
     // Lấy quyền từ hồ sơ đang hoạt động trong database, không dùng metadata của nhà cung cấp.
+    // Có phiên của nhà cung cấp vẫn chưa đủ để vào trang được bảo vệ. Đối chiếu hồ sơ theo
+    // chính ID vừa xác minh trước khi chọn đích.
     const { data: profile, error: profileError } = await supabase
       .from("profiles")
       .select("role, active")

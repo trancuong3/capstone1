@@ -70,6 +70,8 @@ export const getAppIdentity = cache(async (): Promise<AppIdentity | null> => {
   }
 
   // Thiếu bàn giao quyền của request này thì phải đọc lại hồ sơ từ database.
+  // Nếu lần chuyển tiếp chỉ xác nhận được danh tính, đọc lại hồ sơ đang hoạt động trước khi cho
+  // layout dựng nội dung.
   const client = supabase ?? (await createServerSupabaseClient());
   const { data: profile, error: profileError } = await client
     .from("profiles")

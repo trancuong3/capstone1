@@ -101,6 +101,8 @@ export async function refreshSupabaseAuth(
       getAll() {
         return request.cookies.getAll();
       },
+      // Khi SDK gia hạn phiên, cập nhật cả yêu cầu đang đi tới layout và phản hồi gửi về trình
+      // duyệt để hai nơi dùng cùng cookie.
       setAll(cookiesToSet, responseHeaders) {
         cookiesToSet.forEach(({ name, value }) => {
           request.cookies.set(name, value);

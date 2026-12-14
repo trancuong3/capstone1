@@ -19,5 +19,7 @@ export function isAdminAuthError(error: unknown): error is AdminAuthError {
 export interface AdminAuthService {
   signIn(request: AdminLoginRequest): Promise<AdminSessionUI>;
   signOut(): Promise<void>;
+  // Đăng xuất từ nơi khác cũng cần đưa quản trị viên khỏi vùng được bảo vệ. Hàm trả về dùng để
+  // hủy theo dõi khi rời trang.
   onSignedOut?(listener: () => void): () => void;
 }

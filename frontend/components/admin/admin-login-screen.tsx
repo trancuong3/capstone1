@@ -94,6 +94,8 @@ export function AdminLoginScreen({
       replace(sanitizeNextPath(nextPath, "admin"));
       refresh();
     } catch (error) {
+      // Phân biệt tài khoản không thuộc nhóm quản trị với sai thông tin đăng nhập. Lỗi còn lại
+      // chỉ hiện thông báo chung.
       setNoticeErrorKey(
         isAdminAuthError(error) && error.reason === "forbidden"
           ? "login.errors.forbidden"

@@ -106,6 +106,8 @@ export function ChildProfileScreen({
       try {
         const child = await childService.get(requestedChildId);
 
+        // Khi chuyển sang hồ sơ khác trong lúc chờ, bỏ phản hồi cũ trước cả bước nạp tùy chọn
+        // giọng đọc.
         if (!isActive) {
           return;
         }
@@ -152,6 +154,8 @@ export function ChildProfileScreen({
       if (mode === "create") {
         let child = await childService.create(values);
 
+        // Máy chủ đã cấp mã bé trước khi nhận ảnh. Nếu bước tải ảnh lỗi, mở lại chính hồ sơ đã
+        // tạo để tránh sinh thêm một bé.
         if (selectedAvatarFile) {
           try {
             child = await childService.uploadAvatar(
@@ -166,6 +170,8 @@ export function ChildProfileScreen({
           }
         }
 
+        // Đi từ đăng ký thì mở kho sách với đúng mã hồ sơ vừa tạo. Các lần tạo sau từ màn quản
+        // lý đi về chi tiết của bé.
         if (fromRegistration) {
           router.push(`/books?childId=${encodeURIComponent(child.id)}`);
         } else {

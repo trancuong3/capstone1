@@ -883,6 +883,8 @@ export async function requestApi<T>(
                 }
                 throw error;
               }
+              // Chỉ phát lại yêu cầu khi đã nhận token khác. Lượt làm mới quyền truy cập này
+              // tách khỏi số lần thử lại do mạng chậm.
               if (refreshedToken && refreshedToken !== activeToken) {
                 await cancelResponseBodyQuietly(response, attemptHandle.signal);
                 attemptHandle.cleanup();

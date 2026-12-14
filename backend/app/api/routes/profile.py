@@ -312,6 +312,8 @@ class ChildProfileService:
         parent_id: UUID,
         child_in: ChildProfileCreate,
     ):
+        # Tạo hồ sơ học sau khi phụ huynh đã có tài khoản. Mã chủ hồ sơ lấy từ phiên đã xác
+        # minh, còn biệt danh và lớp đến từ biểu mẫu.
         child = ChildProfile(
             ParentId=parent_id,
             Alias=child_in.alias,
@@ -327,6 +329,8 @@ class ChildProfileService:
         child_id: UUID,
         parent_id: UUID,
     ):
+        # Tìm đồng thời theo bé và người sở hữu. Liên kết cũ hoặc mã bé của tài khoản khác không
+        # được trả về hồ sơ.
         child = await self.repository.get_by_id_and_parent(
             child_id,
             parent_id,

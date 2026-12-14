@@ -38,6 +38,8 @@ export interface AuthService {
   ): Promise<ParentRegistrationResult>;
   signIn(request: LoginRequest): Promise<AuthSessionSnapshot>;
   signInWithOAuth(provider: OAuthProvider): Promise<void>;
+  // Xin liên kết chỉ cần email. Đặt lại qua liên kết cần phiên khôi phục, còn đổi trong cài đặt
+  // phải xác minh mật khẩu hiện tại.
   requestPasswordReset(request: PasswordRecoveryRequest): Promise<void>;
   resetPassword(request: PasswordResetRequest): Promise<void>;
   changePassword(request: PasswordChangeRequest): Promise<void>;

@@ -60,6 +60,8 @@ export type AuthStateEvent =
   | "USER_UPDATED"
   | "MFA_CHALLENGE_VERIFIED";
 
+// Sự kiện có thể tới trước khi lời gọi khởi tạo hoàn tất. Người nhận cần xét cả loại sự kiện và
+// phiên đi kèm.
 export type AuthStateChangeListener = (
   event: AuthStateEvent,
   session: AuthSessionSnapshot | null,

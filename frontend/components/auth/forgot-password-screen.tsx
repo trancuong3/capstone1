@@ -46,6 +46,8 @@ export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
     }
   }
 
+  // Giữ địa chỉ đã gửi khi thao tác gửi lại gặp lỗi. Phụ huynh có thể thử lại mà không cần nhập
+  // lại từ đầu.
   if (submittedEmail) {
     return (
       <AuthShell>

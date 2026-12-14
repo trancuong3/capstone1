@@ -122,6 +122,8 @@ export function ParentProfileForm({
     setIsSaving(true);
     let currentProfile = profile;
     let activeField: EditableField = "display_name";
+    // Tên, điện thoại, yêu cầu đổi email và ảnh được gửi qua các bước riêng. Ghi nhớ trường nào
+    // đã xong để báo đúng khi bước sau bị lỗi.
     const savedChanges: string[] = [];
     let hasPendingEmailChange = false;
     const nextName = name.trim();
@@ -154,6 +156,8 @@ export function ParentProfileForm({
         );
       }
 
+      // Yêu cầu đổi email có thể cần xác minh trong hộp thư. Không coi việc gửi yêu cầu thành
+      // công là đã đổi tài khoản đăng nhập.
       if (nextEmail && nextEmail !== currentEmail) {
         activeField = "email";
         hasPendingEmailChange = true;

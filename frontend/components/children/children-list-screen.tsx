@@ -57,6 +57,8 @@ export function ChildrenListScreen() {
   const totalChildren = state.status === "ready" ? state.children.length : 0;
   const totalPages = Math.max(1, Math.ceil(totalChildren / CHILDREN_PAGE_SIZE));
   const safePage = Math.min(Math.max(1, page), totalPages);
+  // Chia trang sau khi đã nạp danh sách của tài khoản. Số thẻ đang hiển thị có thể ít hơn tổng
+  // số bé.
   const visibleChildren =
     state.status === "ready"
       ? state.children.slice(

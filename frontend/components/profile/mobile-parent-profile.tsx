@@ -98,6 +98,8 @@ export function MobileParentProfile({
 }: MobileParentProfileProps) {
   const { t, formatDate } = useI18n();
 
+  // Trên điện thoại vẫn dùng cùng biểu mẫu với máy tính để các thay đổi đã lưu một phần được
+  // phản ánh nhất quán.
   if (isEditing) {
     return (
       <section className="flex w-full flex-col gap-5 pb-2">

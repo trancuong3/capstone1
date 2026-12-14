@@ -42,6 +42,8 @@ export function ChildProfileForm({
   const { t } = useI18n();
   const isHydrated = useHydrated();
 
+  // Lớp được chuyển từ giá trị trên biểu mẫu thành số nguyên 1–5. Lớp đã lưu sẽ chi phối bài
+  // đọc, lời giải và danh sách bài hát.
   const childProfileSchema = useMemo(
     () =>
       z.object({

@@ -365,6 +365,8 @@ export function createSupabaseAuthService(
 
       // Không có phiên để đọc profiles ở nhánh chờ email. Chỉ trả trạng thái để màn hình
       // đăng ký hướng dẫn phụ huynh kiểm tra hộp thư.
+      // Phản hồi có thông tin người dùng nhưng chưa cấp phiên được đưa về cùng hướng dẫn xác
+      // nhận email. Biểu mẫu chưa được mở bước tạo bé.
       if (!data.session) {
         return {
           status: "email-confirmation-required",
@@ -404,6 +406,8 @@ export function createSupabaseAuthService(
         throw unexpectedAuthError();
       }
 
+      // Yêu cầu nhà cung cấp chia sẻ email để bước quay về xác định tài khoản và tra hồ sơ ứng
+      // dụng.
       const scopes = provider === "facebook" ? "email" : "openid email profile";
       const { error } = await runProviderOperation(() =>
         supabase.auth.signInWithOAuth({
@@ -491,6 +495,8 @@ export function createSupabaseAuthService(
         }
 
         // Xác nhận phiên trên trình duyệt vẫn thuộc tài khoản yêu cầu đổi mật khẩu.
+        // Sau khi xác thực lại bằng client riêng, đọc lại tài khoản đang mở. Nếu người dùng đã
+        // đổi phiên giữa chừng thì dừng trước khi ghi mật khẩu.
         const { data: currentUserData, error: currentUserError } =
           await runProviderOperation(() => supabase.auth.getUser());
 
@@ -527,6 +533,8 @@ export function createSupabaseAuthService(
         throw mapRecoveryError(userError);
       }
 
+      // ID của liên kết phục hồi phải trùng người dùng hiện tại. Mở liên kết rồi đổi sang một
+      // tài khoản khác không được đặt lại mật khẩu cho tài khoản đó.
       if (userData.user?.id !== recoveryUserId) {
         recoveryUserId = null;
         throw invalidRecoveryContextError();

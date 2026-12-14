@@ -180,6 +180,8 @@ export function AccountSettingsScreen() {
     try {
       // Dịch vụ kiểm tra lại mật khẩu hiện tại bằng phiên tách biệt. Chỉ xóa các ô nhập và
       // báo thành công khi nhà cung cấp đã chấp nhận mật khẩu mới.
+      // Chỉ xóa ba ô sau khi dịch vụ đã xác minh mật khẩu hiện tại và cập nhật mật khẩu mới
+      // thành công.
       await authService.changePassword({ currentPassword, newPassword });
       setCurrentPassword("");
       setNewPassword("");

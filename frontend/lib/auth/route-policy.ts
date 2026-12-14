@@ -137,6 +137,8 @@ export function sanitizeNextPath(
   const parsed = parseSafeRelativeUrl(raw);
   if (!parsed) return getRoleHome(role);
 
+  // Kể cả một đường dẫn nội bộ cũng có thể thuộc khu vực của vai trò khác. Chỉ khôi phục trang
+  // và bộ lọc khi đúng khu vực.
   const area = getProtectedRouteArea(parsed.pathname);
   if (area !== role) {
     return getRoleHome(role);

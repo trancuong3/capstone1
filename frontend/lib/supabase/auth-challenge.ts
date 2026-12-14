@@ -87,6 +87,8 @@ export async function getAuthCaptchaToken(): Promise<string | undefined> {
       cancelChallenge = fail;
       cancel.onclick = fail;
       dialog.oncancel = fail;
+      // Rời trang hoặc quay lại trong lúc xác minh phải kết thúc lần chờ hiện tại. Khối dọn dẹp
+      // phía dưới bỏ hộp thoại và bộ lắng nghe.
       window.addEventListener("pagehide", fail);
       window.addEventListener("popstate", fail);
       deadline = window.setTimeout(fail, 300000);

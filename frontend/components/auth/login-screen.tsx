@@ -37,6 +37,8 @@ export function LoginScreen({
 }: LoginScreenProps) {
   const tAuth = useTranslations("auth");
 
+  // Lời gọi kiểm tra máy chủ chạy nền và không mang thông tin đăng nhập. Lỗi hoặc quá hạn ở đây
+  // không quyết định kết quả xác thực.
   useEffect(() => {
     if (scenario !== "default") return;
 

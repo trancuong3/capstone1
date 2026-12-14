@@ -127,6 +127,8 @@ export function AuthServiceProvider({
       ) {
         // Người dùng có thể đổi tài khoản ngay trong tab khác mà không phát SIGNED_OUT ở
         // đây. Dọn dữ liệu theo ID trước đó rồi mới ghi nhận ID mới.
+        // Người dùng mới có thể vào ngay mà không phát sinh sự kiện đăng xuất riêng. Dọn dữ
+        // liệu gắn với tài khoản trước ngay tại điểm đổi ID.
         void wipeOfflineAccountData({
           parentAccountId: lastUserIdRef.current,
           reason: "account_switch",
@@ -145,6 +147,8 @@ export function AuthServiceProvider({
         void registerOfflineServiceWorker();
       }
 
+      // Chỉ sự kiện phục hồi kèm phiên mở luồng đặt lại mật khẩu. Làm mới token giữ nguyên ngữ
+      // cảnh, còn đăng nhập hoặc đăng xuất sẽ kết thúc nó.
       setRuntime((current) => ({
         ...current,
         initialUserId: nextUserId,

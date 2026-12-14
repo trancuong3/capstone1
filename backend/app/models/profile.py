@@ -12,6 +12,8 @@ class Profile(Base):
     __tablename__ = "profiles"
 
     Id = Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    # ID hồ sơ trùng ID tài khoản đã xác thực. Quyền trong ứng dụng dựa vào vai trò và trạng
+    # thái ở đây, độc lập với tên hiển thị lúc đăng ký.
     Role = Column("role", String, nullable=False)
     DisplayName = Column("displayname", String)
     ContactPhone = Column("contact_phone", String, nullable=True)
@@ -28,6 +30,8 @@ class ChildProfile(Base):
     __tablename__ = "childprofiles"
 
     Id = Column("id", UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    # Mỗi bé có mã riêng để lưu lượt học. Truy vấn theo hồ sơ bé còn phải đối chiếu mã phụ huynh
+    # từ phiên hiện tại.
     ParentId = Column("parentid", UUID(as_uuid=True), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False)
     Alias = Column("alias", String, nullable=False)
     Grade = Column("grade", SmallInteger, nullable=False)
