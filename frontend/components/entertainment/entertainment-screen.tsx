@@ -99,6 +99,7 @@ export function EntertainmentScreen({
   vocabularyService,
 }: Props = {}) {
   const tRaw = useTranslations("entertainment");
+  const tDifficultWords = useTranslations("difficultWords");
   const tGlossary = useWordGlossaryTranslations();
   const resolvedVocabService = useMemo(
     () => vocabularyService ?? createVocabularyNotebookService(),
@@ -403,13 +404,13 @@ export function EntertainmentScreen({
   }, [activeChildNotebook, recommendations?.focus_difficult_words]);
 
   const primaryRec = recommendations?.primary_recommendation ?? null;
-  const dueFocusWords = recommendations?.focus_difficult_words ?? [];
-  const baseFocusWordsForLaunch = primaryRec?.target_words.length
-    ? primaryRec.target_words
-    : dueFocusWords;
-  const focusWordsForLaunch = Array.from(
-    new Set([...baseFocusWordsForLaunch, ...notebookBonusWords]),
-  );
+  const dueFocusWords = Array.from(
+    new Set(
+      (recommendations?.focus_difficult_words ?? [])
+        .map((word) => word.trim())
+        .filter(Boolean),
+    ),
+  ).slice(0, 5);
   const pictureFocusWords = Array.from(
     new Set([
       ...(recommendationByGame.get("PICTURE_DESCRIPTION")?.target_words ?? []),
@@ -478,16 +479,25 @@ export function EntertainmentScreen({
     }
     return `/entertainment/sentence-shooter?${params.toString()}`;
   })();
-  const autopilotHref = (() => {
+  const suggestedHref = (() => {
     if (!primaryRec) return null;
-    const baseHref = primaryRec.href;
-    const sep = baseHref.includes("?") ? "&" : "?";
-    const params: string[] = ["autopilot=1"];
-    if (focusWordsForLaunch.length && !baseHref.includes("focus=")) {
-      params.push(
-        `focus=${encodeURIComponent(focusWordsForLaunch.slice(0, 4).join(","))}`,
-      );
+    const baseHref = primaryRec.quick_play_href ?? primaryRec.href;
+    const useAutopilot = !primaryRec.quick_play_href && autopilotEnabled;
+    const params = useAutopilot ? ["autopilot=1"] : [];
+    const words = useAutopilot
+      ? Array.from(
+          new Set([
+            ...dueFocusWords,
+            ...primaryRec.target_words,
+            ...notebookBonusWords,
+          ]),
+        ).slice(0, 5)
+      : dueFocusWords;
+    if (words.length && !/[?&]focus=/.test(baseHref)) {
+      params.push(`focus=${encodeURIComponent(words.join(","))}`);
     }
+    if (!params.length) return baseHref;
+    const sep = baseHref.includes("?") ? "&" : "?";
     return `${baseHref}${sep}${params.join("&")}`;
   })();
   const activities = [
@@ -528,9 +538,41 @@ export function EntertainmentScreen({
       art: "bg-[#dcf5e8] text-[#22967f]",
     },
   ] as const;
-  const suggestedHref =
-    primaryRec?.quick_play_href ??
-    (autopilotEnabled ? autopilotHref : primaryRec?.href);
+  function renderWordButtons(
+    words: readonly string[],
+    source: "practice" | "notebook",
+  ) {
+    const practice = source === "practice";
+    const listenLabel = practice ? "Nghe mẫu từ " : "Nghe từ yêu thích ";
+    const prefix = practice ? "hub-focus-word-" : "hub-notebook-word-";
+    return Array.from(new Set(words)).map((word) => (
+      <button
+        aria-label={calmSound ? listenLabel + word : word}
+        className={cn(
+          "inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full px-3.5 py-1 text-sm font-bold enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+          practice
+            ? "border border-amber-300 bg-[#fff0d1] text-amber-950 enabled:hover:bg-amber-200"
+            : "bg-sky text-primary-hover enabled:hover:bg-emerald-100",
+        )}
+        data-testid={prefix + word}
+        disabled={!calmSound}
+        key={word}
+        onClick={() => handleSpeakFocusWord(word)}
+        type="button"
+      >
+        {calmSound ? (
+          <Volume2 aria-hidden="true" className="size-4 shrink-0" />
+        ) : null}
+        <span
+          className="viread-learning-content min-w-0 [overflow-wrap:anywhere]"
+          dir="ltr"
+          lang="vi"
+        >
+          {word}
+        </span>
+      </button>
+    ));
+  }
   const guideId = useId();
   const cardsId = useId();
   const activeStep = ONBOARDING_STEP_KEYS[onboardingStep];
@@ -683,8 +725,11 @@ export function EntertainmentScreen({
         </aside>
       ) : null}
 
-      <div className="flex min-w-0 flex-wrap items-center gap-3 rounded-2xl border border-[#badfd7] bg-[#e7f7ef] px-4 py-3.5 @[680px]:gap-4 @[680px]:px-5 @[680px]:py-4">
-        <div className="flex min-w-0 flex-[1_1_23rem] items-center gap-3 @[680px]:gap-4">
+      <section
+        aria-label={t("hub.mascotBadge")}
+        className="flex min-w-0 flex-wrap items-center gap-3 rounded-2xl border border-[#badfd7] bg-[#e7f7ef] px-4 py-3.5 @[680px]:gap-4 @[680px]:px-5 @[680px]:py-4"
+      >
+        <div className="grid min-w-0 flex-[1_1_23rem] grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 @[680px]:gap-x-4">
           <div className="grid size-14 shrink-0 place-items-center rounded-full bg-white/85 @[680px]:size-[72px]">
             <Image
               alt=""
@@ -736,6 +781,27 @@ export function EntertainmentScreen({
               />
             ) : null}
           </div>
+          {dueFocusWords.length > 0 && activeChildId ? (
+            <div
+              className="col-span-full flex min-w-0 flex-wrap items-center gap-2 @[680px]:col-start-2"
+              data-testid="hub-misread-word-chips"
+            >
+              <span className="text-sm font-bold text-ink">
+                {t("hub.misreadWordsChipTitle")}
+              </span>
+              {renderWordButtons(dueFocusWords, "practice")}
+              <Link
+                className="inline-flex min-h-11 items-center gap-1 rounded-lg px-1.5 text-sm font-extrabold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                href={`/reports/difficult-words?childId=${encodeURIComponent(activeChildId)}`}
+              >
+                {tDifficultWords("item.practiceAction")}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4"
+                />
+              </Link>
+            </div>
+          ) : null}
         </div>
         {suggestedHref ? (
           <ButtonLink
@@ -748,7 +814,7 @@ export function EntertainmentScreen({
             {t("hub.playSuggestedCta")}
           </ButtonLink>
         ) : null}
-      </div>
+      </section>
 
       <div className="grid min-w-0 grid-cols-1 gap-3 @[670px]:grid-cols-2 @[670px]:gap-4">
         {activities.map((activity) => (
@@ -794,61 +860,15 @@ export function EntertainmentScreen({
         ))}
       </div>
 
-      {dueFocusWords.length > 0 || notebookBonusWords.length > 0 ? (
-        <section className="flex flex-col gap-2 rounded-2xl border border-border bg-white/80 px-4 py-3">
-          {[
-            {
-              words: dueFocusWords,
-              label: t("hub.misreadWordsChipTitle"),
-              group: "hub-misread-word-chips",
-              prefix: "hub-focus-word-",
-              listenLabel: "Nghe mẫu từ ",
-              theme: "bg-[#fff0d1] text-amber-950 enabled:hover:bg-amber-200",
-            },
-            {
-              words: notebookBonusWords,
-              label: tGlossary("bonusStoryWordsLabel"),
-              group: "hub-notebook-bonus-words",
-              prefix: "hub-notebook-word-",
-              listenLabel: "Nghe từ yêu thích ",
-              theme: "bg-sky text-primary-hover enabled:hover:bg-emerald-100",
-            },
-          ].map(({ words, label, group, prefix, listenLabel, theme }) =>
-            words.length ? (
-              <div
-                key={group}
-                className="flex min-w-0 flex-wrap items-center gap-2"
-                data-testid={group}
-              >
-                <span className="me-1 text-sm font-bold text-ink">{label}</span>
-                {Array.from(new Set(words)).map((word) => (
-                  <button
-                    aria-label={calmSound ? listenLabel + word : word}
-                    className={cn(
-                      "inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-full px-3.5 py-1 text-sm font-bold enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-                      theme,
-                    )}
-                    data-testid={prefix + word}
-                    disabled={!calmSound}
-                    key={word}
-                    onClick={() => handleSpeakFocusWord(word)}
-                    type="button"
-                  >
-                    {calmSound ? (
-                      <Volume2 aria-hidden="true" className="size-4 shrink-0" />
-                    ) : null}
-                    <span
-                      className="viread-learning-content [overflow-wrap:anywhere]"
-                      dir="ltr"
-                      lang="vi"
-                    >
-                      {word}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : null,
-          )}
+      {notebookBonusWords.length > 0 ? (
+        <section
+          className="flex min-w-0 flex-wrap items-center gap-2 rounded-2xl border border-border bg-white/80 px-4 py-3"
+          data-testid="hub-notebook-bonus-words"
+        >
+          <span className="me-1 text-sm font-bold text-ink">
+            {tGlossary("bonusStoryWordsLabel")}
+          </span>
+          {renderWordButtons(notebookBonusWords, "notebook")}
         </section>
       ) : null}
 

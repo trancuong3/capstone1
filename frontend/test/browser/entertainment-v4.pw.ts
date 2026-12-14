@@ -557,17 +557,17 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
     page.getByRole("link", { name: /Khám phá trí nhớ/i }),
   ];
 
-  // The first view prioritizes the four activities and a single suggestion.
-  const misreadWordChips = page.getByTestId("hub-misread-word-chips");
-  await expect(misreadWordChips).toBeVisible();
+  const owl = page.getByRole("region", { name: "Cú Mèo ViRead gợi ý" });
+  const misreadWordChips = owl.getByTestId("hub-misread-word-chips");
+  await expect(misreadWordChips).toBeInViewport();
   await expect(misreadWordChips).toContainText("mèo mướp");
   await expect(misreadWordChips).toContainText("lấp lánh");
 
-  const owlQuickPlay = page.getByTestId("hub-owl-quick-play");
+  const owlQuickPlay = owl.getByTestId("hub-owl-quick-play");
   await expect(owlQuickPlay).toBeVisible();
   await expect(owlQuickPlay).toHaveAttribute(
     "href",
-    "/entertainment/picture-description?autoplay=1",
+    `/entertainment/picture-description?autoplay=1&focus=${encodeURIComponent("mèo mướp,lấp lánh")}`,
   );
   await expect(owlQuickPlay).toContainText("Chơi ngay cùng Cú Mèo");
 
@@ -676,10 +676,20 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
   );
   await expect(page.getByText(/Chào Bé Bông!/)).toBeVisible();
   await expect(misreadWordChips).toContainText("thành công");
+  await expect(misreadWordChips).not.toContainText("mèo mướp");
+  await expect(owl.getByRole("link", { name: "Luyện từ" })).toHaveAttribute(
+    "href",
+    `/reports/difficult-words?childId=${SECOND_CHILD_ID}`,
+  );
+  await expect(owlQuickPlay).toHaveAttribute(
+    "href",
+    `/entertainment/memory-game?autoplay=1&focus=${encodeURIComponent("thành công,dịu dàng")}`,
+  );
   expect(recommendedChildIds).toContain(SECOND_CHILD_ID);
 
   // Switch back to child 1 for consistent Hub AFTER screenshot
   await childSelector.selectOption(ids.child);
+  await expect(misreadWordChips).toContainText("mèo mướp");
   await expect(page.getByTestId("hub-active-child-badge")).toContainText(
     `Hồ sơ ${child.alias} · Lớp ${child.grade}`,
   );
@@ -708,6 +718,9 @@ test("Flow 1: Entertainment Hub (four aligned activities, child selector and opt
     await assertViewportHealth(page, `hub-${width}`, [
       childSelector,
       guideButton,
+      owlQuickPlay,
+      owl.getByTestId("hub-focus-word-mèo mướp"),
+      owl.getByRole("link", { name: "Luyện từ" }),
       ...zoneLinks,
     ]);
     const cardsFit = await cards.evaluateAll((items) =>

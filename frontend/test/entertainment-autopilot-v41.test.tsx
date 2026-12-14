@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -194,7 +195,8 @@ function makeRecommendations(): EntertainmentRecommendationsDTO {
       suggested_difficulty: 2,
       target_words: ["con mèo"],
       href: "/entertainment/sentence-shooter",
-      quick_play_href: "/entertainment/sentence-shooter?autoplay=1",
+      quick_play_href:
+        "/entertainment/sentence-shooter?autoplay=1&mode=FILL_BLANK&difficulty=easy",
       priority: 1,
     },
     recommendations: [
@@ -595,16 +597,30 @@ describe("Child Autopilot UX V4.1", () => {
       <EntertainmentScreen initialRecommendations={makeRecommendations()} />,
     );
 
-    const owlQuickPlay = await screen.findByTestId("hub-owl-quick-play");
-    expect(owlQuickPlay).toHaveAttribute(
-      "href",
-      "/entertainment/sentence-shooter?autoplay=1",
+    const owl = within(
+      screen.getByRole("region", { name: "Cú Mèo ViRead gợi ý" }),
     );
+    const owlQuickPlay = owl.getByTestId("hub-owl-quick-play");
+    const launch = new URL(owlQuickPlay.getAttribute("href")!, location.origin);
+    expect(launch.pathname).toBe("/entertainment/sentence-shooter");
+    expect(launch.searchParams.get("autoplay")).toBe("1");
+    expect(launch.searchParams.get("mode")).toBe("FILL_BLANK");
+    expect(launch.searchParams.get("difficulty")).toBe("easy");
+    expect(launch.searchParams.getAll("focus")).toEqual(["con mèo,khủng long"]);
     expect(owlQuickPlay).toHaveTextContent("Chơi ngay cùng Cú Mèo");
 
-    const misreadChips = screen.getByTestId("hub-misread-word-chips");
+    const misreadChips = owl.getByTestId("hub-misread-word-chips");
     expect(misreadChips).toHaveTextContent("con mèo");
     expect(misreadChips).toHaveTextContent("khủng long");
+    fireEvent.click(owl.getByRole("button", { name: "Nghe mẫu từ con mèo" }));
+    expect(speechPlayMock).toHaveBeenCalledWith("con mèo", {
+      wordSample: true,
+      bypassSessionLock: true,
+    });
+    expect(owl.getByRole("link", { name: "Luyện từ" })).toHaveAttribute(
+      "href",
+      `/reports/difficult-words?childId=${CHILD_ID}`,
+    );
 
     expect(screen.getAllByRole("article")).toHaveLength(4);
     for (const card of screen.getAllByRole("article")) {
@@ -642,6 +658,27 @@ describe("Child Autopilot UX V4.1", () => {
         name: "Hướng dẫn làm quen khu vực Giải trí",
       }),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps a game-only suggestion when there are no words to review", () => {
+    const recs = makeRecommendations();
+    render(
+      <EntertainmentScreen
+        initialRecommendations={{
+          ...recs,
+          focus_difficult_words: [],
+          primary_recommendation: {
+            ...recs.primary_recommendation,
+            target_words: [],
+          },
+        }}
+      />,
+    );
+    expect(screen.queryByTestId("hub-misread-word-chips")).toBeNull();
+    expect(screen.getByTestId("hub-owl-quick-play")).toHaveAttribute(
+      "href",
+      recs.primary_recommendation.quick_play_href,
+    );
   });
 
   it("Reports summary displays reading_misread_words_reinforced card when present", () => {
