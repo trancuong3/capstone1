@@ -546,6 +546,12 @@ function PageSurface(
     getActiveElement: getActiveNode,
     activeWordId: activeId,
     pageKey: `${page.page_id}:${page.page_revision_id}`,
+    // A protected image may finish loading after the text is already on
+    // screen. Inserting its collapsed reference can push a whole line away.
+    layoutKey:
+      renderMode === "image-reference" && !isV2Explicit && !hasUserSelectedMode
+        ? "reference"
+        : null,
     centerMode: Boolean(props.retryMode),
     forceFocusKey:
       props.retryMode && props.retryFocusKey

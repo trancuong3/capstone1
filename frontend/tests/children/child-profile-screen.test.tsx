@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,6 +6,10 @@ import { ChildProfileCard } from "@/components/children/child-profile-card";
 import { ChildProfileScreen } from "@/components/children/child-profile-screen";
 import { SelectedChildIdentity } from "@/components/children/selected-child-identity";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
+import {
+  AppStoreProvider,
+  useAppStore,
+} from "@/components/providers/app-store-provider";
 import {
   apiFetchFixture,
   installApiFetchFixture,
@@ -70,6 +74,51 @@ afterEach(() => {
 });
 
 describe("ChildProfileScreen", () => {
+  it("chooses the new profile for books only when its link is followed", async () => {
+    const otherId = "22000000-0000-4000-8000-000000000009";
+    function SelectedReader() {
+      const { selectedChildId } = useAppStore();
+      return <output aria-label="Reader">{selectedChildId}</output>;
+    }
+    apiFetchFixture.mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === `/profiles/children/${TEST_CHILD_ID}`) {
+        return Response.json(childFixture);
+      }
+      if (path === `/dialect/children/${TEST_CHILD_ID}/profile`) {
+        return Response.json({
+          child_id: TEST_CHILD_ID,
+          phonetic_profile: "STRICT_SGK",
+        });
+      }
+      throw new Error("Unexpected isolated profile request");
+    });
+    render(
+      <AppStoreProvider initialChildId={otherId}>
+        <AppServicesProvider>
+          <SelectedReader />
+          <div onClick={(event) => event.preventDefault()}>
+            <ChildProfileScreen
+              childId={TEST_CHILD_ID}
+              hasCreatedNotice
+              mode="edit"
+            />
+          </div>
+        </AppServicesProvider>
+      </AppStoreProvider>,
+    );
+    const link = await screen.findByRole("link", {
+      name: `Chọn sách cho ${childFixture.alias}`,
+    });
+    expect(screen.getByText("Hồ sơ bé đã được tạo.")).toBeVisible();
+    const selected = screen.getByLabelText("Reader");
+    expect(selected).toHaveTextContent(otherId);
+    fireEvent.click(link, { ctrlKey: true });
+    expect(selected).toHaveTextContent(otherId);
+    fireEvent.click(link);
+    expect(selected).toHaveTextContent(TEST_CHILD_ID);
+  });
+
   it("creates a child during onboarding and redirects to book selection", async () => {
     const user = userEvent.setup();
     apiFetchFixture.mockResolvedValueOnce(

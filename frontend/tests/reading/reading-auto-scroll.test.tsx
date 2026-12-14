@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookPageViewer } from "@/components/reading/book-page-viewer";
+import * as apiClient from "@/lib/api/api-client";
 import type { ReadingPageDTO } from "@/types/reading";
 
 function buildLongPage(
@@ -115,6 +116,49 @@ describe("useReadingAutoScroll (BookPageViewer container-scoped scroll)", () => 
   afterEach(() => {
     vi.restoreAllMocks();
   });
+
+  it.each([false, true])(
+    "keeps the current word visible after the private image link loads, manual scroll=%s",
+    async (manualScroll) => {
+      const image = Promise.withResolvers<string>();
+      vi.spyOn(apiClient, "fetchAuthenticatedBlobUrl").mockReturnValue(
+        image.promise,
+      );
+      const page = {
+        ...buildLongPage("p1", "rev1", 1),
+        image_url: "https://example.test/books/my-books/1/page",
+      };
+      const { container } = render(
+        <BookPageViewer page={page} currentWordId="p1-w-0" />,
+      );
+      const area = container.querySelector<HTMLElement>(
+        '[data-reading-scroll-container="true"]',
+      )!;
+      const geom = setupScrollGeometry(area, new Map([["p1-w-0", 83]]), {
+        clientHeight: 112,
+      });
+      if (manualScroll) {
+        now += 1500;
+        fireEvent.wheel(area, { deltaY: 200 });
+        geom.setScrollTop(200);
+        fireEvent.scroll(area);
+        expect(area).toHaveAttribute("data-auto-follow", "paused");
+      }
+      expect(screen.queryByText("Xem ảnh trang sách")).toBeNull();
+      await act(async () => image.resolve("blob:private-book"));
+      expect(screen.getByText("Xem ảnh trang sách")).toBeInTheDocument();
+      if (manualScroll) {
+        expect(geom.scrollToSpy).not.toHaveBeenCalled();
+        expect(area).toHaveAttribute("data-auto-follow", "paused");
+      } else {
+        expect(geom.scrollToSpy).toHaveBeenCalledWith({
+          top: 83 - 112 * 0.26,
+          behavior: "instant",
+        });
+      }
+      expect(windowScrollSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it("scrolls only the reading container (never window) when activeWordId leaves the comfort band", () => {
     const page = buildLongPage("p1", "rev1", 1, 40);

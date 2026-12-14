@@ -17,6 +17,8 @@ export interface UseReadingAutoScrollOptions {
   readonly activeWordId: string | null | undefined;
   /** Stable page revision key; changes reset scrollTop to 0 and re-attach. */
   readonly pageKey: string;
+  /** Passive content reflow within the same page. Preserve manual scrolling. */
+  readonly layoutKey?: string | null;
   /** Disable auto-scroll (e.g. read-only preview). Defaults to true. */
   readonly enabled?: boolean;
   /** Force-focus token (e.g. retry mode state transitions) that re-attaches and re-centers. */
@@ -98,6 +100,7 @@ export function useReadingAutoScroll({
   getActiveElement,
   activeWordId,
   pageKey,
+  layoutKey = null,
   enabled = true,
   forceFocusKey = null,
   centerMode = false,
@@ -109,6 +112,7 @@ export function useReadingAutoScroll({
   const centerModeRef = useRef(centerMode);
   const activeWordIdRef = useRef(activeWordId);
   const prevPageKeyRef = useRef<string | null>(null);
+  const prevLayoutKeyRef = useRef(layoutKey);
   const prevActiveWordIdRef = useRef<string | null | undefined>(undefined);
   const prevForceFocusKeyRef = useRef<string | null>(null);
   const programmaticStartRef = useRef(0);
@@ -132,7 +136,7 @@ export function useReadingAutoScroll({
   }, []);
 
   const scrollActiveWordIntoView = useCallback(
-    (forceInstant = false) => {
+    (forceInstant = false, onlyIfClipped = false) => {
       const container = containerRef.current;
       if (!container || !isScrollableContainer(container)) return;
       const active = getActiveElementRef.current();
@@ -146,6 +150,7 @@ export function useReadingAutoScroll({
       const isCentered = centerModeRef.current;
       const relTop = activeRect.top - containerRect.top;
       const relBottom = activeRect.bottom - containerRect.top;
+      if (onlyIfClipped && relTop >= 0 && relBottom <= viewHeight) return;
       const bandTop =
         viewHeight * (isCentered ? CENTER_BAND_TOP_RATIO : BAND_TOP_RATIO);
       const bandBottom =
@@ -460,6 +465,8 @@ export function useReadingAutoScroll({
     const container = containerRef.current;
     const isInitialMount = prevPageKeyRef.current === null;
     const pageChanged = !isInitialMount && prevPageKeyRef.current !== pageKey;
+    const layoutChanged = prevLayoutKeyRef.current !== layoutKey;
+    prevLayoutKeyRef.current = layoutKey;
     prevPageKeyRef.current = pageKey;
 
     if (pageChanged) {
@@ -488,6 +495,9 @@ export function useReadingAutoScroll({
     }
 
     if (prevActiveWordIdRef.current === activeWordId) {
+      if (layoutChanged && activeWordId && !isDetachedRef.current) {
+        scrollActiveWordIntoView(true, true);
+      }
       return;
     }
     prevActiveWordIdRef.current = activeWordId;
@@ -501,6 +511,7 @@ export function useReadingAutoScroll({
     activeWordId,
     containerRef,
     enabled,
+    layoutKey,
     pageKey,
     scrollActiveWordIntoView,
     setDetachedState,

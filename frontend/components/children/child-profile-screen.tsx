@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 
 import { ChildProfileForm } from "@/components/children/child-profile-form";
 import { Button, ButtonLink } from "@/components/common/button";
@@ -18,6 +18,7 @@ import { Modal } from "@/components/common/modal";
 import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
+import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { RegionalPhoneticProfileCard } from "@/components/profiles/regional-phonetic-profile-card";
 import { useChildService } from "@/hooks/use-child-service";
 import { useI18n } from "@/hooks/use-i18n";
@@ -60,6 +61,7 @@ export function ChildProfileScreen({
 }: ChildProfileScreenProps) {
   const { t } = useI18n();
   const childService = useChildService();
+  const appStore = useContext(AppStoreContext);
   const router = useRouter();
   const isMobile = useIsMobileViewport();
 
@@ -144,6 +146,13 @@ export function ChildProfileScreen({
     };
   }, [childId, childService, mode, requestKey]);
 
+  // Only a deliberate trip to the shelf changes the active reader. The
+  // profile returned by this parent's API is already available for first paint.
+  function chooseReader(child: ChildProfileDTO) {
+    appStore?.selectChild(child.id);
+    appStore?.setValidatedSelectedChild(child);
+  }
+
   async function handleSubmit(values: ChildProfileCreateDTO) {
     setSaveNotice(null);
     setDeleteError(false);
@@ -167,6 +176,7 @@ export function ChildProfileScreen({
         }
 
         if (fromRegistration) {
+          chooseReader(child);
           router.push(`/books?childId=${encodeURIComponent(child.id)}`);
         } else {
           router.push(`/children/${encodeURIComponent(child.id)}?created=1`);
@@ -442,6 +452,18 @@ export function ChildProfileScreen({
             <>
               <ButtonLink
                 href={`/books?childId=${encodeURIComponent(child.id)}`}
+                onClick={(event) => {
+                  if (
+                    event.defaultPrevented ||
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
+                  chooseReader(child);
+                }}
                 variant="secondary"
               >
                 <BookOpenText aria-hidden="true" className="size-5" />
