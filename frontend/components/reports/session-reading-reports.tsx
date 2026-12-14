@@ -742,6 +742,8 @@ export function SessionReadingReports({
         if (loadGenerationRef.current !== generation) return;
         // Kiểm tra lại hai mã trước khi lưu nội dung trang vào bộ nhớ của phiên. Báo cáo
         // cần khớp phiên bản tại thời điểm bé đọc.
+        // So sánh cả mã trang và mã bản sửa để đoạn tô màu không bị lệch khi sách được cập nhật
+        // sau buổi đọc.
         const revisionMatches =
           page.page_id === activeGroup.pageId &&
           page.page_revision_id === activeGroup.pageRevisionId;
@@ -773,6 +775,8 @@ export function SessionReadingReports({
     try {
       // Chỉ loại bản so sánh khỏi giao diện sau khi máy chủ cho phép xóa. Khi không còn báo
       // cáo nào, chuyển sang trạng thái trống.
+      // Chờ máy chủ chấp nhận xóa rồi mới bỏ bản so sánh khỏi nhóm. Bản chốt lần đầu được bảo
+      // vệ ở API.
       await deleteReadingReport(targetId);
       setState((current) => {
         if (current.status !== "ready") return current;

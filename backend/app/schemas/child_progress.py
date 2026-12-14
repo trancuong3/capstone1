@@ -159,6 +159,8 @@ class ChildProgressAssessmentRead(BaseModel):
     period_end: date
     days: int
     generated_at: datetime
+    # INSUFFICIENT vẫn có thể kèm số buổi, ngày đọc và hướng dẫn. Chỉ những điểm thiếu căn cứ
+    # mới để trống.
     data_status: Literal["OK", "INSUFFICIENT"]
     score: ScoreRead
     metrics: ProgressMetricsRead

@@ -73,6 +73,8 @@ function sendBridgeCommand(
           scheduledCount?: number;
           sdkInt?: number;
         };
+        // Nhiều lần đồng bộ có thể đang chờ phản hồi. Chỉ hoàn tất lần gửi có mã trùng với phản
+        // hồi Android.
         if (parsed.requestId !== requestId) return;
         finish({
           ok: Boolean(parsed.ok),
@@ -114,6 +116,8 @@ export async function syncRemindersToAndroidShell(input: {
   if (!isAndroidNativeReminderAvailable() || !input.userId) {
     return null;
   }
+  // Chuyển các lịch còn bật và chưa xóa sang báo thức thiết bị. Kênh email do máy chủ xử lý
+  // riêng.
   const activePayload = input.reminders
     .filter((rem) => rem.is_active && !rem.deleted_at)
     .map((rem) => ({

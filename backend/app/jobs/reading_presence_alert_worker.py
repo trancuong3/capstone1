@@ -148,6 +148,8 @@ def schedule_reading_presence_delivery(
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
+    # Nhiều phiên có thể xác nhận cùng lúc. Trong cùng tiến trình chỉ cần một lượt quét các cảnh
+    # báo đã đến hạn.
     active_tasks = [t for t in list(_EVENT_PRESENCE_TASKS) if not t.done()]
     if active_tasks:
         return active_tasks[0]

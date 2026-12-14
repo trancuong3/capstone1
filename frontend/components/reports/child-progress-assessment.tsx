@@ -322,6 +322,8 @@ export function ChildProgressAssessmentCard({
     if (!service) return;
     // Mỗi lần đổi bé hoặc khoảng ngày có một mã tải riêng để nhận xét đến muộn không ghi đè
     // kết quả mới.
+    // Mỗi lần đổi bé, kỳ hoặc giọng đọc đều có số yêu cầu mới. Không để phản hồi cũ ghi nhận
+    // xét lên hồ sơ đang xem.
     const request = ++requestRef.current;
     const controller = new AbortController();
     const isCurrent = () => requestRef.current === request;
@@ -394,6 +396,8 @@ export function ChildProgressAssessmentCard({
   // Hủy yêu cầu cũ khi tạo lại nhận xét và chỉ nhận kết quả của hồ sơ, kỳ đang hiển thị.
   const refreshAi = useCallback(() => {
     if (!service || view.status !== "ready") return;
+    // Giữ số liệu đã tải trên màn hình trong lúc chờ. Nếu sinh nhận xét thất bại, người xem vẫn
+    // đọc được điểm cũ.
     refreshControllerRef.current?.abort();
     const controller = new AbortController();
     refreshControllerRef.current = controller;

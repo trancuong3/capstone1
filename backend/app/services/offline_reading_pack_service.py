@@ -865,6 +865,8 @@ class OfflineReadingPackService:
         transcript = unicodedata.normalize("NFC", item.transcript or "").strip()
         if not transcript or not evidence:
             return
+        # Bằng chứng từng từ phải thuộc chính bản trang đã đọc trên máy. Không đem các mã từ cũ
+        # chấm vào bản mới trên máy chủ.
         if (revision is None or revision.PageId != item.page_id
                 or revision.VerificationStatus != "VERIFIED" or session.BookId != item.book_id):
             # A stale outbox may point to a removed revision. Never grade a different one.
@@ -1104,6 +1106,8 @@ class OfflineReadingPackService:
             # Persistent ledger duplicate guard
             existing = existing_by_event_id.get(item.client_event_id)
             if existing is not None and existing.ServerSessionId is not None:
+                # Mã sự kiện đã có chỉ được coi là gửi lại nếu bé và phiên cục bộ cũng khớp.
+                # Dùng nhầm phiên phải báo xung đột.
                 if existing.ChildId != child_id or existing.ClientSessionId != item.client_session_id:
                     raise HTTPException(status_code=409, detail="Offline event belongs to another session")
                 deduplicated_count += 1
@@ -1161,6 +1165,8 @@ class OfflineReadingPackService:
             if reading_session is not None and reading_session.BookId != item.book_id:
                 raise HTTPException(status_code=409, detail="Book does not match reading session")
             if reading_session is not None and reading_session.Id in online_sessions:
+                # Khi mất mạng giữa buổi đọc trực tuyến, tôn trọng tập trang và bản sửa đã chốt
+                # lúc mở phiên.
                 allowed = selected_pages.get(reading_session.Id)
                 if allowed and (item.page_id, item.page_revision_id) not in allowed:
                     raise HTTPException(status_code=409, detail="Page does not match session snapshot")
@@ -1321,6 +1327,8 @@ class OfflineReadingPackService:
                 reading_event_id = reading_event.Id
 
             fluency_assessment_id: UUID | None = None
+            # Điểm gửi kèm trang hoặc lúc kết thúc đi vào đánh giá lưu loát. Điểm lần đọc đầu
+            # vẫn cần lời đọc và kết quả theo từ.
             if item.score is not None and item.event_kind in (
                 "PAGE_READ",
                 "SESSION_FINISH",

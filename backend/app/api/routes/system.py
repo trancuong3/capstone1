@@ -427,6 +427,8 @@ class ProgressRepository:
         local_tz = timezone(timedelta(hours=7))
         begin = datetime.combine(start, datetime.min.time(), tzinfo=local_tz)
         finish = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=local_tz)
+        # Gắn bằng chứng với các phiên đủ điều kiện tại thời điểm tạo báo cáo. Một lần đọc kết
+        # thúc sau mốc này thuộc lần cập nhật tiếp theo.
         rows = await self.db.execute(
             select(ReadingSession)
             .join(ChildProfile, ChildProfile.Id == ReadingSession.ChildId)
@@ -514,6 +516,8 @@ class ProgressRepository:
         )
 
     # Gộp các lần tạo lại của cùng khoảng ngày trước khi phân trang để mỗi kỳ chỉ xuất hiện một lần.
+    # Mỗi cặp ngày chỉ xuất hiện một lần trong bộ lọc. Nếu có nhiều bản, lấy bản tạo gần nhất
+    # rồi mới phân trang.
     async def periods(self, child_id: UUID, actor_id: UUID, offset: int, limit: int):
         from sqlalchemy import func
 
@@ -588,6 +592,8 @@ class ProgressService:
         raw = row.Summary if isinstance(row.Summary, dict) else {}
         values = {}
         valid_fields = 0
+        # Kiểm tra từng chỉ số độc lập để một giá trị cũ sai kiểu không làm mất các chỉ số hợp
+        # lệ khác của cùng kỳ.
         for name in SavedProgressPeriodRead.model_fields:
             if name not in raw:
                 values[name] = None
@@ -769,6 +775,8 @@ async def get_owned_progress_periods(
     ).periods(child_id, actor_id, cursor, limit)
     # Chỉ kiểm tra độ mới của báo cáo trên trang đầu. GET báo cho giao diện biết khi nào cần
     # gọi POST để tính lại.
+    # Chỉ trang đầu cần đối chiếu với dữ liệu phiên. Phần đọc danh sách không tự ghi lại kỳ báo
+    # cáo.
     if cursor is None:
         # A GET remains read-only. The client can repair older sessions or a missed finish hook.
         latest = result.items[0] if result.items else None

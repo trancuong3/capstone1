@@ -61,6 +61,8 @@ class ReadingProgressSnapshotService:
         if not await self.repository.lock_owned_child(actor_id, child_id):
             raise HTTPException(status_code=404, detail="Resource not found")
 
+        # Cố định cùng một thời điểm cho cả truy vấn tìm kỳ và truy vấn lấy phiên, tránh trộn số
+        # liệu khi có phiên vừa kết thúc.
         cutoff = datetime.now(timezone.utc)
         latest = await self.repository.latest_start(actor_id, child_id, cutoff)
         if latest is None:
@@ -86,6 +88,8 @@ class ReadingProgressSnapshotService:
             "reading_duration_ms": sum(bounded_session_duration_ms(a, b) for a, b in sessions),
             "last_session_end": max(b for _, b in sessions).isoformat(),
         }
+        # Chỉ tìm bản tự động của đúng kỳ. Nếu số liệu giống hệt, giữ nguyên ID và thời điểm tạo
+        # để lần đọc sau không bị hiểu là có thay đổi.
         row = await self.repository.automatic_report(actor_id, child_id, start, end)
         if row is None:
             row = ProgressReport(Id=uuid4(), ChildId=child_id, PeriodStart=start, PeriodEnd=end)

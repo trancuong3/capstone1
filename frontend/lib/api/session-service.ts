@@ -36,6 +36,8 @@ export async function resolveHistoryBook(
     return book.id === session.book_id ? book : null;
   } catch (error) {
     // A broken preview must not hide an authorized session. Preserve access errors.
+    // Lỗi lấy tên hoặc ảnh đại diện của sách có thể bỏ qua. Lỗi xác thực và thiếu quyền phải
+    // chuyển lên màn hình xử lý.
     if (
       isServiceError(error) &&
       (error.status === 0 ||

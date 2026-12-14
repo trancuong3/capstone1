@@ -92,6 +92,8 @@ class ReadingProgressSnapshotRepository:
         local_zone = timezone(timedelta(hours=7))
         begin = datetime.combine(latest.period_start, datetime.min.time(), tzinfo=local_zone)
         finish = datetime.combine(latest.period_end, datetime.min.time(), tzinfo=local_zone) + timedelta(days=1)
+        # Phiên vừa chốt có thể vẫn nằm trong kỳ cũ hoặc đã bước sang ngày mới. Cả hai trường
+        # hợp đều cần tính lại.
         newer = query.where(or_(
             ReadingSession.EndedAt > latest.generated_at,
             ReadingSession.StartedAt >= finish,

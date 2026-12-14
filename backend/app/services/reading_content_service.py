@@ -467,6 +467,8 @@ class ReadingContentService:
                 session.Id, payload.PageId, payload.PageRevisionId,
                 payload.WordId, payload.Type, attempt,
             )
+            # Nếu gửi lại số thứ tự đã có, so cả kết quả, dữ liệu kèm theo và thời gian thu. Chỉ
+            # trả bản cũ khi nội dung tương đương.
             if existing is not None:
                 if (
                     existing.Status != payload.Status
@@ -488,6 +490,8 @@ class ReadingContentService:
                 previous = await self.repository.retry_events_for_word(
                     session.Id, payload.PageId, payload.PageRevisionId, payload.WordId,
                 )
+                # Số lần thử tăng cả khi chưa nghe rõ, còn giới hạn ba lần chỉ đếm kết quả sai.
+                # Giữ cả lỗi cũ từng lưu thiếu số thứ tự.
                 incorrect_attempts = set()
                 unkeyed_incorrect_count = 0
                 for previous_event in previous:
@@ -1340,6 +1344,8 @@ class ReadingContentService:
             (row.PageId for row in rows if row.Status == "IN_PROGRESS"),
             rows[0].PageId,
         )
+        # Chỉ cho xác nhận trang đang mở. Một yêu cầu đến chậm từ trang trước không được đánh
+        # dấu trang mới là đã xong.
         if page_id != current_id:
             raise HTTPException(
                 status_code=409,
@@ -1388,6 +1394,8 @@ class ReadingContentService:
         current = next((row for row in rows if row.PageId == current_id), None)
         if current is None:
             raise HTTPException(status_code=409, detail="Saved current page is not in this reading session")
+        # Đi tới chính trang hiện tại là thao tác lặp, trả nguyên tiến độ trước khi xét điều
+        # kiện hoàn thành trang cũ.
         if current.PageId == target.PageId:
             return self._build_session_progress_dto(session, rows)
 

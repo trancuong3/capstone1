@@ -88,6 +88,8 @@ def completed_metric(sessions, metric: str, now: datetime | None = None, starts_
         valid.append((clipped_start, clipped_end))
     if metric == "SESSIONS":
         return len(valid)
+    # Số buổi đếm từng phiên hợp lệ. Số phút phải hợp nhất các khoảng giao nhau rồi mới lấy phần
+    # phút trọn vẹn.
     seconds = union_duration_seconds(valid)
     return max(0, int(seconds // 60))
 
@@ -393,6 +395,8 @@ class ReadingManagementService:
                 if ended <= started or ended > now_utc or not (starts_at <= started < ends_at):
                     continue
                 bounded_end = min(ended, started + max_span)
+                # Kế hoạch quy phiên về ngày bắt đầu trong múi giờ đã chọn và chỉ lấy phần thời
+                # gian thuộc ngày đó.
                 session_day = started.astimezone(zone).date()
                 day_start, day_end = local_day_bounds(session_day, plan.Timezone)
                 interval_start = max(started, day_start)
@@ -401,6 +405,8 @@ class ReadingManagementService:
                     intervals_by_date.setdefault(session_day, []).append((interval_start, interval_end))
         # Một ngày chỉ được tính hoàn thành khi thuộc lịch đọc và tổng thời gian đọc trong
         # ngày đạt số phút của kế hoạch.
+        # Chỉ các ngày có trong lịch và đủ phút mới tăng tiến độ tuần. Đọc thêm ở một ngày không
+        # bù cho ngày khác.
         completed_dates = {
             scheduled_date for scheduled_date in scheduled_dates
             if union_duration_seconds(intervals_by_date.get(scheduled_date, [])) >= plan.TargetMinutes * 60
@@ -666,6 +672,8 @@ class ReadingManagementService:
         self, child_id: UUID, remind_at: time, timezone_name: str, weekdays: list[int], ignore_id: UUID | None = None
     ) -> None:
         """No two live reminders for one child may fire at the same time on the same day."""
+        # Khi sửa, bỏ qua chính lịch đang đổi. Hai lịch bật của một bé trùng khi cùng múi giờ,
+        # cùng phút và có ít nhất một ngày chung.
         for other in await self.repository.reminders(child_id):
             if (
                 other.Id != ignore_id
@@ -711,6 +719,7 @@ class ReadingManagementService:
             elif key == "is_active": reminder.IsActive = value
             elif key == "email_enabled": reminder.EmailEnabled = value
         saved = await self.repository.save(reminder)
+        # Cập nhật các lượt chưa gửi theo cấu hình mới, giữ nguyên lịch sử thư đã gửi.
         await self.repository.refresh_unsent_email_occurrences(saved)
         return self.reminder_dict(saved)
 

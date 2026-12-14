@@ -328,6 +328,8 @@ class HistoryRepository:
     # Dùng mã phiên để phân định các phiên trùng thời điểm bắt đầu. Đọc thêm một dòng để biết còn
     # trang kế tiếp.
     async def sessions(self, child_id: UUID, actor_id: UUID, offset: int, limit: int):
+        # Sắp theo giờ bắt đầu rồi theo mã để các phiên cùng thời điểm vẫn có thứ tự xác định
+        # khi sang trang.
         result = await self.db.execute(
             select(ReadingSession).join(ChildProfile, ReadingSession.ChildId == ChildProfile.Id)
             .where(ReadingSession.ChildId == child_id, ChildProfile.ParentId == actor_id)
@@ -469,6 +471,8 @@ class HistoryService:
                 raw_ms = (end_dt - start_dt) // timedelta(milliseconds=1)
                 # Preserve negative-duration validation errors (501); only cap absurd
                 # positive wall-clock spans from abandoned/resumed sessions.
+                # Danh sách chỉ có giờ mở và đóng, chưa tải các mốc hoạt động để loại quãng nghỉ
+                # dài như ở màn chi tiết.
                 duration = (
                     min(raw_ms, MAX_SESSION_MINUTES * 60 * 1000)
                     if raw_ms >= 0
@@ -539,6 +543,8 @@ class HistoryService:
             page = int(match.group(1))
             if not 1 <= page <= 100000:
                 raise HTTPException(status_code=422, detail="Invalid cursor")
+        # Lấy thêm một dòng để biết còn trang sau. Chỉ ghép tên sách cho các phiên thật sự trả
+        # về lần này.
         rows = await self.repository.sessions(child_id, actor_id, (page - 1) * limit, limit)
         page_rows = rows[:limit]
         books_map: dict[UUID, CatalogBookResponse] = {}
@@ -579,6 +585,8 @@ class HistoryService:
                     # Never expose arbitrary diagnostic/device/account metadata.
                     metadata=self.safe_event_metadata(event),
                 )
+                # Không hiển thị sự kiện của phiên khác hoặc có mốc cuối sớm hơn mốc đầu. Các sự
+                # kiện đọc được vẫn dùng bình thường.
                 if dto.session_id != session_id or (dto.end_ms is not None and dto.end_ms < dto.start_ms):
                     continue
                 event_dtos.append(dto)
@@ -643,6 +651,8 @@ class HistoryService:
                     difficulty=difficulty, answered=answer is not None,
                 )
                 comprehension.append(HistoryComprehensionRead(question=question_dto, answer=answer_dto))
+                # Thiếu vị trí dẫn chứng, độ khó hoặc dữ liệu câu trả lời thì giữ phần câu hỏi
+                # đọc được và đánh dấu chưa đầy đủ.
                 question_partial |= source_span is None or difficulty is None or (answer is not None and answer_dto is None)
             except ValidationError:
                 continue
@@ -665,6 +675,8 @@ class HistoryService:
         # Khi có mốc hoạt động trên trang, ưu tiên thời lượng tính từ các mốc ấy để giảm ảnh
         # hưởng của thời gian bé để màn hình mở.
         if row.EndedAt is not None and row.StartedAt is not None:
+            # Màn chi tiết còn có thời gian của từng trang. Dùng cả các mốc này khi ước tính
+            # phút hoạt động nên thời lượng có thể khác ở danh sách.
             activity_ts = [
                 ts
                 for ts in (
@@ -692,6 +704,8 @@ class HistoryService:
         return SessionDetailRead(
             **summary_data,
             assessment=assessment_metrics,
+            # Số trang đã chọn lấy từ phạm vi của phiên. Phiên cũ chưa lưu danh sách trang cần
+            # để trống thay vì suy đoán bé đọc xong.
             selected_range_pages=len(page_rows) if page_rows else None,
             pages_completed=(
                 sum(1 for page_row in page_rows if page_row.Status == "COMPLETED")

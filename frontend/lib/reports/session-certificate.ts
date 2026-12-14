@@ -21,6 +21,8 @@ export async function loadSessionCertificateReader(
     (parentId && child.parent_id !== parentId)
   )
     return null;
+  // Phân biệt phiên đã lưu, đã kết thúc một phần và đã đọc hết phạm vi để chọn đúng lời trên
+  // giấy khen.
   const partial =
     session.selected_range_pages != null &&
     (session.pages_completed == null ||
@@ -45,6 +47,8 @@ export function sessionCertificateStats(
   let words = 0;
   let best: number | null = null;
   for (const group of groups) {
+    // Đếm số từ một lần theo bản chính của mỗi nhóm. Thành tích tốt nhất được xét trên cả các
+    // lần so sánh bổ sung.
     for (const report of group.allReports) {
       const assessed =
         report.summary.initial_assessment?.filter(

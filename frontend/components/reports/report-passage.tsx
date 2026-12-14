@@ -39,6 +39,8 @@ export function hasSavedWordPassage(result: PageResult): boolean {
 function matchesSavedWords(page: ReadingPage, result: PageResult) {
   const saved = result.summary.initial_assessment;
   if (!hasSavedWordPassage(result) || !saved) return true;
+  // Chỉ dùng bố cục trang khi số từ, vị trí, mã và nội dung đều khớp. Nếu khác, dựng lại đoạn
+  // từ bản đã chấm.
   if (page.words.length !== saved.length) return false;
   const byId = new Map(page.words.map((word) => [word.word_id, word]));
   return saved.every((word) => {

@@ -604,6 +604,8 @@ class OfflineReadingService:
         deduped_pages = []
         seen_page_ids: set[UUID] = set()
         for item in payload.pages:
+            # Trong một gói, giữ lần xuất hiện đầu của mỗi mã trang để lần đánh dấu lặp không
+            # làm tăng phạm vi đã đọc.
             if item.page_id in seen_page_ids:
                 continue
             seen_page_ids.add(item.page_id)
@@ -641,6 +643,8 @@ class OfflineReadingService:
                 continue
             valid_page_inputs.append(item)
 
+        # Bỏ qua được một số trang sai phiên bản. Nếu không còn trang nào dùng được thì dừng
+        # trước khi tạo phiên rỗng.
         if not valid_page_inputs:
             raise HTTPException(
                 status_code=409,
@@ -673,6 +677,8 @@ class OfflineReadingService:
             raw_transcript = unicodedata.normalize(
                 "NFC", str(item.transcript or "")
             ).strip()
+            # Trang luyện bằng thao tác chạm vẫn có thể có tiến độ. Chỉ lập báo cáo so khớp khi
+            # có cả lời đọc và văn bản gốc.
             if not raw_transcript:
                 continue
             _, verified_text = valid_revisions[(item.page_id, item.page_revision_id)]

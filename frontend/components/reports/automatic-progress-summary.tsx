@@ -30,6 +30,8 @@ export function AutomaticProgressSummary({
       label: metric.label,
       value: metric.value,
     }));
+  // Tính trên tổng số từ chấm được của các phiên trong kỳ. Một buổi ngắn không có trọng số bằng
+  // cả một buổi đọc dài.
   if (assessment && assessed > 0) {
     totals.push({
       icon: CheckCircle2,

@@ -119,6 +119,8 @@ export function ReadingManagementForms({
 }: ReadingManagementFormsProps) {
   const t = useTranslations("reports");
 
+  // Cùng biểu mẫu dùng cho tạo và sửa. Mã đang sửa thuộc từng loại riêng để mở lịch nhắc không
+  // lấy nhầm trạng thái của kế hoạch.
   const titles = {
     plan: editingPlanId
       ? t("readingManagement.modal.editPlanTitle")

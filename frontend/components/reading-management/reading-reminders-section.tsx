@@ -59,6 +59,8 @@ export function ReadingRemindersSection({
   const { formatTime } = useI18n();
   const t = useTranslations("reports");
 
+  // Một lịch lặp có thể sinh nhiều lượt đến hạn. Phân trang hai danh sách riêng để đổi trang
+  // lịch không làm mất các lượt cần xem.
   const dueTotalPages = Math.max(1, Math.ceil(due.length / DUE_PAGE_SIZE));
   const safeDuePage = Math.min(Math.max(1, duePage), dueTotalPages);
   const visibleDue = due.slice(

@@ -394,6 +394,8 @@ export async function listPendingOutboxEvents(
     });
   }
 
+  // Gộp bản tạm và bản đã ghi theo cùng khóa, sau đó gửi theo thời điểm xếp hàng để giữ thứ tự
+  // trang, từ và kết thúc.
   return Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt);
 }
 
@@ -560,6 +562,8 @@ export async function drainOfflineSessionOutbox(options: {
   if (existingInflight) {
     // The reconnect drain may have taken its snapshot before the final page or
     // finish was committed. Recheck this partition only after that batch settles.
+    // Phiên có thể vừa thêm trang cuối khi lần gửi trước đang chạy. Đợi lần trước xong rồi đọc
+    // lại hàng của đúng bé.
     const response = await existingInflight;
     return (await drainOfflineSessionOutbox(options)) ?? response;
   }
@@ -630,6 +634,8 @@ export async function drainOfflineSessionOutbox(options: {
         // Even a partial acknowledgement can include a completed reading session.
         // Một phần lô thành công cũng có thể làm thay đổi lịch sử. Làm mới bộ nhớ đệm và
         // giữ các mục chưa xác nhận để gửi lại.
+        // Một phần lô có thể đã lưu thành công. Làm mới lịch sử ngay cả khi còn sự kiện chưa
+        // được xác nhận.
         if (keysToDelete.length) {
           invalidateReadingDataCache();
           invalidateSessionHistoryCache(parentId, childId);

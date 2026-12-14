@@ -53,6 +53,8 @@ export function ReadingCollectionsSection({
     (entry) => entry.collection_type === "WANT_TO_READ",
   ).length;
 
+  // Lọc danh sách yêu thích hoặc muốn đọc trên toàn bộ dữ liệu đã tải, rồi tính lại số trang
+  // theo tập kết quả.
   const filteredCollections =
     filter === "ALL"
       ? collections

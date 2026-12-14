@@ -7,6 +7,8 @@ export function parseProgressPeriod(
   end?: string | string[],
 ): ReportDateWindow | null | "invalid" {
   if (start === undefined && end === undefined) return null;
+  // Đổi ngày qua UTC rồi so lại chuỗi để loại ngày không tồn tại mà trình duyệt có thể tự
+  // chuyển sang tháng kế tiếp.
   const validDate = (value: unknown): value is string =>
     typeof value === "string" &&
     /^\d{4}-\d{2}-\d{2}$/.test(value) &&

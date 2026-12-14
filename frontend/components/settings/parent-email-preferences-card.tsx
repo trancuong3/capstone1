@@ -211,6 +211,8 @@ export function ParentEmailPreferencesCard({
     async function load() {
       setState({ status: "loading" });
       try {
+        // Tải lựa chọn gửi thư và lịch sử giao thư cùng lần mở thẻ. Các dòng ở đây mô tả thư
+        // gửi cho phụ huynh, tách khỏi phiên đọc của bé.
         const [preferences, history] = await Promise.all([
           service.getPreferences(controller.signal),
           service.getHistory(5, controller.signal),
@@ -291,6 +293,8 @@ export function ParentEmailPreferencesCard({
         message: result.message,
       });
       try {
+        // Sau khi gửi thử, lấy lại năm lượt gần nhất từ máy chủ để hiển thị trạng thái lưu thực
+        // tế.
         const history = await service.getHistory(5);
         setState((prev) =>
           prev.status === "ready" ? { ...prev, history } : prev,

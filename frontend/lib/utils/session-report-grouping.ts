@@ -116,6 +116,8 @@ export function groupSessionReportsByPageRevision(
         compareIsoTimestamps(left.created_at, right.created_at),
       );
 
+    // Ưu tiên lần chốt sớm nhất. Nếu chưa có bản chốt thì dùng lần so sánh mới nhất để mở thẻ
+    // của trang.
     const primaryReport = finalized[0] ?? newestFirst[0]!;
     const additionalReports = newestFirst.filter(
       (item) => item.report_id !== primaryReport.report_id,

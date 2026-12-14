@@ -7,6 +7,7 @@ type Listener = (enabled: boolean) => void;
 const listeners = new Set<Listener>();
 
 export function announcePresenceOptIn(enabled: boolean): void {
+  // Báo ngay cho các màn hình trong cùng thẻ trình duyệt khi phụ huynh đổi lựa chọn theo dõi.
   listeners.forEach((listener) => listener(enabled));
 }
 

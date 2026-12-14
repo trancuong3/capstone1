@@ -58,6 +58,8 @@ export function classifyFrame(
   stats: Pick<FrameStats, "meanLuma" | "lumaStd">,
   faceCount: number | null,
 ): { quality: FrameQuality; faceCount: number | null } {
+  // Ảnh tối hoặc khó quan sát không đủ để kết luận bé vắng mặt. Chuyển chất lượng khung hình
+  // cho bộ theo dõi quyết định.
   if (stats.meanLuma < DARK_MEAN) return { quality: "dark", faceCount };
   if (stats.lumaStd < FLAT_STD) return { quality: "covered", faceCount };
   if (faceCount === null) return { quality: "unsupported", faceCount: null };

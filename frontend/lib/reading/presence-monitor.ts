@@ -146,12 +146,16 @@ export class PresenceMonitor {
       return effects;
     }
     this.presentSince = null;
+    // Mẫu không chắc chắn ngắt chuỗi vắng liên tục để một đoạn camera bị che không tự làm phát
+    // sinh cảnh báo.
     if (observation === "uncertain") {
       // Not evidence of absence: the continuous-absence clock restarts.
       this.absentSince = null;
       return effects;
     }
     this.absentSince ??= at;
+    // Theo cấu hình mặc định phải từng thấy bé đủ 3 giây rồi vắng liên tục 45 giây mới tạm dừng
+    // và tạo một lần cảnh báo.
     if (this.everPresent && at - this.absentSince >= this.config.absentMs) {
       const id = this.newEpisodeId();
       this.episode = { id, lastConfirmAt: at };
@@ -182,6 +186,8 @@ export class PresenceMonitor {
     const episode = this.episode!;
     if (observation === "present") {
       this.returningSince ??= at;
+      // Thấy bé trở lại đủ 2 giây thì hủy cảnh báo. Bé vẫn cần bấm tiếp tục để mở lại phiên
+      // đọc.
       if (at - this.returningSince >= this.config.returnConfirmMs) {
         this.cancelEpisode(effects, "RETURNED");
         // They are back: they have to press Continue; nothing reopens by itself.
@@ -194,6 +200,8 @@ export class PresenceMonitor {
     this.returningSince = null;
     // Heartbeat only while the reader is still positively absent. If the
     // camera is covered or unclear we stop vouching, so the server will not send.
+    // Mỗi 10 giây chỉ xác nhận nếu vẫn quan sát được tình trạng vắng. Mất tín hiệu thì máy chủ
+    // sẽ thiếu xác nhận mới.
     if (
       observation === "absent" &&
       at - episode.lastConfirmAt >= this.config.heartbeatMs

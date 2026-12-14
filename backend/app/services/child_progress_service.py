@@ -304,6 +304,8 @@ class ChildProgressService:
         cached = assessment_cache.get(key, ttl)
         if cached is not None:
             age = time.monotonic() - cached[0]
+            # Ngay cả khi bấm làm mới, vẫn trả nhận xét cũ trong thời gian chờ tối thiểu để
+            # tránh gọi liên tiếp.
             if not (use_ai and refresh and age >= self.config.refresh_cooldown_seconds):
                 return cached[1], True, None
         if not use_ai:

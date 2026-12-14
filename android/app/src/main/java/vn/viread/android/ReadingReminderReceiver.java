@@ -34,6 +34,7 @@ public final class ReadingReminderReceiver extends BroadcastReceiver {
             return;
         }
         String action = intent.getAction();
+        // Báo thức hệ thống bị mất khi khởi động lại máy. Đặt lại từ lịch đã lưu trên thiết bị.
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
             ViReadNativeReminderBridge.scheduleSavedReminders(context, System.currentTimeMillis());
             return;
@@ -56,6 +57,7 @@ public final class ReadingReminderReceiver extends BroadcastReceiver {
                 targetPath);
 
         // Reschedule the next weekly occurrence after firing.
+        // Tính từ sau mốc vừa báo để không đặt lại cùng lượt trong vòng vài giây.
         ViReadNativeReminderBridge.scheduleSavedReminders(
                 context, System.currentTimeMillis() + 5_000L);
     }

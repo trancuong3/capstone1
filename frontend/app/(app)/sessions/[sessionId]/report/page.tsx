@@ -144,6 +144,8 @@ function ReadingReportContent({
     try {
       // Lấy lại hồ sơ từ phiên đang xem để tên trên giấy chứng nhận đúng với bé đã đọc, kể
       // cả khi vừa đổi hồ sơ.
+      // Tra người được ghi tên theo phiên lưu trên máy chủ. Không lấy tên bé đang được chọn ở
+      // một thẻ trình duyệt khác.
       const reader = await loadSessionCertificateReader(
         sessionId,
         parentId,

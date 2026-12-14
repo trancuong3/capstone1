@@ -549,6 +549,8 @@ export async function syncPendingOfflineSessions(
           },
         },
       );
+      // Phản hồi thành công xác nhận toàn bộ yêu cầu, kể cả khi máy chủ báo bỏ qua một số
+      // trang. Lỗi gửi giữ lại mục và mã cũ.
       await deleteOutboxItem(entry.client_sync_id);
       syncedCount += 1;
     } catch {

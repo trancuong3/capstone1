@@ -52,6 +52,8 @@ class ReadingPresenceAlert(Base):
             "status IN ('PENDING', 'SENDING', 'SENT', 'CANCELLED', 'EXPIRED', 'FAILED')",
             name="ck_readingpresencealerts_status",
         ),
+        # Một lần vắng liên tục có một mã trong phiên đọc. Gửi lại cùng cặp mã sau khi mất mạng
+        # không được tạo hai cảnh báo.
         UniqueConstraint(
             "sessionid", "episodeid", name="uq_readingpresencealerts_session_episode"
         ),

@@ -105,6 +105,8 @@ class ChildProgressRepository:
             .where(
                 ReadingSession.ChildId == child_id,
                 ReadingSession.StartedAt >= since,
+                # Cần cả lần nghe mẫu để phân biệt bé tự sửa với đọc đúng sau trợ giúp trong
+                # cùng một phiên.
                 ReadingEvent.Type.in_(("WORD_RETRY", "READ_EXAMPLE")),
             )
             .order_by(ReadingEvent.CreatedAt.desc(), ReadingEvent.Id.desc())
@@ -170,6 +172,8 @@ class ChildProgressRepository:
                     )
                     for row in result.all()
                 ]
+        # Lịch sử luyện riêng chỉ bổ trợ cho phân tích âm. Nếu nguồn này lỗi vẫn giữ phần bằng
+        # chứng từ các trang đã đọc.
         except SQLAlchemyError:
             return []
 

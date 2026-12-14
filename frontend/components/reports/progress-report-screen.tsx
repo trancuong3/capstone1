@@ -125,6 +125,8 @@ function metricDeltaFor(
   metricId: string,
   t: TranslateFn,
 ): MetricCardDelta | null {
+  // Chỉ hiển thị chênh lệch khi máy chủ có kỳ so sánh hợp lệ. Thiếu dữ liệu không đồng nghĩa
+  // với không thay đổi.
   if (
     report.availability.comparison !== "available" ||
     !report.previous_period ||
@@ -375,6 +377,8 @@ function ProgressReportContent({
             };
             reportStatus = "ready";
           } else {
+            // Khi đồng bộ không trả được bản mới, thử giữ bản đã tải và vẫn phân biệt lỗi làm
+            // mới với kỳ chưa có dữ liệu.
             const previous = await requests.report;
             if (previous.ok) {
               report = previous.value;
@@ -418,6 +422,8 @@ function ProgressReportContent({
           } else {
             const error = outcome.failure;
             checkReportAccess(child.id, error);
+            // Kỳ chỉ định chưa có bản lưu có thể hiện trạng thái trống. Nếu danh sách nói đã có
+            // kỳ mới mà đọc không ra, cần cho thử lại.
             reportStatus =
               isServiceError(error) && error.status === 404
                 ? window || (periods && !latest)

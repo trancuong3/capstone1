@@ -162,6 +162,8 @@ class AdminParentService:
                 raise AdminParentNotFoundError("Parent profile was not found.")
             old_display_name = previous.get("display_name")
 
+        # Tên hiển thị đã lưu ở hồ sơ, còn email và số điện thoại thuộc hệ thống xác thực. Nếu
+        # cập nhật liên hệ lỗi, cố khôi phục tên cũ.
         if contact_changed:
             try:
                 await self.auth_contact_provider.update_contact_info(
@@ -210,6 +212,8 @@ class AdminParentService:
         if not changed:
             raise AdminParentNotFoundError("Parent profile was not found or is inactive.")
 
+        # Khi khóa mềm đã lưu, xóa cả kết quả xác thực lẫn quyền đã nhớ để lần kiểm tra tiếp
+        # theo đọc lại trạng thái tài khoản.
         invalidate_cached_role(parent_id)
         invalidate_auth_cache_for_actor(parent_id)
         return {"id": parent_id, "active": 0}

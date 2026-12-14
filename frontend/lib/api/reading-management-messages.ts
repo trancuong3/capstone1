@@ -74,6 +74,8 @@ export function conflictMessage(error: unknown): string | null {
     typeof error.message === "string"
   ) {
     const locale = resolveRuntimeLocale();
+    // Với lỗi 409 chỉ dùng trực tiếp câu đã biết ở ngôn ngữ hiện tại. Còn lại để màn hình chọn
+    // thông báo dự phòng.
     if (getKnownConflictMessages(locale).has(error.message)) {
       return error.message;
     }

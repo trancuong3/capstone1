@@ -108,6 +108,7 @@ class ParentEmailDelivery(Base):
             "status IN ('PENDING', 'SENDING', 'SENT', 'RETRY', 'FAILED', 'SKIPPED')",
             name="ck_parentemaildeliveries_status",
         ),
+        # Khóa duy nhất ngăn hai tác vụ cùng ghi một lượt gửi cho cùng sự kiện.
         UniqueConstraint("dedupekey", name="uq_parentemaildeliveries_dedupekey"),
         Index("ix_parentemaildeliveries_parent_created", "parentid", "createdat"),
         Index(

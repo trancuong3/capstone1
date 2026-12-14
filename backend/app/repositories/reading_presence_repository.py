@@ -225,6 +225,8 @@ class ReadingPresenceRepository:
         FOR UPDATE SKIP LOCKED + the status condition guarantee that two
         workers (or a restarted worker) can never claim the same alert.
         """
+        # Chỉ nhận cảnh báo đang chờ, đã đến hạn, chưa hết hạn và còn xác nhận gần đây. Bỏ qua
+        # dòng mà tác vụ khác đã khóa.
         result = await self.db.execute(
             select(ReadingPresenceAlert)
             .where(

@@ -75,6 +75,8 @@ interface SessionHistoryScreenProps {
   readonly requestedChildId?: string;
 }
 
+// Tìm theo tên sách cho phép bỏ dấu, gồm cả đ và d. Quy tắc này chỉ phục vụ tìm kiếm, không áp
+// dụng khi chấm tiếng Việt.
 function normalizeTitle(value: string): string {
   return value
     .trim()
@@ -218,6 +220,8 @@ function SessionHistoryContent({
       }
 
       try {
+        // Màn hình chủ động xin mười phiên mỗi trang. Không dùng số mặc định của API để tính vị
+        // trí trang tiếp theo.
         const historyQuery = {
           cursor: currentPage > 1 ? `page-${currentPage}` : undefined,
           limit: 10,
@@ -311,6 +315,8 @@ function SessionHistoryContent({
               children.map((entry) => sanitizeChildProfileForCache(entry)),
               { persist: "session" },
             );
+            // Không lưu lại liên kết ảnh bìa trong bản tạm dài hạn. Khi làm mới, lấy thông tin
+            // sách từ phiên đã kiểm tra quyền.
             writeUserCache<CachedSessionHistoryPayload>(
               userId,
               `session-history:${child.id}:p${currentPage}`,

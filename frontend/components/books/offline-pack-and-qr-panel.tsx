@@ -206,6 +206,8 @@ export function OfflinePackAndQrPanel({
         .filter((time): time is string => Boolean(time))
         .sort();
       if (!timestamps.length) continue;
+      // Chỉ các từ có dấu thời gian mới tính là đã luyện. Có thể lưu trang đang đọc dở mà chưa
+      // gắn nhãn hoàn thành.
       const completed = timestamps.length === page.words.length;
       pages.push({
         page_id: page.page_id,

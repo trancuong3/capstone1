@@ -29,6 +29,8 @@ class AssessmentFacts:
 
     @property
     def delta(self) -> int | None:
+        # Kỳ trước chưa có điểm thì chưa thể kết luận bé tăng hay giảm. Không thay điểm còn
+        # thiếu bằng số không.
         if self.overall is None or self.previous_overall is None:
             return None
         return self.overall - self.previous_overall
