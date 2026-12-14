@@ -154,6 +154,52 @@ def _build_test_client(
 
 
 class Feat6VocabularyNotebookTests(unittest.IsolatedAsyncioTestCase):
+    async def test_practice_uses_a_short_target_and_context_even_with_a_generic_cache_hit(self):
+        state, ids = _seed_two_households()
+        state.tables[WordGlossaryCache].append(WordGlossaryCache(
+            Id=uuid4(), NormalizedWord="làm", GradeBand="GRADE_1_2", DisplayWord="làm",
+            DefinitionVi="Tạo ra một vật.", ExampleSentenceVi="Em làm diều giấy.",
+        ))
+        service = KidGlossaryService(
+            _VocabFakeAsyncSession(state), ai_router=AiCapabilityRouter(providers=[], env={}), env={},
+        )
+        for child in ("child_a_g1", "child_a_g4"):
+            result = await service.explain_word(
+                ids["parent_a"], ids[child],
+                WordExplainRequest(word="la\u0300m", context_sentence="...may bị gió làm rách quai nên..."),
+            )
+            self.assertTrue(result.fallback_used)
+            self.assertEqual(result.word, "làm")
+            self.assertIn("khiến", result.definition_vi.lower())
+            self.assertIn("làm", result.example_sentence_vi.lower())
+            self.assertNotIn("may bị", result.spoken_tts_text)
+        self.assertEqual(len(state.tables[WordGlossaryCache]), 1)
+
+    async def test_explanation_still_checks_ownership_when_optional_dictionary_tables_are_missing(self):
+        from sqlalchemy.exc import ProgrammingError
+
+        state, ids = _seed_two_households()
+
+        class MissingTableSession(_VocabFakeAsyncSession):
+            async def execute(self, statement):
+                if any(table in str(statement) for table in ("child_favorite_words", "word_glossary_cache")):
+                    error = Exception("missing optional relation")
+                    error.sqlstate = "42P01"
+                    raise ProgrammingError(str(statement), None, error)
+                return await super().execute(statement)
+
+        service = KidGlossaryService(
+            MissingTableSession(state), ai_router=AiCapabilityRouter(providers=[], env={}), env={},
+        )
+        payload = WordExplainRequest(word="quai")
+        with self.assertRaises(HTTPException) as forbidden:
+            await service.explain_word(ids["parent_b"], ids["child_a_g1"], payload)
+        self.assertEqual(forbidden.exception.status_code, 403)
+        result = await service.explain_word(ids["parent_a"], ids["child_a_g1"], payload)
+        self.assertIn("cầm", result.definition_vi)
+        self.assertIn("quai", result.example_sentence_vi)
+        self.assertFalse(result.is_saved_in_notebook)
+
     async def test_grade_band_explanation_and_shared_cache_hit(self) -> None:
         state, ids = _seed_two_households()
         db = _VocabFakeAsyncSession(state)
@@ -389,6 +435,22 @@ class Feat6VocabularyNotebookTests(unittest.IsolatedAsyncioTestCase):
             explain_body = r_explain.json()
             self.assertEqual(explain_body["normalized_word"], "ríu rít")
             self.assertFalse(explain_body["is_saved_in_notebook"])
+
+            # Màn Luyện từ khó gửi riêng từ cần tra và đoạn trích dài hơn sáu tiếng.
+            excerpt = "...may bị gió làm rách quai nên..."
+            practice = client.post(
+                f"/vocabulary/children/{child_a}/explain",
+                json={"word": "làm", "context_sentence": excerpt, "grade_override": 1},
+            )
+            self.assertEqual(practice.status_code, 200)
+            self.assertEqual(practice.json()["word"], "làm")
+            self.assertIn("khiến", practice.json()["definition_vi"])
+            self.assertIn("làm", practice.json()["example_sentence_vi"])
+            self.assertNotIn(excerpt, practice.json()["spoken_tts_text"])
+            rejected = client.post(
+                f"/vocabulary/children/{child_a}/explain", json={"word": excerpt}
+            )
+            self.assertEqual(rejected.status_code, 422)
 
             # 2. Save word to Parent A's child notebook (201 Created, PARENT_PRIVATE)
             r_save_1 = client.post(

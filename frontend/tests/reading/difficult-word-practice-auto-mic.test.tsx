@@ -508,7 +508,9 @@ describe("DifficultWordPracticePanel hands-free pre-warm + auto-retry + loop bre
           expect.any(Object),
         ),
       );
-      expect(screen.getByText("có một bông")).toBeInTheDocument();
+      expect(screen.getByTestId("practice-phrase-prompt")).toHaveTextContent(
+        /^có một bông$/,
+      );
       await waitFor(() =>
         expect(speechRecorderMock.start).toHaveBeenCalledTimes(2),
       );

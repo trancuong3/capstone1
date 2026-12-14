@@ -63,6 +63,9 @@ export interface PhonicsLessonCardProps {
   // Optional Feature #6 Contextual Kids Glossary + Sổ Từ Hay props
   readonly childId?: string | null;
   readonly childGrade?: number | null;
+  readonly childAlias?: string | null;
+  /** Từ bé đã chọn, kể cả từ ghép. Bài đánh vần có thể chứa thêm các tiếng bên cạnh. */
+  readonly glossaryWord?: string;
   readonly contextSentence?: string | null;
   readonly bookId?: string | null;
   readonly pageId?: string | null;
@@ -94,6 +97,8 @@ export function PhonicsLessonCard({
   onClose,
   childId,
   childGrade,
+  childAlias,
+  glossaryWord,
   contextSentence = null,
   bookId = null,
   pageId = null,
@@ -111,9 +116,13 @@ export function PhonicsLessonCard({
     appStore?.selectedChildId ??
     appStore?.validatedSelectedChild?.id ??
     null;
-  const effectiveChildGrade =
-    childGrade ?? appStore?.validatedSelectedChild?.grade ?? null;
-  const effectiveChildAlias = appStore?.validatedSelectedChild?.alias ?? null;
+  // Khi mở bài từ báo cáo, hồ sơ trên màn hình có thể khác hồ sơ đang chọn ở trang chủ.
+  const matchingChild =
+    appStore?.validatedSelectedChild?.id === effectiveChildId
+      ? appStore.validatedSelectedChild
+      : null;
+  const effectiveChildGrade = childGrade ?? matchingChild?.grade ?? null;
+  const effectiveChildAlias = childAlias ?? matchingChild?.alias ?? null;
 
   const resolvedGlossaryService = useMemo(
     () => glossaryService ?? createVocabularyNotebookService(),
@@ -130,15 +139,19 @@ export function PhonicsLessonCard({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isSavingWord, setIsSavingWord] = useState(false);
   const [savedOverrideKey, setSavedOverrideKey] = useState<string | null>(null);
+  const [saveErrorKey, setSaveErrorKey] = useState<string | null>(null);
   const [isPlayingMeaning, setIsPlayingMeaning] = useState(false);
   const [notebookDrawerOpen, setNotebookDrawerOpen] = useState(false);
 
   const targetWord = (
+    glossaryWord?.trim() ||
     lesson.cleanPhrase ||
     (lesson.supported ? lesson.focusSyllable : "") ||
     lesson.rawText ||
     ""
-  ).trim();
+  )
+    .normalize("NFC")
+    .trim();
   const requestKey = `${effectiveChildId ?? "preview"}:${effectiveChildGrade ?? "auto"}:${targetWord.toLowerCase()}:${contextSentence ?? ""}:${reloadNonce}`;
 
   const stopMeaningAudio = () => {
@@ -167,7 +180,9 @@ export function PhonicsLessonCard({
 
   useEffect(() => {
     if (activeTab !== "MEANING" || !targetWord || !effectiveChildId) return;
-    if (explanationState?.key === requestKey && !explanationState.error) {
+    // Giữ cả lỗi của lần tra hiện tại. Nút Thử lại đổi khóa và gửi đúng một
+    // yêu cầu mới, tránh tự gọi lần nữa khi React vừa hiển thị lỗi.
+    if (explanationState?.key === requestKey) {
       return;
     }
 
@@ -205,7 +220,6 @@ export function PhonicsLessonCard({
     contextSentence,
     effectiveChildGrade,
     effectiveChildId,
-    explanationState?.error,
     explanationState?.key,
     requestKey,
     resolvedGlossaryService,
@@ -371,6 +385,7 @@ export function PhonicsLessonCard({
 
   const handleSaveToNotebook = async () => {
     if (!effectiveChildId || !targetWord || isSavingWord || isWordSaved) return;
+    setSaveErrorKey(null);
     setIsSavingWord(true);
     try {
       const saved = await resolvedGlossaryService.saveWord(effectiveChildId, {
@@ -395,7 +410,8 @@ export function PhonicsLessonCard({
         });
       }
     } catch {
-      // Preserve current state so child can tap again cleanly.
+      // Vẫn giữ lời giải để bé có thể lưu lại mà không cần tra nghĩa lần nữa.
+      setSaveErrorKey(savedKeyForWord);
     } finally {
       setIsSavingWord(false);
     }
@@ -416,16 +432,27 @@ export function PhonicsLessonCard({
         <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-xs font-bold text-primary">
-              <Sparkles aria-hidden="true" className="size-3.5" />
-              {t("phonics.title")}
+              {activeTab === "MEANING" ? (
+                <>
+                  <BookOpenText aria-hidden="true" className="size-3.5" />
+                  {tGlossary("meaningTitle", { word: targetWord })}
+                </>
+              ) : (
+                <>
+                  <Sparkles aria-hidden="true" className="size-3.5" />
+                  {t("phonics.title")}
+                </>
+              )}
             </span>
-            <span
-              className="viread-learning-content rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-950"
-              dir="ltr"
-              lang="vi"
-            >
-              {lesson.tone.label}
-            </span>
+            {activeTab === "PHONICS" ? (
+              <span
+                className="viread-learning-content rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-950"
+                dir="ltr"
+                lang="vi"
+              >
+                {lesson.tone.label}
+              </span>
+            ) : null}
             {isPreparing && !isAutoHiding && activeTab === "PHONICS" ? (
               <span
                 aria-live="polite"
@@ -458,6 +485,7 @@ export function PhonicsLessonCard({
                 )}
                 data-testid="phonics-tab-spelling"
                 onClick={() => {
+                  if (activeTab === "PHONICS") return;
                   stopMeaningAudio();
                   setActiveTab("PHONICS");
                 }}
@@ -478,6 +506,7 @@ export function PhonicsLessonCard({
                 )}
                 data-testid="phonics-tab-meaning"
                 onClick={() => {
+                  if (activeTab === "MEANING") return;
                   onUserInteract?.();
                   onStopAudio?.();
                   setActiveTab("MEANING");
@@ -738,14 +767,15 @@ export function PhonicsLessonCard({
 
       {activeTab === "PHONICS" ? (
         <>
-          {/* Ordered phonics steps */}
+          {/* Thẻ có thể nằm cạnh danh sách từ trên màn hình rộng. Chia cột theo
+              chỗ trống trong thẻ để bé luôn đọc được phần ghép vần cuối mỗi bước. */}
           <ol
             aria-label={t("phonics.stepsAria")}
             className={cn(
               "grid",
               compact
                 ? "mt-2 grid-cols-2 gap-1.5 sm:grid-cols-4"
-                : "mt-3 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4",
+                : "mt-3 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2",
             )}
           >
             {lesson.steps.map((step, idx) => {
@@ -790,7 +820,7 @@ export function PhonicsLessonCard({
                     {idx + 1}
                   </span>
                   <span
-                    className="viread-learning-content truncate"
+                    className="viread-learning-content min-w-0 whitespace-normal [overflow-wrap:anywhere]"
                     dir="ltr"
                     lang="vi"
                   >
@@ -1040,6 +1070,14 @@ export function PhonicsLessonCard({
                   </p>
                 )}
               </div>
+              {saveErrorKey === savedKeyForWord && !isWordSaved ? (
+                <p
+                  className="text-sm font-semibold text-amber-950"
+                  role="alert"
+                >
+                  {tGlossary("saveError")}
+                </p>
+              ) : null}
             </>
           ) : null}
         </div>

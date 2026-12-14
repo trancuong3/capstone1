@@ -105,6 +105,8 @@ const recognitionSourceSchema = z.enum([
 
 const difficultWordSourceSchema = z.object({
   book_id: z.guid().nullable().optional(),
+  visibility_scope: z.string().nullable().optional(),
+  is_private_book: z.boolean().nullable().optional(),
   book_title: z.string().nullable().optional(),
   book_author: z.string().nullable().optional(),
   min_grade: z.number().int().nullable().optional(),

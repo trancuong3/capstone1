@@ -12,7 +12,7 @@ import weakref
 from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as day_time, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -886,6 +886,7 @@ class _WordAccumulator:
         session_id: UUID | None = None,
         word_id: UUID | None = None,
         book_id: UUID | None = None,
+        visibility_scope: Literal["CATALOG", "PARENT_PRIVATE"] | None = None,
         book_title: str | None = None,
         book_author: str | None = None,
         min_grade: int | None = None,
@@ -914,6 +915,7 @@ class _WordAccumulator:
             if existing is None or seen_source_at >= existing.last_seen_at:
                 self.sources_map[source_key] = DifficultWordSourceRead(
                     book_id=book_id,
+                    visibility_scope=visibility_scope,
                     book_title=book_title,
                     book_author=book_author,
                     min_grade=min_grade,
@@ -1452,8 +1454,12 @@ class DifficultWordsService:
                 word_index=word_index,
                 fallback_text=fallback_text,
             )
+            # Chỉ dùng phạm vi lấy từ sách của phiên đọc. Nếu không còn dữ liệu
+            # nguồn, không được suy ra đây là sách công khai từ mã sách.
+            scope = getattr(book_obj, "VisibilityScope", None)
             return {
                 "book_id": book_id,
+                "visibility_scope": scope if scope in ("CATALOG", "PARENT_PRIVATE") else None,
                 "book_title": getattr(book_obj, "Title", None),
                 "book_author": getattr(book_obj, "Author", None),
                 "min_grade": getattr(book_obj, "MinGrade", None),

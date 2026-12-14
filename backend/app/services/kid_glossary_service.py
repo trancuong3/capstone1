@@ -174,6 +174,28 @@ class _BuiltinGlossaryItem:
 
 # Curated warm Vietnamese elementary dictionary (Grades 1–2 concrete vs Grades 3–5 nuance)
 _BUILTIN_VIETNAMESE_KID_GLOSSARY: dict[str, _BuiltinGlossaryItem] = {
+    "làm": _BuiltinGlossaryItem(
+        part_of_speech_vi="động từ",
+        def_1_2="Làm có thể là thực hiện một việc hoặc khiến một điều xảy ra.",
+        ex_1_2="Gió làm chiếc chong chóng quay.",
+        def_3_5="Thực hiện một công việc, tạo ra một vật hoặc khiến sự vật thay đổi.",
+        ex_3_5="Cơn gió làm những chiếc đèn lồng đung đưa.",
+        nuance_3_5="Trong «làm đèn», em tạo ra chiếc đèn. Trong «làm rách giấy», em khiến tờ giấy bị rách.",
+    ),
+    "rách": _BuiltinGlossaryItem(
+        part_of_speech_vi="từ chỉ trạng thái",
+        def_1_2="Bị tách ra thành một đường hoặc một lỗ trên giấy, vải hay lá.",
+        ex_1_2="Em dán lại trang sách bị rách.",
+        def_3_5="Có chỗ bị tách hoặc thủng trên bề mặt vốn liền nhau, thường là giấy, vải hoặc lá.",
+        ex_3_5="Mẹ vá chỗ rách trên chiếc túi vải của em.",
+    ),
+    "quai": _BuiltinGlossaryItem(
+        part_of_speech_vi="danh từ",
+        def_1_2="Phần để cầm, xách hoặc đeo một đồ vật.",
+        ex_1_2="Bé cầm quai đèn lồng đi chơi Trung thu.",
+        def_3_5="Bộ phận thường có hình vòng hoặc dải, dùng để cầm, xách hay đeo một vật.",
+        ex_3_5="Em chỉnh lại quai ba lô cho vừa vai.",
+    ),
     "lung linh": _BuiltinGlossaryItem(
         part_of_speech_vi="từ láy gợi tả",
         def_1_2="Sáng đẹp và rung rinh nhẹ như ánh nến hay ánh sao.",
@@ -748,20 +770,32 @@ class KidGlossaryService:
             else payload.context_sentence
         )
 
-        # 1. Check saved state in child's PARENT_PRIVATE notebook + shared glossary cache.
-        saved_row = await self._find_saved_notebook_item(
-            parent_id=parent_id,
-            child_id=child_id,
-            normalized_word=normalized_word,
-        )
-        is_saved = saved_row is not None
-        saved_item_id = saved_row.Id if saved_row is not None else None
-
-        cache_stmt = select(WordGlossaryCache).where(
-            WordGlossaryCache.NormalizedWord == normalized_word,
-            WordGlossaryCache.GradeBand == grade_band,
-        )
-        cached_row = (await self.db.execute(cache_stmt)).scalar_one_or_none()
+        # Đã kiểm tra quyền với hồ sơ ở trên. Sổ từ và bộ nhớ đệm chỉ bổ trợ
+        # cho việc tra nghĩa, nên thiếu bảng không được làm mất bài học.
+        saved_item_id = None
+        cached_row = None
+        # Một từ có thể mang nghĩa khác trong câu. Khóa dùng chung chỉ gồm
+        # từ và nhóm lớp, không đại diện cho cách dùng trong một đoạn sách.
+        use_shared_cache = safe_context is None
+        try:
+            saved_row = await self._find_saved_notebook_item(
+                parent_id=parent_id,
+                child_id=child_id,
+                normalized_word=normalized_word,
+            )
+            saved_item_id = saved_row.Id if saved_row is not None else None
+            if use_shared_cache:
+                cache_stmt = select(WordGlossaryCache).where(
+                    WordGlossaryCache.NormalizedWord == normalized_word,
+                    WordGlossaryCache.GradeBand == grade_band,
+                )
+                cached_row = (await self.db.execute(cache_stmt)).scalar_one_or_none()
+        except ProgrammingError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "42P01":
+                raise
+            await self.db.rollback()
+            use_shared_cache = False
+        is_saved = saved_item_id is not None
         if cached_row is not None:
             cached_def = str(cached_row.DefinitionVi)
             cached_ex = str(cached_row.ExampleSentenceVi)
@@ -853,7 +887,7 @@ class KidGlossaryService:
 
         # 3. Persist safe, context-independent AI definitions to shared `word_glossary_cache`
         #    (NEVER cache private context-influenced outputs or fallback placeholders).
-        if not fallback_used and safe_context is None and candidate is not None:
+        if not fallback_used and use_shared_cache and candidate is not None:
             now = datetime.now(timezone.utc)
             cache_entry = WordGlossaryCache(
                 Id=uuid4(),

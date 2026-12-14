@@ -58,6 +58,8 @@ class AuditLogResponse(AuditLogBase):
 
 class DifficultWordSourceRead(BaseModel):
     book_id: UUID | None = None
+    # Báo cáo cũ có thể thiếu phạm vi. Khi đó giao diện chỉ tra từ, không gửi câu trích.
+    visibility_scope: Literal["CATALOG", "PARENT_PRIVATE"] | None = None
     book_title: str | None = None
     book_author: str | None = None
     min_grade: int | None = None
