@@ -1,18 +1,13 @@
 "use client";
 
-import {
-  BookOpen,
-  ExternalLink,
-  Printer,
-  QrCode,
-  Scissors,
-} from "lucide-react";
+import { ExternalLink, Printer, QrCode, Scissors } from "lucide-react";
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { Button } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
 import { StatusMessage } from "@/components/common/status-message";
+import { ViReadMark } from "@/components/common/viread-logo";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import {
   canonicalizeVireadOrigin,
@@ -239,7 +234,7 @@ function QrDialog({
               data-testid="printable-qr-ticket"
             >
               <header>
-                <BookOpen aria-hidden="true" className="size-5 shrink-0" />
+                <ViReadMark className="size-8" />
                 <strong>ViRead</strong>
                 <span>{t("qrCard.eyebrow")}</span>
               </header>

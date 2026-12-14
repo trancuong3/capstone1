@@ -170,9 +170,9 @@ function ReadingReportContent({ result, sessionId }: Props) {
           <ReportLegend result={result} metrics={metrics} />
         </div>
 
-        <div className="space-y-3">
+        <div className="grid min-w-0 items-start gap-2 sm:grid-cols-2 print:block">
           {metrics.some((metric) => metric.count > 0) ? (
-            <details className="rounded-2xl border border-border px-4">
+            <details className="min-w-0 rounded-2xl border border-border px-4 only:col-span-full">
               <summary className="min-h-12 cursor-pointer py-3 text-lg font-extrabold text-ink">
                 {tp("sessions.readingReports.wordBreakdownTitle")}
               </summary>
@@ -205,7 +205,7 @@ function ReadingReportContent({ result, sessionId }: Props) {
           ) : null}
 
           {result.transcript?.trim() ? (
-            <details className="rounded-2xl border border-border px-4">
+            <details className="min-w-0 rounded-2xl border border-border px-4 only:col-span-full">
               <summary className="min-h-12 cursor-pointer py-3 text-lg font-extrabold text-ink">
                 {t("report.recordedTranscriptLabel")}
               </summary>

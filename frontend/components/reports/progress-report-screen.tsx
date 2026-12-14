@@ -832,30 +832,39 @@ function ProgressReportContent({
         </>
       ) : (
         <>
-          <header className="flex flex-col gap-2 border-b border-border pb-2.5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-              <h1 className="book-title text-heading text-ink">
+          <header className="viread-no-print flex flex-col gap-2 border-b border-border pb-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <h1 className="book-title min-w-0 flex-[1_1_15rem] text-heading text-ink [overflow-wrap:anywhere]">
                 {t("overview.childTitle", { alias: child.alias })}
               </h1>
-              <ReadingHubSubNav active="reports" childId={child.id} />
+              <ProgressReportFilters
+                childrenProfiles={children}
+                childId={child.id}
+                hasMore={periods.next_cursor !== null}
+                loadingMore={loadingMore}
+                onLoadMore={() => void loadMore()}
+                periods={periods.items}
+                selectedPeriod={selected}
+              />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="viread-no-print flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <ReadingHubSubNav active="reports" childId={child.id} />
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
-                  className="w-auto"
+                  className="px-3 py-1.5 text-xs text-primary-hover"
                   data-testid="print-progress-report-btn"
                   fullWidth={false}
                   onClick={() => triggerPrintA4Report()}
-                  size="compact"
+                  size="touch"
                   type="button"
-                  variant="secondary"
+                  variant="outline"
                 >
                   <Printer aria-hidden="true" className="size-4" />
                   {t("printCertificate.printA4Action")}
                 </Button>
                 <Button
-                  className="w-auto"
+                  className="px-3 py-1.5 text-xs text-primary-hover"
                   data-testid="download-progress-certificate-btn"
                   fullWidth={false}
                   onClick={() => {
@@ -901,24 +910,14 @@ function ProgressReportContent({
                       fileNameSlug: child.alias,
                     });
                   }}
-                  size="compact"
+                  size="touch"
                   type="button"
-                  variant="secondary"
+                  variant="outline"
                 >
                   <Award aria-hidden="true" className="size-4" />
                   {t("printCertificate.downloadCertificateAction")}
                 </Button>
               </div>
-
-              <ProgressReportFilters
-                childrenProfiles={children}
-                childId={child.id}
-                hasMore={periods.next_cursor !== null}
-                loadingMore={loadingMore}
-                onLoadMore={() => void loadMore()}
-                periods={periods.items}
-                selectedPeriod={selected}
-              />
             </div>
           </header>
 
@@ -982,6 +981,7 @@ function ProgressReportContent({
             <div className="flex flex-col gap-1.5 lg:flex-row lg:items-center lg:justify-between">
               <SegmentedFilterBar
                 ariaLabel={t("overview.focusAria")}
+                className="max-w-full lg:shrink-0"
                 onChange={setFocus}
                 options={focusOptions}
                 value={focus}

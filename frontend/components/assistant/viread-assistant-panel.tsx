@@ -42,6 +42,7 @@ import {
 } from "react";
 
 import { AssistantReply } from "@/components/assistant/assistant-reply";
+import { ViReadMark } from "@/components/common/viread-logo";
 import { useI18n } from "@/hooks/use-i18n";
 import { useSpeechPlayer } from "@/hooks/use-speech-player";
 import {
@@ -302,11 +303,12 @@ function AssistantCircularAvatar({
   return (
     <span
       aria-hidden="true"
-      className="relative flex size-7 shrink-0 items-center justify-center rounded-full bg-sky bg-[url('/images/figma/owl-mascot.svg')] bg-cover bg-center shadow-xs ring-2 ring-white"
+      className="relative flex size-8 shrink-0 rounded-full"
       data-testid={testId}
     >
+      <ViReadMark className="size-full" />
       {showActiveDot ? (
-        <span className="absolute -bottom-0.5 -end-0.5 size-2 rounded-full bg-emerald-400 ring-[1.5px] ring-white" />
+        <span className="absolute bottom-0 end-0 size-2 rounded-full bg-emerald-400 ring-[1.5px] ring-white" />
       ) : null}
     </span>
   );

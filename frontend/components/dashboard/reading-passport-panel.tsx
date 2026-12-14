@@ -245,6 +245,7 @@ export function ReadingPassportPanel({
     return (
       <div className="flex justify-center">
         <Button
+          className="w-full sm:w-auto sm:min-w-52"
           data-testid="open-reading-passport-btn"
           onClick={() => setIsExpanded(true)}
           size="compact"

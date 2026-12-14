@@ -20,7 +20,6 @@ import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewpo
 import { LanguageSelector } from "@/components/i18n/language-selector";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import {
   MobileAccountSettings,
   MobileAccountSettingsError,
@@ -279,19 +278,17 @@ export function AccountSettingsScreen() {
       className="gap-2.5 p-3.5 sm:gap-4 sm:p-6"
       data-testid="settings-ai-teacher-voice-card"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="text-lg font-extrabold text-ink sm:text-2xl">
-            {t("parent.teacherVoice.title")}
-          </h2>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted sm:text-sm">
-            {t("parent.teacherVoice.subtitle")}
-          </p>
-        </div>
-        <VoiceEngineBadge compact />
+      <div className="min-w-0">
+        <h2 className="text-lg font-extrabold text-ink sm:text-2xl">
+          {t("parent.teacherVoice.title")}
+        </h2>
+        <p className="mt-0.5 text-xs leading-relaxed text-muted sm:text-sm">
+          {t("parent.teacherVoice.subtitle")}
+        </p>
       </div>
       <div className="flex flex-wrap items-center gap-2.5">
         <ReadingVoiceSettings
+          layout="toolbar"
           childId={appStore?.validatedSelectedChild?.id ?? null}
           fallbackNotice={speechPlayer.fallbackNotice}
           isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
@@ -308,7 +305,8 @@ export function AccountSettingsScreen() {
           onStopPreview={speechPlayer.stop}
         />
         <ButtonLink
-          className="sm:w-auto"
+          fullWidth={false}
+          size="touch"
           href="/dashboard#ai-teacher-voice-section"
           variant="secondary"
         >

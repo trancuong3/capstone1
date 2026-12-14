@@ -115,7 +115,7 @@ export function ProsodyBreathingCuesBar({
       className={cn(
         compact
           ? "relative inline-block max-w-full text-xs"
-          : "rounded-xl border border-sky-200 bg-sky-50/90 text-sm",
+          : "@container rounded-xl border border-sky-200 bg-sky-50/90 text-sm",
         className,
       )}
     >
@@ -125,42 +125,45 @@ export function ProsodyBreathingCuesBar({
         onClick={toggle}
         aria-expanded={expanded}
         className={cn(
-          "flex items-center gap-1.5 text-left font-semibold text-sky-950 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+          "items-center text-start font-semibold text-sky-950 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
           compact
-            ? "inline-flex min-h-9 rounded-full border border-sky-200/90 bg-sky-50/90 px-2.5 py-1 text-xs hover:bg-sky-100/90"
-            : "min-h-11 w-full gap-2 rounded-xl px-4 py-2.5 hover:bg-sky-100/80",
+            ? "inline-flex min-h-9 gap-1.5 rounded-full border border-sky-200/90 bg-sky-50/90 px-2.5 py-1 text-xs hover:bg-sky-100/90"
+            : "flex min-h-11 w-full gap-2 rounded-xl px-3 py-2 hover:bg-sky-100/80 @lg:px-4 @lg:py-2.5",
         )}
       >
         <Wind
           className="size-3.5 shrink-0 text-sky-700 sm:size-4"
           aria-hidden="true"
         />
-        <span className="truncate">{tp("barToggleLabel")}</span>
-        {!compact ? (
-          <span
-            className="hidden items-center gap-1 rounded-full bg-white/85 px-2 py-0.5 text-xs font-bold text-sky-800 sm:inline-flex"
-            aria-hidden="true"
-          >
-            • · •• · ↗ · ✦
-          </span>
-        ) : null}
         <span
-          className={cn(
-            "inline-flex items-center gap-1 text-xs font-medium text-sky-700",
-            !compact && "ms-auto",
-          )}
+          className={
+            compact
+              ? "truncate"
+              : "flex min-w-0 flex-1 flex-col items-start gap-0.5 break-words @lg:flex-row @lg:items-center @lg:gap-2"
+          }
         >
+          <span>{tp("barToggleLabel")}</span>
           {!compact ? (
-            <span>{expanded ? tp("barHideHint") : tp("barShowHint")}</span>
+            <>
+              <span
+                className="hidden items-center gap-1 rounded-full bg-white/85 px-2 py-0.5 text-xs font-bold text-sky-800 @lg:inline-flex"
+                aria-hidden="true"
+              >
+                • · •• · ↗ · ✦
+              </span>
+              <span className="text-xs font-medium text-sky-700 @lg:ms-auto">
+                {expanded ? tp("barHideHint") : tp("barShowHint")}
+              </span>
+            </>
           ) : null}
-          <ChevronDown
-            aria-hidden="true"
-            className={cn(
-              "size-3.5 transition-transform sm:size-4",
-              expanded && "rotate-180",
-            )}
-          />
         </span>
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            "size-3.5 shrink-0 text-sky-700 transition-transform sm:size-4",
+            expanded && "rotate-180",
+          )}
+        />
       </button>
 
       {expanded ? (

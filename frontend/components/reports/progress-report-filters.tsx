@@ -55,13 +55,12 @@ export function ProgressReportFilters({
   return (
     <div
       className={cn(
-        variant === "mobile"
-          ? "grid grid-cols-1 items-end gap-3 rounded-3xl border border-border bg-white p-4 shadow-2xs"
-          : "flex w-full flex-wrap items-center gap-1.5 lg:w-auto lg:flex-nowrap",
+        "flex max-w-full flex-wrap items-center gap-2",
+        variant === "mobile" && "w-full",
         className,
       )}
     >
-      <div className="min-w-0 flex-1 basis-[148px] lg:w-44 lg:flex-none lg:basis-auto">
+      <div className="min-w-0 flex-1 basis-[148px] sm:w-44 sm:flex-none sm:basis-auto">
         <label className="sr-only" htmlFor={childSelectId}>
           {tc("selector.label")}
         </label>
@@ -83,7 +82,12 @@ export function ProgressReportFilters({
         </select>
       </div>
 
-      <div className="min-w-0 flex-1 basis-[168px] lg:w-52 lg:flex-none lg:basis-auto">
+      <div
+        className={cn(
+          "min-w-0 flex-1 sm:w-56 sm:flex-none sm:basis-auto",
+          selectedPeriod ? "basis-[248px]" : "basis-[148px]",
+        )}
+      >
         <label className="sr-only" htmlFor={periodSelectId}>
           {t("overview.periodSelectLabel")}
         </label>

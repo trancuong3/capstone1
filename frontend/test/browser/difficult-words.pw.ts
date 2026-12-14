@@ -603,6 +603,72 @@ async function installDifficultWordsE2EFixture(
   return { childBId, fixtureState };
 }
 
+test("Keeps report navigation and voice settings together without duplicate engine chips", async ({
+  page,
+}, testInfo) => {
+  await installDifficultWordsE2EFixture(page);
+  await page.goto(`/reports/difficult-words?childId=${ids.child}`);
+  await expect(
+    page.getByRole("heading", { name: "Từ cần luyện của Bé An" }),
+  ).toBeVisible();
+  const header = page
+    .getByRole("main")
+    .locator("header")
+    .filter({
+      has: page.getByRole("heading", { name: "Từ cần luyện của Bé An" }),
+    });
+  const back = header.getByRole("link", { name: "Báo cáo", exact: true });
+  const voice = header.getByRole("button", { name: "Giọng đọc", exact: true });
+  await expect(back).toHaveAttribute("href", `/reports?childId=${ids.child}`);
+  await expect(voice).toBeVisible();
+  await expect(header.getByTestId("voice-engine-status-badge")).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  const backBox = await back.boundingBox();
+  const voiceBox = await voice.boundingBox();
+  expect(backBox).not.toBeNull();
+  expect(voiceBox).not.toBeNull();
+  expect(Math.abs(backBox!.y - voiceBox!.y)).toBeLessThan(2);
+  expect(backBox!.x + backBox!.width).toBeLessThan(voiceBox!.x);
+  expect(voiceBox!.height).toBeGreaterThanOrEqual(44);
+  expect(voiceBox!.x + voiceBox!.width).toBeLessThanOrEqual(
+    page.viewportSize()!.width,
+  );
+  const logo = page
+    .getByRole("banner")
+    .locator('a img[src="/icon.svg"]')
+    .first();
+  await expect(logo).toBeVisible();
+  await expect
+    .poll(() => logo.evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBeGreaterThan(0);
+  await page.screenshot({ path: testInfo.outputPath("difficult-words.png") });
+  await voice.click();
+  const dialog = page.getByRole("dialog", { name: /Giọng đọc mẫu/ });
+  await expect(dialog.getByTestId("voice-modal-engine-stt-chip")).toBeVisible();
+  await expect(dialog.getByTestId("voice-modal-engine-tts-chip")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(voice).toBeFocused();
+  await page.getByRole("button", { name: /Luyện từ có/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "có", exact: true }),
+  ).toBeVisible();
+  const practiceVoice = page.getByRole("button", {
+    name: "Giọng đọc",
+    exact: true,
+  });
+  const listButton = page.getByRole("button", { name: "Quay về danh sách" });
+  await expect(practiceVoice).toHaveCount(1);
+  await expect(listButton).toBeVisible();
+  await listButton.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("practice.png") });
+  const listBox = await listButton.boundingBox();
+  const practiceBox = await practiceVoice.boundingBox();
+  expect(
+    listBox && practiceBox && listBox.x + listBox.width <= practiceBox.x,
+  ).toBe(true);
+});
+
 test("Difficult words end-to-end flow: select child, practice, evaluate, persist across reload, and check 4 responsive widths", async ({
   page,
 }, testInfo) => {

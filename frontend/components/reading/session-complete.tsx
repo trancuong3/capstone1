@@ -108,11 +108,12 @@ export function SessionComplete({
   const WORDS_PAGE_SIZE = 24;
   const ISSUE_WORDS_PAGE_SIZE = 18;
   const TRANSCRIPTS_PAGE_SIZE = 5;
+  const selectedRangePages = summary.selected_range_pages;
+  const hasSelectedRange = selectedRangePages != null;
   const rangeWasPartial =
-    summary.selected_range_pages !== undefined &&
-    summary.selected_range_pages !== null &&
+    hasSelectedRange &&
     (summary.pages_explored === null ||
-      summary.pages_explored < summary.selected_range_pages);
+      summary.pages_explored < selectedRangePages);
   const spokenWords = summary.spoken_words ?? [];
   const rereadHref =
     startPageId && endPageId
@@ -165,11 +166,52 @@ export function SessionComplete({
     hasWordAssessment && scoredWordCount > 0
       ? Math.round((correctWords.length / scoredWordCount) * 100)
       : (summary.score ?? null);
+  const activityPageId = lastPageId ?? startPageId;
+  const activityQuery = activityPageId
+    ? new URLSearchParams({
+        childId: child.id,
+        bookId,
+        pageId: activityPageId,
+      }).toString()
+    : null;
   const gameHref = `/entertainment/sentence-shooter?${new URLSearchParams({
     book_id: bookId,
     source: "reading-completion",
     reading_session_id: sessionId,
   }).toString()}`;
+
+  const reportActions = (
+    <div className="flex w-full items-stretch gap-2 sm:w-auto sm:flex-wrap">
+      <ButtonLink
+        fullWidth={false}
+        className="min-w-0 flex-auto px-1.5 py-1.5 sm:flex-none sm:px-3"
+        href={`/sessions/${sessionId}`}
+        size="touch"
+        variant="outline"
+      >
+        <Users
+          aria-hidden="true"
+          className="hidden size-4 shrink-0 min-[360px]:block"
+        />
+        {t("complete.viewWithParentAction")}
+      </ButtonLink>
+      {reportState === "saved" ? (
+        <ButtonLink
+          fullWidth={false}
+          className="min-w-0 flex-auto px-1.5 py-1.5 sm:flex-none sm:px-3"
+          href={`/sessions/${sessionId}/report`}
+          size="touch"
+          variant="outline"
+        >
+          <FileText
+            aria-hidden="true"
+            className="hidden size-4 shrink-0 min-[360px]:block"
+          />
+          {t("complete.viewReportAction")}
+        </ButtonLink>
+      ) : null}
+    </div>
+  );
 
   return (
     <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-4 py-3.5 sm:px-6 sm:py-4">
@@ -262,26 +304,10 @@ export function SessionComplete({
           ) : null}
         </div>
 
-        {reportState === "saved" ? (
-          <SessionReadingReports
-            allowDelete={false}
-            collapseTranscript
-            sessionId={sessionId}
-            showAssessment={!summary.assessment}
-          />
-        ) : (
-          <StatusMessage tone="info">
-            {tr("sessions.readingReports.emptySavedNote")}
-          </StatusMessage>
-        )}
-
         <div
           className={cn(
             "grid grid-cols-2 items-stretch gap-3",
-            summary.selected_range_pages !== undefined &&
-              summary.selected_range_pages !== null
-              ? "sm:grid-cols-4"
-              : "sm:grid-cols-3",
+            hasSelectedRange ? "sm:grid-cols-4" : "sm:grid-cols-3",
           )}
         >
           <div className="flex flex-col items-center justify-start rounded-card border border-border bg-white px-3 py-2.5 text-center">
@@ -297,8 +323,7 @@ export function SessionComplete({
               {t("complete.durationLabel")}
             </p>
           </div>
-          {summary.selected_range_pages !== undefined &&
-          summary.selected_range_pages !== null ? (
+          {hasSelectedRange ? (
             <div className="flex flex-col items-center justify-start rounded-card border border-border bg-white px-3 py-2.5 text-center">
               <BookOpen
                 aria-hidden="true"
@@ -306,7 +331,7 @@ export function SessionComplete({
               />
               <p className="mt-1 text-xl font-extrabold tabular-nums text-ink">
                 {tb("catalog.pagesCount", {
-                  count: summary.selected_range_pages,
+                  count: selectedRangePages,
                 })}
               </p>
               <p className="mt-0.5 text-sm font-semibold text-muted">
@@ -332,7 +357,10 @@ export function SessionComplete({
             type="button"
             onClick={() => setShowWordList((prev) => !prev)}
             aria-expanded={showWordList}
-            className="group flex cursor-pointer flex-col items-center justify-start rounded-card border border-primary/30 bg-white px-3 py-2.5 text-center transition-colors hover:bg-sky/30 focus:outline-none focus:ring-2 focus:ring-primary"
+            className={cn(
+              "group flex cursor-pointer flex-col items-center justify-start rounded-card border border-primary/30 bg-white px-3 py-2.5 text-center transition-colors hover:bg-sky/30 focus:outline-none focus:ring-2 focus:ring-primary",
+              !hasSelectedRange && "col-span-2 sm:col-span-1",
+            )}
           >
             <Star
               aria-hidden="true"
@@ -360,31 +388,6 @@ export function SessionComplete({
             </span>
           </button>
         </div>
-
-        {hasDifficultWords ? (
-          <div
-            className="flex flex-col items-center justify-between gap-2.5 rounded-card border border-primary/35 bg-sky/40 px-4 py-2.5 text-center sm:flex-row sm:text-start"
-            data-testid="practice-difficult-words-banner"
-          >
-            <p className="text-base font-bold text-ink">{tw("title")}</p>
-            <ButtonLink
-              className="min-h-11 px-4 py-2 shadow-sm sm:w-auto"
-              data-testid="practice-difficult-words-cta"
-              href={difficultWordsHref}
-              size="compact"
-              variant="primary"
-            >
-              <Sparkles aria-hidden="true" className="size-4 shrink-0" />
-              {tw("item.practiceAction")}
-              <ArrowRight
-                aria-hidden="true"
-                className="viread-rtl-flip size-4 shrink-0"
-              />
-            </ButtonLink>
-          </div>
-        ) : null}
-
-        <ReadingAssessmentSummary assessment={summary.assessment} collapsible />
 
         {showWordList && (
           <section
@@ -696,6 +699,142 @@ export function SessionComplete({
           </section>
         )}
 
+        <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+            {hasDifficultWords ? (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-sky/40 py-1.5 ps-3 pe-1.5 lg:gap-5"
+                data-testid="practice-difficult-words-banner"
+              >
+                <p className="text-base font-bold text-ink">{tw("title")}</p>
+                <ButtonLink
+                  className="min-h-11 w-auto px-3 py-2"
+                  data-testid="practice-difficult-words-cta"
+                  href={difficultWordsHref}
+                  size="compact"
+                  variant="primary"
+                >
+                  <Sparkles aria-hidden="true" className="size-4 shrink-0" />
+                  {tw("item.practiceAction")}
+                  <ArrowRight
+                    aria-hidden="true"
+                    className="viread-rtl-flip size-4 shrink-0"
+                  />
+                </ButtonLink>
+              </div>
+            ) : null}
+
+            <div className="flex flex-1 flex-wrap items-stretch gap-2">
+              <ButtonLink
+                fullWidth={false}
+                className="min-h-11 min-w-0 flex-1 basis-32 px-2 py-2 sm:basis-auto sm:px-3"
+                href={rereadHref}
+                size="touch"
+                variant={hasDifficultWords ? "secondary" : "primary"}
+              >
+                <BookOpen aria-hidden="true" className="size-4 shrink-0" />
+                {t("complete.rereadAction")}
+              </ButtonLink>
+              <ButtonLink
+                fullWidth={false}
+                className="min-h-11 min-w-0 flex-1 basis-32 px-2 py-2 sm:basis-auto sm:px-3"
+                href={booksHref}
+                size="touch"
+                variant="secondary"
+              >
+                {t("complete.readAnotherAction")}
+                <ArrowRight
+                  aria-hidden="true"
+                  className="viread-rtl-flip size-4 shrink-0"
+                />
+              </ButtonLink>
+              <ButtonLink
+                fullWidth={false}
+                className="min-h-11 min-w-0 flex-1 basis-32 px-2 py-2 sm:basis-auto sm:px-3"
+                href="/dashboard"
+                size="touch"
+                variant="quiet"
+              >
+                <Home aria-hidden="true" className="size-4 shrink-0" />
+                {t("complete.goHomeAction")}
+              </ButtonLink>
+            </div>
+          </div>
+
+          {activityQuery || !rangeWasPartial ? (
+            <div
+              className="flex flex-col gap-2 border-t border-border pt-2.5 sm:flex-row sm:items-center sm:justify-between"
+              data-testid={
+                activityQuery ? "multimodal-bridge-panel" : undefined
+              }
+            >
+              {activityQuery ? (
+                <p className="font-extrabold text-primary-hover">
+                  {t("multimodalBridge.title")}
+                </p>
+              ) : null}
+              <div className="flex items-stretch gap-2 sm:ms-auto sm:flex-wrap">
+                {activityQuery ? (
+                  <>
+                    <ButtonLink
+                      className="min-w-0 flex-auto px-1.5 py-2 sm:flex-none sm:px-4"
+                      fullWidth={false}
+                      href={`/entertainment/picture-description?${activityQuery}`}
+                      size="touch"
+                      variant="outline"
+                    >
+                      {t("multimodalBridge.pictureCta")}
+                    </ButtonLink>
+                    <ButtonLink
+                      className="min-w-0 flex-auto px-1.5 py-2 sm:flex-none sm:px-4"
+                      fullWidth={false}
+                      href={`/entertainment/sentence-shooter?${activityQuery}`}
+                      size="touch"
+                      variant="outline"
+                    >
+                      {t("multimodalBridge.shooterCta")}
+                    </ButtonLink>
+                  </>
+                ) : null}
+                {!rangeWasPartial ? (
+                  <ButtonLink
+                    className="min-w-0 flex-auto px-1.5 py-2 sm:flex-none sm:px-4"
+                    fullWidth={false}
+                    href={gameHref}
+                    size="touch"
+                    variant="outline"
+                  >
+                    <Gamepad2
+                      aria-hidden="true"
+                      className="hidden size-4 shrink-0 min-[360px]:block"
+                    />
+                    {t("complete.playGameAction")}
+                  </ButtonLink>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {reportState === "saved" ? (
+          <SessionReadingReports
+            allowDelete={false}
+            collapseTranscript
+            headingActions={reportActions}
+            sessionId={sessionId}
+            showAssessment={!summary.assessment}
+          />
+        ) : (
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <StatusMessage tone="info">
+              {tr("sessions.readingReports.emptySavedNote")}
+            </StatusMessage>
+            {reportActions}
+          </div>
+        )}
+
+        <ReadingAssessmentSummary assessment={summary.assessment} collapsible />
+
         {prosodyData ? (
           <ProsodyAssessmentCard result={prosodyData} />
         ) : prosodySourceText ? (
@@ -712,109 +851,6 @@ export function SessionComplete({
           collapsible
           defaultExpanded={false}
         />
-
-        {lastPageId || startPageId ? (
-          <div
-            className="mx-auto w-full max-w-[440px] rounded-card border border-primary/25 bg-sky/40 p-4 text-center"
-            data-testid="multimodal-bridge-panel"
-          >
-            <p className="text-lg font-extrabold text-primary-hover">
-              {t("multimodalBridge.title")}
-            </p>
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-              <ButtonLink
-                className="w-auto"
-                href={`/entertainment/picture-description?${new URLSearchParams(
-                  {
-                    childId: child.id,
-                    bookId,
-                    pageId: (lastPageId ?? startPageId)!,
-                  },
-                ).toString()}`}
-                size="compact"
-                variant="secondary"
-              >
-                {t("multimodalBridge.pictureCta")}
-              </ButtonLink>
-              <ButtonLink
-                className="w-auto"
-                href={`/entertainment/sentence-shooter?${new URLSearchParams({
-                  childId: child.id,
-                  bookId,
-                  pageId: (lastPageId ?? startPageId)!,
-                }).toString()}`}
-                size="compact"
-                variant="secondary"
-              >
-                {t("multimodalBridge.shooterCta")}
-              </ButtonLink>
-            </div>
-          </div>
-        ) : null}
-
-        <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2 lg:grid-cols-3">
-          <ButtonLink
-            className="min-h-11 px-3 py-2"
-            href={rereadHref}
-            size="compact"
-            variant={hasDifficultWords ? "secondary" : "primary"}
-          >
-            <BookOpen aria-hidden="true" className="size-4 shrink-0" />
-            {t("complete.rereadAction")}
-          </ButtonLink>
-          <ButtonLink
-            className="min-h-11 px-3 py-2"
-            href={booksHref}
-            size="compact"
-            variant="secondary"
-          >
-            {t("complete.readAnotherAction")}
-            <ArrowRight
-              aria-hidden="true"
-              className="viread-rtl-flip size-4 shrink-0"
-            />
-          </ButtonLink>
-          {!rangeWasPartial ? (
-            <ButtonLink
-              className="min-h-11 px-3 py-2"
-              href={gameHref}
-              size="compact"
-              variant="secondary"
-            >
-              <Gamepad2 aria-hidden="true" className="size-4 shrink-0" />
-              {t("complete.playGameAction")}
-            </ButtonLink>
-          ) : null}
-          <ButtonLink
-            className="min-h-11 px-3 py-2"
-            href={`/sessions/${sessionId}`}
-            size="compact"
-            variant="outline"
-          >
-            <Users aria-hidden="true" className="size-4 shrink-0" />
-            {t("complete.viewWithParentAction")}
-          </ButtonLink>
-          {reportState === "saved" ? (
-            <ButtonLink
-              className="min-h-11 px-3 py-2"
-              href={`/sessions/${sessionId}/report`}
-              size="compact"
-              variant="outline"
-            >
-              <FileText aria-hidden="true" className="size-4 shrink-0" />
-              {t("complete.viewReportAction")}
-            </ButtonLink>
-          ) : null}
-          <ButtonLink
-            className="min-h-11 px-3 py-2"
-            href="/dashboard"
-            size="compact"
-            variant="quiet"
-          >
-            <Home aria-hidden="true" className="size-4 shrink-0" />
-            {t("complete.goHomeAction")}
-          </ButtonLink>
-        </div>
       </div>
     </section>
   );

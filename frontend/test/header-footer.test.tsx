@@ -59,6 +59,15 @@ describe("shared header and footer", () => {
       screen.getByRole("contentinfo"),
     );
     expect(screen.getAllByRole("contentinfo")).toHaveLength(1);
+    for (const region of [
+      screen.getByRole("banner"),
+      screen.getByRole("contentinfo"),
+    ]) {
+      expect(region.querySelector('a img[src="/icon.svg"]')).toHaveAttribute(
+        "alt",
+        "",
+      );
+    }
     expect(
       screen.queryByRole("navigation", { name: "Điều hướng tài khoản" }),
     ).not.toBeInTheDocument();

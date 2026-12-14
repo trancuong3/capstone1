@@ -17,7 +17,6 @@ import { Button } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
 import { StatusMessage } from "@/components/common/status-message";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n } from "@/hooks/use-i18n";
 import { useSpeechPlayer, type SpeechPlayer } from "@/hooks/use-speech-player";
 import {
@@ -366,8 +365,8 @@ export function TaiThinhEarTrainerModal({
             {t("earTrainerSubtitle")}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            <VoiceEngineBadge compact />
             <ReadingVoiceSettings
+              layout="toolbar"
               childId={childId}
               disabled={isRecordingEcho || isTranscribingEcho}
               isPreviewing={player.isPlaying}

@@ -23,7 +23,6 @@ import { StatusMessage } from "@/components/common/status-message";
 import { RegionalPhoneticProfileCard } from "@/components/profiles/regional-phonetic-profile-card";
 import { PhonicsLessonCard } from "@/components/reading/phonics-lesson-card";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useReportServices } from "@/hooks/use-report-services";
@@ -2515,9 +2514,10 @@ export function DifficultWordPracticePanel({
       aria-labelledby="practice-word-heading"
       className="mx-auto flex w-full max-w-[780px] flex-col gap-4 rounded-3xl border border-border bg-white p-4 shadow-sm sm:gap-6 sm:rounded-card sm:p-8"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border pb-3 sm:gap-3 sm:pb-4">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-border pb-3 sm:flex sm:flex-wrap sm:justify-between sm:gap-3 sm:pb-4">
         <Button
-          className="sm:w-auto"
+          className="min-h-11 min-w-0 justify-self-start rounded-full px-3 py-2 text-sm"
+          fullWidth={false}
           onClick={() => {
             flowGenerationRef.current += 1;
             cleanupRef.current();
@@ -2530,44 +2530,7 @@ export function DifficultWordPracticePanel({
           {t("practice.backToList")}
         </Button>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <VoiceEngineBadge compact />
-          <ReadingVoiceSettings
-            childId={child.id}
-            disabled={flowState === "LISTENING"}
-            fallbackNotice={speechPlayer.fallbackNotice}
-            isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
-            onOpen={() => {
-              flowGenerationRef.current += 1;
-              cleanupRef.current();
-              setIsPlayingPhonics(false);
-              setFlowState((prev) =>
-                prev === "LISTENING" ||
-                prev === "INSTRUCTING" ||
-                prev === "EVALUATING"
-                  ? "IDLE"
-                  : prev,
-              );
-            }}
-            onPreview={(sample) => {
-              flowGenerationRef.current += 1;
-              clearTimers();
-              stopBrowserRecognition();
-              speechPlayer.stop();
-              return speechPlayer.play(sample, {
-                coaching: true,
-                cacheScope: "COACHING",
-                isPrivateBook: false,
-                bypassSessionLock: true,
-                utteranceKind: "voice_preview",
-              });
-            }}
-            onStopPreview={() => {
-              flowGenerationRef.current += 1;
-              clearTimers();
-              speechPlayer.stop();
-            }}
-          />
+        <div className="flex flex-wrap items-center gap-2 max-sm:order-last max-sm:col-span-full">
           {wordIndexInQueue >= 0 ? (
             <span className="rounded-full bg-surface-subtle px-3 py-1 text-xs font-bold text-muted">
               {t("practice.wordPosition", {
@@ -2582,6 +2545,43 @@ export function DifficultWordPracticePanel({
             {t(PRACTICE_STATUS_KEYS[effectiveStatus])}
           </span>
         </div>
+        <ReadingVoiceSettings
+          layout="toolbar"
+          childId={child.id}
+          disabled={flowState === "LISTENING"}
+          fallbackNotice={speechPlayer.fallbackNotice}
+          isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
+          onOpen={() => {
+            flowGenerationRef.current += 1;
+            cleanupRef.current();
+            setIsPlayingPhonics(false);
+            setFlowState((prev) =>
+              prev === "LISTENING" ||
+              prev === "INSTRUCTING" ||
+              prev === "EVALUATING"
+                ? "IDLE"
+                : prev,
+            );
+          }}
+          onPreview={(sample) => {
+            flowGenerationRef.current += 1;
+            clearTimers();
+            stopBrowserRecognition();
+            speechPlayer.stop();
+            return speechPlayer.play(sample, {
+              coaching: true,
+              cacheScope: "COACHING",
+              isPrivateBook: false,
+              bypassSessionLock: true,
+              utteranceKind: "voice_preview",
+            });
+          }}
+          onStopPreview={() => {
+            flowGenerationRef.current += 1;
+            clearTimers();
+            speechPlayer.stop();
+          }}
+        />
       </div>
 
       {primarySource?.book_title ? (

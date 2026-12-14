@@ -14,7 +14,6 @@ import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { PaginationBar } from "@/components/common/pagination-bar";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { SelectField } from "@/components/common/select-field";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
 import { Skeleton } from "@/components/common/skeleton";
@@ -603,6 +602,40 @@ export function DifficultWordsScreen({
       </div>
     );
 
+  const headerActions = (
+    <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
+      <ButtonLink
+        className="rounded-full"
+        fullWidth={false}
+        href={`/reports?childId=${encodeURIComponent(state.child.id)}`}
+        size="touch"
+        variant="secondary"
+      >
+        <ArrowLeft aria-hidden="true" className="viread-rtl-flip size-4" />
+        {t("screen.backToReports")}
+      </ButtonLink>
+      {!selectedPracticeWord ? (
+        <ReadingVoiceSettings
+          layout="toolbar"
+          childId={state.child.id}
+          fallbackNotice={speechPlayer.fallbackNotice}
+          isPreviewing={speechPlayer.isPlaying}
+          onPreview={(sample) => {
+            speechPlayer.stop();
+            return speechPlayer.play(sample, {
+              coaching: true,
+              cacheScope: "COACHING",
+              isPrivateBook: false,
+              bypassSessionLock: true,
+              utteranceKind: "voice_preview",
+            });
+          }}
+          onStopPreview={speechPlayer.stop}
+        />
+      ) : null}
+    </div>
+  );
+
   if (!selectedPracticeWord && isMobile) {
     return (
       <MobileDifficultWordsList
@@ -623,27 +656,7 @@ export function DifficultWordsScreen({
         periodDays={periodDays}
         statusFilter={statusFilter}
         summaryStats={summaryStats}
-        voiceControls={
-          <>
-            <VoiceEngineBadge compact />
-            <ReadingVoiceSettings
-              childId={state.child.id}
-              fallbackNotice={speechPlayer.fallbackNotice}
-              isPreviewing={speechPlayer.isPlaying}
-              onPreview={(sample) => {
-                speechPlayer.stop();
-                return speechPlayer.play(sample, {
-                  coaching: true,
-                  cacheScope: "COACHING",
-                  isPrivateBook: false,
-                  bypassSessionLock: true,
-                  utteranceKind: "voice_preview",
-                });
-              }}
-              onStopPreview={speechPlayer.stop}
-            />
-          </>
-        }
+        headerActions={headerActions}
         words={state.words}
       />
     );
@@ -661,41 +674,7 @@ export function DifficultWordsScreen({
     <section className="mx-auto flex w-full max-w-[1160px] flex-col gap-4 pb-6 sm:gap-5 sm:pb-4">
       <div className={selectedPracticeWord ? "hidden sm:block" : undefined}>
         <ReportPageHeader
-          action={
-            <div className="flex flex-wrap items-center gap-2">
-              <VoiceEngineBadge compact />
-              {!selectedPracticeWord ? (
-                <ReadingVoiceSettings
-                  childId={state.child.id}
-                  fallbackNotice={speechPlayer.fallbackNotice}
-                  isPreviewing={speechPlayer.isPlaying}
-                  onPreview={(sample) => {
-                    speechPlayer.stop();
-                    return speechPlayer.play(sample, {
-                      coaching: true,
-                      cacheScope: "COACHING",
-                      isPrivateBook: false,
-                      bypassSessionLock: true,
-                      utteranceKind: "voice_preview",
-                    });
-                  }}
-                  onStopPreview={speechPlayer.stop}
-                />
-              ) : null}
-              <ButtonLink
-                fullWidth={false}
-                href={`/reports?childId=${encodeURIComponent(state.child.id)}`}
-                size="touch"
-                variant="secondary"
-              >
-                <ArrowLeft
-                  aria-hidden="true"
-                  className="viread-rtl-flip size-4 sm:size-5"
-                />
-                {t("screen.backToReports")}
-              </ButtonLink>
-            </div>
-          }
+          action={headerActions}
           description={t("screen.headerDescription", { days: periodDays })}
           title={t("screen.headerTitle", { alias: state.child.alias })}
         />

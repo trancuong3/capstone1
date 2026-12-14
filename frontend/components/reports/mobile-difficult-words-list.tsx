@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Mic, Sparkles, Volume2 } from "lucide-react";
+import { Mic, Sparkles, Volume2 } from "lucide-react";
 import { useId, type ReactNode } from "react";
 
 import { Button, ButtonLink } from "@/components/common/button";
@@ -39,7 +39,7 @@ interface MobileDifficultWordsListProps {
     readonly percent: number;
   };
   readonly firstPendingGlobalWord: DifficultWordDTO | null;
-  readonly voiceControls?: ReactNode;
+  readonly headerActions: ReactNode;
   readonly onOpenPracticeSession: (
     word: string,
     bookKey: string | null,
@@ -70,7 +70,7 @@ export function MobileDifficultWordsList({
   onBookGroupPageChange,
   summaryStats,
   firstPendingGlobalWord,
-  voiceControls,
+  headerActions,
   onOpenPracticeSession,
 }: MobileDifficultWordsListProps) {
   const t = useTranslations("difficultWords");
@@ -85,22 +85,12 @@ export function MobileDifficultWordsList({
         <p className="text-sm leading-relaxed text-muted">
           {t("screen.headerDescription", { days: periodDays })}
         </p>
-        <div className="flex flex-wrap items-center gap-2">
-          {voiceControls}
-          <ButtonLink
-            fullWidth={false}
-            href={`/reports?childId=${encodeURIComponent(child.id)}`}
-            size="touch"
-            variant="secondary"
-          >
-            <ArrowLeft aria-hidden="true" className="viread-rtl-flip size-4" />
-            {t("screen.backToReports")}
-          </ButtonLink>
-        </div>
+        {headerActions}
       </header>
 
-      <div className="flex flex-col gap-3 rounded-3xl border border-border bg-white p-4 shadow-2xs">
+      <div className="grid grid-cols-1 gap-x-2 gap-y-3 rounded-3xl border border-border bg-white p-3.5 shadow-2xs min-[390px]:grid-cols-[minmax(0,1fr)_minmax(11.25rem,1.2fr)]">
         <ChildSelector
+          className="[&>select]:px-2"
           childrenProfiles={childrenProfiles}
           clearQueryKeys={["word"]}
           selectedChildId={child.id}
@@ -115,7 +105,7 @@ export function MobileDifficultWordsList({
           </label>
           <select
             aria-label={t("screen.periodAria")}
-            className="min-h-12 w-full cursor-pointer rounded-control border border-border bg-white px-3.5 text-sm font-bold text-ink outline-none focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            className="min-h-12 w-full cursor-pointer rounded-control border border-border bg-white px-2 text-sm font-bold text-ink outline-none focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
             id={periodSelectId}
             onChange={(event) => {
               const parsed = Number.parseInt(event.target.value, 10);
@@ -135,7 +125,7 @@ export function MobileDifficultWordsList({
 
         <div
           aria-label={t("screen.quickFilterAria")}
-          className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="col-span-full flex flex-wrap items-stretch gap-1.5"
           role="group"
         >
           {QUICK_FILTERS.map((pill) => {
@@ -144,7 +134,7 @@ export function MobileDifficultWordsList({
               <button
                 aria-pressed={active}
                 className={cn(
-                  "min-h-11 shrink-0 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-extrabold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                  "min-h-11 min-w-0 grow basis-auto rounded-full border px-2.5 py-1.5 text-xs font-extrabold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
                   active
                     ? "border-primary bg-primary text-white"
                     : "border-border bg-canvas text-ink hover:bg-sky/50",

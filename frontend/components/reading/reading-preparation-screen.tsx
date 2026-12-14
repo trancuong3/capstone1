@@ -17,7 +17,6 @@ import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAppStore } from "@/components/providers/app-store-provider";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useBookService } from "@/hooks/use-book-service";
 import { useChildService } from "@/hooks/use-child-service";
@@ -672,7 +671,7 @@ export function ReadingPreparationScreen({
           className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-control border border-border bg-canvas/70 px-3 py-2.5"
           data-testid="preparation-voice-preload-status"
         >
-          <div className="flex items-center gap-2 text-sm text-ink">
+          <div className="flex min-w-0 flex-1 basis-56 items-center gap-2 text-sm text-ink">
             <Volume2
               aria-hidden="true"
               className="size-4 shrink-0 text-primary"
@@ -688,25 +687,23 @@ export function ReadingPreparationScreen({
                     : "Giọng đọc & nhận diện giọng nói sẽ sẵn sàng ngay khi bé đọc."}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <VoiceEngineBadge compact />
-            <ReadingVoiceSettings
-              childId={data.child.id}
-              disabled={isStarting}
-              fallbackNotice={speechPlayer.fallbackNotice}
-              isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
-              onPreview={(sample) =>
-                speechPlayer.play(sample, {
-                  coaching: true,
-                  cacheScope: "COACHING",
-                  isPrivateBook: false,
-                  bypassSessionLock: true,
-                  utteranceKind: "voice_preview",
-                })
-              }
-              onStopPreview={speechPlayer.stop}
-            />
-          </div>
+          <ReadingVoiceSettings
+            layout="toolbar"
+            childId={data.child.id}
+            disabled={isStarting}
+            fallbackNotice={speechPlayer.fallbackNotice}
+            isPreviewing={speechPlayer.isPlaying && !speechPlayer.isPaused}
+            onPreview={(sample) =>
+              speechPlayer.play(sample, {
+                coaching: true,
+                cacheScope: "COACHING",
+                isPrivateBook: false,
+                bypassSessionLock: true,
+                utteranceKind: "voice_preview",
+              })
+            }
+            onStopPreview={speechPlayer.stop}
+          />
         </div>
       </section>
 

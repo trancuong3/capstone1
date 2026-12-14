@@ -63,6 +63,27 @@ function setup(
 }
 
 describe("reading voice settings", () => {
+  it("keeps toolbar actions compact and puts both voice sources inside the dialog", async () => {
+    const user = userEvent.setup();
+    setup({ layout: "toolbar" });
+    const trigger = screen.getByRole("button", { name: "Giọng đọc" });
+    expect(trigger).toHaveClass("w-auto");
+    expect(trigger).not.toHaveClass("flex-col");
+    expect(
+      screen.queryByTestId("voice-modal-engine-status-badge"),
+    ).not.toBeInTheDocument();
+    await user.click(trigger);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toContainElement(
+      screen.getByTestId("voice-modal-engine-stt-chip"),
+    );
+    expect(dialog).toContainElement(
+      screen.getByTestId("voice-modal-engine-tts-chip"),
+    );
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("resets a removed stored voice to default without guessing metadata", async () => {
     setSpeechPreferences({ voiceId: "deleted_voice" });
     const user = userEvent.setup();

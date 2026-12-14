@@ -1,12 +1,26 @@
-import { BookOpen } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 
 import { cn } from "@/lib/utils/cn";
 
+export function ViReadMark({ className }: { readonly className: string }) {
+  return (
+    <Image
+      alt=""
+      src="/icon.svg"
+      width={40}
+      height={40}
+      unoptimized
+      loading="eager"
+      className={cn("shrink-0 rounded-full shadow-xs", className)}
+    />
+  );
+}
+
 interface ViReadLogoProps {
   readonly ariaLabel?: string;
   readonly className?: string;
-  readonly compact?: boolean;
+  readonly compact?: boolean | "narrow";
   readonly href?: string;
   readonly prefetch?: boolean;
   readonly size?: "sm" | "md";
@@ -34,23 +48,13 @@ export function ViReadLogo({
       href={href}
       prefetch={prefetch}
     >
-      <span
-        className={cn(
-          "grid shrink-0 place-items-center rounded-xl bg-sky text-primary transition-colors group-hover:bg-sky/80",
-          isSmall ? "size-8" : "size-9",
-        )}
-      >
-        <BookOpen
-          aria-hidden="true"
-          className={isSmall ? "size-4" : "size-5"}
-          strokeWidth={2.2}
-        />
-      </span>
+      <ViReadMark className={isSmall ? "size-9" : "size-10"} />
       <span
         className={cn(
           "font-semibold tracking-tight",
           isSmall ? "text-base" : "text-xl",
-          compact && "sr-only",
+          compact === true && "sr-only",
+          compact === "narrow" && "max-[360px]:sr-only",
         )}
       >
         ViRead

@@ -83,14 +83,16 @@ export function MobileProgressReport({
 
   return (
     <div className="flex w-full flex-col gap-4">
-      <header className="flex flex-col gap-2.5">
-        <h1 className="book-title text-heading leading-tight text-ink">
+      <header className="viread-no-print flex items-center justify-between gap-2">
+        <h1 className="book-title min-w-0 text-heading leading-tight text-ink [overflow-wrap:anywhere]">
           {t("overview.childTitle", { alias: child.alias })}
         </h1>
         <ButtonLink
+          className="shrink-0 px-2.5 py-1.5 text-xs text-primary-hover"
+          fullWidth={false}
           href={`/sessions?childId=${encodeURIComponent(child.id)}`}
           size="touch"
-          variant="secondary"
+          variant="outline"
         >
           <History aria-hidden="true" className="size-4" />
           {t("overview.readingHistoryAction")}
@@ -99,6 +101,7 @@ export function MobileProgressReport({
 
       <ProgressReportFilters
         childId={child.id}
+        className="viread-no-print"
         childrenProfiles={childrenProfiles}
         hasMore={periods.next_cursor !== null}
         loadingMore={loadingMore}

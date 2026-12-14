@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, BookOpenCheck, Bot, Send, ShieldCheck } from "lucide-react";
+import { ArrowLeft, BookOpenCheck, Send, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import {
   useEffect,
@@ -14,6 +14,7 @@ import {
 import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
 import { Button } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
+import { ViReadMark } from "@/components/common/viread-logo";
 import { useAuthService } from "@/hooks/use-auth-service";
 import { useI18n } from "@/hooks/use-i18n";
 import {
@@ -507,7 +508,7 @@ export function HelpSupportScreen() {
               onClick={() => openViReadAssistant()}
               variant="outline"
             >
-              <Bot aria-hidden="true" className="size-4" />
+              <ViReadMark className="size-6" />
               {t("common.assistant.openFromSupport")}
             </Button>
           </div>

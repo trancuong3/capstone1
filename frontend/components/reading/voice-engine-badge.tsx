@@ -122,6 +122,13 @@ export function VoiceEngineBadge({
     getVoiceEngineStatus,
   );
 
+  const listenLabel = compact
+    ? resolveShortLabel(status.stt, t)
+    : status.stt.engineLabel;
+  const speakLabel = compact
+    ? resolveShortLabel(status.tts, t)
+    : status.tts.engineLabel;
+  const sharedLabel = compact && listenLabel === speakLabel;
   const sttStyles = getTierStyles(status.stt.tier);
   const ttsStyles = getTierStyles(status.tts.tier);
 
@@ -131,40 +138,53 @@ export function VoiceEngineBadge({
       data-stt-tier={status.stt.tier}
       data-tts-tier={status.tts.tier}
       className={`inline-flex flex-wrap items-center gap-1.5 ${className}`}
+      role="group"
       aria-label={t("engineBadge.ariaLabel", {
         stt: status.stt.engineLabel,
         tts: status.tts.engineLabel,
       })}
     >
-      <span
-        data-testid={`${testIdPrefix}-stt-chip`}
-        title={buildTooltip("listen", status.stt, t)}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium leading-tight ${sttStyles.chip}`}
-      >
-        <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${sttStyles.dot}`}
-          aria-hidden="true"
-        />
-        <span>
-          {t("engineBadge.listenPrefix")}:{" "}
-          {compact ? resolveShortLabel(status.stt, t) : status.stt.engineLabel}
+      {compact ? (
+        <span className="inline-flex flex-wrap items-center gap-x-1 text-xs font-medium leading-snug text-muted">
+          <span title={buildTooltip("listen", status.stt, t)}>
+            {t("engineBadge.listenPrefix")}
+            {sharedLabel ? "" : `: ${listenLabel}`}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span title={buildTooltip("speak", status.tts, t)}>
+            {t("engineBadge.speakPrefix")}: {speakLabel}
+          </span>
         </span>
-      </span>
-
-      <span
-        data-testid={`${testIdPrefix}-tts-chip`}
-        title={buildTooltip("speak", status.tts, t)}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium leading-tight ${ttsStyles.chip}`}
-      >
-        <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${ttsStyles.dot}`}
-          aria-hidden="true"
-        />
-        <span>
-          {t("engineBadge.speakPrefix")}:{" "}
-          {compact ? resolveShortLabel(status.tts, t) : status.tts.engineLabel}
-        </span>
-      </span>
+      ) : (
+        <>
+          <span
+            data-testid={`${testIdPrefix}-stt-chip`}
+            title={buildTooltip("listen", status.stt, t)}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium leading-tight ${sttStyles.chip}`}
+          >
+            <span
+              className={`size-1.5 shrink-0 rounded-full ${sttStyles.dot}`}
+              aria-hidden="true"
+            />
+            <span>
+              {t("engineBadge.listenPrefix")}: {listenLabel}
+            </span>
+          </span>
+          <span
+            data-testid={`${testIdPrefix}-tts-chip`}
+            title={buildTooltip("speak", status.tts, t)}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium leading-tight ${ttsStyles.chip}`}
+          >
+            <span
+              className={`size-1.5 shrink-0 rounded-full ${ttsStyles.dot}`}
+              aria-hidden="true"
+            />
+            <span>
+              {t("engineBadge.speakPrefix")}: {speakLabel}
+            </span>
+          </span>
+        </>
+      )}
     </div>
   );
 }

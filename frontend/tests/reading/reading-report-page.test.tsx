@@ -83,7 +83,13 @@ describe("per-session reading report page", () => {
 
     renderReportPage();
 
-    expect(await screen.findByText("2 báo cáo")).toBeInTheDocument();
+    const header = (await screen.findByText("2 báo cáo")).closest("header");
+    expect(header).toContainElement(
+      screen.getByTestId("print-session-report-btn"),
+    );
+    expect(header).toContainElement(
+      screen.getByTestId("download-session-certificate-btn"),
+    );
     expect(screen.getByTestId("saved-report-report-1")).toHaveTextContent(
       "Con mèo đang ngủ.",
     );

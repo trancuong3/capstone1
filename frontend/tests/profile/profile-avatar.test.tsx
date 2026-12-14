@@ -16,10 +16,7 @@ describe("ProfileAvatar", () => {
     );
 
     const avatar = screen.getByRole("img", { name: "Ảnh đại diện tài khoản" });
-    expect(avatar.querySelector("img")).toHaveAttribute(
-      "src",
-      "/images/reading-owl.webp",
-    );
+    expect(avatar.querySelector("img")).toHaveAttribute("src", "/icon.svg");
   });
 
   it("shows an uploaded image and falls back to the owl if it fails to load", () => {
@@ -45,7 +42,7 @@ describe("ProfileAvatar", () => {
     fireEvent.error(image as HTMLImageElement);
     expect(
       screen.getByRole("img", { name: "Ảnh đại diện" }).querySelector("img"),
-    ).toHaveAttribute("src", "/images/reading-owl.webp");
+    ).toHaveAttribute("src", "/icon.svg");
   });
 
   it("prefers the profile name, then OAuth metadata, then the email name", () => {

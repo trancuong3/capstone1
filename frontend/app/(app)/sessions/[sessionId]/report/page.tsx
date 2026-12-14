@@ -258,12 +258,13 @@ function ReadingReportContent({
     };
   }, [reloadKey, sessionId, t]);
 
+  const hasReports = !loading && !error && reports.length > 0;
   const reportHeading = (
     <header
       className={
         isMobile
           ? "flex flex-col gap-2.5"
-          : "flex flex-col justify-between gap-2.5 border-b border-border pb-3.5 sm:flex-row sm:items-end"
+          : "flex flex-col justify-between gap-2.5 border-b border-border pb-3.5 md:flex-row md:flex-wrap md:items-end"
       }
     >
       <div className={isMobile ? "space-y-2" : "space-y-1"}>
@@ -271,7 +272,7 @@ function ReadingReportContent({
           <Link
             className={
               isMobile
-                ? "inline-flex min-h-11 items-center gap-2 rounded-full border border-border bg-white px-3.5 text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                ? "inline-flex min-h-11 items-center gap-2 rounded-full border border-border bg-white px-2 text-sm font-bold text-primary transition-colors hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 : "family-inline-link"
             }
             href={`/sessions/${encodeURIComponent(sessionId)}`}
@@ -286,7 +287,7 @@ function ReadingReportContent({
           <Link
             className={
               isMobile
-                ? "inline-flex min-h-11 items-center rounded-full border border-border bg-white px-3.5 text-sm font-semibold text-muted transition-colors hover:bg-sky hover:text-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                ? "inline-flex min-h-11 items-center rounded-full border border-border bg-white px-2 text-sm font-semibold text-muted transition-colors hover:bg-sky hover:text-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 : "inline-flex min-h-11 items-center text-sm font-semibold text-muted hover:text-primary"
             }
             href="/sessions"
@@ -294,10 +295,62 @@ function ReadingReportContent({
             {t("sessions.title")}
           </Link>
         </div>
-        <h1 className="book-title text-heading text-ink">
-          {t("sessions.readingReports.pageHeading")}
-        </h1>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h1 className="book-title text-heading text-ink">
+            {t("sessions.readingReports.pageHeading")}
+          </h1>
+          {hasReports ? (
+            <p className="text-base font-semibold text-muted tabular-nums">
+              {t("sessions.readingReports.reportsCountSummary", {
+                count: reports.length,
+              })}
+            </p>
+          ) : null}
+        </div>
       </div>
+      {hasReports ? (
+        <div className="viread-no-print grid grid-cols-2 items-stretch gap-2 sm:flex sm:flex-wrap sm:items-center">
+          <Button
+            className="min-w-0 px-1.5 py-2 sm:px-3"
+            data-testid="print-session-report-btn"
+            fullWidth={false}
+            onClick={() => triggerPrintA4Report()}
+            size="touch"
+            type="button"
+            variant="secondary"
+          >
+            <Printer
+              aria-hidden="true"
+              className="hidden size-4 shrink-0 min-[360px]:block"
+            />
+            {t("printCertificate.printA4Action")}
+          </Button>
+          <Button
+            className="min-w-0 px-1.5 py-2 sm:px-3"
+            data-testid="download-session-certificate-btn"
+            fullWidth={false}
+            isLoading={certificateState === "loading"}
+            onClick={() => void downloadCertificate()}
+            size="touch"
+            type="button"
+            variant="secondary"
+          >
+            <Award
+              aria-hidden="true"
+              className="hidden size-4 shrink-0 min-[360px]:block"
+            />
+            {t("printCertificate.downloadCertificateAction")}
+          </Button>
+          {certificateState === "error" ? (
+            <span
+              role="alert"
+              className="col-span-full text-sm text-danger sm:basis-full"
+            >
+              {tErrors("loadFailed")}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </header>
   );
 
@@ -408,10 +461,10 @@ function ReadingReportContent({
               total: pageGroups.length,
             })}
           </p>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 sm:w-auto sm:gap-1.5">
             <button
               aria-label={t("sessions.previousPage")}
-              className="inline-flex min-h-11 items-center gap-1 rounded-control border border-border bg-white px-2.5 text-sm font-bold text-primary hover:bg-sky disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-control border border-border bg-white px-2 text-sm font-bold text-primary hover:bg-sky disabled:cursor-not-allowed disabled:opacity-40"
               disabled={safeGroupIndex <= 0}
               onClick={() => {
                 setSelectedGroupIndex((current) => Math.max(0, current - 1));
@@ -423,49 +476,55 @@ function ReadingReportContent({
                 aria-hidden="true"
                 className="viread-rtl-flip size-4"
               />{" "}
-              {t("sessions.readingReports.prevShort")}
+              <span className="max-sm:sr-only">
+                {t("sessions.readingReports.prevShort")}
+              </span>
             </button>
-            {buildVisiblePageSlots(pageGroups.length, safeGroupIndex).map(
-              (slot) => {
-                if (typeof slot !== "number") {
+            <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
+              {buildVisiblePageSlots(pageGroups.length, safeGroupIndex).map(
+                (slot) => {
+                  if (typeof slot !== "number") {
+                    return (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex h-9 min-w-7 items-center justify-center px-1 text-xs font-bold text-muted select-none"
+                        key={slot}
+                      >
+                        …
+                      </span>
+                    );
+                  }
+                  const group = pageGroups[slot];
                   return (
-                    <span
-                      aria-hidden="true"
-                      className="inline-flex h-9 min-w-7 items-center justify-center px-1 text-xs font-bold text-muted select-none"
-                      key={slot}
+                    <button
+                      aria-current={
+                        slot === safeGroupIndex ? "page" : undefined
+                      }
+                      aria-label={t("sessions.readingReports.pageLabel", {
+                        page: slot + 1,
+                      })}
+                      className={cn(
+                        "min-h-11 min-w-11 rounded-control px-2.5 text-sm font-bold tabular-nums",
+                        slot === safeGroupIndex
+                          ? "bg-primary text-white"
+                          : "border border-border bg-white text-ink hover:bg-canvas",
+                      )}
+                      key={group.key}
+                      onClick={() => {
+                        setSelectedGroupIndex(slot);
+                        setReportPage(1);
+                      }}
+                      type="button"
                     >
-                      …
-                    </span>
+                      {slot + 1}
+                    </button>
                   );
-                }
-                const group = pageGroups[slot];
-                return (
-                  <button
-                    aria-current={slot === safeGroupIndex ? "page" : undefined}
-                    aria-label={t("sessions.readingReports.pageLabel", {
-                      page: slot + 1,
-                    })}
-                    className={cn(
-                      "min-h-11 min-w-11 rounded-control px-2.5 text-sm font-bold tabular-nums",
-                      slot === safeGroupIndex
-                        ? "bg-primary text-white"
-                        : "border border-border bg-white text-ink hover:bg-canvas",
-                    )}
-                    key={group.key}
-                    onClick={() => {
-                      setSelectedGroupIndex(slot);
-                      setReportPage(1);
-                    }}
-                    type="button"
-                  >
-                    {slot + 1}
-                  </button>
-                );
-              },
-            )}
+                },
+              )}
+            </div>
             <button
               aria-label={t("sessions.nextPage")}
-              className="inline-flex min-h-11 items-center gap-1 rounded-control border border-border bg-white px-2.5 text-sm font-bold text-primary hover:bg-sky disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-control border border-border bg-white px-2 text-sm font-bold text-primary hover:bg-sky disabled:cursor-not-allowed disabled:opacity-40"
               disabled={safeGroupIndex >= pageGroups.length - 1}
               onClick={() => {
                 setSelectedGroupIndex((current) =>
@@ -475,7 +534,9 @@ function ReadingReportContent({
               }}
               type="button"
             >
-              {t("sessions.readingReports.nextShort")}{" "}
+              <span className="max-sm:sr-only">
+                {t("sessions.readingReports.nextShort")}
+              </span>{" "}
               <ChevronRight
                 aria-hidden="true"
                 className="viread-rtl-flip size-4"
@@ -486,8 +547,8 @@ function ReadingReportContent({
       ) : null}
 
       <section className="space-y-2" data-testid="standalone-primary-report">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1">
+          <div className="flex min-w-0 flex-1 basis-32 flex-wrap items-center gap-x-2 gap-y-0.5">
             <h2 className="text-lg font-extrabold text-ink">
               {primaryImmutable
                 ? t("sessions.readingReports.firstPassSavedTitle")
@@ -498,10 +559,10 @@ function ReadingReportContent({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="ms-auto flex max-w-full flex-wrap items-center gap-2">
             {!primaryImmutable ? (
               <Button
-                className="min-h-11 px-3 py-1 text-sm sm:min-h-9"
+                className="min-h-11 px-2 py-1 text-sm sm:min-h-9 sm:px-3"
                 disabled={deletingId !== null}
                 fullWidth={false}
                 isLoading={deletingId === primaryReport.report_id}
@@ -511,7 +572,7 @@ function ReadingReportContent({
                 }}
                 size="admin"
                 type="button"
-                variant="destructive"
+                variant="destructive-outline"
               >
                 <Trash2 aria-hidden="true" className="size-3.5" />
                 {t("sessions.readingReports.deleteReportAction")}
@@ -550,8 +611,8 @@ function ReadingReportContent({
                   className="space-y-2.5 border-t border-border pt-3.5 first:border-t-0 first:pt-0"
                   key={report.report_id}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1">
+                    <div className="flex min-w-0 flex-1 basis-32 flex-wrap items-center gap-x-2 gap-y-0.5">
                       <h3 className="text-base font-extrabold text-ink">
                         {immutable
                           ? t("sessions.readingReports.firstPassSavedTitle")
@@ -565,10 +626,10 @@ function ReadingReportContent({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="ms-auto flex max-w-full flex-wrap items-center gap-2">
                       {!immutable ? (
                         <Button
-                          className="min-h-11 px-3 py-1 text-sm sm:min-h-9"
+                          className="min-h-11 px-2 py-1 text-sm sm:min-h-9 sm:px-3"
                           disabled={deletingId !== null}
                           fullWidth={false}
                           isLoading={deletingId === report.report_id}
@@ -578,7 +639,7 @@ function ReadingReportContent({
                           }}
                           size="admin"
                           type="button"
-                          variant="destructive"
+                          variant="destructive-outline"
                         >
                           <Trash2 aria-hidden="true" className="size-3.5" />
                           {t("sessions.readingReports.deleteReportAction")}
@@ -608,48 +669,6 @@ function ReadingReportContent({
             total={additionalReports.length}
           />
         </details>
-      ) : null}
-
-      {!loading && !error && reports.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-base font-semibold text-muted tabular-nums">
-            {t("sessions.readingReports.reportsCountSummary", {
-              count: reports.length,
-            })}
-          </p>
-          <div className="viread-no-print flex flex-wrap items-center gap-2">
-            <Button
-              className="w-auto"
-              data-testid="print-session-report-btn"
-              fullWidth={false}
-              onClick={() => triggerPrintA4Report()}
-              size="compact"
-              type="button"
-              variant="secondary"
-            >
-              <Printer aria-hidden="true" className="size-4" />
-              {t("printCertificate.printA4Action")}
-            </Button>
-            <Button
-              className="w-auto"
-              data-testid="download-session-certificate-btn"
-              fullWidth={false}
-              isLoading={certificateState === "loading"}
-              onClick={() => void downloadCertificate()}
-              size="compact"
-              type="button"
-              variant="secondary"
-            >
-              <Award aria-hidden="true" className="size-4" />
-              {t("printCertificate.downloadCertificateAction")}
-            </Button>
-            {certificateState === "error" ? (
-              <span role="alert" className="text-sm text-danger">
-                {tErrors("loadFailed")}
-              </span>
-            ) : null}
-          </div>
-        </div>
       ) : null}
 
       <Modal

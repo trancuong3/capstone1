@@ -30,7 +30,6 @@ import { StatusMessage } from "@/components/common/status-message";
 import { AppServicesContext } from "@/components/providers/app-services-provider";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n } from "@/hooks/use-i18n";
 import { useSpeechPlayer, type SpeechPlayer } from "@/hooks/use-speech-player";
 import { useTeacherPersona } from "@/hooks/use-teacher-persona";
@@ -677,8 +676,8 @@ export function FiveMinuteReadingTrain({
             </div>
           ) : null}
 
-          <VoiceEngineBadge compact />
           <ReadingVoiceSettings
+            layout="toolbar"
             childId={activeChildId ?? plan.child_id}
             fallbackNotice={
               speechPlayerOverride ? null : defaultSpeechPlayer.fallbackNotice

@@ -56,7 +56,6 @@ import {
   uniqueStoryWords,
 } from "@/lib/entertainment/story-words";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import {
@@ -2287,8 +2286,8 @@ export function PictureDescriptionScreen({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <VoiceEngineBadge compact />
             <ReadingVoiceSettings
+              layout="toolbar"
               childId={selectedChildForHeader.id}
               disabled={isRecordingVoice}
               fallbackNotice={speechPlayer.fallbackNotice}

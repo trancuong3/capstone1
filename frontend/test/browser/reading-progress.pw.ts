@@ -1,4 +1,10 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+} from "@playwright/test";
 import {
   PLAYWRIGHT_ORIGIN,
   installApiFixture,
@@ -148,6 +154,16 @@ async function noOverflow(page: Page) {
   ).toBe(true);
 }
 
+async function expectSameRow(first: Locator, second: Locator) {
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+  const a = await first.boundingBox();
+  const b = await second.boundingBox();
+  expect(
+    a && b && Math.max(a.y, b.y) < Math.min(a.y + a.height, b.y + b.height),
+  ).toBe(true);
+}
+
 test("Progress latest → load periods → old snapshot → reload → child resets period", async ({
   page,
 }, info) => {
@@ -161,6 +177,22 @@ test("Progress latest → load periods → old snapshot → reload → child res
   ).toBe(true);
   await expect(page.getByText(/Kỳ: 2026-09-09 → 2026-10-08/)).toBeVisible();
   await noOverflow(page);
+  const main = page.getByRole("main");
+  const heading = main.getByRole("heading", { level: 1 });
+  const historyLink = main.getByRole("link", { name: "Lịch sử đọc" });
+  if (info.project.name === "mobile") {
+    await expectSameRow(heading, historyLink);
+  } else {
+    await expectSameRow(heading, page.getByLabel("Kỳ báo cáo đã lưu"));
+    await expectSameRow(
+      historyLink,
+      page.getByTestId("print-progress-report-btn"),
+    );
+    await expectSameRow(
+      page.getByTestId("print-progress-report-btn"),
+      page.getByTestId("download-progress-certificate-btn"),
+    );
+  }
   await page.screenshot({
     path: info.outputPath("progress-latest.png"),
     fullPage: true,
@@ -199,6 +231,8 @@ test("Progress latest → load periods → old snapshot → reload → child res
     page.getByRole("heading", { name: "Cùng bé đọc buổi đầu tiên" }),
   ).toBeVisible();
   await expect(page.getByLabel("Kỳ báo cáo đã lưu")).toHaveValue("latest");
+  await noOverflow(page);
+  await page.screenshot({ path: info.outputPath("progress-empty.png") });
   await page.goBack();
   await expect(
     page.getByRole("heading", { name: "Chỉ số lưu trữ trước đây" }),

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { ReadingOwl } from "@/components/common/reading-owl";
+import { ViReadMark } from "@/components/common/viread-logo";
 import { useI18n } from "@/hooks/use-i18n";
 import { cn } from "@/lib/utils/cn";
 
@@ -88,7 +88,7 @@ export function ProfileAvatar({
         />
       ) : null}
       {!showImage || !isImageLoaded ? (
-        <ReadingOwl className="absolute -top-[5%] w-[130%] max-w-none" />
+        <ViReadMark className="absolute inset-0 size-full" />
       ) : null}
     </span>
   );

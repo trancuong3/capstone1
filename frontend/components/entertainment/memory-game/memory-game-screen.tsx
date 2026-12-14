@@ -42,7 +42,6 @@ import {
   uniqueStoryWords,
 } from "@/lib/entertainment/story-words";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { VocabularyNotebookDrawer } from "@/components/reading/vocabulary-notebook-drawer";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import {
@@ -2233,8 +2232,8 @@ export function MemoryGameScreen({
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <VoiceEngineBadge compact />
             <ReadingVoiceSettings
+              layout="toolbar"
               childId={child.id}
               disabled={isListeningVoice}
               fallbackNotice={speechPlayer.fallbackNotice}
@@ -2308,8 +2307,8 @@ export function MemoryGameScreen({
             <p className="text-body text-muted">{t("memoryGame.lead")}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <VoiceEngineBadge compact />
             <ReadingVoiceSettings
+              layout="toolbar"
               childId={child.id}
               disabled={isListeningVoice}
               fallbackNotice={speechPlayer.fallbackNotice}

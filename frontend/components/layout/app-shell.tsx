@@ -662,6 +662,7 @@ export function AppShell({ children }: AppShellProps) {
           >
             <ViReadLogo
               ariaLabel={t("navigation.footer.logoDashboardAria")}
+              compact="narrow"
               className={cn(isChildOnboarding ? "text-label" : "xl:me-auto")}
               href="/dashboard"
               size="md"

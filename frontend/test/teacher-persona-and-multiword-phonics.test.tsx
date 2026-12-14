@@ -215,7 +215,7 @@ describe("Live STT & TTS Engine Source Indicator (<VoiceEngineBadge />)", () => 
 
     // Compact badge cleanly distinguishes voice status without vendor jargon
     rerender(<VoiceEngineBadge compact />);
-    expect(badge.textContent).toContain("Trình duyệt");
+    expect(badge.textContent?.match(/Trình duyệt/g)).toHaveLength(1);
 
     recordSttEngineUsage({ provider: "google", fallbackUsed: true });
     rerender(<VoiceEngineBadge compact />);

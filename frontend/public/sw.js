@@ -9,7 +9,7 @@
  *   `VIREAD_PURGE_ACCOUNT_CACHE` message (logout / auth clear).
  */
 
-const SHELL_CACHE_NAME = "viread-app-shell-v1";
+const SHELL_CACHE_NAME = "viread-app-shell-v2";
 const OFFLINE_PACK_CACHE_PREFIX = "viread-offline-pack:";
 
 const PRECACHE_SHELL_URLS = [

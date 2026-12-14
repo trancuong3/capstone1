@@ -164,6 +164,9 @@ describe("SessionComplete component", () => {
     );
 
     const gameLink = screen.getByRole("link", { name: /Chơi game/i });
+    expect(screen.getByTestId("multimodal-bridge-panel")).toContainElement(
+      gameLink,
+    );
     expect(
       screen.getByRole("link", { name: "Đọc lại phần này" }),
     ).toHaveAttribute(
@@ -267,6 +270,13 @@ describe("SessionComplete component", () => {
         expect(
           screen.queryByTestId("session-primary-reading-report"),
         ).not.toBeInTheDocument(),
+      );
+      expect(
+        screen.getByRole("link", { name: "Xem cùng ba mẹ" }),
+      ).toHaveAttribute("href", `/sessions/${TEST_SESSION_ID}`);
+      expect(screen.getByRole("link", { name: "Xem báo cáo" })).toHaveAttribute(
+        "href",
+        `/sessions/${TEST_SESSION_ID}/report`,
       );
       expect(
         screen.queryByText("Buổi này chưa có kết quả từng từ."),

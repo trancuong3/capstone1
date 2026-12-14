@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, ChevronLeft, EyeOff, Loader2, X } from "lucide-react";
+import { ChevronLeft, EyeOff, Loader2, X } from "lucide-react";
 import dynamic, { type DynamicOptionsLoadingProps } from "next/dynamic";
 import { usePathname } from "next/navigation";
 import {
@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { Skeleton } from "@/components/common/skeleton";
+import { ViReadMark } from "@/components/common/viread-logo";
 import { useI18n } from "@/hooks/use-i18n";
 import {
   hasMobileBottomNavPath,
@@ -553,7 +554,7 @@ function AssistantPanelLoadingFallback(props: DynamicOptionsLoadingProps) {
     >
       <div className="flex shrink-0 items-center justify-between gap-2 bg-primary px-3 py-2.5 text-white">
         <div className="flex items-center gap-2">
-          <Bot aria-hidden="true" className="size-4" />
+          <ViReadMark className="size-8" />
           <span className="text-xs font-extrabold">
             {t("common.assistant.title")}
           </span>
@@ -998,7 +999,7 @@ export function ViReadAssistantWidget() {
           title={t("common.assistant.openAria")}
           type="button"
         >
-          <Bot aria-hidden="true" className="size-4 shrink-0" />
+          <ViReadMark className={isReadingRoute ? "size-6" : "size-7"} />
           <span className={isReadingRoute ? "sr-only" : "hidden sm:inline"}>
             {t("common.assistant.launcherLabel")}
           </span>

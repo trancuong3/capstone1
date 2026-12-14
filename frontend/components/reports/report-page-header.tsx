@@ -17,8 +17,8 @@ export function ReportPageHeader({
   return (
     <PageHeader
       action={action}
-      actionClassName="sm:w-auto"
-      className="mb-0 pb-2.5!"
+      actionClassName="sm:w-auto lg:mt-1 lg:self-start"
+      className="mb-0 pb-2.5! [&>div>p]:max-w-3xl [&>div>p]:text-pretty"
       description={description}
       eyebrow={eyebrow}
       title={title}

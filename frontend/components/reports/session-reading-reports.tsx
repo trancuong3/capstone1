@@ -7,7 +7,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/common/button";
 import { Modal } from "@/components/common/modal";
@@ -212,7 +212,7 @@ function ReportCard({
       data-active-report-id={activeReport.report_id}
       data-report-group={group.key}
     >
-      <div className="flex flex-col justify-between gap-2 border-b border-border/80 pb-2 sm:flex-row sm:items-center">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-xl font-extrabold text-ink sm:text-2xl">
@@ -250,11 +250,11 @@ function ReportCard({
         {pageCount > 1 ? (
           <nav
             aria-label={t("sessions.readingReports.switchPageAria")}
-            className="flex flex-wrap items-center gap-1.5"
+            className="grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 sm:w-auto sm:gap-1.5"
           >
             <button
               aria-label={t("sessions.readingReports.prevReportAria")}
-              className="inline-flex min-h-11 items-center justify-center gap-1 rounded-control border border-border bg-white px-3 text-base font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-control border border-border bg-white px-2 text-sm font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
               disabled={pageNumber <= 1}
               onClick={onPrevious}
               type="button"
@@ -263,9 +263,11 @@ function ReportCard({
                 aria-hidden="true"
                 className="viread-rtl-flip size-4"
               />{" "}
-              {t("sessions.readingReports.prevShort")}
+              <span className="max-sm:sr-only">
+                {t("sessions.readingReports.prevShort")}
+              </span>
             </button>
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex min-w-0 flex-wrap items-center justify-center gap-1">
               {visiblePageSlots.map((slot) => {
                 if (typeof slot !== "number") {
                   return (
@@ -308,12 +310,14 @@ function ReportCard({
             </div>
             <button
               aria-label={t("sessions.readingReports.nextReportAria")}
-              className="inline-flex min-h-11 items-center justify-center gap-1 rounded-control border border-border bg-white px-3 text-base font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-control border border-border bg-white px-2 text-sm font-bold text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40"
               disabled={pageNumber >= pageCount}
               onClick={onNext}
               type="button"
             >
-              {t("sessions.readingReports.nextShort")}{" "}
+              <span className="max-sm:sr-only">
+                {t("sessions.readingReports.nextShort")}
+              </span>{" "}
               <ChevronRight
                 aria-hidden="true"
                 className="viread-rtl-flip size-4"
@@ -390,15 +394,25 @@ function ReportCard({
           <ReportLegend result={activeReport} metrics={metrics} />
         </div>
 
-        <div className="flex flex-col gap-3">
+        <div
+          className={
+            collapseTranscript
+              ? "grid min-w-0 items-start gap-2 sm:grid-cols-2"
+              : "flex min-w-0 flex-col gap-3"
+          }
+        >
           {metrics.some((metric) => metric.count > 0) ? (
             <details
               key={activeReport.report_id}
               open={!collapseTranscript}
-              className="rounded-2xl border border-border px-4"
+              className="group min-w-0 rounded-2xl border border-border px-4 py-1"
             >
-              <summary className="min-h-12 cursor-pointer py-3 text-lg font-extrabold text-ink">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-lg font-extrabold text-ink [&::-webkit-details-marker]:hidden">
                 {t("sessions.readingReports.wordBreakdownTitle")}
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-muted transition-transform group-open:rotate-180"
+                />
               </summary>
               <div className="grid grid-cols-2 gap-2 pb-3">
                 {metrics
@@ -490,7 +504,7 @@ function ReportCard({
           {collapseTranscript ? (
             <details
               key={`transcript-${activeReport.report_id}`}
-              className="group rounded-2xl border border-border bg-white px-4 py-1"
+              className="group min-w-0 rounded-2xl border border-border bg-white px-4 py-1 only:col-span-full"
             >
               <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-lg font-extrabold text-ink [&::-webkit-details-marker]:hidden">
                 {transcriptLabel}
@@ -633,12 +647,14 @@ export function SessionReadingReports({
   fallbackAssessment,
   allowDelete = true,
   collapseTranscript = false,
+  headingActions,
 }: {
   readonly sessionId: string;
   readonly showAssessment?: boolean;
   readonly fallbackAssessment?: ReadingAssessmentMetricsDTO | null;
   readonly allowDelete?: boolean;
   readonly collapseTranscript?: boolean;
+  readonly headingActions?: ReactNode;
 }) {
   const t = useTranslations("reports");
   const isMobile = useIsMobileViewport();
@@ -822,7 +838,8 @@ export function SessionReadingReports({
       : null) ?? fallbackAssessment;
 
   // The completion screen already displays its own assessment in this case.
-  if (state.status === "empty" && !showAssessment) return null;
+  if (state.status === "empty" && !showAssessment)
+    return headingActions ?? null;
 
   return (
     <section
@@ -841,6 +858,7 @@ export function SessionReadingReports({
         >
           {t("sessions.readingReports.pageHeading")}
         </h2>
+        {headingActions}
         {state.status !== "loading" &&
         (state.status !== "ready" ||
           !collapseTranscript ||

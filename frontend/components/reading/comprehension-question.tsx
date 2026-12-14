@@ -27,7 +27,6 @@ import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { ReadingReviewOwl } from "@/components/reading/reading-review-transition";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
-import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useReadingServices } from "@/hooks/use-reading-services";
@@ -1563,17 +1562,15 @@ export function ComprehensionQuestion({
           <>
             <div className="rounded-2xl border border-primary/20 bg-gradient-to-b from-cream via-cream/75 to-white p-4 shadow-sm sm:p-6">
               <div className="flex flex-col gap-3 border-b border-border/75 pb-3.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="inline-flex w-fit items-center rounded-full border border-purple-ink/15 bg-purple/85 px-3.5 py-1.5 text-sm font-extrabold text-purple-ink">
-                    {loadState.value.progress_label}
-                  </p>
-                  <VoiceEngineBadge compact />
-                </div>
+                <p className="inline-flex w-fit items-center rounded-full border border-purple-ink/15 bg-purple/85 px-3.5 py-1.5 text-sm font-extrabold text-purple-ink">
+                  {loadState.value.progress_label}
+                </p>
                 <div
                   className="flex flex-wrap items-center gap-2 sm:flex-nowrap"
                   data-testid="comprehension-audio-toolbar"
                 >
                   <ReadingVoiceSettings
+                    layout="toolbar"
                     childId={child.id}
                     disabled={turnLocked || voicePhase === "listening"}
                     fallbackNotice={speechPlayer.fallbackNotice}
@@ -1591,9 +1588,6 @@ export function ComprehensionQuestion({
                       });
                     }}
                     onStopPreview={stopAllVoice}
-                    triggerClassName="h-11 min-h-11 w-auto shrink-0 flex-row gap-1.5 rounded-full border border-border bg-white px-3 py-0 text-xs font-bold text-ink shadow-2xs hover:border-primary/40 hover:bg-sky/45 sm:px-3.5 sm:text-sm"
-                    triggerFullWidth={false}
-                    triggerIconClassName="size-4 shrink-0 lg:size-4"
                   />
                   <button
                     type="button"
