@@ -55,7 +55,12 @@ function makeVoicedSine(
   return out;
 }
 
-function loadSherpaWorkerHarness(options?: { throwOnGreedyInit?: boolean }) {
+function loadSherpaWorkerHarness(options?: {
+  throwOnGreedyInit?: boolean;
+  online?: boolean;
+  fetchTokens?: (signal: AbortSignal) => Promise<Response | undefined>;
+  corruptTokens?: boolean;
+}) {
   const workerSrc = fs.readFileSync(
     path.resolve(__dirname, "../../public/workers/sherpa-stt-worker.js"),
     "utf8",
@@ -71,6 +76,7 @@ function loadSherpaWorkerHarness(options?: { throwOnGreedyInit?: boolean }) {
   const freedRecognizers: string[] = [];
   const unlinkedPaths: string[] = [];
   const mountedFiles: string[] = [];
+  const requests: string[] = [];
   let inFlightFetches = 0;
   let maxInFlightFetches = 0;
 
@@ -125,6 +131,7 @@ function loadSherpaWorkerHarness(options?: { throwOnGreedyInit?: boolean }) {
   }
 
   const fakeSelf: Record<string, unknown> = {
+    navigator: { onLine: options?.online ?? true },
     performance: { now: () => 50 },
     postMessage: (m: Record<string, unknown>) => posted.push(m),
     OfflineRecognizer: MockOfflineRecognizer,
@@ -134,6 +141,9 @@ function loadSherpaWorkerHarness(options?: { throwOnGreedyInit?: boolean }) {
           const entry = Object.entries(MODEL_SPEC_SIZES).find(
             ([, len]) => len === buf.byteLength,
           );
+          if (options?.corruptTokens && entry?.[0] === "tokens.txt") {
+            return new Uint8Array(32).buffer;
+          }
           const hex = entry
             ? MODEL_SPEC_HASHES[entry[0]]
             : crypto
@@ -144,8 +154,13 @@ function loadSherpaWorkerHarness(options?: { throwOnGreedyInit?: boolean }) {
         },
       },
     },
-    fetch: async (url: string) => {
+    fetch: async (url: string, init: { signal: AbortSignal }) => {
       const name = url.split("/").pop() ?? "";
+      requests.push(name);
+      if (name === "tokens.txt" && options?.fetchTokens) {
+        const response = await options.fetchTokens(init.signal);
+        if (response) return response;
+      }
       const size = MODEL_SPEC_SIZES[name] ?? 4;
       inFlightFetches += 1;
       if (inFlightFetches > maxInFlightFetches) {
@@ -165,6 +180,9 @@ function loadSherpaWorkerHarness(options?: { throwOnGreedyInit?: boolean }) {
 
   vm.runInNewContext(workerSrc, {
     self: fakeSelf,
+    AbortController,
+    setTimeout,
+    clearTimeout,
     fetch: fakeSelf.fetch,
     crypto: fakeSelf.crypto,
     indexedDB: undefined,
@@ -205,6 +223,7 @@ function loadSherpaWorkerHarness(options?: { throwOnGreedyInit?: boolean }) {
     freedRecognizers,
     unlinkedPaths,
     mountedFiles,
+    requests,
     getMaxInFlightFetches: () => maxInFlightFetches,
   };
 }
@@ -217,11 +236,139 @@ describe("Instant WASM STT latency architecture", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     resetBrowserWasmSttForTests();
     resetVoiceEngineStatus();
     resetLocalSttEmergencyStateForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each(["connection", "body", 408, 502, 503, 504])(
+    "retries only the interrupted model file once on %s",
+    async (failure) => {
+      vi.useFakeTimers();
+      const fetchTokens = vi.fn(async () => undefined as Response | undefined);
+      if (failure === "connection") {
+        fetchTokens.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+      } else if (failure === "body") {
+        fetchTokens.mockResolvedValueOnce({
+          ok: true,
+          arrayBuffer: () => Promise.reject(new TypeError("Connection reset")),
+        } as Response);
+      } else {
+        fetchTokens.mockResolvedValueOnce(
+          new Response(null, { status: Number(failure) }),
+        );
+      }
+      const h = loadSherpaWorkerHarness({ fetchTokens });
+      const init = h.onmessage({ data: { type: "init", id: "retry" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.requests).toEqual(Object.keys(MODEL_SPEC_SIZES));
+      await vi.advanceTimersByTimeAsync(1000);
+      await init;
+      expect(h.requests).toEqual([
+        ...Object.keys(MODEL_SPEC_SIZES),
+        "tokens.txt",
+      ]);
+      expect(h.posted.at(-1)).toMatchObject({ type: "ready", id: "retry" });
+      expect(h.mountedFiles).toEqual(Object.keys(MODEL_SPEC_SIZES));
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each([
+    "offline",
+    "abort",
+    "not-found",
+    "rate-limit",
+    "retry-after",
+    "size",
+    "digest",
+    "persistent",
+  ])(
+    "limits model retries on %s and never mounts unverified files",
+    async (failure) => {
+      vi.useFakeTimers();
+      const h = loadSherpaWorkerHarness({
+        online: failure !== "offline",
+        corruptTokens: failure === "digest",
+        fetchTokens: async () => {
+          if (failure === "abort")
+            throw new DOMException("Aborted", "AbortError");
+          if (failure === "not-found")
+            return new Response(null, { status: 404 });
+          if (failure === "rate-limit")
+            return new Response(null, { status: 429 });
+          if (failure === "retry-after")
+            return new Response(null, {
+              status: 503,
+              headers: { "Retry-After": "120" },
+            });
+          if (failure === "size") return new Response("incomplete");
+          if (failure === "digest") return;
+          throw new TypeError("Failed to fetch");
+        },
+      });
+      const init = h.onmessage({ data: { type: "init", id: "fail" } });
+      await vi.advanceTimersByTimeAsync(2000);
+      await init;
+      expect(h.requests.filter((name) => name === "tokens.txt")).toHaveLength(
+        failure === "persistent" ? 2 : 1,
+      );
+      expect(h.posted.at(-1)).toMatchObject({ type: "error", id: "fail" });
+      expect(h.mountedFiles).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("ignores pending retries after the reader has disposed the worker", async () => {
+    vi.useFakeTimers();
+    const h = loadSherpaWorkerHarness({
+      fetchTokens: async () => {
+        throw new TypeError("Connection reset");
+      },
+    });
+    const init = h.onmessage({ data: { type: "init", id: "start" } });
+    await vi.advanceTimersByTimeAsync(0);
+    await h.onmessage({ data: { type: "dispose", id: "leave" } });
+    await vi.advanceTimersByTimeAsync(1000);
+    await init;
+    expect(h.requests).toEqual(Object.keys(MODEL_SPEC_SIZES));
+    expect(h.mountedFiles).toHaveLength(0);
+    expect(h.posted).not.toContainEqual({ type: "ready", id: "start" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps the original deadline across both download attempts", async () => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const h = loadSherpaWorkerHarness({
+      fetchTokens: async (signal) => {
+        signals.push(signal);
+        if (signals.length === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 20_000));
+          throw new TypeError("Lost connection");
+        }
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        });
+      },
+    });
+    const init = h.onmessage({ data: { type: "init", id: "budget" } });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(signals).toHaveLength(2);
+    expect(signals[1]).toBe(signals[0]);
+    expect(signals[1].aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await init;
+    expect(h.posted.at(-1)).toMatchObject({
+      type: "error",
+      message: expect.stringMatching(/timed out/),
+    });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("initializes dual beam+greedy recognizers from the same mounted FS files without extra fetches or forbidden text-bias substrings", async () => {

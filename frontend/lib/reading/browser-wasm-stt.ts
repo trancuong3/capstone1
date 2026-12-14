@@ -617,7 +617,7 @@ export class BrowserWasmSttClient {
         caps.reason ?? tSpeechWasm("speech.wasm.deviceUnsupported"),
       );
     }
-    const worker = new Worker("/workers/sherpa-stt-worker.js");
+    const worker = new Worker("/workers/sherpa-stt-worker.js?v=2");
     worker.onmessage = (event: MessageEvent) => {
       const msg = event.data as {
         type?: string;

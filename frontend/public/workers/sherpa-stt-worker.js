@@ -26,6 +26,7 @@ const INTERIM_MAX_WINDOW_SECONDS = 2.6;
 const IDB_NAME = "viread-wasm-models-v1";
 const IDB_STORE = "files";
 const FETCH_TIMEOUT_MS = 60_000;
+const MODEL_RETRY_DELAY_MS = 250;
 
 const MODEL_FILES = [
   {
@@ -236,6 +237,41 @@ async function readVerifiedCachedModelFile(db, spec, epoch) {
   return null;
 }
 
+async function fetchModelBuffer(spec, fetchOpts, epoch) {
+  const canContinue = () =>
+    epoch === loadEpoch &&
+    !fetchOpts.signal?.aborted &&
+    self.navigator?.onLine !== false;
+
+  // A reset while fetching one file must not restart the other three. Both
+  // attempts share the original controller and deadline. Verify only afterwards.
+  for (let attempt = 0; ; attempt += 1) {
+    let transientStatus = false;
+    try {
+      const resp = await fetch(`${HF_BASE_URL}/${spec.name}`, fetchOpts);
+      if (!resp.ok) {
+        transientStatus =
+          [408, 502, 503, 504].includes(resp.status) &&
+          !resp.headers?.has("Retry-After");
+        throw new Error(
+          `Model fetch failed (${spec.name}): HTTP ${resp.status}`,
+        );
+      }
+      return await resp.arrayBuffer();
+    } catch (err) {
+      if (
+        attempt > 0 ||
+        (!transientStatus && err?.name !== "TypeError") ||
+        !canContinue()
+      ) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, MODEL_RETRY_DELAY_MS));
+      if (!canContinue()) throw err;
+    }
+  }
+}
+
 async function downloadAndVerifyModelFile(db, spec, epoch) {
   if (epoch !== loadEpoch) {
     throw new Error("WASM STT init disposed");
@@ -263,11 +299,7 @@ async function downloadAndVerifyModelFile(db, spec, epoch) {
     if (controller) {
       fetchOpts.signal = controller.signal;
     }
-    const resp = await fetch(`${HF_BASE_URL}/${spec.name}`, fetchOpts);
-    if (!resp.ok) {
-      throw new Error(`Model fetch failed (${spec.name}): HTTP ${resp.status}`);
-    }
-    buffer = await resp.arrayBuffer();
+    buffer = await fetchModelBuffer(spec, fetchOpts, epoch);
   } catch (err) {
     if (timedOut) {
       throw new Error(`Model fetch timed out (${spec.name})`);
