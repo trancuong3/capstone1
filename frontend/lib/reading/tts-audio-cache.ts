@@ -460,6 +460,8 @@ async function putStoredTtsEntry(input: {
   modelVersion?: string | null;
   provider?: string | null;
 }): Promise<boolean> {
+  // Kiểm tra phạm vi, chỉ dẫn lưu và cờ sách riêng trước khi ghi âm thanh lâu dài vào trình
+  // duyệt.
   if (
     !shouldPersistTtsCacheEntry({
       scope: input.scope,
@@ -679,6 +681,8 @@ export async function getCachedPhonicsTts(
   key: string,
 ): Promise<CachedPhonicsTtsEntry | null> {
   const rec = await readStoredTtsEntry(key);
+  // Không phát lại bản đánh vần nếu mất mốc từng bước hoặc có thời lượng không hợp lệ. Bên gọi
+  // sẽ cần tạo lại bản đọc.
   if (
     !rec ||
     !Array.isArray(rec.stepTimings) ||

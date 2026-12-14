@@ -1204,6 +1204,8 @@ class TtsAudioCacheService:
                             _SCOPE_TARGET_CACHE.popitem(last=False)
                 return resolved
 
+            # Nếu yêu cầu gắn bản trang, tra lại sách và trang của chính bản đó để xác định phạm
+            # vi lưu âm thanh.
             if page_revision_id is not None:
                 info = await self.repo.get_page_revision_scope_info(
                     page_revision_id=page_revision_id,
@@ -1244,6 +1246,8 @@ class TtsAudioCacheService:
                 resolved_book_id = info["book_id"]
                 resolved_page_id = None
 
+            # Chỉ chủ sách riêng còn hoạt động mới được dùng mục lưu theo tài khoản. Không dùng
+            # chung giọng đọc trang này với danh mục công khai.
             if info["visibility_scope"] == "PARENT_PRIVATE":
                 if (
                     actor_id is None
@@ -1278,6 +1282,8 @@ class TtsAudioCacheService:
                     )
                 )
 
+            # Với danh mục, kiểm tra phần chữ có được phép lưu nếu bên gọi chưa có quyền ghi
+            # trực tiếp.
             can_store_catalog = (
                 True
                 if allow_cache_write

@@ -38,6 +38,7 @@ export function useSpeechVolume(): {
   volume: number;
   setVolume: (nextVolume: number) => void;
 } {
+  // Âm lượng được theo dõi riêng để điều chỉnh khi nghe mà không cần chọn lại giọng và tốc độ.
   const volume = useSyncExternalStore(
     subscribeSpeechPreferences,
     getSpeechVolume,

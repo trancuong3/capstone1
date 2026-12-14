@@ -235,6 +235,8 @@ export function createDevicePermissionService(): DevicePermissionService {
         };
       }
 
+      // Đọc trạng thái quyền hiện có trước. Việc mở thiết bị để kiểm chứng chỉ xảy ra ở thao
+      // tác yêu cầu truy cập.
       const [camera, microphone] = await Promise.all([
         readBrowserPermission("camera"),
         readBrowserPermission("microphone"),
@@ -334,6 +336,8 @@ export function createDevicePermissionService(): DevicePermissionService {
               }
             : { audio: true, video: false };
 
+        // Kiểm tra đúng loại luồng đang hoạt động. Riêng mic còn cần khả năng ghi âm trước khi
+        // báo sẵn sàng.
         stream = await navigator.mediaDevices.getUserMedia(constraints);
         const tracks =
           kind === "camera" ? stream.getVideoTracks() : stream.getAudioTracks();

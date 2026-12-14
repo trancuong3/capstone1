@@ -276,6 +276,8 @@ export function setSpeechPreferences(
     (next.voiceId === current.voiceId ? currentMeta.gender : undefined);
   const nextGender: VoiceGender =
     intrinsicGender ?? fallbackExplicit ?? "female";
+  // Phân biệt thời điểm cập nhật dữ liệu với lần người dùng chủ động chọn giọng chung. Khi phục
+  // hồi phiên cần biết lựa chọn nào mới hơn.
   const nextUpdatedAt =
     update.updatedAt !== undefined ? update.updatedAt : Date.now();
   const nextGlobalSelectionUpdatedAt =

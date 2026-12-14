@@ -527,6 +527,8 @@ export function createVoiceStudioService(): VoiceStudioService {
           })
         : null;
 
+      // Bản đọc theo từ cần cả âm thanh và các mốc khớp với yêu cầu. Kiểm tra bản đã lưu trong
+      // trình duyệt trước khi tải lại.
       if (browserCacheKey) {
         const cached = await getCachedTimedTts(browserCacheKey);
         options.signal?.throwIfAborted();
@@ -621,6 +623,7 @@ export function createVoiceStudioService(): VoiceStudioService {
         clearPendingSessionVoiceSwitch(sessionId);
       }
       const parsed = timedSpeechSchema.safeParse(payload);
+      // Từ chối kết quả sai số mốc để khung tô chữ không trượt sang từ kế tiếp khi bé nghe mẫu.
       if (!parsed.success || parsed.data.words.length !== words.length) {
         throw failure(502);
       }

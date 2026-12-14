@@ -29,6 +29,8 @@ function getWordStatus(
 ): string {
   const previewStatus = previewSnapshot?.statusByWordId.get(wordId);
 
+  // Ưu tiên từ đã đúng hoặc tự sửa trước các dấu lỗi và vị trí đang đọc. Màu xem trước có thể
+  // đổi, điểm lần đầu được chốt riêng.
   if (
     selfCorrectedWordIds?.has(wordId) ||
     correctWordIds?.has(wordId) ||

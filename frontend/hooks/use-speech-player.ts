@@ -73,6 +73,8 @@ export function useSpeechPlayer(): SpeechPlayer {
       ),
     [],
   );
+  // Đọc trạng thái từ cùng bộ phát đang xử lý âm thanh để các nút nghe, dừng và thông báo dự
+  // phòng không lệch nhau.
   const state = useSyncExternalStore(
     player.subscribe,
     player.getState,
@@ -153,6 +155,8 @@ export function useSpeechPlayer(): SpeechPlayer {
     warmDeviceVoice();
     const unsubSpeech = subscribeSpeechPreferences(onPreferencesChange);
     const unsubPolicy = subscribeVoicePolicyPreferences(onPreferencesChange);
+    // Khi ứng dụng Android xuống nền, dừng giọng mẫu để âm thanh cũ không tiếp tục phát sau khi
+    // đổi màn hình.
     const onAndroidBackground = () => {
       player.stop();
     };
