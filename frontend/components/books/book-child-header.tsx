@@ -64,7 +64,7 @@ export function BookChildHeader({
             alias: child.alias,
             grade: child.grade,
           })}
-          className="inline-flex min-h-11 max-w-[132px] shrink-0 items-center truncate rounded-full border border-border/70 bg-sky/80 px-2.5 py-1 text-xs font-bold text-primary-hover focus-visible:outline-3 focus-visible:outline-primary md:min-h-12 md:max-w-[180px] lg:max-w-[220px] md:rounded-control md:border-0 md:bg-sky md:px-3 md:py-2 md:text-sm md:font-semibold md:text-primary"
+          className="inline-flex min-h-11 max-w-[132px] shrink-0 items-center truncate rounded-full border border-border/70 bg-sky/80 px-2.5 py-1 text-xs font-bold text-primary-hover focus-visible:outline-3 focus-visible:outline-primary sm:min-h-12 md:max-w-[180px] lg:max-w-[220px] md:rounded-control md:border-0 md:bg-sky md:px-3 md:py-2 md:text-sm md:font-semibold md:text-primary"
         >
           <span className="truncate">
             {t("childHeader.childMeta", {

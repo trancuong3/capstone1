@@ -90,12 +90,15 @@ test("books, reading actions and assistant remain usable across mobile breakpoin
     );
     await page.goto("/books");
     const favorite = page.getByRole("button", { name: /yêu thích/i });
+    const retry = page
+      .getByRole("alert")
+      .getByRole("button", { name: "Thử lại" });
+    // The favorite button is also disabled during the initial request.
+    // Keep the fault in place until the failed request has reached the UI.
+    await expect(retry).toBeVisible();
     await expect(favorite).toBeDisabled();
     delete state.faults[collections];
-    await page
-      .getByRole("alert")
-      .getByRole("button", { name: "Thử lại" })
-      .click();
+    await retry.click();
     await expect(favorite).toBeEnabled();
     const grades = page.getByRole("group", { name: "Lọc sách theo lớp" });
     const buttons = grades.getByRole("button");
