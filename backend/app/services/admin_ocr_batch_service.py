@@ -237,6 +237,13 @@ class AdminOcrBatchService:
                         actor_id, page, revision, workflow, verification,
                         existing_rows=rows, locked_rights=rights,
                     )
+                    # A replacement without valid dimensions cannot become the active
+                    # image. Never publish the previous image under a new safety review.
+                    if not workflow.ImagePath or page.ImagePath != workflow.ImagePath:
+                        raise _conflict(
+                            "Ảnh sẽ hiển thị khác với ảnh đã xác nhận. Hãy kiểm tra lại trang.",
+                            page, code="IMAGE_REVISION_MISMATCH",
+                        )
                 await self.ocr.repo.flush()
             eligible = await self.catalog.is_eligible(book_id)
             await self.db.commit()

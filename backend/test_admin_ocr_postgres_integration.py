@@ -475,6 +475,7 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 revision.ProcessingMeta = {
                     **(revision.ProcessingMeta or {}),
                     "source_image_sha256": image_sha, "source_image_path": page.ImagePath,
+                    "source_image_width": page.Width, "source_image_height": page.Height,
                 }
                 await session.flush()
                 words = await AdminOcrRepository(session).words(revision.Id)
@@ -607,6 +608,40 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(workflow.ReviewEvents, [])
                 self.assertIsNone((await session.get(BookPage, PAGE_ID)).CurrentVerifiedRevisionId)
                 self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+
+    async def test_batch_review_never_publishes_the_previous_image_for_a_replacement(self):
+        payload = await self._seed_batch_review()
+        path = f"/books/admin/catalog/{BOOK_ID}/verify-batch"
+        second = payload["pages"][1]
+        page_id = UUID(second["page_id"])
+        revision_id = UUID(second["page_revision_id"])
+        async with self.sessions() as session:
+            # A replacement was reviewed, but its dimensions are missing. The old
+            # image must not become readable under the replacement's approval.
+            page = await session.get(BookPage, page_id)
+            page.ImagePath = "source/previous.png"
+            revision = await session.get(PageRevision, revision_id)
+            revision.ProcessingMeta = {**revision.ProcessingMeta, "source_image_width": None}
+            await session.commit()
+        transport = httpx.ASGITransport(app=self._test_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            denied = await client.post(path, json=payload)
+            self.assertEqual(denied.status_code, 409, denied.text)
+            self.assertEqual(denied.json()["detail"]["code"], "IMAGE_REVISION_MISMATCH")
+            async with self.sessions() as session:
+                self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+                self.assertIsNone((await session.get(BookPage, PAGE_ID)).CurrentVerifiedRevisionId)
+                revision = await session.get(PageRevision, revision_id)
+                revision.ProcessingMeta = {
+                    **revision.ProcessingMeta, "source_image_width": 768, "source_image_height": 1024,
+                }
+                await session.commit()
+            approved = await client.post(path, json=payload)
+            self.assertEqual(approved.status_code, 200, approved.text)
+            self.assertTrue(approved.json()["parent_catalog_eligible"])
+            async with self.sessions() as session:
+                page = await session.get(BookPage, page_id)
+                self.assertEqual((page.ImagePath, page.Width, page.Height), ("source/page2.png", 768, 1024))
 
     async def test_batch_review_denies_inactive_admin_and_preserves_book_rejection(self):
         payload = await self._seed_batch_review()
