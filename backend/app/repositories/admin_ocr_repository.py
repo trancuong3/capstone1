@@ -253,8 +253,25 @@ class AdminOcrRepository:
         )
         return list(result.scalars().all())
 
-    async def sync_words(self, revision_id: UUID, words: list[dict[str, object]]) -> None:
-        existing = await self.words(revision_id)
+    async def words_for_revisions(
+        self, revision_ids: list[UUID]
+    ) -> dict[UUID, list[PageRevisionWord]]:
+        result = await self.db.scalars(
+            select(PageRevisionWord)
+            .where(PageRevisionWord.PageRevisionId.in_(revision_ids))
+            .order_by(PageRevisionWord.PageRevisionId, PageRevisionWord.WordIndex, PageRevisionWord.Id)
+        )
+        grouped: dict[UUID, list[PageRevisionWord]] = {}
+        for row in result:
+            grouped.setdefault(row.PageRevisionId, []).append(row)
+        return grouped
+
+    async def sync_words(
+        self, revision_id: UUID, words: list[dict[str, object]], *,
+        existing: list[PageRevisionWord] | None = None,
+    ) -> None:
+        if existing is None:
+            existing = await self.words(revision_id)
         by_index = {row.WordIndex: row for row in existing}
         keep = {int(word["word_index"]) for word in words}
         removed_indices = [row.WordIndex for row in existing if row.WordIndex not in keep]

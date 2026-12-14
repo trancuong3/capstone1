@@ -32,6 +32,7 @@ from app.models import (
     ParentBookPageSubmission,
 )
 from app.repositories.admin_ocr_repository import AdminOcrRepository
+from app.repositories.book_repository import CatalogRepository
 from app.repositories.reading_content_repository import ReadingContentRepository
 from app.services.admin_ocr_service import AdminOcrService
 from app.services.ocr_ai.child_safety import content_hash as safety_content_hash
@@ -442,6 +443,351 @@ class AdminOcrPostgresIntegrationTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[get_db] = database_override
         app.dependency_overrides[get_current_parent_id] = lambda: ACTOR
         return app
+
+    async def _seed_batch_review(self, count=2):
+        snapshots = []
+        async with self.sessions() as session:
+            for number in range(1, count + 1):
+                if number == 1:
+                    page = await session.get(BookPage, PAGE_ID)
+                    revision = await session.get(PageRevision, R1_ID)
+                    page.CurrentVerifiedRevisionId = None
+                    revision.VerificationStatus = "NEEDS_REVIEW"
+                    revision.VerifiedBy = revision.VerifiedAt = revision.VerifiedText = None
+                else:
+                    page = BookPage(
+                        Id=uuid4(), BookId=BOOK_ID, PageNumber=number,
+                        ImagePath="source/page2.png", Width=600, Height=800, LifecycleStatus="ACTIVE",
+                    )
+                    session.add(page)
+                    await session.flush()
+                    revision = PageRevision(
+                        Id=uuid4(), PageId=page.Id, RevisionNo="1", VerificationStatus="NEEDS_REVIEW",
+                        OriginalOcrText="Bé", DraftText="Bé", ContentHash="r2-hash",
+                    )
+                    session.add(revision)
+                    await session.flush()
+                    session.add(PageRevisionWord(
+                        Id=uuid4(), PageRevisionId=revision.Id, WordIndex=0, LineIndex=0,
+                        Text="Bé", NormalizedText="bé", BoundingBox=[0.1, 0.1, 0.2, 0.05],
+                    ))
+                image_sha = f"{number:064x}"
+                revision.ProcessingMeta = {
+                    **(revision.ProcessingMeta or {}),
+                    "source_image_sha256": image_sha, "source_image_path": page.ImagePath,
+                    "source_image_width": page.Width, "source_image_height": page.Height,
+                }
+                await session.flush()
+                words = await AdminOcrRepository(session).words(revision.Id)
+                candidate = "Ngày xưa có em." if number == 1 else "Bé"
+                candidate_hash = safety_content_hash(candidate)
+                now = datetime.now(timezone.utc)
+                workflow = AdminAiWorkflow(
+                    Id=uuid4(), PageId=page.Id, BookId=BOOK_ID, PageRevisionId=revision.Id,
+                    ActorId=ACTOR, IdempotencyKey=uuid4(), OriginalText=revision.OriginalOcrText,
+                    InputText=revision.DraftText, InputWords=[
+                        {"word_index": w.WordIndex, "line_index": w.LineIndex, "text": w.Text,
+                         "normalized_text": w.NormalizedText, "bbox": w.BoundingBox,
+                         "ocr_confidence": w.OCRConfidence} for w in words
+                    ],
+                    ImagePath=page.ImagePath, SourceImageSha256=image_sha,
+                    OriginalOcrHash=safety_content_hash(revision.OriginalOcrText),
+                    AdminInputHash=safety_content_hash(revision.DraftText),
+                    ProofreadText=candidate, ProofreadOutputHash=candidate_hash,
+                    CandidateText=candidate, CandidateHash=candidate_hash, CandidateVersion=1,
+                    SafetyInputHash=candidate_hash, Suitability="SUITABLE", SafetyStatus="PROVISIONAL",
+                    Findings=[], SafetyMetadata={"chunks_total": 1, "chunks_completed": 1,
+                        "all_chunks_completed": True, "content_hash": candidate_hash},
+                    Status="READY_FOR_ADMIN_REVIEW", Stage="READY_FOR_ADMIN_REVIEW",
+                    CompletedChunks=1, TotalChunks=1, UpdatedAt=now,
+                )
+                session.add(workflow)
+                snapshots.append({
+                    "page_id": str(page.Id), "page_revision_id": str(revision.Id),
+                    "workflow_id": str(workflow.Id), "expected_candidate_hash": candidate_hash,
+                    "expected_candidate_version": 1, "expected_image_sha256": image_sha,
+                    "expected_workflow_updated_at": now.isoformat(),
+                })
+            await session.commit()
+        return {"safety_confirmed": True, "pages": snapshots}
+
+    async def test_batch_review_requires_confirmation_and_publishes_only_exact_safe_pages(self):
+        payload = await self._seed_batch_review()
+        path = f"/books/admin/catalog/{BOOK_ID}/verify-batch"
+        transport = httpx.ASGITransport(app=self._test_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for value in (False, 1, "true", None):
+                response = await client.post(path, json={**payload, "safety_confirmed": value})
+                self.assertEqual(response.status_code, 422, response.text)
+            first, second = payload["pages"]
+            duplicate = await client.post(path, json={**payload, "pages": [first, first]})
+            self.assertEqual(duplicate.status_code, 422, duplicate.text)
+            for pages in ([first], [first, {**second, "expected_image_sha256": "f" * 64}],
+                          [first, {**second, "expected_candidate_hash": "d" * 64}],
+                          [first, {**second, "expected_candidate_version": 2}],
+                          [first, {**second, "workflow_id": str(uuid4())}]):
+                response = await client.post(path, json={**payload, "pages": pages})
+                self.assertEqual(response.status_code, 409, response.text)
+            async with self.sessions() as session:
+                self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+                self.assertEqual(await CatalogRepository(session).list(None, None, None), [])
+                self.assertIsNone((await session.get(BookPage, PAGE_ID)).CurrentVerifiedRevisionId)
+                original = await session.get(AdminAiWorkflow, UUID(first["workflow_id"]))
+                self.assertEqual(original.SafetyStatus, "PROVISIONAL")
+                self.assertEqual(original.ImageSafetyStatus, "UNASSESSED_NO_VISION_MODEL")
+                self.assertEqual((await session.get(PageRevision, R1_ID)).DraftText, "Ngày xưa có bé.")
+            response = await client.post(path, json=payload)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {
+                "book_id": str(BOOK_ID), "verified_count": 2, "parent_catalog_eligible": True,
+            })
+            replay = await client.post(path, json=payload)
+            self.assertEqual(replay.status_code, 409, replay.text)
+        async with self.sessions() as session:
+            self.assertTrue(await CatalogRepository(session).is_eligible(BOOK_ID))
+            books = await CatalogRepository(session).list(None, None, None)
+            self.assertEqual([book.Id for book in books], [BOOK_ID])
+            for snapshot in payload["pages"]:
+                page = await session.get(BookPage, UUID(snapshot["page_id"]))
+                self.assertEqual(page.CurrentVerifiedRevisionId, UUID(snapshot["page_revision_id"]))
+                workflow = await session.get(AdminAiWorkflow, UUID(snapshot["workflow_id"]))
+                self.assertEqual(workflow.SafetyStatus, "CONFIRMED")
+                self.assertEqual(workflow.SafetyConfirmedBy, ACTOR)
+                self.assertEqual(workflow.ImageSafetyStatus, "ADMIN_CONFIRMED_SAFE")
+                self.assertEqual(workflow.ImageSafetyReviewedBy, ACTOR)
+                self.assertEqual(workflow.ImageSafetyImageSha256, snapshot["expected_image_sha256"])
+                self.assertEqual(workflow.FinalApprovedTextHash, snapshot["expected_candidate_hash"])
+                revision = await session.get(PageRevision, page.CurrentVerifiedRevisionId)
+                audit = revision.ProcessingMeta["ai_proofread_audit"]
+                self.assertEqual(audit["mode"], "AI_AUTO_VERIFIED")
+                self.assertIsNone(audit["reviewed_by"])
+                self.assertEqual(audit["automated_by"], str(ACTOR))
+                self.assertFalse(any(w.get("verification_source") == "admin"
+                                     for w in revision.ProcessingMeta["word_evidence_v2"]))
+            first_revision = await session.get(PageRevision, R1_ID)
+            self.assertEqual(first_revision.VerifiedText, "Ngày xưa có em.")
+            self.assertEqual(first_revision.ProcessingMeta["ai_proofread_audit"]["suggestions"], [
+                {"word_index": 3, "original": "bé.", "proposed": "em.", "decision": "ACCEPTED"},
+            ])
+            words = await AdminOcrRepository(session).words(R1_ID)
+            self.assertEqual(words[3].Text, "em.")
+            self.assertIsNone(words[3].OCRConfidence)
+            self.assertEqual(await session.scalar(text(
+                "SELECT count(*) FROM public.viread_ocr_outbox WHERE revision_id = :id"
+            ), {"id": R1_ID}), 0)
+
+    async def test_batch_review_rolls_back_if_a_page_is_flagged_or_the_draft_changed(self):
+        payload = await self._seed_batch_review()
+        first, second = payload["pages"]
+        path = f"/books/admin/catalog/{BOOK_ID}/verify-batch"
+        transport = httpx.ASGITransport(app=self._test_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with self.sessions() as session:
+                workflow = await session.get(AdminAiWorkflow, UUID(second["workflow_id"]))
+                workflow.ImageSafetyStatus = "ADMIN_FLAGGED_UNSAFE"
+                workflow.ImageSafetyImageSha256 = workflow.SourceImageSha256
+                workflow.UpdatedAt = datetime.now(timezone.utc)
+                second["expected_workflow_updated_at"] = workflow.UpdatedAt.isoformat()
+                await session.commit()
+            blocked = await client.post(path, json=payload)
+            self.assertEqual(blocked.status_code, 409, blocked.text)
+            async with self.sessions() as session:
+                workflow = await session.get(AdminAiWorkflow, UUID(second["workflow_id"]))
+                self.assertEqual(workflow.ImageSafetyStatus, "ADMIN_FLAGGED_UNSAFE")
+                workflow.ImageSafetyStatus = "UNASSESSED_NO_VISION_MODEL"
+                workflow.UpdatedAt = datetime.now(timezone.utc)
+                second["expected_workflow_updated_at"] = workflow.UpdatedAt.isoformat()
+                revision = await session.get(PageRevision, UUID(second["page_revision_id"]))
+                revision.DraftText = "Mèo"
+                await session.commit()
+            stale = await client.post(path, json=payload)
+            self.assertEqual(stale.status_code, 409, stale.text)
+            async with self.sessions() as session:
+                workflow = await session.get(AdminAiWorkflow, UUID(first["workflow_id"]))
+                self.assertEqual(workflow.SafetyStatus, "PROVISIONAL")
+                self.assertEqual(workflow.ReviewEvents, [])
+                self.assertIsNone((await session.get(BookPage, PAGE_ID)).CurrentVerifiedRevisionId)
+                self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+
+    async def test_batch_review_never_publishes_the_previous_image_for_a_replacement(self):
+        payload = await self._seed_batch_review()
+        path = f"/books/admin/catalog/{BOOK_ID}/verify-batch"
+        second = payload["pages"][1]
+        page_id = UUID(second["page_id"])
+        revision_id = UUID(second["page_revision_id"])
+        async with self.sessions() as session:
+            # A replacement was reviewed, but its dimensions are missing. The old
+            # image must not become readable under the replacement's approval.
+            page = await session.get(BookPage, page_id)
+            page.ImagePath = "source/previous.png"
+            revision = await session.get(PageRevision, revision_id)
+            revision.ProcessingMeta = {**revision.ProcessingMeta, "source_image_width": None}
+            await session.commit()
+        transport = httpx.ASGITransport(app=self._test_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            denied = await client.post(path, json=payload)
+            self.assertEqual(denied.status_code, 409, denied.text)
+            self.assertEqual(denied.json()["detail"]["code"], "IMAGE_REVISION_MISMATCH")
+            async with self.sessions() as session:
+                self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+                self.assertIsNone((await session.get(BookPage, PAGE_ID)).CurrentVerifiedRevisionId)
+                revision = await session.get(PageRevision, revision_id)
+                revision.ProcessingMeta = {
+                    **revision.ProcessingMeta, "source_image_width": 768, "source_image_height": 1024,
+                }
+                await session.commit()
+            approved = await client.post(path, json=payload)
+            self.assertEqual(approved.status_code, 200, approved.text)
+            self.assertTrue(approved.json()["parent_catalog_eligible"])
+            async with self.sessions() as session:
+                page = await session.get(BookPage, page_id)
+                self.assertEqual((page.ImagePath, page.Width, page.Height), ("source/page2.png", 768, 1024))
+
+    async def test_batch_review_denies_inactive_admin_and_preserves_book_rejection(self):
+        payload = await self._seed_batch_review()
+        path = f"/books/admin/catalog/{BOOK_ID}/verify-batch"
+        transport = httpx.ASGITransport(app=self._test_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with self.engine.begin() as connection:
+                await connection.execute(text("UPDATE profiles SET active = 0"))
+            self.assertEqual((await client.post(path, json=payload)).status_code, 403)
+            async with self.engine.begin() as connection:
+                await connection.execute(text("UPDATE profiles SET active = 1, role = 'parent'"))
+            self.assertEqual((await client.post(path, json=payload)).status_code, 403)
+            async with self.engine.begin() as connection:
+                await connection.execute(text("UPDATE profiles SET role = 'admin'"))
+                await connection.execute(text("UPDATE books SET visibility_scope = 'PARENT_PRIVATE'"))
+            self.assertEqual((await client.post(path, json=payload)).status_code, 404)
+            async with self.engine.begin() as connection:
+                await connection.execute(text("UPDATE books SET visibility_scope = 'CATALOG', lifecyclestatus = 'RETIRED'"))
+            self.assertEqual((await client.post(path, json=payload)).status_code, 409)
+            async with self.sessions() as session:
+                await session.execute(text("UPDATE books SET lifecyclestatus = 'ACTIVE'"))
+                session.add(AuditLog(
+                    Action="book.children.rejected", ResourceType="book", ResourceId=BOOK_ID,
+                    RequestId=str(uuid4()), ActorId=ACTOR,
+                ))
+                await session.commit()
+            result = await client.post(path, json=payload)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["verified_count"], 2)
+            self.assertFalse(result.json()["parent_catalog_eligible"])
+            async with self.sessions() as session:
+                self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+
+    async def test_batch_review_handles_legacy_word_boxes_and_rolls_back_earlier_groups(self):
+        payload = await self._seed_batch_review(count=13)
+        path = f"/books/admin/catalog/{BOOK_ID}/verify-batch"
+        last = payload["pages"][-1]
+        last_revision = UUID(last["page_revision_id"])
+        async with self.sessions() as session:
+            word = (await AdminOcrRepository(session).words(last_revision))[0]
+            # Older revisions stored an object. The review API returns its canonical tuple.
+            word.BoundingBox = {"x": 0.1, "y": 0.1, "width": 0.2, "height": 0.05}
+            await session.commit()
+        transport = httpx.ASGITransport(app=self._test_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            current_stamp = last["expected_workflow_updated_at"]
+            last["expected_workflow_updated_at"] = "2020-01-01T00:00:00Z"
+            stale = await client.post(path, json=payload)
+            self.assertEqual(stale.status_code, 409, stale.text)
+            async with self.sessions() as session:
+                self.assertEqual(await session.scalar(text(
+                    "SELECT count(*) FROM bookpages WHERE currentverifiedrevisionid IS NOT NULL"
+                )), 0)
+                self.assertEqual(await session.scalar(text(
+                    "SELECT count(*) FROM adminaiworkflows WHERE safetyconfirmedat IS NOT NULL"
+                )), 0)
+            last["expected_workflow_updated_at"] = current_stamp
+            approved = await client.post(path, json=payload)
+            self.assertEqual(approved.status_code, 200, approved.text)
+            self.assertEqual(approved.json()["verified_count"], 13)
+            self.assertTrue(approved.json()["parent_catalog_eligible"])
+
+    async def test_batch_review_rechecks_safety_rights_and_pending_ocr_on_the_server(self):
+        payload = await self._seed_batch_review()
+        path = f"/books/admin/catalog/{BOOK_ID}/verify-batch"
+        second = payload["pages"][1]
+        transport = httpx.ASGITransport(app=self._test_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for field, value in (
+                ("Findings", [{"severity": "LOW"}]),
+                ("Suitability", "NOT_RECOMMENDED"),
+                ("Suitability", "SUITABLE_WITH_GUIDANCE"),
+                ("SafetyStatus", "STALE"),
+                ("SafetyInputHash", "0" * 64),
+                ("CandidateText", "Bố"),
+                ("UncertainWordIndices", [0]),
+                ("CompletedChunks", 0),
+                ("SafetyMetadata", {"all_chunks_completed": True, "chunks_completed": 1,
+                                    "chunks_total": 2, "content_hash": second["expected_candidate_hash"]}),
+                ("SourceImageSha256", None),
+                ("InputWords", []),
+            ):
+                with self.subTest(field=field, value=value):
+                    async with self.sessions() as session:
+                        workflow = await session.get(AdminAiWorkflow, UUID(second["workflow_id"]))
+                        previous = getattr(workflow, field)
+                        setattr(workflow, field, value)
+                        workflow.UpdatedAt = datetime.now(timezone.utc)
+                        second["expected_workflow_updated_at"] = workflow.UpdatedAt.isoformat()
+                        await session.commit()
+                    response = await client.post(path, json=payload)
+                    self.assertEqual(response.status_code, 409, response.text)
+                    async with self.sessions() as session:
+                        workflow = await session.get(AdminAiWorkflow, UUID(second["workflow_id"]))
+                        setattr(workflow, field, previous)
+                        workflow.UpdatedAt = datetime.now(timezone.utc)
+                        second["expected_workflow_updated_at"] = workflow.UpdatedAt.isoformat()
+                        await session.commit()
+            async with self.sessions() as session:
+                session.add(BookRightsEvidence(
+                    BookId=BOOK_ID, PageId=UUID(second["page_id"]), Scope="PAGE",
+                    Status="CONCERN_FLAGGED", Version=1,
+                ))
+                await session.commit()
+            denied = await client.post(path, json=payload)
+            self.assertEqual(denied.status_code, 409, denied.text)
+            self.assertEqual(denied.json()["detail"]["code"], "RIGHTS_CONCERN_BLOCKED")
+            async with self.sessions() as session:
+                await session.execute(text("DELETE FROM bookrightsevidences"))
+                session.add(OcrInferenceJob(
+                    JobKind="ADMIN_PAGE_REPROCESS", PageId=PAGE_ID,
+                    ImagePath="source/page.png", ImageSha256="1" * 64,
+                ))
+                await session.commit()
+            busy = await client.post(path, json=payload)
+            self.assertEqual(busy.status_code, 409, busy.text)
+            async with self.sessions() as session:
+                self.assertIsNone((await session.get(BookPage, PAGE_ID)).CurrentVerifiedRevisionId)
+                self.assertFalse(await CatalogRepository(session).is_eligible(BOOK_ID))
+
+    async def test_batch_review_serializes_competing_admin_confirmations(self):
+        payload = await self._seed_batch_review()
+        second_actor = uuid4()
+        async with self.engine.begin() as connection:
+            await connection.execute(
+                text("INSERT INTO profiles (id, role) VALUES (:id, 'admin')"), {"id": second_actor},
+            )
+
+        async def submit(actor):
+            app = self._test_app()
+            app.dependency_overrides[get_current_parent_id] = lambda: actor
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                return await client.post(f"/books/admin/catalog/{BOOK_ID}/verify-batch", json=payload)
+
+        responses = await asyncio.gather(submit(ACTOR), submit(second_actor))
+        self.assertEqual(sorted(r.status_code for r in responses), [200, 409])
+        winner = ACTOR if responses[0].status_code == 200 else second_actor
+        async with self.sessions() as session:
+            for snapshot in payload["pages"]:
+                workflow = await session.get(AdminAiWorkflow, UUID(snapshot["workflow_id"]))
+                self.assertEqual(workflow.SafetyConfirmedBy, winner)
+                self.assertEqual(workflow.ImageSafetyReviewedBy, winner)
+                self.assertEqual([event["event"] for event in workflow.ReviewEvents], [
+                    "BATCH_CONTENT_SAFETY_CONFIRMED", "OCR_FINAL_APPROVED",
+                ])
 
     async def test_api_supports_two_edit_cycles_and_history_remains_immutable(self):
         # A failure after staging the revision and its first word must roll back both.

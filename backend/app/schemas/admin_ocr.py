@@ -3,8 +3,9 @@ from __future__ import annotations
 import math
 import unicodedata
 from typing import Literal
-from pydantic import BaseModel, Field, field_validator, model_validator
 from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from app.schemas.admin_book import AdminBookWriteRequest as AdminBookCreateRequest
 
@@ -114,6 +115,41 @@ class AdminOcrVerifyRequest(BaseModel):
     corrected_text: str = Field(min_length=1, max_length=500_000)
     words: list[AdminOcrWordInput] = Field(min_length=1, max_length=30_000)
     proofread_audit: AdminOcrProofreadAuditInput
+
+
+class AdminBatchReviewPage(BaseModel):
+    """Bind the Admin's decision to the exact review displayed in the browser."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_id: UUID
+    page_revision_id: UUID
+    workflow_id: UUID
+    expected_candidate_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expected_candidate_version: int = Field(ge=1, strict=True)
+    expected_image_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expected_workflow_updated_at: AwareDatetime
+
+
+class AdminBatchVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    safety_confirmed: StrictBool
+    pages: list[AdminBatchReviewPage] = Field(min_length=1, max_length=32767)
+
+    @model_validator(mode="after")
+    def validate_confirmation(self):
+        if not self.safety_confirmed:
+            raise ValueError("Confirm child safety for the text and images before approving")
+        if len({page.page_id for page in self.pages}) != len(self.pages):
+            raise ValueError("Each page must be reviewed exactly once")
+        return self
+
+
+class AdminBatchVerifyRead(BaseModel):
+    book_id: UUID
+    verified_count: int = Field(ge=1)
+    parent_catalog_eligible: bool
 
 
 class AdminPageVerificationBlocker(BaseModel):

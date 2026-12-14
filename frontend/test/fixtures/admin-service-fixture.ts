@@ -19,7 +19,7 @@ export const ADMIN_PAGE_ID = "83000000-0000-4000-8000-000000000001";
 export const ADMIN_R1_ID = "84000000-0000-4000-8000-000000000001";
 export const ADMIN_R2_ID = "84000000-0000-4000-8000-000000000002";
 const createdAt = "2026-10-01T00:00:00Z";
-const workflowFixture: AdminAiWorkflowDTO = {
+export const workflowFixture: AdminAiWorkflowDTO = {
   workflow_id: "85000000-0000-4000-8000-000000000001",
   page_id: ADMIN_PAGE_ID,
   book_id: ADMIN_BOOK_ID,
@@ -376,6 +376,7 @@ export function createAdminServiceFixture() {
         }),
     },
     revisions: {
+      verifyBatch: vi.fn<AdminServices["revisions"]["verifyBatch"]>(),
       list: vi
         .fn<AdminServices["revisions"]["list"]>()
         .mockResolvedValue(revisionHistory),

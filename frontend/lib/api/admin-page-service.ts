@@ -637,7 +637,7 @@ export function createAdminPageService(options?: {
         z
           .array(
             z.object({
-              book_id: z.uuid(),
+              book_id: z.guid(),
               page_number: z.number().int().positive(),
               processing: adminProcessingSchema,
               text_preview: z.string().nullable().optional(),

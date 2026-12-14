@@ -977,7 +977,7 @@ describe("Wave 2 & Wave 3 Admin / Media / UI / Games fixes", () => {
       );
 
       fireEvent.click(
-        screen.getByRole("button", { name: /Chạy AI đề xuất sửa 1 trang/i }),
+        screen.getByRole("button", { name: /Chạy AI duyệt hàng loạt/i }),
       );
 
       await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));

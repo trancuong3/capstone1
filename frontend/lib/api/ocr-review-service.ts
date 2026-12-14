@@ -40,7 +40,7 @@ export type AiCorrectionProgress = Pick<
 export const adminAiWorkflowSchema = z.object({
   workflow_id: z.uuid(),
   page_id: z.uuid(),
-  book_id: z.uuid(),
+  book_id: z.guid(),
   page_revision_id: z.uuid(),
   status: z.enum([
     "QUEUED",
@@ -222,6 +222,7 @@ export interface OcrReviewService {
   getRevision(
     pageId: string,
     revisionId: string,
+    signal?: AbortSignal,
   ): Promise<AdminPageRevisionDetailDTO>;
   saveDraft(
     pageId: string,
@@ -421,7 +422,7 @@ export function createOcrReviewService(): OcrReviewService {
     "/ai-workflows" +
     (workflowId ? "/" + encodeURIComponent(workflowId) : "");
   return {
-    getRevision: (pageId, revisionId) =>
+    getRevision: (pageId, revisionId, signal) =>
       requestApi(
         "/books/admin/pages/" +
           encodeURIComponent(pageId) +
@@ -431,6 +432,8 @@ export function createOcrReviewService(): OcrReviewService {
           (item) =>
             item.page_id === pageId && item.page_revision_id === revisionId,
         ),
+        signal,
+        { bypassCache: true },
       ),
     saveDraft: (pageId, revisionId, draftText, words) =>
       requestApi(
@@ -575,27 +578,22 @@ export function createOcrReviewService(): OcrReviewService {
       signal,
     ) => {
       const basePath = workflowPath(pageId);
-      let current = await requestApi(
-        basePath,
-        adminAiWorkflowSchema,
-        undefined,
-        {
-          method: "POST",
-          body: {
-            page_revision_id: revisionId,
-            idempotency_key: globalThis.crypto.randomUUID(),
-            draft_text: draftText,
-            words: words.map((word) => ({
-              word_index: word.word_index,
-              line_index: word.line_index,
-              text: word.text,
-              normalized_text: word.normalized_text,
-              bbox: [...word.bbox],
-              ocr_confidence: word.ocr_confidence,
-            })),
-          },
+      let current = await requestApi(basePath, adminAiWorkflowSchema, signal, {
+        method: "POST",
+        body: {
+          page_revision_id: revisionId,
+          idempotency_key: globalThis.crypto.randomUUID(),
+          draft_text: draftText,
+          words: words.map((word) => ({
+            word_index: word.word_index,
+            line_index: word.line_index,
+            text: word.text,
+            normalized_text: word.normalized_text,
+            bbox: [...word.bbox],
+            ocr_confidence: word.ocr_confidence,
+          })),
         },
-      );
+      });
       onProgress?.({ status: current.status, progress: current.progress });
       let pollAttempt = 0;
       let queuedStreak = 0;

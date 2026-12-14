@@ -7,7 +7,6 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
-  Sparkles,
   Trash2,
   UploadCloud,
   X,
@@ -34,7 +33,6 @@ import { OcrServiceStatusBanner } from "@/components/common/ocr-service-status-b
 import { PaginationBar } from "@/components/common/pagination-bar";
 import { StatusMessage } from "@/components/common/status-message";
 import { useOptionalAiTaskCenter } from "@/components/tasks/ai-task-center-provider";
-import { useSkippedAiPageIds } from "@/hooks/use-admin-ai-batch-skipped-pages";
 import { useAdminServices } from "@/hooks/use-admin-services";
 import { useAiProgress } from "@/hooks/use-ai-progress";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
@@ -59,7 +57,6 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
   const t = useTranslations("admin");
   const tCommon = useTranslations("common");
   const { formatDateTime, formatNumber } = useI18n();
-  const skippedAiPageIds = useSkippedAiPageIds(bookId);
   const pageSize = 12;
   const ocrJobsPageSize = 5;
   const [pageNumber, setPageNumber] = useState(1);
@@ -79,7 +76,6 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
   const [uploaderOpenOverride, setUploaderOpenOverride] = useState<
     boolean | null
   >(null);
-  const [aiBatchOpen, setAiBatchOpen] = useState(false);
   const [pageActionNotice, setPageActionNotice] = useState<{
     tone: "error" | "info";
     title: string;
@@ -794,25 +790,16 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
             </Button>
 
             {items && items.length > 0 ? (
-              <Button
-                aria-expanded={aiBatchOpen}
-                onClick={() => setAiBatchOpen((open) => !open)}
-                size="admin"
-                type="button"
-                variant={aiBatchOpen ? "primary" : "outline"}
-              >
-                <Sparkles aria-hidden="true" className="size-4 shrink-0" />
-                {t(
-                  "books.detail.toggleAiBatchBtn",
-                  undefined,
-                  "Chạy AI duyệt hàng loạt",
-                )}
-                {pageStats.needsReview > 0 ? (
-                  <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-extrabold text-warning tabular-nums">
-                    {formatNumber(pageStats.needsReview)}
-                  </span>
-                ) : null}
-              </Button>
+              <AdminBookAiBatchReview
+                bookId={book.id}
+                disabled={
+                  book.lifecycle_status !== "ACTIVE" ||
+                  retiringPageId !== null ||
+                  activeOcrJobsCount > 0
+                }
+                items={items}
+                onCompleted={() => void refreshPages()}
+              />
             ) : null}
 
             <Button
@@ -1098,16 +1085,6 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
           onUploaded={refreshPages}
         />
 
-        {items && items.length > 0 ? (
-          <section aria-label={t("books.detail.batchReviewAria")}>
-            <AdminBookAiBatchReview
-              bookId={book.id}
-              collapsed={!aiBatchOpen}
-              items={items}
-              onCompleted={() => void refreshPages()}
-            />
-          </section>
-        ) : null}
         {pageActionNotice ? (
           <StatusMessage
             title={pageActionNotice.title}
@@ -1192,18 +1169,8 @@ export function AdminBookDetailScreen({ bookId }: { bookId: string }) {
                     {item.processing.verification_status === "VERIFIED" &&
                     item.processing.ocr_preview_metadata.ai_review_required ===
                       true ? (
-                      <AdminBadge tone="danger">
+                      <AdminBadge tone="neutral">
                         {t("books.detail.aiAutoVerifiedWarning")}
-                      </AdminBadge>
-                    ) : null}
-
-                    {item.processing.verification_status === "NEEDS_REVIEW" &&
-                    (skippedAiPageIds.has(item.processing.page_id) ||
-                      skippedAiPageIds.has(
-                        item.processing.page_revision_id,
-                      )) ? (
-                      <AdminBadge tone="danger">
-                        {t("books.detail.adminVerifyForTrainingWarning")}
                       </AdminBadge>
                     ) : null}
 

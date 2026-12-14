@@ -17,7 +17,31 @@ import { adminRevisionDetailSchema } from "@/lib/api/ocr-review-service";
 import { isServiceError, ServiceError } from "@/lib/api/service-error";
 import { translateRuntime } from "@/lib/i18n/runtime";
 
+export interface BatchReviewPage {
+  readonly page_id: string;
+  readonly page_revision_id: string;
+  readonly workflow_id: string;
+  readonly expected_candidate_hash: string;
+  readonly expected_candidate_version: number;
+  readonly expected_image_sha256: string;
+  readonly expected_workflow_updated_at: string;
+}
+
+const batchVerifySchema = z.object({
+  book_id: z.guid(),
+  verified_count: z.number().int().positive(),
+  parent_catalog_eligible: z.boolean(),
+});
+
 export interface RevisionService {
+  verifyBatch(
+    bookId: string,
+    request: {
+      readonly safety_confirmed: true;
+      readonly pages: readonly BatchReviewPage[];
+    },
+    signal?: AbortSignal,
+  ): Promise<z.infer<typeof batchVerifySchema>>;
   list(pageId: string): Promise<readonly AdminRevisionSummaryUI[]>;
   createDraft(
     pageId: string,
@@ -40,6 +64,17 @@ export function createRevisionService(options?: {
   const pollIntervalMs = options?.pollIntervalMs ?? 1_500;
   const maxPollAttempts = options?.maxPollAttempts ?? 60;
   return {
+    verifyBatch: (bookId, request, signal) =>
+      requestApi(
+        `/books/admin/catalog/${encodeURIComponent(bookId)}/verify-batch`,
+        batchVerifySchema.refine(
+          (result) =>
+            result.book_id === bookId &&
+            result.verified_count === request.pages.length,
+        ),
+        signal,
+        { method: "POST", body: request, timeoutMs: 120_000 },
+      ),
     list: (pageId) =>
       requestApi(
         `/books/admin/pages/${encodeURIComponent(pageId)}/revisions`,
