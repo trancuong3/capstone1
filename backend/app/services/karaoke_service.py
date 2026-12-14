@@ -452,6 +452,8 @@ class KaraokeService:
         await self._media_available(song_id, initial.draft)
         async with self.repository.write():
             await self._actor(actor_id, "admin")
+            # Việc kiểm tra các tệp có thể kéo dài. Khóa và đọc lại bản nháp ở lần ghi cuối
+            # để ngăn xuất bản nhầm một chỉnh sửa vừa phát sinh.
             state = await self._state(song_id, payload, lock=True)
             if content_issues(state.draft) or await self._publication_issues(state):
                 raise HTTPException(422, "Karaoke draft is not ready to publish")
@@ -726,6 +728,8 @@ class KaraokeService:
         async with self.repository.read():
             grade = await self._grade(actor_id, child_id)
             difficult_words = await self._load_child_difficult_words(actor_id, child_id)
+            # Chỉ ưu tiên các bài chứa từ khó trong một khoảng cố định đầu danh sách. Xếp
+            # hạng trước khi cắt trang giúp bé không gặp lại cùng bài ở trang kế tiếp.
             rank_window = bool(difficult_words) and offset < RECOMMENDATION_WINDOW
             states, total = await self.repository.list_states(
                 search=search, status=None, grade=grade,

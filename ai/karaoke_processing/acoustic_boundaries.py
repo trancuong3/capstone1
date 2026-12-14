@@ -10,6 +10,9 @@ import numpy as np
 FRAME_MS = 20
 
 
+# Nốt ngân có thể kéo dài sau khung nhận dạng cuối. Tìm khoảng lặng, điểm năng lượng giảm
+# hoặc ranh giới CTC trong phần còn lại trước tiếng kế tiếp. Nếu thiếu tín hiệu, giữ mốc kết
+# thúc chưa xác định để người duyệt chỉnh.
 def refine_held_notes(samples, units, *, sample_rate=16000, ctc_boundaries=None):
     width = sample_rate * FRAME_MS // 1000
     complete = len(samples) // width

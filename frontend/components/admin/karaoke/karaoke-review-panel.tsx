@@ -90,6 +90,8 @@ function ReviewBody({
   const [playbackGeneration, setPlaybackGeneration] = useState(0);
   const [editing, setEditing] = useState(false);
   const [focus, setFocus] = useState<TimingFocus>();
+  // Phân biệt bản xem trước từ tác vụ xử lý với bản nháp đã lưu. Cảnh báo, âm thanh và mốc
+  // lời phải cùng lấy từ nguồn mà quản trị viên đang nghe.
   const staging = preview.kind === "staging";
   const flags = staging
     ? preview.source.quality_flags
@@ -126,6 +128,8 @@ function ReviewBody({
           audio_url_expires_at: referenceExpiry,
         }
       : source;
+  // Người duyệt cần xem hết các cảnh báo hiện tại. Chỉ bản nháp đã áp dụng kết quả mới có
+  // thể mang xác nhận duyệt để xuất bản.
   const ackComplete = flags.every((flag) => acknowledged.includes(flag.id));
   const reviewed = !staging && detail.processing_review?.reviewed === true;
 

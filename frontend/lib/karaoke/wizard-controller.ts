@@ -189,6 +189,8 @@ export class KaraokeWizardController {
       this.resumeSavedJob();
     }
   }
+  // Khi mở lại trình hướng dẫn, chỉ theo dõi tác vụ được ghi cho bản nháp hiện tại. Việc
+  // theo dõi lại không tự cấp quyền ghi kết quả vào một bản khác.
   private resumeSavedJob() {
     const summary = this.view.detail?.processing_summary;
     if (summary && summary.draft_version_id === this.view.detail?.draft?.id)
@@ -825,6 +827,8 @@ export class KaraokeWizardController {
               "admin.karaoke.wizardRuntime.completeReviewBeforePublish",
             ),
           );
+        // Chờ hàng đợi lưu xong rồi đối chiếu lại số phiên bản với bản đã nghe. Nếu vừa có
+        // chỉnh sửa, yêu cầu nghe duyệt lại trước khi xuất bản.
         await this.queue.enqueueMutation(async (current, signal) => {
           if (!current.draft || current.revision !== before.revision)
             throw new Error(

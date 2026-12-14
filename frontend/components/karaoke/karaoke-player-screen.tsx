@@ -254,6 +254,8 @@ function ChildKaraokeSession({
     }
   }, [practiceService, source.song_id, source.version_id]);
 
+  // Đọc thành tích trọn bài của đúng bé và bài hát. Thiếu lịch sử vẫn cho bé hát, không tự
+  // đặt một kỷ lục bằng 0.
   const onLoadPracticeHistory =
     useCallback(async (): Promise<KaraokePracticeHistorySummary | null> => {
       try {
@@ -336,6 +338,8 @@ function Playback({
   >({ status: "loading" });
   useEffect(() => {
     const controller = new AbortController();
+    // Yêu cầu đúng phiên bản mà bé vừa chọn. Khi máy chủ báo phiên bản đã thay đổi, thao
+    // tác tải lại sẽ lấy bản mới và bỏ vị trí cũ.
     service
       .playback(songId, child.id, expectedVersionId, controller.signal)
       .then((data) => {
@@ -419,6 +423,8 @@ function PlaybackModes({
   });
   const scoringSupported = useKaraokeScoringSupport();
   const scored = scoringSupported && (selection?.scored ?? autoScored);
+  // Hát theo ưu tiên bản có giọng mẫu. Hát có chấm điểm dùng bản gốc của phản hồi phát nhạc
+  // để sân khấu quyết định khi nào được phát nhạc nền cùng mic.
   const guideUrl = source.guide_url;
   const guideTrack =
     source.audio_role === "INSTRUMENTAL" &&

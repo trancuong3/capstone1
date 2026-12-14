@@ -213,6 +213,8 @@ export const SyllableLyrics = memo(function SyllableLyrics({
   );
 
   // Ref-driven 60fps CSS custom property updates without React re-renders.
+  // Theo dõi đồng hồ phát để điều chỉnh phần màu đã đi qua của từng tiếng. Khi tua hoặc đổi
+  // tốc độ, độ phủ được tính lại theo thời gian nhạc thực tế.
   useEffect(() => {
     if (!subscribeClock || !line.syllables?.length) return;
     const syllables = line.syllables;

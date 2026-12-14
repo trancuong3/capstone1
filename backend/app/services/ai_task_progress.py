@@ -332,6 +332,8 @@ def compute_karaoke_job_progress(
     st = str(status or "").strip().upper()
     sg = str(stage or "").strip().upper()
 
+    # Phần trăm này mô tả việc xử lý âm thanh. Tác vụ đã có kết quả vẫn có thể cần quản trị
+    # viên duyệt trước khi phát hành cho bé.
     if st in ("READY", "NEEDS_REVIEW", "APPLIED"):
         return 100.0
     if st in ("FAILED", "CANCELLED", "EXPIRED"):

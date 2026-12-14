@@ -161,6 +161,9 @@ class KaraokeImportRecovery:
                 data["flags"] = list(flagged.values())
         async with self.repo.write():
             state, receipt = await self._receipt(actor, key, lock=True)
+            # Có thể mất quyền xử lý hoặc bản nháp đã đổi trong lúc gọi dịch vụ âm thanh.
+            # Kiểm tra lại trước khi ghi lời để không đè lên chỉnh sửa mới của quản trị
+            # viên.
             if receipt.lease_token != token:
                 return
             receipt.pending = receipt.lease_token = receipt.lease_until = None

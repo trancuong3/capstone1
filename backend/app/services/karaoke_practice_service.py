@@ -236,6 +236,8 @@ class KaraokePracticeService:
         payload: KaraokePracticeSessionCreate,
     ) -> KaraokePracticeSessionRead:
         child = await self._require_owned_child(parent_id, payload.child_id, lock=True)
+        # Cùng phụ huynh, bé, bài, phiên bản và mã lượt hát tạo cùng một ID. Tìm lượt đã lưu
+        # trước khi kiểm tra bản đang phát hành vì phản hồi cũ có thể bị mất khi mạng yếu.
         if payload.attempt_id is not None and payload.song_version_id is not None:
             session_id = uuid5(
                 NAMESPACE_URL,
@@ -289,6 +291,8 @@ class KaraokePracticeService:
         evidence_rows: list[LearningSkillEvidence] = []
         practiced_words: list[str] = []
         difficulty = max(1, min(5, int(getattr(child, "Grade", 1) or 1)))
+        # Lịch sử có thể giữ một lượt chưa đủ tín hiệu. Chỉ khi đủ dữ liệu mới tạo bằng
+        # chứng kỹ năng, và chỉ lấy từ khó xuất hiện trong phần bé vừa luyện.
         if payload.scoring_mode != "INSUFFICIENT_EVIDENCE":
             evidence_type = (
                 "OBSERVED"
@@ -400,6 +404,8 @@ class KaraokePracticeService:
                 if previous is None:
                     raise HTTPException(status_code=409, detail="Karaoke practice attempt is unavailable")
                 return _same_practice_attempt(previous, payload)
+            # Ghi nhận ôn từ sau khi lưu thành công. Lượt gõ nhịp và lượt thiếu dữ liệu
+            # không chứng minh bé đã hát lời. Điểm lời phải đạt từ 55 trở lên.
             if (
                 practiced_words
                 and payload.scoring_mode != "INSUFFICIENT_EVIDENCE"
@@ -424,6 +430,8 @@ class KaraokePracticeService:
                     recognition_source="BROWSER_SPEECH",
                 )
             return _session_to_read(saved, persisted=True)
+        # Nếu kho lưu lượt hát chưa sẵn sàng, trả kết quả để bé vẫn xem được điểm nhưng đánh
+        # dấu chưa lưu để giao diện không báo thành công.
         except KaraokePracticeTableUnavailable:
             return _session_to_read(
                 session_row,

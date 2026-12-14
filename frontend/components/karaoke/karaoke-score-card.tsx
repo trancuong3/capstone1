@@ -270,6 +270,8 @@ export function KaraokeScoreCard({
       (word) => word.state === "different" || word.state === "omitted",
     ),
   );
+  // Ưu tiên gợi ý câu đã phát hiện lỗi, sau đó mới đến câu chưa nghe rõ. Hiển thị riêng số
+  // từ chưa đánh giá để phụ huynh hiểu phần nào còn thiếu tín hiệu.
   const unheardLine = score?.lineScores.find((line) =>
     line.words.some((word) => word.state === "unknown"),
   );

@@ -95,6 +95,8 @@ const moduleActivitySummarySchema = z.object({
   highlight_vi: z.string(),
 });
 
+// Tóm tắt đoạn hát cần luyện đi kèm ID bài và hai mốc thời gian. Báo cáo phụ huynh dùng các
+// trường này để chỉ đúng câu nên nghe lại.
 const karaokeWeakSegmentSummarySchema = z.object({
   song_id: z.string().min(1),
   line_text: z.string(),

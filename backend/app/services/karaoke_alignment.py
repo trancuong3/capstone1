@@ -86,6 +86,8 @@ def map_alignment_to_lyrics(input_lyrics, evidence, *, duration_ms, job_id, offs
         raise AlignmentRejected("INVALID_PROVIDER_RESULT")
     if abs(evidence.duration_ms - duration_ms) > 100:
         raise AlignmentRejected("REFERENCE_TIMELINE_MISMATCH")
+    # So lời dự kiến với bản chép lời độc lập trước khi gắn thời gian cho từng tiếng. Một
+    # đường căn khớp hợp lệ vẫn có thể thuộc bài hát khác.
     expected = [canonical_text(text) for text in texts]
     recognized = canonical_text(evidence.recognized_text).split()
     agreement = transcript_agreement(expected, recognized)
@@ -154,6 +156,8 @@ def map_alignment_to_lyrics(input_lyrics, evidence, *, duration_ms, job_id, offs
             codes.add("LYRIC_MISMATCH")
             if counts[canonical_text(line["text"])] > 1:
                 codes.add("AMBIGUOUS_REPEAT")
+        # Chỉ lấy mốc đầu và cuối của cả dòng khi mọi tiếng trong dòng đều đủ mốc. Giữ lại
+        # vị trí có vấn đề để trình chỉnh sửa đưa người duyệt về đúng chỗ.
         if all(unit["start_ms"] is not None and unit["end_ms"] is not None
                for unit in line["syllables"]):
             line["start_ms"] = line["syllables"][0]["start_ms"]

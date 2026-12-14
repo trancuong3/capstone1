@@ -558,6 +558,8 @@ class AdaptiveLearningService:
                     }
                 )
 
+        # Tận dụng lịch sử hát khi thiếu bản ghi kỹ năng riêng. Bỏ lượt không đủ dữ liệu và
+        # đối chiếu ID nguồn với từng kỹ năng để không cộng điểm hai lần.
         for sess in karaoke_sessions:
             if sess.ScoringMode == "INSUFFICIENT_EVIDENCE":
                 continue
@@ -1025,6 +1027,8 @@ class AdaptiveLearningService:
             for s in shooter_sessions
             if (score := _shooter_session_score_normalized(s)) is not None
         ]
+        # Tổng số lượt luyện có thể bao gồm lượt không chấm được. Phần thống kê điểm chỉ lấy
+        # những lượt có kết quả hợp lệ.
         kar_scores = [
             s.OverallScore
             for s in karaoke_sessions
@@ -1079,6 +1083,8 @@ class AdaptiveLearningService:
             ),
         ]
 
+        # Trích tối đa ba đoạn có mốc hợp lệ từ báo cáo đã lưu. Đọc được cả tên trường cũ và
+        # mới để phụ huynh vẫn xem lại câu cần ôn.
         weak_segments: list[KaraokeWeakSegmentSummaryRead] = []
         for sess in karaoke_sessions:
             payload = sess.ReportPayload if isinstance(sess.ReportPayload, dict) else {}
@@ -1465,6 +1471,8 @@ class AdaptiveLearningService:
             deep_link_href=deep_link_href,
         )
 
+        # Khi lịch sử có câu hát cần ôn, dùng câu đó ở chặng cuối bài luyện. Nếu chưa có,
+        # luồng phía dưới tạo đoạn đọc ngắn từ các từ gợi ý.
         weak_karaoke_line: str | None = None
         weak_karaoke_tip: str | None = None
         for sess in karaoke_sessions:

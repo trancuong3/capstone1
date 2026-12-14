@@ -118,6 +118,8 @@ function readPreferencesFromBrowser(): EntertainmentPreferences {
     // Private mode or restricted storage: fall back cleanly to OS/default values.
   }
 
+  // Hai tên tùy chọn cùng điều khiển việc tự bắt đầu trong khu giải trí. Ưu tiên giá trị
+  // mới, kể cả khi phụ huynh đã tắt tự phát ở bản cũ.
   const resolvedAuto = autoPlayFlow ?? autopilotEnabled ?? true;
 
   return {

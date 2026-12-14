@@ -86,6 +86,8 @@ class KaraokeProcessingPipeline:
                                             model=STEM_MODEL))
         stems = await context.step("PREPARING_AUDIO", "SEPARATE_STEMS", separation_hash,
                                    "local_demucs", STEM_MODEL, separate, reuse_stems)
+        # Khi căn từ bản tham chiếu có giọng sang nhạc không lời, kiểm tra hai bản cùng nhịp
+        # thời gian trước khi chuyển các mốc sang bản phát cho bé.
         if job.mode == "INSTRUMENTAL_WITH_REFERENCE":
             async def verify():
                 proof = await self.client.verify_reference(audio, stems.payload["instrumental"],
@@ -142,6 +144,8 @@ class KaraokeProcessingPipeline:
                              offset_ms=offset, model=ALIGNMENT_ENGINE, mapping=MAPPING_VERSION)),
             "local_ctc", ALIGNMENT_ENGINE, align, reuse_alignment)
         await context.guard("VALIDATING_RESULT")
+        # Đọc lại đúng MP3 sẽ dùng để phát cho bé. Các mốc được kiểm tra lần cuối theo thời
+        # lượng tệp này trước khi trả kết quả.
         # Download/parse the final immutable MP3 again, rather than binding timing
         # to a source/reference file or trusting provider duration.
         await context.download(final_audio, "validated-output")

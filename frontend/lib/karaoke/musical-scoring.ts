@@ -803,6 +803,8 @@ export function evaluateMusicalPerformance(
     : null;
 
   // Special path: Rhythm Tap practice mode (no microphone required!).
+  // Gõ nhịp là một nhánh riêng. So thời điểm bé chạm với lưới nhịp trong đoạn đã chọn,
+  // không dùng kết quả nhận dạng lời hay cao độ.
   if (practiceMode === "RHYTHM_TAP") {
     const tapLabel = translateRuntime(
       "entertainment.karaoke.musicalScoring.modes.RHYTHM_TAP",
@@ -959,6 +961,8 @@ export function evaluateMusicalPerformance(
   }
 
   // Fallback path: No DSP captured at all -> LYRICS_ONLY if ASR evaluated words, else INSUFFICIENT_EVIDENCE.
+  // Không có khung âm thanh vẫn có thể chấm riêng lời nếu đã nhận dạng được từ. Thiếu cả
+  // hai nguồn thì trả kết quả chưa đủ dữ liệu.
   if (!dsp || dsp.frameCount === 0) {
     if (!hasLyricsEvidence) {
       return buildInsufficientResult({
@@ -1049,6 +1053,8 @@ export function evaluateMusicalPerformance(
   }
 
   // Acoustic quality gate check (silence, room noise, 50/60 Hz hum, speaker bleed, <15% coverage).
+  // Nếu đã thu được âm thanh nhưng chất lượng không đạt, trả lý do và gợi ý thu lại trước
+  // khi tính điểm. Không coi lỗi thiết bị là lỗi của bé.
   const gate = dsp.qualityGate;
   if (!gate.passed) {
     return buildInsufficientResult({
@@ -1218,6 +1224,8 @@ export function evaluateMusicalPerformance(
   let overallScore: number;
 
   const rhythmScore = rhythmEval.score;
+  // Chỉ tính điểm cao độ khi có giai điệu chuẩn để đối chiếu. Sau đó chọn chế độ và phân bổ
+  // trọng số theo các thành phần đo được.
   const pitchScore =
     pitchEval.basis === "REFERENCE_MELODY" ? pitchEval.score : null;
   const pitchBasis = pitchScore === null ? "UNAVAILABLE" : pitchEval.basis;
@@ -1326,6 +1334,8 @@ export function evaluateMusicalPerformance(
   };
 }
 
+// Chọn đoạn luyện tiếp theo theo mức cần ôn, rồi mới so điểm giữa các đoạn cùng mức. Màn
+// hình hát dùng ID dòng để phát lại đúng đoạn.
 function pickWeakestSegment(
   segments: readonly MusicalSegmentReport[],
 ): MusicalSegmentReport | null {

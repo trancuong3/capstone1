@@ -116,6 +116,8 @@ class KaraokePracticeSessionCreate(BaseModel):
 
     @model_validator(mode="after")
     def _validate_contract(self) -> "KaraokePracticeSessionCreate":
+        # Có mã lượt thử thì phải có cả phiên bản bài hát để lần gửi lại trỏ đúng bản đã
+        # hát. Lượt luyện đoạn cần đủ hai mốc và mốc kết thúc phải nằm sau mốc bắt đầu.
         if self.attempt_id is not None and self.song_version_id is None:
             raise ValueError("song_version_id is required for a retryable attempt")
         if (self.segment_start_ms is None) != (self.segment_end_ms is None):
@@ -129,6 +131,8 @@ class KaraokePracticeSessionCreate(BaseModel):
         ):
             raise ValueError("segment_end_ms must be greater than segment_start_ms")
 
+        # Thiếu dữ liệu thì để trống điểm. Với các chế độ còn lại, chỉ nhận những chỉ số mà
+        # chế độ đó thực sự đo được.
         if self.scoring_mode == "INSUFFICIENT_EVIDENCE":
             if self.overall_score is not None or self.stars != 0:
                 raise ValueError(

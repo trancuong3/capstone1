@@ -77,6 +77,9 @@ class ProcessingContext:
                 state = await repo.songs.state(self.job.song_id, lock=True)
                 job = await repo.locked_running(self.job.id, self.job.lease_token)
                 if state is not None and job is not None:
+                    # Trong lúc xử lý nhạc, người quản trị có thể đã sửa bản nháp hoặc hủy
+                    # tác vụ. Chỉ cập nhật tiến độ khi vẫn giữ quyền xử lý và dữ liệu đầu
+                    # vào còn khớp.
                     if snapshot_matches(state, job):
                         current = await repo.progress(job.id, job.lease_token, stage=stage)
                     else:
@@ -333,6 +336,8 @@ class KaraokeProcessingWorker:
             repo = KaraokeProcessingRepository(db)
             async with repo.write():
                 job = await repo.claim(self.config)
+        # Khi không còn tác vụ âm thanh để nhận, thử hoàn tất một lượt nhập đang chờ. Điều
+        # này giúp khôi phục bản nháp nếu tiến trình tiếp nhận tệp bị dừng.
         if job is None:
             # Resume a committed upload if the API process exited before its background callback.
             # finish() claims its own short lease and releases the transaction before doing I/O.

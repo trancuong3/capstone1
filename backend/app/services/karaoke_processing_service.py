@@ -196,6 +196,9 @@ class KaraokeProcessingService:
             await self._verified(song_id, reference["path"], reference["sha256"],
                                  reference["size_bytes"], reference["duration_ms"])
         async with self.repository.write():
+            # Kiểm tra tệp ở ngoài giao dịch ghi để không giữ khóa trong lúc tải nhạc. Sau
+            # khi có khóa, đọc lại bản nháp và yêu cầu cũ rồi mới tính hạn mức và đưa vào
+            # hàng đợi.
             await self.repository.quota_lock()
             state = await self._state(actor, song_id, lock=True)
             replay = await self._replay(actor, state, request, request_hash)
@@ -413,6 +416,8 @@ class KaraokeProcessingService:
             if isinstance(job.provenance, dict)
             else None
         )
+        # Gắn dữ liệu giai điệu với đúng phiên bản nhận lời đã căn. Khi phần phân tích cao
+        # độ không khả dụng, nhạc và mốc lời vẫn có thể dùng được.
         if isinstance(melody_profile, dict) and hasattr(self.repository, "db"):
             try:
                 from app.repositories.karaoke_practice_repository import KaraokePracticeRepository

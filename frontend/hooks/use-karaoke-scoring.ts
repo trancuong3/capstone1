@@ -299,6 +299,8 @@ class KaraokeMicSession {
     }
   }
 
+  // Giữ bản thu tại thiết bị để bé nghe lại. Chỉ gắn URL nghe lại khi bộ ghi vẫn thuộc lượt
+  // vừa kết thúc.
   private stopVocalRecorderForReplay() {
     const recorder = this.vocalRecorder;
     if (!recorder) return;
@@ -676,6 +678,8 @@ class KaraokeMicSession {
   /** Chia phiên nhận diện theo mốc câu để nhận kết quả cuối kịp thời và giới hạn khoảng đối chiếu lời. */
   private scheduleSlice(recognition: Recognition, windows: CaptureWindows) {
     const start = this.getTime();
+    // Ưu tiên ngắt sau một câu từ giây thứ ba đến giây thứ bảy của lượt thu. Nếu không có
+    // mốc phù hợp thì chốt sau sáu giây và tiếp tục trên cùng dòng thời gian.
     const boundary =
       this.lineEnds.find((end) => end >= start + 3000 && end <= start + 7000) ??
       start + 6000;
@@ -765,6 +769,8 @@ class KaraokeMicSession {
    * Callback chỉ được tác động recognizer hiện tại; lỗi thu hoặc mạng không phải bằng chứng bé bỏ hát.
    */
   private open(probe: boolean) {
+    // Thiết bị có mic nhưng thiếu nhận dạng lời vẫn có thể phân tích đặc trưng âm thanh.
+    // Không suy ra bé đã hát đúng chữ từ riêng cao độ.
     if (!this.provider.supported()) {
       if (hasMediaMic()) {
         this.openDspOnly(probe);
@@ -1019,6 +1025,8 @@ class KaraokeMicSession {
     this.release(true);
     this.attempt?.flushPlayedOmissions(this.getTime());
     const result = this.attempt?.result(!!this.savedSong || !!error) ?? null;
+    // Từ cùng dữ liệu đã thu, tạo báo cáo âm nhạc để lưu lịch sử và bảng điểm chi tiết để
+    // phản hồi trên sân khấu. Kiểm tra phần nào có kết quả trước khi báo đủ dữ liệu.
     const musicalResult = this.activeLyrics
       ? evaluateMusicalPerformance({
           lyrics: this.activeLyrics,

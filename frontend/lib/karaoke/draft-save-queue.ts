@@ -148,6 +148,8 @@ export class KaraokeDraftSaveQueue {
     )
       throw new Error("Bản phản hồi không khớp bản nháp hiện tại.");
   }
+  // Ghi tuần tự từng bản đang chờ, luôn dùng số phiên bản máy chủ vừa xác nhận. Nếu có sửa
+  // tiếp trong khi chờ, vòng lặp sẽ lưu phần mới theo phiên bản kế tiếp.
   private async drain() {
     this.clearTimer();
     this.guard();
@@ -199,6 +201,8 @@ export class KaraokeDraftSaveQueue {
     ) => Promise<{ value: T; detail?: AdminKaraokeDetail }>,
   ): Promise<T> =>
     this.serial(async () => {
+      // Trước thao tác thay đổi nhạc hoặc xuất bản, chờ lưu xong các chỉnh sửa để hàm gọi
+      // nhận đúng bản nháp mới nhất.
       await this.drain();
       try {
         const result = await action(

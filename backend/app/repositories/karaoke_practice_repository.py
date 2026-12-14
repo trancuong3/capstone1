@@ -141,6 +141,8 @@ class KaraokePracticeRepository:
             await self.db.rollback()
             raise
 
+        # Lưu dữ liệu kỹ năng trong giao dịch con. Nếu máy chủ chưa có bảng kỹ năng, lượt
+        # hát vẫn có thể được ghi. Các lỗi cơ sở dữ liệu khác phải được báo lại.
         if evidence_rows:
             try:
                 async with self.db.begin_nested():
@@ -197,6 +199,8 @@ class KaraokePracticeRepository:
 
             # Best full-song score strictly excludes SEGMENT / LINE_PRACTICE / RHYTHM_TAP
             # and INSUFFICIENT_EVIDENCE sessions!
+            # Tính thành tích trên toàn bộ các lượt hát trọn bài đủ dữ liệu trong bộ lọc.
+            # Danh sách bên trên vẫn hiển thị cả lượt luyện từng đoạn và được phân trang.
             best_row = (
                 await self.db.execute(
                     select(

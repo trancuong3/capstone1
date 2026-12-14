@@ -250,6 +250,8 @@ export function KaraokeEditorScreen({
     request: (signal: AbortSignal) => Promise<T>,
     success: (value: T) => void,
   ) {
+    // Chỉ cho một thao tác ghi diễn ra. Nếu phiên bản trên máy chủ đã đổi, báo xung đột để
+    // người sửa tải lại thay vì ghi lên nội dung của người khác.
     if (action.current) return false;
     const controller = new AbortController();
     action.current = controller;
@@ -469,6 +471,7 @@ export function KaraokeEditorScreen({
   }
   /** Chỉ nghe duyệt nội dung đã lưu và không xung đột; bỏ player cũ để dừng âm thanh của bản trước. */
   function loadPreview(role?: AudioRole) {
+    // Chỉ tải bản nghe thử đã lưu và không có xung đột để âm thanh khớp với lời đang chỉnh.
     if (!songId || !detail || !draft || dirty || conflict) return;
     // Removing the old player immediately stops audio and invalidates prior review.
     setPreview(null);

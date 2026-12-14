@@ -207,6 +207,8 @@ export const PitchHighwayCanvas = memo(function PitchHighwayCanvas({
     };
   }, [targetNotes, keyShift]);
 
+  // Tìm cụm từ cần ôn trong từng câu trước khi vẽ để tô đúng nốt của cả từ ghép, kể cả khi
+  // có một tiếng trùng ở câu kế bên.
   const focusNoteIndexSet = useMemo(() => {
     const matchedIndices = new Set<number>();
     if (!focusWords.length || !targetNotes.length) return matchedIndices;
@@ -321,6 +323,8 @@ export const PitchHighwayCanvas = memo(function PitchHighwayCanvas({
     let disposed = false;
     let lastDrawWall = 0;
 
+    // Mỗi khung hình đọc lại vị trí nhạc và mẫu cao độ mới nhất. Dữ liệu vẽ được lấy từ bộ
+    // đệm, không cần cập nhật trạng thái React theo từng khung.
     const drawFrame = (forcedMs?: number) => {
       if (disposed || !canvas || !ctx) return;
       const {
