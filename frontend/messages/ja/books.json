@@ -12,6 +12,7 @@
     "myBooksLink": "マイブック",
     "searchAria": "タイトルまたは著者名で検索",
     "searchLabel": "お子様が好きそうな本を探す…",
+    "mobileSearchPlaceholder": "タイトル・著者名",
     "searchInputPlaceholder": "タイトルまたは著者名で検索",
     "gradeFilterLegend": "学年で絞り込み",
     "gradeAllOption": "すべて",
@@ -590,7 +591,7 @@
     "disableError": "現在サンプル協力を停止できませんでした。"
   },
   "offlinePack": {
-    "heading": "オフライン読書",
+    "heading": "オフラインで単語をタップしながら読む",
     "description": "この端末に本を保存しておくと、インターネットに接続していなくても読めます。",
     "readyBadge": "保存済み ({count}ページ)",
     "downloadButton": "オフラインパックを保存",

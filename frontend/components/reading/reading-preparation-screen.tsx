@@ -17,6 +17,7 @@ import { Skeleton } from "@/components/common/skeleton";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAppStore } from "@/components/providers/app-store-provider";
 import { ReadingVoiceSettings } from "@/components/reading/reading-voice-settings";
+import { observeReadingActions } from "@/components/reading/observe-reading-actions";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 import { useBookService } from "@/hooks/use-book-service";
@@ -117,7 +118,6 @@ export function ReadingPreparationScreen({
 }: ReadingPreparationScreenProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("reading");
-  const tSpeech = useTranslations("speech");
   const tc = useTranslations("child");
   const router = useRouter();
   const bookService = useBookService();
@@ -139,9 +139,13 @@ export function ReadingPreparationScreen({
   const verificationRequestIdRef = useRef(0);
   const contextKeyRef = useRef("");
   const permissionStateRef = useRef<MicrophonePermissionUiState>("checking");
-  const startInFlightRef = useRef(false);
-  const permissionCleanupRef = useRef<(() => void) | null>(null);
-  const contextKey = `${selectedChildId ?? ""}|${bookId ?? ""}|${pageId ?? ""}|${endPageId ?? ""}`;
+  const startInFlightRef = useRef<symbol | null>(null);
+  const contextKey = JSON.stringify([
+    selectedChildId,
+    bookId,
+    pageId,
+    endPageId,
+  ]);
   const [requestKey, setRequestKey] = useState(0);
   const loadContextKey = `${contextKey}|${requestKey}`;
   const [storedState, setStoredState] = useState<PreparationState>({
@@ -178,6 +182,9 @@ export function ReadingPreparationScreen({
     contextKeyRef.current = contextKey;
     verificationRequestIdRef.current += 1;
     verificationInFlightRef.current = false;
+    startInFlightRef.current = null;
+    setIsStarting(false);
+    setIsVerifying(false);
     setMicrophoneVerified(false);
     setPermissionMessage(null);
     setStartError(null);
@@ -194,8 +201,6 @@ export function ReadingPreparationScreen({
     });
     return () => {
       mountedRef.current = false;
-      permissionCleanupRef.current?.();
-      permissionCleanupRef.current = null;
     };
   }, [bookId, pageId]);
 
@@ -235,6 +240,10 @@ export function ReadingPreparationScreen({
           bookService.listPages(bookId),
         ]);
         if (!active) return;
+        if (book.id !== bookId) {
+          setStoredState({ status: "not-found", contextKey: loadContextKey });
+          return;
+        }
         pages.sort((left, right) => left.page_number - right.page_number);
         const startPage = pageId
           ? (pages.find((page) => page.page_id === pageId) ?? null)
@@ -303,14 +312,20 @@ export function ReadingPreparationScreen({
   useEffect(() => {
     if (childState.status !== "ready") return;
     let active = true;
-    permissionCleanupRef.current?.();
-    permissionCleanupRef.current = null;
+    let unsubscribe: (() => void) | undefined;
     void devicePermissionService
       .watchMicrophonePermissionState((nextState) => {
         if (!active || !mountedRef.current) return;
         const previousState = permissionStateRef.current;
         permissionStateRef.current = nextState;
         setPermissionState(nextState);
+        if (
+          nextState === "denied" ||
+          (previousState === "granted" && nextState !== "granted")
+        ) {
+          startInFlightRef.current = null;
+          setIsStarting(false);
+        }
         if (nextState === "granted") {
           setMicrophoneVerified(true);
           setPermissionMessage(null);
@@ -327,7 +342,7 @@ export function ReadingPreparationScreen({
           cleanup();
           return;
         }
-        permissionCleanupRef.current = cleanup;
+        unsubscribe = cleanup;
       })
       .catch(() => {
         if (active && mountedRef.current) {
@@ -337,10 +352,15 @@ export function ReadingPreparationScreen({
       });
     return () => {
       active = false;
-      permissionCleanupRef.current?.();
-      permissionCleanupRef.current = null;
+      unsubscribe?.();
     };
-  }, [childState.status, selectedChildKey, devicePermissionService, t]);
+  }, [
+    childState.status,
+    selectedChildKey,
+    contextKey,
+    devicePermissionService,
+    t,
+  ]);
 
   const handleVerifyMicrophone = useCallback(async () => {
     if (verificationInFlightRef.current || childState.status !== "ready")
@@ -407,11 +427,17 @@ export function ReadingPreparationScreen({
     ) {
       return;
     }
-    startInFlightRef.current = true;
+    const request = Symbol();
+    startInFlightRef.current = request;
+    const isCurrent = () =>
+      mountedRef.current &&
+      startInFlightRef.current === request &&
+      contextKeyRef.current === contextKey;
     setIsStarting(true);
     setStartError(null);
     try {
       const currentChild = await childService.get(childState.child.id);
+      if (!isCurrent()) return;
       if (currentChild.id !== childState.child.id) {
         clearSelectedChild();
         router.replace("/dashboard?focus=child-selection&reason=invalid");
@@ -431,22 +457,22 @@ export function ReadingPreparationScreen({
           state.data.startPage.current_verified_revision_id,
         end_page_id: state.data.endPage.page_id,
       });
-      if (!mountedRef.current) return;
+      if (!isCurrent()) return;
       router.push(
         `/reading/${encodeURIComponent(session.session_id)}?state=ready&pageId=${encodeURIComponent(state.data.startPage.page_id)}`,
       );
     } catch {
-      if (mountedRef.current) {
+      if (isCurrent()) {
         setStartError(t("preparation.createSessionFailed"));
+        startInFlightRef.current = null;
+        setIsStarting(false);
       }
-    } finally {
-      startInFlightRef.current = false;
-      if (mountedRef.current) setIsStarting(false);
     }
   }, [
     childService,
     childState,
     clearSelectedChild,
+    contextKey,
     isVerifying,
     microphoneVerified,
     readingService,
@@ -472,7 +498,11 @@ export function ReadingPreparationScreen({
   if (childState.status === "error") {
     return (
       <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8">
-        <StatusMessage title={tc("verification.errorTitle")} tone="error">
+        <StatusMessage
+          titleAs="h1"
+          title={tc("verification.errorTitle")}
+          tone="error"
+        >
           {tc("verification.errorBody")}
         </StatusMessage>
         <Button
@@ -507,6 +537,7 @@ export function ReadingPreparationScreen({
     return (
       <section className="mx-auto flex w-full max-w-[720px] flex-col gap-5 px-4 py-8">
         <StatusMessage
+          titleAs="h1"
           title={
             unavailable
               ? t("preparation.bookUnavailableTitle")
@@ -533,7 +564,11 @@ export function ReadingPreparationScreen({
   if (state.status === "error") {
     return (
       <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8">
-        <StatusMessage title={t("preparation.loadErrorTitle")} tone="error">
+        <StatusMessage
+          titleAs="h1"
+          title={t("preparation.loadErrorTitle")}
+          tone="error"
+        >
           {t("preparation.loadErrorBody")}
         </StatusMessage>
         <Button
@@ -549,7 +584,10 @@ export function ReadingPreparationScreen({
   }
 
   const data = state.data;
-  const detailHref = `/books/${encodeURIComponent(data.book.id)}${pageId ? `?pageId=${encodeURIComponent(pageId)}` : ""}`;
+  const params = new URLSearchParams();
+  if (pageId) params.set("pageId", pageId);
+  if (endPageId) params.set("endPageId", endPageId);
+  const detailHref = `/books/${encodeURIComponent(data.book.id)}${params.size ? `?${params}` : ""}`;
   const statusText = microphoneVerified
     ? t("preparation.micReady")
     : permissionState === "granted"
@@ -677,15 +715,14 @@ export function ReadingPreparationScreen({
               aria-hidden="true"
               className="size-4 shrink-0 text-primary"
             />
-            <span className="font-semibold">
+            <span className="font-semibold [overflow-wrap:anywhere]">
               {preloadState.sttStatus === "ready" &&
               preloadState.ttsStatus === "ready"
-                ? `Giọng đọc & nhận diện giọng nói${preloadState.sttEngineLabel ? ` (${preloadState.sttEngineLabel})` : ""} đã sẵn sàng.`
-                : preloadState.ttsStatus === "loading"
-                  ? tSpeech("playback.preparingDevice")
-                  : preloadState.sttStatus === "loading"
-                    ? "Đang tải sẵn bộ nhận diện giọng nói & giọng đọc cho bé..."
-                    : "Giọng đọc & nhận diện giọng nói sẽ sẵn sàng ngay khi bé đọc."}
+                ? t("preparation.voiceReady")
+                : preloadState.ttsStatus === "loading" ||
+                    preloadState.sttStatus === "loading"
+                  ? t("preparation.voiceLoading")
+                  : t("preparation.voiceSettings")}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -716,9 +753,12 @@ export function ReadingPreparationScreen({
         </StatusMessage>
       ) : null}
 
-      <div className="fixed inset-x-0 bottom-0 z-[45] flex flex-row-reverse items-center gap-2 border-t border-border bg-white/95 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm sm:static sm:z-auto sm:flex-row sm:justify-end sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none">
+      <div
+        ref={observeReadingActions}
+        className="fixed inset-x-0 bottom-0 z-[45] flex flex-row-reverse items-center gap-2 border-t border-border bg-white/95 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm sm:static sm:z-auto sm:flex-row sm:justify-end sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none"
+      >
         <Button
-          className="min-h-12 min-w-0 flex-1 sm:w-auto sm:flex-none"
+          className="min-h-12 min-w-0 flex-1 [overflow-wrap:anywhere] sm:w-auto sm:flex-none"
           disabled={!canStart}
           isLoading={isStarting}
           onClick={() => void handleStartReading()}
@@ -728,12 +768,19 @@ export function ReadingPreparationScreen({
             : t("preparation.startReading")}
         </Button>
         <ButtonLink
-          className="min-h-12 min-w-0 max-w-[46%] border border-border px-3 text-center text-sm leading-tight sm:order-first sm:w-auto sm:max-w-none sm:shrink-0 sm:border-0 sm:px-4 sm:text-button"
+          className="min-h-12 min-w-12 max-w-[46%] border border-border px-3 text-center text-sm leading-tight sm:order-first sm:w-auto sm:max-w-none sm:shrink-0 sm:border-0 sm:px-4 sm:text-button"
+          title={t("preparation.backToBookDetail")}
           fullWidth={false}
           href={detailHref}
           variant="quiet"
         >
-          {t("preparation.backToBookDetail")}
+          <ArrowLeft
+            aria-hidden="true"
+            className="viread-rtl-flip size-5 min-[460px]:hidden"
+          />
+          <span className="sr-only min-[460px]:not-sr-only">
+            {t("preparation.backToBookDetail")}
+          </span>
         </ButtonLink>
       </div>
     </section>

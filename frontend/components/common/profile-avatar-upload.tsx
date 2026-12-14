@@ -13,6 +13,7 @@ const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 type UploadErrorKey = "empty" | "format" | "size";
 
 interface ProfileAvatarUploadProps {
+  disabled?: boolean;
   displayName: string;
   imageUrl?: string | null;
   selectedFile: File | null;
@@ -23,6 +24,7 @@ interface ProfileAvatarUploadProps {
 }
 
 export function ProfileAvatarUpload({
+  disabled = false,
   displayName,
   imageUrl,
   selectedFile,
@@ -66,6 +68,7 @@ export function ProfileAvatarUpload({
   }
 
   function handleRemove() {
+    setErrorKey(null);
     setIsLowResolution(false);
     setPreviewUrl(null);
     onRemove();
@@ -105,15 +108,18 @@ export function ProfileAvatarUpload({
             accept="image/jpeg,image/png,image/webp"
             aria-label={t("parent.avatar.selectInputAria")}
             className="sr-only"
+            disabled={disabled}
             onChange={(event) => {
               handleSelection(event.target.files?.[0]);
               event.currentTarget.value = "";
             }}
             ref={inputRef}
+            tabIndex={-1}
             type="file"
           />
           <Button
             className="px-4"
+            disabled={disabled}
             onClick={() => inputRef.current?.click()}
             type="button"
             variant="secondary"
@@ -122,16 +128,19 @@ export function ProfileAvatarUpload({
               ? t("parent.avatar.changeImage")
               : t("parent.avatar.selectImage")}
           </Button>
-          <Button
-            className="px-4"
-            onClick={handleRemove}
-            type="button"
-            variant="quiet"
-          >
-            {isRemoved
-              ? t("parent.avatar.restoreImage")
-              : t("parent.avatar.removeImage")}
-          </Button>
+          {selectedFile || imageUrl || isRemoved ? (
+            <Button
+              className="px-4"
+              disabled={disabled}
+              onClick={handleRemove}
+              type="button"
+              variant="quiet"
+            >
+              {isRemoved
+                ? t("parent.avatar.restoreImage")
+                : t("parent.avatar.removeImage")}
+            </Button>
+          ) : null}
         </div>
         {showOptionalNote ? (
           <p className="text-body text-muted">

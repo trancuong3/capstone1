@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { BookCard } from "@/components/books/book-card";
 import { BookChildHeader } from "@/components/books/book-child-header";
+import { useBookCollections } from "@/components/books/use-book-collections";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
 import { PaginationBar } from "@/components/common/pagination-bar";
@@ -23,13 +24,8 @@ import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useBookService } from "@/hooks/use-book-service";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
-import { useReadingManagementService } from "@/hooks/use-reading-management-service";
 import { cn } from "@/lib/utils/cn";
 import type { BookListItemDTO } from "@/types/book";
-import type {
-  BookCollectionType,
-  ChildBookCollectionDTO,
-} from "@/types/reading-management";
 import { CHILD_GRADES } from "@/types/child";
 
 type CatalogState =
@@ -54,13 +50,16 @@ export function BookLibraryScreen() {
     selectedChildId: appSelectedChildId,
     retry: retryChild,
   } = useValidatedSelectedChild();
-  const readingManagementService = useReadingManagementService();
   const [catalogState, setCatalogState] = useState<CatalogState>({
     status: "loading",
   });
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const effectiveSearch = search.trim() ? debouncedSearch : "";
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [effectiveSearch, setDebouncedSearch] = useState("");
+  function changeSearch(value: string) {
+    setSearch(value);
+    if (!value.trim()) setDebouncedSearch("");
+  }
   const [page, setPage] = useState(1);
   const knownNonEmptyCatalogRef = useRef<{
     scopeKey: string;
@@ -71,20 +70,10 @@ export function BookLibraryScreen() {
     grade: number | null;
   } | null>(null);
   const [requestKey, setRequestKey] = useState(0);
-  const [savedCollections, setSavedCollections] = useState<
-    ChildBookCollectionDTO[]
-  >([]);
-  const [savedCollectionOwner, setSavedCollectionOwner] = useState("");
-  const [pendingCollections, setPendingCollections] = useState<
-    ReadonlyMap<string, boolean>
-  >(new Map());
-  const collectionScope = useRef(0);
-  const [collectionNotice, setCollectionNotice] = useState<{
-    tone: "success" | "error";
-    text: string;
-  } | null>(null);
   const child = childState.status === "ready" ? childState.child : null;
   const selectedChildId = child?.id ?? "";
+  const collections = useBookCollections(currentUserId, selectedChildId);
+  const collectionNotice = collections.notice;
   // Lấy lớp hiện tại của bé làm mặc định. Lựa chọn lớp thủ công được giữ cùng mã hồ sơ để không
   // theo sang bé khác.
   const selectedGrade = child
@@ -104,112 +93,18 @@ export function BookLibraryScreen() {
         book.min_grade <= selectedGrade && selectedGrade <= book.max_grade,
     );
   }, [catalogState, selectedGrade]);
-  const visibleSavedCollections =
-    savedCollectionOwner === selectedChildId ? savedCollections : [];
 
   useEffect(() => {
-    if (!search.trim() || debouncedSearch === search) {
+    const query = search.trim();
+    if (!query || effectiveSearch === query) {
       return;
     }
     // Chờ phụ huynh ngừng nhập trước khi gọi API, còn thao tác xóa từ khóa có hiệu lực ngay.
     const timer = globalThis.setTimeout(() => {
-      setDebouncedSearch(search);
+      setDebouncedSearch(query);
     }, 250);
     return () => globalThis.clearTimeout(timer);
-  }, [debouncedSearch, search]);
-
-  useEffect(() => {
-    collectionScope.current++;
-    if (!selectedChildId) {
-      return;
-    }
-    let isActive = true;
-    void readingManagementService
-      .listCollections(selectedChildId)
-      .then((items) => {
-        if (!isActive) return;
-        setSavedCollections(items);
-        setSavedCollectionOwner(selectedChildId);
-        setCollectionNotice(null);
-      })
-      .catch(() => {
-        if (!isActive) return;
-        setSavedCollections([]);
-        setSavedCollectionOwner(selectedChildId);
-        setCollectionNotice({
-          tone: "error",
-          text: t("catalog.savedStatusError"),
-        });
-      });
-    return () => {
-      isActive = false;
-    };
-  }, [readingManagementService, selectedChildId, requestKey, t]);
-
-  // Cập nhật bộ sưu tập của đúng hồ sơ và dùng kết quả từ server để hiển thị trạng thái đã lưu.
-  async function toggleSavedCollection(
-    bookId: string,
-    type: BookCollectionType,
-  ) {
-    const key = [selectedChildId, bookId, type].join(":");
-    if (
-      !selectedChildId ||
-      savedCollectionOwner !== selectedChildId ||
-      pendingCollections.has(key)
-    )
-      return;
-    const scope = collectionScope.current;
-    const existing = visibleSavedCollections.find(
-      (item) => item.book_id === bookId && item.collection_type === type,
-    );
-    setPendingCollections((current) => new Map(current).set(key, !existing));
-    setCollectionNotice(null);
-    try {
-      if (existing) {
-        await readingManagementService.removeCollection(
-          selectedChildId,
-          bookId,
-          type,
-        );
-        if (scope !== collectionScope.current) return;
-        setSavedCollections((items) =>
-          items.filter((item) => item.id !== existing.id),
-        );
-        setCollectionNotice({
-          tone: "success",
-          text: t("catalog.removedFromCollection"),
-        });
-      } else {
-        const saved = await readingManagementService.addCollection(
-          selectedChildId,
-          bookId,
-          type,
-        );
-        if (scope !== collectionScope.current) return;
-        setSavedCollections((items) =>
-          items.some((item) => item.id === saved.id)
-            ? items
-            : [...items, saved],
-        );
-        setCollectionNotice({
-          tone: "success",
-          text: t("catalog.savedForChild"),
-        });
-      }
-    } catch {
-      if (scope !== collectionScope.current) return;
-      setCollectionNotice({
-        tone: "error",
-        text: t("catalog.saveCollectionFailed"),
-      });
-    } finally {
-      setPendingCollections((current) => {
-        const next = new Map(current);
-        next.delete(key);
-        return next;
-      });
-    }
-  }
+  }, [effectiveSearch, search]);
 
   useEffect(() => {
     if (!appSelectedChildId) {
@@ -300,7 +195,11 @@ export function BookLibraryScreen() {
   if (childState.status === "error") {
     return (
       <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8">
-        <StatusMessage title={tc("verification.errorTitle")} tone="error">
+        <StatusMessage
+          titleAs="h1"
+          title={tc("verification.errorTitle")}
+          tone="error"
+        >
           {tc("verification.errorBody")}
         </StatusMessage>
         <Button
@@ -337,7 +236,19 @@ export function BookLibraryScreen() {
           }
           tone={collectionNotice.tone}
         >
-          {collectionNotice.text}
+          {t(collectionNotice.message)}
+          {collectionNotice.message === "catalog.savedStatusError" ? (
+            <Button
+              className="mt-3"
+              fullWidth={false}
+              onClick={collections.retry}
+              size="touch"
+              variant="secondary"
+            >
+              <RefreshCw aria-hidden="true" className="size-4" />
+              {t("catalog.retry")}
+            </Button>
+          ) : null}
         </StatusMessage>
       ) : null}
 
@@ -350,7 +261,7 @@ export function BookLibraryScreen() {
         {isMobile ? (
           <div className="flex flex-col gap-3.5 border-b border-border pb-4">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <h1 className="book-title min-w-0 flex-1 break-words text-heading leading-tight text-ink">
+              <h1 className="book-title min-w-0 flex-[1_1_min-content] break-words text-heading leading-tight text-ink max-[360px]:text-2xl">
                 {child
                   ? t("catalog.familyBooksTitle", { alias: child.alias })
                   : t("catalog.familyBooksDefaultTitle")}
@@ -373,9 +284,10 @@ export function BookLibraryScreen() {
               />
               <input
                 aria-label={t("catalog.searchAria")}
-                className="h-12 w-full rounded-control border border-border bg-white ps-10 pe-12 text-base text-ink outline-none placeholder:text-muted/70 focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder={t("catalog.searchInputPlaceholder")}
+                className="h-12 w-full rounded-control border border-border bg-white ps-10 pe-12 text-base text-ink outline-none placeholder:text-muted focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-search-cancel-button]:hidden"
+                onChange={(event) => changeSearch(event.target.value)}
+                placeholder={t("catalog.mobileSearchPlaceholder")}
+                ref={searchInput}
                 type="search"
                 value={search}
               />
@@ -383,7 +295,10 @@ export function BookLibraryScreen() {
                 <button
                   aria-label={tCommon("languageSelector.clearSearch")}
                   className="absolute end-0.5 top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-control text-muted hover:text-ink focus-visible:outline-3 focus-visible:outline-primary"
-                  onClick={() => setSearch("")}
+                  onClick={() => {
+                    changeSearch("");
+                    searchInput.current?.focus();
+                  }}
                   type="button"
                 >
                   <X aria-hidden="true" className="size-4" />
@@ -416,8 +331,9 @@ export function BookLibraryScreen() {
               <TextField
                 aria-label={t("catalog.searchAria")}
                 label={t("catalog.searchLabel")}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => changeSearch(event.target.value)}
                 placeholder={t("catalog.searchInputPlaceholder")}
+                ref={searchInput}
                 type="search"
                 value={search}
               />
@@ -430,7 +346,7 @@ export function BookLibraryScreen() {
           <div
             className={cn(
               isMobile
-                ? "no-scrollbar -mx-3.5 flex flex-nowrap gap-2 overflow-x-auto px-3.5 pb-1"
+                ? "grid grid-cols-3 gap-2 min-[560px]:grid-cols-6"
                 : "flex flex-wrap gap-2",
             )}
           >
@@ -442,7 +358,7 @@ export function BookLibraryScreen() {
                   aria-pressed={isSelected}
                   className={cn(
                     isMobile
-                      ? "flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-sm font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary"
+                      ? "flex min-h-11 min-w-11 items-center justify-center rounded-full border px-1.5 py-1 text-center text-sm font-bold leading-tight [overflow-wrap:anywhere] transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary"
                       : "flex min-h-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-4 text-label font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-primary sm:min-h-12",
                     isSelected
                       ? "border-primary/30 bg-sky text-primary-hover"
@@ -533,7 +449,8 @@ export function BookLibraryScreen() {
               <Button
                 className="max-w-72"
                 onClick={() => {
-                  setSearch("");
+                  changeSearch("");
+                  searchInput.current?.focus();
                   setPage(1);
                   setGradeSelection({
                     childId: selectedChildId,
@@ -566,18 +483,18 @@ export function BookLibraryScreen() {
                 <BookCard
                   book={book}
                   key={book.id}
-                  savedTypes={visibleSavedCollections
+                  savedTypes={collections.items
                     .filter((item) => item.book_id === book.id)
                     .map((item) => item.collection_type)}
-                  collectionBusy={savedCollectionOwner !== selectedChildId}
-                  pendingFavorite={pendingCollections.get(
-                    [selectedChildId, book.id, "FAVORITE"].join(":"),
+                  collectionBusy={!collections.ready}
+                  pendingFavorite={collections.pending?.get(
+                    `${book.id}:FAVORITE`,
                   )}
-                  pendingWantToRead={pendingCollections.get(
-                    [selectedChildId, book.id, "WANT_TO_READ"].join(":"),
+                  pendingWantToRead={collections.pending?.get(
+                    `${book.id}:WANT_TO_READ`,
                   )}
                   onToggleCollection={(type) =>
-                    void toggleSavedCollection(book.id, type)
+                    void collections.toggle(book.id, type)
                   }
                 />
               ))}

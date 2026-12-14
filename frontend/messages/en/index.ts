@@ -10,6 +10,7 @@ import games from "./games.json";
 import navigation from "./navigation.json";
 import notifications from "./notifications.json";
 import ocr from "./ocr.json";
+import offlinePack from "./offlinePack.json";
 import parent from "./parent.json";
 import reading from "./reading.json";
 import reports from "./reports.json";
@@ -17,7 +18,6 @@ import settings from "./settings.json";
 import speech from "./speech.json";
 import validation from "./validation.json";
 import { fiveMinTrainEn } from "@/messages/features/five_min_train";
-import { offlinePackEn } from "@/messages/features/offline_pack";
 import { coReadingEn } from "../features/co_reading_messages";
 import { microStoryEn } from "../features/micro_story_messages";
 import { phonemeGardenEn } from "../features/phoneme_garden_messages";
@@ -35,6 +35,7 @@ const messages: MessagesDictionary = {
   child,
   books,
   ocr,
+  offlinePack,
   reading,
   speech,
   difficultWords,
@@ -50,7 +51,6 @@ const messages: MessagesDictionary = {
   wordGlossary: wordGlossaryEn,
   fiveMinTrain: fiveMinTrainEn,
   microStory: microStoryEn,
-  offlinePack: offlinePackEn,
   prosodyCoach: prosodyCoachEn,
   regionalDialect: regionalDialectEn,
   coReading: coReadingEn,

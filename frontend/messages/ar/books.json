@@ -12,6 +12,7 @@
     "myBooksLink": "كتبـي",
     "searchAria": "ابحث حسب العنوان أو المؤلف",
     "searchLabel": "ابحث عن كتاب سيحبه طفلك...",
+    "mobileSearchPlaceholder": "العنوان أو المؤلف",
     "searchInputPlaceholder": "ابحث حسب العنوان أو المؤلف",
     "gradeFilterLegend": "تصفية الكتب حسب الصف",
     "gradeAllOption": "الكل",
@@ -590,7 +591,7 @@
     "disableError": "تعذر إيقاف المساهمة بالنماذج الآن."
   },
   "offlinePack": {
-    "heading": "القراءة دون اتصال",
+    "heading": "القراءة دون اتصال وتحديد الكلمات باللمس",
     "description": "احفظ الكتاب على هذا الجهاز لقراءته دون إنترنت.",
     "readyBadge": "محفوظ ({count} صفحات)",
     "downloadButton": "تنزيل حزمة دون اتصال",

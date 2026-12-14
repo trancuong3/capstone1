@@ -13,8 +13,24 @@ import {
   normalizeLocale,
   resolveLocalePriority,
 } from "@/lib/i18n/locales";
+import { loadLocaleMessages } from "@/messages/loader";
 
 describe("i18n locales registry and normalization", () => {
+  it.each(getPublishedLocales().map(({ code }) => code))(
+    "loads localized offline reading and speech controls for %s",
+    async (locale) => {
+      const { offlinePack } = await loadLocaleMessages(locale);
+      expect(offlinePack).toMatchObject({
+        controls: { downloadSingle: expect.any(String) },
+        wasmStt: { warmButton: expect.any(String) },
+      });
+      if (locale !== DEFAULT_LOCALE) {
+        const vi = await loadLocaleMessages(DEFAULT_LOCALE);
+        expect(offlinePack).not.toEqual(vi.offlinePack);
+      }
+    },
+  );
+
   it("defines the 30 required locales with Vietnamese as complete and published default", () => {
     expect(DEFAULT_LOCALE).toBe("vi");
     expect(LOCALE_COOKIE_NAME).toBe("viread_locale");

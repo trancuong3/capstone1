@@ -12,6 +12,7 @@
     "myBooksLink": "Mes livres",
     "searchAria": "Rechercher par titre ou auteur",
     "searchLabel": "Trouvez un livre que votre enfant adorera…",
+    "mobileSearchPlaceholder": "Titre ou auteur",
     "searchInputPlaceholder": "Rechercher par titre ou auteur",
     "gradeFilterLegend": "Filtrer par niveau",
     "gradeAllOption": "Tous",
@@ -590,7 +591,7 @@
     "disableError": "Impossible d'arrêter le partage d'échantillons pour le moment."
   },
   "offlinePack": {
-    "heading": "Lecture hors ligne",
+    "heading": "Lire hors ligne et toucher chaque mot",
     "description": "Enregistrez ce livre sur cet appareil pour le lire sans connexion.",
     "readyBadge": "Enregistre ({count} pages)",
     "downloadButton": "Telecharger le pack hors ligne",

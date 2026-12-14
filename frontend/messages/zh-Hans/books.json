@@ -12,6 +12,7 @@
     "myBooksLink": "我的书架",
     "searchAria": "按书名或作者搜索",
     "searchLabel": "寻找孩子喜欢的书…",
+    "mobileSearchPlaceholder": "书名或作者",
     "searchInputPlaceholder": "按书名或作者搜索",
     "gradeFilterLegend": "按年级筛选",
     "gradeAllOption": "全部",
@@ -590,7 +591,7 @@
     "disableError": "暂时无法停止样本贡献。"
   },
   "offlinePack": {
-    "heading": "离线阅读",
+    "heading": "离线阅读并逐词点按",
     "description": "将本书保存在此设备上，断网时也能阅读。",
     "readyBadge": "已保存（{count}页）",
     "downloadButton": "下载离线阅读包",

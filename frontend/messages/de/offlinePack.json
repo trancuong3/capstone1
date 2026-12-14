@@ -1,0 +1,43 @@
+{
+  "controls": {
+    "downloadSingle": "Zum Offline-Lesen laden",
+    "downloadingSingle": "Offline-Paket wird geladen…",
+    "downloadedBadge": "Offline verfügbar",
+    "redownloadSingle": "Offline-Paket aktualisieren",
+    "deletePack": "Offline-Paket löschen",
+    "deletingPack": "Wird gelöscht…",
+    "openOfflineNow": "Jetzt offline lesen",
+    "weeklyPlanTitle": "Offline-Lesepaket für diese Woche",
+    "weeklyPlanSubtitle": "Lade bis zu 3 Bücher aus dem Wochenplan herunter, damit dein Kind auch ohne Internet lesen kann.",
+    "downloadWeeklyPack": "Wochenpaket laden",
+    "downloadingWeeklyPack": "Wochenpaket wird geladen ({done}/{total})…",
+    "weeklyPackReadyCount": "{count} von {total} Büchern dieser Woche sind offline verfügbar.",
+    "noWeeklyBooksHint": "Wähle bis zu 3 Bücher aus dem Leseplan für das Wochenpaket aus.",
+    "sizeEstimate": "Ca. {sizeMb} MB",
+    "storedSize": "{sizeMb} MB gespeichert · {pages} Seiten",
+    "privateIsolationNote": "Die Bücher werden für jedes Elternkonto und Kinderprofil getrennt gespeichert und beim Abmelden automatisch gelöscht.",
+    "childRequiredHint": "Wähle ein Kinderprofil aus, um ein Offline-Paket zu laden.",
+    "downloadError": "Das Offline-Paket konnte nicht geladen werden. Prüfe die Internetverbindung und versuche es erneut."
+  },
+  "wasmStt": {
+    "ready": "Offline-Spracherkennung (WASM) bereit",
+    "cachedPartial": "Offline-Spracherkennung · {done} von {total} Dateien gespeichert",
+    "notDownloaded": "Die Offline-Spracherkennung wurde noch nicht geladen.",
+    "warming": "Offline-Spracherkennung wird vorbereitet…",
+    "warmButton": "Spracherkennung vorab laden",
+    "unsupported": "Auf diesem Gerät sind Hör- und Lautübungen offline verfügbar."
+  },
+  "outbox": {
+    "syncing": "Synchronisierung läuft ({count})",
+    "synced": "Alles synchronisiert",
+    "pendingOffline": "Warten auf Verbindung ({count})",
+    "syncError": "Neuer Versuch folgt ({count})",
+    "syncNowButton": "Jetzt synchronisieren"
+  },
+  "reader": {
+    "offlineBannerTitle": "Offline lesen",
+    "offlineBannerBody": "Das heruntergeladene Paket für {alias} ist geöffnet. Der Lesefortschritt wird bei der nächsten Verbindung automatisch synchronisiert.",
+    "offlineAudioUnavailable": "Für diese Seite wurde kein Hörbeispiel gespeichert. Dein Kind kann laut lesen und Wörter antippen, um die Laute zu üben.",
+    "offlineAttemptSaved": "Der Lesefortschritt wurde offline gespeichert und wird bei der nächsten Verbindung automatisch synchronisiert."
+  }
+}

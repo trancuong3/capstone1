@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -70,6 +70,91 @@ afterEach(() => {
 });
 
 describe("ChildProfileScreen", () => {
+  it("rejects a response for another child before showing the editor", async () => {
+    apiFetchFixture.mockResolvedValueOnce(
+      Response.json({
+        ...childFixture,
+        id: "22000000-0000-4000-8000-000000000009",
+        alias: "Hồ sơ khác",
+      }),
+    );
+    render(
+      <AppServicesProvider>
+        <ChildProfileScreen childId={TEST_CHILD_ID} mode="edit" />
+      </AppServicesProvider>,
+    );
+    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(
+      "Không tìm thấy hồ sơ bé",
+    );
+    expect(screen.queryByLabelText("Tên gọi của bé")).toBeNull();
+  });
+
+  it("isolates a late save and the delete action when switching profiles", async () => {
+    const user = userEvent.setup();
+    const nextChild = {
+      ...childFixture,
+      id: "22000000-0000-4000-8000-000000000009",
+      alias: "Bé Sóc",
+    };
+    const pending = Promise.withResolvers<Response>();
+    const save = vi.fn(() => pending.promise);
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === `/profiles/children/${TEST_CHILD_ID}`) {
+        return init?.method === "PUT" || init?.method === "PATCH"
+          ? save()
+          : Response.json(childFixture);
+      }
+      if (pathname === `/profiles/children/${nextChild.id}`)
+        return Response.json(nextChild);
+      if (pathname.endsWith("/profile"))
+        return Response.json({
+          child_id: pathname.split("/")[3],
+          phonetic_profile: "STRICT_SGK",
+        });
+      return Response.json({ detail: "Unavailable" }, { status: 503 });
+    });
+    const editor = (id: string) => (
+      <AppServicesProvider>
+        <ChildProfileScreen childId={id} mode="edit" />
+      </AppServicesProvider>
+    );
+    const view = render(editor(TEST_CHILD_ID));
+    await user.click(
+      await screen.findByRole("button", { name: "Lưu thay đổi" }),
+    );
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    const previousDelete = screen.getByRole("button", { name: "Xóa hồ sơ bé" });
+    expect(previousDelete).toBeDisabled();
+    view.rerender(editor(nextChild.id));
+    await screen.findByRole("heading", { name: "Hồ sơ của Bé Sóc" });
+    await act(async () => pending.resolve(Response.json(childFixture)));
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+      "Hồ sơ của Bé Sóc",
+    );
+    expect(screen.getByLabelText("Tên gọi của bé")).toHaveValue(
+      nextChild.alias,
+    );
+    expect(screen.queryByText("Thay đổi của hồ sơ bé đã được lưu.")).toBeNull();
+  });
+
+  it("does not navigate away when a previous profile finishes creating after unmount", async () => {
+    const user = userEvent.setup();
+    const pending = Promise.withResolvers<Response>();
+    apiFetchFixture.mockReturnValueOnce(pending.promise);
+    const view = render(
+      <AppServicesProvider>
+        <ChildProfileScreen mode="create" />
+      </AppServicesProvider>,
+    );
+    await user.type(screen.getByLabelText("Tên gọi của bé"), "Bé An");
+    await user.click(screen.getByRole("button", { name: "Lưu hồ sơ" }));
+    await waitFor(() => expect(apiFetchFixture).toHaveBeenCalledOnce());
+    view.unmount();
+    await act(async () => pending.resolve(Response.json(childFixture)));
+    expect(routerPushMock).not.toHaveBeenCalled();
+  });
+
   it("creates a child during onboarding and redirects to book selection", async () => {
     const user = userEvent.setup();
     apiFetchFixture.mockResolvedValueOnce(

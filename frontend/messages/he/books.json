@@ -12,6 +12,7 @@
     "myBooksLink": "הספרים שלי",
     "searchAria": "חיפוש לפי שם ספר או מחבר",
     "searchLabel": "מצא ספר שהילד שלך יאהב…",
+    "mobileSearchPlaceholder": "שם הספר או המחבר",
     "searchInputPlaceholder": "חיפוש לפי שם ספר או מחבר",
     "gradeFilterLegend": "סנן לפי כיתה",
     "gradeAllOption": "הכל",
@@ -590,7 +591,7 @@
     "disableError": "לא ניתן להפסיק את שיתוף הדוגמאות כרגע."
   },
   "offlinePack": {
-    "heading": "קריאה לא מקוונת",
+    "heading": "קריאה ללא חיבור וסימון מילים בהקשה",
     "description": "שמרו את הספר במכשיר הזה כדי לקרוא ללא אינטרנט.",
     "readyBadge": "נשמר ({count} עמודים)",
     "downloadButton": "הורדת ערכה לא מקוונת",

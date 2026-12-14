@@ -76,6 +76,39 @@ beforeEach(() => {
   searchParamsMock.mockReset().mockReturnValue(new URLSearchParams());
 });
 describe("BookDetailScreen with real API adapters", () => {
+  it("restores a previously chosen end page when returning from preparation", async () => {
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    searchParamsMock.mockReturnValue(
+      new URLSearchParams({
+        pageId: pagePreviewFixture.page_id,
+        endPageId: pagePreviewFixture.page_id,
+      }),
+    );
+    renderDetail();
+    expect(await screen.findByLabelText("Trang kết thúc")).toHaveValue(
+      pagePreviewFixture.page_id,
+    );
+    expect(screen.getByRole("button", { name: "Chuẩn bị đọc" })).toBeEnabled();
+  });
+
+  it("does not replace an unavailable end page with the rest of the book", async () => {
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    searchParamsMock.mockReturnValue(
+      new URLSearchParams({
+        pageId: pagePreviewFixture.page_id,
+        endPageId: "missing",
+      }),
+    );
+    const user = userEvent.setup();
+    renderDetail();
+    const end = await screen.findByLabelText("Trang kết thúc");
+    const start = screen.getByRole("button", { name: "Chuẩn bị đọc" });
+    expect(start).toBeDisabled();
+    expect(end).toHaveValue("");
+    await user.selectOptions(end, secondPage.page_id);
+    expect(start).toBeEnabled();
+  });
+
   it("prints an access reminder for a private book with no pages and handles an unavailable printer", async () => {
     vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://viread.vercel.app");
     apiFetchFixture.mockImplementation(async (input) => {

@@ -105,10 +105,10 @@ function dataResponse(input: RequestInfo | URL) {
     return Response.json([pagePreviewFixture, secondPage]);
   throw new Error(`Unexpected preparation API route: ${path}`);
 }
-function renderPreparation(
+function preparationView(
   overrides: { pageId?: string; endPageId?: string } = {},
 ) {
-  return render(
+  return (
     <WithSelectedChild childId={TEST_CHILD_ID}>
       <AppServicesProvider>
         <ReadingPreparationScreen
@@ -118,8 +118,12 @@ function renderPreparation(
           confidence="0.91"
         />
       </AppServicesProvider>
-    </WithSelectedChild>,
+    </WithSelectedChild>
   );
+}
+
+function renderPreparation(overrides?: Parameters<typeof preparationView>[0]) {
+  return render(preparationView(overrides));
 }
 
 beforeEach(() => {
@@ -151,6 +155,57 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Shared reading preparation", () => {
+  it("retains both selected pages in the link back to book details", async () => {
+    renderPreparation({ endPageId: pagePreviewFixture.page_id });
+    const back = await screen.findByRole("link", {
+      name: "Quay lại chi tiết sách",
+    });
+    const url = new URL(back.getAttribute("href")!, "https://example.test");
+    expect(url.searchParams.get("pageId")).toBe(pagePreviewFixture.page_id);
+    expect(url.searchParams.get("endPageId")).toBe(pagePreviewFixture.page_id);
+  });
+
+  it("allows retry after failure and starts only once while navigation is pending", async () => {
+    const user = userEvent.setup();
+    createSessionMock.mockRejectedValueOnce(new Error("Temporary outage"));
+    renderPreparation();
+    await screen.findByRole("heading", { name: "Chuẩn bị đọc sách" });
+    act(() => permissionChange?.("granted"));
+    const start = screen.getByRole("button", { name: "Bắt đầu đọc" });
+    await user.click(start);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Chưa thể bắt đầu đọc",
+    );
+    expect(start).toBeEnabled();
+    await user.click(start);
+    await waitFor(() => expect(pushMock).toHaveBeenCalledOnce());
+    await user.click(start);
+    expect(createSessionMock).toHaveBeenCalledTimes(2);
+    expect(pushMock).toHaveBeenCalledOnce();
+  });
+
+  it("cancels a pending start if permission is revoked before the child check finishes", async () => {
+    const user = userEvent.setup();
+    renderPreparation();
+    await screen.findByRole("heading", { name: "Chuẩn bị đọc sách" });
+    act(() => permissionChange?.("granted"));
+    const childCheck = Promise.withResolvers<Response>();
+    const lookup = vi.fn(() => childCheck.promise);
+    apiFetchFixture.mockImplementation(async (input) =>
+      new URL(String(input)).pathname === `/profiles/children/${TEST_CHILD_ID}`
+        ? lookup()
+        : dataResponse(input),
+    );
+    await user.click(screen.getByRole("button", { name: "Bắt đầu đọc" }));
+    await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    expect(createSessionMock).not.toHaveBeenCalled();
+    act(() => permissionChange?.("denied"));
+    await act(async () => childCheck.resolve(Response.json(childFixture)));
+    expect(createSessionMock).not.toHaveBeenCalled();
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Bắt đầu đọc" })).toBeDisabled();
+  });
+
   it("shows only microphone status, waits for explicit verification, then creates one session with the validated context", async () => {
     const user = userEvent.setup();
     renderPreparation();
@@ -257,6 +312,73 @@ describe("Shared reading preparation", () => {
     await act(async () => releaseMicrophone?.());
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Bắt đầu đọc" })).toBeEnabled(),
+    );
+  });
+
+  it("lets the new page verify the microphone while an old request is pending", async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<{
+      status: string;
+      verified: boolean;
+    }>();
+    requestAccessMock.mockReturnValueOnce(first.promise);
+    const view = renderPreparation();
+    const verify = { name: "Kiểm tra và cấp quyền microphone" };
+    await user.click(await screen.findByRole("button", verify));
+    view.rerender(preparationView({ pageId: secondPage.page_id }));
+    const next = await screen.findByRole("button", verify);
+    expect(next).toBeEnabled();
+    await user.click(next);
+    const start = screen.getByRole("button", { name: "Bắt đầu đọc" });
+    await waitFor(() => expect(start).toBeEnabled());
+    await act(async () => first.resolve({ status: "denied", verified: false }));
+    expect(start).toBeEnabled();
+    expect(requestAccessMock).toHaveBeenCalledTimes(2);
+    act(() => permissionChange?.("denied"));
+    expect(start).toBeDisabled();
+  });
+
+  it("does not create a session for a previous page after a late child check", async () => {
+    const user = userEvent.setup();
+    const view = renderPreparation();
+    await screen.findByRole("heading", { name: "Chuẩn bị đọc sách" });
+    act(() => permissionChange?.("granted"));
+    const childCheck = Promise.withResolvers<Response>();
+    const lookup = vi.fn(() => childCheck.promise);
+    apiFetchFixture.mockImplementation(async (input) =>
+      new URL(String(input)).pathname === `/profiles/children/${TEST_CHILD_ID}`
+        ? lookup()
+        : dataResponse(input),
+    );
+    await user.click(screen.getByRole("button", { name: "Bắt đầu đọc" }));
+    await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    expect(createSessionMock).not.toHaveBeenCalled();
+    view.rerender(preparationView({ pageId: secondPage.page_id }));
+    await screen.findByText(/Đã nhận diện trang 2/);
+    await act(async () => childCheck.resolve(Response.json(childFixture)));
+    expect(createSessionMock).not.toHaveBeenCalled();
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the new page active when a previous session finishes late", async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<{ session_id: string }>();
+    createSessionMock.mockReturnValueOnce(first.promise);
+    const view = renderPreparation();
+    await screen.findByRole("heading", { name: "Chuẩn bị đọc sách" });
+    act(() => permissionChange?.("granted"));
+    await user.click(screen.getByRole("button", { name: "Bắt đầu đọc" }));
+    await waitFor(() => expect(createSessionMock).toHaveBeenCalledOnce());
+    view.rerender(preparationView({ pageId: secondPage.page_id }));
+    await screen.findByText(/Đã nhận diện trang 2/);
+    await act(async () => first.resolve({ session_id: "old" }));
+    expect(pushMock).not.toHaveBeenCalled();
+    act(() => permissionChange?.("granted"));
+    await user.click(screen.getByRole("button", { name: "Bắt đầu đọc" }));
+    await waitFor(() => expect(pushMock).toHaveBeenCalledOnce());
+    expect(pushMock.mock.calls[0]?.[0]).toContain(
+      `pageId=${secondPage.page_id}`,
     );
   });
 

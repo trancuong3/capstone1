@@ -1,4 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,6 +70,41 @@ function ControlledChildProfileForm({ mode }: { mode: "create" | "edit" }) {
 }
 
 describe("ChildProfileForm", () => {
+  it("accepts one submission before validation settles and allows another after saving", async () => {
+    const pending = Promise.withResolvers<void>();
+    const onSubmit = vi.fn(() => pending.promise);
+    render(
+      <ChildProfileForm
+        defaultValues={{ alias: "Bé An", grade: 2 }}
+        mode="create"
+        onSubmit={onSubmit}
+      />,
+    );
+    const form = screen.getByLabelText("Tên gọi của bé").closest("form")!;
+    await act(async () => {
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+    });
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("Tên gọi của bé")).toBeDisabled();
+    expect(screen.getByLabelText("Lớp của bé")).toBeDisabled();
+    expect(screen.getByLabelText(/Chọn ảnh đại diện PNG/)).toBeDisabled();
+    await act(async () => pending.resolve());
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers no removal when a new profile has no image", () => {
+    render(<ControlledChildProfileForm mode="create" />);
+    expect(screen.queryByRole("button", { name: "Xóa ảnh" })).toBeNull();
+    expect(screen.getByLabelText(/Chọn ảnh đại diện PNG/)).toHaveAttribute(
+      "tabindex",
+      "-1",
+    );
+  });
+
   it("validates the required alias at field level", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn(async (values: ChildProfileCreateDTO) => {

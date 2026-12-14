@@ -73,6 +73,45 @@ describe("Manual offline reading progress", () => {
     sync.mockResolvedValue({ syncedCount: 1, failedCount: 0 });
   });
 
+  it("limits manual progress to the selected range and restores focus on Escape", async () => {
+    const user = userEvent.setup();
+    render(
+      <OfflinePackAndQrPanel
+        userId="parent"
+        book={{ id: "book" } as BookDetailDTO}
+        child={{ id: "child" } as ChildProfileDTO}
+        startPageId="p1"
+        endPageId="p1"
+      />,
+    );
+    const open = await screen.findByTestId("open-offline-reader-btn");
+    await user.click(open);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveFocus();
+    const reader = within(dialog);
+    expect(reader.getByText("Bé")).toBeVisible();
+    expect(reader.queryByText("Mùa")).toBeNull();
+    expect(reader.getByRole("button", { name: "Trang trước" })).toBeDisabled();
+    expect(reader.getByRole("button", { name: "Trang tiếp" })).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(open).toHaveFocus();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("does not silently switch to the first page if the selected page is missing", async () => {
+    render(
+      <OfflinePackAndQrPanel
+        userId="parent"
+        book={{ id: "book" } as BookDetailDTO}
+        child={{ id: "child" } as ChildProfileDTO}
+        startPageId="missing"
+      />,
+    );
+    expect(await screen.findByTestId("open-offline-reader-btn")).toBeDisabled();
+    expect(screen.getByText(/Có trang chưa sẵn sàng/)).toBeVisible();
+  });
+
   it("ignores untouched pages and never turns manual marks into speech or retry events", async () => {
     const { user, reader, save } = await openReader();
     expect(save).toBeDisabled();

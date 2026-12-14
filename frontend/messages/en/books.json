@@ -12,6 +12,7 @@
     "myBooksLink": "My books",
     "searchAria": "Search by title or author",
     "searchLabel": "Find a book your child will love…",
+    "mobileSearchPlaceholder": "Title or author",
     "searchInputPlaceholder": "Search by title or author",
     "gradeFilterLegend": "Filter by grade",
     "gradeAllOption": "All",
@@ -590,7 +591,7 @@
     "disableError": "Could not stop sample contribution right now."
   },
   "offlinePack": {
-    "heading": "Offline reading",
+    "heading": "Read offline and tap each word",
     "description": "Save this book on this device to read without an internet connection.",
     "readyBadge": "Saved ({count} pages)",
     "downloadButton": "Download offline pack",

@@ -1,0 +1,43 @@
+{
+  "controls": {
+    "downloadSingle": "オフライン用にダウンロード",
+    "downloadingSingle": "オフラインパックをダウンロード中…",
+    "downloadedBadge": "オフラインで利用できます",
+    "redownloadSingle": "オフラインパックを更新",
+    "deletePack": "オフラインパックを削除",
+    "deletingPack": "削除中…",
+    "openOfflineNow": "今すぐオフラインで読む",
+    "weeklyPlanTitle": "今週のオフライン読書パック",
+    "weeklyPlanSubtitle": "今週の読書計画から最大3冊までダウンロードしておくと、インターネットに接続していなくても読めます。",
+    "downloadWeeklyPack": "今週のパックをダウンロード",
+    "downloadingWeeklyPack": "今週のパックをダウンロード中（{done}/{total}）…",
+    "weeklyPackReadyCount": "今週の本のうち{total}冊中{count}冊がオフラインで読めます",
+    "noWeeklyBooksHint": "今週のパックに入れる本を読書計画から3冊まで選んでください。",
+    "sizeEstimate": "約{sizeMb} MB",
+    "storedSize": "保存済み {sizeMb} MB・{pages}ページ",
+    "privateIsolationNote": "保護者アカウントとお子さまのプロフィールごとに個別に保存され、ログアウト時に自動で削除されます。",
+    "childRequiredHint": "オフラインパックをダウンロードするには、お子さまのプロフィールを選んでください。",
+    "downloadError": "オフラインパックをダウンロードできませんでした。接続を確認して、もう一度お試しください。"
+  },
+  "wasmStt": {
+    "ready": "オフライン音声認識（WASM）の準備完了",
+    "cachedPartial": "オフライン音声認識のファイルを{total}件中{done}件保存しました",
+    "notDownloaded": "オフライン音声認識モデルは未ダウンロードです",
+    "warming": "オフライン音声認識を準備中…",
+    "warmButton": "音声認識モデルを事前にダウンロード",
+    "unsupported": "この端末では、オフラインで音声を聞いたり、文字の読み方を練習したりできます。"
+  },
+  "outbox": {
+    "syncing": "同期中（{count}件）",
+    "synced": "すべて同期しました",
+    "pendingOffline": "接続待ち（{count}件）",
+    "syncError": "同期を再試行します（{count}件）",
+    "syncNowButton": "今すぐ同期"
+  },
+  "reader": {
+    "offlineBannerTitle": "オフライン読書モード",
+    "offlineBannerBody": "{alias}用にダウンロードしたパックを開きました。読書の進み具合は再接続時に自動で同期されます。",
+    "offlineAudioUnavailable": "このページのお手本の音声は保存されていません。音読したり、単語をタップして読み方を確認したりできます。",
+    "offlineAttemptSaved": "読書の進み具合を端末に保存しました。再接続時に自動で同期されます。"
+  }
+}

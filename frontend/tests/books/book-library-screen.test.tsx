@@ -1,4 +1,10 @@
-import { render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookLibraryScreen } from "@/components/books/book-library-screen";
@@ -68,6 +74,74 @@ function renderLibrary() {
   );
 }
 describe("BookLibraryScreen with real API adapters", () => {
+  it("keeps unknown favorites disabled and retries only the saved list", async () => {
+    const user = userEvent.setup();
+    let reads = 0;
+    let catalogs = 0;
+    const writes: string[] = [];
+    apiFetchFixture.mockImplementation(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === "/books/catalog") catalogs++;
+      if (pathname === "/reading-management/collections") {
+        if (init?.method && init.method !== "GET") {
+          writes.push(init.method);
+          return new Response(null, { status: 204 });
+        }
+        if (++reads === 1)
+          return Response.json({ detail: "Unavailable" }, { status: 503 });
+        return Response.json([
+          {
+            id: "22000000-0000-4000-8000-000000000009",
+            child_id: TEST_CHILD_ID,
+            book_id: TEST_BOOK_ID,
+            collection_type: "FAVORITE",
+            created_at: "2026-01-01T00:00:00Z",
+            book: {
+              ...bookFixture,
+              lifecycle_status: "ACTIVE",
+              available_to_read: true,
+            },
+          },
+        ]);
+      }
+      return catalogResponse(input);
+    });
+    renderLibrary();
+    const alert = await screen.findByRole("alert");
+    const favorite = await screen.findByRole("button", { name: /yêu thích/i });
+    expect(favorite).toBeDisabled();
+    await user.click(favorite);
+    expect(writes).toEqual([]);
+    const before = catalogs;
+    await user.click(within(alert).getByRole("button", { name: "Thử lại" }));
+    await waitFor(() => expect(favorite).toBeEnabled());
+    expect(favorite).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(catalogs).toBe(before);
+    expect(reads).toBe(2);
+  });
+
+  it("does not repeat a previous search when typing immediately after clearing", async () => {
+    const queries: string[] = [];
+    apiFetchFixture.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/books/catalog")
+        queries.push(url.searchParams.get("search") ?? "");
+      return catalogResponse(input);
+    });
+    renderLibrary();
+    const search = await screen.findByLabelText(
+      "Tìm theo tên sách hoặc tác giả",
+    );
+    fireEvent.change(search, { target: { value: "mèo" } });
+    await waitFor(() => expect(queries.at(-1)).toBe("mèo"));
+    fireEvent.change(search, { target: { value: "" } });
+    await waitFor(() => expect(queries.at(-1)).toBe(""));
+    fireEvent.change(search, { target: { value: "sóc" } });
+    await waitFor(() => expect(queries.at(-1)).toBe("sóc"));
+    expect(queries.filter((query) => query === "mèo")).toHaveLength(1);
+  });
+
   it("renders the selected child's catalog returned by the backend", async () => {
     apiFetchFixture.mockImplementation(async (input) =>
       catalogResponse(input, false, [bookFixture, outOfGradeBookFixture]),

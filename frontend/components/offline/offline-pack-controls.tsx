@@ -9,7 +9,14 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { Button } from "@/components/common/button";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
@@ -28,6 +35,7 @@ import {
   downloadAndSaveOfflineBookPack,
   downloadWeeklyReadingPlanPacks,
   estimateOfflineBookPackBytes,
+  hasOfflineBookRange,
   listOfflineBookPacks,
   saveOfflineSessionDescriptor,
   subscribeOfflinePackStore,
@@ -35,6 +43,7 @@ import {
   type StoredOfflineBookPackSummary,
   type OfflineSessionDescriptor,
 } from "@/lib/offline/reading-pack-store";
+import type { OfflinePageRange } from "@/lib/offline/selected-pages";
 import { registerOfflineServiceWorker } from "@/lib/offline/register-offline-sw";
 import {
   SHERPA_WASM_MODEL_BYTES,
@@ -52,12 +61,13 @@ function formatMegabytes(bytes: number): string {
   return mb < 10 ? mb.toFixed(1) : String(Math.round(mb));
 }
 
-export interface OfflinePackSingleProps {
+export interface OfflinePackSingleProps extends OfflinePageRange {
   readonly mode?: "single";
   readonly bookId: string;
   readonly bookTitle?: string;
   readonly estimatedPageCount?: number;
   readonly compact?: boolean;
+  readonly invalidRange?: boolean;
   readonly onOpenOffline?: (session: OfflineSessionDescriptor) => void;
   readonly parentAccountId?: string | null;
   readonly childProfileId?: string | null;
@@ -190,8 +200,21 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       appStore?.selectedChildId ??
       ""
     ).trim() || null;
+  const candidateChild = explicitChild ?? appStore?.validatedSelectedChild;
   const effectiveChildObj =
-    explicitChild ?? appStore?.validatedSelectedChild ?? null;
+    candidateChild?.id === effectiveChildId &&
+    candidateChild.parent_id === effectiveParentId
+      ? candidateChild
+      : null;
+  const opening = useRef<symbol | null>(null);
+  const bookId = props.mode !== "weekly-plan" ? props.bookId : null;
+  const startPageId = props.mode !== "weekly-plan" ? props.startPageId : null;
+  const endPageId = props.mode !== "weekly-plan" ? props.endPageId : null;
+  useEffect(() => {
+    return () => {
+      opening.current = null;
+    };
+  }, [bookId, effectiveParentId, effectiveChildId, startPageId, endPageId]);
 
   const [packs, setPacks] = useState<StoredOfflineBookPackSummary[]>([]);
   const [wasmStatus, setWasmStatus] = useState<WasmModelCacheStatus | null>(
@@ -318,8 +341,11 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       return null;
     }
 
-    const downloadedWeeklyPacks = packs.filter((p) =>
-      weeklyBookIds.includes(p.bookId),
+    const downloadedWeeklyPacks = packs.filter(
+      (p) =>
+        p.parentAccountId === effectiveParentId &&
+        p.childProfileId === effectiveChildId &&
+        weeklyBookIds.includes(p.bookId),
     );
     const totalEstBytes =
       downloadedWeeklyPacks.length === weeklyBookIds.length &&
@@ -478,7 +504,12 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
   }
 
   const currentPack =
-    packs.find((item) => item.bookId === props.bookId) ?? null;
+    packs.find(
+      (item) =>
+        item.bookId === props.bookId &&
+        item.parentAccountId === effectiveParentId &&
+        item.childProfileId === effectiveChildId,
+    ) ?? null;
   const estBytes = currentPack
     ? currentPack.storedBytes
     : estimateOfflineBookPackBytes(props.estimatedPageCount ?? 4);
@@ -519,37 +550,67 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
         props.bookId,
       );
       await refreshPacks();
+    } catch {
+      setErrorText(t("common.states.error"));
     } finally {
       setBusyAction("idle");
     }
   };
 
   const handleOpenOfflineReader = async () => {
-    if (!effectiveParentId || !effectiveChildId || !currentPack) return;
-    const offlineSessionUuid = generateUuidV4();
-    const sessionRouteId = `offline-${offlineSessionUuid}`;
-    const fallbackChild: ChildProfileDTO = effectiveChildObj ?? {
-      id: effectiveChildId,
-      parent_id: effectiveParentId,
-      alias: "Bé",
-      grade: currentPack.grade,
-      settings: {},
-      created_at: new Date().toISOString(),
-    };
-    const session = await saveOfflineSessionDescriptor({
-      parentAccountId: effectiveParentId,
-      childProfileId: effectiveChildId,
-      sessionId: sessionRouteId,
-      clientSessionId: offlineSessionUuid,
-      bookId: props.bookId,
-      child: fallbackChild,
-      startPageId: null,
-      endPageId: null,
-      currentPageId: null,
-    });
-    // A new dynamic Next route would require a server payload even though
-    // this device already has every page. Keep the authenticated view mounted.
-    props.onOpenOffline?.(session);
+    if (
+      !effectiveParentId ||
+      !effectiveChildId ||
+      !currentPack ||
+      opening.current ||
+      props.invalidRange ||
+      busyAction !== "idle"
+    )
+      return;
+    const request = Symbol();
+    opening.current = request;
+    setErrorText(null);
+    try {
+      const valid = await hasOfflineBookRange(
+        effectiveParentId,
+        effectiveChildId,
+        props.bookId,
+        { startPageId, endPageId },
+      );
+      if (opening.current !== request) return;
+      if (!valid) {
+        setErrorText(t("books.detail.nonContiguousDescription"));
+        return;
+      }
+      const offlineSessionUuid = generateUuidV4();
+      const sessionRouteId = `offline-${offlineSessionUuid}`;
+      const fallbackChild: ChildProfileDTO = effectiveChildObj ?? {
+        id: effectiveChildId,
+        parent_id: effectiveParentId,
+        alias: "Bé",
+        grade: currentPack.grade,
+        settings: {},
+        created_at: new Date().toISOString(),
+      };
+      const session = await saveOfflineSessionDescriptor({
+        parentAccountId: effectiveParentId,
+        childProfileId: effectiveChildId,
+        sessionId: sessionRouteId,
+        clientSessionId: offlineSessionUuid,
+        bookId: props.bookId,
+        child: fallbackChild,
+        startPageId: startPageId ?? null,
+        endPageId: endPageId ?? null,
+        currentPageId: startPageId ?? null,
+      });
+      // A new dynamic Next route would require a server payload even though
+      // this device already has every page. Keep the authenticated view mounted.
+      if (opening.current === request) props.onOpenOffline?.(session);
+    } catch {
+      if (opening.current === request) setErrorText(t("common.states.error"));
+    } finally {
+      if (opening.current === request) opening.current = null;
+    }
   };
 
   if (props.compact) {
@@ -603,6 +664,11 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
             </span>
           </button>
         )}
+        {errorText ? (
+          <p role="alert" className="w-full text-xs font-semibold text-danger">
+            {errorText}
+          </p>
+        ) : null}
       </div>
     );
   }
@@ -616,7 +682,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <CloudOff aria-hidden="true" className="size-5 text-primary" />
           <span className="text-sm font-extrabold text-ink sm:text-base">
             {currentPack
@@ -646,7 +712,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-canvas/70 px-3 py-2 text-xs text-muted">
         <span
           data-testid="offline-wasm-stt-status"
-          className="inline-flex items-center gap-1.5 font-semibold text-ink"
+          className="inline-flex min-w-0 flex-wrap items-center gap-1.5 font-semibold text-ink"
         >
           <Cpu aria-hidden="true" className="size-4 text-primary" />
           <span>{wasmLabel}</span>
@@ -665,7 +731,7 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
             data-testid="offline-warm-wasm-btn"
             disabled={isWarmingWasm}
             onClick={() => void handleWarmWasmModel()}
-            className="min-h-9 rounded-control border border-border bg-white px-2.5 py-1 text-xs font-bold text-primary hover:bg-sky"
+            className="min-h-11 rounded-control border border-border bg-white px-2.5 py-1 text-xs font-bold text-primary hover:bg-sky"
           >
             {isWarmingWasm
               ? t("offlinePack.wasmStt.warming")
@@ -712,11 +778,8 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
           <Button
             data-testid="offline-pack-open-reader-btn"
             variant="primary"
-            onClick={() =>
-              void handleOpenOfflineReader().catch(() =>
-                setErrorText(t("common.states.error")),
-              )
-            }
+            disabled={props.invalidRange || busyAction !== "idle"}
+            onClick={() => void handleOpenOfflineReader()}
             className="min-h-12 w-full sm:w-auto"
           >
             {t("offlinePack.controls.openOfflineNow")}

@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ChildProfileForm } from "@/components/children/child-profile-form";
 import { Button, ButtonLink } from "@/components/common/button";
@@ -51,7 +51,16 @@ interface ChildProfileScreenProps {
   mode: "create" | "edit";
 }
 
-export function ChildProfileScreen({
+export function ChildProfileScreen(props: ChildProfileScreenProps) {
+  return (
+    <ChildProfileEditor
+      key={`${props.mode}:${props.childId ?? ""}`}
+      {...props}
+    />
+  );
+}
+
+function ChildProfileEditor({
   childId,
   fromRegistration = false,
   hasCreatedNotice = false,
@@ -70,9 +79,7 @@ export function ChildProfileScreen({
       ? {
           status: "create-ready",
         }
-      : {
-          status: "loading",
-        },
+      : { status: childId ? "loading" : "not-found" },
   );
 
   const [saveNotice, setSaveNotice] = useState<
@@ -85,9 +92,19 @@ export function ChildProfileScreen({
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
 
-  const [isDeleting, setIsDeleting] = useState(false);
+  const mounted = useRef(false);
+  const pending = useRef(false);
+  const [mutation, setMutation] = useState<"save" | "delete" | null>(null);
+  const isDeleting = mutation === "delete";
 
   const [deleteError, setDeleteError] = useState(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (mode === "create" || !childId) {
@@ -96,7 +113,7 @@ export function ChildProfileScreen({
 
     const requestedChildId = childId;
 
-    let isActive = true;
+    const controller = new AbortController();
 
     async function loadChild() {
       setLoadState({
@@ -104,9 +121,14 @@ export function ChildProfileScreen({
       });
 
       try {
-        const child = await childService.get(requestedChildId);
+        const child = await childService.get(
+          requestedChildId,
+          controller.signal,
+        );
 
-        if (!isActive) {
+        if (controller.signal.aborted) return;
+        if (child.id !== requestedChildId) {
+          setLoadState({ status: "not-found" });
           return;
         }
 
@@ -116,7 +138,7 @@ export function ChildProfileScreen({
           child,
         });
       } catch (error) {
-        if (!isActive) {
+        if (controller.signal.aborted) {
           return;
         }
 
@@ -140,43 +162,55 @@ export function ChildProfileScreen({
     void loadChild();
 
     return () => {
-      isActive = false;
+      controller.abort();
     };
   }, [childId, childService, mode, requestKey]);
 
-  async function handleSubmit(values: ChildProfileCreateDTO) {
-    setSaveNotice(null);
+  // A save and a deletion must never overlap, even before React paints the
+  // disabled controls. Keep the lock through navigation after create/delete.
+  function beginMutation(action: "save" | "delete") {
+    if (!mounted.current || pending.current) return false;
+    pending.current = true;
+    setMutation(action);
     setDeleteError(false);
+    return true;
+  }
+
+  function finishMutation() {
+    pending.current = false;
+    setMutation(null);
+  }
+
+  async function handleSubmit(values: ChildProfileCreateDTO) {
+    if (!beginMutation("save")) return;
+    setSaveNotice(null);
 
     try {
       if (mode === "create") {
-        let child = await childService.create(values);
-
+        const child = await childService.create(values);
+        if (!mounted.current) return;
+        const id = encodeURIComponent(child.id);
         if (selectedAvatarFile) {
           try {
-            child = await childService.uploadAvatar(
-              child.id,
-              selectedAvatarFile,
-            );
+            await childService.uploadAvatar(child.id, selectedAvatarFile);
           } catch {
-            router.push(
-              `/children/${encodeURIComponent(child.id)}?created=1&avatarError=1`,
-            );
+            if (mounted.current)
+              router.push(`/children/${id}?created=1&avatarError=1`);
             return;
           }
         }
-
-        if (fromRegistration) {
-          router.push(`/books?childId=${encodeURIComponent(child.id)}`);
-        } else {
-          router.push(`/children/${encodeURIComponent(child.id)}?created=1`);
-        }
-
+        if (!mounted.current) return;
+        router.push(
+          fromRegistration
+            ? `/books?childId=${id}`
+            : `/children/${id}?created=1`,
+        );
         return;
       }
 
       if (!childId) {
         setSaveNotice("error");
+        finishMutation();
         return;
       }
 
@@ -184,79 +218,76 @@ export function ChildProfileScreen({
         alias: values.alias,
         grade: values.grade,
       });
-
-      if (selectedAvatarFile) {
-        try {
-          child = await childService.uploadAvatar(childId, selectedAvatarFile);
-        } catch {
-          setLoadState({ status: "ready", child });
-          setSaveNotice("avatar-error");
-          return;
-        }
-      } else if (isAvatarRemoved && child.avatar_url) {
-        try {
-          child = await childService.removeAvatar(childId);
-        } catch {
-          setLoadState({ status: "ready", child });
-          setSaveNotice("avatar-error");
-          return;
-        }
+      if (!mounted.current) return;
+      if (child.id !== childId) {
+        setLoadState({ status: "not-found" });
+        finishMutation();
+        return;
       }
 
-      setLoadState({
-        status: "ready",
-        child,
-      });
+      try {
+        if (selectedAvatarFile) {
+          child = await childService.uploadAvatar(childId, selectedAvatarFile);
+        } else if (isAvatarRemoved && child.avatar_url) {
+          child = await childService.removeAvatar(childId);
+        }
+      } catch {
+        if (!mounted.current) return;
+        setLoadState({ status: "ready", child });
+        setSaveNotice("avatar-error");
+        finishMutation();
+        return;
+      }
+      if (!mounted.current) return;
+      if (child.id !== childId) {
+        setLoadState({ status: "not-found" });
+        finishMutation();
+        return;
+      }
+      setLoadState({ status: "ready", child });
       setSelectedAvatarFile(null);
       setIsAvatarRemoved(false);
-
       setSaveNotice("updated");
     } catch (error) {
+      if (!mounted.current) return;
       if (
         error instanceof ServiceError &&
         error.code === "RESOURCE_NOT_FOUND"
       ) {
-        setLoadState({
-          status: "not-found",
-        });
-
-        return;
+        setLoadState({ status: "not-found" });
+      } else {
+        setSaveNotice("error");
       }
-
-      setSaveNotice("error");
     }
+    finishMutation();
   }
 
   async function handleDelete() {
-    if (!childId || loadState.status !== "ready") {
+    if (
+      !childId ||
+      loadState.status !== "ready" ||
+      !isDeleteModalOpen ||
+      !beginMutation("delete")
+    ) {
       return;
     }
 
-    setIsDeleting(true);
-    setDeleteError(false);
-
     try {
       await childService.delete(childId);
-
+      if (!mounted.current) return;
       setIsDeleteModalOpen(false);
-
       router.replace("/children");
     } catch (error) {
-      setIsDeleting(false);
-
+      if (!mounted.current) return;
+      finishMutation();
       if (
         error instanceof ServiceError &&
         error.code === "RESOURCE_NOT_FOUND"
       ) {
         setIsDeleteModalOpen(false);
-
-        setLoadState({
-          status: "not-found",
-        });
-
+        setLoadState({ status: "not-found" });
         return;
       }
-
       setDeleteError(true);
     }
   }
@@ -314,7 +345,11 @@ export function ChildProfileScreen({
   if (loadState.status === "error") {
     return (
       <section className="mx-auto flex w-full max-w-[744px] flex-col gap-4">
-        <StatusMessage title={t("parent.children.loadErrorTitle")} tone="error">
+        <StatusMessage
+          titleAs="h1"
+          title={t("parent.children.loadErrorTitle")}
+          tone="error"
+        >
           {t("auth.errors.generic")}
         </StatusMessage>
 
@@ -402,6 +437,7 @@ export function ChildProfileScreen({
           ) : null}
 
           <ChildProfileForm
+            disabled={mutation !== null || isDeleteModalOpen}
             avatarUrl={mode === "edit" ? child?.avatar_url : null}
             showOptionalAvatarNote={mode === "create"}
             defaultValues={
@@ -450,6 +486,7 @@ export function ChildProfileScreen({
 
               <div className="mt-1 border-t border-border pt-4 sm:mt-0 sm:border-0 sm:pt-0">
                 <Button
+                  disabled={mutation !== null}
                   onClick={() => {
                     setDeleteError(false);
                     setIsDeleteModalOpen(true);

@@ -18,6 +18,7 @@ import { BookContentReportDialog } from "@/components/books/book-content-report-
 import { OfflinePackAndQrPanel } from "@/components/books/offline-pack-and-qr-panel";
 import { PrintableBookQr } from "@/components/books/printable-book-qr";
 import { ReadingScreen } from "@/components/reading/reading-screen";
+import { observeReadingActions } from "@/components/reading/observe-reading-actions";
 import type { OfflineSessionDescriptor } from "@/lib/offline/reading-pack-store";
 import { OfflinePackControls } from "@/components/offline/offline-pack-controls";
 import { Button, ButtonLink } from "@/components/common/button";
@@ -69,6 +70,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const targetPageId = searchParams.get("pageId");
+  const targetEndPageId = searchParams.get("endPageId");
   const confidenceParam = searchParams.get("confidence");
   const targetConfidenceValue =
     confidenceParam === null ? Number.NaN : Number(confidenceParam);
@@ -116,6 +118,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           .catch((error: unknown) => ({ ok: false as const, error }));
 
         const book = await bookPromise;
+        if (!isActive) return;
+        if (book.id !== bookId) {
+          setState({ status: "not-found" });
+          return;
+        }
 
         let pages: BookPagePreviewDTO[] = [];
         let previewUnavailable = false;
@@ -163,9 +170,15 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           } else {
             setThumbnailPage(1);
           }
-          setSelectedEndPageId(
-            pages[pages.length - 1]?.page_id ?? startPage?.page_id ?? null,
-          );
+          const endPage = targetEndPageId
+            ? pages.find(
+                (page) =>
+                  page.page_id === targetEndPageId &&
+                  startPage &&
+                  page.page_number >= startPage.page_number,
+              )
+            : pages.at(-1);
+          setSelectedEndPageId(endPage?.page_id ?? null);
         }
       } catch (error) {
         if (!isActive) {
@@ -196,6 +209,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
     childState,
     currentUserId,
     requestKey,
+    targetEndPageId,
     targetPageId,
   ]);
 
@@ -284,7 +298,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
   if (childState.status === "error") {
     return (
       <section className="mx-auto flex w-full max-w-[720px] flex-col gap-4 px-4 py-8">
-        <StatusMessage title={tc("verification.errorTitle")} tone="error">
+        <StatusMessage
+          titleAs="h1"
+          title={tc("verification.errorTitle")}
+          tone="error"
+        >
           {tc("verification.errorBody")}
         </StatusMessage>
         <Button
@@ -370,7 +388,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-6 px-4 py-4 sm:px-8 sm:py-8">
         <BookChildHeader child={null} mobileLabel={t("detail.pageTitle")} />
         <div className="mx-auto flex w-full max-w-[720px] flex-col gap-4">
-          <StatusMessage title={t("detail.loadErrorTitle")} tone="error">
+          <StatusMessage
+            titleAs="h1"
+            title={t("detail.loadErrorTitle")}
+            tone="error"
+          >
             {t("catalog.loadErrorBody")}
           </StatusMessage>
           <Button
@@ -427,6 +449,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
         )
       : [];
   const selectedRangeHasGap =
+    Boolean(selectedPage && !selectedEndPage) ||
     selectedRangePages.some(
       (candidate, index) =>
         candidate.page_number !==
@@ -449,6 +472,37 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           title: book.title.toLocaleLowerCase("vi"),
         });
 
+  const invalidOfflineRange =
+    selectedRangeHasGap || (!!targetPageId && !selectedPage);
+  const accountId = currentUserId || authRuntime.initialUserId || "";
+  const offlineKey = JSON.stringify([accountId, child.id, book.id]);
+  const offlineControls = (
+    <OfflinePackControls
+      key={offlineKey}
+      onOpenOffline={setOfflineSession}
+      bookId={book.id}
+      bookTitle={book.title}
+      estimatedPageCount={pages.length || 4}
+      parentAccountId={accountId || null}
+      childProfileId={child.id}
+      child={child}
+      invalidRange={invalidOfflineRange}
+      startPageId={selectedPage?.page_id}
+      endPageId={selectedEndPageId}
+    />
+  );
+  const manualOfflineReader =
+    pages.length > 0 ? (
+      <OfflinePackAndQrPanel
+        key={`manual:${offlineKey}`}
+        book={book}
+        child={child}
+        startPageId={selectedPage?.page_id ?? null}
+        endPageId={selectedEndPageId}
+        invalidRange={invalidOfflineRange}
+        userId={accountId}
+      />
+    ) : null;
   const printableQr = (
     <PrintableBookQr
       book={book}
@@ -463,7 +517,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
 
   if (isMobile) {
     return (
-      <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-3.5 pt-0 pb-28">
+      <section className="mx-auto flex min-h-dvh w-full max-w-[1440px] flex-col gap-4 px-3.5 pt-0 pb-[calc(var(--viread-mobile-action-height,5rem)+1.5rem)]">
         {reportTarget ? (
           <BookContentReportDialog
             bookId={book.id}
@@ -560,8 +614,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             </section>
           ) : null}
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex min-h-[84px] flex-col justify-between gap-1.5 rounded-control border border-border bg-canvas/50 p-3">
+          <div className="grid grid-cols-[minmax(0,4fr)_minmax(0,6fr)] gap-2 min-[420px]:grid-cols-2 min-[420px]:gap-3">
+            <div className="flex min-h-[84px] min-w-0 flex-col justify-between gap-1.5 rounded-control border border-border bg-canvas/50 p-2 [overflow-wrap:anywhere] min-[420px]:p-3">
               <span className="text-xs font-semibold text-ink">
                 {t("detail.startPageLabel")}
               </span>
@@ -573,7 +627,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                   : t("detail.noPageSelected")}
               </span>
             </div>
-            <div className="flex min-h-[84px] flex-col justify-between gap-1.5 rounded-control border border-border bg-white p-3">
+            <div className="flex min-h-[84px] min-w-0 flex-col justify-between gap-1.5 rounded-control border border-border bg-white p-2 [overflow-wrap:anywhere] min-[420px]:p-3">
               <label
                 className="text-xs font-semibold text-ink"
                 htmlFor="reading-end-page"
@@ -594,6 +648,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                 }}
                 value={selectedEndPageId ?? ""}
               >
+                {!selectedEndPage ? (
+                  <option disabled value="">
+                    {t("detail.noPageSelected")}
+                  </option>
+                ) : null}
                 {pages
                   .filter((candidate) =>
                     selectedPage
@@ -640,7 +699,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           ) : null}
           <div
             aria-label={t("detail.previewGridAria")}
-            className="no-scrollbar -mx-3.5 flex gap-3 overflow-x-auto px-3.5 pb-1"
+            className="grid grid-cols-2 gap-3 min-[480px]:grid-cols-3 sm:grid-cols-4"
           >
             {pages
               .slice(
@@ -682,6 +741,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           ) : null}
         </div>
 
+        {offlineControls}
+        {manualOfflineReader}
         <div className="rounded-card border border-border bg-white p-4 shadow-xs">
           {printableQr}
         </div>
@@ -735,7 +796,10 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           )}
         </div>
 
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-white/95 px-4 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm">
+        <div
+          ref={observeReadingActions}
+          className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-white/95 px-4 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm"
+        >
           <Button
             id="start-reading-button"
             className="min-h-12 w-full"
@@ -886,7 +950,10 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             {bookSummary}
           </p>
 
-          <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-white/95 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm sm:static sm:z-auto sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none">
+          <div
+            ref={observeReadingActions}
+            className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-white/95 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-4px_16px_rgba(35,62,64,0.08)] backdrop-blur-sm sm:static sm:z-auto sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none"
+          >
             <Button
               id="start-reading-button"
               className="min-h-12 w-full sm:min-h-16 sm:w-[360px]"
@@ -912,15 +979,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             </Button>
           </div>
 
-          <OfflinePackControls
-            onOpenOffline={setOfflineSession}
-            bookId={book.id}
-            bookTitle={book.title}
-            estimatedPageCount={pages.length || 4}
-            parentAccountId={currentUserId || null}
-            childProfileId={child.id}
-            child={child}
-          />
+          {offlineControls}
 
           {targetPageId && !selectedPage ? (
             <StatusMessage
@@ -981,6 +1040,11 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                 }}
                 value={selectedEndPageId ?? ""}
               >
+                {!selectedEndPage ? (
+                  <option disabled value="">
+                    {t("detail.noPageSelected")}
+                  </option>
+                ) : null}
                 {pages
                   .filter((candidate) =>
                     selectedPage
@@ -1008,14 +1072,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             ) : null}
           </div>
 
-          {pages.length > 0 && child ? (
-            <OfflinePackAndQrPanel
-              book={book}
-              child={child}
-              startPageId={selectedPage?.page_id ?? null}
-              userId={currentUserId}
-            />
-          ) : null}
+          {manualOfflineReader}
 
           <div className="order-3">
             {previewUnavailable ? (
@@ -1049,7 +1106,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
                 <>
                   <div
                     aria-label={t("detail.previewGridAria")}
-                    className="flex gap-4 overflow-x-auto pb-1"
+                    className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-4 pb-1"
                   >
                     {pages
                       .slice(

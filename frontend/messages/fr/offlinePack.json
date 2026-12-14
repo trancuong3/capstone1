@@ -1,0 +1,43 @@
+{
+  "controls": {
+    "downloadSingle": "Télécharger pour lire hors ligne",
+    "downloadingSingle": "Téléchargement en cours…",
+    "downloadedBadge": "Disponible hors ligne",
+    "redownloadSingle": "Actualiser le pack hors ligne",
+    "deletePack": "Supprimer le pack hors ligne",
+    "deletingPack": "Suppression en cours…",
+    "openOfflineNow": "Lire hors ligne",
+    "weeklyPlanTitle": "Pack de lecture de la semaine",
+    "weeklyPlanSubtitle": "Téléchargez jusqu’à 3 livres du programme de la semaine pour que votre enfant puisse lire sans connexion.",
+    "downloadWeeklyPack": "Télécharger le pack de la semaine",
+    "downloadingWeeklyPack": "Téléchargement du pack de la semaine ({done}/{total})…",
+    "weeklyPackReadyCount": "Livres disponibles hors ligne cette semaine · {count}/{total}",
+    "noWeeklyBooksHint": "Sélectionnez jusqu’à 3 livres du programme de lecture pour le pack de la semaine.",
+    "sizeEstimate": "Environ {sizeMb} Mo",
+    "storedSize": "{sizeMb} Mo enregistrés · {pages} pages",
+    "privateIsolationNote": "Les livres sont enregistrés séparément pour chaque compte parent et profil enfant, puis supprimés à la déconnexion.",
+    "childRequiredHint": "Choisissez le profil d’un enfant pour télécharger un pack hors ligne.",
+    "downloadError": "Échec du téléchargement du pack. Vérifiez votre connexion et réessayez."
+  },
+  "wasmStt": {
+    "ready": "Reconnaissance vocale hors ligne (WASM) prête",
+    "cachedPartial": "Reconnaissance vocale · {done}/{total} fichiers enregistrés",
+    "notDownloaded": "Le modèle vocal hors ligne n’est pas encore téléchargé.",
+    "warming": "Préparation de la reconnaissance vocale hors ligne…",
+    "warmButton": "Précharger le modèle vocal",
+    "unsupported": "Sur cet appareil, les exercices d’écoute et de phonétique sont disponibles hors ligne."
+  },
+  "outbox": {
+    "syncing": "Synchronisation en cours ({count})",
+    "synced": "Tout est synchronisé",
+    "pendingOffline": "En attente de connexion ({count})",
+    "syncError": "Nouvel essai prévu ({count})",
+    "syncNowButton": "Synchroniser"
+  },
+  "reader": {
+    "offlineBannerTitle": "Lecture hors ligne",
+    "offlineBannerBody": "Le pack téléchargé pour {alias} est ouvert. La progression sera synchronisée automatiquement dès que la connexion sera rétablie.",
+    "offlineAudioUnavailable": "L’exemple audio de cette page n’est pas disponible hors ligne. Votre enfant peut lire à voix haute et toucher les mots pour travailler les sons.",
+    "offlineAttemptSaved": "La progression a été enregistrée hors ligne. Elle sera synchronisée automatiquement au retour de la connexion."
+  }
+}

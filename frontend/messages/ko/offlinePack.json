@@ -1,0 +1,43 @@
+{
+  "controls": {
+    "downloadSingle": "오프라인 읽기용 다운로드",
+    "downloadingSingle": "오프라인 팩 다운로드 중…",
+    "downloadedBadge": "오프라인에서 이용 가능",
+    "redownloadSingle": "오프라인 팩 업데이트",
+    "deletePack": "오프라인 팩 삭제",
+    "deletingPack": "삭제 중…",
+    "openOfflineNow": "지금 오프라인으로 읽기",
+    "weeklyPlanTitle": "이번 주 오프라인 독서 팩",
+    "weeklyPlanSubtitle": "이번 주 독서 계획에서 책을 최대 3권까지 미리 다운로드하면 인터넷 없이도 읽을 수 있어요.",
+    "downloadWeeklyPack": "이번 주 팩 다운로드",
+    "downloadingWeeklyPack": "이번 주 팩 다운로드 중({done}/{total})…",
+    "weeklyPackReadyCount": "이번 주 책 {total}권 중 {count}권을 오프라인에서 읽을 수 있어요.",
+    "noWeeklyBooksHint": "독서 계획에서 이번 주 팩에 담을 책을 최대 3권까지 선택하세요.",
+    "sizeEstimate": "약 {sizeMb}MB",
+    "storedSize": "{sizeMb}MB 저장됨 · {pages}쪽",
+    "privateIsolationNote": "보호자 계정과 아이 프로필별로 따로 저장되며 로그아웃하면 자동으로 삭제돼요.",
+    "childRequiredHint": "오프라인 팩을 다운로드하려면 아이 프로필을 선택하세요.",
+    "downloadError": "오프라인 팩을 다운로드하지 못했어요. 연결을 확인하고 다시 시도하세요."
+  },
+  "wasmStt": {
+    "ready": "오프라인 음성 인식(WASM) 준비 완료",
+    "cachedPartial": "오프라인 음성 인식 파일 {total}개 중 {done}개 저장됨",
+    "notDownloaded": "오프라인 음성 인식 모델을 아직 다운로드하지 않았어요.",
+    "warming": "오프라인 음성 인식 준비 중…",
+    "warmButton": "음성 인식 모델 미리 받기",
+    "unsupported": "이 기기에서는 오프라인으로 듣기와 글자 소리 연습을 할 수 있어요."
+  },
+  "outbox": {
+    "syncing": "동기화 중({count}건)",
+    "synced": "모두 동기화됨",
+    "pendingOffline": "연결 대기 중({count}건)",
+    "syncError": "동기화 재시도 예정({count}건)",
+    "syncNowButton": "지금 동기화"
+  },
+  "reader": {
+    "offlineBannerTitle": "오프라인 독서 모드",
+    "offlineBannerBody": "{alias} 프로필에 다운로드한 팩을 열었어요. 인터넷에 다시 연결되면 독서 진도가 자동으로 동기화돼요.",
+    "offlineAudioUnavailable": "이 페이지의 예시 음성은 저장되지 않았어요. 소리 내어 읽거나 단어를 눌러 글자 소리를 연습할 수 있어요.",
+    "offlineAttemptSaved": "독서 진도를 기기에 저장했어요. 인터넷에 다시 연결되면 자동으로 동기화돼요."
+  }
+}

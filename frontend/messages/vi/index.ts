@@ -10,6 +10,7 @@ import games from "./games.json";
 import navigation from "./navigation.json";
 import notifications from "./notifications.json";
 import ocr from "./ocr.json";
+import offlinePack from "./offlinePack.json";
 import parent from "./parent.json";
 import reading from "./reading.json";
 import reports from "./reports.json";
@@ -17,7 +18,6 @@ import settings from "./settings.json";
 import speech from "./speech.json";
 import validation from "./validation.json";
 import { fiveMinTrainVi } from "@/messages/features/five_min_train";
-import { offlinePackVi } from "@/messages/features/offline_pack";
 import { coReadingVi } from "../features/co_reading_messages";
 import { microStoryVi } from "../features/micro_story_messages";
 import { phonemeGardenVi } from "../features/phoneme_garden_messages";
@@ -35,6 +35,7 @@ export const viMessages: MessagesDictionary = {
   child,
   books,
   ocr,
+  offlinePack,
   reading,
   speech,
   difficultWords,
@@ -50,7 +51,6 @@ export const viMessages: MessagesDictionary = {
   wordGlossary: wordGlossaryVi,
   fiveMinTrain: fiveMinTrainVi,
   microStory: microStoryVi,
-  offlinePack: offlinePackVi,
   prosodyCoach: prosodyCoachVi,
   regionalDialect: regionalDialectVi,
   coReading: coReadingVi,

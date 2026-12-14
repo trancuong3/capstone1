@@ -12,6 +12,7 @@
     "myBooksLink": "Sách của tôi",
     "searchAria": "Tìm theo tên sách hoặc tác giả",
     "searchLabel": "Tìm cuốn sách bé thích…",
+    "mobileSearchPlaceholder": "Tìm tên sách, tác giả",
     "searchInputPlaceholder": "Tìm theo tên sách hoặc tác giả",
     "gradeFilterLegend": "Lọc sách theo lớp",
     "gradeAllOption": "Tất cả",
@@ -590,7 +591,7 @@
     "disableError": "Không thể ngừng đóng góp mẫu lúc này."
   },
   "offlinePack": {
-    "heading": "Đọc ngoại tuyến",
+    "heading": "Tự đọc và chạm từng từ khi ngoại tuyến",
     "description": "Lưu cuốn sách trên thiết bị này để đọc khi mất mạng.",
     "readyBadge": "Đã lưu ({count} trang)",
     "downloadButton": "Tải gói đọc ngoại tuyến",

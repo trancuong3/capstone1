@@ -1,0 +1,43 @@
+{
+  "controls": {
+    "downloadSingle": "下載以供離線閱讀",
+    "downloadingSingle": "正在下載離線閱讀包…",
+    "downloadedBadge": "可離線閱讀",
+    "redownloadSingle": "更新離線閱讀包",
+    "deletePack": "刪除離線閱讀包",
+    "deletingPack": "正在刪除…",
+    "openOfflineNow": "立即離線閱讀",
+    "weeklyPlanTitle": "本週離線閱讀包",
+    "weeklyPlanSubtitle": "從本週閱讀計畫中預先下載最多 3 本書，孩子沒有網路也能閱讀。",
+    "downloadWeeklyPack": "下載本週閱讀包",
+    "downloadingWeeklyPack": "正在下載本週閱讀包（{done}/{total}）…",
+    "weeklyPackReadyCount": "本週已有 {count}/{total} 本書可離線閱讀",
+    "noWeeklyBooksHint": "請從閱讀計畫中選擇最多 3 本書，加入本週閱讀包。",
+    "sizeEstimate": "約 {sizeMb} MB",
+    "storedSize": "已儲存 {sizeMb} MB · {pages} 頁",
+    "privateIsolationNote": "依家長帳號和孩子的個人檔案分開儲存，登出時會自動刪除。",
+    "childRequiredHint": "請選擇孩子的個人檔案以下載離線閱讀包。",
+    "downloadError": "無法下載離線閱讀包。請檢查網路連線後再試一次。"
+  },
+  "wasmStt": {
+    "ready": "離線語音辨識（WASM）已就緒",
+    "cachedPartial": "離線語音模型已儲存 {done}/{total} 個檔案",
+    "notDownloaded": "尚未下載離線語音辨識模型",
+    "warming": "正在準備離線語音辨識…",
+    "warmButton": "預先下載語音辨識模型",
+    "unsupported": "此裝置支援離線聽讀與拼讀練習"
+  },
+  "outbox": {
+    "syncing": "正在同步（{count}）",
+    "synced": "已全部同步",
+    "pendingOffline": "等待連線後同步（{count}）",
+    "syncError": "稍後將再次嘗試同步（{count}）",
+    "syncNowButton": "立即同步"
+  },
+  "reader": {
+    "offlineBannerTitle": "離線閱讀模式",
+    "offlineBannerBody": "已開啟為 {alias} 下載的閱讀包。網路恢復後，閱讀進度會自動同步。",
+    "offlineAudioUnavailable": "這一頁未儲存示範朗讀音檔。孩子仍可大聲朗讀，也可以輕觸單字練習拼讀。",
+    "offlineAttemptSaved": "已離線儲存閱讀進度，網路恢復後會自動同步。"
+  }
+}

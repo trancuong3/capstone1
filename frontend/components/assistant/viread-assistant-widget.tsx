@@ -433,14 +433,14 @@ function subscribePrefsStore(onStoreChange: () => void): () => void {
 }
 
 const BOTTOM_POSITION =
-  "bottom-[calc(var(--viread-mobile-nav-height,env(safe-area-inset-bottom))+1rem)]";
+  "bottom-[calc(var(--viread-bottom-offset,env(safe-area-inset-bottom))+1rem)]";
 
 function resolvePanelPositionClass(isReadingRoute: boolean): string {
   return isReadingRoute
     ? "top-[7.25rem] end-2 sm:end-4"
     : cn(
         BOTTOM_POSITION,
-        "end-3 sm:end-4 max-h-[calc(100dvh-var(--viread-mobile-nav-height,env(safe-area-inset-bottom))-2rem)]",
+        "end-3 sm:end-4 max-h-[calc(100dvh-var(--viread-bottom-offset,env(safe-area-inset-bottom))-2rem)]",
       );
 }
 
@@ -962,7 +962,7 @@ export function ViReadAssistantWidget() {
     return (
       <div
         className={cn(
-          "assistant-launcher fixed z-[45]",
+          "assistant-launcher assistant-restore-tab fixed z-[45]",
           hiddenTabPositionClass,
         )}
         data-testid="viread-assistant-hidden-tab"

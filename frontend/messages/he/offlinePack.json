@@ -1,0 +1,43 @@
+{
+  "controls": {
+    "downloadSingle": "הורדה לקריאה ללא חיבור",
+    "downloadingSingle": "חבילת הקריאה בהורדה…",
+    "downloadedBadge": "זמין ללא חיבור",
+    "redownloadSingle": "עדכון חבילת הקריאה",
+    "deletePack": "מחיקת חבילת הקריאה",
+    "deletingPack": "המחיקה מתבצעת…",
+    "openOfflineNow": "קריאה כעת ללא חיבור",
+    "weeklyPlanTitle": "חבילת הקריאה השבועית ללא חיבור",
+    "weeklyPlanSubtitle": "אפשר להוריד מראש עד 3 ספרים מתוכנית הקריאה השבועית כדי לקרוא גם בלי חיבור לאינטרנט.",
+    "downloadWeeklyPack": "הורדת החבילה השבועית",
+    "downloadingWeeklyPack": "החבילה השבועית בהורדה ({done}/{total})…",
+    "weeklyPackReadyCount": "ספרים זמינים השבוע ללא חיבור ({count}/{total})",
+    "noWeeklyBooksHint": "יש לבחור עד 3 ספרים מתוכנית הקריאה לחבילה השבועית.",
+    "sizeEstimate": "כ־{sizeMb} מ״ב",
+    "storedSize": "נשמרו {sizeMb} מ״ב · {pages} עמודים",
+    "privateIsolationNote": "הספרים נשמרים בנפרד לכל חשבון הורה ופרופיל ילד ונמחקים אוטומטית ביציאה מהחשבון.",
+    "childRequiredHint": "יש לבחור פרופיל ילד כדי להוריד חבילת קריאה ללא חיבור.",
+    "downloadError": "לא ניתן להוריד את חבילת הקריאה. יש לבדוק את החיבור ולנסות שוב."
+  },
+  "wasmStt": {
+    "ready": "זיהוי הדיבור ללא חיבור (WASM) מוכן",
+    "cachedPartial": "קובצי מודל הדיבור שנשמרו במכשיר ({done}/{total})",
+    "notDownloaded": "מודל זיהוי הדיבור ללא חיבור עדיין לא הורד",
+    "warming": "זיהוי הדיבור ללא חיבור בהכנה…",
+    "warmButton": "הורדה מראש של מודל הדיבור",
+    "unsupported": "במכשיר זה אפשר להאזין ולתרגל צלילי אותיות ללא חיבור"
+  },
+  "outbox": {
+    "syncing": "הסנכרון מתבצע ({count})",
+    "synced": "הכול סונכרן",
+    "pendingOffline": "בהמתנה לחיבור לצורך סנכרון ({count})",
+    "syncError": "הסנכרון ינסה שוב מאוחר יותר ({count})",
+    "syncNowButton": "סנכרון כעת"
+  },
+  "reader": {
+    "offlineBannerTitle": "מצב קריאה ללא חיבור",
+    "offlineBannerBody": "נפתחה החבילה שהורדה לפרופיל {alias}. ההתקדמות בקריאה תסונכרן אוטומטית כשהחיבור יחזור.",
+    "offlineAudioUnavailable": "ההקראה לדוגמה בעמוד זה לא נשמרה במכשיר. אפשר לקרוא בקול ולהקיש על מילים כדי לתרגל את צלילי האותיות.",
+    "offlineAttemptSaved": "ההתקדמות בקריאה נשמרה במכשיר ותסונכרן אוטומטית כשהחיבור יחזור."
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "controls": {
+    "downloadSingle": "Descargar para leer sin conexión",
+    "downloadingSingle": "Descargando el paquete…",
+    "downloadedBadge": "Disponible sin conexión",
+    "redownloadSingle": "Actualizar paquete sin conexión",
+    "deletePack": "Eliminar paquete sin conexión",
+    "deletingPack": "Eliminando…",
+    "openOfflineNow": "Leer sin conexión",
+    "weeklyPlanTitle": "Paquete de lectura de esta semana",
+    "weeklyPlanSubtitle": "Descarga hasta 3 libros del plan semanal para que tu hijo pueda leer sin conexión.",
+    "downloadWeeklyPack": "Descargar paquete semanal",
+    "downloadingWeeklyPack": "Descargando el paquete semanal ({done}/{total})…",
+    "weeklyPackReadyCount": "Libros de la semana disponibles sin conexión · {count}/{total}",
+    "noWeeklyBooksHint": "Selecciona hasta 3 libros del plan de lectura para el paquete semanal.",
+    "sizeEstimate": "Aprox. {sizeMb} MB",
+    "storedSize": "{sizeMb} MB guardados · {pages} páginas",
+    "privateIsolationNote": "Los libros se guardan por separado para cada cuenta familiar y perfil infantil. Se eliminan automáticamente al cerrar sesión.",
+    "childRequiredHint": "Elige un perfil infantil para descargar un paquete sin conexión.",
+    "downloadError": "No se pudo descargar el paquete. Comprueba tu conexión e inténtalo de nuevo."
+  },
+  "wasmStt": {
+    "ready": "Reconocimiento de voz sin conexión (WASM) listo",
+    "cachedPartial": "Modelo de voz sin conexión · {done}/{total} archivos guardados",
+    "notDownloaded": "El modelo de voz sin conexión aún no se ha descargado.",
+    "warming": "Preparando el reconocimiento de voz sin conexión…",
+    "warmButton": "Precargar modelo de voz",
+    "unsupported": "Este dispositivo permite escuchar y practicar los sonidos sin conexión."
+  },
+  "outbox": {
+    "syncing": "Sincronizando ({count})",
+    "synced": "Todo sincronizado",
+    "pendingOffline": "En espera de conexión ({count})",
+    "syncError": "Se volverá a intentar la sincronización ({count})",
+    "syncNowButton": "Sincronizar ahora"
+  },
+  "reader": {
+    "offlineBannerTitle": "Lectura sin conexión",
+    "offlineBannerBody": "Se ha abierto el paquete descargado para {alias}. El progreso se sincronizará automáticamente cuando vuelva la conexión.",
+    "offlineAudioUnavailable": "El audio de ejemplo de esta página no está disponible sin conexión. Tu hijo puede leer en voz alta y tocar las palabras para practicar los sonidos.",
+    "offlineAttemptSaved": "Se ha guardado el progreso sin conexión. Se sincronizará automáticamente cuando vuelva la conexión."
+  }
+}

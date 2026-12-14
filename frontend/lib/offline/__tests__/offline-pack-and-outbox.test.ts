@@ -19,7 +19,10 @@ import {
   writeUserCache,
 } from "@/lib/cache/user-query-cache";
 import { wipeOfflineAccountData } from "@/lib/offline/offline-hygiene";
-import { resolveOfflineReadingSessionFallback } from "@/lib/offline/offline-reading-bridge";
+import {
+  buildOfflineNavigatedProgress,
+  resolveOfflineReadingSessionFallback,
+} from "@/lib/offline/offline-reading-bridge";
 import {
   drainOfflineSessionOutbox,
   enqueueOfflineSessionEvent,
@@ -721,6 +724,118 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     // Direct wipe helper verification
     const directRes = await wipeOfflineAccountData({ reason: "logout" });
     expect(directRes.reason).toBe("logout");
+  });
+
+  it("keeps the chosen page range when starting offline and navigating", async () => {
+    const user = userEvent.setup();
+    const source = makeManifest({});
+    const pages = [1, 2, 3, 4].map((number) => ({
+      ...source.pages[0],
+      page_id: `44444444-4444-4444-8444-44444444444${number}`,
+      page_number: number,
+      page_revision_id: `55555555-5555-4555-8555-55555555555${number}`,
+    }));
+    const manifest = { ...source, pages };
+    await saveOfflineBookPack({
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+      manifest,
+    });
+    setNavigatorOnline(false);
+    const openOffline = vi.fn();
+    render(
+      React.createElement(I18nProvider, {
+        initialLocale: "vi",
+        initialMessages: viMessages,
+        children: React.createElement(OfflinePackControls, {
+          parentAccountId: PARENT_A,
+          childProfileId: CHILD_A1,
+          bookId: source.book_id,
+          onOpenOffline: openOffline,
+          startPageId: pages[1].page_id,
+          endPageId: pages[2].page_id,
+        }),
+      }),
+    );
+    await user.click(await screen.findByTestId("offline-pack-open-reader-btn"));
+    await waitFor(() => expect(openOffline).toHaveBeenCalledOnce());
+    const descriptor = openOffline.mock.calls[0][0];
+    expect(descriptor).toMatchObject({
+      startPageId: pages[1].page_id,
+      endPageId: pages[2].page_id,
+    });
+    const session = await resolveOfflineReadingSessionFallback({
+      sessionId: descriptor.sessionId,
+      parentAccountId: PARENT_A,
+      childProfileId: CHILD_A1,
+    });
+    expect(session?.currentPage.page_number).toBe(2);
+    expect(session?.pageProgress).toMatchObject({
+      start_page_number: 2,
+      end_page_number: 3,
+      current_index: 0,
+      total_pages: 2,
+    });
+    expect(session?.completion.selected_range_pages).toBe(2);
+    expect(
+      buildOfflineNavigatedProgress(
+        session!.pageProgress,
+        session!.context.loadedPack,
+        pages[2].page_id,
+      )?.nextProgress.current_index,
+    ).toBe(1);
+    expect(
+      buildOfflineNavigatedProgress(
+        session!.pageProgress,
+        session!.context.loadedPack,
+        pages[3].page_id,
+      ),
+    ).toBeNull();
+    expect(
+      (await getOfflineBookPack(PARENT_A, CHILD_A1, source.book_id))?.pages,
+    ).toHaveLength(4);
+    await saveOfflineSessionDescriptor({
+      ...descriptor,
+      startPageId: "missing-page",
+    });
+    expect(
+      await resolveOfflineReadingSessionFallback({
+        sessionId: descriptor.sessionId,
+        parentAccountId: PARENT_A,
+        childProfileId: CHILD_A1,
+      }),
+    ).toBeNull();
+  });
+
+  it("shows a recoverable download error on a compact library card", async () => {
+    const user = userEvent.setup();
+    const fetchManifest = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValue(makeManifest({ bookId: "card" }));
+    render(
+      React.createElement(I18nProvider, {
+        initialLocale: "vi",
+        initialMessages: viMessages,
+        children: React.createElement(OfflinePackControls, {
+          bookId: "card",
+          parentAccountId: PARENT_A,
+          childProfileId: CHILD_A1,
+          compact: true,
+          fetchManifest,
+          fetchBinary: async () => null,
+        }),
+      }),
+    );
+    const download = await screen.findByTestId("offline-pack-download-btn");
+    await user.click(download);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Chưa tải được gói đọc ngoại tuyến",
+    );
+    expect(download).toBeEnabled();
+    await user.click(download);
+    expect(await screen.findByTestId("offline-pack-delete-btn")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("renders OfflinePackControls (single & weekly-plan), sync pill, delete button, and CSP-safe sw.js", async () => {

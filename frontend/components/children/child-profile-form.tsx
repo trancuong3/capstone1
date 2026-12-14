@@ -10,13 +10,17 @@ import { Button } from "@/components/common/button";
 import { ProfileAvatarUpload } from "@/components/common/profile-avatar-upload";
 import { SelectField } from "@/components/common/select-field";
 import { TextField } from "@/components/common/text-field";
-import { useHydrated } from "@/hooks/use-hydrated";
+import {
+  useLocalizedFormErrors,
+  useSingleSubmit,
+} from "@/hooks/use-form-helpers";
 import { useI18n } from "@/hooks/use-i18n";
 import type { ChildProfileCreateDTO } from "@/types/child";
 
 interface ChildProfileFormProps {
   defaultValues?: Pick<ChildProfileCreateDTO, "alias" | "grade">;
   mode: "create" | "edit";
+  disabled?: boolean;
   onSubmit: (values: ChildProfileCreateDTO) => Promise<void>;
   submitLabel?: string;
   showOptionalAvatarNote?: boolean;
@@ -30,6 +34,7 @@ interface ChildProfileFormProps {
 export function ChildProfileForm({
   defaultValues,
   mode,
+  disabled = false,
   onSubmit,
   submitLabel,
   showOptionalAvatarNote = false,
@@ -39,8 +44,7 @@ export function ChildProfileForm({
   onAvatarFileChange,
   onAvatarRemove,
 }: ChildProfileFormProps) {
-  const { t } = useI18n();
-  const isHydrated = useHydrated();
+  const { t, locale } = useI18n();
 
   const childProfileSchema = useMemo(
     () =>
@@ -62,6 +66,7 @@ export function ChildProfileForm({
     formState: { errors, isSubmitting },
     handleSubmit,
     register,
+    trigger,
   } = useForm<ChildProfileFormValues>({
     defaultValues: {
       alias: defaultValues?.alias ?? "",
@@ -71,29 +76,29 @@ export function ChildProfileForm({
   });
   const aliasPreview = useWatch({ control, name: "alias" });
 
-  const submitForm = handleSubmit(async (values) => {
-    if (isSubmitting) {
-      return;
-    }
-
-    const parsed = childProfileSchema.parse(values);
-    await onSubmit({ alias: parsed.alias, grade: parsed.grade });
-  });
+  useLocalizedFormErrors(locale, errors, trigger);
+  const busy = disabled || isSubmitting;
+  const submitForm = useSingleSubmit(
+    handleSubmit(({ alias, grade }) => onSubmit({ alias, grade })),
+    busy,
+  );
 
   return (
     <form
       className="flex w-full flex-col gap-4"
       noValidate
-      onSubmit={submitForm}
+      onSubmit={submitForm.onSubmit}
     >
       <TextField
         autoComplete="off"
+        disabled={busy}
         error={errors.alias?.message}
         label={t("parent.children.aliasLabel")}
         placeholder={t("parent.children.aliasPlaceholder")}
         {...register("alias")}
       />
       <SelectField
+        disabled={busy}
         error={errors.grade?.message}
         label={t("parent.children.gradeFieldLabel")}
         {...register("grade")}
@@ -105,6 +110,7 @@ export function ChildProfileForm({
         ))}
       </SelectField>
       <ProfileAvatarUpload
+        disabled={busy}
         displayName={aliasPreview}
         imageUrl={avatarUrl}
         isRemoved={isAvatarRemoved}
@@ -113,7 +119,11 @@ export function ChildProfileForm({
         showOptionalNote={showOptionalAvatarNote}
         selectedFile={selectedAvatarFile}
       />
-      <Button disabled={!isHydrated} isLoading={isSubmitting} type="submit">
+      <Button
+        disabled={submitForm.disabled}
+        isLoading={isSubmitting}
+        type="submit"
+      >
         {isSubmitting
           ? t("common.actions.saving")
           : (submitLabel ??

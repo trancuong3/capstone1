@@ -14,6 +14,10 @@ import { z, type ZodType } from "zod";
 
 import { requestApi } from "@/lib/api/api-client";
 import { getBrowserAccessToken } from "@/lib/api/browser-auth";
+import {
+  selectOfflinePages,
+  type OfflinePageRange,
+} from "@/lib/offline/selected-pages";
 import { getApiBaseUrl } from "@/lib/supabase/config";
 import type { BookDetailDTO, BookVisibilityScope } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
@@ -684,10 +688,23 @@ export async function getOfflinePageMediaBlob(
   });
 }
 
+export async function hasOfflineBookRange(
+  parentAccountId: string,
+  childProfileId: string,
+  bookId: string,
+  range: OfflinePageRange,
+): Promise<boolean> {
+  const record = await readPackRecord(parentAccountId, childProfileId, bookId);
+  return (
+    !!record && selectOfflinePages(record.manifest.pages, range).length > 0
+  );
+}
+
 export async function getOfflineBookPack(
   parentAccountId: string,
   childProfileId: string,
   bookId: string,
+  range: OfflinePageRange = {},
 ): Promise<LoadedOfflineBookPack | null> {
   const record = await readPackRecord(parentAccountId, childProfileId, bookId);
   if (!record) return null;
@@ -707,7 +724,9 @@ export async function getOfflineBookPack(
   const phonicsKeytermsByPageId: Record<string, readonly string[]> = {};
   const pages: ReadingPageDTO[] = [];
 
-  for (const page of manifest.pages) {
+  const selected = selectOfflinePages(manifest.pages, range);
+  if (!selected.length) return null;
+  for (const page of selected) {
     phonicsKeytermsByPageId[page.page_id] = page.phonics_keyterms;
     const words: ReadingPageWordDTO[] = page.words.map((w) => ({
       word_id: w.word_id,

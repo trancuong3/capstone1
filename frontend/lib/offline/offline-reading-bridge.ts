@@ -91,7 +91,12 @@ export async function resolveOfflineReadingSessionFallback(options: {
     return null;
   }
 
-  const loadedPack = await getOfflineBookPack(parentId, childId, targetBookId);
+  const loadedPack = await getOfflineBookPack(
+    parentId,
+    childId,
+    targetBookId,
+    descriptor ?? undefined,
+  );
   if (!loadedPack || loadedPack.pages.length === 0) {
     return null;
   }

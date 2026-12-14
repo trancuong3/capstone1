@@ -870,14 +870,32 @@ html {
   min-width: 320px;
   background: var(--ra-color-canvas);
   /* Leave room for wrapped navigation labels, the device inset and the assistant. */
+  --viread-bottom-offset: max(
+    env(safe-area-inset-bottom, 0px),
+    var(--viread-mobile-nav-height, 0px),
+    var(--viread-mobile-action-height, 0px)
+  );
   --mobile-content-clearance: max(
     6rem,
-    calc(var(--viread-mobile-nav-height, 0px) + 4.5rem)
+    calc(var(--viread-bottom-offset) + 4.5rem)
   );
 }
 
+/* Give the compact assistant its own space beside the reading actions. */
+body:has(.assistant-launcher) [data-fixed-reading-actions] {
+  padding-inline-end: 5.75rem;
+}
+body:has(.assistant-restore-tab) [data-fixed-reading-actions] {
+  padding-inline-end: 2rem;
+}
+body:has([data-fixed-reading-actions]) .assistant-launcher {
+  bottom: var(--viread-reading-action-center);
+  translate: 0 50%;
+}
+
 @media (max-width: 79.999rem) {
-  html:has(.parent-shell) {
+  html:has(.parent-shell),
+  html:has([data-fixed-reading-actions]) {
     scroll-padding-block: 5rem var(--mobile-content-clearance);
   }
 }

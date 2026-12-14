@@ -10,6 +10,7 @@ import games from "./games.json";
 import navigation from "./navigation.json";
 import notifications from "./notifications.json";
 import ocr from "./ocr.json";
+import offlinePack from "./offlinePack.json";
 import parent from "./parent.json";
 import reading from "./reading.json";
 import reports from "./reports.json";
@@ -26,6 +27,7 @@ const messages: MessagesDictionary = {
   child,
   books,
   ocr,
+  offlinePack,
   reading,
   speech,
   difficultWords,

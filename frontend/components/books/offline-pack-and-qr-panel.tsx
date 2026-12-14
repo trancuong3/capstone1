@@ -9,12 +9,12 @@ import {
   Trash2,
   Volume2,
   WifiOff,
-  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AiProgressBar } from "@/components/common/ai-progress-bar";
 import { Button } from "@/components/common/button";
+import { Modal } from "@/components/common/modal";
 import { StatusMessage } from "@/components/common/status-message";
 import { VoiceEngineBadge } from "@/components/reading/voice-engine-badge";
 import { useAiProgress } from "@/hooks/use-ai-progress";
@@ -31,6 +31,7 @@ import {
   type OfflineSyncPageEntry,
   type StoredOfflineReadingPack,
 } from "@/lib/offline/offline-reading-pack";
+import { selectOfflinePages } from "@/lib/offline/selected-pages";
 import type { BookDetailDTO } from "@/types/book";
 import type { ChildProfileDTO } from "@/types/child";
 
@@ -39,6 +40,8 @@ interface OfflinePackAndQrPanelProps {
   readonly book: BookDetailDTO;
   readonly child: ChildProfileDTO;
   readonly startPageId: string | null;
+  readonly endPageId?: string | null;
+  readonly invalidRange?: boolean;
 }
 
 export function OfflinePackAndQrPanel({
@@ -46,6 +49,8 @@ export function OfflinePackAndQrPanel({
   book,
   child,
   startPageId,
+  endPageId,
+  invalidRange = false,
 }: OfflinePackAndQrPanelProps) {
   const t = useTranslations("books");
   const tCommon = useTranslations("common");
@@ -177,24 +182,32 @@ export function OfflinePackAndQrPanel({
     }
   }, [formatNumber, refreshLocalState, syncing, t, userId]);
 
+  const selectedPages = useMemo(
+    () =>
+      invalidRange
+        ? []
+        : selectOfflinePages(storedPack?.pack.pages ?? [], {
+            startPageId,
+            endPageId,
+          }),
+    [storedPack, invalidRange, startPageId, endPageId],
+  );
+
   const openOfflineReader = useCallback(() => {
-    if (!storedPack || storedPack.pack.pages.length === 0) return;
-    const targetIdx = startPageId
-      ? storedPack.pack.pages.findIndex((p) => p.page_id === startPageId)
-      : 0;
-    setReaderPageIndex(targetIdx >= 0 ? targetIdx : 0);
+    if (!selectedPages.length) return;
+    setReaderPageIndex(0);
     setPracticedByPage({});
     saveGuard.current = false;
     setSaveFailed(false);
     readerStartedAtRef.current = new Date().toISOString();
     setOfflineReaderOpen(true);
-  }, [startPageId, storedPack]);
+  }, [selectedPages]);
 
   const handleFinishOfflineSession = useCallback(async () => {
     if (!storedPack || !userId.trim() || saveGuard.current) return;
     // A tap records manual page progress. It provides no speech evidence.
     const pages: OfflineSyncPageEntry[] = [];
-    for (const page of storedPack.pack.pages) {
+    for (const page of selectedPages) {
       const marked = practicedByPage[page.page_revision_id];
       if (!marked) continue;
       const timestamps = page.words
@@ -262,19 +275,14 @@ export function OfflinePackAndQrPanel({
     formatNumber,
     practicedByPage,
     refreshLocalState,
+    selectedPages,
     storedPack,
     stopSpeech,
     t,
     userId,
   ]);
 
-  const activeOfflinePage =
-    storedPack?.pack.pages[
-      Math.min(
-        Math.max(0, readerPageIndex),
-        Math.max(0, (storedPack?.pack.pages.length ?? 1) - 1),
-      )
-    ] ?? null;
+  const activeOfflinePage = selectedPages[readerPageIndex] ?? null;
 
   return (
     <section
@@ -283,7 +291,7 @@ export function OfflinePackAndQrPanel({
       data-testid="offline-pack-and-qr-panel"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-[1_1_14rem]">
           <div className="flex flex-wrap items-center gap-2">
             <WifiOff aria-hidden="true" className="size-4 text-primary" />
             <h2 className="text-sm font-extrabold text-ink sm:text-base">
@@ -299,7 +307,7 @@ export function OfflinePackAndQrPanel({
             ) : null}
           </div>
           <p className="mt-1 text-xs leading-relaxed text-muted sm:text-sm">
-            {t("offlinePack.description")}
+            {t("offlinePack.tapWordsHint")}
           </p>
         </div>
 
@@ -324,6 +332,7 @@ export function OfflinePackAndQrPanel({
               <Button
                 className="w-auto"
                 data-testid="open-offline-reader-btn"
+                disabled={!selectedPages.length}
                 fullWidth={false}
                 onClick={openOfflineReader}
                 size="compact"
@@ -381,6 +390,11 @@ export function OfflinePackAndQrPanel({
         </div>
       ) : null}
 
+      {storedPack && !selectedPages.length ? (
+        <StatusMessage className="mt-3" tone="warning">
+          {t("detail.nonContiguousDescription")}
+        </StatusMessage>
+      ) : null}
       {statusBanner ? (
         <div className="mt-3">
           <StatusMessage tone={statusBanner.tone}>
@@ -390,14 +404,23 @@ export function OfflinePackAndQrPanel({
       ) : null}
 
       {offlineReaderOpen && storedPack && activeOfflinePage ? (
-        <div
-          aria-label={storedPack.pack.book.title}
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex flex-col bg-canvas p-4 sm:p-6"
-          data-testid="offline-pack-reader-modal"
-          role="dialog"
+        <Modal
+          isOpen
+          title={storedPack.pack.book.title}
+          maxWidth="lg"
+          tone="paper"
+          closeOnEscape={!saving}
+          showCloseButton={!saving}
+          onClose={() => {
+            if (saving) return;
+            stopSpeech();
+            setOfflineReaderOpen(false);
+          }}
         >
-          <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-4 overflow-hidden rounded-card border border-border bg-white p-4 shadow-lg sm:p-6">
+          <div
+            data-testid="offline-pack-reader-modal"
+            className="flex min-w-0 flex-col gap-3"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
               <div>
                 <p className="text-xs font-bold text-primary">
@@ -406,13 +429,6 @@ export function OfflinePackAndQrPanel({
                     total: formatNumber(storedPack.pack.pages.length),
                   })}
                 </p>
-                <h3
-                  className="viread-learning-content text-lg font-extrabold text-ink sm:text-xl"
-                  dir="ltr"
-                  lang="vi"
-                >
-                  {storedPack.pack.book.title}
-                </h3>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <VoiceEngineBadge compact />
@@ -458,25 +474,10 @@ export function OfflinePackAndQrPanel({
                     {t("offlinePack.listenCachedAudio")}
                   </Button>
                 ) : null}
-                <Button
-                  className="w-auto"
-                  disabled={saving}
-                  fullWidth={false}
-                  onClick={() => {
-                    stopSpeech();
-                    setOfflineReaderOpen(false);
-                  }}
-                  size="compact"
-                  type="button"
-                  variant="quiet"
-                >
-                  <X aria-hidden="true" className="size-4" />
-                  {tCommon("actions.close")}
-                </Button>
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto py-3">
+            <div className="py-2">
               <p className="mb-2 text-xs font-semibold text-muted">
                 {t("offlinePack.tapWordsHint")}
               </p>
@@ -529,10 +530,10 @@ export function OfflinePackAndQrPanel({
               </StatusMessage>
             ) : null}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   className="w-auto"
-                  disabled={readerPageIndex <= 0}
+                  disabled={saving || readerPageIndex <= 0}
                   fullWidth={false}
                   onClick={() => setReaderPageIndex((i) => Math.max(0, i - 1))}
                   size="compact"
@@ -547,11 +548,13 @@ export function OfflinePackAndQrPanel({
                 </Button>
                 <Button
                   className="w-auto"
-                  disabled={readerPageIndex >= storedPack.pack.pages.length - 1}
+                  disabled={
+                    saving || readerPageIndex >= selectedPages.length - 1
+                  }
                   fullWidth={false}
                   onClick={() =>
                     setReaderPageIndex((i) =>
-                      Math.min(storedPack.pack.pages.length - 1, i + 1),
+                      Math.min(selectedPages.length - 1, i + 1),
                     )
                   }
                   size="compact"
@@ -579,7 +582,7 @@ export function OfflinePackAndQrPanel({
               </Button>
             </div>
           </div>
-        </div>
+        </Modal>
       ) : null}
     </section>
   );

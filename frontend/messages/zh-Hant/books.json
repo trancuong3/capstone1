@@ -12,6 +12,7 @@
     "myBooksLink": "我的書籍",
     "searchAria": "依書名或作者搜尋",
     "searchLabel": "尋找寶貝喜歡的書…",
+    "mobileSearchPlaceholder": "書名或作者",
     "searchInputPlaceholder": "依書名或作者搜尋",
     "gradeFilterLegend": "依年級篩選書籍",
     "gradeAllOption": "全部",
@@ -590,7 +591,7 @@
     "disableError": "暫時無法停止樣本貢獻。"
   },
   "offlinePack": {
-    "heading": "離線閱讀",
+    "heading": "離線閱讀並逐詞點按",
     "description": "將本書儲存在此裝置上，沒有網路也能閱讀。",
     "readyBadge": "已儲存（{count}頁）",
     "downloadButton": "下載離線閱讀包",

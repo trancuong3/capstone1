@@ -12,6 +12,7 @@
     "myBooksLink": "내 책",
     "searchAria": "도서명 또는 저자 검색",
     "searchLabel": "아이 마음에 쏙 드는 책을 찾아보세요…",
+    "mobileSearchPlaceholder": "도서명 또는 저자",
     "searchInputPlaceholder": "도서명 또는 저자 검색",
     "gradeFilterLegend": "학년별 도서 필터링",
     "gradeAllOption": "전체",
@@ -590,7 +591,7 @@
     "disableError": "지금은 샘플 기여를 중단할 수 없습니다."
   },
   "offlinePack": {
-    "heading": "오프라인 읽기",
+    "heading": "오프라인에서 단어를 누르며 읽기",
     "description": "인터넷 없이 읽을 수 있도록 이 기기에 책을 저장하세요.",
     "readyBadge": "저장됨 ({count}쪽)",
     "downloadButton": "오프라인 팩 다운로드",

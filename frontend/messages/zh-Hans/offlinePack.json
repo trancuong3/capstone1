@@ -1,0 +1,43 @@
+{
+  "controls": {
+    "downloadSingle": "下载以供离线阅读",
+    "downloadingSingle": "正在下载离线包…",
+    "downloadedBadge": "可离线阅读",
+    "redownloadSingle": "更新离线包",
+    "deletePack": "删除离线包",
+    "deletingPack": "正在删除…",
+    "openOfflineNow": "立即离线阅读",
+    "weeklyPlanTitle": "本周离线阅读包",
+    "weeklyPlanSubtitle": "从本周阅读计划中提前下载最多 3 本书，孩子没有网络也能阅读。",
+    "downloadWeeklyPack": "下载本周阅读包",
+    "downloadingWeeklyPack": "正在下载本周阅读包（{done}/{total}）…",
+    "weeklyPackReadyCount": "本周已有 {count}/{total} 本书可离线阅读",
+    "noWeeklyBooksHint": "请从阅读计划中选择最多 3 本书，添加到本周阅读包。",
+    "sizeEstimate": "约 {sizeMb} MB",
+    "storedSize": "已保存 {sizeMb} MB · {pages} 页",
+    "privateIsolationNote": "按家长账号和孩子档案分别保存，退出登录后自动删除。",
+    "childRequiredHint": "请选择孩子的档案以下载离线阅读包。",
+    "downloadError": "无法下载离线阅读包。请检查网络连接后重试。"
+  },
+  "wasmStt": {
+    "ready": "离线语音识别（WASM）已就绪",
+    "cachedPartial": "离线语音模型已保存 {done}/{total} 个文件",
+    "notDownloaded": "尚未下载离线语音识别模型",
+    "warming": "正在准备离线语音识别…",
+    "warmButton": "预先下载语音识别模型",
+    "unsupported": "此设备支持离线听读和拼读练习"
+  },
+  "outbox": {
+    "syncing": "正在同步（{count}）",
+    "synced": "已全部同步",
+    "pendingOffline": "等待联网后同步（{count}）",
+    "syncError": "稍后将重试同步（{count}）",
+    "syncNowButton": "立即同步"
+  },
+  "reader": {
+    "offlineBannerTitle": "离线阅读模式",
+    "offlineBannerBody": "已打开为 {alias} 下载的阅读包。网络恢复后，阅读进度将自动同步。",
+    "offlineAudioUnavailable": "本页未保存示范朗读音频。孩子仍可大声朗读，也可以点按单词练习拼读。",
+    "offlineAttemptSaved": "已离线保存阅读进度，网络恢复后将自动同步。"
+  }
+}
