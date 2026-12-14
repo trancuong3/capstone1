@@ -59,6 +59,25 @@ describe("OCR job & /my-books read-cache bypass protection", () => {
     expect(isCacheableApiGetPath("/books/book-1")).toBe(true);
   });
 
+  it.each([
+    "/books/admin/pages/page-1/ai-workflows/workflow-1",
+    "/books/admin/pages/page-1/revisions/revision-1/ai-workflows/latest",
+  ])("reads fresh AI safety progress on each request to %s", async (path) => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ status: "CHILD_SAFETY_SCANNING" }))
+      .mockResolvedValueOnce(
+        Response.json({ status: "READY_FOR_ADMIN_REVIEW" }),
+      );
+
+    expect((await requestApi(path, statusSchema)).status).toBe(
+      "CHILD_SAFETY_SCANNING",
+    );
+    expect((await requestApi(path, statusSchema)).status).toBe(
+      "READY_FOR_ADMIN_REVIEW",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("never serves stale 15s cached status when polling scan-page-ocr, admin ocr-jobs, or my-books", async () => {
     for (const pollPath of [
       "/reading/scan-page-ocr/jobs/job-1",

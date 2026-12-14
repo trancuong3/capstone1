@@ -43,6 +43,7 @@ const NON_CACHEABLE_PATH_PATTERNS = [
   /\/global-tasks(?:\/|\?|$)/,
   /\/studio\/(?:(?:admin|parent)\/)?tasks(?:\/|\?|$)/,
   /\/workflows(?:\/|\?|$)/,
+  /\/ai-workflows(?:\/|\?|$)/,
   /\/user-books(?:\/|\?|$)/,
   /\/processing(?:\/|\?|$)/,
   /\/image(?:\?|$)/,
