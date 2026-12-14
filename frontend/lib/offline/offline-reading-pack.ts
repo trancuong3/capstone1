@@ -514,42 +514,72 @@ async function deleteOutboxItem(clientSyncId: string): Promise<void> {
   });
 }
 
-export async function syncPendingOfflineSessions(
-  userId: string,
-): Promise<{ syncedCount: number; failedCount: number }> {
-  const pending = await listPendingOfflineSessions(userId);
-  if (pending.length === 0) {
-    return { syncedCount: 0, failedCount: 0 };
-  }
+type OfflineSyncResult = { syncedCount: number; failedCount: number };
+const activeSyncs = new Map<
+  string,
+  { promise: Promise<OfflineSyncResult>; state: { refresh: boolean } }
+>();
 
+export function syncPendingOfflineSessions(
+  userId: string,
+): Promise<OfflineSyncResult> {
+  const cleanUser = userId.trim();
+  const active = activeSyncs.get(cleanUser);
+  if (active) {
+    // A manual save can arrive while the browser is reconnecting. Pick up
+    // new records without re-posting a failure from the current pass.
+    active.state.refresh = true;
+    return active.promise;
+  }
+  const state = { refresh: false };
+  const promise = drainOfflineSessions(cleanUser, state);
+  activeSyncs.set(cleanUser, { promise, state });
+  return promise;
+}
+
+async function drainOfflineSessions(
+  userId: string,
+  state: { refresh: boolean },
+): Promise<OfflineSyncResult> {
+  const attempted = new Set<string>();
   let syncedCount = 0;
   let failedCount = 0;
-  for (const entry of pending) {
-    try {
-      await requestApi(
-        "/reading/offline-sync",
-        offlineReadingSyncResponseSchema,
-        undefined,
-        {
-          method: "POST",
-          body: {
-            client_sync_id: entry.client_sync_id,
-            child_id: entry.child_id,
-            book_id: entry.book_id,
-            started_at: entry.started_at,
-            ended_at: entry.ended_at,
-            pages: entry.pages,
-            events: entry.events,
-          },
-        },
-      );
-      await deleteOutboxItem(entry.client_sync_id);
-      syncedCount += 1;
-    } catch {
-      failedCount += 1;
-    }
+  try {
+    do {
+      state.refresh = false;
+      const pending = await listPendingOfflineSessions(userId);
+      for (const entry of pending) {
+        if (attempted.has(entry.client_sync_id)) continue;
+        attempted.add(entry.client_sync_id);
+        try {
+          await requestApi(
+            "/reading/offline-sync",
+            offlineReadingSyncResponseSchema,
+            undefined,
+            {
+              method: "POST",
+              body: {
+                client_sync_id: entry.client_sync_id,
+                child_id: entry.child_id,
+                book_id: entry.book_id,
+                started_at: entry.started_at,
+                ended_at: entry.ended_at,
+                pages: entry.pages,
+                events: entry.events,
+              },
+            },
+          );
+          await deleteOutboxItem(entry.client_sync_id);
+          syncedCount += 1;
+        } catch {
+          failedCount += 1;
+        }
+      }
+    } while (state.refresh);
+  } finally {
+    activeSyncs.delete(userId);
+    if (syncedCount > 0) emitOfflineChange();
   }
-  emitOfflineChange();
   return { syncedCount, failedCount };
 }
 

@@ -53,7 +53,6 @@ import {
   clearAllOfflineReadingPacks,
   clearOfflineReadingPacksForUser,
   listPendingOfflineSessions,
-  subscribeOfflinePackChanges,
   syncPendingOfflineSessions,
 } from "@/lib/offline/offline-reading-pack";
 import {
@@ -438,15 +437,12 @@ export function AppShell({ children }: AppShellProps) {
       void flushIfPendingOnline();
     };
     window.addEventListener("online", onOnline);
-    const unsub = subscribeOfflinePackChanges(() => {
-      // Only auto-flush when online and local outbox has queued items
-      void flushIfPendingOnline();
-    });
+    // The reader sends newly saved sessions itself. Listening for changes to
+    // packs here would also retry a failed session when another one succeeds.
     void flushIfPendingOnline();
     return () => {
       disposed = true;
       window.removeEventListener("online", onOnline);
-      unsub();
     };
   }, [childService, userId]);
 

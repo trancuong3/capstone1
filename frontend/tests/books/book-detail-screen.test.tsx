@@ -91,6 +91,23 @@ beforeEach(() => {
   searchParamsMock.mockReset().mockReturnValue(new URLSearchParams());
 });
 describe("BookDetailScreen with real API adapters", () => {
+  it("keeps downloaded books accessible from the phone layout", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      media: query,
+      matches: query === "(max-width: 767px)",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    apiFetchFixture.mockImplementation(async (input) => readyResponse(input));
+    renderDetail();
+    await screen.findByRole("button", { name: "Chọn trang 1" });
+    const controls = screen.getByTestId("offline-pack-detail-controls");
+    expect(
+      within(controls).getByTestId("offline-pack-download-btn"),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Chuẩn bị đọc" })).toBeEnabled();
+  });
+
   it("prints an access reminder for a private book with no pages and handles an unavailable printer", async () => {
     vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://viread.vercel.app");
     apiFetchFixture.mockImplementation(async (input) => {

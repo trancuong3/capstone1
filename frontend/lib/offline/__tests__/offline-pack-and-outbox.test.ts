@@ -349,14 +349,25 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
       currentPageId: null,
     });
 
-    const bootstrap = await resolveOfflineReadingSessionFallback({
-      sessionId: "offline-session-abc",
-      parentAccountId: PARENT_A,
-      childProfileId: CHILD_A1,
-    });
+    const resume = () =>
+      resolveOfflineReadingSessionFallback({
+        sessionId: "offline-session-abc",
+        parentAccountId: PARENT_A,
+        childProfileId: CHILD_A1,
+      });
+    const [bootstrap, repeated] = await Promise.all([resume(), resume()]);
     expect(bootstrap).not.toBeNull();
     expect(bootstrap?.book.title).toBe("Sách book-2");
     expect(bootstrap?.currentPage.text).toBe("Mèo con đi học");
+    expect(repeated?.context.clientSessionId).toBe(
+      bootstrap?.context.clientSessionId,
+    );
+    const starts = await listPendingOutboxEvents(PARENT_A, CHILD_A1);
+    expect(starts).toHaveLength(1);
+    expect(starts[0].payload).toMatchObject({
+      event_kind: "SESSION_START",
+      client_session_id: bootstrap?.context.clientSessionId,
+    });
 
     // Delete single pack removes only book-2
     const deleted = await deleteOfflineBookPack(PARENT_A, CHILD_A1, "book-2");

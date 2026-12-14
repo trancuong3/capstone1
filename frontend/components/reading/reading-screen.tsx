@@ -830,6 +830,8 @@ interface ReadingScreenProps {
   initialUiState: ReadingUiState;
   reconnectMode: ReadingReconnectDemoMode;
   sessionId: string;
+  /** The embedded offline reader shares its URL with the book's range picker. */
+  syncPageToUrl?: boolean;
 }
 
 const EMPTY_COMPLETION_SUMMARY: ReadingCompletionSummaryUI = {
@@ -1048,6 +1050,7 @@ function ReadingSessionScreen({
   initialUiState,
   reconnectMode,
   sessionId,
+  syncPageToUrl = true,
 }: ReadingScreenProps) {
   const { formatNumber, locale } = useI18n();
   const coReadingCopy = locale === "vi" ? coReadingVi : coReadingEn;
@@ -2438,7 +2441,11 @@ function ReadingSessionScreen({
     });
 
     // Keep URL ?pageId= synchronized when turning pages so reload/resume stays on the active page.
-    if (typeof window !== "undefined" && window.history?.replaceState) {
+    if (
+      syncPageToUrl &&
+      typeof window !== "undefined" &&
+      window.history?.replaceState
+    ) {
       try {
         const url = new URL(window.location.href);
         if (url.searchParams.get("pageId") !== page.page_id) {
@@ -2453,7 +2460,7 @@ function ReadingSessionScreen({
         // Ignore history restrictions in non-standard test environments
       }
     }
-  }, [page]);
+  }, [page, syncPageToUrl]);
 
   // Release microphone, audio playback, and streaming WS cleanly whenever the
   // tab is hidden or the screen locks.

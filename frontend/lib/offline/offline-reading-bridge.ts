@@ -169,6 +169,9 @@ export async function resolveOfflineReadingSessionFallback(options: {
     parentAccountId: parentId,
     childProfileId: childId,
     clientSessionId,
+    // Hydration can run more than once for the same descriptor. Reserve the
+    // session UUID for its single start, so IndexedDB and the server dedupe it.
+    clientEventId: clientSessionId,
     bookId: loadedPack.book.id,
     pageId: currentPage.page_id,
     pageRevisionId: currentPage.page_revision_id,

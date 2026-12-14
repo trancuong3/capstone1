@@ -508,6 +508,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           initialUiState="reading"
           reconnectMode="recover"
           sessionId={offlineSession.sessionId}
+          syncPageToUrl={false}
         />
       </div>
     );
@@ -526,6 +527,18 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
       : t("detail.summaryDefault", {
           title: book.title.toLocaleLowerCase("vi"),
         });
+
+  const offlinePackControls = (
+    <OfflinePackControls
+      onOpenOffline={setOfflineSession}
+      bookId={book.id}
+      bookTitle={book.title}
+      estimatedPageCount={pages.length || 4}
+      parentAccountId={currentUserId || null}
+      childProfileId={child.id}
+      child={child}
+    />
+  );
 
   const printableQr = (
     <PrintableBookQr
@@ -766,6 +779,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
           ) : null}
         </div>
 
+        {offlinePackControls}
+
         <div className="rounded-card border border-border bg-white p-4 shadow-xs">
           {printableQr}
         </div>
@@ -998,15 +1013,7 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
             </Button>
           </div>
 
-          <OfflinePackControls
-            onOpenOffline={setOfflineSession}
-            bookId={book.id}
-            bookTitle={book.title}
-            estimatedPageCount={pages.length || 4}
-            parentAccountId={currentUserId || null}
-            childProfileId={child.id}
-            child={child}
-          />
+          {offlinePackControls}
 
           {!previewLoading && targetPageId && !selectedPage ? (
             <StatusMessage

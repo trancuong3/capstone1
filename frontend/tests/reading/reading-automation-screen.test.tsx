@@ -362,6 +362,34 @@ const word = (name: string) => screen.getByRole("button", { name });
 const SUCCESS = "bg-success-surface";
 
 describe("automatic reading flow on the reading screen", () => {
+  it.each([true, false])(
+    "updates the reader page URL only when it owns the route (sync %s)",
+    async (ownsRoute) => {
+      const original = window.location.href;
+      const originalState = window.history.state;
+      try {
+        const url = ownsRoute
+          ? "/reading/" + TEST_SESSION_ID
+          : "/books/demo?pageId=first&endPageId=last&confidence=0.93";
+        window.history.replaceState(null, "", url);
+        render(
+          <ReadingScreen
+            initialUiState="reading"
+            reconnectMode="recover"
+            sessionId={TEST_SESSION_ID}
+            syncPageToUrl={ownsRoute ? undefined : false}
+          />,
+        );
+        await screen.findByLabelText("Trang sách 4");
+        expect(window.location.pathname + window.location.search).toBe(
+          ownsRoute ? url + "?pageId=" + pageFour.page_id : url,
+        );
+      } finally {
+        window.history.replaceState(originalState, "", original);
+      }
+    },
+  );
+
   it.each([
     { pauseMs: 1_800, withClock: true },
     { pauseMs: 2_500, withClock: true },
