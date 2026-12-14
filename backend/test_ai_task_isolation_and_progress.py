@@ -417,6 +417,23 @@ class PortalAndActorIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.db._pending_adds.clear()
         self.db._snapshots.clear()
 
+    def test_parent_retirement_removes_links_but_keeps_task_history(self) -> None:
+        # ParentPrivateBookService.delete_book retires the book without setting IsDeleted.
+        self.assertFalse(self.private_book_a.IsDeleted)
+        self.private_book_a.LifecycleStatus = "RETIRED"
+        self.sub_parent_a.WorkflowStatus = "CANCELLED"
+        client = _build_test_app(self.state, {"id": self.parent_a})
+        base = "/studio/parent/tasks"
+        task_id = str(self.sub_parent_a.Id)
+        feed = client.get(base).json()["tasks"]
+        task = next(item for item in feed if item["id"] == task_id)
+        for row in (task, client.get(f"{base}/{task_id}").json()):
+            self.assertEqual(row["status"], "CANCELLED")
+            self.assertIsNone(row["book_id"])
+            self.assertIsNone(row["book_page_id"])
+            self.assertIsNone(row["result_href"])
+            self.assertFalse(row["can_retry"])
+
     def test_removed_private_book_keeps_history_without_broken_links(self) -> None:
         client = _build_test_app(self.state, {"id": self.parent_a})
         base = "/studio/parent/tasks"

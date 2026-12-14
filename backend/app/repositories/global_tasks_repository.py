@@ -112,7 +112,13 @@ class GlobalTasksRepository:
         query = (
             select(Book)
             .options(load_only(Book.Id, Book.Title, Book.Name))
-            .where(Book.Id.in_(book_ids), Book.IsDeleted.is_(False))
+            .where(
+                Book.Id.in_(book_ids),
+                Book.IsDeleted.is_(False),
+                # Parent deletion retires private books. Catalog drafts remain
+                # available from the admin task center.
+                or_(Book.VisibilityScope != "PARENT_PRIVATE", Book.LifecycleStatus == "ACTIVE"),
+            )
         )
         rows = (await self.db.scalars(query)).all()
         return {

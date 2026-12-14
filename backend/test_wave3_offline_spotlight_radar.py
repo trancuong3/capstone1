@@ -374,6 +374,42 @@ class Wave3BackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay_sync.skipped_page_ids, [stale_page_id])
         self.assertEqual(replay_db.committed, 0)
 
+    async def test_manual_offline_sync_persists_completed_session_with_partial_page(self) -> None:
+        parent_id, child_id, book_id = uuid4(), uuid4(), uuid4()
+        page1, page2, rev1, rev2 = uuid4(), uuid4(), uuid4(), uuid4()
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(minutes=2)
+        payload = OfflineReadingSyncRequest(
+            client_sync_id="offline-manual-pages",
+            child_id=child_id,
+            book_id=book_id,
+            started_at=start,
+            ended_at=end,
+            pages=[
+                OfflineReadingSyncPageInput(
+                    page_id=page1, page_revision_id=rev1, completed=False, started_at=start,
+                ),
+                OfflineReadingSyncPageInput(
+                    page_id=page2, page_revision_id=rev2, completed=True,
+                    started_at=start + timedelta(minutes=1), completed_at=end,
+                ),
+            ],
+        )
+        db = _ScriptedAsyncSession(
+            scalars_queue=["parent", child_id, None, book_id],
+            execute_queue=[[(page1, 1, rev1, "Bé Na"), (page2, 2, rev2, "Đi học")], []],
+        )
+        result = await OfflineReadingService(db).sync_offline_session(parent_id, payload)
+        session, first, second = db.added
+        # readingsessions_state_check requires COMPLETED on disk, even for partial reads.
+        self.assertEqual((session.State, session.Mode), ("COMPLETED", "offline_pack"))
+        self.assertEqual((first.PageOrder, first.Status, first.CompletedAt), (0, "IN_PROGRESS", None))
+        self.assertEqual((second.PageOrder, second.Status, second.CompletedAt), (1, "COMPLETED", end))
+        self.assertEqual(result.synced_pages_count, 2)
+        self.assertEqual(result.synced_reports_count, 0)
+        self.assertEqual(result.synced_events_count, 0)
+        self.assertEqual(db.committed, 1)
+
     async def test_ocr_hard_sample_radar_enforces_consent_rights_and_zero_pii(self) -> None:
         # Compile SQL clause against PostgreSQL dialect to verify strict Flow 2 consent SQL
         stmt = (

@@ -726,7 +726,7 @@ class OfflineReadingService:
             StartPageId=first_item.page_id,
             EndPageId=last_item.page_id,
             CurrentPageId=last_item.page_id,
-            State="FINISHED",
+            State="COMPLETED",
             Mode="offline_pack",
             ClientMeta={
                 "offline_sync": True,
