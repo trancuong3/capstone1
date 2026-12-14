@@ -509,6 +509,8 @@ export function DifficultWordPracticePanel({
     return buildPhonicsLesson(word.display_text);
   }, [contextPhrase, word.display_text]);
 
+  // Khóa bài đánh vần theo cả từ và câu minh họa được phép dùng. Kết quả đến trễ của một
+  // thẻ khác không được thay bài hiện tại.
   const aiPhonicsLookupKey = `${word.display_text}::${glossaryContext ?? ""}`;
   const shouldFetchAiPhonics =
     !staticPhonicsLesson.supported &&
@@ -635,6 +637,8 @@ export function DifficultWordPracticePanel({
       word.practice_status ?? "NOT_PRACTICED";
   }, [word.normalized_word, word.practice_status]);
 
+  // Tải mười lượt gần nhất theo cả hồ sơ và từ. Bỏ phản hồi cũ nếu bé đã chuyển thẻ trong
+  // lúc chờ.
   useEffect(() => {
     let active = true;
     difficultWordService
@@ -1179,6 +1183,8 @@ export function DifficultWordPracticePanel({
 
       try {
         const policy = getVoicePolicyPreferences();
+        // Giữ cùng mã yêu cầu khi chấm trực tiếp hoặc đi qua hai bước bắt đầu và đánh giá.
+        // Mã này giúp máy chủ nhận ra lượt được gửi lại.
         const evaluated = await withRequestDeadline(
           async (signal) => {
             if (difficultWordService.evaluatePracticeWord) {
@@ -1250,6 +1256,8 @@ export function DifficultWordPracticePanel({
         setEvaluationDurationMs(
           Math.round(performance.now() - evaluationStart),
         );
+        // Khi nhận kết quả chấm, chuyển tiến độ của từ về danh sách cha để số từ hoàn thành
+        // và thứ tự luyện được cập nhật.
         setLatestResult(evaluated);
         onAttemptCompleted?.(evaluated);
         const prevPracticeStatus = lastKnownPracticeStatusRef.current;
@@ -1266,6 +1274,8 @@ export function DifficultWordPracticePanel({
             .catch(() => undefined);
         }
         const nowIso = new Date().toISOString();
+        // Đưa lượt vừa lưu lên đầu và loại bản trùng mã trước khi cắt còn mười lượt. Gửi
+        // lại cùng kết quả sẽ không tạo thêm dòng.
         setHistoryItems((prev) => {
           const attemptId = evaluated.attempt_id ?? payload.requestId;
           const deduped = prev.filter((item) => item.attempt_id !== attemptId);
@@ -1304,6 +1314,8 @@ export function DifficultWordPracticePanel({
             phonicsLesson.supported &&
             spokenForCheck
           ) {
+            // Phân biệt đọc trọn từ với việc bé chỉ nhắc lại một bước đánh vần, để lời
+            // hướng dẫn tiếp theo đúng với phần còn thiếu.
             const postCheck = evaluatePostPhonicsAttempt(
               spokenForCheck,
               phonicsLesson,

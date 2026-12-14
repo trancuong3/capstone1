@@ -126,6 +126,8 @@ export function useValidatedSelectedChild() {
   const waitingForAuthInit =
     Boolean(authRuntime.hasProvider) && authRuntime.status === "initializing";
 
+  // Chỉ hiển thị ngay hồ sơ tìm thấy trong bộ nhớ của đúng tài khoản. Sau đó kiểm tra độ
+  // mới trước khi quyết định tải lại.
   const immediateChild = useMemo<ChildProfileDTO | null>(() => {
     if (!selectedChildId) return null;
     const candidate =
@@ -155,6 +157,8 @@ export function useValidatedSelectedChild() {
     const requestEpoch = ++requestEpochRef.current;
 
     if (!selectedChildId) {
+      // Chỉ lấy mã bé từ đường dẫn khi chưa có lựa chọn. Mã này vẫn phải qua bước xác minh
+      // hồ sơ như khi chọn trên giao diện.
       if (!consumedQueryChildRef.current && typeof window !== "undefined") {
         const queryChildId = new URLSearchParams(window.location.search)
           .get("childId")
@@ -196,6 +200,8 @@ export function useValidatedSelectedChild() {
     void childService
       .get(selectedChildId)
       .then((child) => {
+        // Bỏ qua phản hồi của lần chọn cũ sau khi đổi bé hoặc rời trang để dữ liệu đến muộn
+        // không thay thế báo cáo đang xem.
         if (!active || requestEpoch !== requestEpochRef.current) return;
         if (child.id !== requestChildId) {
           clearSelectedChild();
@@ -249,6 +255,8 @@ export function useValidatedSelectedChild() {
     waitingForAuthInit,
   ]);
 
+  // Trong lúc kiểm tra, chỉ cho màn báo cáo thấy hồ sơ có mã trùng lựa chọn hiện tại. Không
+  // để lộ dữ liệu của bé vừa xem.
   const visibleState = useMemo<ChildLoadState>(() => {
     if (waitingForAuthInit) {
       return { status: "loading", childId: selectedChildId };

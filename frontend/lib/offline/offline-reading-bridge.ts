@@ -46,6 +46,8 @@ export interface OfflineReadingBootstrapResult {
   readonly completion: ReadingCompletionSummaryUI;
 }
 
+// Chỉ tìm gói đã tải trong phạm vi phụ huynh và bé đang dùng. Không có đủ hai mã thì dừng
+// để tránh lấy nhầm dữ liệu trên máy dùng chung.
 export async function resolveOfflineReadingSessionFallback(options: {
   readonly sessionId: string;
   readonly initialPageId?: string;
@@ -96,6 +98,8 @@ export async function resolveOfflineReadingSessionFallback(options: {
     return null;
   }
 
+  // Ưu tiên mã phiên trong bản lưu trên máy, sau đó tới mã phiên trực tuyến hợp lệ. Chỉ tạo
+  // mã mới nếu không có mã nào dùng lại được.
   const clientSessionId =
     descriptor?.clientSessionId && isUuidString(descriptor.clientSessionId)
       ? descriptor.clientSessionId
@@ -116,6 +120,8 @@ export async function resolveOfflineReadingSessionFallback(options: {
   const currentPage = loadedPack.pages[currentIdx] ?? loadedPack.pages[0];
   const nowIso = new Date().toISOString();
 
+  // Dựng trạng thái ban đầu từ các trang của gói. Vị trí mở lại không chứng minh các trang
+  // trước đó đã được đọc xong.
   const progressItems: ReadingSessionPageProgressItemDTO[] =
     loadedPack.pages.map((p, idx) => ({
       page_id: p.page_id,
@@ -165,6 +171,8 @@ export async function resolveOfflineReadingSessionFallback(options: {
     score: null,
   };
 
+  // Xếp sự kiện bắt đầu kèm bản trang đang mở để các lượt sau có thể cùng gắn vào một phiên
+  // khi đồng bộ.
   await enqueueOfflineSessionEvent({
     parentAccountId: parentId,
     childProfileId: childId,
@@ -190,6 +198,8 @@ export async function resolveOfflineReadingSessionFallback(options: {
   };
 }
 
+// Cập nhật vị trí ngay trên thiết bị. Giống luồng trực tuyến, chỉ tự hoàn tất trang cũ khi
+// bé đi tới đúng trang kế tiếp.
 export function buildOfflineNavigatedProgress(
   currentProgress: ReadingSessionPageProgressDTO,
   loadedPack: LoadedOfflineBookPack,

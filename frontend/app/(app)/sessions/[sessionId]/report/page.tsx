@@ -82,6 +82,8 @@ function buildVisiblePageSlots(total: number, activeIndex: number): PageSlot[] {
 
 // Mở báo cáo của phiên từ mã trên URL và tải lại dữ liệu để phụ huynh xem chi tiết sau khi đọc.
 export default function ReadingReportPage() {
+  // Chỉ dựng nội dung khi đã xác định tài khoản. Đổi mã phiên sẽ tạo lại màn báo cáo để bỏ
+  // lựa chọn trang của phiên cũ.
   const { sessionId } = useParams<{ sessionId: string }>();
   return (
     <ReportAccountBoundary>
@@ -127,6 +129,8 @@ function ReadingReportContent({
   const [assessment, setAssessment] =
     useState<ReadingAssessmentMetricsDTO | null>(null);
 
+  // Gộp các lần so sánh theo trang và phiên bản trước khi phân trang báo cáo hoặc tính số
+  // liệu trên giấy chứng nhận.
   const pageGroups = useMemo(
     () => groupSessionReportsByPageRevision(reports),
     [reports],
@@ -138,6 +142,8 @@ function ReadingReportContent({
     certificateRequest.current = request;
     setCertificateState("loading");
     try {
+      // Lấy lại hồ sơ từ phiên đang xem để tên trên giấy chứng nhận đúng với bé đã đọc, kể
+      // cả khi vừa đổi hồ sơ.
       const reader = await loadSessionCertificateReader(
         sessionId,
         parentId,
@@ -184,6 +190,8 @@ function ReadingReportContent({
     setDeleteError(null);
 
     try {
+      // Chờ máy chủ xác nhận xóa rồi mới tính lại nhóm trang và giới hạn số trang hiển thị
+      // cho các báo cáo còn lại.
       await deleteReadingReport(targetId);
       const nextReports = reports.filter(
         (report) => report.report_id !== targetId,
@@ -227,6 +235,8 @@ function ReadingReportContent({
         setSelectedGroupIndex(0);
         setReportPage(1);
 
+        // Chỉ cập nhật kết quả nếu người dùng vẫn đang xem phiên đã yêu cầu. Các phản hồi
+        // đến sau khi đổi trang sẽ bị bỏ qua.
         const data = await getSessionReports(sessionId);
 
         if (active) {

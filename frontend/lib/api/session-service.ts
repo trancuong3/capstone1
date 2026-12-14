@@ -186,6 +186,8 @@ export function createSessionService(): SessionService {
             .nullable(),
         }),
       ),
+    // Đối chiếu mã phiên, thứ tự thời gian sự kiện và quan hệ giữa câu hỏi với câu trả lời
+    // trước khi dựng chi tiết lịch sử.
     get: (sessionId) =>
       requestApi(
         `/reading/history/${encodeURIComponent(sessionId)}`,

@@ -78,6 +78,8 @@ export function MobileProgressReport({
   onToggleAllDifficultWords,
   practiceStatusStyles,
 }: MobileProgressReportProps) {
+  // Dùng kỳ đã chọn và số liệu do màn báo cáo tải. Việc xem thêm kỳ chỉ lấy thêm lựa chọn,
+  // không đổi kỳ đang hiển thị.
   const { formatDateTime } = useI18n();
   const t: TranslateFn = useTranslations("reports");
 

@@ -58,6 +58,8 @@ export function ReadingReviewTransition({
 }: ReadingReviewTransitionProps) {
   const t = useTranslations("reading");
   const common = useTranslations("common");
+  // Nếu đã chốt phiên nhưng không lấy được câu hỏi, vẫn cho phép vào báo cáo hoặc thử tải
+  // lại phần đọc hiểu.
   const unavailable = stage === "question-empty" || stage === "question-error";
   const skipToReport = (
     <Button

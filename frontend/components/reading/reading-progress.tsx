@@ -13,6 +13,8 @@ interface ReadingProgressProps {
   latestTranscript?: string | null;
 }
 
+// Số từ đã đọc ở đây thay đổi ngay khi nhận dạng giọng nói. Việc hoàn thành trang được xác
+// nhận riêng trong luồng lưu phiên.
 export function ReadingProgress({
   isListening,
   pageNumber,

@@ -28,6 +28,8 @@ interface ReportsPageProps {
 
 // Chuyển hồ sơ và khoảng ngày từ URL vào màn tiến độ để có thể mở lại một kỳ đã lưu.
 export default async function ReportsPage({ searchParams }: ReportsPageProps) {
+  // Giữ cả hai mốc ngày như trên đường dẫn để màn báo cáo phân biệt yêu cầu xem kỳ mới nhất
+  // với một khoảng ngày không hợp lệ.
   const query = await searchParams;
   return (
     <ProgressReportScreen

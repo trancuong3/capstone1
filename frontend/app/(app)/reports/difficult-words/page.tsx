@@ -25,6 +25,8 @@ interface DifficultWordsPageProps {
   }>;
 }
 
+// Chuyển lựa chọn bé và từ trên đường dẫn vào màn luyện để mở đúng thẻ khi đi từ báo cáo
+// hoặc lịch sử.
 export default async function DifficultWordsPage({
   searchParams,
 }: DifficultWordsPageProps) {

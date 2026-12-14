@@ -320,6 +320,8 @@ export function ChildProgressAssessmentCard({
 
   useEffect(() => {
     if (!service) return;
+    // Mỗi lần đổi bé hoặc khoảng ngày có một mã tải riêng để nhận xét đến muộn không ghi đè
+    // kết quả mới.
     const request = ++requestRef.current;
     const controller = new AbortController();
     const isCurrent = () => requestRef.current === request;
@@ -336,6 +338,8 @@ export function ChildProgressAssessmentCard({
     )
       .then((data) => {
         if (!isCurrent()) return;
+        // Hiển thị số liệu trước. Khi đã đủ dữ liệu và chưa có lời nhận xét AI, yêu cầu tạo
+        // nhận xét trong lúc gia đình xem điểm.
         const needsAi =
           data.data_status === "OK" && data.assessment.source !== "AI";
         setView({
@@ -362,6 +366,8 @@ export function ChildProgressAssessmentCard({
           })
           .catch((error: unknown) => {
             if (!isCurrent() || controller.signal.aborted) return;
+            // Nếu sinh nhận xét thất bại, giữ nguyên chỉ số và lời nhận xét theo quy tắc đã
+            // tải được.
             setView((current) =>
               current.status === "ready"
                 ? {

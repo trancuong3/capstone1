@@ -16,6 +16,8 @@ export type DifficultWordRecognitionSource =
   | "AUDIO_QUALITY_GATE"
   | "ENGINE_ERROR";
 
+// Giữ dấu vết lần từ xuất hiện trong sách. Với dữ liệu cũ thiếu phạm vi hiển thị, giao diện
+// chỉ được tra từ riêng lẻ.
 export interface DifficultWordSourceDTO {
   readonly book_id?: UUID | null;
   readonly visibility_scope?:
@@ -121,6 +123,8 @@ export interface DifficultWordEvaluateAudioInput {
   readonly browser_confidence?: number | null;
 }
 
+// Đây là tiến độ tích lũy cho một từ. Trạng thái một lần chấm riêng nằm trong bản ghi lượt
+// luyện phía dưới.
 export interface DifficultWordProgressSummaryDTO {
   readonly normalized_word: string;
   readonly practice_status: DifficultWordPracticeStatus;

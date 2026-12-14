@@ -290,6 +290,8 @@ function ProgressReportContent({
             (failure: unknown) => ({ ok: false as const, failure }),
           );
         }
+        // Tải danh sách kỳ và số liệu báo cáo độc lập. Chờ xác minh hồ sơ trước khi cho
+        // phép thao tác ghi đồng bộ.
         function loadProgress(childId: string) {
           if (retry > 0) clearProgressReads(childId);
           return {
@@ -340,6 +342,8 @@ function ProgressReportContent({
           items: [],
           next_cursor: null,
         };
+        // Chỉ tính lại khi đang xem kỳ mới nhất và máy chủ báo thiếu dữ liệu. Mở một kỳ cụ
+        // thể phải giữ nguyên khoảng ngày đó.
         if (!window && periods?.needs_sync) {
           try {
             report = await reportService.syncLatest(child.id);
@@ -352,6 +356,8 @@ function ProgressReportContent({
             reportStatus = "error";
           }
           if (!active) return;
+          // Đưa kỳ vừa đồng bộ lên đầu và loại mục cùng khoảng ngày để bộ lọc không hiển
+          // thị hai lần.
           if (report) {
             const { id, child_id, period_start, period_end, generated_at } =
               report;
@@ -383,6 +389,8 @@ function ProgressReportContent({
           const latest = periods?.items[0];
           if (!active) return;
           // A simultaneous GET can return a 404 or a valid snapshot from before the last save.
+          // Hai yêu cầu đọc có thể hoàn thành ở hai phía của một lần lưu. Khi danh sách kỳ
+          // mới hơn, tải lại báo cáo theo đúng hai mốc ngày.
           if (
             !window &&
             latest &&
@@ -478,6 +486,8 @@ function ProgressReportContent({
       if (!request.signal.aborted)
         setState((current) => {
           if (current.status !== "loaded") return current;
+          // Loại kỳ trùng theo hai mốc ngày khi nối danh sách. Một lần đồng bộ có thể đẩy
+          // kỳ đã xem sang trang kế tiếp.
           const keys = new Set(
             current.periods.items.map(
               (item) => `${item.period_start}/${item.period_end}`,

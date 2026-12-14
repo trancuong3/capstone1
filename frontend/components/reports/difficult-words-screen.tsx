@@ -144,6 +144,8 @@ export function DifficultWordsScreen({
       ? practiceSelection.autoStart
       : false;
 
+  // Khi tự chuyển thẻ trong cùng cuốn, ghi lại các từ đã đi qua để tránh lặp vòng. Đổi cuốn
+  // hoặc mở lượt mới sẽ đặt lại danh sách này.
   const openPracticeSession = useCallback(
     (word: string | null, bookKey: string | null = null, autoStart = false) => {
       setPracticeSelection((previous) => ({
@@ -225,6 +227,8 @@ export function DifficultWordsScreen({
 
     async function load(): Promise<void> {
       let hydratedFromCache = false;
+      // Bộ nhớ đệm phải khớp với tài khoản, hồ sơ và khoảng ngày đang xem. Dữ liệu tải lại
+      // sẽ thay bản tạm khi còn đúng lượt yêu cầu.
       if (canUseSwrCache && userId) {
         const cachedChildren = readUserCacheWithStale<ChildProfileDTO[]>(
           userId,
@@ -352,6 +356,8 @@ export function DifficultWordsScreen({
     userId,
   ]);
 
+  // Chỉ áp dụng kết quả khớp hồ sơ và từ đã luyện. Dùng các bộ đếm máy chủ trả về để lần
+  // gửi lại không làm tăng tiến độ hai lần.
   const applyAttemptToLocalState = useCallback(
     (attempt: DifficultWordPracticeAttemptDTO) => {
       if (attempt.child_id !== activeChild?.id) return;
@@ -395,6 +401,8 @@ export function DifficultWordsScreen({
     [activeChild?.id, periodDays, userId],
   );
 
+  // Tải lại danh sách sau khi lưu nhưng vẫn để bé tiếp tục luyện. Bỏ kết quả nếu trong lúc
+  // chờ đã đổi bé hay khoảng ngày.
   const refreshWordsSilently = useCallback(async () => {
     if (
       state.status !== "ready" ||
@@ -488,6 +496,8 @@ export function DifficultWordsScreen({
     return state.words;
   }, [activeBookKey, state]);
 
+  // Tìm thẻ trong nhóm của cuốn đang luyện trước để lấy đúng câu trích khi một từ xuất hiện
+  // ở nhiều cuốn.
   const selectedPracticeWord = useMemo(() => {
     if (state.status !== "ready" || !activePracticeWord) return null;
     return (

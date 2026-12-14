@@ -108,6 +108,8 @@ public final class ViReadNativeOfflineBridge implements WebViewCompat.WebMessage
             boolean isMainFrame,
             @NonNull ReplySender replySender) {
         TrustedNavigation nav = navigationProvider.get();
+        // Chỉ nhận lệnh từ khung chính của trang tin cậy trước khi đọc hoặc thay đổi danh
+        // sách sách đã tải trên máy.
         if (!isMainFrame || nav == null || sourceOrigin == null || !nav.isTrusted(sourceOrigin)) {
             return;
         }
@@ -158,6 +160,8 @@ public final class ViReadNativeOfflineBridge implements WebViewCompat.WebMessage
         }
     }
 
+    // Android chỉ giữ mã sách, tiêu đề, số trang và thời điểm tải. Nội dung trang và hàng
+    // đợi kết quả đọc do phần web quản lý.
     static int syncPacksInternal(
             @NonNull Context context,
             @NonNull String userId,
@@ -193,6 +197,8 @@ public final class ViReadNativeOfflineBridge implements WebViewCompat.WebMessage
         return cleanArr.length();
     }
 
+    // Kiểm tra chủ dữ liệu mỗi lần đọc để tài khoản vừa đăng nhập không thấy danh sách sách
+    // của tài khoản trước.
     @NonNull
     static JSONArray readPacksForUser(@NonNull Context context, @NonNull String userId) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);

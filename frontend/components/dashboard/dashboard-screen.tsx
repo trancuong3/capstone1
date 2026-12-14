@@ -141,6 +141,8 @@ export function DashboardScreen() {
     let isActive = true;
 
     async function loadDashboard() {
+      // Dùng bản tóm tắt gần nhất của tài khoản để hiển thị nhanh rồi tải lại danh sách bé
+      // và phiên gần nhất của từng bé.
       const cached = readUserCacheWithStale<DashboardSummaryDTO>(
         userId,
         "dashboard-summary",
@@ -175,6 +177,8 @@ export function DashboardScreen() {
           children: mergedChildren,
         };
 
+        // Chỉ lưu dữ liệu đã lọc vào bộ nhớ theo tài khoản. Danh sách hồ sơ và tóm tắt
+        // phiên cần cùng phản ánh một lần tải.
         const cacheOwnerId = userId ?? mergedSummary.profile?.id ?? null;
         if (cacheOwnerId) {
           const cacheableSummary =
@@ -208,6 +212,8 @@ export function DashboardScreen() {
     };
   }, [profileService, requestKey, userId]);
 
+  // Kiểm tra lại lựa chọn sau mỗi lần tải hồ sơ. Nếu bé không còn trong danh sách, yêu cầu
+  // chọn lại trước khi mở lịch sử.
   useEffect(() => {
     if (state.status !== "ready" || !selectedChildId) return;
     const child = state.children.find(

@@ -108,6 +108,8 @@ export function groupSessionReportsByPageRevision(
       compareIsoTimestamps(right.created_at, left.created_at),
     );
 
+    // Ưu tiên báo cáo đã chốt sớm nhất của cùng phiên bản trang. Nếu dữ liệu cũ chưa có lần
+    // chốt, chọn lần so sánh gần nhất.
     const finalized = [...items]
       .filter((item) => isImmutableFirstPassReport(item))
       .sort((left, right) =>
@@ -141,6 +143,8 @@ export function groupSessionReportsByPageRevision(
 export function buildReportWordMetrics(
   report: Pick<ComparisonResult, "alignment" | "summary">,
 ): readonly ReportWordMetric[] {
+  // Dùng trạng thái từng từ của lần đọc đầu khi có. Phép so khớp văn bản giúp hiển thị các
+  // báo cáo cũ chưa lưu chi tiết theo từ.
   const snapshot = report.summary.initial_assessment;
   const correct = snapshot
     ? snapshot

@@ -173,6 +173,8 @@ export interface ReadingManagementService {
 
 export function createReadingManagementService(): ReadingManagementService {
   return {
+    // Mục tiêu trả kèm số phút hoặc số phiên đã đạt trong kỳ, nên giao diện dùng giá trị
+    // tổng hợp của máy chủ.
     listGoals: (childId, signal) =>
       requestApi(
         "/reading-management/goals" + apiQuery({ child_id: childId }),
@@ -198,6 +200,8 @@ export function createReadingManagementService(): ReadingManagementService {
         undefined,
         { method: "POST", body: { status } },
       ),
+    // Kế hoạch đã bao gồm số ngày đạt yêu cầu trong tuần với chính múi giờ và sách được
+    // chọn cho từng bé.
     listPlans: (childId, signal) =>
       requestApi(
         "/reading-management/plans" + apiQuery({ child_id: childId }),

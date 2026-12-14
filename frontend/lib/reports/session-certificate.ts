@@ -10,6 +10,8 @@ export async function loadSessionCertificateReader(
   childService: Pick<ChildService, "get">,
   signal: AbortSignal,
 ) {
+  // Lấy tên bé từ hồ sơ gắn với chính phiên đang xuất giấy. Có thể phụ huynh đã chọn bé
+  // khác trên bảng điều khiển.
   const session = await sessionService.get(sessionId);
   if (signal.aborted || session.id !== sessionId) return null;
   const child = await childService.get(session.child_id, signal);
@@ -35,6 +37,8 @@ export async function loadSessionCertificateReader(
   };
 }
 
+// Chỉ cộng số từ từ báo cáo chính của mỗi trang. Các lần so sánh khác vẫn có thể nâng mức
+// chính xác tốt nhất.
 export function sessionCertificateStats(
   groups: readonly SessionPageReportGroup[],
 ) {

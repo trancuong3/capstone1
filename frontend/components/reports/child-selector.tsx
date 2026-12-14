@@ -65,6 +65,8 @@ export function ChildSelector({
           if (matched) {
             hydrateTeacherVoiceFromChildProfile(matched, { force: true });
           }
+          // Giữ hồ sơ trên đường dẫn đồng bộ với lựa chọn trong ứng dụng. Xóa số trang và
+          // các bộ lọc không còn phù hợp khi đổi bé.
           const next = new URLSearchParams(searchParams.toString());
           next.set("childId", nextChildId);
           next.delete("page");

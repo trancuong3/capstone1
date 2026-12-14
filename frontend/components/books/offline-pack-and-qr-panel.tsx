@@ -152,6 +152,8 @@ export function OfflinePackAndQrPanel({
     });
   }, [book.id, t, userId]);
 
+  // Gửi lại từng phiên còn chờ của tài khoản rồi đọc lại trạng thái trên máy để người dùng
+  // biết còn phiên nào chưa đồng bộ.
   const handleSyncNow = useCallback(async () => {
     if (!userId.trim() || syncing) return;
     setSyncing(true);
@@ -190,6 +192,8 @@ export function OfflinePackAndQrPanel({
     setOfflineReaderOpen(true);
   }, [startPageId, storedPack]);
 
+  // Chỉ đưa vào phiên những trang có từ được đánh dấu luyện. Một trang chỉ hoàn tất nếu đã
+  // có mốc đọc cho toàn bộ từ.
   const handleFinishOfflineSession = useCallback(async () => {
     if (!storedPack || !userId.trim() || saveGuard.current) return;
     // A tap records manual page progress. It provides no speech evidence.
@@ -217,6 +221,8 @@ export function OfflinePackAndQrPanel({
     setSaveFailed(false);
     stopSpeech();
     try {
+      // Chờ ghi bền vững cả phiên trước khi đóng màn đọc. Nếu thiết bị không lưu được, giữ
+      // nguyên bài đang mở để người dùng thử lại.
       await enqueueOfflineReadingSession(userId, {
         childId: child.id,
         bookId: book.id,

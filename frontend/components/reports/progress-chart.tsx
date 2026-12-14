@@ -41,6 +41,8 @@ export function ProgressChart({
     },
   ] as const;
 
+  // Chỉ dùng những giá trị đo được khi chọn thang biểu đồ. Nếu mọi giá trị đều thiếu thì
+  // hiển thị trạng thái chưa có dữ liệu.
   const numericValues = rows
     .map((row) => row.value)
     .filter((value): value is number => typeof value === "number");

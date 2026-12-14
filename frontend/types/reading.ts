@@ -44,6 +44,8 @@ export interface ReadingSessionCreateDTO {
 
 export type ReadingSessionPageStatus = "PENDING" | "IN_PROGRESS" | "COMPLETED";
 
+// Mỗi dòng đại diện cho một bản trang trong phạm vi của phiên. Trạng thái đã xong giữ
+// nguyên khi bé quay lại đọc thêm.
 export interface ReadingSessionPageProgressItemDTO {
   readonly page_id: UUID;
   readonly page_revision_id: UUID;
@@ -269,6 +271,8 @@ export interface ReadingRealtimeSnapshotUI {
   readonly child_error_events: readonly [];
 }
 
+// Tách kết quả lần đầu, số từ tự sửa và số lần nhận dạng chưa rõ để các màn hình không tính
+// nhầm lượt luyện vào điểm ban đầu.
 export interface ReadingAssessmentMetricsDTO {
   readonly first_pass_correct: number;
   readonly first_pass_incorrect: number;
@@ -293,6 +297,8 @@ export interface ReadingCompletionSummaryUI {
   readonly score?: number | null;
 }
 
+// Dữ liệu để tiếp tục phiên gồm kết quả lần đầu trên từng trang và trạng thái luyện hiện
+// tại của mỗi từ cần sửa.
 export interface ReadingPracticeStateDTO {
   readonly session_id: string;
   readonly legacy_evidence_present: boolean;

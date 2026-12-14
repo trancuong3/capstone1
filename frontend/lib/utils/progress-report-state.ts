@@ -34,6 +34,8 @@ export function progressHref(
   return `/reports?${query.toString()}`;
 }
 
+// Thời lượng lưu bằng mili giây. Hiển thị riêng trường hợp chưa có dữ liệu để phụ huynh
+// không hiểu nhầm là bé đọc 0 giây.
 export function formatProgressDuration(value: number | null): string {
   if (value === null) return "Chưa có dữ liệu";
   const totalSeconds = Math.max(0, Math.floor(value / 1000));

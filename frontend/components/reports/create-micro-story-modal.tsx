@@ -181,6 +181,8 @@ export function CreateMicroStoryModal({
       return;
     }
     hydrateTeacherVoiceFromChildProfile(activeChild);
+    // Danh sách từ để tạo truyện phụ thuộc lịch sử của bé. Bỏ qua phản hồi cũ nếu phụ huynh
+    // đã đổi sang hồ sơ khác.
     const targetChildId = activeChild.id;
     const seq = ++reqSeqRef.current;
     const controller = new AbortController();
@@ -202,6 +204,8 @@ export function CreateMicroStoryModal({
             ? res.candidate_pool
             : res.recommended_words;
         setCandidates(pool);
+        // Ưu tiên từ được đề xuất từ kết quả luyện. Khi danh sách đó trống, chọn từ trong
+        // nhóm ứng viên đã tải cho bé.
         const defaults = res.recommended_words
           .map((w) => w.normalized_word)
           .slice(0, MAX_WORDS);
