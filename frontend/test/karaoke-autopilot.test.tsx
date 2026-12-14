@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -122,6 +128,17 @@ class AutopilotAudio extends EventTarget {
     super();
     audios.push(this);
   }
+}
+
+// React có thể hiển thị nút Hát theo trước khi useKaraokePlayer gắn nguồn nhạc.
+// Chờ đúng bản đang phát rồi mới mô phỏng loadedmetadata và chạy đồng hồ đếm ngược.
+function waitForPlayerAudio(expectedSrc?: string) {
+  return waitFor(() => {
+    const audio = audios.at(-1);
+    if (!audio?.src) throw new Error("Trình phát chưa gắn nguồn âm thanh");
+    if (expectedSrc) expect(audio.src).toBe(expectedSrc);
+    return audio;
+  });
 }
 
 function installRecognition() {
@@ -427,12 +444,10 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     );
 
     await screen.findByRole("heading", { name: "Ngôi sao nhỏ" });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => audios[0].dispatchEvent(new Event("loadedmetadata")));
+    const audio = await waitForPlayerAudio();
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
     expect(screen.queryByTestId("karaoke-countdown")).toBeNull();
-    expect(audios[0].play).not.toHaveBeenCalled();
+    expect(audio.play).not.toHaveBeenCalled();
   });
 
   it("respects autoPlayFlow=false preference even when ?autoplay=1&scored=1 is present", async () => {
@@ -456,13 +471,11 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     );
 
     await screen.findByRole("heading", { name: "Ngôi sao nhỏ" });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => audios[0].dispatchEvent(new Event("loadedmetadata")));
+    const audio = await waitForPlayerAudio();
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
     expect(recognizers).toHaveLength(0);
     expect(screen.queryByTestId("karaoke-countdown")).toBeNull();
-    expect(audios[0].play).not.toHaveBeenCalled();
+    expect(audio.play).not.toHaveBeenCalled();
   });
 
   it("auto-starts scored 3-2-1 countdown and singing when ?autoplay=1&scored=1 and autoPlayFlow=true", async () => {
@@ -478,11 +491,9 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     );
 
     await screen.findByRole("heading", { name: "Ngôi sao nhỏ" });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const audio = await waitForPlayerAudio();
     vi.useFakeTimers();
-    act(() => audios[0].dispatchEvent(new Event("loadedmetadata")));
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
 
     expect(recognizers).toHaveLength(1);
     await act(async () => recognizers[0].onstart?.());
@@ -492,7 +503,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
       vi.advanceTimersByTime(3000);
     });
 
-    expect(audios[0].play).toHaveBeenCalledOnce();
+    expect(audio.play).toHaveBeenCalledOnce();
     expect(recognizers).toHaveLength(2);
     expect(
       screen.getByRole("button", { name: "Hát có chấm điểm" }),
@@ -519,8 +530,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
       </Harness>,
     );
     await screen.findByRole("button", { name: "Hát theo", pressed: true });
-    const audio = audios.at(-1)!;
-    expect(audio.src).toBe(guide);
+    const audio = await waitForPlayerAudio(guide);
     audio.play.mockRejectedValueOnce(
       new DOMException("Autoplay is not allowed", "NotAllowedError"),
     );
