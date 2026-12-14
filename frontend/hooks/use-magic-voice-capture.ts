@@ -172,6 +172,8 @@ export function useMagicVoiceCapture() {
       };
       let submitted = false;
       const submit = async (nativeFinal?: string) => {
+        // Bộ đếm giờ và tín hiệu nhận dạng có thể cùng kết thúc lượt thu. Chỉ cho một đường gửi
+        // kết quả đi chấm.
         if (signal.aborted || submitted) return;
         submitted = true;
         setEvaluating();
@@ -195,6 +197,8 @@ export function useMagicVoiceCapture() {
             endedAt,
             requestId,
           });
+          // Nếu bé đã đổi từ hoặc đóng bài trong lúc chấm, bỏ kết quả cũ để không làm tăng số
+          // lỗi của từ tiếp theo.
           if (signal.aborted) return;
           traceSpeechAssessment({
             source: options.source,
@@ -223,6 +227,8 @@ export function useMagicVoiceCapture() {
 
         // Android's recognizer owns the microphone. A second WebView recorder
         // competes for the same input and can produce a silent recording.
+        // Ưu tiên bộ nhận dạng Android khi thiết bị hỗ trợ. Các đường thu cùng chuyển về bước
+        // chấm và kiểm tra lượt còn hiệu lực.
         if (shouldPreferAndroidNativeStt()) {
           native = new AndroidNativeSpeechRecognition();
           native.continuous = false;

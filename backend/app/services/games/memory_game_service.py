@@ -405,6 +405,7 @@ class MemoryGameService:
                 resolved_teacher_gender = None
 
         scene_spec = SceneSpec.model_validate(session.SceneSpec)
+        # Truyền cả kỷ lục cũ để bé thử kể chuyện mà không mất điểm đã đạt khi nhớ tranh.
         evaluation = await self.evaluator.evaluate(
             scene_spec=scene_spec,
             stage=payload.stage,
@@ -436,12 +437,15 @@ class MemoryGameService:
             )
 
         attempt_proj, updated_session = saved
+        # Chờ lưu lượt thành công để dùng mã thật làm nguồn cho các chỉ số kỹ năng.
         await self._record_learning_evidence(
             session=updated_session,
             attempt=attempt_proj,
             evaluation=evaluation,
             scene_spec=scene_spec,
         )
+        # Chỉ câu nói có từ mục tiêu khớp dấu mới được ghi thêm vào luyện phát âm. Câu gõ vẫn có
+        # điểm trò chơi.
         if payload.input_mode == "VOICE" and evaluation.used_focus_words:
             from app.services.active_weak_words import (
                 match_focus_words_in_text,
@@ -492,6 +496,8 @@ class MemoryGameService:
             "peek_count": session.PeekCount,
         }
 
+        # Lượt nhớ tranh đánh giá khả năng nhớ và quan sát. Lượt kể dùng thang sáng tạo, không
+        # cộng hai điểm thành một.
         if attempt.Stage == "RECALL":
             factual_norm = evaluation.factual_score / 100.0
             total_obj = max(1, len(scene_spec.objects))

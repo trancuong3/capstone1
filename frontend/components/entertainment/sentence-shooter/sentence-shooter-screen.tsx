@@ -805,6 +805,8 @@ export function SentenceShooterScreen({
       onShotResolved: (shot, response) => {
         setFeedback(response.message);
         setSelectedTokenId("");
+        // Khi máy chủ trả tổng điểm, dùng giá trị đó để khớp cả thao tác được gửi lại sau lỗi
+        // mạng.
         if (typeof response.score === "number") {
           setSessionScore(response.score);
         }
@@ -1153,6 +1155,8 @@ export function SentenceShooterScreen({
 
     // Enqueue immediately (<1ms): blocks duplicate clicks on the SAME bubble
     // while allowing rapid sequential taps on OTHER bubbles!
+    // Đưa từng lựa chọn vào hàng đợi cùng mã thẻ và vòng. Chỉ phản hồi hợp lệ từ máy chủ mới
+    // thay đổi tiến độ câu.
     const queued = queue.enqueue({
       sessionId: session.session_id,
       roundId: round.round_id,
@@ -1404,6 +1408,8 @@ export function SentenceShooterScreen({
         controller.signal,
       );
       if (epoch !== sessionEpochRef.current) return;
+      // Đổi vòng thì bỏ các thao tác còn treo của câu trước để một phản hồi chậm không điền
+      // nhầm vào câu mới.
       shotQueueRef.current?.resetEpoch();
       clearProjectileTimers();
       layoutCache.clearTokens();

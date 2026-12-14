@@ -72,6 +72,8 @@ class MagicQuestCompleteRequest(BaseModel):
     target_words: list[str] = Field(min_length=1, max_length=6)
     rounds_completed: int = Field(ge=1, le=4)
     total_rounds: int = Field(ge=3, le=4)
+    # Tách số lần chọn từ khỏi số lần nói. Máy chủ tính độ chính xác điền từ và khả năng đánh
+    # vần theo hai mẫu số khác nhau.
     tap_correct_count: int = Field(default=0, ge=0, le=16)
     tap_mistake_count: int = Field(default=0, ge=0, le=40)
     spoken_correct_count: int = Field(default=0, ge=0, le=4)

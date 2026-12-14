@@ -92,6 +92,8 @@ class GameRound(Base):
         UUID(as_uuid=True),
         ForeignKey("pagerevisions.id", ondelete="SET NULL"),
     )
+    # Giữ nguyên câu và các thẻ lúc tạo vòng để nội dung sách cập nhật sau đó không đổi đáp án
+    # giữa chừng.
     SentenceSnapshot = Column("sentencesnapshot", String, nullable=False)
     TokensSnapshot = Column("tokenssnapshot", JSONB, nullable=False)
     ExpectedTokenIds = Column("expectedtokenids", JSONB, nullable=False)
@@ -109,6 +111,8 @@ class GameRound(Base):
 class GameAttempt(Base):
     __tablename__ = "gameattempts"
     __table_args__ = (
+        # Trong một phiên, cùng mã yêu cầu chỉ có một bản ghi. Khi gửi lại có thể trả đúng kết
+        # quả đã lưu ở ResultSnapshot.
         UniqueConstraint("gamesessionid", "requestid", name="uq_gameattempts_session_request"),
     )
 

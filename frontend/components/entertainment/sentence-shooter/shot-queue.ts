@@ -93,6 +93,7 @@ export class OrderedShotQueue {
    * queued shots from the prior epoch so stale responses can never mutate state.
    */
   resetEpoch(): number {
+    // Tăng số phiên bản hàng đợi khi chuyển vòng để nhận ra mọi phản hồi thuộc vòng cũ.
     this.epoch += 1;
     this.drainToken += 1;
     this.queue = [];
@@ -123,6 +124,8 @@ export class OrderedShotQueue {
       return null;
     }
 
+    // Chỉ giữ nguyên mã khi bé thử lại đúng thẻ trong đúng vòng. Chọn một thẻ khác bắt đầu thao
+    // tác mới.
     const retry = this.pendingRetry;
     const clientShotId =
       retry &&
@@ -172,6 +175,8 @@ export class OrderedShotQueue {
 
         try {
           const response = await this.execute(next, controller.signal);
+          // Sau khi chờ mạng phải kiểm tra vòng thêm lần nữa. Bé có thể đã chuyển bài trong lúc
+          // máy chủ xử lý.
           if (next.roundEpoch !== this.epoch) {
             // Stale epoch: discard silently without touching UI state.
             continue;
@@ -197,6 +202,8 @@ export class OrderedShotQueue {
 
           // Preserve idempotent clientShotId for retrying this exact bubble,
           // and return any queued trailing bubbles back to the tray cleanly.
+          // Ghi nhớ thao tác bị gián đoạn để thử lại và trả các lựa chọn chưa xử lý về danh
+          // sách cho bé chọn lại.
           this.pendingRetry = {
             roundId: next.roundId,
             tokenId: next.token.id,

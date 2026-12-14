@@ -362,6 +362,8 @@ def _format_object_fact_vi(obj: SceneObjectSpec) -> str:
     return f"{count_prefix}{obj.name_vi} màu {obj.color_vi} (góc {obj.position_zone})"
 
 
+# Nhớ tranh đạt 3 sao từ 80 điểm, 2 sao từ 50. Mức 1 sao còn ghi nhận câu trả lời có ít nhất ba
+# từ.
 def _compute_stars_for_recall(factual_score: int, word_count: int) -> int:
     if factual_score >= 80:
         return 3
@@ -372,6 +374,8 @@ def _compute_stars_for_recall(factual_score: int, word_count: int) -> int:
     return 0
 
 
+# Kể sáng tạo có mốc riêng 75, 45 và 15. Câu có ít nhất bốn từ cũng được ghi nhận một sao ở mức
+# thấp nhất.
 def _compute_stars_for_creative(creative_score: int, word_count: int) -> int:
     if creative_score >= 75:
         return 3
@@ -450,6 +454,8 @@ def _score_creative_story(
     magic_hits = match_focus_words_in_text(response_text, magic_candidates)
     magic_bonus = min(10, len(magic_hits) * 6)
 
+    # Cộng phần bám tranh, diễn biến, tưởng tượng, độ phong phú và từ đặc biệt rồi giới hạn điểm
+    # sáng tạo trong khoảng 0–100.
     creative_score = max(
         0,
         min(100, anchor_pts + progression_pts + imagination_pts + richness_pts + magic_bonus),
@@ -638,11 +644,15 @@ def evaluate_memory_attempt_deterministic(
     focus_word_feedback_vi = _build_focus_word_feedback_vi(scene_spec, used_focus_words)
 
     if stage == "RECALL":
+        # Mỗi nhóm tính theo tổng số đồ vật. Nhận ra vật chiếm 72 điểm, nêu màu thêm tối đa 14,
+        # số lượng và vị trí mỗi phần thêm tối đa 7.
         base_object_score = 72.0 * (len(matched_facts) / total_objects)
         color_bonus = 14.0 * (color_hits / total_objects)
         count_bonus = 7.0 * (count_hits / total_objects)
         position_bonus = 7.0 * (position_hits / total_objects)
         factual_score = int(round(base_object_score + color_bonus + count_bonus + position_bonus))
+        # Nếu nhận ra đủ vật và nêu được ít nhất một chi tiết đúng, bảo đảm tối thiểu 82 điểm
+        # trước khi đổi sang sao.
         if len(matched_facts) == total_objects and (color_hits + count_hits + position_hits) >= 1:
             factual_score = max(factual_score, 82)
         factual_score = max(0, min(100, factual_score))
@@ -838,6 +848,8 @@ class MemoryGameEvaluator:
         enable_ai_enrichment: bool = True,
         teacher_gender: str | None = None,
     ) -> MemoryEvaluationRead:
+        # Tính sẵn điểm và sao bằng quy tắc. AI chỉ bổ sung lời khen và gợi ý, nên mất kết nối
+        # vẫn giữ được kết quả cơ bản.
         base = evaluate_memory_attempt_deterministic(
             scene_spec=scene_spec,
             stage=stage,

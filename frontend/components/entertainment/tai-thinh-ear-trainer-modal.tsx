@@ -227,6 +227,8 @@ export function TaiThinhEarTrainerModal({
     const practicedWords = activeDrill.rounds.map((r) => r.target_word);
 
     try {
+      // Số vòng đúng đến từ bước nghe và chọn. Việc bé dùng giọng ở bước nhắc lại được gửi
+      // riêng để tính phần thưởng thêm.
       const summary = await service.completeEarTrainer(childId, {
         rounds_attempted: totalRounds,
         rounds_correct: finalCorrect,
@@ -237,6 +239,8 @@ export function TaiThinhEarTrainerModal({
       onCompleted?.(summary);
     } catch {
       // Deterministic calm fallback summary if network drops on completion
+      // Mất mạng vẫn hiện kết quả tính ở máy. Bảng này chưa chứng minh rằng máy chủ đã ghi kỹ
+      // năng.
       const fallback: EarTrainerCompleteDTO = {
         child_id: childId,
         phonetic_profile: activeDrill.phonetic_profile,
@@ -260,6 +264,8 @@ export function TaiThinhEarTrainerModal({
 
   function handleSelectCard(word: string) {
     if (!currentRound || phase !== "TAI_THINH") return;
+    // Chỉ lần chọn ở pha nghe quyết định vòng đúng. Bước nhắc lại sau đó không làm tăng lại bộ
+    // đếm này.
     const isCorrect = word === currentRound.target_word;
     setPickedOption(word);
     if (isCorrect) {
@@ -314,6 +320,8 @@ export function TaiThinhEarTrainerModal({
     try {
       const blob = await recorder.stop();
       if (blob && blob.size > 0) {
+        // Thử nhận dạng ngay trên máy trước. Nếu bộ nhận dạng chưa xử lý được thì gửi âm thanh
+        // kèm cặp từ cần phân biệt.
         const wasmAttempt = await tryTranscribeWithWarmWasm(blob);
         const cleanText = (
           wasmAttempt.handled

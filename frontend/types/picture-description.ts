@@ -102,6 +102,8 @@ export interface PictureSessionDTO {
   readonly image_url: string;
   readonly scene_title: string;
   readonly status: PictureSessionStatus;
+  // Đây là kỷ lục của phiên. Khi phụ huynh chọn xem lại, lấy điểm và sao từ từng lượt mô tả bên
+  // dưới.
   readonly best_stars: number;
   readonly best_score: number;
   readonly attempts_count: number;

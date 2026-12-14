@@ -574,6 +574,8 @@ def _clean_vocab_items(value: Any, *, limit: int = 8) -> list[PictureVocabItem]:
 
 
 def _compute_stars(score: int, is_relevant: bool) -> int:
+    # Các mốc đổi điểm mô tả thành 1, 2 và 3 sao là 1, 5 và 8. Câu lạc đề có điểm từ 1 trở xuống
+    # nhận 0 sao.
     if not is_relevant and score <= 1:
         return 0
     if score >= 8:
@@ -712,6 +714,8 @@ def _apply_evaluation_rubric(
     grade: int,
     model_sample_sentences: list[str] | None,
 ) -> tuple[int, int, str | None]:
+    # Giới hạn điểm về thang 10 rồi xét số từ, mức liên quan và việc lặp câu mẫu. Cả phản hồi AI
+    # và cách chấm dự phòng đều qua bước này.
     score = max(0, min(10, int(raw_score)))
     word_count = _count_meaningful_words(safe_transcript)
     copied_sample = _is_copied_from_samples(safe_transcript, model_sample_sentences)
@@ -734,6 +738,7 @@ def _apply_evaluation_rubric(
         elif grade >= 3 and word_count < 7:
             score = min(score, 7)
 
+        # Nếu lặp lại câu mẫu, giữ tối đa 7 điểm để khuyến khích bé tự mô tả bằng lời của mình.
         if copied_sample:
             score = min(score, 7)
             override_tip = (

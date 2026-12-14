@@ -410,6 +410,7 @@ export function MagicWordQuestPanel({
   );
 
   const currentPhonicsLesson: PhonicsLessonPlan | null = useMemo(() => {
+    // Sau hai lần phát âm sai mới chuẩn bị bài đánh vần cho đúng từ của vòng hiện tại.
     if (!currentRound || strikeCount < 2) return null;
     return buildPhonicsLesson(currentRound.target_word);
   }, [currentRound, strikeCount]);
@@ -422,6 +423,8 @@ export function MagicWordQuestPanel({
       nextTapMistakes: number,
       activeMicMode: MagicQuestMicMode,
     ): number => {
+      // Ba sao cần nói đúng mọi vòng, không dùng lượt trợ giúp để qua vòng và chọn sai tối đa
+      // hai lần. Chơi không mic có thể đạt hai sao.
       let raw = 1;
       if (
         activeMicMode === "VOICE" &&
@@ -454,6 +457,8 @@ export function MagicWordQuestPanel({
       clearTimers();
       stopPlayback();
 
+      // Dùng ngay bộ đếm của vòng vừa kết thúc vì lần cập nhật trạng thái cuối có thể chưa hiển
+      // thị khi vào màn tổng kết.
       const finalSpoken = overrides?.spokenCorrect ?? spokenCorrectCount;
       const finalRescued = overrides?.effortRescued ?? effortRescuedCount;
       const finalTapCorrect = overrides?.tapCorrect ?? tapCorrectCount;
@@ -477,6 +482,8 @@ export function MagicWordQuestPanel({
         purgeAllForActiveChild: true,
       });
 
+      // Tách hiệu ứng ăn mừng khỏi việc lưu. Chỉ gửi một lần cho bài còn hạn và kiểm tra phản
+      // hồi có đúng bài, đúng bé hay không.
       if (completionSentForQuestRef.current === quest.quest_id) return;
       completionSentForQuestRef.current = quest.quest_id;
 
@@ -663,6 +670,8 @@ export function MagicWordQuestPanel({
           return;
         }
 
+        // Im lặng, tiếng vọng và kết quả chưa chắc chắn đều cho thử lại. Chỉ tăng bộ đếm lỗi
+        // khi xác định được bé phát âm sai.
         if (verdict === "NO_CLEAR_AUDIO" || verdict === "UNCERTAIN") {
           // Zero strikes consumed on silence, noise, or TTS echo bleed.
           setRoundStep("READY_TO_SPEAK");

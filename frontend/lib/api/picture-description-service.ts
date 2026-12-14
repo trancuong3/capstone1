@@ -297,6 +297,8 @@ export function createPictureDescriptionService(): PictureDescriptionService {
     },
 
     createSession(input, signal) {
+      // Dùng chung yêu cầu tạo phiên cho tranh mẫu, trang sách và ảnh tải lên. Tệp chỉ đi kèm
+      // khi phụ huynh chọn ảnh từ máy.
       const form = new FormData();
       form.append("child_id", input.child_id);
       if (input.source_type) {

@@ -160,6 +160,8 @@ def extract_verified_sentences(
     sentences: list[ExtractedSentence] = []
     seen_token_ids: set[UUID] = set()
     cursor = 0
+    # Đối chiếu từng câu với các từ đã duyệt theo thứ tự. Chỉ tạo vòng khi khớp được dãy mã từ
+    # và không dùng lại mã của câu trước.
     for start, end in _sentence_spans(canonical_text):
         display_text = " ".join(canonical_text[start:end].split())
         display_tokens = [token for token in display_text.split() if any(c.isalnum() for c in token)]

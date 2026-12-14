@@ -51,6 +51,8 @@ export default async function PictureDescriptionPage(
   props: PictureDescriptionPageProps,
 ) {
   const query = (await props?.searchParams) ?? {};
+  // Liên kết từ trang sách có thể mang theo bé, sách và trang. Kiểm tra chế độ mô tả riêng
+  // trước khi truyền xuống màn luyện.
   const rawMode = firstValue(query.mode);
   const initialTeachingMode =
     rawMode && (VALID_TEACHING_MODES as readonly string[]).includes(rawMode)

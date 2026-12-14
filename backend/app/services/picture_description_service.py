@@ -1240,6 +1240,8 @@ class PictureDescriptionService:
         payload: PictureEvaluateRequest,
     ) -> PictureEvaluateResponse:
         await self._require_parent(actor_id)
+        # Đọc phiên đúng chủ và tách dữ liệu cần dùng trước khi tải ảnh hoặc gọi dịch vụ phân
+        # tích.
         session = await self.repository.get_owned_session_projection(session_id, actor_id)
         await self.repository.db.rollback()
         if session is None:
@@ -1312,6 +1314,8 @@ class PictureDescriptionService:
             ):
                 eval_kwargs["teacher_gender"] = resolved_teacher_gender
             feedback, model_used = await self.ai_client.evaluate_description(**eval_kwargs)
+        # Tách trường hợp nội dung bị chặn khỏi lỗi dịch vụ. Chỉ lỗi đủ điều kiện mới được
+        # chuyển sang chấm dựa trên hướng dẫn có sẵn.
         except PictureSafetyError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -1395,6 +1399,8 @@ class PictureDescriptionService:
         )
 
         now = datetime.now(timezone.utc)
+        # Giữ điểm và sao cao nhất. Một mô tả đúng chủ đề với kỷ lục ít nhất hai sao đủ hoàn
+        # thành, thử lại không làm mất trạng thái này.
         new_best_stars = max(int(session.BestStars), int(feedback.stars))
         new_best_score = max(int(session.BestScore), int(feedback.score_out_of_10))
         achieved_completion = feedback.is_relevant and new_best_stars >= 2
@@ -1446,6 +1452,8 @@ class PictureDescriptionService:
             model_used=model_used,
             practiced_difficult_words=practiced_difficult_words,
         )
+        # Chỉ chuyển sang luyện phát âm khi bé nói đúng chủ đề và có từ mục tiêu. Đối chiếu lại
+        # dấu tiếng Việt trước khi ghi.
         if input_mode == "VOICE" and feedback.is_relevant and used_target_words:
             from app.services.active_weak_words import (
                 match_focus_words_in_text,

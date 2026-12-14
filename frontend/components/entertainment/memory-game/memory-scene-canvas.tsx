@@ -2099,6 +2099,8 @@ export function MemorySceneCanvas({
   const height = sceneSpec.canvas_height || 500;
 
   useEffect(() => {
+    // Màn hình cha bắt đầu đếm giờ sau tín hiệu sẵn sàng của cảnh. Hủy thông báo cũ nếu bé đổi
+    // tranh giữa chừng.
     if (!onSceneReady) return;
     // Trigger strictly after SVG DOM commits and paints a frame
     let cancelled = false;

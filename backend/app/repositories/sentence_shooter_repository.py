@@ -341,6 +341,8 @@ class SentenceShooterRepository:
             .limit(1)
             .scalar_subquery()
         )
+        # Đọc kết quả đã lưu cùng dữ liệu phiên và vòng đang khóa. Dịch vụ dùng bản trả lời cũ
+        # khi nhận lại cùng mã thao tác.
         row = (
             await self.db.execute(
                 select(

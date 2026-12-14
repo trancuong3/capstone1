@@ -101,4 +101,6 @@ async def submit_memory_game_attempt(
     parent_id: UUID = Depends(require_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    # Lượt gửi câu trả lời dùng hồ sơ gắn với phiên đã tạo. Xin gợi ý hay xem lại tranh có đường
+    # gọi riêng và chưa chấm điểm.
     return await _build_service(db).submit_attempt(parent_id, session_id, payload)

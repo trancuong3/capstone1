@@ -19,6 +19,8 @@ export function endsInStoryStarter(draft: string) {
 
 /** Normalize a draft once for all word badges, keeping tones and token boundaries. */
 export function storyWordMatcher(draft: string) {
+  // Chuẩn hóa cả câu lẫn từ và so theo ranh giới để một phần của từ khác không được tính là bé
+  // đã dùng từ gợi ý.
   const normalized = ` ${normalizeVietnameseText(draft)} `;
   return (word: string) => {
     const key = normalizeVietnameseText(word);
