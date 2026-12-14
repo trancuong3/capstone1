@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_parent_id, get_db
 from app.diagnostic_logging import log_diagnostic
 from app.schemas.admin_ocr import (
+    AdminBatchVerifyRead,
+    AdminBatchVerifyRequest,
     AdminOcrCreateDraftRequest,
     AdminOcrDraftRequest,
     AdminOcrVerifyRequest,
@@ -31,6 +33,7 @@ from app.schemas.book import (
     AdminRevisionDetailRead,
 )
 from app.services.admin_ocr_service import AdminOcrService
+from app.services.admin_ocr_batch_service import AdminOcrBatchService
 from app.services.admin_ocr_jobs import (
     AdminOcrCorrectionJob,
     OcrCorrectionQueueFull,
@@ -202,6 +205,16 @@ async def save_admin_page_draft(
     db: AsyncSession = Depends(get_db),
 ):
     return await AdminOcrService(db).save_draft(actor_id, page_id, revision_id, payload)
+
+
+@router.post("/admin/catalog/{book_id}/verify-batch", response_model=AdminBatchVerifyRead)
+async def verify_admin_book_batch(
+    book_id: UUID,
+    payload: AdminBatchVerifyRequest,
+    actor_id: UUID = Depends(get_current_parent_id),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdminOcrBatchService(db).verify(actor_id, book_id, payload)
 
 
 @router.post("/admin/pages/{page_id}/verify", response_model=AdminRevisionDetailRead)

@@ -424,6 +424,18 @@ class AdminCatalogRepository(CatalogRepository):
         result = await self.db.execute(query.order_by(Book.Title, Book.Id))
         return result.all()
 
+    async def lock_latest_revisions(self, book_id: UUID) -> dict[UUID, PageRevision]:
+        """Use the same numeric revision ordering as the Admin page list."""
+        latest = self._latest_revision_subquery(book_id=book_id)
+        rows = await self.db.scalars(
+            select(PageRevision)
+            .join(latest, latest.c.revision_id == PageRevision.Id)
+            .where(latest.c.revision_rank == 1)
+            .order_by(PageRevision.PageId)
+            .with_for_update(of=PageRevision)
+        )
+        return {row.PageId: row for row in rows}
+
     async def page_list_rows(self, book_id: UUID):
         """Fetch active pages with their latest revision in one database query."""
         latest = self._latest_revision_subquery(book_id=book_id)

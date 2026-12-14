@@ -216,6 +216,17 @@ class OcrInferenceJobRepository:
             query = query.with_for_update()
         return list((await self.db.scalars(query)).all())
 
+    async def has_active_for_book_or_pages(self, book_id: UUID, page_ids: list[UUID]) -> bool:
+        """Some older reprocess jobs only reference a page, without a book_id."""
+        return await self.db.scalar(
+            select(OcrInferenceJob.Id)
+            .where(
+                OcrInferenceJob.Status.in_(ACTIVE_JOB_STATUSES),
+                or_(OcrInferenceJob.BookId == book_id, OcrInferenceJob.PageId.in_(page_ids)),
+            )
+            .limit(1)
+        ) is not None
+
     async def list_active_for_book(
         self, book_id: UUID, *, lock: bool = False
     ) -> list[OcrInferenceJob]:

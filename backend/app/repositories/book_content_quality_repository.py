@@ -1175,6 +1175,15 @@ class BookContentQualityRepository:
             query = query.with_for_update()
         return await self.db.scalar(query)
 
+    async def lock_verification_rights(self, book_id: UUID) -> dict[UUID | None, BookRightsEvidence]:
+        rows = await self.db.scalars(
+            select(BookRightsEvidence)
+            .where(BookRightsEvidence.BookId == book_id)
+            .order_by(BookRightsEvidence.Id)
+            .with_for_update()
+        )
+        return {row.PageId: row for row in rows}
+
     async def list_rights_evidences_for_books(
         self, book_ids: list[UUID]
     ) -> list[BookRightsEvidence]:

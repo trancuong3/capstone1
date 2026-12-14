@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.models import AdminAiWorkflow
 
@@ -51,6 +52,28 @@ class AdminAiWorkflowRepository:
             .order_by(AdminAiWorkflow.CreatedAt.desc(), AdminAiWorkflow.Id.desc())
             .limit(1)
         )
+
+    async def lock_batch_workflows(self, revision_ids: list[UUID]) -> list[AdminAiWorkflow]:
+        """Lock review snapshots, including earlier image decisions on the same revision."""
+        rows = await self.db.scalars(
+            select(AdminAiWorkflow)
+            .options(
+                defer(AdminAiWorkflow.OriginalText),
+                defer(AdminAiWorkflow.CandidateHistory),
+                defer(AdminAiWorkflow.SafetyHistory),
+                defer(AdminAiWorkflow.ProviderEvents),
+                defer(AdminAiWorkflow.ProofreadMetadata),
+                defer(AdminAiWorkflow.CorrectionSuggestions),
+            )
+            .where(AdminAiWorkflow.PageRevisionId.in_(revision_ids))
+            .order_by(
+                AdminAiWorkflow.PageRevisionId,
+                AdminAiWorkflow.CreatedAt.desc(),
+                AdminAiWorkflow.Id.desc(),
+            )
+            .with_for_update()
+        )
+        return list(rows)
 
     async def by_input_snapshot(
         self,

@@ -27,8 +27,9 @@ from starlette.concurrency import run_in_threadpool
 from app.services.ocr_executor import get_ocr_executor
 
 from app.diagnostic_logging import log_diagnostic
-from app.models import AdminAiWorkflow, Book, BookPage, BookRightsEvidence, PageRevision
+from app.models import AdminAiWorkflow, Book, BookPage, BookRightsEvidence, PageRevision, PageRevisionWord
 from app.repositories.admin_ocr_repository import AdminOcrRepository
+from app.repositories.book_content_quality_repository import BookContentQualityRepository
 from app.schemas.admin_ocr import (
     AdminOcrDraftRequest,
     AdminOcrVerifyRequest,
@@ -3102,28 +3103,17 @@ class AdminOcrService:
             await OcrInferenceJobService(self.db).cancel_for_page(
                 page.Id, reason="SUPERSEDED_BY_ADMIN_VERIFY"
             )
-        corrected_text = unicodedata.normalize("NFC", payload.corrected_text.strip())
-        if not corrected_text:
-            raise HTTPException(status_code=422, detail="Verified text must not be blank")
-        words = self._validated_words(payload.words)
-        text_tokens = normalize_text_tokens(corrected_text)
-        word_tokens = [str(item["normalized_text"]) for item in words]
-        if text_tokens != word_tokens:
-            raise HTTPException(status_code=422, detail="Corrected text must match the ordered word list; edit the word entries before verifying")
         proofread = payload.proofread_audit
         if proofread.mode == "AI_AUTO_VERIFIED":
             raise HTTPException(
                 status_code=409,
                 detail={
                     "code": "AI_AUTO_VERIFY_DISABLED",
-                    "message": "Hệ thống đã tắt chế độ tự động xác minh AI (AI_AUTO_VERIFIED). Admin phải rà soát và xác minh thủ công.",
+                    "message": "Không thể tự xác minh một trang bằng AI. Hãy duyệt thủ công hoặc xác nhận an toàn trong quy trình duyệt hàng loạt.",
                 },
             )
-        checked_text = unicodedata.normalize("NFC", proofread.checked_text.strip())
-        decisions = self._validate_proofread_final(proofread, corrected_text)
         response_page_id = page.Id
         response_revision_id = revision.Id
-        workflow_text_hash = safety_content_hash(corrected_text)
         if payload.workflow_id is None:
             raise HTTPException(
                 status_code=409,
@@ -3148,148 +3138,9 @@ class AdminOcrService:
                     "message": "Workflow AI không thuộc về revision hiện tại của trang.",
                 },
             )
-        self._validate_ai_workflow_for_verification(
-            workflow,
-            workflow_text_hash,
-            revision=revision,
-            expected_image_sha256=payload.expected_image_sha256,
-        )
-        rights_evidence = await self._validate_rights_for_verification(
-            page.BookId,
-            page.Id,
-            expected_rights_version=payload.expected_rights_version,
-        )
-        content_hash = hashlib.sha256(
-            json.dumps({"text": corrected_text, "words": words}, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        ).hexdigest()
         try:
-            existing_rows = await self.repo.words(revision.Id)
-            self._preserve_trusted_word_scores(revision, words, existing_rows)
-            self._set_word_review_statuses(
-                revision, words, existing_rows, verified=True
-            )
-            verification_metadata = dict(revision.ProcessingMeta or {})
-            stored_evidence_items = verification_metadata.get("word_evidence_v2")
-            if not isinstance(stored_evidence_items, list):
-                stored_evidence_items = []
-            admin_verified_evidence: list[dict[str, object]] = []
-            for index, word in enumerate(words):
-                evidence = self._normalize_word_evidence(
-                    stored_evidence_items[index]
-                    if index < len(stored_evidence_items)
-                    else None
-                )
-                if evidence is None:
-                    evidence = self._empty_word_evidence(
-                        "Admin đã xác minh từ này; không có OCR candidate gốc được lưu."
-                    )
-                evidence.update({
-                    "verification_source": "admin",
-                    "reference_text": str(word["text"]),
-                    "reference_alignment": "match",
-                    "review_reason": (
-                        "Hệ thống tự động xác minh nội dung sau khi AI rà soát theo yêu cầu Admin."
-                        if proofread.mode == "AI_AUTO_VERIFIED"
-                        else "Admin đã xác minh nội dung từ này trong revision hiện tại."
-                    ),
-                })
-                admin_verified_evidence.append(evidence)
-            verification_metadata["word_review_statuses"] = ["verified"] * len(words)
-            verification_metadata["word_evidence_v2"] = admin_verified_evidence
-            verification_metadata["word_evidence_v2_authoritative"] = True
-            audit_timestamp = datetime.now(timezone.utc).isoformat()
-            automatic_verification = proofread.mode == "AI_AUTO_VERIFIED"
-            verification_metadata["ai_proofread_audit"] = {
-                "mode": proofread.mode,
-                "outcome": (
-                    "AUTO_VERIFIED_WITH_AI_CHANGES"
-                    if proofread.mode == "AI_AUTO_VERIFIED" and decisions
-                    else "AUTO_VERIFIED_NO_CHANGES"
-                    if proofread.mode == "AI_AUTO_VERIFIED"
-                    else "AI_NO_SUGGESTIONS"
-                    if proofread.mode == "AI_CHECKED" and not decisions
-                    else "ADMIN_REVIEWED"
-                    if proofread.mode == "AI_CHECKED"
-                    else "ADMIN_EDITED_AFTER_AI_REVIEW"
-                    if proofread.mode == "ADMIN_EDITED"
-                    else "MANUAL_FALLBACK"
-                ),
-                "source_revision_id": str(revision.Id),
-                "checked_text_sha256": hashlib.sha256(checked_text.encode("utf-8")).hexdigest(),
-                "checked_text": checked_text,
-                "suggestions": decisions,
-                "reason_code": proofread.reason_code,
-                "final_content_sha256": content_hash,
-                "reviewed_by": None if automatic_verification else str(actor_id),
-                "automated_by": str(actor_id) if automatic_verification else None,
-                "reviewed_at": None if automatic_verification else audit_timestamp,
-                "automated_at": audit_timestamp if automatic_verification else None,
-            }
-            if workflow is None:
-                # A manual verification must not inherit an earlier workflow
-                # approval marker from this revision's JSON metadata.
-                verification_metadata.pop("admin_ai_workflow", None)
-            if workflow is not None:
-                now = datetime.now(timezone.utc)
-                if workflow.SafetyStatus == "PROVISIONAL":
-                    workflow.SafetyStatus = "CONFIRMED"
-                    workflow.SafetyConfirmedAt = now
-                    workflow.SafetyConfirmedBy = actor_id
-                revision_meta = revision.ProcessingMeta if isinstance(revision.ProcessingMeta, dict) else {}
-                verification_metadata["admin_ai_workflow"] = {
-                    "workflow_id": str(workflow.Id),
-                    "candidate_hash": workflow_text_hash,
-                    "safety_status": workflow.SafetyStatus,
-                    "safety_input_hash": workflow.SafetyInputHash,
-                    "image_safety_status": getattr(
-                        workflow, "ImageSafetyStatus", "ADMIN_CONFIRMED_SAFE"
-                    ),
-                    "source_image_sha256": revision_meta.get("source_image_sha256")
-                    or getattr(workflow, "SourceImageSha256", None),
-                    "rights_evidence_id": str(rights_evidence.Id) if rights_evidence is not None else None,
-                    "rights_evidence_version": int(rights_evidence.Version) if rights_evidence is not None else None,
-                    "rights_evidence_scope": rights_evidence.Scope if rights_evidence is not None else None,
-                }
-                workflow.OcrApprovedAt = now
-                workflow.OcrApprovedBy = actor_id
-                workflow.FinalApprovedTextHash = workflow_text_hash
-                workflow.ReviewEvents = list(workflow.ReviewEvents or []) + [{
-                    "event": "OCR_FINAL_APPROVED",
-                    "actor_id": str(actor_id),
-                    "content_hash": workflow_text_hash,
-                    "rights_evidence_version": int(rights_evidence.Version) if rights_evidence is not None else None,
-                    "image_safety_status": getattr(
-                        workflow, "ImageSafetyStatus", "ADMIN_CONFIRMED_SAFE"
-                    ),
-                    "created_at": now.isoformat(),
-                }]
-                workflow.UpdatedAt = now
-            revision.ProcessingMeta = verification_metadata
-            await self.repo.sync_words(revision.Id, words)
-            self.repo.update_revision_verification(
-                revision,
-                corrected_text=corrected_text,
-                content_hash=content_hash,
-                verified_by=actor_id,
-                verified_at=datetime.now(timezone.utc),
-            )
-            source_meta = dict(revision.ProcessingMeta or {})
-            source_path = source_meta.get("source_image_path")
-            source_width = source_meta.get("source_image_width")
-            source_height = source_meta.get("source_image_height")
-            if (
-                isinstance(source_path, str)
-                and source_path
-                and type(source_width) is int
-                and type(source_height) is int
-                and source_width > 0
-                and source_height > 0
-            ):
-                self.repo.set_page_image_source(
-                    page, image_path=source_path, width=source_width, height=source_height
-                )
-            if page.LifecycleStatus == "ACTIVE":
-                self.repo.set_current_verified_revision(page, revision.Id)
+            content_hash = await self._stage_verification(actor_id, page, revision, workflow, payload)
+            # Only manual OCR verification is eligible for human-reviewed training data.
             # This insert shares the VERIFIED revision's PostgreSQL transaction. The worker
             # cannot observe an event unless this exact verification commits successfully.
             await self.db.execute(
@@ -3318,8 +3169,6 @@ class AdminOcrService:
         except Exception:
             await self.db.rollback()
             raise
-        # Page verification and book publication are strictly independent:
-        # verifying a page never triggers automatic book publication.
         response_page = await self.repo.page(response_page_id)
         response_revision = await self.repo.revision(
             response_page_id, response_revision_id
@@ -3329,6 +3178,170 @@ class AdminOcrService:
         detail = await self.revision_detail(response_page, response_revision)
         await invalidate_tts_cache_best_effort(self.db, page_id=response_page_id, commit=True)
         return detail
+
+    async def _stage_verification(
+        self,
+        actor_id: UUID,
+        page: BookPage,
+        revision: PageRevision,
+        workflow: AdminAiWorkflow,
+        payload: AdminOcrVerifyRequest,
+        *,
+        existing_rows: list[PageRevisionWord] | None = None,
+        locked_rights: dict[UUID | None, BookRightsEvidence] | None = None,
+    ) -> str:
+        """Validate and stage one locked revision. The caller owns the transaction."""
+        corrected_text = unicodedata.normalize("NFC", payload.corrected_text.strip())
+        if not corrected_text:
+            raise HTTPException(status_code=422, detail="Verified text must not be blank")
+        words = self._validated_words(payload.words)
+        text_tokens = normalize_text_tokens(corrected_text)
+        word_tokens = [str(item["normalized_text"]) for item in words]
+        if text_tokens != word_tokens:
+            raise HTTPException(status_code=422, detail="Corrected text must match the ordered word list; edit the word entries before verifying")
+        proofread = payload.proofread_audit
+        checked_text = unicodedata.normalize("NFC", proofread.checked_text.strip())
+        decisions = self._validate_proofread_final(proofread, corrected_text)
+        workflow_text_hash = safety_content_hash(corrected_text)
+        self._validate_ai_workflow_for_verification(
+            workflow,
+            workflow_text_hash,
+            revision=revision,
+            expected_image_sha256=payload.expected_image_sha256,
+        )
+        rights_evidence = await self._validate_rights_for_verification(
+            page.BookId,
+            page.Id,
+            expected_rights_version=payload.expected_rights_version,
+            locked_rights=locked_rights,
+        )
+        content_hash = hashlib.sha256(
+            json.dumps({"text": corrected_text, "words": words}, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        if existing_rows is None:
+            existing_rows = await self.repo.words(revision.Id)
+        automatic_verification = proofread.mode == "AI_AUTO_VERIFIED"
+        self._preserve_trusted_word_scores(revision, words, existing_rows)
+        self._set_word_review_statuses(
+            revision, words, existing_rows, verified=True
+        )
+        verification_metadata = dict(revision.ProcessingMeta or {})
+        stored_evidence_items = verification_metadata.get("word_evidence_v2")
+        if not isinstance(stored_evidence_items, list):
+            stored_evidence_items = []
+        admin_verified_evidence: list[dict[str, object]] = []
+        for index, word in enumerate(words):
+            evidence = self._normalize_word_evidence(
+                stored_evidence_items[index]
+                if index < len(stored_evidence_items)
+                else None
+            )
+            if evidence is None:
+                evidence = self._empty_word_evidence(
+                    "Không có OCR candidate gốc được lưu."
+                )
+            evidence.update({
+                "verification_source": None if automatic_verification else "admin",
+                "reference_text": None if automatic_verification else str(word["text"]),
+                "reference_alignment": None if automatic_verification else "match",
+                "review_reason": (
+                    "Hệ thống tự động xác minh nội dung sau khi AI rà soát theo yêu cầu Admin."
+                    if proofread.mode == "AI_AUTO_VERIFIED"
+                    else "Admin đã xác minh nội dung từ này trong revision hiện tại."
+                ),
+            })
+            admin_verified_evidence.append(evidence)
+        verification_metadata["word_review_statuses"] = ["verified"] * len(words)
+        verification_metadata["word_evidence_v2"] = admin_verified_evidence
+        verification_metadata["word_evidence_v2_authoritative"] = True
+        audit_timestamp = datetime.now(timezone.utc).isoformat()
+        verification_metadata["ai_proofread_audit"] = {
+            "mode": proofread.mode,
+            "outcome": (
+                "AUTO_VERIFIED_WITH_AI_CHANGES"
+                if proofread.mode == "AI_AUTO_VERIFIED" and decisions
+                else "AUTO_VERIFIED_NO_CHANGES"
+                if proofread.mode == "AI_AUTO_VERIFIED"
+                else "AI_NO_SUGGESTIONS"
+                if proofread.mode == "AI_CHECKED" and not decisions
+                else "ADMIN_REVIEWED"
+                if proofread.mode == "AI_CHECKED"
+                else "ADMIN_EDITED_AFTER_AI_REVIEW"
+                if proofread.mode == "ADMIN_EDITED"
+                else "MANUAL_FALLBACK"
+            ),
+            "source_revision_id": str(revision.Id),
+            "checked_text_sha256": hashlib.sha256(checked_text.encode("utf-8")).hexdigest(),
+            "checked_text": checked_text,
+            "suggestions": decisions,
+            "reason_code": proofread.reason_code,
+            "final_content_sha256": content_hash,
+            "reviewed_by": None if automatic_verification else str(actor_id),
+            "automated_by": str(actor_id) if automatic_verification else None,
+            "reviewed_at": None if automatic_verification else audit_timestamp,
+            "automated_at": audit_timestamp if automatic_verification else None,
+        }
+        now = datetime.now(timezone.utc)
+        if workflow.SafetyStatus == "PROVISIONAL":
+            workflow.SafetyStatus = "CONFIRMED"
+            workflow.SafetyConfirmedAt = now
+            workflow.SafetyConfirmedBy = actor_id
+        revision_meta = revision.ProcessingMeta if isinstance(revision.ProcessingMeta, dict) else {}
+        verification_metadata["admin_ai_workflow"] = {
+            "workflow_id": str(workflow.Id),
+            "candidate_hash": workflow_text_hash,
+            "safety_status": workflow.SafetyStatus,
+            "safety_input_hash": workflow.SafetyInputHash,
+            "image_safety_status": getattr(
+                workflow, "ImageSafetyStatus", "ADMIN_CONFIRMED_SAFE"
+            ),
+            "source_image_sha256": revision_meta.get("source_image_sha256")
+            or getattr(workflow, "SourceImageSha256", None),
+            "rights_evidence_id": str(rights_evidence.Id) if rights_evidence is not None else None,
+            "rights_evidence_version": int(rights_evidence.Version) if rights_evidence is not None else None,
+            "rights_evidence_scope": rights_evidence.Scope if rights_evidence is not None else None,
+        }
+        workflow.OcrApprovedAt = now
+        workflow.OcrApprovedBy = actor_id
+        workflow.FinalApprovedTextHash = workflow_text_hash
+        workflow.ReviewEvents = list(workflow.ReviewEvents or []) + [{
+            "event": "OCR_FINAL_APPROVED",
+            "actor_id": str(actor_id),
+            "content_hash": workflow_text_hash,
+            "rights_evidence_version": int(rights_evidence.Version) if rights_evidence is not None else None,
+            "image_safety_status": getattr(
+                workflow, "ImageSafetyStatus", "ADMIN_CONFIRMED_SAFE"
+            ),
+            "created_at": now.isoformat(),
+        }]
+        workflow.UpdatedAt = now
+        revision.ProcessingMeta = verification_metadata
+        await self.repo.sync_words(revision.Id, words, existing=existing_rows)
+        self.repo.update_revision_verification(
+            revision,
+            corrected_text=corrected_text,
+            content_hash=content_hash,
+            verified_by=actor_id,
+            verified_at=datetime.now(timezone.utc),
+        )
+        source_meta = dict(revision.ProcessingMeta or {})
+        source_path = source_meta.get("source_image_path")
+        source_width = source_meta.get("source_image_width")
+        source_height = source_meta.get("source_image_height")
+        if (
+            isinstance(source_path, str)
+            and source_path
+            and type(source_width) is int
+            and type(source_height) is int
+            and source_width > 0
+            and source_height > 0
+        ):
+            self.repo.set_page_image_source(
+                page, image_path=source_path, width=source_width, height=source_height
+            )
+        if page.LifecycleStatus == "ACTIVE":
+            self.repo.set_current_verified_revision(page, revision.Id)
+        return content_hash
 
     async def _verified_retry_response(
         self,
@@ -3471,26 +3484,18 @@ class AdminOcrService:
         page_id: UUID,
         *,
         expected_rights_version: int | None = None,
+        locked_rights: dict[UUID | None, BookRightsEvidence] | None = None,
     ) -> BookRightsEvidence | None:
         """Validate persisted rights evidence when policy requires it; otherwise optional."""
         from app.policies.book_approval import COPYRIGHT_BLOCKS_BOOK_APPROVAL
 
-        page_rights = await self.db.scalar(
-            select(BookRightsEvidence).where(
-                BookRightsEvidence.BookId == book_id,
-                BookRightsEvidence.Scope == "PAGE",
-                BookRightsEvidence.PageId == page_id,
-            )
-        )
-        rights = page_rights
-        if rights is None:
-            rights = await self.db.scalar(
-                select(BookRightsEvidence).where(
-                    BookRightsEvidence.BookId == book_id,
-                    BookRightsEvidence.Scope == "BOOK",
-                    BookRightsEvidence.PageId.is_(None),
-                )
-            )
+        if locked_rights is not None:
+            rights = locked_rights.get(page_id, locked_rights.get(None))
+        else:
+            repository = BookContentQualityRepository(self.db)
+            rights = await repository.get_rights_evidence(book_id, page_id=page_id, lock=True)
+            if rights is None:
+                rights = await repository.get_rights_evidence(book_id, lock=True)
         if rights is None:
             if not COPYRIGHT_BLOCKS_BOOK_APPROVAL:
                 return None
