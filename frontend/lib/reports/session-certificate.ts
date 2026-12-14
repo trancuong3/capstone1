@@ -21,8 +21,8 @@ export async function loadSessionCertificateReader(
     (parentId && child.parent_id !== parentId)
   )
     return null;
-  // Phân biệt phiên đã lưu, đã kết thúc một phần và đã đọc hết phạm vi để chọn đúng lời trên
-  // giấy khen.
+  // Phân biệt phiên đã lưu, đã kết thúc một phần và đã
+  // đọc hết phạm vi để chọn đúng lời trên giấy khen.
   const partial =
     session.selected_range_pages != null &&
     (session.pages_completed == null ||

@@ -75,8 +75,8 @@ export function useReadingPresence({
       else if (effect.type === "ARM_ALERT") {
         if (!service) continue;
         // Failure to arm is silent: no alert means no email, never a false one.
-        // Giữ cả yêu cầu đang chờ theo mã lần vắng. Bé có thể trở lại trước khi máy chủ trả mã
-        // cảnh báo.
+        // Giữ cả yêu cầu đang chờ theo mã lần vắng. Bé có
+        // thể trở lại trước khi máy chủ trả mã cảnh báo.
         alertsRef.current.set(
           effect.episodeId,
           service
@@ -184,8 +184,8 @@ export function useReadingPresence({
       active = false;
       document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("viread:android-background", onBackground);
-      // Dừng nguồn camera khi rời phiên hoặc tắt theo dõi để lần đọc sau không nhận mẫu từ
-      // phiên cũ.
+      // Dừng nguồn camera khi rời phiên hoặc tắt theo
+      // dõi để lần đọc sau không nhận mẫu từ phiên cũ.
       source.stop();
       // Leaving the screen / switching off cancels anything still waiting.
       optedInRef.current = false;

@@ -54,8 +54,8 @@ export function applyTapStartsToLyrics(
   return {
     ...current,
     lines: current.lines.map((line, i) => {
-      // Mỗi lần chạm đánh dấu đầu câu. Câu kết thúc tại lần chạm kế tiếp, riêng câu cuối lấy
-      // mốc hết nhạc.
+      // Mỗi lần chạm đánh dấu đầu câu. Câu kết thúc tại
+      // lần chạm kế tiếp, riêng câu cuối lấy mốc hết nhạc.
       const start_ms = starts[i];
       const end_ms = starts[i + 1] ?? durationMs;
       const updated = { ...line, start_ms, end_ms };

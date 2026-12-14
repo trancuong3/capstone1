@@ -100,8 +100,8 @@ function ReadingReportContent({ result, sessionId }: Props) {
     };
   }, [result.page_id, result.page_revision_id, sessionId, t]);
 
-  // Ưu tiên kết quả lần đọc đầu cho từng từ để các lần luyện lại vẫn có thể hiển thị riêng
-  // trên báo cáo.
+  // Ưu tiên kết quả lần đọc đầu cho từng từ để các lần
+  // luyện lại vẫn có thể hiển thị riêng trên báo cáo.
   const metrics = buildReportWordMetrics(result);
   const snapshot = result.summary.initial_assessment;
   const missingCount =

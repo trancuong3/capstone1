@@ -959,8 +959,8 @@ export async function saveOfflineSessionDescriptor(
   return record;
 }
 
-// Tra theo đúng khóa phiên trong vùng dữ liệu của bé và kiểm tra chủ bản ghi khi đọc từ
-// IndexedDB.
+// Tra theo đúng khóa phiên trong vùng dữ liệu của
+// bé và kiểm tra chủ bản ghi khi đọc từ IndexedDB.
 export async function getOfflineSessionDescriptor(
   parentAccountId: string,
   childProfileId: string,

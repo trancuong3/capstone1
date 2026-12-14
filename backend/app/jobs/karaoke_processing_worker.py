@@ -77,9 +77,9 @@ class ProcessingContext:
                 state = await repo.songs.state(self.job.song_id, lock=True)
                 job = await repo.locked_running(self.job.id, self.job.lease_token)
                 if state is not None and job is not None:
-                    # Trong lúc xử lý nhạc, người quản trị có thể đã sửa bản nháp hoặc hủy
-                    # tác vụ. Chỉ cập nhật tiến độ khi vẫn giữ quyền xử lý và dữ liệu đầu
-                    # vào còn khớp.
+                    # Trong lúc xử lý nhạc, người quản trị có thể đã sửa
+                    # bản nháp hoặc hủy tác vụ. Chỉ cập nhật tiến độ khi
+                    # vẫn giữ quyền xử lý và dữ liệu đầu vào còn khớp.
                     if snapshot_matches(state, job):
                         current = await repo.progress(job.id, job.lease_token, stage=stage)
                     else:

@@ -1394,8 +1394,8 @@ export class BrowserWasmTtsClient {
     const initTimeoutMs =
       options.initTimeoutMs ?? Math.max(stepTimeoutMs, 60_000);
 
-    // Khi bé bấm nghe đánh vần, nhường tài nguyên đang dùng để chuẩn bị âm thanh nền cho yêu
-    // cầu phát ngay.
+    // Khi bé bấm nghe đánh vần, nhường tài nguyên đang
+    // dùng để chuẩn bị âm thanh nền cho yêu cầu phát ngay.
     if (priority !== "low") {
       this.cancelActiveWarmup();
     }

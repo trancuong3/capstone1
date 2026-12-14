@@ -43,8 +43,8 @@ export function isConfidentPhonicsBrowserRead(
     return false;
   }
   const expected = normalizeShortWordTranscript(target);
-  // Nhánh xác nhận đánh vần trên trình duyệt chỉ áp dụng cho một tiếng và phải dùng hết chuỗi
-  // âm nhận được.
+  // Nhánh xác nhận đánh vần trên trình duyệt chỉ áp dụng
+  // cho một tiếng và phải dùng hết chuỗi âm nhận được.
   if (!expected || /\s/u.test(expected)) return false;
   const tokens = tokenizeVietnameseText(text);
   if (tokens.length < 2) return false;

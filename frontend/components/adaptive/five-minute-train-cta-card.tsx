@@ -24,8 +24,8 @@ export function FiveMinuteTrainCtaCard({
   className,
 }: FiveMinuteTrainCtaCardProps) {
   const { t } = useI18n();
-  // Ba từ trên thẻ chỉ để giới thiệu. Khi mở bài, màn hình đích dùng mã bé để lấy kế hoạch hiện
-  // tại.
+  // Ba từ trên thẻ chỉ để giới thiệu. Khi mở bài, màn
+  // hình đích dùng mã bé để lấy kế hoạch hiện tại.
   const cleanWords = (focusWords ?? [])
     .map((word) => word.trim())
     .filter(Boolean)

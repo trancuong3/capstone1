@@ -121,8 +121,8 @@ async def sync_offline_reading_outbox(
         payload=payload,
         idempotency_key=resolved_header,
     )
-    # Chỉ cập nhật tiến bộ khi lô gửi có yêu cầu kết thúc phiên và các sự kiện đã được lưu
-    # thành công.
+    # Chỉ cập nhật tiến bộ khi lô gửi có yêu cầu kết
+    # thúc phiên và các sự kiện đã được lưu thành công.
     if any(event.event_kind == "SESSION_FINISH" for event in payload.events):
         await update_saved_progress(db, child_id, actor_id)
     return result

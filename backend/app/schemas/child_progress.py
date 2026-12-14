@@ -137,8 +137,8 @@ class ActionRead(BaseModel):
     audience: Literal["PARENT", "CHILD"]
 
 
-# Gửi kèm nguồn nhận xét để màn hình ghi đúng lời giải thích do AI tạo hoặc do hệ thống tạo
-# theo quy tắc.
+# Gửi kèm nguồn nhận xét để màn hình ghi đúng lời giải
+# thích do AI tạo hoặc do hệ thống tạo theo quy tắc.
 class AssessmentTextRead(BaseModel):
     source: Literal["AI", "RULE_BASED"]
     model: str | None = None
@@ -159,8 +159,8 @@ class ChildProgressAssessmentRead(BaseModel):
     period_end: date
     days: int
     generated_at: datetime
-    # INSUFFICIENT vẫn có thể kèm số buổi, ngày đọc và hướng dẫn. Chỉ những điểm thiếu căn cứ
-    # mới để trống.
+    # INSUFFICIENT vẫn có thể kèm số buổi, ngày đọc và
+    # hướng dẫn. Chỉ những điểm thiếu căn cứ mới để trống.
     data_status: Literal["OK", "INSUFFICIENT"]
     score: ScoreRead
     metrics: ProgressMetricsRead

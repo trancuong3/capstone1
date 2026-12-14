@@ -50,8 +50,8 @@ class ParentEmailPreferencesUpdate(BaseModel):
     def validate_timezone(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        # Kiểm tra tên múi giờ trước khi tính giờ yên tĩnh và ngày gửi tổng kết theo giờ địa
-        # phương.
+        # Kiểm tra tên múi giờ trước khi tính giờ yên
+        # tĩnh và ngày gửi tổng kết theo giờ địa phương.
         cleaned = value.strip()
         try:
             ZoneInfo(cleaned)

@@ -124,8 +124,8 @@ export class OrderedShotQueue {
       return null;
     }
 
-    // Chỉ giữ nguyên mã khi bé thử lại đúng thẻ trong đúng vòng. Chọn một thẻ khác bắt đầu thao
-    // tác mới.
+    // Chỉ giữ nguyên mã khi bé thử lại đúng thẻ trong
+    // đúng vòng. Chọn một thẻ khác bắt đầu thao tác mới.
     const retry = this.pendingRetry;
     const clientShotId =
       retry &&
@@ -175,8 +175,8 @@ export class OrderedShotQueue {
 
         try {
           const response = await this.execute(next, controller.signal);
-          // Sau khi chờ mạng phải kiểm tra vòng thêm lần nữa. Bé có thể đã chuyển bài trong lúc
-          // máy chủ xử lý.
+          // Sau khi chờ mạng phải kiểm tra vòng thêm lần nữa.
+          // Bé có thể đã chuyển bài trong lúc máy chủ xử lý.
           if (next.roundEpoch !== this.epoch) {
             // Stale epoch: discard silently without touching UI state.
             continue;

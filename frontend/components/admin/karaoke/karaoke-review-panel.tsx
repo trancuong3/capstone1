@@ -82,8 +82,8 @@ function ReviewBody({
     listened: false,
     acknowledged: [] as string[],
   });
-  // Nếu nội dung chờ duyệt thay đổi, bỏ cả xác nhận đã nghe lẫn danh sách cảnh báo đã xem của
-  // lần trước.
+  // Nếu nội dung chờ duyệt thay đổi, bỏ cả xác nhận đã
+  // nghe lẫn danh sách cảnh báo đã xem của lần trước.
   const listened =
     consent.fingerprint === currentFingerprint && consent.listened;
   const acknowledged =
@@ -98,8 +98,8 @@ function ReviewBody({
   const flags = staging
     ? preview.source.quality_flags
     : (detail.processing_review?.quality_flags ?? []);
-  // Tách yêu cầu xác nhận duyệt khỏi lỗi cấu trúc. Những lỗi còn lại phải được sửa trong bản
-  // nháp.
+  // Tách yêu cầu xác nhận duyệt khỏi lỗi cấu trúc.
+  // Những lỗi còn lại phải được sửa trong bản nháp.
   const structural =
     validation?.issues.filter(
       (issue) => issue.code !== "PROCESSING_REVIEW_REQUIRED",

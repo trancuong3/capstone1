@@ -435,8 +435,8 @@ async def phonics_text_to_speech(
         allow_voice_switch=_wants_voice_lock_update(request),
         requested_gender=payload.gender,
     )
-    # Giữ nguyên thứ tự, mã và khoảng nghỉ của từng bước đánh vần khi chuyển sang dịch vụ tạo
-    # giọng.
+    # Giữ nguyên thứ tự, mã và khoảng nghỉ của từng
+    # bước đánh vần khi chuyển sang dịch vụ tạo giọng.
     orchestrator = get_voice_orchestrator()
     phonics_kwargs: dict[str, Any] = {
         "steps": [
@@ -586,8 +586,8 @@ async def speech_to_text(
     )
 
     try:
-        # Giới hạn thời gian chờ nhận dạng để màn luyện có thể cho bé thử lại khi dịch vụ xử lý
-        # chậm.
+        # Giới hạn thời gian chờ nhận dạng để màn luyện
+        # có thể cho bé thử lại khi dịch vụ xử lý chậm.
         transcription = await asyncio.wait_for(
             get_voice_orchestrator().transcribe(
                 audio=audio,

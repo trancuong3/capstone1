@@ -336,8 +336,8 @@ export function createDevicePermissionService(): DevicePermissionService {
               }
             : { audio: true, video: false };
 
-        // Kiểm tra đúng loại luồng đang hoạt động. Riêng mic còn cần khả năng ghi âm trước khi
-        // báo sẵn sàng.
+        // Kiểm tra đúng loại luồng đang hoạt động. Riêng mic
+        // còn cần khả năng ghi âm trước khi báo sẵn sàng.
         stream = await navigator.mediaDevices.getUserMedia(constraints);
         const tracks =
           kind === "camera" ? stream.getVideoTracks() : stream.getAudioTracks();

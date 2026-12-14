@@ -227,8 +227,8 @@ public final class ViReadNativeReminderBridge implements WebViewCompat.WebMessag
             @NonNull String userId,
             @Nullable JSONArray rawItems,
             long nowMillis) {
-        // Đồng bộ theo cả danh sách. Hủy báo thức cũ trước để lịch vừa tắt hoặc bị xóa không
-        // tiếp tục reo.
+        // Đồng bộ theo cả danh sách. Hủy báo thức cũ trước
+        // để lịch vừa tắt hoặc bị xóa không tiếp tục reo.
         cancelAllAlarmIntents(context);
         JSONArray sanitizedList = new JSONArray();
         if (rawItems != null) {

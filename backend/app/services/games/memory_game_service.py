@@ -444,8 +444,8 @@ class MemoryGameService:
             evaluation=evaluation,
             scene_spec=scene_spec,
         )
-        # Chỉ câu nói có từ mục tiêu khớp dấu mới được ghi thêm vào luyện phát âm. Câu gõ vẫn có
-        # điểm trò chơi.
+        # Chỉ câu nói có từ mục tiêu khớp dấu mới được ghi
+        # thêm vào luyện phát âm. Câu gõ vẫn có điểm trò chơi.
         if payload.input_mode == "VOICE" and evaluation.used_focus_words:
             from app.services.active_weak_words import (
                 match_focus_words_in_text,

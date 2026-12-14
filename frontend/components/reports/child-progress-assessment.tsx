@@ -368,8 +368,8 @@ export function ChildProgressAssessmentCard({
           })
           .catch((error: unknown) => {
             if (!isCurrent() || controller.signal.aborted) return;
-            // Nếu sinh nhận xét thất bại, giữ nguyên chỉ số và lời nhận xét theo quy tắc đã
-            // tải được.
+            // Nếu sinh nhận xét thất bại, giữ nguyên chỉ
+            // số và lời nhận xét theo quy tắc đã tải được.
             setView((current) =>
               current.status === "ready"
                 ? {

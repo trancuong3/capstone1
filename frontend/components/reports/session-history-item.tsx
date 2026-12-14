@@ -57,8 +57,8 @@ export function SessionHistoryItem({
       ? t("sessions.durationMinutes", { minutes })
       : t("sessions.durationMinutesSeconds", { minutes, seconds });
   })();
-  // Gửi kèm hồ sơ và trang danh sách hiện tại để phụ huynh trở về đúng nhóm ngày sau khi
-  // xem chi tiết.
+  // Gửi kèm hồ sơ và trang danh sách hiện tại để phụ
+  // huynh trở về đúng nhóm ngày sau khi xem chi tiết.
   const href = `/sessions/${item.session.id}?childId=${encodeURIComponent(item.child.id)}&page=${page}`;
   const isMobileCard = variant === "mobile-card";
 

@@ -88,8 +88,8 @@ def completed_metric(sessions, metric: str, now: datetime | None = None, starts_
         valid.append((clipped_start, clipped_end))
     if metric == "SESSIONS":
         return len(valid)
-    # Số buổi đếm từng phiên hợp lệ. Số phút phải hợp nhất các khoảng giao nhau rồi mới lấy phần
-    # phút trọn vẹn.
+    # Số buổi đếm từng phiên hợp lệ. Số phút phải hợp nhất
+    # các khoảng giao nhau rồi mới lấy phần phút trọn vẹn.
     seconds = union_duration_seconds(valid)
     return max(0, int(seconds // 60))
 

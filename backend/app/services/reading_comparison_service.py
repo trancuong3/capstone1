@@ -216,8 +216,8 @@ class ReadingComparisonService:
             ):
                 raise HTTPException(status_code=409, detail="The initial assessment is immutable")
             return self._to_read(finalized)
-        # Kiểm tra phiên đã đóng sau khi tìm bản đã lưu để một lần gửi lại hợp lệ vẫn lấy được
-        # kết quả cũ.
+        # Kiểm tra phiên đã đóng sau khi tìm bản đã lưu để
+        # một lần gửi lại hợp lệ vẫn lấy được kết quả cũ.
         if session.State in {"COMPLETED", "FINISHED", "ABORTED"}:
             raise HTTPException(status_code=409, detail="Cannot assess a finished session")
         if payload.finalize:
@@ -267,8 +267,8 @@ class ReadingComparisonService:
             Alignment=result["alignment"],
             Summary=summary,
         )
-        # Lưu báo cáo gốc trước, sau đó dùng mã báo cáo để ghi nhận kỹ năng của bé từ lần
-        # đọc này.
+        # Lưu báo cáo gốc trước, sau đó dùng mã báo cáo
+        # để ghi nhận kỹ năng của bé từ lần đọc này.
         persisted = await self.repository.create(report)
         from app.services.reading_skill_evidence import (
             emit_reading_comparison_skill_evidence,

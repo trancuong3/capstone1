@@ -171,8 +171,8 @@ export async function resolveOfflineReadingSessionFallback(options: {
     score: null,
   };
 
-  // Xếp sự kiện bắt đầu kèm bản trang đang mở để các lượt sau có thể cùng gắn vào một phiên
-  // khi đồng bộ.
+  // Xếp sự kiện bắt đầu kèm bản trang đang mở để các
+  // lượt sau có thể cùng gắn vào một phiên khi đồng bộ.
   await enqueueOfflineSessionEvent({
     parentAccountId: parentId,
     childProfileId: childId,

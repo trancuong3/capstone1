@@ -831,8 +831,8 @@ export function reduce(
     }
 
     case "WORD_EVIDENCE": {
-      // Đối chiếu cả lượt chạy, trang và bản sửa để bỏ lời nhận dạng về muộn sau khi chuyển
-      // trang.
+      // Đối chiếu cả lượt chạy, trang và bản sửa để bỏ
+      // lời nhận dạng về muộn sau khi chuyển trang.
       if (
         !state.page ||
         state.userStopped ||

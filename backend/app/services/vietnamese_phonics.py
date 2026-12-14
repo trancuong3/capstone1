@@ -494,8 +494,8 @@ def build_vietnamese_phonics_steps(raw_input: str) -> list[dict[str, Any]]:
     )
 
     # Step E: Multi-syllable context phrase blend
-    # Với từ nhiều tiếng, sau khi đánh vần tiếng trọng tâm cần đọc lại trọn cụm để bé nghe trong
-    # ngữ cảnh.
+    # Với từ nhiều tiếng, sau khi đánh vần tiếng trọng
+    # tâm cần đọc lại trọn cụm để bé nghe trong ngữ cảnh.
     if len(slices) > 1:
         normalized_phrase = " ".join(norm for _surface, norm in slices)
         steps.append(

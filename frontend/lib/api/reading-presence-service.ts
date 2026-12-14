@@ -61,8 +61,8 @@ export function createReadingPresenceService(): ReadingPresenceService {
       );
       return { emailEnabled: row.email_enabled };
     },
-    // Mã lần vắng nối các lần thử lại của cùng một phiên. Việc phân tích khung hình diễn ra
-    // trên thiết bị.
+    // Mã lần vắng nối các lần thử lại của cùng một phiên.
+    // Việc phân tích khung hình diễn ra trên thiết bị.
     armAlert: (sessionId, episodeId) =>
       requestApi("/reading-presence/alerts", alertSchema, undefined, {
         method: "POST",

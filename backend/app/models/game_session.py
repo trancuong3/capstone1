@@ -92,8 +92,8 @@ class GameRound(Base):
         UUID(as_uuid=True),
         ForeignKey("pagerevisions.id", ondelete="SET NULL"),
     )
-    # Giữ nguyên câu và các thẻ lúc tạo vòng để nội dung sách cập nhật sau đó không đổi đáp án
-    # giữa chừng.
+    # Giữ nguyên câu và các thẻ lúc tạo vòng để nội dung
+    # sách cập nhật sau đó không đổi đáp án giữa chừng.
     SentenceSnapshot = Column("sentencesnapshot", String, nullable=False)
     TokensSnapshot = Column("tokenssnapshot", JSONB, nullable=False)
     ExpectedTokenIds = Column("expectedtokenids", JSONB, nullable=False)

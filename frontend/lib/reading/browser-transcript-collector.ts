@@ -129,8 +129,8 @@ export class BrowserTranscriptCollector {
   }
 
   completeRecognitionCycle(): void {
-    // Chốt chữ theo thứ tự của từng chu kỳ trước khi nhận dạng khởi động lại với chỉ số bắt đầu
-    // từ đầu.
+    // Chốt chữ theo thứ tự của từng chu kỳ trước khi
+    // nhận dạng khởi động lại với chỉ số bắt đầu từ đầu.
     const text = [...this.currentCycle.entries()]
       .sort(([left], [right]) => left - right)
       .map(([, value]) => value)

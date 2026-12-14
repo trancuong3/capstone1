@@ -255,8 +255,8 @@ export function useSpeechRecorder(
           throw error;
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       }
-      // Nếu bé đã hủy hoặc chuyển lượt khi trình duyệt còn xin quyền, giải phóng ngay luồng trả
-      // về muộn.
+      // Nếu bé đã hủy hoặc chuyển lượt khi trình duyệt
+      // còn xin quyền, giải phóng ngay luồng trả về muộn.
       if (expired || generation !== streamGenerationRef.current) {
         stopTracks(stream);
         throw new DOMException("Microphone start was cancelled.", "AbortError");
@@ -538,8 +538,8 @@ export function useSpeechRecorder(
 
   const stop = useCallback((): Promise<Blob | null> => {
     // A stop also cancels a start that is still waiting for microphone access.
-    // Đánh dấu yêu cầu mở mic đang chờ là hết hiệu lực. Nhiều lần bấm dừng cùng đợi một kết quả
-    // cuối.
+    // Đánh dấu yêu cầu mở mic đang chờ là hết hiệu lực.
+    // Nhiều lần bấm dừng cùng đợi một kết quả cuối.
     streamGenerationRef.current += 1;
     if (pendingStopRef.current) return pendingStopRef.current;
     if (captureErrorRef.current) return Promise.reject(captureErrorRef.current);
@@ -569,8 +569,8 @@ export function useSpeechRecorder(
       if (recorderRef.current === recorder)
         finish(null, new Error("Microphone stop timed out."));
     }, STOP_TIMEOUT_MS);
-    // Chờ sự kiện dừng để ghép nốt phần âm thanh cuối cùng. Chỉ bộ ghi của lượt hiện tại mới
-    // được hoàn tất.
+    // Chờ sự kiện dừng để ghép nốt phần âm thanh cuối cùng.
+    // Chỉ bộ ghi của lượt hiện tại mới được hoàn tất.
     recorder.onstop = () => {
       if (recorderRef.current !== recorder) return;
       const finalBlob = chunksRef.current.length
@@ -602,8 +602,8 @@ export function useSpeechRecorder(
 
   // Never retain a live mic when the Android activity, browser tab, or page unloads.
   useEffect(() => {
-    // Khi trang bị ẩn hoặc Android xuống nền thì hủy thu, kể cả khi chế độ luyện liên tiếp đang
-    // giữ mic.
+    // Khi trang bị ẩn hoặc Android xuống nền thì hủy thu,
+    // kể cả khi chế độ luyện liên tiếp đang giữ mic.
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") cancel();
     };

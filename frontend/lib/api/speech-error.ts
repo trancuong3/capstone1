@@ -352,8 +352,8 @@ export const STT_FALLBACK_ELIGIBLE_CODES = new Set<string>([
  */
 export function isSttFallbackEligibleError(error: unknown): boolean {
   if (!error) return false;
-  // Hủy chủ động thường xảy ra khi bé đổi từ. Không tự mở nguồn nhận dạng khác cho lượt đã bị
-  // hủy.
+  // Hủy chủ động thường xảy ra khi bé đổi từ. Không
+  // tự mở nguồn nhận dạng khác cho lượt đã bị hủy.
   if (error instanceof Error && error.name === "AbortError") return false;
   if (error instanceof TypeError) return true;
   if (error instanceof ServiceError) {

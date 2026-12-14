@@ -81,8 +81,8 @@ export default async function SentenceShooterPage({
     rawMode && (VALID_LEARNING_MODES as readonly string[]).includes(rawMode)
       ? (rawMode as SentenceShooterLearningMode)
       : undefined;
-  // Điền từ theo nhiệm vụ có cách chấm và lưu riêng với trò xếp câu thông thường dù cùng mở từ
-  // một trang.
+  // Điền từ theo nhiệm vụ có cách chấm và lưu riêng với
+  // trò xếp câu thông thường dù cùng mở từ một trang.
   const initialMode = rawMode === "magic-quest" ? "magic-quest" : undefined;
   const candidatePageId = firstValue(query.pageId);
   const initialPageId =

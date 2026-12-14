@@ -1325,8 +1325,8 @@ class ReadingContentService:
         actor_id: UUID,
     ) -> ReadingSessionPageProgressDTO:
         await self.require_parent(actor_id)
-        # Khóa phiên để thao tác xác nhận chỉ áp dụng cho trang vẫn đang mở khi máy chủ xử
-        # lý yêu cầu.
+        # Khóa phiên để thao tác xác nhận chỉ áp dụng cho
+        # trang vẫn đang mở khi máy chủ xử lý yêu cầu.
         session = await self._repo_session_for_update(session_id, actor_id)
         if session is None:
             raise HTTPException(status_code=404, detail="Reading session not found")
@@ -1355,8 +1355,8 @@ class ReadingContentService:
         if current is None:
             raise HTTPException(status_code=404, detail="Page is outside this session's selected range")
 
-        # Giữ nguyên thời điểm hoàn thành đầu tiên nếu máy khách gửi lại xác nhận của cùng
-        # trang.
+        # Giữ nguyên thời điểm hoàn thành đầu tiên nếu
+        # máy khách gửi lại xác nhận của cùng trang.
         if current.Status != "COMPLETED":
             current.Status = "COMPLETED"
             current.CompletedAt = current.CompletedAt or datetime.now(timezone.utc)
@@ -1413,8 +1413,8 @@ class ReadingContentService:
         if target.Status == "PENDING":
             target.Status = "IN_PROGRESS"
             target.StartedAt = target.StartedAt or now
-        # Lưu trang đích cùng các thay đổi trạng thái trước khi trả vị trí mới cho giao
-        # diện.
+        # Lưu trang đích cùng các thay đổi trạng thái
+        # trước khi trả vị trí mới cho giao diện.
         session.CurrentPageId = target.PageId
         await self.repository.save_session_progress(session, rows)
         return self._build_session_progress_dto(session, rows)

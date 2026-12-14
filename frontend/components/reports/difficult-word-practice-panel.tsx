@@ -637,8 +637,8 @@ export function DifficultWordPracticePanel({
       word.practice_status ?? "NOT_PRACTICED";
   }, [word.normalized_word, word.practice_status]);
 
-  // Tải mười lượt gần nhất theo cả hồ sơ và từ. Bỏ phản hồi cũ nếu bé đã chuyển thẻ trong
-  // lúc chờ.
+  // Tải mười lượt gần nhất theo cả hồ sơ và từ. Bỏ
+  // phản hồi cũ nếu bé đã chuyển thẻ trong lúc chờ.
   useEffect(() => {
     let active = true;
     difficultWordService

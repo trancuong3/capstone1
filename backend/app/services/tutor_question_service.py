@@ -326,8 +326,8 @@ class TutorQuestionService:
         if session is None:
             raise self._not_found()
 
-        # Ghép câu hỏi và câu trả lời đã lưu để tiếp tục từ câu đầu tiên bé chưa trả lời và
-        # chưa bỏ qua.
+        # Ghép câu hỏi và câu trả lời đã lưu để tiếp tục
+        # từ câu đầu tiên bé chưa trả lời và chưa bỏ qua.
         questions = await self._tutor_questions(session_id)
         answers = await self.repository.answers([q.Id for q in questions])
         completed_ids = {answer.QuestionId for answer in answers if _completed(answer)}
@@ -475,8 +475,8 @@ class TutorQuestionService:
 
     async def _skip_unanswered(self, question_ids: list[UUID]) -> None:
         # The caller holds the same question locks as submit_answer.
-        # Ghi một dấu bỏ qua cho câu còn mở, để trống điểm và giữ nguyên kết quả các câu đã
-        # trả lời.
+        # Ghi một dấu bỏ qua cho câu còn mở, để trống
+        # điểm và giữ nguyên kết quả các câu đã trả lời.
         answers = await self.repository.answers(question_ids)
         completed = {a.QuestionId for a in answers if _completed(a)}
         for question_id in question_ids:

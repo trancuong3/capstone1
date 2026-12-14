@@ -146,8 +146,8 @@ export class PresenceMonitor {
       return effects;
     }
     this.presentSince = null;
-    // Mẫu không chắc chắn ngắt chuỗi vắng liên tục để một đoạn camera bị che không tự làm phát
-    // sinh cảnh báo.
+    // Mẫu không chắc chắn ngắt chuỗi vắng liên tục để một
+    // đoạn camera bị che không tự làm phát sinh cảnh báo.
     if (observation === "uncertain") {
       // Not evidence of absence: the continuous-absence clock restarts.
       this.absentSince = null;
@@ -186,8 +186,8 @@ export class PresenceMonitor {
     const episode = this.episode!;
     if (observation === "present") {
       this.returningSince ??= at;
-      // Thấy bé trở lại đủ 2 giây thì hủy cảnh báo. Bé vẫn cần bấm tiếp tục để mở lại phiên
-      // đọc.
+      // Thấy bé trở lại đủ 2 giây thì hủy cảnh báo.
+      // Bé vẫn cần bấm tiếp tục để mở lại phiên đọc.
       if (at - this.returningSince >= this.config.returnConfirmMs) {
         this.cancelEpisode(effects, "RETURNED");
         // They are back: they have to press Continue; nothing reopens by itself.

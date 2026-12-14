@@ -582,8 +582,8 @@ export function classifyRetryTranscript(
       ? collapsed
       : tokens;
 
-  // Bản ghi quá dài có thể lẫn cả câu mẫu. Kiểm tra ngữ cảnh trước khi công nhận một tiếng đích
-  // nằm trong đó.
+  // Bản ghi quá dài có thể lẫn cả câu mẫu. Kiểm tra ngữ
+  // cảnh trước khi công nhận một tiếng đích nằm trong đó.
   if (candidateTokens.length > 4) {
     if (
       isPhonicsInProgress(tokens, expected) ||

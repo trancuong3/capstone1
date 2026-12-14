@@ -406,8 +406,8 @@ export function createSupabaseAuthService(
         throw unexpectedAuthError();
       }
 
-      // Yêu cầu nhà cung cấp chia sẻ email để bước quay về xác định tài khoản và tra hồ sơ ứng
-      // dụng.
+      // Yêu cầu nhà cung cấp chia sẻ email để bước quay
+      // về xác định tài khoản và tra hồ sơ ứng dụng.
       const scopes = provider === "facebook" ? "email" : "openid email profile";
       const { error } = await runProviderOperation(() =>
         supabase.auth.signInWithOAuth({

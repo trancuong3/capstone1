@@ -254,8 +254,8 @@ class DailyFiveMinuteTrainRead(BaseModel):
     generated_at: datetime
 
 
-# train_id nhận diện bài luyện, còn client_completion_id phân biệt lượt hoàn thành với lần gửi
-# lại.
+# train_id nhận diện bài luyện, còn client_completion_id
+# phân biệt lượt hoàn thành với lần gửi lại.
 class DailyFiveMinuteTrainCompleteRequest(BaseModel):
     train_id: str = Field(min_length=3, max_length=120)
     client_completion_id: str | None = Field(default=None, max_length=64)

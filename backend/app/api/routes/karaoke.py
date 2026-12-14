@@ -116,8 +116,8 @@ async def upload_audio(
 ):
     # Dùng giá trị riêng để API cũ từ chối yêu cầu và giữ nguyên bản hát mẫu đã lưu.
     requested_role = audio_role if isinstance(audio_role, str) else None
-    # Nếu quản trị viên giữ bản hát mẫu, chuyển bản cũ sang nguồn hướng dẫn và dùng tệp mới làm
-    # nhạc nền.
+    # Nếu quản trị viên giữ bản hát mẫu, chuyển bản cũ
+    # sang nguồn hướng dẫn và dùng tệp mới làm nhạc nền.
     keep_guide = requested_role == "INSTRUMENTAL_KEEP_GUIDE"
     role = "INSTRUMENTAL" if keep_guide else requested_role
     return await service.upload(

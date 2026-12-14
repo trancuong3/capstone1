@@ -545,8 +545,8 @@ class ChildDifficultWordFeed:
         reinforced_today: set[str] = set()
         for row in evidence_rows:
             practice_words, score_raw, created_at = row
-            # Lịch sử cũ có thể lưu điểm trên thang 100. Đưa về cùng thang 0–1 trước khi xét mốc
-            # 0,75.
+            # Lịch sử cũ có thể lưu điểm trên thang 100.
+            # Đưa về cùng thang 0–1 trước khi xét mốc 0,75.
             score = float(score_raw or 0.0)
             if score > 1.0:
                 score = score / 100.0

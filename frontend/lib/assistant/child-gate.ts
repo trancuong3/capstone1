@@ -158,8 +158,8 @@ export async function readAssistantChildContext(options?: {
     };
   }
 
-  // Khi chưa nhận diện được tài khoản, không lấy hồ sơ bé từ dữ liệu còn lại của lần đăng nhập
-  // trước.
+  // Khi chưa nhận diện được tài khoản, không lấy hồ
+  // sơ bé từ dữ liệu còn lại của lần đăng nhập trước.
   if (!userId) {
     return {
       userId: null,

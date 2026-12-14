@@ -773,10 +773,10 @@ async def get_owned_progress_periods(
     result = await ProgressService(
         ProgressRepository(db), HistoryService(HistoryRepository(db))
     ).periods(child_id, actor_id, cursor, limit)
-    # Chỉ kiểm tra độ mới của báo cáo trên trang đầu. GET báo cho giao diện biết khi nào cần
-    # gọi POST để tính lại.
-    # Chỉ trang đầu cần đối chiếu với dữ liệu phiên. Phần đọc danh sách không tự ghi lại kỳ báo
-    # cáo.
+    # Chỉ kiểm tra độ mới của báo cáo trên trang đầu. GET
+    # báo cho giao diện biết khi nào cần gọi POST để tính
+    # lại. Chỉ trang đầu cần đối chiếu với dữ liệu phiên.
+    # Phần đọc danh sách không tự ghi lại kỳ báo cáo.
     if cursor is None:
         # A GET remains read-only. The client can repair older sessions or a missed finish hook.
         latest = result.items[0] if result.items else None
@@ -834,8 +834,8 @@ async def get_owned_difficult_words(
     )
 
 
-# Cho phép xem lại từng lần chấm của một từ hoặc các lượt gần nhất của bé nếu không chọn từ
-# cụ thể.
+# Cho phép xem lại từng lần chấm của một từ hoặc các
+# lượt gần nhất của bé nếu không chọn từ cụ thể.
 @router.get(
     "/difficult-words/{child_id}/practice/history",
     response_model=DifficultWordPracticeHistoryRead,

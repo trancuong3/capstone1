@@ -632,10 +632,10 @@ export async function drainOfflineSessionOutbox(options: {
           )
           .map((rec) => rec.storageKey);
         // Even a partial acknowledgement can include a completed reading session.
-        // Một phần lô thành công cũng có thể làm thay đổi lịch sử. Làm mới bộ nhớ đệm và
-        // giữ các mục chưa xác nhận để gửi lại.
-        // Một phần lô có thể đã lưu thành công. Làm mới lịch sử ngay cả khi còn sự kiện chưa
-        // được xác nhận.
+        // Một phần lô thành công cũng có thể làm thay đổi lịch
+        // sử. Làm mới bộ nhớ đệm và giữ các mục chưa xác nhận để
+        // gửi lại. Một phần lô có thể đã lưu thành công. Làm mới
+        // lịch sử ngay cả khi còn sự kiện chưa được xác nhận.
         if (keysToDelete.length) {
           invalidateReadingDataCache();
           invalidateSessionHistoryCache(parentId, childId);

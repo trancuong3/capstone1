@@ -134,8 +134,8 @@ def build_duet_segments_for_page(
     normalized_kind = (page_kind or "").strip().upper()
     grouped_word_runs: list[tuple[str, list[int]]] = []
 
-    # Khi thiếu khối, chia thơ và truyện tranh theo dòng. Văn xuôi phía dưới tách theo đoạn và
-    # dấu câu.
+    # Khi thiếu khối, chia thơ và truyện tranh theo dòng.
+    # Văn xuôi phía dưới tách theo đoạn và dấu câu.
     if normalized_kind in {"POEM", "COMIC"} and len(line_order) >= 2:
         default_btype = "POEM_BODY" if normalized_kind == "POEM" else "DIALOGUE"
         # For poems > 4 lines, pair 2 lines per turn; otherwise 1 line per turn.

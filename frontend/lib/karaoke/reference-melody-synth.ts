@@ -236,8 +236,8 @@ export function createReferenceMelodySynth(): ReferenceMelodySynth {
 
     playWarmupSequence(keyShift, onStep) {
       stop();
-      // Chuỗi khởi động đi theo tông bé đã chọn. Dừng hoặc rời sân khấu phải hủy cả các nốt còn
-      // đang đợi.
+      // Chuỗi khởi động đi theo tông bé đã chọn. Dừng hoặc
+      // rời sân khấu phải hủy cả các nốt còn đang đợi.
       const steps: { step: Exclude<WarmupStepKey, null>; midi: number }[] = [
         { step: "low", midi: 60 + keyShift }, // Đô 4 (Thấp)
         { step: "mid", midi: 67 + keyShift }, // Son 4 (Vừa)

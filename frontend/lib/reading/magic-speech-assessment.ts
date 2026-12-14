@@ -165,8 +165,8 @@ export async function assessMagicSpeech(
 
   const filename = recording ? filenameFor(recording.type, source) : undefined;
   let heard = deviceText;
-  // Khi hoạt động nối với luyện từ khó, dùng chính lượt đánh giá đó để nhận phản hồi và lưu kết
-  // quả.
+  // Khi hoạt động nối với luyện từ khó, dùng chính
+  // lượt đánh giá đó để nhận phản hồi và lưu kết quả.
   if (evaluatePracticeWord) {
     const policy = getVoicePolicyPreferences();
     const attempt = await evaluatePracticeWord(

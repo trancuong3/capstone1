@@ -66,8 +66,8 @@ export function VerifiedBookPicker({
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const normalizedQuery = searchText(query);
-  // Lọc trước khi lấy trang kết quả để tìm thấy sách đã duyệt dù ban đầu nằm ngoài trang đang
-  // mở.
+  // Lọc trước khi lấy trang kết quả để tìm thấy sách
+  // đã duyệt dù ban đầu nằm ngoài trang đang mở.
   const matches =
     books?.filter((book) =>
       [book.title, book.author ?? ""].some((value) =>

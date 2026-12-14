@@ -262,8 +262,8 @@ function SessionDetailContent({
     detail.selected_range_pages != null &&
     (detail.pages_completed == null ||
       detail.pages_completed < detail.selected_range_pages);
-  // Giữ số trang khi quay lại đúng danh sách của bé vừa xem. Đổi bé thì bắt đầu lại từ trang
-  // đầu.
+  // Giữ số trang khi quay lại đúng danh sách của bé
+  // vừa xem. Đổi bé thì bắt đầu lại từ trang đầu.
   const returnPage =
     requestedChildId === detail.child_id &&
     Number.isSafeInteger(page) &&

@@ -470,8 +470,8 @@ export function FiveMinuteReadingTrain({
     rhythmPhrases.every((_, idx) => Boolean(tappedPhraseIndices[idx]));
   const car3Ready = car3VoiceDone || allPhrasesTapped;
 
-  // Phân biệt cả chuyến chỉ chạm với chuyến có kết hợp giọng nói để máy chủ diễn giải đúng bằng
-  // chứng kỹ năng.
+  // Phân biệt cả chuyến chỉ chạm với chuyến có kết hợp
+  // giọng nói để máy chủ diễn giải đúng bằng chứng kỹ năng.
   const resolveInteractionMode = (): TrainInteractionMode => {
     if (noMicMode && !usedVoiceStep) return "NO_MIC_TOUCH";
     if (usedVoiceStep && (usedTouchStep || noMicMode)) return "MIXED";

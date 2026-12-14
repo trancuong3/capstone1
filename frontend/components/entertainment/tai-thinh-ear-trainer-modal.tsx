@@ -239,8 +239,8 @@ export function TaiThinhEarTrainerModal({
       onCompleted?.(summary);
     } catch {
       // Deterministic calm fallback summary if network drops on completion
-      // Mất mạng vẫn hiện kết quả tính ở máy. Bảng này chưa chứng minh rằng máy chủ đã ghi kỹ
-      // năng.
+      // Mất mạng vẫn hiện kết quả tính ở máy. Bảng này
+      // chưa chứng minh rằng máy chủ đã ghi kỹ năng.
       const fallback: EarTrainerCompleteDTO = {
         child_id: childId,
         phonetic_profile: activeDrill.phonetic_profile,
@@ -264,8 +264,8 @@ export function TaiThinhEarTrainerModal({
 
   function handleSelectCard(word: string) {
     if (!currentRound || phase !== "TAI_THINH") return;
-    // Chỉ lần chọn ở pha nghe quyết định vòng đúng. Bước nhắc lại sau đó không làm tăng lại bộ
-    // đếm này.
+    // Chỉ lần chọn ở pha nghe quyết định vòng đúng. Bước
+    // nhắc lại sau đó không làm tăng lại bộ đếm này.
     const isCorrect = word === currentRound.target_word;
     setPickedOption(word);
     if (isCorrect) {

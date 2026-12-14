@@ -77,8 +77,8 @@ function deal(cards: readonly WordCard[]) {
   const questions = shuffle(cards).sort(
     (a, b) => Number(!!b.priority) - Number(!!a.priority),
   );
-  // Mỗi lượt có tối đa năm câu. Một câu ghép đáp án với tối đa hai thẻ khác rồi xáo vị trí để
-  // bé tự chọn.
+  // Mỗi lượt có tối đa năm câu. Một câu ghép đáp án với
+  // tối đa hai thẻ khác rồi xáo vị trí để bé tự chọn.
   return questions.slice(0, 5).map((answer) => {
     const others = shuffle(cards.filter((card) => card !== answer)).slice(0, 2);
     return { answer, choices: shuffle([answer, ...others]) };

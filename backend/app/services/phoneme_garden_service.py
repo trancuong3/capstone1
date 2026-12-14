@@ -273,8 +273,8 @@ class PhonemeGardenService:
         parent_id: UUID,
         child_id: UUID,
     ) -> PhonemeGardenSummaryResponse:
-        # Xác minh hồ sơ trước khi ghép lịch sử các phiên đọc với bằng chứng luyện âm của
-        # bé.
+        # Xác minh hồ sơ trước khi ghép lịch sử các
+        # phiên đọc với bằng chứng luyện âm của bé.
         child_alias, child_grade = await self._verify_child_ownership(parent_id, child_id)
         sessions = await self._load_child_sessions(child_id)
         all_attempts = await self._load_all_phonics_attempts(

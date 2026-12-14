@@ -23,8 +23,8 @@ export function isRetryWordRecognized(
 
   if (expectedTokens.length === 0) return false;
 
-  // Đối chiếu đủ các tiếng liền nhau trong cùng một kết quả. Không ghép nửa đầu và nửa cuối từ
-  // hai lần thu.
+  // Đối chiếu đủ các tiếng liền nhau trong cùng một kết
+  // quả. Không ghép nửa đầu và nửa cuối từ hai lần thu.
   return transcripts.some((transcript) => {
     const actualTokens = normalizeRetryText(transcript)
       .split(" ")

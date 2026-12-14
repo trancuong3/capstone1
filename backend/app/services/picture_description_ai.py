@@ -574,8 +574,8 @@ def _clean_vocab_items(value: Any, *, limit: int = 8) -> list[PictureVocabItem]:
 
 
 def _compute_stars(score: int, is_relevant: bool) -> int:
-    # Các mốc đổi điểm mô tả thành 1, 2 và 3 sao là 1, 5 và 8. Câu lạc đề có điểm từ 1 trở xuống
-    # nhận 0 sao.
+    # Các mốc đổi điểm mô tả thành 1, 2 và 3 sao là 1, 5
+    # và 8. Câu lạc đề có điểm từ 1 trở xuống nhận 0 sao.
     if not is_relevant and score <= 1:
         return 0
     if score >= 8:

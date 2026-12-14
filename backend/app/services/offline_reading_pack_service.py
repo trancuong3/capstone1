@@ -1165,8 +1165,8 @@ class OfflineReadingPackService:
             if reading_session is not None and reading_session.BookId != item.book_id:
                 raise HTTPException(status_code=409, detail="Book does not match reading session")
             if reading_session is not None and reading_session.Id in online_sessions:
-                # Khi mất mạng giữa buổi đọc trực tuyến, tôn trọng tập trang và bản sửa đã chốt
-                # lúc mở phiên.
+                # Khi mất mạng giữa buổi đọc trực tuyến, tôn trọng
+                # tập trang và bản sửa đã chốt lúc mở phiên.
                 allowed = selected_pages.get(reading_session.Id)
                 if allowed and (item.page_id, item.page_revision_id) not in allowed:
                     raise HTTPException(status_code=409, detail="Page does not match session snapshot")
@@ -1449,8 +1449,8 @@ class OfflineReadingPackService:
             seen_in_request[item.client_event_id] = applied_dto
             results.append(applied_dto)
 
-        # Ghi phiên, kết quả và dấu đã xử lý trong cùng giao dịch trước khi trả xác nhận cho
-        # thiết bị.
+        # Ghi phiên, kết quả và dấu đã xử lý trong cùng
+        # giao dịch trước khi trả xác nhận cho thiết bị.
         await self.db.commit()
 
         session_ids = list(dict.fromkeys(r.server_session_id for r in results))

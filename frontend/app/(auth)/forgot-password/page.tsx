@@ -28,8 +28,8 @@ interface ForgotPasswordPageProps {
 export default async function ForgotPasswordPage({
   searchParams,
 }: ForgotPasswordPageProps) {
-  // Mở trang chỉ dựng biểu mẫu. Việc gửi thư hoặc gửi lại liên kết diễn ra sau thao tác của
-  // người dùng.
+  // Mở trang chỉ dựng biểu mẫu. Việc gửi thư hoặc gửi
+  // lại liên kết diễn ra sau thao tác của người dùng.
   const { mode, scenario } = resolveAuthRuntime((await searchParams).state);
 
   return (

@@ -61,8 +61,8 @@ function ProcessingStatusBody({
 }: Props) {
   const t = useTranslations("admin");
   const tCommon = useTranslations("common");
-  // Mỗi tác vụ có lựa chọn xác nhận chi phí riêng. Chỉ dùng lựa chọn này khi chính sách thử lại
-  // yêu cầu.
+  // Mỗi tác vụ có lựa chọn xác nhận chi phí riêng. Chỉ
+  // dùng lựa chọn này khi chính sách thử lại yêu cầu.
   const [costAcknowledged, setCostAcknowledged] = useState(false);
   const candidate = job.status === "READY" || job.status === "NEEDS_REVIEW";
   const isProcessingActive =

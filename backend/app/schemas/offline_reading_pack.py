@@ -180,8 +180,8 @@ class OfflineSyncOutboxRequest(BaseModel):
     events: list[OfflineSyncEventItem] = Field(..., min_length=1, max_length=200)
 
 
-# Báo lại mã phiên trên máy chủ, tình trạng trùng lặp và bản trang đã đối chiếu cho từng sự
-# kiện trong lô.
+# Báo lại mã phiên trên máy chủ, tình trạng trùng lặp
+# và bản trang đã đối chiếu cho từng sự kiện trong lô.
 class OfflineSyncEventResultDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

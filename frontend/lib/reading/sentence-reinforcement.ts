@@ -226,8 +226,8 @@ export class SentenceReinforcementTracker {
     }
 
     let newlyMatched = 0;
-    // Nếu kết quả thu bị tách giữa lúc đánh vần, chỉ nối phần trước khi con trỏ vẫn thuộc cùng
-    // tiếng.
+    // Nếu kết quả thu bị tách giữa lúc đánh vần, chỉ
+    // nối phần trước khi con trỏ vẫn thuộc cùng tiếng.
     if (this.spellingBuffer && this.spellingBuffer.cursor === cursor) {
       const combined = [...this.spellingBuffer.tokens, ...tokens];
       const bufferedMatch = matchPhonicsSpelling(combined, expected[cursor]);

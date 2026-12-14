@@ -460,8 +460,8 @@ async function putStoredTtsEntry(input: {
   modelVersion?: string | null;
   provider?: string | null;
 }): Promise<boolean> {
-  // Kiểm tra phạm vi, chỉ dẫn lưu và cờ sách riêng trước khi ghi âm thanh lâu dài vào trình
-  // duyệt.
+  // Chỉ lưu lâu dài âm thanh CATALOG hoặc COACHING khi không
+  // phải sách riêng. Bộ đệm này tách biệt với bộ nhớ đệm HTTP.
   if (
     !shouldPersistTtsCacheEntry({
       scope: input.scope,

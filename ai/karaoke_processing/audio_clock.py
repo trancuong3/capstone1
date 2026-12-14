@@ -82,8 +82,8 @@ def verify_encoded_clock(original, decoded, sample_rate):
                 anchor_starts_ms=[round(start * 1000 / sample_rate) for start in starts])
 
 
-# Đo độ lệch của nhạc nền ở nhiều vị trí trước khi dùng mốc lời từ bản có giọng cho bản
-# không lời.
+# Đo độ lệch của nhạc nền ở nhiều vị trí trước khi
+# dùng mốc lời từ bản có giọng cho bản không lời.
 def verify_reference_clock(instrumental, reference_instrumental, sample_rate):
     """Compare local music envelopes at multiple anchors, not just durations.
 

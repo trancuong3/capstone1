@@ -33,8 +33,8 @@ class WordGlossaryCache(Base):
             "safety_suitability IN ('SUITABLE', 'SUITABLE_WITH_GUIDANCE')",
             name="ck_word_glossary_cache_safety",
         ),
-        # Khóa dùng chung chỉ phân biệt từ và nhóm lớp. Tra trong câu cụ thể cần bỏ qua kết quả
-        # chung này.
+        # Khóa dùng chung chỉ phân biệt từ và nhóm lớp. Tra
+        # trong câu cụ thể cần bỏ qua kết quả chung này.
         UniqueConstraint(
             "normalized_word",
             "grade_band",

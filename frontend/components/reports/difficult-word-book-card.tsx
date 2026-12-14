@@ -91,8 +91,8 @@ export function DifficultWordBookCard({
     safeDetailsPage * DETAIL_WORDS_PAGE_SIZE,
   );
 
-  // Bắt đầu ở từ chưa hoàn thành đầu tiên trong cuốn. Khi đã luyện hết, vẫn cho bé quay lại
-  // từ đầu để ôn.
+  // Bắt đầu ở từ chưa hoàn thành đầu tiên trong cuốn.
+  // Khi đã luyện hết, vẫn cho bé quay lại từ đầu để ôn.
   const firstPendingWord =
     group.words.find((item) => item.practice_status !== "COMPLETED") ??
     group.words[0];

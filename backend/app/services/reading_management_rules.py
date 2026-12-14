@@ -148,8 +148,8 @@ def goal_cycles(goal, now: datetime, count: int = MAX_STREAK_LOOKBACK) -> list[C
     return cycles
 
 
-# Đếm ngược các kỳ liên tiếp đạt chỉ tiêu. Kỳ hiện tại chưa kết thúc vẫn cho bé cơ hội nối
-# dài chuỗi.
+# Đếm ngược các kỳ liên tiếp đạt chỉ tiêu. Kỳ hiện
+# tại chưa kết thúc vẫn cho bé cơ hội nối dài chuỗi.
 def goal_streak(
     cycles: list[Cycle],
     target: int,

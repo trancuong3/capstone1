@@ -90,8 +90,8 @@ async def emit_reading_comparison_skill_evidence(
             if isinstance(rep_val, int) and not isinstance(rep_val, bool) and rep_val > 0:
                 repeated = rep_val
 
-        # Lượt lặp và ngập ngừng chỉ trừ ở kỹ năng lưu loát, tối đa 0,3. Điểm nhận diện từ vẫn
-        # giữ nguyên.
+        # Lượt lặp và ngập ngừng chỉ trừ ở kỹ năng lưu loát,
+        # tối đa 0,3. Điểm nhận diện từ vẫn giữ nguyên.
         fluency_penalty = min(0.3, ((hesitations + repeated) / float(max(1, reached))) * 0.5)
         fluency_score = max(0.0, min(1.0, decoding_score - fluency_penalty))
         conf = 0.85 if reached >= 8 else 0.7

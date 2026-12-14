@@ -496,8 +496,8 @@ def compute_window(
     metrics.comprehension_by_type = {k: v for k, v in by_type.items() if v[0] > 0}
 
     # Weekly series (7-day buckets starting at `start`).
-    # Các nhóm bảy ngày bắt đầu từ ngày đầu của kỳ. Nhóm cuối có thể ngắn hơn nếu kỳ không chia
-    # hết cho bảy.
+    # Các nhóm bảy ngày bắt đầu từ ngày đầu của kỳ. Nhóm
+    # cuối có thể ngắn hơn nếu kỳ không chia hết cho bảy.
     for index in range(bucket_count):
         week_start = start + timedelta(days=index * 7)
         week_end = min(end, week_start + timedelta(days=6))

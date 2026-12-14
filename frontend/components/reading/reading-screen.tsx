@@ -1143,8 +1143,8 @@ function ReadingSessionScreen({
   }, []);
 
   const automationRuntimeRef = useRef<ReadingAutomationRuntime | null>(null);
-  // Đóng phần đọc hiểu sẽ xóa dấu chờ ôn tập của đúng phiên để lần mở sau đi thẳng tới kết
-  // quả.
+  // Đóng phần đọc hiểu sẽ xóa dấu chờ ôn tập của
+  // đúng phiên để lần mở sau đi thẳng tới kết quả.
   const completeReview = useCallback(() => {
     automationRuntimeRef.current?.dispatch({ type: "QUIZ_END" });
     setPendingReadingReview(sessionId, false);

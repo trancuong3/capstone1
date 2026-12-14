@@ -32,8 +32,8 @@ def map_domain_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="Internal server error")
 
 
-# Trả mục tiêu kèm giá trị hiện tại và chuỗi kỳ đạt mục tiêu, tính từ các phiên đọc đã lưu
-# của bé.
+# Trả mục tiêu kèm giá trị hiện tại và chuỗi kỳ đạt
+# mục tiêu, tính từ các phiên đọc đã lưu của bé.
 @router.get("/goals", response_model=list[ReadingGoalRead])
 async def list_goals(child_id: UUID = Query(...), actor_id: UUID = Depends(get_current_parent_id), db: AsyncSession = Depends(get_db)):
     try:

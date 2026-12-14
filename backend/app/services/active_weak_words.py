@@ -624,8 +624,8 @@ async def record_entertainment_vocal_word_practice(
                     type(exc).__name__,
                 )
 
-    # Chỉ bổ sung bằng chứng kỹ năng khi có ít nhất một lượt luyện mới, tránh cộng lại điểm cho
-    # bản gửi trùng.
+    # Chỉ bổ sung bằng chứng kỹ năng khi có ít nhất một lượt
+    # luyện mới, tránh cộng lại điểm cho bản gửi trùng.
     if saved_count > 0:
         try:
             async with db.begin_nested():

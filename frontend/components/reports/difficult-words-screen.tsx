@@ -499,8 +499,8 @@ export function DifficultWordsScreen({
     return state.words;
   }, [activeBookKey, state]);
 
-  // Tìm thẻ trong nhóm của cuốn đang luyện trước để lấy đúng câu trích khi một từ xuất hiện
-  // ở nhiều cuốn.
+  // Tìm thẻ trong nhóm của cuốn đang luyện trước để lấy
+  // đúng câu trích khi một từ xuất hiện ở nhiều cuốn.
   const selectedPracticeWord = useMemo(() => {
     if (state.status !== "ready" || !activePracticeWord) return null;
     return (

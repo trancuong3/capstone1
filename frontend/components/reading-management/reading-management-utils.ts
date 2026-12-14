@@ -52,8 +52,8 @@ export function formatReminderSchedule(
   weekdays: readonly number[],
   t: (key: string) => string,
 ): string {
-  // Hai nguồn dữ liệu có thể đánh số ngày từ 0 hoặc từ 1. Chỉ hiện “hằng ngày” khi đủ trọn một
-  // bộ bảy ngày.
+  // Hai nguồn dữ liệu có thể đánh số ngày từ 0 hoặc từ
+  // 1. Chỉ hiện “hằng ngày” khi đủ trọn một bộ bảy ngày.
   const uniqueDays = new Set(weekdays);
   const hasZeroToSix = [0, 1, 2, 3, 4, 5, 6].every((day) =>
     uniqueDays.has(day),

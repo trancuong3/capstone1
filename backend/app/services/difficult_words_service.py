@@ -764,8 +764,8 @@ def compute_word_practice_progress(
         and seen_utc > last_practiced_at
     )
 
-    # Một từ đã hoàn thành vẫn có thể cần luyện thêm nếu bé lại gặp lỗi đó trong lần đọc
-    # sau.
+    # Một từ đã hoàn thành vẫn có thể cần luyện
+    # thêm nếu bé lại gặp lỗi đó trong lần đọc sau.
     if not started_any:
         practice_status: PracticeStatusLiteral = "NOT_PRACTICED"
     elif (

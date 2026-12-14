@@ -30,8 +30,8 @@ export default async function ResetPasswordPage({
 }: ResetPasswordPageProps) {
   const { mode, scenario } = resolveAuthRuntime((await searchParams).state);
 
-  // Trang đặt lại cần bộ theo dõi sự kiện hoạt động trước khi đọc kết quả từ liên kết khôi
-  // phục.
+  // Trang đặt lại cần bộ theo dõi sự kiện hoạt động
+  // trước khi đọc kết quả từ liên kết khôi phục.
   return (
     <AuthServiceProvider mode={mode} scenario={scenario}>
       <ResetPasswordScreen scenario={scenario} />

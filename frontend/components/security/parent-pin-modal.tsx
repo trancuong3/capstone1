@@ -138,8 +138,8 @@ function ParentPinForm({
     }
   };
 
-  // Chỉ báo đã gỡ khóa cho khung ứng dụng khi máy chủ chấp nhận mã hiện tại và xóa thiết lập
-  // thành công.
+  // Chỉ báo đã gỡ khóa cho khung ứng dụng khi máy chủ
+  // chấp nhận mã hiện tại và xóa thiết lập thành công.
   const handleRemovePin = async () => {
     if (!/^\d{4}$/.test(currentPin)) {
       setErrorMsg(t("childModePin.currentPinRequired"));

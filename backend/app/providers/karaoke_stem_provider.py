@@ -10,8 +10,8 @@ class StemArtifacts:
     vocal: Path
     instrumental: Path
     model_version: str
-    # Khi ghép lời căn trên giọng hát sang nhạc nền, cần đối chiếu độ lệch và thời lượng của hai
-    # bản tách.
+    # Khi ghép lời căn trên giọng hát sang nhạc nền, cần
+    # đối chiếu độ lệch và thời lượng của hai bản tách.
     timeline_offset_ms: int
     duration_ms: int
     diagnostics: dict

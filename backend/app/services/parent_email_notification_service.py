@@ -592,8 +592,8 @@ class ParentEmailNotificationService:
             )
             return 0
 
-        # Thu hồi lượt gửi bị kẹt rồi loại yêu cầu thử lại đã lỗi thời trước khi xét hạn mức và
-        # giờ yên tĩnh.
+        # Thu hồi lượt gửi bị kẹt rồi loại yêu cầu thử lại
+        # đã lỗi thời trước khi xét hạn mức và giờ yên tĩnh.
         recover_fn = getattr(self.repo, "recover_stale_sending", None)
         if recover_fn is not None:
             await recover_fn(now, stale_after=SENDING_STALE_AFTER)
@@ -1020,8 +1020,8 @@ class ParentEmailNotificationService:
             prefs.weekly_digest_enabled
             and local_now.weekday() == prefs.digest_weekday
         )
-        # Tránh nhắc bé quay lại vào ngày tổng kết hoặc khi đợt này đã gửi loại thư khác cho gia
-        # đình.
+        # Tránh nhắc bé quay lại vào ngày tổng kết hoặc
+        # khi đợt này đã gửi loại thư khác cho gia đình.
         if (
             prefs.inactivity_alert_enabled
             and remaining_weekly_budget > 0

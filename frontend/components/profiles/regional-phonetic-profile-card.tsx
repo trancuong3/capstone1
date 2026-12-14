@@ -122,8 +122,8 @@ export function RegionalPhoneticProfileCard({
       return;
     }
 
-    // Mỗi lần đổi mẫu hoặc giọng tăng số thứ tự. Phản hồi cũ về sau không được ghi đè ví dụ
-    // đang xem.
+    // Mỗi lần đổi mẫu hoặc giọng tăng số thứ tự. Phản
+    // hồi cũ về sau không được ghi đè ví dụ đang xem.
     const seq = ++previewReqRef.current;
     setLivePreview(null);
 

@@ -158,8 +158,8 @@ async def get_session_current_page(
     )
 
 
-# Khi mở lại phiên, giao diện lấy vị trí đọc và trạng thái từng trang trước khi cho phép
-# điều hướng.
+# Khi mở lại phiên, giao diện lấy vị trí đọc và trạng
+# thái từng trang trước khi cho phép điều hướng.
 @router.get(
     "/sessions/{session_id}/progress",
     response_model=ReadingSessionPageProgressDTO,
@@ -543,8 +543,8 @@ class HistoryService:
             page = int(match.group(1))
             if not 1 <= page <= 100000:
                 raise HTTPException(status_code=422, detail="Invalid cursor")
-        # Lấy thêm một dòng để biết còn trang sau. Chỉ ghép tên sách cho các phiên thật sự trả
-        # về lần này.
+        # Lấy thêm một dòng để biết còn trang sau. Chỉ ghép
+        # tên sách cho các phiên thật sự trả về lần này.
         rows = await self.repository.sessions(child_id, actor_id, (page - 1) * limit, limit)
         page_rows = rows[:limit]
         books_map: dict[UUID, CatalogBookResponse] = {}

@@ -172,8 +172,8 @@ export function useReadingAutoScroll({
 
       const distance = Math.abs(nextTop - container.scrollTop);
       if (distance < 2) return;
-      // Khi đang đọc thử, tránh tự cuộn ngược về phía trên chỉ vì kết quả nhận dạng tạm thay
-      // đổi.
+      // Khi đang đọc thử, tránh tự cuộn ngược về phía
+      // trên chỉ vì kết quả nhận dạng tạm thay đổi.
       if (isPreview && !forceInstant && nextTop < container.scrollTop) return;
 
       const instant = forceInstant || prefersReducedMotion();

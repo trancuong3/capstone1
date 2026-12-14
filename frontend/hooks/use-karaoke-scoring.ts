@@ -299,8 +299,8 @@ class KaraokeMicSession {
     }
   }
 
-  // Giữ bản thu tại thiết bị để bé nghe lại. Chỉ gắn URL nghe lại khi bộ ghi vẫn thuộc lượt
-  // vừa kết thúc.
+  // Giữ bản thu tại thiết bị để bé nghe lại. Chỉ gắn URL
+  // nghe lại khi bộ ghi vẫn thuộc lượt vừa kết thúc.
   private stopVocalRecorderForReplay() {
     const recorder = this.vocalRecorder;
     if (!recorder) return;

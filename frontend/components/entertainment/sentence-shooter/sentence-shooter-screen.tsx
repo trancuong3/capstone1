@@ -805,8 +805,8 @@ export function SentenceShooterScreen({
       onShotResolved: (shot, response) => {
         setFeedback(response.message);
         setSelectedTokenId("");
-        // Khi máy chủ trả tổng điểm, dùng giá trị đó để khớp cả thao tác được gửi lại sau lỗi
-        // mạng.
+        // Khi máy chủ trả tổng điểm, dùng giá trị đó để
+        // khớp cả thao tác được gửi lại sau lỗi mạng.
         if (typeof response.score === "number") {
           setSessionScore(response.score);
         }

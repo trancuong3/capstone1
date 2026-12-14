@@ -24,8 +24,8 @@ class ComprehensionQuestion(Base):
     answers = relationship("ComprehensionAnswer", back_populates="question", cascade="all, delete-orphan")
 
 
-# Mỗi câu trả lời trỏ về câu hỏi của phiên. Khi bé bỏ qua, điểm và dấu đúng sai được để
-# trống.
+# Mỗi câu trả lời trỏ về câu hỏi của phiên. Khi
+# bé bỏ qua, điểm và dấu đúng sai được để trống.
 class ComprehensionAnswer(Base):
     __tablename__ = "comprehensionanswers"
 

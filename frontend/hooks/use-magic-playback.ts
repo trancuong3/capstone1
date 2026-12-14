@@ -74,8 +74,8 @@ export function useMagicPlayback(
       current.current = id;
       echoGuardRef.current.playbackStarted(id, text, Date.now());
       try {
-        // Bài đánh vần có từng bước riêng để tô sáng theo tiếng đọc. Tạm dừng nhịp nền trong
-        // lúc phát mẫu.
+        // Bài đánh vần có từng bước riêng để tô sáng theo
+        // tiếng đọc. Tạm dừng nhịp nền trong lúc phát mẫu.
         if (lesson?.supported) {
           stopBeat?.();
           setActivePhonicsStep(0);

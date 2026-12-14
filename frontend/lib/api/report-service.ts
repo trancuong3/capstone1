@@ -130,10 +130,10 @@ export function createReportService(): ReportService {
           ),
         options?.signal,
       ),
-    // Nếu người dùng chọn kỳ cụ thể, từ chối báo cáo có ngày bắt đầu hoặc kết thúc khác yêu
-    // cầu.
-    // Khi mở kỳ cũ, kiểm tra cả mã bé và hai mốc ngày để tránh nhận nhầm bản mới nhất từ yêu
-    // cầu khác.
+    // Nếu người dùng chọn kỳ cụ thể, từ chối báo cáo
+    // có ngày bắt đầu hoặc kết thúc khác yêu cầu. Khi
+    // mở kỳ cũ, kiểm tra cả mã bé và hai mốc ngày để
+    // tránh nhận nhầm bản mới nhất từ yêu cầu khác.
     get: (childId, window) =>
       requestApi(
         `/system/progress/${encodeURIComponent(childId)}${apiQuery({ period_start: window?.period_start, period_end: window?.period_end })}`,

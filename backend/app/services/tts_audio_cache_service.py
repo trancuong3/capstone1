@@ -1282,8 +1282,8 @@ class TtsAudioCacheService:
                     )
                 )
 
-            # Với danh mục, kiểm tra phần chữ có được phép lưu nếu bên gọi chưa có quyền ghi
-            # trực tiếp.
+            # Với danh mục, kiểm tra phần chữ có được phép
+            # lưu nếu bên gọi chưa có quyền ghi trực tiếp.
             can_store_catalog = (
                 True
                 if allow_cache_write

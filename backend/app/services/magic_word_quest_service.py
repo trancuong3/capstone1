@@ -1059,8 +1059,8 @@ class MagicWordQuestService:
 
         child_grade = max(1, min(5, int(child.Grade)))
         child_id_val = child.Id
-        # Đối chiếu chữ ký bài với hồ sơ, lớp, danh sách từ và thời hạn trước khi nhận kết quả
-        # hoàn thành.
+        # Đối chiếu chữ ký bài với hồ sơ, lớp, danh sách từ
+        # và thời hạn trước khi nhận kết quả hoàn thành.
         verify_magic_quest_claims(
             quest_sig=payload.quest_sig,
             quest_id=payload.quest_id,

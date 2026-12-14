@@ -229,8 +229,8 @@ export async function getBrowserAccessToken({
       if (settled) return;
       settled = true;
       activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
-      // Nhiều yêu cầu có thể cùng chờ một phiên. Chỉ bỏ lần tra cứu chung khi không còn bên nào
-      // cần kết quả.
+      // Nhiều yêu cầu có thể cùng chờ một phiên. Chỉ bỏ lần
+      // tra cứu chung khi không còn bên nào cần kết quả.
       if (activeEntry.waiters === 0) {
         activeEntry.abandoned = true;
         activeEntry.cancelTimeout();
@@ -280,8 +280,8 @@ export async function refreshBrowserAccessToken(
     return cachedTokenState.accessToken;
   }
 
-  // Khi nhiều API cùng báo hết phiên, tất cả chờ một lần làm mới để tránh đổi token liên
-  // tiếp.
+  // Khi nhiều API cùng báo hết phiên, tất cả chờ
+  // một lần làm mới để tránh đổi token liên tiếp.
   if (inflightTokenRefresh) {
     return await inflightTokenRefresh;
   }

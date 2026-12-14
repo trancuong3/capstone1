@@ -536,8 +536,8 @@ function PageSurface(
     : currentWordId;
 
   const getActiveNode = useCallback(() => {
-    // Tìm phần tử của từ đang đọc theo chế độ ảnh hoặc văn bản để cuộn đến đúng vị trí sau khi
-    // đổi cách xem.
+    // Tìm phần tử của từ đang đọc theo chế độ ảnh hoặc văn
+    // bản để cuộn đến đúng vị trí sau khi đổi cách xem.
     if (!activeId) return null;
     if (renderMode === "image-overlay") {
       return overlayNodesRef.current.get(activeId) ?? null;

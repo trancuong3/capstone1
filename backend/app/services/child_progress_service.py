@@ -283,8 +283,8 @@ class ChildProgressService:
         teacher_gender: str | None = None,
     ) -> tuple[AssessmentTextRead, bool, AiFallbackReason | None]:
         fallback = rule_based_assessment(facts)
-        # Khi chưa đủ dữ liệu để chấm, trả ngay hướng dẫn theo quy tắc và bỏ qua lời gọi đến
-        # nhà cung cấp.
+        # Khi chưa đủ dữ liệu để chấm, trả ngay hướng dẫn
+        # theo quy tắc và bỏ qua lời gọi đến nhà cung cấp.
         if facts.overall is None:
             return fallback, False, None  # nothing meaningful to ask an AI about
 

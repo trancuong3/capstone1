@@ -86,8 +86,8 @@ function microphoneDescription(
   }
 }
 
-// Phạm vi đọc phải liền mạch để dữ liệu trang ghi vào phiên phản ánh đúng đoạn phụ huynh đã
-// chọn.
+// Phạm vi đọc phải liền mạch để dữ liệu trang ghi
+// vào phiên phản ánh đúng đoạn phụ huynh đã chọn.
 function isRangeContiguous(
   pages: readonly BookPagePreviewDTO[],
   start: BookPagePreviewDTO | null,

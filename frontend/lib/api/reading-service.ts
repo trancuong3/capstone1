@@ -256,8 +256,8 @@ const MAX_RETRY_EVENT_MS = 2_147_483_647;
 
 export function createReadingService(): ReadingService {
   return {
-    // Khi mở lại phiên, lấy bằng chứng từng trang và số lần đã luyện trước khi bắt đầu một
-    // lượt mới.
+    // Khi mở lại phiên, lấy bằng chứng từng trang và
+    // số lần đã luyện trước khi bắt đầu một lượt mới.
     async getPracticeState(sessionId): Promise<ReadingPracticeStateDTO> {
       return requestApi(
         `/reading/sessions/${encodeURIComponent(sessionId)}/practice-state`,
@@ -370,8 +370,8 @@ export function createReadingService(): ReadingService {
       );
     },
 
-    // Chốt thời gian và trạng thái cả phiên. Báo cáo từng trang phải được lưu trước khi gọi
-    // thao tác này.
+    // Chốt thời gian và trạng thái cả phiên. Báo cáo từng
+    // trang phải được lưu trước khi gọi thao tác này.
     async finish(sessionId: string): Promise<ReadingSessionSummaryDTO> {
       const summary = await requestApi(
         `/reading/sessions/${encodeURIComponent(sessionId)}/finish`,

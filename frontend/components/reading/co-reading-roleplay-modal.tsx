@@ -140,8 +140,8 @@ function NarrationRecorder({
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       mr.onstop = () => {
-        // Ghép các đoạn đã thu thành bản nghe thử trên máy. Phụ huynh có thể thu lại trước khi
-        // chọn lưu.
+        // Ghép các đoạn đã thu thành bản nghe thử trên máy.
+        // Phụ huynh có thể thu lại trước khi chọn lưu.
         const blob = new Blob(chunksRef.current, { type: "audio/webm" });
         audioBlobRef.current = blob;
         const preview = URL.createObjectURL(blob);

@@ -362,8 +362,8 @@ def _format_object_fact_vi(obj: SceneObjectSpec) -> str:
     return f"{count_prefix}{obj.name_vi} màu {obj.color_vi} (góc {obj.position_zone})"
 
 
-# Nhớ tranh đạt 3 sao từ 80 điểm, 2 sao từ 50. Mức 1 sao còn ghi nhận câu trả lời có ít nhất ba
-# từ.
+# Nhớ tranh đạt 3 sao từ 80 điểm, 2 sao từ 50. Mức
+# 1 sao còn ghi nhận câu trả lời có ít nhất ba từ.
 def _compute_stars_for_recall(factual_score: int, word_count: int) -> int:
     if factual_score >= 80:
         return 3
@@ -374,8 +374,8 @@ def _compute_stars_for_recall(factual_score: int, word_count: int) -> int:
     return 0
 
 
-# Kể sáng tạo có mốc riêng 75, 45 và 15. Câu có ít nhất bốn từ cũng được ghi nhận một sao ở mức
-# thấp nhất.
+# Kể sáng tạo có mốc riêng 75, 45 và 15. Câu có ít nhất
+# bốn từ cũng được ghi nhận một sao ở mức thấp nhất.
 def _compute_stars_for_creative(creative_score: int, word_count: int) -> int:
     if creative_score >= 75:
         return 3

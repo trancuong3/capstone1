@@ -106,8 +106,8 @@ export function ChildProfileScreen({
       try {
         const child = await childService.get(requestedChildId);
 
-        // Khi chuyển sang hồ sơ khác trong lúc chờ, bỏ phản hồi cũ trước cả bước nạp tùy chọn
-        // giọng đọc.
+        // Khi chuyển sang hồ sơ khác trong lúc chờ, bỏ phản
+        // hồi cũ trước cả bước nạp tùy chọn giọng đọc.
         if (!isActive) {
           return;
         }

@@ -1633,8 +1633,8 @@ export function MemoryGameScreen({
     stopMicCapture();
     setActionError(null);
     try {
-      // Đợi máy chủ ghi nhận lần xem lại và trả số giây cho phép rồi mới mở tranh trong khoảng
-      // thời gian đó.
+      // Đợi máy chủ ghi nhận lần xem lại và trả số giây cho
+      // phép rồi mới mở tranh trong khoảng thời gian đó.
       const peek = await memoryService.recordPeek(session.id);
       setSession((prev) =>
         prev ? { ...prev, peek_count: peek.peek_count } : prev,

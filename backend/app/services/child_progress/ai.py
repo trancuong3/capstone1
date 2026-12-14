@@ -247,8 +247,8 @@ def parse_assessment(
 
     import unicodedata
 
-    # Chỉ cho đề xuất từ có thật trong dữ liệu đã tổng hợp. Giữ lại cách viết của hệ thống sau
-    # khi đối chiếu.
+    # Chỉ cho đề xuất từ có thật trong dữ liệu đã tổng hợp.
+    # Giữ lại cách viết của hệ thống sau khi đối chiếu.
     allowed = {unicodedata.normalize("NFC", word).lower(): word for word in allowed_words}
     practice: list[str] = []
     for raw in payload.get("practice_words") or []:

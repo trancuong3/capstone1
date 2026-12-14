@@ -1244,8 +1244,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       this.teardownAudioGraph();
       return;
     }
-    // Hủy hẳn thì tăng mã lượt ngay để các đoạn đang nhận dạng không quay lại cập nhật trang đã
-    // rời.
+    // Hủy hẳn thì tăng mã lượt ngay để các đoạn đang
+    // nhận dạng không quay lại cập nhật trang đã rời.
     this.epoch += 1;
     this.active = false;
     this.stopping = false;

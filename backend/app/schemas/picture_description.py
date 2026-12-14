@@ -181,8 +181,8 @@ class PictureEvaluateRequest(BaseModel):
     @classmethod
     def normalize_transcript(cls, value: str) -> str:
         cleaned = " ".join(value.strip().split())
-        # Kiểm tra lại sau khi làm sạch để câu chỉ có khoảng trắng không trở thành một lượt mô
-        # tả có điểm.
+        # Kiểm tra lại sau khi làm sạch để câu chỉ có khoảng
+        # trắng không trở thành một lượt mô tả có điểm.
         if not cleaned:
             raise ValueError("Bé hãy nói hoặc viết câu mô tả trước nhé")
         return cleaned

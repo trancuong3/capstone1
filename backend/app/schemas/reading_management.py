@@ -157,8 +157,8 @@ class ReadingPlanTransition(BaseModel):
     status: PlanStatus
 
 
-# Báo cáo kế hoạch phân biệt số ngày đạt chỉ tiêu trong tuần với số phút bé đã đọc trong
-# ngày.
+# Báo cáo kế hoạch phân biệt số ngày đạt chỉ tiêu
+# trong tuần với số phút bé đã đọc trong ngày.
 class ReadingPlanRead(BaseModel):
     id: UUID
     child_id: UUID

@@ -150,8 +150,8 @@ export function groupSessionHistoryByDay(
     items: SessionHistoryItemViewModelUI[];
   }[] = [];
 
-  // Dựa vào ngày bắt đầu phiên khi xếp nhóm. Phiên kết thúc qua nửa đêm vẫn thuộc ngày bé
-  // bắt đầu đọc.
+  // Dựa vào ngày bắt đầu phiên khi xếp nhóm. Phiên kết
+  // thúc qua nửa đêm vẫn thuộc ngày bé bắt đầu đọc.
   for (const item of items) {
     const key = historyDayKey(item.session.started_at);
     const previous = groups.at(-1);

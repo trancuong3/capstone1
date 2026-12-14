@@ -507,8 +507,8 @@ export async function speakWithAndroidNativeTts(
     opts.signal?.addEventListener("abort", onAbort, { once: true });
 
     const unsubscribe = subscribeBridgeEvents((event) => {
-      // Sự kiện phát đến từ cùng cầu nối. Nếu có mã yêu cầu, chỉ cho phép sự kiện của lần đọc
-      // mẫu đang chờ.
+      // Sự kiện phát đến từ cùng cầu nối. Nếu có mã yêu
+      // cầu, chỉ cho phép sự kiện của lần đọc mẫu đang chờ.
       if (event.requestId && event.requestId !== requestId) return;
       switch (event.type) {
         case "tts_start":

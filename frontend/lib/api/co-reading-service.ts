@@ -237,8 +237,8 @@ export function createCoReadingService(): CoReadingService {
     },
 
     createPostcard(childId, payload, signal) {
-      // Bưu thiếp gắn với bé. Mã sách, trang và đoạn ghi âm là dữ liệu tùy chọn của kỷ niệm
-      // này.
+      // Bưu thiếp gắn với bé. Mã sách, trang và đoạn
+      // ghi âm là dữ liệu tùy chọn của kỷ niệm này.
       const form = new FormData();
       form.append("title", payload.title);
       form.append("passage_text", payload.passage_text);

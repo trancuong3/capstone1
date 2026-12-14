@@ -157,6 +157,6 @@ async def evaluate_picture_description(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
-    # Khi bé thử lại, giữ cùng mã phiên để so với câu trước và cập nhật thành tích tốt nhất của
-    # bức tranh.
+    # Khi bé thử lại, giữ cùng mã phiên để so với câu
+    # trước và cập nhật thành tích tốt nhất của bức tranh.
     return await _service(db).evaluate_attempt(actor_id, session_id, payload)

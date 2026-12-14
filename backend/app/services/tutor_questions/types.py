@@ -27,8 +27,8 @@ class SourcePage:
     blocks: tuple[dict[str, Any], ...] = ()
     style_bible: dict[str, Any] | None = None
     review_targets: tuple[str, ...] = ()
-    # Khi chỉ lấy một đoạn trong trang, độ lệch này đưa chỉ số dẫn chứng về vị trí trên bản
-    # trang gốc.
+    # Khi chỉ lấy một đoạn trong trang, độ lệch này đưa
+    # chỉ số dẫn chứng về vị trí trên bản trang gốc.
     word_offset: int = 0
 
 

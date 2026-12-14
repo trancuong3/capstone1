@@ -358,8 +358,8 @@ function ProgressReportContent({
             reportStatus = "error";
           }
           if (!active) return;
-          // Đưa kỳ vừa đồng bộ lên đầu và loại mục cùng khoảng ngày để bộ lọc không hiển
-          // thị hai lần.
+          // Đưa kỳ vừa đồng bộ lên đầu và loại mục cùng
+          // khoảng ngày để bộ lọc không hiển thị hai lần.
           if (report) {
             const { id, child_id, period_start, period_end, generated_at } =
               report;

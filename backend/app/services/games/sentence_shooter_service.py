@@ -1262,8 +1262,8 @@ class SentenceShooterService:
                 ResultSnapshot=result_snapshot,
             )
         )
-        # Lưu lựa chọn và tiến độ vòng trước. Bằng chứng kỹ năng chỉ sinh sau khi vòng đã có kết
-        # quả.
+        # Lưu lựa chọn và tiến độ vòng trước. Bằng chứng
+        # kỹ năng chỉ sinh sau khi vòng đã có kết quả.
         await self.repository.commit()
         if evidence_entries and hasattr(self.repository, "record_learning_evidence"):
             await self.repository.record_learning_evidence(evidence_entries)

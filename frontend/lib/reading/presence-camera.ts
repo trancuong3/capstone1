@@ -85,8 +85,8 @@ export function createCameraPresenceSource(
       release();
       const mine = generation;
       if (!navigator.mediaDevices?.getUserMedia) return "unavailable";
-      // Lần mở tự động chỉ dùng quyền đã cấp. Giữ hộp thoại xin quyền cho thao tác chủ động của
-      // phụ huynh.
+      // Lần mở tự động chỉ dùng quyền đã cấp. Giữ hộp thoại
+      // xin quyền cho thao tác chủ động của phụ huynh.
       if (!options.allowPrompt && !(await isCameraAlreadyGranted())) {
         return "denied";
       }

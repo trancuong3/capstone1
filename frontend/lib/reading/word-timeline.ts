@@ -20,8 +20,8 @@ export function findActiveWordIndex(
   let low = 0;
   let high = words.length - 1;
   let answer = 0;
-  // Tìm mốc bắt đầu gần nhất không vượt quá thời gian phát để tô lại đúng từ cả khi người nghe
-  // tua ngược.
+  // Tìm mốc bắt đầu gần nhất không vượt quá thời gian
+  // phát để tô lại đúng từ cả khi người nghe tua ngược.
   while (low <= high) {
     const middle = (low + high) >> 1;
     if (words[middle].start <= time) {

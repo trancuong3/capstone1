@@ -293,8 +293,8 @@ export function ParentEmailPreferencesCard({
         message: result.message,
       });
       try {
-        // Sau khi gửi thử, lấy lại năm lượt gần nhất từ máy chủ để hiển thị trạng thái lưu thực
-        // tế.
+        // Sau khi gửi thử, lấy lại năm lượt gần nhất từ
+        // máy chủ để hiển thị trạng thái lưu thực tế.
         const history = await service.getHistory(5);
         setState((prev) =>
           prev.status === "ready" ? { ...prev, history } : prev,

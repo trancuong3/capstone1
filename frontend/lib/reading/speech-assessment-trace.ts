@@ -18,8 +18,8 @@ export function traceSpeechAssessment(event: SpeechAssessmentTrace): void {
       window.sessionStorage.getItem("viread:speech-debug") !== "1"
     )
       return;
-    // Dữ liệu chẩn đoán chỉ phục vụ lần mở trang này. Không thêm âm thanh hay mã hồ sơ vào sự
-    // kiện.
+    // Dữ liệu chẩn đoán chỉ phục vụ lần mở trang này.
+    // Không thêm âm thanh hay mã hồ sơ vào sự kiện.
     console.debug("[ViRead speech assessment]", {
       ...event,
       at: new Date().toISOString(),

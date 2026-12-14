@@ -12,7 +12,7 @@ export function useChildService(): ChildService {
     throw new Error("useChildService must be used inside AppServicesProvider.");
   }
 
-  // Các màn hình tạo, chỉnh sửa và xác minh hồ sơ dùng chung dịch vụ để làm mới danh sách sau
-  // thay đổi.
+  // Các màn hình tạo, chỉnh sửa và xác minh hồ sơ dùng
+  // chung dịch vụ để làm mới danh sách sau thay đổi.
   return services.childService;
 }

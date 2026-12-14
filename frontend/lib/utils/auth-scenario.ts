@@ -39,8 +39,8 @@ export function resolveAuthRuntime(
   value: string | string[] | undefined,
   nodeEnvironment = process.env.NODE_ENV,
 ): AuthRuntimeConfig {
-  // Trên môi trường thật, tham số trạng thái từ liên kết không được chuyển biểu mẫu sang kịch
-  // bản mô phỏng.
+  // Trên môi trường thật, tham số trạng thái từ liên kết
+  // không được chuyển biểu mẫu sang kịch bản mô phỏng.
   if (value === undefined || nodeEnvironment === "production") {
     return { mode: "supabase", scenario: "default" };
   }

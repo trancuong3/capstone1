@@ -60,8 +60,8 @@ def component_scores(metrics: WindowMetrics, days: int) -> list[ComponentScore]:
         accuracy_detail = "Chưa đủ lượt đọc có đối chiếu để chấm (cần ít nhất 20 từ)."
 
     if enough_words and metrics.hesitations_per_100_words is not None:
-        # Tỷ lệ đã gồm cả khoảng ngập ngừng và từ lặp trên 100 từ. Không dùng tốc độ đọc để trừ
-        # thêm điểm.
+        # Tỷ lệ đã gồm cả khoảng ngập ngừng và từ lặp trên
+        # 100 từ. Không dùng tốc độ đọc để trừ thêm điểm.
         rate = metrics.hesitations_per_100_words
         fluency = _clamp(100 - DISFLUENCY_PENALTY_PER_POINT * rate)
         fluency_detail = (

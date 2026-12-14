@@ -147,8 +147,8 @@ export function parseVoiceIntent(
     );
     if (!matched) continue;
     // The passage takes precedence when the child is simply reading it.
-    // Khi câu giống lệnh điều khiển cũng nằm trong bài, ưu tiên để bé đọc tiếp thay vì ngắt
-    // bài.
+    // Khi câu giống lệnh điều khiển cũng nằm trong
+    // bài, ưu tiên để bé đọc tiếp thay vì ngắt bài.
     if (
       variants.some((variant) => appearsInBook(variant, context.upcomingText))
     ) {

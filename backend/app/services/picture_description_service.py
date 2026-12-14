@@ -1240,8 +1240,8 @@ class PictureDescriptionService:
         payload: PictureEvaluateRequest,
     ) -> PictureEvaluateResponse:
         await self._require_parent(actor_id)
-        # Đọc phiên đúng chủ và tách dữ liệu cần dùng trước khi tải ảnh hoặc gọi dịch vụ phân
-        # tích.
+        # Đọc phiên đúng chủ và tách dữ liệu cần dùng
+        # trước khi tải ảnh hoặc gọi dịch vụ phân tích.
         session = await self.repository.get_owned_session_projection(session_id, actor_id)
         await self.repository.db.rollback()
         if session is None:

@@ -739,8 +739,8 @@ async def analyze_phonics_with_ai(
     if raw_ai is None:
         return _unsupported_response(raw_nfc, clean, can_play=True)
 
-    # Kiểm tra lại các bước với chính cụm bé đang học trước khi lưu tạm. Nếu không khớp, vẫn cho
-    # nghe cách đọc.
+    # Kiểm tra lại các bước với chính cụm bé đang học trước
+    # khi lưu tạm. Nếu không khớp, vẫn cho nghe cách đọc.
     validated = _validate_ai_payload(raw_ai, raw_text=raw_nfc, clean_phrase=clean)
     if validated is None:
         return _unsupported_response(raw_nfc, clean, can_play=True)

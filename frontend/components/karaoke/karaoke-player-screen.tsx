@@ -242,8 +242,8 @@ function ChildKaraokeSession({
     pendingResume.current = undefined;
   }, [ready, seek]);
 
-  // Lấy mốc nhịp và giai điệu đúng phiên bản đang hát. Nếu chưa có, sân khấu có thể lấy nhịp từ
-  // mốc lời.
+  // Lấy mốc nhịp và giai điệu đúng phiên bản đang hát.
+  // Nếu chưa có, sân khấu có thể lấy nhịp từ mốc lời.
   const onLoadMusicalProfile = useCallback(async () => {
     try {
       return await practiceService.getMusicalProfile(
