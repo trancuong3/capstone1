@@ -528,10 +528,14 @@ export function DashboardScreen() {
         </div>
       ) : null}
 
-      <ParentVoiceSettings
-        selectedChild={selectedChild ?? null}
-        onChildSettingsUpdated={handleChildSettingsUpdated}
-      />
+      {/* Match mobile while the initial desktop layout and child data settle.
+          An early click on a temporary disclosure is lost when it unmounts. */}
+      {!isLoading ? (
+        <ParentVoiceSettings
+          selectedChild={selectedChild ?? null}
+          onChildSettingsUpdated={handleChildSettingsUpdated}
+        />
+      ) : null}
 
       {!isLoading && children.length > 0 ? (
         <>

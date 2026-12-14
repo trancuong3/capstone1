@@ -257,6 +257,26 @@ describe("MobileDashboard (< 768px)", () => {
     expect(routerPushMock).toHaveBeenCalledWith("/entertainment");
   });
 
+  it("does not expose a transient desktop voice toggle before the mobile dashboard is ready", async () => {
+    const media = installMatchMediaController(false);
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    apiFetchFixture.mockImplementation(async (input) => {
+      await pending;
+      return readyResponse(input);
+    });
+    renderDashboard();
+    expect(screen.queryByText("Giọng đọc cho bé")).not.toBeInTheDocument();
+    act(() => media.setMobile(true));
+    expect(screen.queryByText("Giọng đọc cho bé")).not.toBeInTheDocument();
+    await act(async () => release());
+    const toggle = await screen.findByText("Giọng đọc cho bé");
+    await userEvent.setup().click(toggle);
+    expect(toggle.closest("details")).toHaveAttribute("open");
+  });
+
   it("gates actions when no child is selected and keeps loading/empty/error states clean", async () => {
     installMatchMediaController(true);
     const user = userEvent.setup();
