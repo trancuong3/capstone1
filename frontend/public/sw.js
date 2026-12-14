@@ -15,7 +15,7 @@ const OFFLINE_PACK_CACHE_PREFIX = "viread-offline-pack:";
 const PRECACHE_SHELL_URLS = [
   "/icon.svg",
   "/favicon.ico",
-  "/workers/sherpa-stt-worker.js",
+  "/workers/sherpa-stt-worker.js?v=2",
   "/workers/sherpa-tts-worker.js?v=4",
 ];
 

@@ -388,7 +388,7 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
       onmessage: ((e: MessageEvent) => void) | null = null;
       onerror: ((e: ErrorEvent) => void) | null = null;
       static instances: MockWorker[] = [];
-      constructor() {
+      constructor(readonly url: string) {
         MockWorker.instances.push(this);
       }
       postMessage(msg: { type: string; id: string }) {
@@ -465,6 +465,16 @@ describe("Browser WASM STT worker, client & 50MB TTS IndexedDB cache", () => {
     );
     expect(direct.text).toBe("con mèo");
     expect(new BrowserWasmSttClient()).toBeInstanceOf(BrowserWasmSttClient);
+
+    // A returning reader can still have the pre-windowed worker in Cache Storage.
+    // The browser and the offline install must use the same new cache key.
+    const workerUrl = MockWorker.instances[0].url;
+    expect(workerUrl).toMatch(/^\/workers\/sherpa-stt-worker\.js\?v=[\w.-]+$/);
+    const shell = fs.readFileSync(
+      path.resolve(__dirname, "../../public/sw.js"),
+      "utf8",
+    );
+    expect(shell).toContain(JSON.stringify(workerUrl));
 
     // Now local :8010 recovers -> switches back to local_offline automatically
     setCachedVoiceEngineHealth({
