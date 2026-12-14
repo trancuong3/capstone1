@@ -53,6 +53,8 @@ export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
       : null;
   const effectiveRecoveryFailure = recoveryFailure ?? runtimeRecoveryFailure;
 
+  // Đặt lại thành công có thể đã kết thúc phiên khôi phục. Ưu tiên thông báo hoàn tất trước khi
+  // xét lỗi thiếu phiên.
   if (isSuccessful) {
     return (
       <AuthShell>

@@ -285,6 +285,8 @@ export function createRegionalPhoneticService(): RegionalPhoneticService {
         reference_text: input.reference_text,
         spoken_text: input.spoken_text,
       };
+      // Hồ sơ gửi kèm chỉ áp dụng cho lần so sánh này. Muốn
+      // thay đổi thiết lập của bé phải gọi updateProfile.
       if (input.phonetic_profile_override) {
         payload.phonetic_profile_override = input.phonetic_profile_override;
       }

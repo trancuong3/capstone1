@@ -1181,6 +1181,8 @@ class VoiceOrchestrator:
         _prune_session_voice_locks(now)
         lock_key = (str(ctx.actor_id or "-"), raw_sid)
         existing = _session_voice_locks.get(lock_key)
+        # So giọng đã chốt với nguồn và mã giọng được yêu cầu. Chỉ chuyển sang lựa chọn khác khi
+        # phiên cho phép thay đổi.
         if existing is not None:
             _ts, locked_voice_id, locked_provider = existing
             if locked_provider != requested_provider or locked_voice_id != canonical_voice:
@@ -2025,6 +2027,8 @@ class VoiceOrchestrator:
                     require_word_timings=True,
                     background_tasks=background_tasks,
                 )
+                # Bản đánh vần lưu sẵn chỉ dùng được khi số mốc khớp số bước. Nếu thiếu thời
+                # lượng hợp lệ, lấy mốc kết thúc xa nhất.
                 if (
                     hit is not None
                     and isinstance(hit.word_timings_json, list)
@@ -2088,6 +2092,8 @@ class VoiceOrchestrator:
                             cached_speed=hit.cached_speed,
                         )
 
+            # Khi chưa có bản ghép phù hợp, thử ghép các âm đã lưu trước khi yêu cầu tạo lại
+            # toàn bộ bài đánh vần.
             if not is_google_voice:
                 assembled_speech = await self._try_assemble_atomic_phonics_from_cache(
                     steps=steps,
@@ -2286,6 +2292,8 @@ class VoiceOrchestrator:
         _prune_turn_cache(now)
 
         dedup_key: tuple[str, str, str, str] | None = None
+        # Gom các lần gửi lại theo tài khoản, phiên, trang và lượt nghe. Có kết quả thì trả lại,
+        # đang chấm thì cùng chờ một lần xử lý.
         if ctx.session_id and ctx.turn_id:
             dedup_key = (
                 str(actor_id or "-"),
@@ -2316,6 +2324,7 @@ class VoiceOrchestrator:
                 keyterms=keyterms,
                 ctx=ctx,
             )
+            # Không giữ kết quả của lượt đã bị thay thế để lần đọc sau không nhận nhầm lời cũ.
             if dedup_key is not None and not getattr(result, "superseded", False):
                 _turn_results[dedup_key] = (time.monotonic(), result)
             if fut is not None and not fut.done():

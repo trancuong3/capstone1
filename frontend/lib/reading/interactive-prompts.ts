@@ -252,6 +252,8 @@ export class InteractivePromptSelector {
     vars?: Readonly<Record<string, string>>,
     gender?: VoiceGender,
   ): string {
+    // Luân phiên lời nhắc trong từng nhóm lỗi để bé không nghe lại cùng một câu ở hai lần liền
+    // nhau nếu có nhiều mẫu.
     const bank = INTERACTIVE_PROMPT_BANKS[category];
     const prev = this.lastIndex.get(category) ?? -1;
     const nextIdx = (prev + 1) % bank.length;
@@ -276,6 +278,8 @@ export class InteractivePromptSelector {
     vars?: Readonly<Record<string, string>>,
     gender?: VoiceGender,
   ): string | null {
+    // Áp dụng khoảng chờ cho lời nhắc tùy chọn theo từng nhóm. Bỏ một lời nhắc quá gần không
+    // làm thay đổi kết quả chấm.
     const cooldown = OPTIONAL_COOLDOWN_MS[category] ?? 0;
     const last = this.lastOptionalAt.get(category);
     if (cooldown > 0 && last !== undefined && nowMs - last < cooldown) {

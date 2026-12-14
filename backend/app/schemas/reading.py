@@ -87,6 +87,8 @@ class ReadingAssessmentMetrics(BaseModel):
     recognition_uncertain: int = Field(ge=0)
 
 
+# Giữ giá trị trống nếu chưa có bằng chứng lưu được. Giao diện dùng thông tin này để phân
+# biệt thiếu số liệu với điểm bằng 0.
 class ReadingCompletionSummaryDTO(BaseModel):
     # Null means the current database schema has no persisted evidence for this metric.
     duration_minutes: int | None = Field(default=None, ge=0)
@@ -335,6 +337,8 @@ class HistoryComprehensionRead(BaseModel):
 HistorySectionStatus = Literal["absent", "available", "partial", "unsupported"]
 
 
+# Trạng thái sẵn có được tính riêng cho từng phần. Một sự kiện cũ không đọc được vẫn cho
+# phép xem các phần còn lại.
 class HistoryAvailabilityRead(BaseModel):
     events: HistorySectionStatus
     fluency: HistorySectionStatus
@@ -403,6 +407,8 @@ class PracticeWordRead(BaseModel):
     resolution_status: Literal["RETRYING", "SELF_CORRECTED", "UNRESOLVED"]
 
 
+# Gửi lại trạng thái từng trang và từ đã luyện để máy khách khôi phục đúng lượt tiếp theo
+# sau khi mở lại phiên.
 class ReadingPracticeStateRead(BaseModel):
     session_id: UUID
     legacy_evidence_present: bool = False
@@ -410,6 +416,8 @@ class ReadingPracticeStateRead(BaseModel):
     words: list[PracticeWordRead]
 
 
+# Khi chốt một trang, gửi cả mã trang, phiên bản và kết quả theo từ. Các yêu cầu so sánh cũ
+# mặc định chưa chốt.
 class CompareReadingRequest(BaseModel):
     transcript: str = Field(..., min_length=1, max_length=MAX_COMPARE_TRANSCRIPT_CHARS)
     words: list[WordTimestamp] | None = Field(default=None, max_length=MAX_COMPARE_WORDS)

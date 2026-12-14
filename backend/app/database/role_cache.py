@@ -52,6 +52,8 @@ def put_cached_profile_role(profile_id: UUID, role: str | None) -> None:
 # Chỉ giữ kết quả từ chối trong cache liên request. Khi cấp quyền phải đọc role/active hiện tại.
 async def get_cached_profile_role(db: AsyncSession, profile_id: UUID) -> str | None:
     cache_denials = APP_ENVIRONMENT != "test" and isinstance(db, AsyncSession)
+    # Chỉ giá trị từ chối còn hạn mới cho phép dừng sớm. Nếu tài khoản từng có quyền, đọc lại
+    # trạng thái hiện tại để nhận biết trường hợp vừa bị khóa.
     if cache_denials and peek_cached_profile_role(profile_id) is None:
         return None
     role = await db.scalar(select(Profile.Role).where(Profile.Id == profile_id, Profile.Active == 1))

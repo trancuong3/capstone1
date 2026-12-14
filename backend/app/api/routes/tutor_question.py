@@ -23,6 +23,8 @@ def _service(db: AsyncSession) -> TutorQuestionService:
     return TutorQuestionService(TutorQuestionRepository(db))
 
 
+# Chuẩn bị bộ câu hỏi cho một phiên đã kết thúc. Dịch vụ dùng lại bộ đã lưu nếu phụ huynh
+# hoặc bé mở lại phần đọc hiểu.
 @router.post(
     "/sessions/{session_id}/questions/generate",
     response_model=TutorQuestionSetRead,
@@ -39,6 +41,8 @@ async def generate_questions(
     return await _service(db).generate_for_session(session_id, actor_id)
 
 
+# Tiếp tục từ trạng thái trên máy chủ để các câu đã trả lời hay bỏ qua không xuất hiện lại
+# sau khi tải trang.
 @router.get(
     "/sessions/{session_id}/questions/next",
     response_model=TutorNextQuestionRead,
@@ -81,6 +85,7 @@ async def skip_question(
     await _service(db).skip_question(session_id, question_id, actor_id)
 
 
+# Chấm theo cặp mã phiên và câu hỏi. Điểm trả về cũng là điểm đã ghi vào lịch sử của câu đó.
 @router.post(
     "/sessions/{session_id}/questions/{question_id}/answer",
     response_model=TutorAnswerResultRead,

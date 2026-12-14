@@ -4,6 +4,8 @@ type PostFinishUiState =
   "question" | "question-empty" | "question-error" | "complete";
 
 /** The generation API owns the request deadline and its bounded retry. */
+// Chỉ chuẩn bị câu hỏi sau khi đã lưu phiên. Phân biệt bộ câu hỏi trống với lỗi tải để màn
+// chuyển tiếp đưa ra lựa chọn phù hợp.
 export async function resolvePostFinishUiState(
   service: Pick<ComprehensionService, "prepareQuestions"> | undefined,
   sessionId: string,
@@ -22,6 +24,8 @@ export async function resolvePostFinishUiState(
 }
 
 /** Resume a review on reload while leaving historical session links alone. */
+// Dấu chờ ôn tập chỉ giúp tab này mở lại đúng phần khi tải lại. Câu trả lời và điểm nằm
+// trên máy chủ theo mã phiên.
 export function hasPendingReadingReview(sessionId: string): boolean {
   try {
     return (

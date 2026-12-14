@@ -859,6 +859,8 @@ export async function requestApi<T>(
       if (response !== null) {
         const requestId = response.headers.get("x-request-id") ?? "";
         if (!response.ok) {
+          // Nhiều yêu cầu đọc báo cáo có thể cùng nhận 401. Chỉ gửi lại một lần khi có
+          // token khác và tài khoản vẫn là người khởi tạo yêu cầu.
           if (response.status === 401) {
             invalidateBrowserTokenCache();
             invalidateApiReadCache();
@@ -881,6 +883,8 @@ export async function requestApi<T>(
                 }
                 throw error;
               }
+              // Chỉ phát lại yêu cầu khi đã nhận token khác. Lượt làm mới quyền truy cập này
+              // tách khỏi số lần thử lại do mạng chậm.
               if (refreshedToken && refreshedToken !== activeToken) {
                 await cancelResponseBodyQuietly(response, attemptHandle.signal);
                 attemptHandle.cleanup();

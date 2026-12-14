@@ -116,6 +116,8 @@ function AudioSlot({
 
   function submit() {
     if (!selected || disabled) return;
+    // Phân biệt thêm nguồn với thay bản thu. Khi thêm nhạc nền cho bài cũ, quản trị viên có
+    // thể giữ bản đang có làm giọng mẫu để bé hát theo.
     const keep = role === "INSTRUMENTAL" && legacyAudio && keepExistingAsGuide;
     const adding = addsSource || keep;
     async function send(file: File) {

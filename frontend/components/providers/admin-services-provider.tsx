@@ -54,6 +54,8 @@ export function AdminServicesProvider({
   /** @deprecated Kept for Auth compatibility; ignored by all real data adapters. */
   scenario?: AdminMockScenario;
 }) {
+  // Các trang quản trị dùng chung dịch vụ đã tạo cho lần dựng này. Tham số kịch bản của màn
+  // đăng nhập không thay dịch vụ xác thực thực tế.
   const services = useMemo<AdminServices>(
     () => ({
       auth: createSupabaseAdminAuthService(),

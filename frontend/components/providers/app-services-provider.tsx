@@ -116,6 +116,8 @@ export function AppServicesProvider({
   const parentServices = useContext(AppServicesContext);
   const authRuntime = useContext(AuthRuntimeContext);
 
+  // Đặt phạm vi bộ nhớ đệm theo người đang đăng nhập trước khi các màn hình con yêu cầu
+  // lịch sử hoặc tiến bộ. Khi chuyển tài khoản phải bỏ các kết quả cũ.
   useLayoutEffect(() => {
     if (typeof window !== "undefined" && process.env.NODE_ENV !== "test") {
       setApiReadCacheEnabled(true);
@@ -129,6 +131,8 @@ export function AppServicesProvider({
     scenario !== "default";
   const isReadingEnabled = !isTest;
 
+  // Các màn hình đọc và báo cáo dùng chung dịch vụ trong provider. ID bé được chọn riêng
+  // trong AppStore và truyền vào từng thao tác.
   const services = useMemo<AppServices>(
     () => ({
       childService: createChildService(),

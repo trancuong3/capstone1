@@ -156,6 +156,8 @@ export function LoginForm({
   });
   const signInPending = useRef(false);
   useLocalizedAuthErrors(locale, errors, trigger);
+  // Dấu quay về từ email chỉ cho biết cách mở trang. Phải chờ dịch vụ sẵn sàng và thật sự có
+  // phiên trước khi đọc vai trò.
   const isCompletingCallback =
     isAuthCallback &&
     authRuntime.mode === "supabase" &&
@@ -195,6 +197,8 @@ export function LoginForm({
     [authService, nextPath, refresh, replace],
   );
 
+  // Sau khi nhấn liên kết xác nhận email, trình duyệt có thể khôi phục phiên trễ hơn lúc
+  // trang mở. Chờ trạng thái ready và phiên thật, tránh yêu cầu nhập mật khẩu lần hai.
   useEffect(() => {
     if (
       !isAuthCallback ||
@@ -235,6 +239,8 @@ export function LoginForm({
     setSocialLoading(provider);
 
     try {
+      // Lưu đích trước khi rời trang đến nhà cung cấp. Nếu không mở được luồng đăng nhập, dọn
+      // cookie để lần sau không bị chuyển nhầm.
       setOAuthNextCookie(nextPath);
       await authService.signInWithOAuth(provider);
     } catch {
@@ -259,6 +265,10 @@ export function LoginForm({
       hasAuthenticated = true;
       await routeAuthenticatedUser();
     } catch (error) {
+      // Mật khẩu có thể đúng nhưng bước kiểm tra hồ sơ bị lỗi. Kết thúc phiên vừa tạo để
+      // lần tải lại không dùng một tài khoản chưa đủ điều kiện.
+      // Nếu đã đăng nhập nhưng chưa lấy được quyền, đóng phiên vừa mở trước khi trả thông báo.
+      // Nhập sai mật khẩu thì chưa có phiên mới để dọn.
       if (hasAuthenticated) {
         await clearSessionQuietly();
       }

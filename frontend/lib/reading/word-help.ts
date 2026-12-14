@@ -3,6 +3,8 @@ import { normalizeVietnameseText } from "./vietnamese-text";
 export const WORD_HELP_SILENCE_LIMIT = 2;
 export const MAX_WORD_HELP_ROUNDS = 1;
 
+// Các câu xin trợ giúp, đánh vần và nghe lại cùng kiểm tra phần đầu của bài để tránh nhận nhầm
+// lời bé đang đọc.
 function notInTarget(spoken: string, target: string): boolean {
   return !` ${normalizeVietnameseText(target)} `.startsWith(` ${spoken} `);
 }

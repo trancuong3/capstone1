@@ -554,6 +554,8 @@ def extract_melody_profile(
     rms_env = np.array(rms_list, dtype=np.float64)
 
     voiced_count = int(np.count_nonzero(voiced))
+    # Chỉ tạo mẫu cao độ khi đo được đủ khung có giọng. Không dựng nốt tham chiếu từ khoảng
+    # lặng vì bé sẽ bị so với một giai điệu không có thật.
     if voiced_count < 3:
         return None
 
@@ -564,6 +566,8 @@ def extract_melody_profile(
     median_midi = round(float(np.median(voiced_midis)), 2)
     bpm = _estimate_bpm_from_frames(rms_env, hop_ms, lyrics)
 
+    # Ưu tiên gom cao độ theo tiếng đã căn. Với bài chưa có mốc lời dùng được, tách nốt từ
+    # các đoạn âm thanh liên tục.
     notes = (
         _build_notes_from_lyrics(times_ms, midis, confs, voiced, lyrics)
         if isinstance(lyrics, dict) and lyrics.get("lines")

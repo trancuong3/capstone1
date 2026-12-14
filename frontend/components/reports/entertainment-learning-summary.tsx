@@ -59,6 +59,8 @@ export function EntertainmentLearningSummary({
   const [skillFilter, setSkillFilter] = useState<SkillFilter>("ALL");
 
   useEffect(() => {
+    // Tận dụng báo cáo đã được truyền vào. Nếu chưa có, lấy riêng 30 ngày hoạt động học qua
+    // trò chơi của bé, gồm cả karaoke.
     if (initialData) return;
     let active = true;
     async function load() {
@@ -129,6 +131,8 @@ export function EntertainmentLearningSummary({
     );
   }
 
+  // Phân biệt kỹ năng đã quan sát trong các lượt chơi với kỹ năng mới ước tính để phụ huynh
+  // hiểu mức độ tin cậy của kết quả.
   const observedSkillsCount = data.skills.filter(
     (skill) => skill.status === "OBSERVED",
   ).length;

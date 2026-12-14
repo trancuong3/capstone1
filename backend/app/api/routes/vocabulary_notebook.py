@@ -35,6 +35,8 @@ def _apply_no_store(response: Response) -> None:
         response.headers[key] = value
 
 
+# Tra nghĩa là thao tác riêng với việc lưu vào sổ. Bé có thể xem lại nghĩa và ví dụ nhiều
+# lần mà không tạo thêm mục.
 @router.post(
     "/children/{child_id}/explain",
     response_model=WordExplainResponse,
@@ -68,6 +70,7 @@ async def list_child_vocabulary_notebook(
     return await KidGlossaryService(db).list_notebook(parent_id, child_id, limit=safe_limit)
 
 
+# Chỉ khi phụ huynh hoặc bé chọn lưu, ghi từ cùng phần giải thích vào sổ của hồ sơ đang mở.
 @router.post(
     "/children/{child_id}/notebook",
     response_model=FavoriteWordRead,

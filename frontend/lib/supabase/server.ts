@@ -11,6 +11,8 @@ export async function createServerSupabaseClient() {
   const cookieStore = await cookies();
   const { url, publishableKey } = getSupabasePublicConfig();
 
+  // Gắn client với cookie của đúng yêu cầu đang xử lý. Khi đổi tài khoản, yêu cầu kế tiếp có
+  // thể mang bộ cookie hoàn toàn khác.
   return createServerClient(url, publishableKey, {
     cookies: {
       getAll() {

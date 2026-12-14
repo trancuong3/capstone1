@@ -1191,6 +1191,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   stop(): void {
     this.standbyMode = false;
     if (!this.active || this.stopping) return;
+    // Dừng bình thường còn cho phép hoàn tất đoạn cuối. Giữ mã lượt để bỏ kết quả nếu một lần
+    // nghe mới đã bắt đầu.
     const stopEpoch = this.epoch;
     this.stopping = true;
     this.clearBrowserRestartTimer();
@@ -1271,6 +1273,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       this.teardownAudioGraph();
       return;
     }
+    // Hủy hẳn thì tăng mã lượt ngay để các đoạn đang
+    // nhận dạng không quay lại cập nhật trang đã rời.
     this.epoch += 1;
     this.active = false;
     this.stopping = false;
@@ -1787,6 +1791,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   }
 
   private fallbackAllPendingWsSegments(): void {
+    // Khi mất kết nối truyền trực tiếp, chỉ xử lý lại đoạn còn chờ. Đánh dấu đoạn đã được nhận
+    // trước để tránh trả hai lần.
     for (const [turnId, pending] of this.wsPendingByTurnId.entries()) {
       this.wsPendingByTurnId.delete(turnId);
       if (pending.settled) continue;
@@ -3038,6 +3044,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private flushCurrentSegment(carryOverlap = false): void {
     if (!this.active && !this.stopping) return;
     // Cancel any stale in-flight rolling interim immediately so it never head-of-line blocks final decode.
+    // Khi chốt đoạn, hủy phần xem trước đang xử lý để kết quả tạm không ghi đè lời cuối.
     if (this.interimAbortController) {
       try {
         this.interimAbortController.abort();
@@ -3178,6 +3185,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           prevTail.length,
           rawNormalizedTokens.length,
         );
+        // Hai đoạn có thể dùng chung phần âm thanh ở ranh giới. So đuôi cũ với đầu mới và kiểm
+        // tra mốc nếu có để tránh đếm lặp do cách cắt đoạn.
         for (let k = maxOverlap; k >= 1; k -= 1) {
           const tailSlice = prevTail.slice(prevTail.length - k);
           const sameAudio = tailSlice.every((previous, index) => {
@@ -3260,6 +3269,8 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       });
     };
 
+    // Nếu kênh trực tiếp sẵn sàng, gửi yêu cầu chốt theo mã lượt. Mỗi đoạn có đường xử lý dự
+    // phòng nếu phản hồi không tới.
     if (canFlushViaWs) {
       this.wsCurrentTurnId = nextTurn;
     }

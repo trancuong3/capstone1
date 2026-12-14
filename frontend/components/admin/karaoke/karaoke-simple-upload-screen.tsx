@@ -233,6 +233,8 @@ export function KaraokeSimpleUploadScreen({
       inlineLyricsInput.trim() ||
       tapStarts.length),
   );
+  // Yêu cầu cập nhật trạng thái có thể hoàn tất khi quản trị viên đang sửa lời. Giữ phần
+  // sửa tại chỗ và báo xung đột nếu số phiên bản trên máy chủ đã tăng.
   const protectLocalDraft = useEffectEvent((serverRevision: number) => {
     if (handoffRequest.current) return true;
     if (draftChanged && serverRevision !== imported?.revision)
@@ -536,6 +538,8 @@ export function KaraokeSimpleUploadScreen({
 
     async function pollOnce() {
       if (stopped || !songId || typeof getStatus !== "function") return;
+      // Khi tab bị ẩn, hoãn lần hỏi trạng thái tiếp theo. Khi quay lại, kiểm tra lại tác vụ
+      // của chính bài đang mở.
       if (typeof document !== "undefined" && document.hidden) {
         scheduleNext();
         return;
@@ -728,6 +732,8 @@ export function KaraokeSimpleUploadScreen({
     setNotice("");
 
     try {
+      // Gắn mã lượt nhập vào địa chỉ trước khi gửi tệp. Nếu tải lại trang sau khi máy chủ nhận
+      // bài, có thể tìm lại biên nhận thay vì tạo bài mới.
       if (importService.resumeSimpleImport) {
         uploadIntent.current ??= crypto.randomUUID();
         const url = new URL(window.location.href);
@@ -1026,6 +1032,8 @@ export function KaraokeSimpleUploadScreen({
       return;
     const audio = audioRef.current;
     if (!audio) return;
+    // Lấy mốc theo thời gian phát thực của nhạc, không theo thời gian kể từ lúc mở trang.
+    // Mỗi mốc đầu câu phải tăng dần và nằm trong bài.
     const ms = Math.round(audio.currentTime * 1000);
     const previous = tapStarts.at(-1) ?? -1;
     if (!Number.isFinite(ms) || ms <= previous || ms >= imported.duration_ms) {
@@ -1149,6 +1157,8 @@ export function KaraokeSimpleUploadScreen({
       const trimmedSourceNote = sourceNote.trim();
       const trimmedUsageNote = usageNote.trim();
 
+      // Lưu các chỉnh sửa cuối trước khi xác nhận nghe. Mỗi bước trả về số phiên bản mới,
+      // bước tiếp theo phải dùng số đó để tránh xác nhận nhầm bản cũ.
       if (requiresProcessingReview && draft) {
         const draftChanged =
           draft.title !== trimmedTitle ||
@@ -1180,7 +1190,11 @@ export function KaraokeSimpleUploadScreen({
           publishRevision = reviewedSource.revision;
         }
 
+        // Khi có chỉnh sửa, chỉ xác nhận dấu nội dung và cảnh báo từ phản hồi lưu mới nhất.
+        // Dùng dữ liệu cũ sẽ duyệt nhầm bản.
         const reviewInfo = reviewedSource.processing_review;
+        // Dùng dấu nhận diện nội dung do máy chủ trả sau lần lưu gần nhất. Nếu thiếu dấu
+        // này thì dừng và yêu cầu tải lại phần cần duyệt.
         if (reviewInfo?.required && !reviewInfo.reviewed) {
           const fingerprint = reviewInfo.current_content_fingerprint;
           if (!fingerprint) {

@@ -38,4 +38,6 @@ def transcript_agreement(expected, recognized):
         minus <<= 1
         positive = (minus | ~(vertical | plus)) & mask
         negative = (plus & vertical) & mask
+    # Chia số lần sửa cho độ dài lớn hơn để tính cả tiếng hát thừa lẫn tiếng bị thiếu. Hai chuỗi
+    # trống đã được xử lý riêng ở trên.
     return max(0.0, 1.0 - distance / longest)

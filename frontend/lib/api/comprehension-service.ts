@@ -22,6 +22,8 @@ export class ComprehensionCompletedError extends ServiceError {
   }
 }
 
+// Phần đọc hiểu tiếp tục theo mã phiên đã chốt. Mỗi lần trả lời hoặc bỏ qua gắn với câu hỏi
+// do máy chủ trả về.
 export interface ComprehensionService {
   /** Creates the AI tutor questions for a finished session; resolves to the count. */
   prepareQuestions?(

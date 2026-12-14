@@ -8,6 +8,8 @@ export type BookCollectionType = "FAVORITE" | "WANT_TO_READ";
 /** Derived from dates and status by the backend (not stored). */
 export type ReadingItemPhase = "UPCOMING" | "RUNNING" | "EXPIRED" | "FINISHED";
 
+// Mục tiêu theo kỳ trả cả tiến độ hiện tại và giá trị đã chốt. Kế hoạch theo tuần bên dưới
+// lại đếm ngày đạt đủ số phút.
 export interface ReadingGoalDTO {
   id: string;
   child_id: string;

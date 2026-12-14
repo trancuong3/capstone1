@@ -81,6 +81,8 @@ export function GoalInsights({ goal }: { goal: ReadingGoalDTO }) {
   const { locale } = useI18n();
   const t = useTranslations("reports");
   const phase = goal.phase ?? "RUNNING";
+  // Chuỗi của mục tiêu đếm số kỳ liên tiếp đạt chỉ tiêu. Với dữ liệu cũ chưa có chuỗi, vẫn
+  // hiển thị được phần mục tiêu còn lại.
   const streak = goal.streak_cycles ?? 0;
   const cycle =
     goal.cycle_starts_on && goal.cycle_ends_on
@@ -256,6 +258,7 @@ export function TodaySummary({
   const todayPlans = plans.filter(
     (plan) => isRunningPlan(plan) && plan.is_scheduled_today,
   );
+  // Lọc các mục tiêu của ngày đang chạy để tóm tắt việc bé còn có thể thực hiện hôm nay.
   const dailyGoals = goals.filter(
     (goal) => isRunningGoal(goal) && goal.period === "DAILY",
   );

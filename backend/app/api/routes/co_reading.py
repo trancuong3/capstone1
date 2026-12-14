@@ -125,6 +125,8 @@ async def upload_parent_page_narration(
         if isinstance(duration_ms, int) and not isinstance(duration_ms, bool)
         else 0
     )
+    # Đọc dư một byte để phân biệt tệp vừa sát giới hạn
+    # và tệp quá lớn trước khi lưu lời đọc theo trang.
     audio_bytes = await audio_file.read(MAX_NARRATION_BYTES + 1)
     return await ParentNarrationService(db).upsert_narration(
         parent_id=parent_id,
@@ -266,6 +268,8 @@ async def create_family_reading_postcard(
                 detail=exc.errors(),
             ) from exc
 
+    # Hai kiểu gửi bưu thiếp có và không có âm thanh
+    # cùng đi qua bước kiểm tra gia đình ở dịch vụ.
     return await ParentNarrationService(db).create_postcard(
         parent_id=parent_id,
         child_id=child_id,

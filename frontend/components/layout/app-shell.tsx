@@ -298,6 +298,8 @@ export function AppShell({ children }: AppShellProps) {
       }
 
       try {
+        // Sau đăng nhập, lấy hồ sơ và phiên mới nhất của từng bé trong một lượt. Chỉ lưu
+        // bản tóm tắt đã lọc theo ID phụ huynh để dùng lại khi đổi trang.
         if (typeof profileService.getDashboardSummary === "function") {
           const summary = await profileService.getDashboardSummary();
           if (!isActive) return;
@@ -411,6 +413,8 @@ export function AppShell({ children }: AppShellProps) {
     previousUserIdRef.current = user?.id;
   }, [user?.id]);
 
+  // Khi mở ứng dụng, có mạng trở lại hoặc hàng đợi thay đổi, thử gửi các lượt đọc còn chờ
+  // của đúng tài khoản. Gỡ trình lắng nghe khi chuyển tài khoản.
   useEffect(() => {
     if (!userId) return;
     let disposed = false;
@@ -421,6 +425,8 @@ export function AppShell({ children }: AppShellProps) {
       ) {
         return;
       }
+      // Chỉ gửi các phiên đang chờ của đúng người dùng khi mạng trở lại. Việc gửi lại bất đồng
+      // bộ có thể hoàn tất sau khi màn hình đổi tài khoản.
       const pending = await listPendingOfflineSessions(userId);
       if (!disposed && pending.length > 0) {
         await syncPendingOfflineSessions(userId);
@@ -545,6 +551,8 @@ export function AppShell({ children }: AppShellProps) {
    */
   async function handleSignOut() {
     if (isSigningOut) return;
+    // Nếu bé đang dùng máy thì yêu cầu mở khóa trước. Chỉ khi thoát chế độ trẻ em mới tiếp tục
+    // dọn dữ liệu và đăng xuất.
     if (isChildModeLocked) {
       setPinModalMode("unlock");
       return;

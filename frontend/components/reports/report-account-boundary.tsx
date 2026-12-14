@@ -34,5 +34,7 @@ export function ReportAccountBoundary({
         </ButtonLink>
       </div>
     );
+  // Khóa cây giao diện bằng mã phụ huynh. Khi tài khoản đổi, React tạo lại màn hình để loại
+  // dữ liệu và lựa chọn của tài khoản cũ.
   return <Fragment key={userId}>{children(userId)}</Fragment>;
 }

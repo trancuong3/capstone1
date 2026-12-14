@@ -433,6 +433,8 @@ export class LiveSingingAttempt {
         word.state !== "unknown"
       )
         continue;
+      // Chỉ cộng phần giao giữa đoạn nhạc vừa chạy và mốc của tiếng. Các mốc phía trước vẫn
+      // ở trạng thái chờ, kể cả khi đồng hồ cập nhật theo từng đợt.
       const overlap =
         Math.min(toMs, word.clockEnd) - Math.max(fromMs, word.clockStart);
       if (word.phase === "settled" && overlap <= 0) continue;

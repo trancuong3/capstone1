@@ -56,6 +56,7 @@ class TutorQuestionConfig:
     # how much text the child actually read.
     min_questions: int = 5
     max_questions: int = 10
+    # Hạn mức văn bản nguồn dùng chung cho các trang trong một lượt sinh câu hỏi đọc hiểu.
     max_source_chars: int = 6000
 
     @classmethod

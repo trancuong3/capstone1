@@ -777,6 +777,8 @@ def analyze_prosody(
 
     # Synthesize fallback timings if empty word_timings passed
     effective_timings: list[dict[str, Any]] = list(word_timings)
+    # Nếu thiếu mốc từng từ thì dựng nhịp tham chiếu từ chữ và dấu câu. Các mốc ước lượng này
+    # không phải thời gian đo từ mic.
     if not effective_timings:
         parsed_ref = _parse_reference_tokens(reference_text)
         cursor_ms = 0
@@ -821,6 +823,8 @@ def analyze_prosody(
         raw_baseline_gap = 60.0
 
     # Floor baseline gap so connected speech (0–25ms gaps) still yields stable ratios
+    # So khoảng nghỉ ở dấu câu với nhịp giữa các từ trong chính đoạn đọc. Giới hạn mốc so sánh
+    # để im lặng quá dài không làm lệch toàn bài.
     baseline_gap_ms = max(40.0, min(600.0, raw_baseline_gap if raw_baseline_gap >= 25.0 else 0.22 * median_word_dur))
 
     # Segment into clauses at punctuated words
@@ -946,6 +950,8 @@ def analyze_prosody(
         else 68.0
     )
 
+    # Khi có tiếng và đo được ngữ điệu, trọng số cho dấu phẩy, dấu kết câu và ngữ điệu là 30%,
+    # 35%, 35%. Nếu thiếu thì dùng 42%, 43%, 15%.
     if audio_analyzed and intonation_scores:
         overall = (
             comma_pause_score * 0.30

@@ -301,6 +301,8 @@ function MobilePasswordEditor({
 export function MobileAccountSettings(props: MobileAccountSettingsProps) {
   const { t } = useI18n();
 
+  // Màn hình nhỏ tách phần đổi mật khẩu sang một bước riêng nhưng giữ trạng thái gửi và xử lý
+  // lỗi do trang cài đặt quản lý.
   if (props.showPasswordEditor) {
     return <MobilePasswordEditor {...props} />;
   }

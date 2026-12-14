@@ -21,6 +21,8 @@ export function ReadingHubSubNav({
 }: ReadingHubSubNavProps) {
   const tNav = useTranslations("navigation");
   const tReports = useTranslations("reports");
+  // Giữ mã bé khi chuyển giữa tiến bộ, kế hoạch đọc và lịch sử để phụ huynh tiếp tục xem
+  // cùng một hồ sơ.
   const childQuery = childId ? `?childId=${encodeURIComponent(childId)}` : "";
 
   const items = [

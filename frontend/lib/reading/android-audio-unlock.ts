@@ -121,6 +121,8 @@ export function acquireUnlockedAudioElement(): {
   };
 }
 
+// Sau khi phụ huynh hoặc bé chạm màn hình, khôi phục bộ phát âm thanh của WebView. Chỉ thử
+// bằng âm thanh im lặng khi phần tử dùng chung đang rảnh.
 export function unlockAudioNow(options?: { readonly force?: boolean }): void {
   if (typeof window === "undefined") return;
   // Always resume the persistent warm AudioContext on user gesture even if

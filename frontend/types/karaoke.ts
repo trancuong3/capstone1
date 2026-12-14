@@ -206,6 +206,8 @@ export const songCardSchema = karaokePreviewSchema
   .extend({
     min_grade: z.number().int().min(1).max(5),
     max_grade: z.number().int().min(1).max(5),
+    // Các từ trùng với danh sách cần ôn của bé dùng để gợi ý bài. Việc có từ trong lời chưa
+    // chứng minh bé đã hát đúng từ đó.
     matched_difficult_words: z.array(z.string()).optional(),
   });
 export const karaokeValidationSchema = z.object({

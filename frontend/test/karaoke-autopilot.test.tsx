@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -16,9 +22,11 @@ import {
   useAppStore,
 } from "@/components/providers/app-store-provider";
 import { ENTERTAINMENT_PREFERENCES_STORAGE_KEY } from "@/hooks/use-entertainment-preferences";
+import { createChildService } from "@/lib/api/child-service";
 import {
   createKaraokeService,
   type KaraokePlayback,
+  type KaraokeSongCard,
 } from "@/lib/api/karaoke-service";
 import { LiveSingingAttempt } from "@/lib/karaoke/live-singing-score";
 import {
@@ -124,6 +132,17 @@ class AutopilotAudio extends EventTarget {
   }
 }
 
+// React có thể hiển thị nút Hát theo trước khi useKaraokePlayer gắn nguồn nhạc.
+// Chờ đúng bản đang phát rồi mới mô phỏng loadedmetadata và chạy đồng hồ đếm ngược.
+function waitForPlayerAudio(expectedSrc?: string) {
+  return waitFor(() => {
+    const audio = audios.at(-1);
+    if (!audio?.src) throw new Error("Trình phát chưa gắn nguồn âm thanh");
+    if (expectedSrc) expect(audio.src).toBe(expectedSrc);
+    return audio;
+  });
+}
+
 function installRecognition() {
   const instances: Recognition[] = [];
   class Recognition {
@@ -224,28 +243,30 @@ function Harness({ children }: { children: ReactNode }) {
   );
 }
 
-const fetchMock = vi.fn<typeof fetch>();
-
-beforeEach(() => {
-  window.localStorage.clear();
-  searchParamsState.current = new URLSearchParams();
-  replace.mockReset();
-  audios.length = 0;
-  fetchMock.mockReset().mockImplementation(async (input) => {
-    const url = new URL(String(input));
+// Hồ sơ, bài hát và lịch sử có thể được tải lại hoặc về khác thứ tự.
+// Trả dữ liệu theo đường dẫn để lời gọi phụ không nhận nhầm bản nhạc.
+function mockKaraokeApi({
+  items = [songCardWithWords],
+  playback = twoLinePlayback(),
+}: {
+  items?: KaraokeSongCard[];
+  playback?: KaraokePlayback;
+} = {}) {
+  const fetchByPath: typeof fetch = async (input) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname === `/profiles/children/${childProfile.id}`) {
       return Response.json(childProfile);
     }
     if (url.pathname === "/karaoke/songs") {
       return Response.json({
-        items: [songCardWithWords],
-        total: 1,
+        items,
+        total: items.length,
         limit: 12,
         offset: 0,
       });
     }
-    if (url.pathname.endsWith("/playback")) {
-      return Response.json(twoLinePlayback());
+    if (url.pathname === `/karaoke/songs/${songId}/playback`) {
+      return Response.json(playback);
     }
     if (url.pathname.endsWith("/musical-profile")) {
       return Response.json(null, { status: 404 });
@@ -262,8 +283,16 @@ beforeEach(() => {
       });
     }
     throw new Error(`Unexpected path ${url.pathname}`);
-  });
-  vi.stubGlobal("fetch", fetchMock);
+  };
+  vi.stubGlobal("fetch", fetchByPath);
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  searchParamsState.current = new URLSearchParams();
+  replace.mockReset();
+  audios.length = 0;
+  mockKaraokeApi();
   vi.stubGlobal("Audio", AutopilotAudio);
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
@@ -364,10 +393,9 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
         autoPlayFlow: true,
       }),
     );
-    fetchMock.mockImplementationOnce(async () => Response.json(childProfile));
-    fetchMock.mockImplementationOnce(async () =>
-      Response.json({ items: [], total: 0, limit: 12, offset: 0 }),
-    );
+    mockKaraokeApi({ items: [] });
+    // Kể cả khi hồ sơ được làm mới trước khi mở lại thư viện, danh sách vẫn rỗng.
+    await createChildService().get(childProfile.id);
     render(
       <Harness>
         <KaraokeLibraryScreen autoPlay />
@@ -427,12 +455,10 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     );
 
     await screen.findByRole("heading", { name: "Ngôi sao nhỏ" });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => audios[0].dispatchEvent(new Event("loadedmetadata")));
+    const audio = await waitForPlayerAudio();
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
     expect(screen.queryByTestId("karaoke-countdown")).toBeNull();
-    expect(audios[0].play).not.toHaveBeenCalled();
+    expect(audio.play).not.toHaveBeenCalled();
   });
 
   it("respects autoPlayFlow=false preference even when ?autoplay=1&scored=1 is present", async () => {
@@ -456,13 +482,11 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     );
 
     await screen.findByRole("heading", { name: "Ngôi sao nhỏ" });
-    await act(async () => {
-      await Promise.resolve();
-    });
-    act(() => audios[0].dispatchEvent(new Event("loadedmetadata")));
+    const audio = await waitForPlayerAudio();
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
     expect(recognizers).toHaveLength(0);
     expect(screen.queryByTestId("karaoke-countdown")).toBeNull();
-    expect(audios[0].play).not.toHaveBeenCalled();
+    expect(audio.play).not.toHaveBeenCalled();
   });
 
   it("auto-starts scored 3-2-1 countdown and singing when ?autoplay=1&scored=1 and autoPlayFlow=true", async () => {
@@ -478,11 +502,9 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     );
 
     await screen.findByRole("heading", { name: "Ngôi sao nhỏ" });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const audio = await waitForPlayerAudio();
     vi.useFakeTimers();
-    act(() => audios[0].dispatchEvent(new Event("loadedmetadata")));
+    act(() => audio.dispatchEvent(new Event("loadedmetadata")));
 
     expect(recognizers).toHaveLength(1);
     await act(async () => recognizers[0].onstart?.());
@@ -492,7 +514,7 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
       vi.advanceTimersByTime(3000);
     });
 
-    expect(audios[0].play).toHaveBeenCalledOnce();
+    expect(audio.play).toHaveBeenCalledOnce();
     expect(recognizers).toHaveLength(2);
     expect(
       screen.getByRole("button", { name: "Hát có chấm điểm" }),
@@ -503,24 +525,24 @@ describe("Karaoke V4.1 difficult-word badges & 1-tap Autopilot", () => {
     const recognizers = installRecognition();
     searchParamsState.current = new URLSearchParams("autoplay=1&scored=0");
     const guide = "https://media.example.test/guide.mp3";
-    fetchMock.mockImplementationOnce(async () => Response.json(childProfile));
-    fetchMock.mockImplementationOnce(async () =>
-      Response.json({
+    mockKaraokeApi({
+      playback: {
         ...twoLinePlayback(),
         audio_role: "INSTRUMENTAL",
         guide_url: guide,
         guide_duration_ms: 20000,
-      }),
-    );
+      },
+    });
 
+    // Mô phỏng lượt tải hồ sơ từ màn hình trước khi trình hát xác minh lại bé.
+    await createChildService().get(childProfile.id);
     render(
       <Harness>
         <KaraokePlayerScreen songId={songId} expectedVersionId={versionId} />
       </Harness>,
     );
     await screen.findByRole("button", { name: "Hát theo", pressed: true });
-    const audio = audios.at(-1)!;
-    expect(audio.src).toBe(guide);
+    const audio = await waitForPlayerAudio(guide);
     audio.play.mockRejectedValueOnce(
       new DOMException("Autoplay is not allowed", "NotAllowedError"),
     );

@@ -121,6 +121,8 @@ export class KaraokeProcessingSession {
     }
     void this.read();
   };
+  // Theo dõi một tác vụ tại một thời điểm. Bỏ phản hồi của lần theo dõi cũ và ngừng tự hỏi
+  // lại nếu máy chủ báo mất phiên hoặc thiếu quyền.
   private async read() {
     if (!this.active || this.authStopped || !this.target || this.readInFlight)
       return;
@@ -180,9 +182,13 @@ export class KaraokeProcessingSession {
     this.startIntent = null;
     this.set({ job, error: null });
   }
+  // Chỉ tự áp dụng kết quả của tác vụ do chính màn hình này khởi tạo khi bản nháp, dấu đầu
+  // vào và phiên bản đều khớp, không còn phần sửa chưa lưu.
   private async applyOwnedReady(job: ProcessingJob, epoch: number) {
     const owned = this.owned;
     const local = this.queue.getSnapshot();
+    // Chỉ tự áp dụng tác vụ READY do phiên hiện tại khởi tạo khi cả nháp và phần nhập cục bộ
+    // vẫn khớp. Mở lại trang chỉ giúp theo dõi tác vụ cũ.
     if (
       !owned ||
       job.status !== "READY" ||

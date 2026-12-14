@@ -91,6 +91,8 @@ export interface OfflinePackWeeklyPlanProps {
 export type OfflinePackControlsProps =
   OfflinePackSingleProps | OfflinePackWeeklyPlanProps;
 
+// Hiển thị trạng thái hàng đợi riêng của phụ huynh và bé. Sách đã tải về vẫn có thể còn kết
+// quả đọc chưa gửi lên máy chủ.
 export function OfflineOutboxStatusPill({
   parentAccountId,
   childProfileId,
@@ -557,6 +559,8 @@ export function OfflinePackControls(props: OfflinePackControlsProps) {
     }
   };
 
+  // Tạo mã phiên cho thiết bị và lưu liên kết với gói sách của bé trước khi mở màn đọc. Mã
+  // này đi cùng mọi sự kiện khi có mạng trở lại.
   const handleOpenOfflineReader = async () => {
     if (
       !effectiveParentId ||

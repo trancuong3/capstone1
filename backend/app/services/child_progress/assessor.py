@@ -29,6 +29,8 @@ class AssessmentFacts:
 
     @property
     def delta(self) -> int | None:
+        # Kỳ trước chưa có điểm thì chưa thể kết luận bé tăng hay giảm. Không thay điểm còn
+        # thiếu bằng số không.
         if self.overall is None or self.previous_overall is None:
             return None
         return self.overall - self.previous_overall
@@ -37,6 +39,8 @@ class AssessmentFacts:
         return next((c.score for c in self.components if c.key == key), None)
 
 
+# Chỉ nêu dạng câu hỏi cần luyện khi có đủ câu trả lời ở ít nhất hai dạng và chênh lệch đủ
+# lớn để so sánh.
 def weakest_comprehension_type(metrics: WindowMetrics) -> str | None:
     """The question type with the lowest first-try accuracy (needs >= 2 answers)."""
 
@@ -135,6 +139,8 @@ def rule_based_assessment(facts: AssessmentFacts) -> AssessmentTextRead:
     grade = grade_for(facts.overall)
     grade_key = grade[0] if grade else None
 
+    # Khi chưa đủ bằng chứng cho điểm tổng, hướng dẫn gia đình đọc thêm để có dữ liệu trước
+    # khi nhận định điểm mạnh hay yếu.
     if facts.overall is None:
         summary = (
             f"Trong {facts.days} ngày qua ViRead chưa có đủ dữ liệu để chấm điểm cho bé "

@@ -179,6 +179,8 @@ export async function prepareShortWordAudio(
 ): Promise<PreparedShortWordAudio | null> {
   const sampleRate = 16_000;
   const audio = await decodeAudio(blob, sampleRate, true);
+  // Không giải mã được trên thiết bị thì giữ bản gốc để nguồn khác xử lý. Tín hiệu đã đo mà gần
+  // như im lặng thì bỏ.
   if (!audio) return attachShortWordAudioMeta(blob, null);
   if (audio.peak < 0.00015) return null;
 

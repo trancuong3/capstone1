@@ -95,6 +95,8 @@ export function SyllableTimingEditor({
     (target ?? root.current)?.scrollIntoView({ block: "center" });
   }, [focusTarget, line.id]);
 
+  // Lưu cả dòng và vị trí tiếng đang chọn vào lịch sử trước khi sửa. Hoàn tác cần khôi phục
+  // hai giá trị cùng nhau để lần đánh dấu kế tiếp vào đúng tiếng.
   function commit(next: KaraokeLine, message = "") {
     setUndo((history) => [...history.slice(-49), { line, selected: index }]);
     onChange(next);
@@ -111,6 +113,8 @@ export function SyllableTimingEditor({
   }
   function mark(edge: "start_ms" | "end_ms", advance = false) {
     if (!player?.ready || !unit) return;
+    // Chỉ lấy mốc từ trình phát sau khi đã xác định khoảng thời gian của câu. Mỗi tiếng
+    // phải nằm trong khoảng đó.
     const at = player.getCurrentMs();
     if (
       line.start_ms === null ||

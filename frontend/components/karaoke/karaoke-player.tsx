@@ -69,6 +69,8 @@ function PlayerSession({
   const resolvedAlias =
     childAlias ?? t("karaoke.playerScreen.defaultChildAlias");
   const [coverFailed, setCoverFailed] = useState(false);
+  // Mỗi lượt phát có một đồng hồ do thẻ âm thanh quản lý. Sân khấu và lời bài hát phải cùng
+  // bám đồng hồ này kể cả khi bé đổi tốc độ.
   const player = useKaraokePlayer(
     source.audio_url,
     source.duration_ms,

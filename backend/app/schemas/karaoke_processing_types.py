@@ -42,6 +42,8 @@ class QualityFlag(ProcessingContract):
         return self
 
 
+# Danh sách bài dùng bản tóm tắt để mở lại tác vụ. Khi duyệt, cần nạp chi tiết để lấy từng cảnh
+# báo và bản nghe thử.
 class ProcessingSummary(ProcessingContract):
     job_id: UUID
     draft_version_id: UUID

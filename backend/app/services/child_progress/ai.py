@@ -240,11 +240,15 @@ def parse_assessment(
         audience = str(item.get("audience", "")).upper()
         if title and detail and audience in ("PARENT", "CHILD"):
             actions.append(ActionRead(title=title, detail=detail, audience=audience))
+    # Nhận xét phải đưa ra ít nhất một việc phù hợp cho phụ huynh hoặc bé. Nếu không, chuyển
+    # sang phương án dự phòng.
     if not actions:
         return None
 
     import unicodedata
 
+    # Chỉ cho đề xuất từ có thật trong dữ liệu đã tổng hợp.
+    # Giữ lại cách viết của hệ thống sau khi đối chiếu.
     allowed = {unicodedata.normalize("NFC", word).lower(): word for word in allowed_words}
     practice: list[str] = []
     for raw in payload.get("practice_words") or []:
@@ -414,6 +418,8 @@ class ChildProgressAI:
             text = strip_think_tags(text)
         return _decode_json(name, text)
 
+    # Thử các mô hình theo thứ tự cấu hình. Chỉ dùng nhận xét đã qua kiểm tra cấu trúc và để
+    # dịch vụ chọn lời nhận xét dự phòng nếu tất cả đều lỗi.
     async def assess(
         self,
         facts: dict[str, Any],
@@ -455,6 +461,8 @@ class ChildProgressAI:
                 )
                 # A bad key or exhausted quota fails every model of that vendor; a 5xx
                 # (overload) is per model, so the fallback model is still worth trying.
+                # Bỏ qua các mô hình cùng nhà cung cấp khi hết hạn mức hoặc sai khóa. Lỗi
+                # tạm thời của một mô hình vẫn cho phép thử mô hình khác.
                 if error.code in {"PROVIDER_AUTHENTICATION", "PROVIDER_QUOTA"}:
                     skipped.add(kind)
                 continue

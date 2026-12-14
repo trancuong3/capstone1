@@ -44,6 +44,8 @@ export default async function MemoryGamePage({
   searchParams,
 }: MemoryGamePageProps) {
   const query = await searchParams;
+  // Chỉ khởi tạo kiểu nhớ tranh được hỗ trợ. Tự chạy là tùy chọn riêng, nên đường dẫn thiếu chế
+  // độ vẫn mở được màn hình.
   const rawRecallMode = firstValue(query.recall_mode);
   const initialRecallMode =
     rawRecallMode &&

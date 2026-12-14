@@ -47,6 +47,8 @@ export function AuthLoadingState() {
   const tA11y = useTranslations("accessibility");
   const tCommon = useTranslations("common");
 
+  // Dùng cùng khung trong lúc chờ khôi phục phiên để người dùng chưa thể gửi yêu cầu khi trạng
+  // thái còn chưa rõ.
   return (
     <AuthShell>
       <div

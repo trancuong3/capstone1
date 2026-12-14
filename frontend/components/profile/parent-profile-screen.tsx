@@ -171,6 +171,8 @@ export function ParentProfileScreen() {
 
   function handleSaved(updatedProfile: ParentProfileDTO, message: string) {
     setState({ status: "ready", profile: updatedProfile });
+    // Báo cho khung ứng dụng cập nhật tên sau khi lưu. Khi chỉ lưu được một phần, cập nhật dữ
+    // liệu tại chỗ để người dùng tiếp tục sửa.
     window.dispatchEvent(
       new CustomEvent("viread:profile-updated", {
         detail: { displayName: updatedProfile.display_name ?? "" },

@@ -17,6 +17,8 @@ from sqlalchemy.sql import func
 from app.database.session import Base
 
 
+# Một dòng theo dõi một lần bé luyện từ, từ lúc bắt đầu đến khi chấm xong. Các mã sách,
+# phiên và trang có thể trống khi luyện riêng.
 class DifficultWordPracticeAttempt(Base):
     """Stores one child's isolated practice attempt for a difficult word.
 
@@ -49,6 +51,8 @@ class DifficultWordPracticeAttempt(Base):
             "audiodurationms IS NULL OR audiodurationms >= 0",
             name="ck_difficult_word_practice_audio_duration",
         ),
+        # Chống tạo trùng lượt bắt đầu theo bé và từ, đồng thời ngăn cùng một yêu cầu hoàn
+        # thành được ghi cho hai lượt của bé.
         UniqueConstraint(
             "childid",
             "normalizedword",

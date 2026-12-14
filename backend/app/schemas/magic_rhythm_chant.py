@@ -56,6 +56,8 @@ class MagicRhythmChantCompleteRequest(BaseModel):
     chant_exp: int = Field(gt=0)
     chant_sig: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
     target_words: list[str] = Field(min_length=1, max_length=6)
+    # Số dòng bé đọc, lần gõ trúng nhịp và lần nói đúng là ba bộ đếm riêng. Sao hiển thị không
+    # thay thế dữ liệu tính kỹ năng.
     lines_completed: int = Field(ge=1, le=4)
     total_lines: int = Field(ge=3, le=4)
     beat_taps_on_time: int = Field(default=0, ge=0, le=32)

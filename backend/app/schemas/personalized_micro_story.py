@@ -95,6 +95,7 @@ class MicroStoryGenerateResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     book_id: UUID
+    # Sau khi tạo sách riêng, màn hình có thể mở thẳng phiên đã chuẩn bị bằng mã này.
     seeded_session_id: UUID
     child_id: UUID
     child_alias: str

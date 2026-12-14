@@ -102,6 +102,8 @@ class OfflineReadingPackManifestResponse(BaseModel):
     pages: list[OfflinePackPageManifestDTO]
 
 
+# Phân biệt mã sự kiện với mã phiên. Mỗi lần đọc hay chuyển trang có mã riêng, còn nhiều sự
+# kiện trong cùng phiên dùng chung client_session_id.
 class OfflineSyncEventItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -133,6 +135,8 @@ class OfflineSyncEventItem(BaseModel):
     def read_queued_page_evidence(cls, data: Any) -> Any:
         # Older clients already have these events in IndexedDB. The word list
         # gets its own typed bound, independent of the 16 KiB metadata limit.
+        # Khôi phục bằng chứng từng từ từ gói cũ đã nằm trên thiết bị. Danh sách này có giới
+        # hạn riêng để trang dài không vượt hạn mức của metadata.
         if isinstance(data, dict) and data.get("event_kind") == "PAGE_READ":
             meta = data.get("metadata")
             if isinstance(meta, dict) and "initial_assessment" in meta:
@@ -176,6 +180,8 @@ class OfflineSyncOutboxRequest(BaseModel):
     events: list[OfflineSyncEventItem] = Field(..., min_length=1, max_length=200)
 
 
+# Báo lại mã phiên trên máy chủ, tình trạng trùng lặp
+# và bản trang đã đối chiếu cho từng sự kiện trong lô.
 class OfflineSyncEventResultDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

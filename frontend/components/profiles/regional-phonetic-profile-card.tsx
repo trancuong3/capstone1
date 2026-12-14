@@ -122,6 +122,8 @@ export function RegionalPhoneticProfileCard({
       return;
     }
 
+    // Mỗi lần đổi mẫu hoặc giọng tăng số thứ tự. Phản
+    // hồi cũ về sau không được ghi đè ví dụ đang xem.
     const seq = ++previewReqRef.current;
     setLivePreview(null);
 
@@ -150,6 +152,8 @@ export function RegionalPhoneticProfileCard({
     setIsSaving(true);
     setSaveStatus(null);
     try {
+      // Chỉ thao tác lưu mới cập nhật hồ sơ giọng của bé. Các yêu cầu nghe thử trước đó chỉ
+      // dùng để so sánh.
       const updated = await service.updateProfile(childId, {
         phonetic_profile: selectedProfile,
       });

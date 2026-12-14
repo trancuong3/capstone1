@@ -175,6 +175,8 @@ export function verifySsrAuthHeader(
     return null;
   }
 
+  // Chữ ký đúng vẫn chưa đủ nếu trình duyệt đã đổi tài khoản. Đối chiếu dấu vân tay của
+  // cookie hiện tại, phiên bản dữ liệu và hạn sử dụng trước khi nhận ID.
   if (
     !expectedCookieHash ||
     parsed.v !== 2 ||

@@ -76,6 +76,8 @@ async function requestChildApi<T>(
 }
 
 async function runChildMutation<T>(operation: () => Promise<T>): Promise<T> {
+  // Xóa dữ liệu cũ trước khi sửa hồ sơ và xóa lại sau khi kết thúc, kể cả khi mạng lỗi khiến
+  // trình duyệt chưa biết máy chủ đã ghi hay chưa.
   clearUserCache();
   try {
     return await operation();
@@ -110,6 +112,8 @@ export function createChildService(): ChildService {
       );
     },
 
+    // Màn chuẩn bị đọc và chi tiết phiên đều dùng mã bé để tra hồ sơ. Nơi gọi phải đối
+    // chiếu phản hồi với lựa chọn hiện tại trước khi hiển thị.
     async get(childId: string, signal?: AbortSignal): Promise<ChildProfileDTO> {
       return requestChildApi(
         `/profiles/children/${encodeURIComponent(childId)}`,

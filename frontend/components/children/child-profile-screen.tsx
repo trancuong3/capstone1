@@ -126,6 +126,8 @@ function ChildProfileEditor({
           controller.signal,
         );
 
+        // Khi chuyển sang hồ sơ khác trong lúc chờ, bỏ phản
+        // hồi cũ trước cả bước nạp tùy chọn giọng đọc.
         if (controller.signal.aborted) return;
         if (child.id !== requestedChildId) {
           setLoadState({ status: "not-found" });
@@ -187,6 +189,9 @@ function ChildProfileEditor({
 
     try {
       if (mode === "create") {
+
+        // Máy chủ đã cấp mã bé trước khi nhận ảnh. Nếu bước tải ảnh lỗi, mở lại chính hồ sơ đã
+        // tạo để tránh sinh thêm một bé.
         const child = await childService.create(values);
         if (!mounted.current) return;
         const id = encodeURIComponent(child.id);
@@ -199,6 +204,9 @@ function ChildProfileEditor({
             return;
           }
         }
+
+        // Đi từ đăng ký thì mở kho sách với đúng mã hồ sơ vừa tạo. Các lần tạo sau từ màn quản
+        // lý đi về chi tiết của bé.
         if (!mounted.current) return;
         router.push(
           fromRegistration

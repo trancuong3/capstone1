@@ -105,6 +105,8 @@ const recognitionSourceSchema = z.enum([
 
 const difficultWordSourceSchema = z.object({
   book_id: z.guid().nullable().optional(),
+  visibility_scope: z.string().nullable().optional(),
+  is_private_book: z.boolean().nullable().optional(),
   book_title: z.string().nullable().optional(),
   book_author: z.string().nullable().optional(),
   min_grade: z.number().int().nullable().optional(),
@@ -336,6 +338,8 @@ export function createDifficultWordService(): DifficultWordService {
         },
       );
     },
+    // Mỗi lượt chấm có một mã yêu cầu để máy chủ nhận ra lần gửi lại. Từ cần chấm, cụm
+    // luyện và lời nghe được là ba trường khác nhau.
     evaluatePracticeWord(childId, input, signal) {
       const form = new FormData();
       form.append("request_id", input.request_id);
@@ -375,6 +379,8 @@ export function createDifficultWordService(): DifficultWordService {
       if (input.browser_confidence != null) {
         form.append("browser_confidence", String(input.browser_confidence));
       }
+      // Đính kèm thông tin nguồn nếu có để kết quả luyện được liên kết với đúng lần xuất
+      // hiện của từ trong lịch sử đọc.
       if (input.book_id) form.append("book_id", input.book_id);
       if (input.session_id) form.append("session_id", input.session_id);
       if (input.page_id) form.append("page_id", input.page_id);
@@ -420,6 +426,8 @@ export function createDifficultWordService(): DifficultWordService {
           body: input,
         },
       ),
+    // Giới hạn lịch sử theo bé và tùy chọn theo từ đang mở. Kết quả là từng lần chấm, khác
+    // với danh sách các từ cần ôn.
     getPracticeHistory: (childId, options) =>
       requestApi(
         `/system/difficult-words/${encodeURIComponent(childId)}/practice/history${apiQuery(
@@ -434,6 +442,8 @@ export function createDifficultWordService(): DifficultWordService {
   };
 }
 
+// Nhóm theo sách trước khi mở thẻ luyện. Cùng một từ có thể nằm ở nhiều cuốn nhưng chỉ mang
+// theo các câu trích của cuốn đang xét.
 export function groupDifficultWordsByBook(
   words: readonly DifficultWordDTO[],
 ): readonly DifficultWordBookGroup[] {

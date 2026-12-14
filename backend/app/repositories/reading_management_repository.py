@@ -82,6 +82,8 @@ class ReadingManagementRepository:
     async def goal(self, goal_id: UUID, child_id: UUID) -> ReadingGoal | None:
         return await self.db.scalar(select(ReadingGoal).where(ReadingGoal.Id == goal_id, ReadingGoal.ChildId == child_id))
 
+    # Mục tiêu truy vấn các phiên kết thúc trong khoảng nửa mở để một phiên đúng ranh giới
+    # chỉ được xét ở một kỳ.
     async def completed_sessions(self, child_id: UUID, starts_at: datetime, ends_at: datetime) -> list[ReadingSession]:
         result = await self.db.execute(select(ReadingSession).where(
             ReadingSession.ChildId == child_id, ReadingSession.State.in_(("COMPLETED", "FINISHED")),
@@ -160,6 +162,8 @@ class ReadingManagementRepository:
         occurrence.EmailNextAttemptAt = None
         occurrence.EmailErrorCode = None
 
+    # Kế hoạch xét ngày bắt đầu của phiên và chỉ lấy những phiên đã kết thúc hợp lệ. Khi có
+    # sách chỉ định, lọc theo chính mã sách ấy.
     async def completed_plan_sessions(
         self,
         child_id: UUID,

@@ -143,6 +143,8 @@ export function importLyrics(
     );
   const text = clean(input);
   let lines: KaraokeLine[];
+  // JSON đã có cấu trúc nên kiểm tra toàn bộ câu và mốc theo lược đồ. Với lời văn bản, chỉ
+  // suy ra thời gian khi định dạng nguồn thực sự cung cấp mốc.
   if (format === "json") {
     let parsed: unknown;
     try {

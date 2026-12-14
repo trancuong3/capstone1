@@ -48,6 +48,8 @@ export function ReadingControls({
   void _onHelp;
   const t = useTranslations("reading");
   const finishDisabled = disabled;
+  // Mức âm lượng chỉ điều khiển hiệu ứng mic. Việc xác định có lời nói và chấm từ do bộ thu và
+  // bộ nhận dạng xử lý.
   const clampedAudioLevel = Math.min(1, Math.max(0, audioLevel ?? 0));
   const micPulseScale = 1 + clampedAudioLevel * 0.4;
 

@@ -426,6 +426,8 @@ function PageSurface(
   ]);
 
   const handleImageLoadError = useCallback(() => {
+    // Thử lại nguồn ảnh riêng có giới hạn. Với liên kết có thể hết hạn, xin đường dẫn mới theo
+    // mã trang để tránh vòng lặp tải lỗi.
     if (isPrivateSource && !privateRetriedRef.current) {
       privateRetriedRef.current = true;
       invalidateBrowserTokenCache();
@@ -537,6 +539,8 @@ function PageSurface(
     : currentWordId;
 
   const getActiveNode = useCallback(() => {
+    // Tìm phần tử của từ đang đọc theo chế độ ảnh hoặc văn
+    // bản để cuộn đến đúng vị trí sau khi đổi cách xem.
     if (!activeId) return null;
     if (renderMode === "image-overlay") {
       return overlayNodesRef.current.get(activeId) ?? null;

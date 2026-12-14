@@ -108,12 +108,16 @@ export function groupSessionReportsByPageRevision(
       compareIsoTimestamps(right.created_at, left.created_at),
     );
 
+    // Ưu tiên báo cáo đã chốt sớm nhất của cùng phiên bản trang. Nếu dữ liệu cũ chưa có lần
+    // chốt, chọn lần so sánh gần nhất.
     const finalized = [...items]
       .filter((item) => isImmutableFirstPassReport(item))
       .sort((left, right) =>
         compareIsoTimestamps(left.created_at, right.created_at),
       );
 
+    // Ưu tiên lần chốt sớm nhất. Nếu chưa có bản chốt
+    // thì dùng lần so sánh mới nhất để mở thẻ của trang.
     const primaryReport = finalized[0] ?? newestFirst[0]!;
     const additionalReports = newestFirst.filter(
       (item) => item.report_id !== primaryReport.report_id,
@@ -141,6 +145,8 @@ export function groupSessionReportsByPageRevision(
 export function buildReportWordMetrics(
   report: Pick<ComparisonResult, "alignment" | "summary">,
 ): readonly ReportWordMetric[] {
+  // Dùng trạng thái từng từ của lần đọc đầu khi có. Phép so khớp văn bản giúp hiển thị các
+  // báo cáo cũ chưa lưu chi tiết theo từ.
   const snapshot = report.summary.initial_assessment;
   const correct = snapshot
     ? snapshot

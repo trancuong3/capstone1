@@ -690,6 +690,8 @@ async def analyze_phonics_with_ai(
     deadline = time.monotonic() + max(0.5, float(overall_timeout_seconds))
 
     raw_ai: dict[str, Any] | None = None
+    # Các lần thử dùng chung thời hạn. Nếu nguồn đầu chưa trả dữ liệu, nguồn kế tiếp chỉ còn
+    # phần thời gian chưa dùng.
     if gemini_key:
         gemini_chain = list(build_gemini_model_chain(gemini_model, gemini_fallback))
         if transport is None:
@@ -737,6 +739,8 @@ async def analyze_phonics_with_ai(
     if raw_ai is None:
         return _unsupported_response(raw_nfc, clean, can_play=True)
 
+    # Kiểm tra lại các bước với chính cụm bé đang học trước
+    # khi lưu tạm. Nếu không khớp, vẫn cho nghe cách đọc.
     validated = _validate_ai_payload(raw_ai, raw_text=raw_nfc, clean_phrase=clean)
     if validated is None:
         return _unsupported_response(raw_nfc, clean, can_play=True)

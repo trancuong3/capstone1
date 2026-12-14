@@ -77,6 +77,8 @@ export const processingJobSchema = z
     applied_revision: z.number().int().positive().nullable(),
     safe_error_code: processingErrorSchema.nullable(),
     retry_policy: retryPolicySchema,
+    // Tiến độ cho biết tác vụ đã chạy đến đâu. Khả năng chép sản phẩm sang nháp còn phụ thuộc
+    // trạng thái và quyết định của máy chủ.
     can_apply: z.boolean(),
     quality_flags: qualityFlagsSchema,
   })

@@ -60,6 +60,8 @@ def build_reading_reminder_message(
     from app.providers.parent_email_transport import extract_sender_email_and_domain
 
     raw_sender = SMTP_FROM_EMAIL or settings.EMAIL_FROM_ADDRESS
+    # Chỉ cho phép địa chỉ gửi tạm khi ghi thư thử vào thư mục. Gửi thật mà thiếu địa chỉ thì
+    # báo lỗi cấu hình.
     if not raw_sender:
         if settings.PARENT_EMAIL_MAIL_SINK_DIR:
             raw_sender = "viread@localhost"

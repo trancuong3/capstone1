@@ -38,6 +38,8 @@ export function SongMetadataForm({
   const fields = useRef<
     Partial<Record<keyof KaraokeMetadata, HTMLInputElement | null>>
   >({});
+  // Tìm trường đầu tiên bị từ chối để mở phần thông tin bổ sung khi cần và đưa con trỏ tới
+  // đúng chỗ phải sửa trước khi lưu bài.
   const firstError = (
     Object.keys(errors ?? {}) as (keyof KaraokeMetadata)[]
   ).find((key) => !!errors?.[key]);

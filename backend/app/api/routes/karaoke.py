@@ -78,6 +78,8 @@ async def create_song(
     service=Depends(get_karaoke_service),
 ):
     result = await service.create(actor_id, payload)
+    # Khi gửi lại cùng yêu cầu tạo bài, trả về bài đã có với mã 200 để màn hình mở đúng nháp sau
+    # lần mất kết nối.
     if getattr(service, "creation_replayed", False):
         response.status_code = 200
     return result
@@ -114,6 +116,8 @@ async def upload_audio(
 ):
     # Dùng giá trị riêng để API cũ từ chối yêu cầu và giữ nguyên bản hát mẫu đã lưu.
     requested_role = audio_role if isinstance(audio_role, str) else None
+    # Nếu quản trị viên giữ bản hát mẫu, chuyển bản cũ
+    # sang nguồn hướng dẫn và dùng tệp mới làm nhạc nền.
     keep_guide = requested_role == "INSTRUMENTAL_KEEP_GUIDE"
     role = "INSTRUMENTAL" if keep_guide else requested_role
     return await service.upload(

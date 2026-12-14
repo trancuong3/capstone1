@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 
 # Tiếp tục phần nhận diện được trì hoãn sau upload bằng receipt đã lưu để có thể phục hồi.
+# Phần việc còn lại sau khi phản hồi upload cần phiên cơ sở dữ liệu riêng. Khóa yêu cầu gắn
+# với quản trị viên giúp lần tiếp tục tìm đúng bản nháp.
 async def finish_karaoke_import(actor_id: UUID, key: UUID):
     from app.database.session import AsyncSessionLocal
 

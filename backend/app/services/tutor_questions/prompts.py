@@ -81,6 +81,8 @@ def source_text(pages: list[SourcePage], *, max_chars: int) -> str:
     for page in pages:
         if budget <= 0:
             break
+        # Cắt theo phần ngân sách còn lại. Chỉ nhắc ôn những từ vẫn xuất hiện trong phần trang
+        # thực sự gửi đi.
         text = page.text.strip()[:budget]
         kind_tag = f" | Loại trang: {page.page_kind}" if page.page_kind else ""
         targets = list(dict.fromkeys(

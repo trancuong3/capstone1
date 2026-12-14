@@ -105,6 +105,8 @@ function ParentPinForm({
 
     setIsSubmitting(true);
     try {
+      // Mở khóa chỉ cần xác minh mã hiện tại. Thiết lập hoặc thay mã đi qua thao tác lưu riêng
+      // và có thể kèm tùy chọn bật chế độ trẻ em.
       if (mode === "unlock") {
         const res = await service.verifyPin(pin);
         if (res.verified) {
@@ -136,6 +138,8 @@ function ParentPinForm({
     }
   };
 
+  // Chỉ báo đã gỡ khóa cho khung ứng dụng khi máy chủ
+  // chấp nhận mã hiện tại và xóa thiết lập thành công.
   const handleRemovePin = async () => {
     if (!/^\d{4}$/.test(currentPin)) {
       setErrorMsg(t("childModePin.currentPinRequired"));

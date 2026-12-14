@@ -61,6 +61,8 @@ export function ChildProfileCard({
       ? "border-primary bg-sky"
       : "border-border bg-white hover:border-primary/60");
 
+  // Khi được dùng để chọn bé, thẻ báo lựa chọn lên màn hình cha. Ở màn quản lý, liên kết của
+  // thẻ mở chi tiết hồ sơ.
   if (onSelect) {
     return (
       <button

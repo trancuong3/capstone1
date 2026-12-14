@@ -27,6 +27,8 @@ class WordTiming(BaseModel):
 
     @model_validator(mode="after")
     def _validate_span(self) -> WordTiming:
+        # Các khoảng dừng được suy ra từ mốc của từng từ. Đảo đầu và cuối sẽ làm sai thời gian
+        # nghỉ giữa các vế.
         if self.end_ms < self.start_ms:
             self.end_ms = self.start_ms
         return self
@@ -48,6 +50,7 @@ class ClauseBreakdownResponse(BaseModel):
     expected_pause_ratio: float
     pause_score: float = Field(ge=0, le=100)
     terminal_f0_delta_semitones: float | None = None
+    # Để trống khi thiếu dữ liệu cao độ, tránh diễn giải một vế chưa chấm thành điểm không.
     intonation_score: float | None = Field(default=None, ge=0, le=100)
 
 

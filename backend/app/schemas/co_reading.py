@@ -51,6 +51,7 @@ class ParseScriptRequest(BaseModel):
         cleaned = unicodedata.normalize("NFC", v).strip()
         return cleaned if cleaned else None
 
+    # Phải có văn bản để phân vai hoặc mã trang để dịch vụ lấy nội dung sau khi kiểm tra quyền.
     @model_validator(mode="after")
     def _require_text_or_page(self) -> ParseScriptRequest:
         if not self.page_text and self.page_id is None:

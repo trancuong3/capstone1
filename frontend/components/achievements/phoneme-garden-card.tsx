@@ -370,6 +370,8 @@ export function PhonemeGardenCard({
   fullGardenHref,
 }: PhonemeGardenCardProps) {
   const t = usePhonemeGardenTranslations();
+  // Tổng số dấu gồm dấu theo đầu sách và các cột mốc đã mở khóa. Đọc lại cùng một cuốn
+  // không sinh thêm một dấu sách.
   const totalEarnedStamps =
     summary.total_completed_books + summary.unlocked_milestone_stamps_count;
 

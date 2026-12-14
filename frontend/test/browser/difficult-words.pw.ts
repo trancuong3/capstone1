@@ -600,8 +600,190 @@ async function installDifficultWordsE2EFixture(
     { mode: micMode, recMode: speechMode },
   );
 
-  return { childBId, fixtureState };
+  return { childBId, fixtureState, wordListA, jsonRespond };
 }
+
+test("Difficult word hints keep the selected word separate from a seven-word excerpt", async ({
+  page,
+}, testInfo) => {
+  const { wordListA, jsonRespond, fixtureState } =
+    await installDifficultWordsE2EFixture(page);
+  const context = "...may bị gió làm rách quai nên...";
+  const first = wordListA[0]!;
+  first.display_text = "làm";
+  first.normalized_word = "làm";
+  first.sources = [
+    {
+      ...first.sources![0]!,
+      visibility_scope: "CATALOG",
+      context_phrase: context,
+    },
+  ];
+  const lookups: unknown[] = [];
+  const saves: unknown[] = [];
+  const explanation = {
+    word: "làm",
+    normalized_word: "làm",
+    grade_band: "GRADE_1_2",
+    part_of_speech_vi: "động từ",
+    definition_vi:
+      "Làm có thể là thực hiện một việc hoặc khiến một điều xảy ra.",
+    example_sentence_vi: "Gió làm chiếc chong chóng quay.",
+    spoken_tts_text:
+      "Từ làm. Khiến một điều xảy ra. Ví dụ: Gió làm chiếc chong chóng quay.",
+    source_provider: "FALLBACK",
+    fallback_used: true,
+  };
+  await page.route(`**/vocabulary/children/${ids.child}/*`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON();
+    if (route.request().url().endsWith("/explain")) {
+      lookups.push(body);
+      if (body.word !== "làm")
+        return jsonRespond(route, { detail: "INVALID_GLOSSARY_WORD" }, 422);
+      return jsonRespond(route, explanation);
+    }
+    saves.push(body);
+    return jsonRespond(
+      route,
+      {
+        ...explanation,
+        id: "50000000-0000-4000-8000-000000000001",
+        child_profile_id: ids.child,
+        created_at: "2026-12-01T00:00:00Z",
+        updated_at: "2026-12-01T00:00:00Z",
+      },
+      201,
+    );
+  });
+  await page.goto(
+    `/reports/difficult-words?childId=${ids.child}&word=${encodeURIComponent("làm")}`,
+  );
+  const card = page.getByTestId("phonics-lesson-card");
+  await expect(card.getByTestId("phonics-focus-syllable")).toHaveText("làm");
+  await expect(card.locator('[data-step-kind="tone_blend"]')).toContainText(
+    "huyền → làm",
+  );
+  await expect(card.locator('[data-step-kind="context_phrase"]')).toContainText(
+    "làm rách quai",
+  );
+  const steps = card.locator("[data-step-kind] > span:last-child");
+  await expect(steps).toHaveCount(5);
+  await expect(steps.nth(1)).toHaveText("lờ + am → lam");
+  await page.evaluate(() => document.fonts.ready);
+  expect(
+    await steps.evaluateAll((labels) =>
+      labels
+        .filter((label) => label.scrollWidth > label.clientWidth + 1)
+        .map((label) => label.textContent),
+    ),
+  ).toEqual([]);
+  await card.screenshot({
+    path: testInfo.outputPath("spelling.png"),
+    animations: "disabled",
+  });
+  await card.getByRole("button", { name: /Nghe đánh vần/i }).click();
+  await expect(page.getByText(/đánh vần từng bước tiếng “làm”/i)).toBeVisible();
+  await card.getByTestId("phonics-tab-meaning").click();
+  await expect(card.getByText("Nghĩa của từ “làm”")).toBeVisible();
+  await expect(card.getByTestId("glossary-definition-text")).toHaveText(
+    explanation.definition_vi,
+  );
+  await expect(card.getByTestId("glossary-example-text")).toContainText(
+    explanation.example_sentence_vi,
+  );
+  expect(lookups).toEqual([
+    { word: "làm", context_sentence: context, grade_override: 2 },
+  ]);
+  expect(
+    await card.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  await card.screenshot({
+    path: testInfo.outputPath("meaning.png"),
+    animations: "disabled",
+  });
+  await card.getByTestId("glossary-save-notebook-btn").click();
+  await expect(card.getByTestId("glossary-save-notebook-btn")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(saves).toEqual([
+    expect.objectContaining({
+      word: "làm",
+      source_book_id: ids.book,
+      source_page_id: ids.page,
+    }),
+  ]);
+  await card.getByTestId("phonics-tab-spelling").click();
+  await expect(
+    card.getByRole("button", { name: /Nghe đánh vần/i }),
+  ).toBeEnabled();
+  expect(fixtureState.evaluateRequests).toHaveLength(0);
+});
+
+test("Difficult words let children look up a private-book word without a spelling model", async ({
+  page,
+}) => {
+  const { wordListA, jsonRespond, fixtureState } =
+    await installDifficultWordsE2EFixture(page);
+  const first = wordListA[0]!;
+  first.display_text = "robot";
+  first.normalized_word = "robot";
+  first.sources = [
+    {
+      ...first.sources![0]!,
+      visibility_scope: "PARENT_PRIVATE",
+      context_phrase: "Bé thấy robot biết đi.",
+    },
+  ];
+  const lookups: unknown[] = [];
+  const analyses: unknown[] = [];
+  await page.route("**/voice/phonics/analyze", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    analyses.push(route.request().postDataJSON());
+    return jsonRespond(route, { supported: false, source: "none" });
+  });
+  await page.route(
+    `**/vocabulary/children/${ids.child}/explain`,
+    async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      lookups.push(route.request().postDataJSON());
+      return jsonRespond(route, {
+        word: "robot",
+        normalized_word: "robot",
+        grade_band: "GRADE_1_2",
+        definition_vi: "Máy có thể tự làm một số việc.",
+        example_sentence_vi: "Robot giúp bé nhặt bóng.",
+        spoken_tts_text: "Robot. Máy có thể tự làm một số việc.",
+        source_provider: "FALLBACK",
+      });
+    },
+  );
+  await page.goto(`/reports/difficult-words?childId=${ids.child}&word=robot`);
+  const card = page.getByTestId("phonics-lesson-card");
+  const notice = card.getByTestId("phonics-lesson-unsupported");
+  await expect(notice).toContainText("Chưa có mẫu đánh vần");
+  await expect(notice.getByRole("button", { name: /Nghe từ/i })).toBeEnabled();
+  await expect(
+    card.getByRole("button", { name: /Nghe đánh vần/i }),
+  ).toHaveCount(0);
+  await card.getByTestId("phonics-tab-meaning").press("Enter");
+  await expect(card.getByTestId("glossary-definition-text")).toHaveText(
+    "Máy có thể tự làm một số việc.",
+  );
+  await expect(card.getByTestId("glossary-example-text")).toContainText(
+    "Robot giúp bé nhặt bóng.",
+  );
+  expect(lookups).toEqual([{ word: "robot", grade_override: 2 }]);
+  // Thiết bị chỉ phát tại chỗ có thể bỏ qua bước hỏi AI.
+  for (const analysis of analyses) {
+    expect(analysis).toMatchObject({ text: "robot" });
+    expect(analysis).not.toHaveProperty("context_phrase");
+  }
+  await card.getByTestId("phonics-tab-spelling").press("Space");
+  await expect(notice).toBeVisible();
+  expect(fixtureState.evaluateRequests).toHaveLength(0);
+});
 
 test("Difficult words end-to-end flow: select child, practice, evaluate, persist across reload, and check 4 responsive widths", async ({
   page,
@@ -833,7 +1015,9 @@ test("AUTO-DW-01: hands-free ladder (wrong -> context phrase -> 'đánh vần gi
     ).__dwSpeech.say("cò");
   });
   await page.getByRole("button", { name: "Dừng ghi âm" }).click();
-  await expect(page.getByText("có một bông", { exact: true })).toBeVisible({
+  const phrasePrompt = page.getByTestId("practice-phrase-prompt");
+  await expect(phrasePrompt).toHaveText("có một bông");
+  await expect(phrasePrompt).toBeVisible({
     timeout: 10_000,
   });
 

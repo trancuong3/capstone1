@@ -91,6 +91,8 @@ export function broadcastChildSelection(
 ): void {
   if (!userId || typeof window === "undefined") return;
   const normalizedChildId = normalizeSelectedChildId(childId);
+  // Tin đồng bộ chỉ mang ID phụ huynh và bé, kèm mã riêng để hai lần chọn giống nhau vẫn
+  // phát sự kiện. Tab nhận phải kiểm tra tài khoản trước khi áp dụng.
   const payload: ChildSyncMessage = {
     userId,
     childId: normalizedChildId,

@@ -121,6 +121,8 @@ export function ReadingAutomationSettings() {
     if (!presence) return;
     setEmail("saving");
     try {
+      // Khi bật email cảnh báo, kiểm tra quyền camera trước khi ghi tùy chọn. Tắt cảnh báo
+      // không cần xin lại quyền.
       if (next && !(await confirmCameraAccess())) {
         setEmail("camera-needed");
         return;

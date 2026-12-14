@@ -75,6 +75,8 @@ interface SessionHistoryScreenProps {
   readonly requestedChildId?: string;
 }
 
+// Tìm theo tên sách cho phép bỏ dấu, gồm cả đ và d. Quy tắc này chỉ phục vụ tìm kiếm, không áp
+// dụng khi chấm tiếng Việt.
 function normalizeTitle(value: string): string {
   return value
     .trim()
@@ -84,6 +86,8 @@ function normalizeTitle(value: string): string {
     .replace(/đ/g, "d");
 }
 
+// Kiểm tra từng dòng trong bản lưu tạm, kể cả quan hệ giữa bé, phụ huynh, phiên và sách. Bỏ
+// cả trang nếu phát hiện dữ liệu ghép sai.
 function matchesCachedChild(
   history: CachedSessionHistoryPayload,
   child: ChildProfileDTO,
@@ -216,10 +220,14 @@ function SessionHistoryContent({
       }
 
       try {
+        // Màn hình chủ động xin mười phiên mỗi trang. Không dùng số mặc định của API để tính vị
+        // trí trang tiếp theo.
         const historyQuery = {
           cursor: currentPage > 1 ? `page-${currentPage}` : undefined,
           limit: 10,
         };
+        // Có thể bắt đầu tải lịch sử sớm nếu đã biết mã bé. Chỉ dùng phản hồi đó sau khi
+        // đối chiếu với danh sách hồ sơ hiện tại.
         const childrenRequest = childService.list();
         // A profile already known for this account can load history alongside the profile refresh.
         const prefetchedHistory = knownChildId
@@ -307,6 +315,8 @@ function SessionHistoryContent({
               children.map((entry) => sanitizeChildProfileForCache(entry)),
               { persist: "session" },
             );
+            // Không lưu lại liên kết ảnh bìa trong bản tạm dài hạn. Khi làm mới, lấy thông tin
+            // sách từ phiên đã kiểm tra quyền.
             writeUserCache<CachedSessionHistoryPayload>(
               userId,
               `session-history:${child.id}:p${currentPage}`,
@@ -326,6 +336,8 @@ function SessionHistoryContent({
         }
       } catch (error) {
         if (!active) return;
+        // Xóa dữ liệu tạm nếu mất quyền hoặc không còn hồ sơ. Khi chỉ lỗi kết nối, vẫn giữ
+        // lịch sử đã xác minh và báo chưa làm mới được.
         const denied =
           isServiceError(error) && [401, 403, 404].includes(error.status);
         if (denied) {
@@ -383,6 +395,8 @@ function SessionHistoryContent({
       if (item.session.state === "FINISHED") {
         completedCount += 1;
       }
+      // Chỉ cộng các phiên có thời lượng vào tổng của trang đang xem. Số liệu cả kỳ do màn
+      // Tiến bộ truy vấn riêng.
       if (typeof item.session.duration_ms === "number") {
         totalDurationMs += item.session.duration_ms;
       } else {

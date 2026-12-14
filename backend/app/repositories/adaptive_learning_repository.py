@@ -178,6 +178,8 @@ class AdaptiveLearningRepository:
     ) -> list[list[Any]]:
         since = datetime.now(timezone.utc) - timedelta(days=window_days)
 
+        # Lọc từng loại trò chơi theo cùng hồ sơ và khoảng thời gian, lấy lượt mới nhất
+        # trước. Máy chủ thiếu bảng tùy chọn vẫn có thể trả lịch sử của những nguồn còn lại.
         def history(model, owner_column) -> RowReader:
             async def read() -> list[Any]:
                 result = await self.db.execute(

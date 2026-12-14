@@ -151,6 +151,8 @@ export const browserSingingProvider: SingingRecognitionProvider = {
   supported: () =>
     canUseAndroidNativeSingingRecognizer() || Boolean(recognitionConstructor()),
   create: () => {
+    // Ưu tiên bộ nhận dạng tích hợp của Android khi thiết bị có hỗ trợ. Trên web, chọn bộ
+    // nhận dạng khả dụng rồi chuyển kết quả về cùng giao diện chấm lời.
     if (canUseAndroidNativeSingingRecognizer()) {
       const recognition = new AndroidNativeSingingRecognizer();
       recognition.lang = "vi-VN";

@@ -28,6 +28,8 @@ export default async function NewChildPage({
 }: NewChildPageProps) {
   const query = await searchParams;
 
+  // Sau đăng ký, tạo xong bé đầu tiên sẽ mở kho sách theo mã bé. Nếu vào từ danh sách quản lý,
+  // quay lại trang chi tiết vừa tạo.
   const from = Array.isArray(query.from) ? query.from[0] : query.from;
 
   return (

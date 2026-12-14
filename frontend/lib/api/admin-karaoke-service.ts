@@ -39,6 +39,8 @@ const detail = (id: string) =>
 function jobPath(id: string, jobId?: string) {
   return `${path(id)}/processing-jobs${jobId ? `/${z.guid().parse(jobId)}` : ""}`;
 }
+// Kiểm tra cả bài, nháp và mã tác vụ để một phản hồi cũ không được hiển thị khi quản trị viên
+// đã chuyển sang bài khác.
 const jobResponse = (songId: string, draftId: string, jobId?: string) =>
   processingJobSchema.refine(
     (job) =>
@@ -230,6 +232,8 @@ export function createAdminKaraokeService() {
       body: ProcessingReviewRequest,
       signal?: AbortSignal,
     ) {
+      // Khi xác nhận nghe, chỉ chấp nhận phản hồi đã duyệt đúng dấu nội dung vừa gửi. Mọi thay
+      // đổi sau đó cần được kiểm tra lại.
       const parsed = processingReviewRequestSchema.parse(body);
       return requestApi(
         `${path(id)}/draft/review`,
@@ -343,6 +347,8 @@ export function createAdminKaraokeService() {
         signal,
       );
     },
+    // Xuất bản gắn với lần lưu cuối cùng và thông tin đã nghe. Thao tác hiện hoặc ẩn bên dưới
+    // chỉ đổi khả năng tìm thấy bản đã phát hành.
     publish(
       id: string,
       revision: number,

@@ -460,6 +460,8 @@ async function putStoredTtsEntry(input: {
   modelVersion?: string | null;
   provider?: string | null;
 }): Promise<boolean> {
+  // Chỉ lưu lâu dài âm thanh CATALOG hoặc COACHING khi không
+  // phải sách riêng. Bộ đệm này tách biệt với bộ nhớ đệm HTTP.
   if (
     !shouldPersistTtsCacheEntry({
       scope: input.scope,
@@ -679,6 +681,8 @@ export async function getCachedPhonicsTts(
   key: string,
 ): Promise<CachedPhonicsTtsEntry | null> {
   const rec = await readStoredTtsEntry(key);
+  // Không phát lại bản đánh vần nếu mất mốc từng bước hoặc có thời lượng không hợp lệ. Bên gọi
+  // sẽ cần tạo lại bản đọc.
   if (
     !rec ||
     !Array.isArray(rec.stepTimings) ||

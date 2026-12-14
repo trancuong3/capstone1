@@ -138,6 +138,8 @@ function MilestoneStampItem({
   readonly stamp: MilestoneStampDTO;
   readonly t: ReturnType<typeof usePhonemeGardenTranslations>;
 }) {
+  // Mỗi dấu có ngưỡng riêng. Giới hạn thanh ở mức đầy khi bé vượt chỉ tiêu và vẫn hiển thị
+  // số thực tế đã đạt.
   const pct = Math.min(
     100,
     Math.round(

@@ -22,6 +22,8 @@ def _pairs(items):
     return result
 
 
+# Mỗi tác vụ có thư mục riêng. Chỉ đọc tệp nằm trong thư mục đó sau khi giải đường dẫn để
+# các lượt xử lý không dùng nhầm âm thanh của nhau.
 def _media(root, raw):
     path = Path(raw).resolve(strict=True)
     if not path.is_file() or not path.is_relative_to(root):
@@ -29,6 +31,8 @@ def _media(root, raw):
     return path
 
 
+# Tiến trình nhận một yêu cầu JSON từ trình xử lý nền. Chỉ nạp thư viện tách giọng, kiểm tra
+# nhạc hoặc căn lời cho bước đang chạy.
 def run(request):
     if not isinstance(request, dict) or set(request) - {
         "step", "workspace", "audio", "reference", "model_path", "stem_model_path", "texts"

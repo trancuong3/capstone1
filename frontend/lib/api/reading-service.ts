@@ -256,12 +256,16 @@ const MAX_RETRY_EVENT_MS = 2_147_483_647;
 
 export function createReadingService(): ReadingService {
   return {
+    // Khi mở lại phiên, lấy bằng chứng từng trang và
+    // số lần đã luyện trước khi bắt đầu một lượt mới.
     async getPracticeState(sessionId): Promise<ReadingPracticeStateDTO> {
       return requestApi(
         `/reading/sessions/${encodeURIComponent(sessionId)}/practice-state`,
         practiceStateSchema.refine((value) => value.session_id === sessionId),
       );
     },
+    // Gửi hồ sơ, sách, bản trang đầu và trang cuối đã chọn. Dùng mã phiên do máy chủ cấp
+    // cho toàn bộ thao tác tiếp theo.
     async create(
       input: ReadingSessionCreateDTO,
     ): Promise<ReadingSessionCreateResponseDTO> {
@@ -316,6 +320,8 @@ export function createReadingService(): ReadingService {
       );
     },
 
+    // Đọc vị trí và trạng thái từng trang sau khi mở lại phiên. Dữ liệu này độc lập với
+    // điểm đọc từng từ.
     async getPageProgress(
       sessionId: string,
     ): Promise<ReadingSessionPageProgressDTO> {
@@ -325,6 +331,7 @@ export function createReadingService(): ReadingService {
       );
     },
 
+    // Chuyển trang qua máy chủ để thao tác đi tiếp và vị trí đọc mới được ghi cùng nhau.
     async navigateToPage(
       sessionId: string,
       targetPageId: string,
@@ -340,6 +347,8 @@ export function createReadingService(): ReadingService {
       );
     },
 
+    // Bé có thể xác nhận đã đọc xong trang hiện tại mà chưa chuyển trang, đặc biệt ở trang
+    // cuối của phạm vi.
     async completeCurrentPage(
       sessionId: string,
       pageId: string,
@@ -361,6 +370,8 @@ export function createReadingService(): ReadingService {
       );
     },
 
+    // Chốt thời gian và trạng thái cả phiên. Báo cáo từng
+    // trang phải được lưu trước khi gọi thao tác này.
     async finish(sessionId: string): Promise<ReadingSessionSummaryDTO> {
       const summary = await requestApi(
         `/reading/sessions/${encodeURIComponent(sessionId)}/finish`,
@@ -380,6 +391,8 @@ export function createReadingService(): ReadingService {
         duration_ms: summary.duration_ms ?? null,
       };
     },
+    // Giữ nguyên mã từ, cặp trang và phiên bản cùng số lần thử trong metadata. Chuẩn hóa
+    // mốc thời gian trước khi gửi sự kiện đọc lại.
     async createRetryEvent(input: CreateRetryEventInput): Promise<void> {
       const rawStartMs = Number.isFinite(input.startMs)
         ? Math.floor(input.startMs)

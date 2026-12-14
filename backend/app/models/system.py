@@ -12,6 +12,8 @@ class ProgressReport(Base):
     ChildId = Column("childid", UUID(as_uuid=True), ForeignKey("childprofiles.id", ondelete="CASCADE"), nullable=False)
     PeriodStart = Column("periodstart", Date, nullable=False)
     PeriodEnd = Column("periodend", Date, nullable=False)
+    # Nguồn trong Summary phân biệt báo cáo tự động với các bản tổng hợp cùng kỳ được tạo
+    # theo cách khác.
     Summary = Column("summary", JSONB, nullable=False)
     GeneratedAt = Column("generatedat", DateTime(timezone=True), server_default=func.now(), nullable=False)
 

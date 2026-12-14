@@ -18,5 +18,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default function ChildrenPage() {
+  // Trang danh sách tải các bé thuộc tài khoản hiện tại. Đổi bé đang học và mở biểu mẫu sửa hồ
+  // sơ là hai thao tác riêng.
   return <ChildrenListScreen />;
 }

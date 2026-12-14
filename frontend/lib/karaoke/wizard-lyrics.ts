@@ -77,6 +77,8 @@ export function prepareWizardLyrics(
           : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
   let i = 0,
     j = 0;
+  // Lần theo các cặp câu còn khớp theo thứ tự. Khi điệp khúc xuất hiện nhiều lần, mỗi câu cũ
+  // chỉ cung cấp mốc cho một lần xuất hiện.
   while (i < old.length && j < next.length) {
     if (canonicalLyricText(old[i].text) === next[j].text) {
       next[j] = { ...old[i], text: next[j].text };

@@ -144,6 +144,8 @@ async def dispatch_all_once(
     engagement_error: BaseException | None = None
     engagement_executed = False
 
+    # Cảnh báo vắng mặt, lịch nhắc đọc và thư tổng kết có kết quả riêng. Mỗi bước chỉ dùng phần
+    # thời gian còn lại của đợt xử lý.
     if scope in ("all", "presence"):
         step_timeout = _remaining_work_timeout()
         if step_timeout > min_step_budget:

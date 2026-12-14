@@ -140,6 +140,8 @@ function NarrationRecorder({
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       mr.onstop = () => {
+        // Ghép các đoạn đã thu thành bản nghe thử trên máy.
+        // Phụ huynh có thể thu lại trước khi chọn lưu.
         const blob = new Blob(chunksRef.current, { type: "audio/webm" });
         audioBlobRef.current = blob;
         const preview = URL.createObjectURL(blob);
@@ -168,6 +170,8 @@ function NarrationRecorder({
       const file = new File([audioBlobRef.current], "narration.webm", {
         type: "audio/webm",
       });
+      // Gắn bản kể vào đúng sách và trang. Đây là giọng mẫu của phụ huynh, không phải lượt đọc
+      // để chấm cho bé.
       const meta = await service.uploadNarration(bookId, pageId, file);
       setHasLocalAudio(false);
       audioBlobRef.current = null;

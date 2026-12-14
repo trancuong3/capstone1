@@ -34,9 +34,13 @@ export function hasSavedWordPassage(result: PageResult): boolean {
 
 // Use the original layout only if it still represents the assessed words.
 // A damaged box may cause the page API to omit just one word.
+// So mã từ và nội dung với bằng chứng đã lưu trước khi tô màu để các vị trí vẫn khớp nếu
+// sách có bản sửa mới.
 function matchesSavedWords(page: ReadingPage, result: PageResult) {
   const saved = result.summary.initial_assessment;
   if (!hasSavedWordPassage(result) || !saved) return true;
+  // Chỉ dùng bố cục trang khi số từ, vị trí, mã và nội dung đều khớp. Nếu khác, dựng lại đoạn
+  // từ bản đã chấm.
   if (page.words.length !== saved.length) return false;
   const byId = new Map(page.words.map((word) => [word.word_id, word]));
   return saved.every((word) => {
@@ -68,6 +72,8 @@ export function ReportPassage({
       />
     );
   }
+  // Nếu không lấy được đúng bản trang, dựng đoạn đọc từ các từ đã chốt trong báo cáo khi
+  // chúng còn đầy đủ.
   const snapshot = result.summary.initial_assessment;
   if (!hasSavedWordPassage(result) || !snapshot) return null;
   const evidence = {

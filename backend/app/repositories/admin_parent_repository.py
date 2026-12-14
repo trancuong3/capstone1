@@ -176,5 +176,6 @@ class AdminParentRepository:
             await self.db.rollback()
             return False
         await self.db.commit()
+        # Chỉ xóa quyền đã lưu sau khi trạng thái ngừng hoạt động được ghi thành công.
         invalidate_cached_role(parent_id)
         return True

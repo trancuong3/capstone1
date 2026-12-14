@@ -115,6 +115,8 @@ export async function transcribeActivitySpeech(
 ): Promise<{ text: string; fromLive: boolean; needsReview: boolean }> {
   const { signal, service, keyterms } = options;
   signal.throwIfAborted();
+  // Nếu chữ đang hiện khác bản nhận dạng cuối, coi đó là bản nháp cần xem lại. Không tự coi
+  // phần nhận dạng dở dang là câu đã chốt.
   const finalText = cleanText(options.finalText);
   const text = cleanText(options.liveText) || finalText;
   const live = { text, fromLive: true, needsReview: text !== finalText };
@@ -151,6 +153,8 @@ export async function transcribeActivitySpeech(
 
   // Reuse completed segments. An unfinished preview is an editable draft
   // unless the full take can independently confirm what was said.
+  // Ưu tiên phần lời đã chốt. Khi còn thiếu và thiết bị hỗ trợ, thử nhận dạng toàn bộ bản thu
+  // tại chỗ trước khi trả bản nháp.
   if ((live.text && !live.needsReview) || !wasm) return live;
   const result = await tryTranscribeWithWarmWasm(audio, {
     deviceOnly: true,

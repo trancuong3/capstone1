@@ -381,6 +381,8 @@ export class RealtimeAlignmentEngine {
         this.replayPos = null;
         this.spellingInProgress = false;
         this.trailingMismatch = null;
+        // Nhiều âm đánh vần hợp lệ chỉ ứng với một vị trí trong sách. Giữ chỉ số đó để báo cáo
+        // không đếm dư từ.
         const spokenIndex = this.spokenWords.length;
         this.spokenWords.push(target.normalizedText);
         this.spokenToBookIndex.set(spokenIndex, this.currentBookIndex);
@@ -1295,6 +1297,7 @@ export class RealtimeAlignmentEngine {
    * matched subsequent words on the page.
    */
   getTrailingMismatch(): RealtimeWordMismatch | null {
+    // Chờ bé ghép xong tiếng và xác định lại vị trí trước khi báo từ cuối có khả năng đọc sai.
     if (this.spellingInProgress || this.uncertain || this.finished) {
       return null;
     }

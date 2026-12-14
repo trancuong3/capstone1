@@ -43,6 +43,8 @@ def _words(tokens, separator):
     return words
 
 
+# Đối chiếu cả chữ và thời điểm của tiếng được nhận dạng tự do với tiếng được ép khớp theo
+# lời. Nhờ vậy điệp khúc lặp lại không được lấy làm bằng chứng cho đoạn khác.
 def heard_word_matches(forced_tokens, greedy_tokens, separator="|"):
     """Compare the unconstrained decode at the same occurrence on the audio clock."""
     greedy = _words(greedy_tokens, separator)
@@ -66,6 +68,8 @@ def heard_word_matches(forced_tokens, greedy_tokens, separator="|"):
     return result
 
 
+# Chỉ dùng dấu ngăn giữa hai tiếng khi cả hai cách nhận dạng cùng chỉ ra một ranh giới đủ rõ
+# trên trục thời gian.
 def trusted_delimiters(expected_words, forced_tokens, greedy_tokens, separator="|"):
     forced = _words(forced_tokens, separator)
     greedy = _words(greedy_tokens, separator)

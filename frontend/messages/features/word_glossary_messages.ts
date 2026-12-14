@@ -3,6 +3,7 @@ import type { MessageTree } from "@/lib/i18n/types";
 export const wordGlossaryVi = {
   tabPhonics: "Đánh vần",
   tabMeaning: "Nghĩa & Ví dụ",
+  meaningTitle: "Nghĩa của từ “{word}”",
   tabsAria: "Chế độ học từ cho bé",
   loadingMeaning: "Đang tìm lời giải nghĩa dễ hiểu cho bé…",
   grade12Badge: "Giải nghĩa Lớp 1–2",
@@ -15,6 +16,7 @@ export const wordGlossaryVi = {
   saveToNotebook: "Lưu vào Sổ Từ Hay",
   savingToNotebook: "Đang lưu…",
   savedInNotebook: "Đã lưu vào Sổ Từ Hay",
+  saveError: "Chưa lưu được từ này. Bé bấm lưu lại nhé!",
   openNotebookDrawer: "Mở Sổ Từ Hay",
   selectChildHint:
     "Hãy chọn hồ sơ bé để lưu từ yêu thích riêng tư vào Sổ Từ Hay.",
@@ -45,6 +47,7 @@ export const wordGlossaryVi = {
 export const wordGlossaryEn = {
   tabPhonics: "Phonics",
   tabMeaning: "Meaning & Example",
+  meaningTitle: "Meaning of “{word}”",
   tabsAria: "Word learning mode",
   loadingMeaning: "Finding a kid-friendly explanation…",
   grade12Badge: "Grades 1–2 Meaning",
@@ -57,6 +60,7 @@ export const wordGlossaryEn = {
   saveToNotebook: "Save to Favorite Words",
   savingToNotebook: "Saving…",
   savedInNotebook: "Saved in Favorite Words",
+  saveError: "We couldn't save this word. Please try saving it again.",
   openNotebookDrawer: "Open Favorite Words",
   selectChildHint:
     "Select a child profile to save private favorite words to the notebook.",

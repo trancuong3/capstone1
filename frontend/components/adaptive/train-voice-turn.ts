@@ -12,6 +12,8 @@ export type TrainVoiceResult =
 function matchesReading(target: string, transcript: string) {
   const words = tokenizeVietnameseText(target);
   if (!words.length || !transcript) return false;
+  // Cụm ngắn cần khớp theo bộ chấm từ. Với câu dài, dùng thang điểm lời karaoke và kiểm tra bé
+  // đã đọc tới cuối câu.
   if (words.length <= 4) {
     return classifyPracticePhraseTranscript(target, transcript) === "CORRECT";
   }

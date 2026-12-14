@@ -129,6 +129,7 @@ export async function assessMagicSpeech(
       audioEndedAt: capture.endedAt,
     }).accept;
   // Guard before posting an attempt, including when the server must do STT.
+  // Loại tiếng phát mẫu lọt vào mic trước khi chấm. Kết quả chưa rõ cần cho bé nói lại.
   if (isEcho("")) return unclear("tts_echo");
   let recording = null;
   let deviceText = "";
@@ -164,6 +165,8 @@ export async function assessMagicSpeech(
 
   const filename = recording ? filenameFor(recording.type, source) : undefined;
   let heard = deviceText;
+  // Khi hoạt động nối với luyện từ khó, dùng chính
+  // lượt đánh giá đó để nhận phản hồi và lưu kết quả.
   if (evaluatePracticeWord) {
     const policy = getVoicePolicyPreferences();
     const attempt = await evaluatePracticeWord(

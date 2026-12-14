@@ -17,6 +17,8 @@ export function AutomaticProgressSummary({
 }) {
   const { formatDate, formatNumber } = useI18n();
   const t = useTranslations("reports");
+  // Luôn trình bày số buổi và thời lượng đã lưu. Chỉ thêm tỷ lệ đúng lần đầu khi có ít nhất
+  // một từ đã chấm chắc chắn.
   const assessment = report.assessment;
   const assessed = assessment
     ? assessment.first_pass_correct + assessment.first_pass_incorrect
@@ -28,6 +30,8 @@ export function AutomaticProgressSummary({
       label: metric.label,
       value: metric.value,
     }));
+  // Tính trên tổng số từ chấm được của các phiên trong kỳ. Một buổi ngắn không có trọng số bằng
+  // cả một buổi đọc dài.
   if (assessment && assessed > 0) {
     totals.push({
       icon: CheckCircle2,

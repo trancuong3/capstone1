@@ -230,6 +230,8 @@ function requireValidScopeSegment(raw: string, fieldName: string): string {
   return trimmed;
 }
 
+// Tạo vùng lưu riêng cho mỗi cặp phụ huynh và bé. Mã sách, mã phiên và mã sự kiện đều được
+// ghép sau phần khóa này.
 export function buildOfflinePartitionKey(
   parentAccountId: string,
   childProfileId: string,
@@ -927,6 +929,8 @@ export async function deleteOfflineBookPack(
   return existed;
 }
 
+// Giữ liên kết giữa đường dẫn phiên, mã đồng bộ, bé và sách để màn đọc tìm lại gói đã tải
+// khi mất kết nối.
 export async function saveOfflineSessionDescriptor(
   input: Omit<OfflineSessionDescriptor, "sessionKey" | "updatedAt">,
 ): Promise<OfflineSessionDescriptor> {
@@ -974,6 +978,8 @@ export async function saveOfflineSessionDescriptor(
   return record;
 }
 
+// Tra theo đúng khóa phiên trong vùng dữ liệu của
+// bé và kiểm tra chủ bản ghi khi đọc từ IndexedDB.
 export async function getOfflineSessionDescriptor(
   parentAccountId: string,
   childProfileId: string,

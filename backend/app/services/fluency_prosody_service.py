@@ -51,6 +51,8 @@ class FluencyProsodyService:
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
 
+    # Kiểm tra cả phụ huynh, bé, phiên và quyền với sách riêng trước khi bổ sung phân tích
+    # ngữ điệu cho lịch sử.
     async def _verify_parent_owns_session(
         self,
         parent_id: UUID,
@@ -134,6 +136,8 @@ class FluencyProsodyService:
         )
         existing = existing_res.scalar_one_or_none()
 
+        # Ghép chỉ số ngữ điệu vào bản đánh giá độ lưu loát hiện có. Chỉ dùng điểm ngữ điệu
+        # làm điểm chung nếu trước đó chưa có điểm.
         if existing is not None:
             merged_metrics: dict[str, Any] = dict(existing.Metrics or {})
             merged_metrics["prosody_metrics"] = prosody_payload

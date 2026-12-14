@@ -233,6 +233,8 @@ function defaultPasswordResetRedirectUrl() {
   return new URL("/reset-password", window.location.origin).toString();
 }
 
+// Sau xác nhận email, LoginForm nhận lại phiên tại /login. OAuth đi qua /auth/callback để
+// đổi mã, còn khôi phục mật khẩu có màn hình riêng.
 function defaultEmailConfirmationRedirectUrl() {
   if (typeof window === "undefined") {
     throw unexpectedAuthError();
@@ -361,6 +363,10 @@ export function createSupabaseAuthService(
         throw unexpectedAuthError();
       }
 
+      // Không có phiên để đọc profiles ở nhánh chờ email. Chỉ trả trạng thái để màn hình
+      // đăng ký hướng dẫn phụ huynh kiểm tra hộp thư.
+      // Phản hồi có thông tin người dùng nhưng chưa cấp phiên được đưa về cùng hướng dẫn xác
+      // nhận email. Biểu mẫu chưa được mở bước tạo bé.
       if (!data.session) {
         return {
           status: "email-confirmation-required",
@@ -400,6 +406,8 @@ export function createSupabaseAuthService(
         throw unexpectedAuthError();
       }
 
+      // Yêu cầu nhà cung cấp chia sẻ email để bước quay
+      // về xác định tài khoản và tra hồ sơ ứng dụng.
       const scopes = provider === "facebook" ? "email" : "openid email profile";
       const { error } = await runProviderOperation(() =>
         supabase.auth.signInWithOAuth({
@@ -477,6 +485,8 @@ export function createSupabaseAuthService(
           throw mapSignInError(reauthenticationError);
         }
 
+        // Khóa thao tác đổi mật khẩu vào đúng người đã mở biểu mẫu, kể cả khi có một phiên
+        // khác vừa đăng nhập trên thiết bị.
         if (reauthenticatedData.user?.id !== activeUserId) {
           throw new AuthServiceError(
             "invalid-credentials",
@@ -485,6 +495,8 @@ export function createSupabaseAuthService(
         }
 
         // Xác nhận phiên trên trình duyệt vẫn thuộc tài khoản yêu cầu đổi mật khẩu.
+        // Sau khi xác thực lại bằng client riêng, đọc lại tài khoản đang mở. Nếu người dùng đã
+        // đổi phiên giữa chừng thì dừng trước khi ghi mật khẩu.
         const { data: currentUserData, error: currentUserError } =
           await runProviderOperation(() => supabase.auth.getUser());
 
@@ -521,6 +533,8 @@ export function createSupabaseAuthService(
         throw mapRecoveryError(userError);
       }
 
+      // ID của liên kết phục hồi phải trùng người dùng hiện tại. Mở liên kết rồi đổi sang một
+      // tài khoản khác không được đặt lại mật khẩu cho tài khoản đó.
       if (userData.user?.id !== recoveryUserId) {
         recoveryUserId = null;
         throw invalidRecoveryContextError();
@@ -623,6 +637,8 @@ export function createSupabaseAuthService(
     /** Đồng bộ các sự kiện đăng nhập, đăng xuất, làm mới phiên và khôi phục mật khẩu với React. */
     onAuthStateChange(listener) {
       const { data } = supabase.auth.onAuthStateChange((event, session) => {
+        // Ghi nhớ người nhận liên kết khôi phục để đối chiếu lại ngay trước khi cập nhật
+        // mật khẩu. Một lần đăng nhập bình thường sẽ kết thúc ngữ cảnh khôi phục.
         if (event === "PASSWORD_RECOVERY" && session) {
           recoveryUserId = session.user.id;
         } else if (event === "SIGNED_IN" || event === "SIGNED_OUT") {

@@ -498,6 +498,8 @@ class OfflineReadingService:
             pages=pages_dto,
         )
 
+    # Khi nhận lại một phiên đã lưu, kiểm tra bé và sách rồi trả số trang, báo cáo và sự
+    # kiện thực tế của lần lưu trước.
     async def _build_replay_response(
         self, existing: ReadingSession, payload: OfflineReadingSyncRequest
     ) -> OfflineReadingSyncResponse:
@@ -575,6 +577,8 @@ class OfflineReadingService:
             actor_id, payload.child_id, payload.client_sync_id
         )
 
+        # Mã phiên được tính từ phụ huynh, hồ sơ bé và mã đồng bộ. Gửi lại nguyên phiên sau
+        # khi mất kết nối vẫn tìm được kết quả cũ.
         existing = await self.db.scalar(
             select(ReadingSession).where(ReadingSession.Id == deterministic_session_id)
         )
@@ -600,6 +604,8 @@ class OfflineReadingService:
         deduped_pages = []
         seen_page_ids: set[UUID] = set()
         for item in payload.pages:
+            # Trong một gói, giữ lần xuất hiện đầu của mỗi mã trang để lần đánh dấu lặp không
+            # làm tăng phạm vi đã đọc.
             if item.page_id in seen_page_ids:
                 continue
             seen_page_ids.add(item.page_id)
@@ -628,6 +634,8 @@ class OfflineReadingService:
 
         valid_page_inputs = []
         skipped_page_ids: list[UUID] = []
+        # Tách các trang có phiên bản đã hết hiệu lực và trả danh sách bị bỏ qua. Nếu không
+        # còn trang hợp lệ thì dừng trước khi tạo phiên.
         for item in deduped_pages:
             key = (item.page_id, item.page_revision_id)
             if key not in valid_revisions:
@@ -635,6 +643,8 @@ class OfflineReadingService:
                 continue
             valid_page_inputs.append(item)
 
+        # Bỏ qua được một số trang sai phiên bản. Nếu không còn trang nào dùng được thì dừng
+        # trước khi tạo phiên rỗng.
         if not valid_page_inputs:
             raise HTTPException(
                 status_code=409,
@@ -667,6 +677,8 @@ class OfflineReadingService:
             raw_transcript = unicodedata.normalize(
                 "NFC", str(item.transcript or "")
             ).strip()
+            # Trang luyện bằng thao tác chạm vẫn có thể có tiến độ. Chỉ lập báo cáo so khớp khi
+            # có cả lời đọc và văn bản gốc.
             if not raw_transcript:
                 continue
             _, verified_text = valid_revisions[(item.page_id, item.page_revision_id)]
@@ -717,6 +729,8 @@ class OfflineReadingService:
         first_item = valid_page_inputs[0]
         last_item = valid_page_inputs[-1]
 
+        # Giữ thời điểm đọc gốc và danh sách trang bị bỏ qua trong phiên ngoại tuyến đã hoàn
+        # tất để phụ huynh có thể xem lại.
         session_row = ReadingSession(
             Id=deterministic_session_id,
             ChildId=payload.child_id,
@@ -835,6 +849,8 @@ class OfflineReadingService:
             await self.db.commit()
         except IntegrityError:
             await self._release_db()
+            # Hai yêu cầu có thể cùng thấy phiên chưa tồn tại. Sau lỗi trùng khóa, chỉ trả
+            # thành công nếu tìm lại được phiên đã ghi.
             raced = await self.db.scalar(
                 select(ReadingSession).where(
                     ReadingSession.Id == deterministic_session_id

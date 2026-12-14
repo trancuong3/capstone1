@@ -36,6 +36,8 @@ class ReadingProgressSnapshotRepository:
     ) -> ProgressReport | None:
         return await self._snapshot(actor_id, child_id, start, end, AUTO_PROGRESS_SOURCE)
 
+    # Tách bản tổng hợp theo chủ hồ sơ, bé, kỳ và nguồn để lần đồng bộ tự động không ghi đè
+    # báo cáo cùng ngày từ nguồn khác.
     async def _snapshot(
         self, actor_id: UUID, child_id: UUID, start: date, end: date, source: str,
     ) -> ProgressReport | None:
@@ -55,6 +57,8 @@ class ReadingProgressSnapshotRepository:
 
     @staticmethod
     def _completed(actor_id: UUID, child_id: UUID, cutoff: datetime):
+        # Chỉ tính phiên có giờ kết thúc hợp lệ tại thời điểm chốt số liệu. Hỗ trợ cả hai
+        # tên trạng thái hoàn tất đã lưu.
         return (
             select(ReadingSession.StartedAt, ReadingSession.EndedAt)
             .join(ChildProfile, ReadingSession.ChildId == ChildProfile.Id)
@@ -88,10 +92,14 @@ class ReadingProgressSnapshotRepository:
         local_zone = timezone(timedelta(hours=7))
         begin = datetime.combine(latest.period_start, datetime.min.time(), tzinfo=local_zone)
         finish = datetime.combine(latest.period_end, datetime.min.time(), tzinfo=local_zone) + timedelta(days=1)
+        # Phiên vừa chốt có thể vẫn nằm trong kỳ cũ hoặc đã bước sang ngày mới. Cả hai trường
+        # hợp đều cần tính lại.
         newer = query.where(or_(
             ReadingSession.EndedAt > latest.generated_at,
             ReadingSession.StartedAt >= finish,
         )).exists()
+        # Phiên ngoại tuyến đến muộn có thể mang ngày kết thúc cũ. Đối chiếu cả số phiên
+        # trong kỳ để phát hiện trường hợp này.
         in_period = query.where(ReadingSession.StartedAt >= begin, ReadingSession.StartedAt < finish)
         count = select(func.count()).select_from(in_period.subquery()).scalar_subquery()
         stale = select(ProgressReport.Id).where(

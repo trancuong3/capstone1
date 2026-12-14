@@ -831,6 +831,8 @@ export function reduce(
     }
 
     case "WORD_EVIDENCE": {
+      // Đối chiếu cả lượt chạy, trang và bản sửa để bỏ
+      // lời nhận dạng về muộn sau khi chuyển trang.
       if (
         !state.page ||
         state.userStopped ||
@@ -1056,6 +1058,8 @@ export function reduce(
     }
 
     case "SAVE_RESULT": {
+      // Chỉ phản hồi đúng khóa của lần lưu đang chờ mới được mở bước sang trang. Khi lỗi, giữ
+      // nguyên trang và hẹn thử lại.
       if (
         !state.page ||
         event.key !== state.save.key ||

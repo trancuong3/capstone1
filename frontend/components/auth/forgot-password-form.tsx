@@ -60,6 +60,8 @@ export function ForgotPasswordForm({
 
     try {
       await authService.requestPasswordReset(values);
+      // Chỉ chuyển sang hướng dẫn kiểm tra hộp thư sau khi yêu cầu đã được tiếp nhận. Màn hình
+      // cha giữ email để gửi lại nếu cần.
       onSubmitted(values.email);
     } catch {
       setHasError(true);

@@ -53,6 +53,7 @@ async def analyze_child_session_prosody(
     db: AsyncSession = Depends(get_db),
 ) -> ProsodyAnalysisResponse:
     _apply_no_store(response)
+    # Phân tích có mã bé và phiên để gắn kết quả ngữ điệu vào đúng lần đọc.
     return await FluencyProsodyService(db).analyze_session_prosody(
         parent_id, child_id, session_id, payload
     )
@@ -71,4 +72,5 @@ async def annotate_reading_breathing_cues(
     db: AsyncSession = Depends(get_db),
 ) -> AnnotateCuesResponse:
     _apply_no_store(response)
+    # Gợi ý lấy hơi chỉ dựa trên đoạn văn đầu vào, không chốt điểm hay thêm một phiên đọc.
     return FluencyProsodyService(db).annotate_cues(payload)

@@ -17,6 +17,8 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+// Bảng điều khiển ghép từng hồ sơ với phiên đọc gần nhất để phụ huynh có thể mở lại lịch sử
+// hoặc cho bé đọc tiếp.
 export default function DashboardPage() {
   return <DashboardScreen />;
 }

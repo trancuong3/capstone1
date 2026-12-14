@@ -16,6 +16,8 @@ import {
 export function isConfirmedSilentVoiceCapture(
   quality: AudioQualitySnapshot | null | undefined,
 ): boolean {
+  // Thiếu số đo không đủ để kết luận im lặng. Chỉ chặn bản thu khi trạng thái hoặc các chỉ số
+  // cho thấy chắc chắn không có tiếng.
   if (!quality) return false;
   if (quality.status === "NO_AUDIO" || quality.status === "SILENCE") {
     return true;
@@ -52,6 +54,8 @@ export function isServerSttConfirmedUnavailable(
     healthOverride !== undefined
       ? healthOverride
       : getVoiceEngineHealthForRouting();
+  // Khi chưa biết tình trạng dịch vụ, không tự kết luận máy chủ đã ngừng nhận dạng. Còn phải
+  // xét các nguồn thay thế được bật.
   if (!health) return false;
 
   const localSttReady = Boolean(

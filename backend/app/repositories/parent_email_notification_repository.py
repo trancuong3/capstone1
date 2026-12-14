@@ -448,6 +448,8 @@ class ParentEmailNotificationRepository:
                         still_has_inactive_child = True
                         break
 
+                # Kiểm tra lại dữ liệu đọc trước lần thử tiếp theo. Nếu không còn bé nào thuộc
+                # diện vắng, bỏ qua thư cũ với lý do CHILD_ACTIVITY_RESUMED.
                 if not still_has_inactive_child:
                     row.Status = "SKIPPED"
                     row.ErrorCode = "CHILD_ACTIVITY_RESUMED"

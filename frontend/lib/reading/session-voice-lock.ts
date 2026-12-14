@@ -666,6 +666,8 @@ export function lockSessionVoice(
           policyPrefs.region,
           speechMeta.gender,
         );
+  // So thời điểm chọn giọng toàn ứng dụng với thời điểm chốt giọng trong phiên. Nếu người dùng
+  // vừa đổi giọng hoặc tốc độ, cần áp dụng lựa chọn mới.
   const hasNewerGlobalPreference =
     Boolean(existing) &&
     speechMeta.globalSelectionUpdatedAt > 0 &&
@@ -1243,6 +1245,8 @@ export function hydrateTeacherVoiceFromChildProfile(
     lastHydratedChildVoiceKey = null;
     // Prevent sibling voice leak: if the currently active voice explicitly belonged to
     // ANOTHER child profile, reset cleanly to the default female northern voice for this child.
+    // Khi đổi sang bé chưa có giọng riêng, đưa thiết lập của bé trước về mặc định để hai hồ sơ
+    // không dùng nhầm giọng nhau.
     if (isSiblingSwitch) {
       const activeLock = getActiveSessionVoiceLock();
       const alreadyDefault =
@@ -1415,6 +1419,8 @@ export function hydrateTeacherVoiceFromChildProfile(
  * or parent account switch so one family's voice selection never leaks to another account.
  */
 export function resetTeacherVoiceForActorSwitch(): void {
+  // Đổi tài khoản phải gỡ khóa giọng theo phiên, lịch sử phát trong bộ nhớ và thay đổi còn chờ
+  // lưu cho gia đình trước.
   lastHydratedChildVoiceKey = null;
   activeSessionId = null;
   memoryLocks.clear();
@@ -1641,6 +1647,8 @@ export async function flushPendingTeacherVoicePersists(
   const entries = Object.entries(queued);
   if (entries.length === 0) return 0;
   let flushedCount = 0;
+  // Gửi lại thiết lập theo từng mã bé. Bỏ yêu cầu đã lưu hoặc gặp lỗi vĩnh viễn, giữ lỗi tạm
+  // thời để thử sau.
   for (const [childId, payload] of entries) {
     try {
       await persistFn(childId, payload);

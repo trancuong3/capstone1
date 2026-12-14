@@ -461,6 +461,8 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
             @Nullable String sourceOrigin,
             boolean isMainFrame,
             @NonNull ReplySender reply) {
+        // Chỉ xử lý sự kiện giọng nói từ khung chính của trang đáng tin cậy và khi cầu nối
+        // Android còn hoạt động.
         if (destroyed || !isMainFrame || sourceOrigin == null) {
             return;
         }
@@ -1026,6 +1028,8 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         boolean hadActiveTts = stopTtsInternal(null, null, "preempted_by_stt");
 
         // Cancel any previous active, settle-waiting, busy-retry, or permission-waiting STT cleanly
+        // Yêu cầu thu mới thay thế cả lần nghe cũ lẫn các
+        // lần đang chờ quyền, chờ im tiếng hoặc hẹn thử lại.
         cancelPendingSttSettleTimer();
         cancelSttBusyRetryTimer();
         activeSttBusyRetries = 0;
@@ -1047,6 +1051,8 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
         PendingSttRequest request = new PendingSttRequest(
                 generation, requestId, lang, partialResults, maxResults, preferOnDevice, reply);
 
+        // Nếu Android đang hỏi quyền ghi âm, giữ yêu cầu để tiếp tục sau khi có kết quả. Không
+        // khởi động nhận dạng khi chưa được cấp quyền.
         if (!hostCallbacks.hasRecordAudioPermission()) {
             boolean requested = false;
             try {
@@ -1081,6 +1087,8 @@ public final class ViReadNativeSpeechBridge implements WebViewCompat.WebMessageL
 
     private void startOrSettleStt(PendingSttRequest request, boolean hadActiveTts) {
         long settleDelayMs = computeSttSettleDelayMs(hadActiveTts);
+        // Chờ giọng mẫu ngừng hẳn rồi kiểm tra mã lượt một
+        // lần nữa để tránh mở mic cho từ bé đã bỏ qua.
         if (settleDelayMs > 0L) {
             cancelPendingSttSettleTimer();
             pendingSttSettleRunnable = () -> {
