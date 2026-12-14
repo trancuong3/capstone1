@@ -743,20 +743,19 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
     });
     setNavigatorOnline(false);
     const openOffline = vi.fn();
-    render(
-      React.createElement(I18nProvider, {
-        initialLocale: "vi",
-        initialMessages: viMessages,
-        children: React.createElement(OfflinePackControls, {
-          parentAccountId: PARENT_A,
-          childProfileId: CHILD_A1,
-          bookId: source.book_id,
-          onOpenOffline: openOffline,
-          startPageId: pages[1].page_id,
-          endPageId: pages[2].page_id,
-        }),
+    const i18nProps: React.ComponentProps<typeof I18nProvider> = {
+      initialLocale: "vi",
+      initialMessages: viMessages,
+      children: React.createElement(OfflinePackControls, {
+        parentAccountId: PARENT_A,
+        childProfileId: CHILD_A1,
+        bookId: source.book_id,
+        onOpenOffline: openOffline,
+        startPageId: pages[1].page_id,
+        endPageId: pages[2].page_id,
       }),
-    );
+    };
+    render(React.createElement(I18nProvider, i18nProps));
     await user.click(await screen.findByTestId("offline-pack-open-reader-btn"));
     await waitFor(() => expect(openOffline).toHaveBeenCalledOnce());
     const descriptor = openOffline.mock.calls[0][0];
@@ -813,20 +812,19 @@ describe("Feature #8 Offline Reading Pack Store, Outbox & Logout Hygiene", () =>
       .fn()
       .mockRejectedValueOnce(new Error("network"))
       .mockResolvedValue(makeManifest({ bookId: "card" }));
-    render(
-      React.createElement(I18nProvider, {
-        initialLocale: "vi",
-        initialMessages: viMessages,
-        children: React.createElement(OfflinePackControls, {
-          bookId: "card",
-          parentAccountId: PARENT_A,
-          childProfileId: CHILD_A1,
-          compact: true,
-          fetchManifest,
-          fetchBinary: async () => null,
-        }),
+    const i18nProps: React.ComponentProps<typeof I18nProvider> = {
+      initialLocale: "vi",
+      initialMessages: viMessages,
+      children: React.createElement(OfflinePackControls, {
+        bookId: "card",
+        parentAccountId: PARENT_A,
+        childProfileId: CHILD_A1,
+        compact: true,
+        fetchManifest,
+        fetchBinary: async () => null,
       }),
-    );
+    };
+    render(React.createElement(I18nProvider, i18nProps));
     const download = await screen.findByTestId("offline-pack-download-btn");
     await user.click(download);
     expect(await screen.findByRole("alert")).toHaveTextContent(

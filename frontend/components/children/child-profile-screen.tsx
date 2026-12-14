@@ -189,7 +189,6 @@ function ChildProfileEditor({
 
     try {
       if (mode === "create") {
-
         // Máy chủ đã cấp mã bé trước khi nhận ảnh. Nếu bước tải ảnh lỗi, mở lại chính hồ sơ đã
         // tạo để tránh sinh thêm một bé.
         const child = await childService.create(values);

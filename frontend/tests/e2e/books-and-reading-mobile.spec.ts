@@ -70,34 +70,28 @@ test("books, reading actions and assistant remain usable across mobile breakpoin
   });
   const { page } = parent;
   const state = createCluster2ApiState({ role: "parent" });
-  const handle = createCluster2ApiHandler(state);
+  const collections = "GET /reading-management/collections";
+  state.faults[collections] = {
+    status: 503,
+    body: { detail: "Temporary outage" },
+  };
+  state.faults[`GET /profiles/children/${OPAQUE_CHILD_ID}`] = {
+    status: 200,
+    body: makeChildProfile(),
+  };
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   try {
-    let failedOnce = false;
-    await installApiMock(
-      page,
-      (request) => {
-        if (request.pathname === `/profiles/children/${OPAQUE_CHILD_ID}`) {
-          return { body: makeChildProfile() };
-        }
-        if (request.pathname === "/reading-management/collections") {
-          if (!failedOnce) {
-            failedOnce = true;
-            return { status: 503, body: { detail: "Temporary outage" } };
-          }
-          return { body: [] };
-        }
-        return handle(request);
-      },
-      { unmatchedMode: "default-mock" },
-    );
+    await installApiMock(page, createCluster2ApiHandler(state), {
+      unmatchedMode: "default-mock",
+    });
     await page.route("https://*.supabase.co/storage/**", (route) =>
       route.fulfill({ contentType: "image/png", body: makeMinimalPngBuffer() }),
     );
     await page.goto("/books");
     const favorite = page.getByRole("button", { name: /yêu thích/i });
     await expect(favorite).toBeDisabled();
+    delete state.faults[collections];
     await page
       .getByRole("alert")
       .getByRole("button", { name: "Thử lại" })
