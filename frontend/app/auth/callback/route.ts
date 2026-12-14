@@ -173,6 +173,8 @@ function resolvePublicOrigin(request: NextRequest): string | null {
   );
 }
 
+// Ưu tiên đích do luồng hiện tại gửi kèm. OAuth qua trình duyệt ngoài có thể chỉ giữ được
+// cookie. Cả hai giá trị đều phải qua sanitizeNextPath sau khi biết vai trò.
 function readRequestedNext(request: NextRequest): string | null {
   const queryNext = request.nextUrl.searchParams.get("next");
   if (queryNext !== null) {
@@ -294,6 +296,8 @@ export async function GET(request: NextRequest) {
       return redirectToLogin(origin, "oauth_failed", requestedNext);
     }
 
+    // Đến đây đã có hồ sơ hoạt động. Dùng vai trò của chính hồ sơ để quyết định có cho quay
+    // lại trang được yêu cầu hay đưa về trang chủ.
     const destination = sanitizeNextPath(requestedNext, role);
     const response = callbackRedirect(new URL(destination, origin));
     response.cookies.delete(AUTH_NEXT_COOKIE);

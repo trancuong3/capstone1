@@ -144,6 +144,8 @@ export async function refreshSupabaseAuth(
   );
   let resolvedRole: ParentRole | undefined;
   const pathname = request.nextUrl.pathname;
+  // Trang công khai chỉ cần biết có phiên hay không. Trang được bảo vệ và các điểm điều
+  // hướng theo vai trò mới cần truy vấn hồ sơ ở đây.
   const shouldResolveRole =
     getProtectedRouteArea(pathname) !== null ||
     pathname === "/" ||

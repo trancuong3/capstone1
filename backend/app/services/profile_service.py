@@ -303,6 +303,8 @@ class ProfileService:
             raw_ms = max(0, (end_utc - start_utc) // timedelta(milliseconds=1))
             duration_ms = min(raw_ms, MAX_SESSION_MINUTES * 60 * 1000)
 
+        # Dữ liệu cũ có thể ghi COMPLETED. Đưa về FINISHED để nút Đọc tiếp hiểu cùng một
+        # trạng thái kết thúc với màn hình lịch sử.
         raw_state = str(session.State or "")
         if raw_state in ("FINISHED", "COMPLETED"):
             wire_state = "FINISHED"
@@ -324,6 +326,8 @@ class ProfileService:
             reference_now = reference_now.replace(tzinfo=timezone.utc)
         else:
             reference_now = reference_now.astimezone(timezone.utc)
+        # Trang chủ chỉ gợi ý tiếp tục phiên chưa kết thúc và chưa hủy. Khi có giờ bắt đầu,
+        # phiên quá 12 giờ vẫn có trong lịch sử nhưng không được gợi ý ở đây.
         is_recent = (
             start_utc is None
             or (reference_now - start_utc) <= timedelta(hours=12)

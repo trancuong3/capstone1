@@ -212,6 +212,8 @@ export function LoginForm({
     [authService, nextPath, refresh, replace],
   );
 
+  // Sau khi nhấn liên kết xác nhận email, trình duyệt có thể khôi phục phiên trễ hơn lúc
+  // trang mở. Chờ trạng thái ready và phiên thật, tránh yêu cầu nhập mật khẩu lần hai.
   useEffect(() => {
     if (
       !isAuthCallback ||
@@ -276,6 +278,8 @@ export function LoginForm({
       hasAuthenticated = true;
       await routeAuthenticatedUser();
     } catch (error) {
+      // Mật khẩu có thể đúng nhưng bước kiểm tra hồ sơ bị lỗi. Kết thúc phiên vừa tạo để
+      // lần tải lại không dùng một tài khoản chưa đủ điều kiện.
       if (hasAuthenticated) {
         await clearSessionQuietly();
       }

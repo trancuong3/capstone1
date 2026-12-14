@@ -859,6 +859,8 @@ export async function requestApi<T>(
       if (response !== null) {
         const requestId = response.headers.get("x-request-id") ?? "";
         if (!response.ok) {
+          // Nhiều yêu cầu đọc báo cáo có thể cùng nhận 401. Chỉ gửi lại một lần khi có
+          // token khác và tài khoản vẫn là người khởi tạo yêu cầu.
           if (response.status === 401) {
             invalidateBrowserTokenCache();
             invalidateApiReadCache();

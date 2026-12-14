@@ -90,6 +90,8 @@ export async function proxy(request: NextRequest) {
     return redirectWithAuthState(request, getRoleHome("admin"), auth.response);
   }
 
+  // Giữ cả đường dẫn và bộ lọc trong next để phụ huynh quay lại đúng báo cáo sau đăng nhập.
+  // Layout vẫn kiểm tra quyền trên trang đích.
   if (protectedArea && !auth.userId) {
     return redirectWithAuthState(
       request,

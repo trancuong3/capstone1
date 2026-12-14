@@ -223,6 +223,8 @@ export async function getBrowserAccessToken({
   return await new Promise<string>((resolve, reject) => {
     let settled = false;
 
+    // Nhiều màn hình có thể chờ cùng một lần đọc phiên. Hủy một màn hình chỉ bỏ lượt chờ
+    // của nó, đến người chờ cuối cùng mới bỏ kết quả chung.
     const onAbort = () => {
       if (settled) return;
       settled = true;
@@ -276,6 +278,8 @@ export async function refreshBrowserAccessToken(
     return cachedTokenState.accessToken;
   }
 
+  // Khi nhiều API cùng báo hết phiên, tất cả chờ một lần làm mới để tránh đổi token liên
+  // tiếp.
   if (inflightTokenRefresh) {
     return await inflightTokenRefresh;
   }

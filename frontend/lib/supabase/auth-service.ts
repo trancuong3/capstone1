@@ -233,6 +233,8 @@ function defaultPasswordResetRedirectUrl() {
   return new URL("/reset-password", window.location.origin).toString();
 }
 
+// Sau xác nhận email, LoginForm nhận lại phiên tại /login. OAuth đi qua /auth/callback để
+// đổi mã, còn khôi phục mật khẩu có màn hình riêng.
 function defaultEmailConfirmationRedirectUrl() {
   if (typeof window === "undefined") {
     throw unexpectedAuthError();
@@ -361,6 +363,8 @@ export function createSupabaseAuthService(
         throw unexpectedAuthError();
       }
 
+      // Không có phiên để đọc profiles ở nhánh chờ email. Chỉ trả trạng thái để màn hình
+      // đăng ký hướng dẫn phụ huynh kiểm tra hộp thư.
       if (!data.session) {
         return {
           status: "email-confirmation-required",
@@ -477,6 +481,8 @@ export function createSupabaseAuthService(
           throw mapSignInError(reauthenticationError);
         }
 
+        // Khóa thao tác đổi mật khẩu vào đúng người đã mở biểu mẫu, kể cả khi có một phiên
+        // khác vừa đăng nhập trên thiết bị.
         if (reauthenticatedData.user?.id !== activeUserId) {
           throw new AuthServiceError(
             "invalid-credentials",
@@ -623,6 +629,8 @@ export function createSupabaseAuthService(
     /** Đồng bộ các sự kiện đăng nhập, đăng xuất, làm mới phiên và khôi phục mật khẩu với React. */
     onAuthStateChange(listener) {
       const { data } = supabase.auth.onAuthStateChange((event, session) => {
+        // Ghi nhớ người nhận liên kết khôi phục để đối chiếu lại ngay trước khi cập nhật
+        // mật khẩu. Một lần đăng nhập bình thường sẽ kết thúc ngữ cảnh khôi phục.
         if (event === "PASSWORD_RECOVERY" && session) {
           recoveryUserId = session.user.id;
         } else if (event === "SIGNED_IN" || event === "SIGNED_OUT") {

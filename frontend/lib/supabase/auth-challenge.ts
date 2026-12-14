@@ -56,6 +56,8 @@ let pending = false;
 /** Mỗi thao tác Auth lấy token mới. Supabase giữ secret và xác minh token ở phía máy chủ. */
 export async function getAuthCaptchaToken(): Promise<string | undefined> {
   const sitekey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim();
+  // Khi cấu hình Turnstile, mỗi lần gửi phải hoàn thành thử thách của chính nó. Cờ pending
+  // ngăn hai biểu mẫu dùng chung một hộp xác minh.
   if (!sitekey) return undefined;
   if (pending) throw new Error("Challenge in progress");
   pending = true;

@@ -101,6 +101,8 @@ export function createSupabaseAdminAuthService(
       let hasProfileError = false;
 
       try {
+        // Tra cứu theo ID người vừa đăng nhập. Tài khoản phụ huynh có thông tin đăng nhập
+        // hợp lệ vẫn bị từ chối ở khu vực quản trị.
         const { data, error } = await supabase
           .from("profiles")
           .select("role, displayname, active")

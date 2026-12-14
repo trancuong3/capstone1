@@ -587,6 +587,8 @@ public final class MainActivity extends Activity {
         if (webView != null) {
             webView.onResume();
         }
+        // Nếu ứng dụng đang mở, Android chuyển liên kết về Activity hiện tại. Dừng cổng chờ
+        // trước khi giao mã cho WebView để tránh xử lý cùng một lượt đăng nhập hai lần.
         String callbackUrl = resolveAuthCallbackIntent(intent);
         if (callbackUrl != null) {
             oauthExternalTabLaunched = false;
@@ -1045,6 +1047,8 @@ public final class MainActivity extends Activity {
         String url = uri.toString();
         if (navigation.isTrusted(url)) return false;
 
+        // Nhận diện URL đăng nhập do ứng dụng tạo. Phải lưu cookie WebView và mở cổng chờ
+        // đúng mã ngẫu nhiên trước khi đưa phụ huynh sang trình duyệt ngoài.
         String oauthNonce = TrustedNavigation.extractOAuthLoopbackNonce(url);
         if (oauthNonce != null) {
             if (webView != null) {
@@ -1583,6 +1587,8 @@ public final class MainActivity extends Activity {
         activityStopped = false;
         webViewPausedForStop = false;
         mainHandler.removeCallbacks(deferredWebViewPauseRunnable);
+        // Phụ huynh cũng có thể quay lại bằng nút Quay lại, không có mã trả về. Đóng cổng
+        // của lượt đã rời trình duyệt để lần đăng nhập sau mở lại được.
         if (oauthExternalTabLaunched && oauthTabLeftForeground) {
             oauthExternalTabLaunched = false;
             oauthTabLeftForeground = false;

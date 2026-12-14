@@ -427,6 +427,8 @@ async def get_current_parent_id(
     token_digest = (
         hashlib.sha256(token.encode("utf-8")).hexdigest() if cache_ttl > 0 else ""
     )
+    # Bản ghi còn hạn chỉ giúp nhận ra ID tài khoản nhanh hơn. Các dependency
+    # require_parent_id và require_admin_id vẫn kiểm tra quyền trước khi vào API tương ứng.
     if cache_ttl > 0:
         cached = _get_cached_actor_id(token_digest)
         if cached is not None:

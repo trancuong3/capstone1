@@ -123,6 +123,8 @@ export function RegisterForm({
     let hasAuthenticated = false;
 
     try {
+      // Chỉ gửi tên, email và mật khẩu. Trường nhập lại dùng để đối chiếu trên biểu mẫu.
+      // Supabase tạo hồ sơ phụ huynh qua trigger khi tạo người dùng.
       const result = await authService.registerParent({
         displayName: values.displayName,
         email: values.email,
@@ -138,6 +140,8 @@ export function RegisterForm({
         return;
       }
 
+      // Nhánh có phiên đi thẳng tới bước tạo hồ sơ bé. Nhánh chờ email ở trên quay về
+      // LoginForm qua đường dẫn xác nhận.
       hasAuthenticated = true;
       const role = await authService.getCurrentRole();
       if (role !== "parent") {

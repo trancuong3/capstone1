@@ -109,6 +109,8 @@ class SupabaseAuthContactProvider:
                 "contact_info_status": "not_configured",
             }
         try:
+            # Hồ sơ ứng dụng lưu thông tin hiển thị. Email đăng nhập và trạng thái xác minh
+            # được đọc theo cùng ID từ Supabase Auth, chỉ trả các trường liên hệ cần thiết.
             response = client.auth.admin.get_user_by_id(str(user_id))
             user = getattr(response, "user", None)
             if user is None:

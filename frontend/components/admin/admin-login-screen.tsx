@@ -88,6 +88,8 @@ export function AdminLoginScreen({
   const submit = handleSubmit(async (values) => {
     setNoticeErrorKey(null);
     try {
+      // Dịch vụ quản trị đã kiểm tra cả vai trò và trạng thái hồ sơ. Chỉ khi bước đó thành
+      // công mới thay trang đăng nhập trong lịch sử trình duyệt.
       await auth.signIn(values);
       replace(sanitizeNextPath(nextPath, "admin"));
       refresh();

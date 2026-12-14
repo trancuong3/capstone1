@@ -94,6 +94,8 @@ export function AuthServiceProvider({
   useEffect(() => {
     let isActive = true;
 
+    // Đăng ký lắng nghe trước initialize() để nhận cả phiên khôi phục từ cookie lẫn sự kiện
+    // từ liên kết đặt lại mật khẩu.
     const unsubscribe = service.onAuthStateChange((event, session) => {
       if (!isActive) return;
 
@@ -123,6 +125,8 @@ export function AuthServiceProvider({
         lastUserIdRef.current &&
         lastUserIdRef.current !== nextUserId
       ) {
+        // Người dùng có thể đổi tài khoản ngay trong tab khác mà không phát SIGNED_OUT ở
+        // đây. Dọn dữ liệu theo ID trước đó rồi mới ghi nhận ID mới.
         void wipeOfflineAccountData({
           parentAccountId: lastUserIdRef.current,
           reason: "account_switch",

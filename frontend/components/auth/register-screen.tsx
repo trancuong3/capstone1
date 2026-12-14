@@ -50,6 +50,8 @@ function RegisterLoadingState() {
 export function RegisterScreen({ scenario }: RegisterScreenProps) {
   const tAuth = useTranslations("auth");
   const tCommon = useTranslations("common");
+  // Giữ tên và email để điền lại nếu phụ huynh quay về biểu mẫu. Hai ô mật khẩu sẽ phải
+  // nhập lại.
   const [registration, setRegistration] = useState<
     { details: RegistrationDetails; confirming: boolean } | undefined
   >();
