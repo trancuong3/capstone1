@@ -74,17 +74,18 @@ class _InMemoryAdaptiveRepo:
     async def list_difficult_word_attempts(self, child_id: UUID, *, window_days: int = 90, limit: int = 200):
         return list(self.word_attempts.get(child_id, []))[:limit]
 
-    async def list_picture_sessions(self, child_id: UUID, *, window_days: int = 30, limit: int = 50):
-        return list(self.picture_sessions.get(child_id, []))[:limit]
-
-    async def list_shooter_sessions(self, child_id: UUID, *, window_days: int = 30, limit: int = 50):
-        return list(self.shooter_sessions.get(child_id, []))[:limit]
-
-    async def list_karaoke_sessions(self, child_id: UUID, *, window_days: int = 30, limit: int = 50):
-        return list(self.karaoke_sessions.get(child_id, []))[:limit]
-
-    async def list_memory_sessions(self, child_id: UUID, *, window_days: int = 30, limit: int = 50):
-        return list(self.memory_sessions.get(child_id, []))[:limit]
+    async def list_game_sessions(self, child_id: UUID, *, window_days: int = 30, limit: int = 50):
+        # Giữ thứ tự bốn nguồn như AdaptiveLearningRepository để toa luyện đọc
+        # nhận đúng lịch sử hát của bé khi chọn giữa karaoke và đọc đoạn văn.
+        return [
+            list(sessions.get(child_id, []))[:limit]
+            for sessions in (
+                self.picture_sessions,
+                self.shooter_sessions,
+                self.karaoke_sessions,
+                self.memory_sessions,
+            )
+        ]
 
     async def create_evidence(
         self,
