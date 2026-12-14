@@ -161,6 +161,18 @@ function overlaps(word: TimedWord, start: number, end: number) {
   );
 }
 
+// Speech boundaries can fall a few milliseconds inside the timed lyric.
+function nearTimedCoverage(word: TimedWord, fromMs: number, toMs: number) {
+  if (
+    word.timingBasis === "estimated" ||
+    word.start === null ||
+    word.end === null
+  )
+    return false;
+  const tolerance = Math.min(150, (word.end - word.start) * 0.2);
+  return fromMs <= word.start + tolerance && toMs >= word.end - tolerance;
+}
+
 /**
  * Lưu bằng chứng của một lượt hát theo từng tiếng và từng câu.
  * matched = đúng, different = khác lời, omitted = bỏ qua có bằng chứng, unknown = chưa đủ dữ liệu.
@@ -201,6 +213,24 @@ export class LiveSingingAttempt {
 
   closeCapture(): void {
     this.capture = null;
+  }
+
+  /** Chỉ xét các tiếng chưa được chấm trước khi mở nhóm, kể cả khi hai mốc thu hơi chồng nhau. */
+  hasScoredRange(fromMs: number, toMs: number): boolean {
+    const capture = this.capture;
+    if (!capture) return false;
+    const covered = this.words.filter(
+      (word, i) =>
+        capture.words[i].state === "unknown" && overlaps(word, fromMs, toMs),
+    );
+    return (
+      covered.length > 0 &&
+      covered.every(
+        (word) =>
+          (word.state === "matched" || word.state === "different") &&
+          nearTimedCoverage(word, fromMs, toMs),
+      )
+    );
   }
 
   /**
@@ -302,34 +332,29 @@ export class LiveSingingAttempt {
       word.timingBasis !== "estimated" &&
       word.start >= fromMs &&
       word.end <= toMs;
-    const exactCore =
-      core.length === heard.length &&
-      core.every((word, i) => covers(word) && word.text === heard[i]);
-    // ASR speech boundaries usually lie a few milliseconds inside a syllable.
-    // When timing covers the phrase and token counts agree, its position is
-    // known even if every word is wrong. Do not let the backwards lag window
-    // add the previous syllable only because the current text differs.
-    const nearTimedCoverage = (word: TimedWord) => {
-      if (
-        word.timingBasis === "estimated" ||
-        word.start === null ||
-        word.end === null
-      )
-        return false;
-      const tolerance = Math.min(150, (word.end - word.start) * 0.2);
-      return fromMs <= word.start + tolerance && toMs >= word.end - tolerance;
-    };
     // Khi khoảng thu phủ đúng các tiếng và số lượng khớp, vẫn xác định được vị trí dù hát sai hết.
     // Trường hợp thiếu mốc hoặc lời bị lặp mơ hồ tiếp tục dùng các anchor chắc chắn.
     const timedCore =
-      core.length === heard.length && core.every(nearTimedCoverage);
-    const words = exactCore || timedCore ? core : eligible;
+      core.length === heard.length &&
+      core.every((word) => nearTimedCoverage(word, fromMs, toMs));
+    const words = timedCore ? core : eligible;
     const anchors = uniqueAnchors(words, heard);
     const mark = (word: TimedWord, state: LiveWordState) => {
       if (word.state === "unknown") decisions.set(word.id, state);
     };
+    // Một tiếng hát lặp có thể khớp nhiều lần với cùng một vị trí lời.
+    // Chỉ chọn theo thời gian khi cách ghép đó giữ đủ mọi mốc khớp của LCS.
+    const positionalMatch =
+      timedCore &&
+      anchors.every(
+        (anchor) =>
+          anchor !== null &&
+          words[anchor.expected].text === heard[anchor.expected],
+      );
     for (const anchor of anchors) {
-      if (anchor) mark(words[anchor.expected], "matched");
+      if (!anchor) continue;
+      if (positionalMatch && anchor.heard < 0) anchor.heard = anchor.expected;
+      mark(words[anchor.expected], "matched");
     }
 
     // Missing interior words require two reliable anchors within one line.
@@ -351,8 +376,20 @@ export class LiveSingingAttempt {
       const gap = words
         .slice(left.expected + 1, right.expected)
         .filter((w) => interior || overlaps(w, fromMs, toMs));
-      if (!gap.length || !gap.every((w) => w.lineIndex === gap[0].lineIndex))
+      if (!gap.length) continue;
+      const heardCount = right.heard - left.heard - 1;
+      // Khoảng sai có thể vắt qua hai dòng. Nếu cả cụm không khớp số tiếng,
+      // chỉ xét phần nằm giữa hai mốc chắc chắn và được thu đủ thời gian.
+      if (
+        gap.length === heardCount &&
+        (timedCore ||
+          (interior &&
+            gap.every((word) => nearTimedCoverage(word, fromMs, toMs))))
+      ) {
+        gap.forEach((word) => mark(word, "different"));
         continue;
+      }
+      if (!gap.every((w) => w.lineIndex === gap[0].lineIndex)) continue;
       const sameLineLeft =
         left !== before && words[left.expected].lineIndex === gap[0].lineIndex;
       const sameLineRight =
@@ -366,14 +403,12 @@ export class LiveSingingAttempt {
         toMs >= word.end - 400;
       // Không nghe tiếng nào giữa hai mốc khớp trong cùng câu → bỏ qua.
       // Có cùng số tiếng nhưng nội dung khác, với vị trí đủ rõ → chưa đúng.
-      const heardCount = right.heard - left.heard - 1;
       if (anchored && heardCount === 0)
         gap.forEach((word) => mark(word, "omitted"));
       else if (
         gap.length === heardCount &&
         (anchored ||
           gap.every(covers) ||
-          (timedCore && words === core && gap.every(nearTimedCoverage)) ||
           ((sameLineLeft || sameLineRight) &&
             gap.every(
               (word) =>

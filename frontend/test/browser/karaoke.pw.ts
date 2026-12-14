@@ -880,6 +880,54 @@ test("child scoring counts a wrong timed syllable separately from skips", async 
   await result.screenshot({ path: info.outputPath("karaoke-wrong-word.png") });
 });
 
+test("child scoring counts all wrong lyrics across a line break in live and final results", async ({
+  page,
+}, info) => {
+  await installScoringCapture(page);
+  const { state } = await fixture(page);
+  state.lyrics = {
+    format_version: 1,
+    lines: [
+      { id: lineId, text: "Bé hát vui", start_ms: 1000, end_ms: 3000 },
+      { id: versionId, text: "Đàn chim bay", start_ms: 3000, end_ms: 5500 },
+    ],
+  };
+  await enter(page);
+  await page
+    .getByRole("link", { name: `Hát bài ${state.title}`, exact: true })
+    .click();
+  const stage = page.getByRole("region", { name: "Hát cùng bé", exact: true });
+  await stage
+    .getByRole("button", { name: "Hát có chấm điểm", exact: true })
+    .click();
+  await stage.getByRole("button", { name: "Bắt đầu hát", exact: true }).click();
+  await page.waitForFunction(() => {
+    const fixture = (window as unknown as ScoringPage).__singingFixture;
+    return fixture.listening && !fixture.audio.paused;
+  });
+  await page.evaluate(() =>
+    (window as unknown as ScoringPage).__singingFixture.sing(
+      1,
+      5.5,
+      "mèo hát buồn trăng chim bay",
+    ),
+  );
+  const live = stage.getByTestId("karaoke-live-feedback");
+  await expect(live).toContainText("Đúng: 3");
+  await expect(live).toContainText("Chưa đúng: 3");
+  await expect(live).toContainText("Bỏ qua: 0");
+  await expect(live).toContainText("Tỉ lệ đúng: 50%");
+  await stage
+    .getByRole("button", { name: "Kết thúc & chấm điểm", exact: true })
+    .click();
+  const result = stage.getByTestId("karaoke-score-breakdown");
+  await expect(result).toContainText("Chưa đúng3");
+  await expect(result).toContainText("Bỏ qua0");
+  await result.screenshot({
+    path: info.outputPath("karaoke-wrong-lyrics.png"),
+  });
+});
+
 for (const input of ["shared track", "default mic"] as const) {
   test(`child scoring counts stopping singing across recognition slices in live and final results (${input})`, async ({
     page,

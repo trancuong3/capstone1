@@ -158,13 +158,17 @@ export class CaptureWindows {
       if (range.end <= range.start || range.end - range.start > 12000)
         return false;
       const last = this.parts.at(-1);
-      // Do not bridge a long silence, invalid packet or unbounded capture with
-      // a transcript assembled from unrelated utterances.
+      // Nối các mảnh còn thiếu ngữ cảnh, nhưng không để đoạn sau căn lại
+      // những tiếng đã chấm trọn trong một khoảng thu riêng.
       if (
         last &&
         (range.start < last.range.end ||
           range.start - last.range.end > 350 ||
-          range.end - this.parts[0].range.start > 12000)
+          range.end - this.parts[0].range.start > 12000 ||
+          attempt.hasScoredRange(
+            Math.max(this.parts[0].range.start, this.startedAt),
+            last.range.end,
+          ))
       ) {
         this.breakGroup(attempt);
       }
