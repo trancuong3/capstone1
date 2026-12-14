@@ -109,6 +109,8 @@ export interface AnalyzeProsodyParams {
   readonly hopMs?: number;
 }
 
+// Gửi dữ liệu đo được cùng mã bé và phiên để máy chủ có thể bổ sung ngữ điệu vào bản đánh
+// giá độ lưu loát tương ứng.
 export async function analyzeProsody(
   params: AnalyzeProsodyParams,
   signal?: AbortSignal,

@@ -39,6 +39,8 @@ interface MobileDashboardProps {
   ) => void;
 }
 
+// Mang mã bé đã chọn sang lịch sử, tiến bộ và danh sách từ khó để các lối tắt trên điện
+// thoại cùng mở một hồ sơ.
 export function MobileDashboard({
   profiles,
   selectedChild,

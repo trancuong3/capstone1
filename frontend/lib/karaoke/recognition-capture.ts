@@ -205,6 +205,8 @@ export class CaptureWindows {
         captureRange: merged,
       };
     }
+    // Khi số đoạn thu và số kết quả không tương ứng,
+    // dừng ghép thay vì tự gán lời cho câu gần nhất.
     if (ranges.length !== finals.length) {
       this.breakGroup(attempt);
       return { changed: false, preview: emptyPreview, transcript: "" };

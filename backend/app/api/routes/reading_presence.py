@@ -109,6 +109,8 @@ async def confirm_alert(
         raise map_error(error) from None
     due_at = getattr(alert, "DueAt", None)
     status_val = str(getattr(alert, "Status", "PENDING") or "PENDING").upper()
+    # Xác nhận chỉ cập nhật lần cuối còn vắng. Nếu cảnh báo vẫn chờ và đã đến hạn, yêu cầu tác
+    # vụ nền kiểm tra lại trước khi gửi.
     if due_at is not None and status_val == "PENDING":
         cmp_due = due_at if due_at.tzinfo is not None else due_at.replace(tzinfo=timezone.utc)
         cmp_now = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)

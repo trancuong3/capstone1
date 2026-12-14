@@ -86,6 +86,8 @@ function readStored<T extends Activity>(
     if (!raw) return {};
     const entry = JSON.parse(raw);
     const parsed = schema.safeParse(entry);
+    // Chỉ khôi phục bài còn hạn của đúng bé, đúng lớp và đúng bộ từ. Khi dữ liệu không khớp, bỏ
+    // bản tạm để tạo bài phù hợp.
     if (parsed.success && parsed.data.child_id === child.id) {
       const expired = expiresAt(parsed.data) <= Date.now();
       if (
@@ -210,6 +212,8 @@ export function useMagicActivitySession<T extends Activity>(
   }, [scope, revision]);
 
   const showFinale = useCallback(() => {
+    // Kết thúc thì xóa nội dung tạm của bài trong trình duyệt. Kết quả kỹ năng được ghi qua yêu
+    // cầu hoàn thành riêng.
     removeStored(storageKey);
     setState((previous) =>
       previous.scope === scope && previous.phase === "PLAYING"

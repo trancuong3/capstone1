@@ -93,6 +93,8 @@ export function SessionComplete({
   const [transcriptsPage, setTranscriptsPage] = useState(1);
   // A transcript alone cannot measure pauses or pitch. Never submit an
   // estimated timeline to the endpoint that persists a child's assessment.
+  // Chỉ hiển thị phân tích ngữ điệu đã đo từ âm thanh cho đúng bé và phiên. Lời nhận dạng
+  // đơn thuần chưa đủ để kết luận về ngắt nghỉ.
   const prosodyData =
     reportState === "saved" &&
     prosodyResult?.child_id === child.id &&
@@ -108,6 +110,8 @@ export function SessionComplete({
   const WORDS_PAGE_SIZE = 24;
   const ISSUE_WORDS_PAGE_SIZE = 18;
   const TRANSCRIPTS_PAGE_SIZE = 5;
+  // So sánh số trang đã khám phá với phạm vi đã chọn
+  // để diễn đạt đúng trường hợp bé dừng giữa chừng.
   const rangeWasPartial =
     summary.selected_range_pages !== undefined &&
     summary.selected_range_pages !== null &&
@@ -124,6 +128,8 @@ export function SessionComplete({
   const skippedWords = summary.skipped_words ?? [];
   const difficultWordsHref = `/reports/difficult-words?childId=${encodeURIComponent(child.id)}`;
   const prosodySourceText = referenceText?.trim();
+  // Khi có đánh giá đã chốt, dùng số từ chưa sửa
+  // được và số từ đã hết lượt để đề nghị luyện tiếp.
   const hasDifficultWords = summary.assessment
     ? summary.assessment.unresolved_words > 0 ||
       summary.assessment.skipped_after_retry_limit > 0

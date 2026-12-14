@@ -177,6 +177,8 @@ class MemoryGameAttempt(Base):
     CreatedAt = Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+# Mỗi bản ghi tóm tắt một lượt hát hoặc gõ nhịp của bé, gắn với bài và phiên bản. Chỉ lưu
+# điểm, phạm vi đoạn và thông tin tổng hợp, còn bản ghi âm nghe lại nằm trên thiết bị.
 class KaraokePracticeSession(Base):
     """Stores compact musical karaoke practice summaries (never raw audio)."""
 
@@ -259,6 +261,8 @@ class KaraokePracticeSession(Base):
     CreatedAt = Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+# Dữ liệu tham chiếu của phiên bản bài hát được dùng chung để chấm nhiều lượt. Tách khỏi
+# lịch sử từng bé để thay bản nhạc không làm đổi các điểm đã lưu.
 class KaraokeMusicalProfile(Base):
     """Stores compact musical reference profile (BPM, beat grid, pitch contour) per song version."""
 

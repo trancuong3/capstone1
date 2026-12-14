@@ -159,6 +159,8 @@ function path(childId: string): string {
 // Tách đọc đánh giá hiện có và yêu cầu sinh lại nhận xét theo hồ sơ và số ngày đã chọn.
 export function createChildProgressService(): ChildProgressService {
   return {
+    // Mở báo cáo chỉ lấy điểm và nhận xét hiện có. Cả hai thao tác đều đối chiếu mã bé
+    // trong phản hồi trước khi cập nhật màn hình.
     get: (childId, days, signal, teacherGender) => {
       const genderSuffix = teacherGender
         ? `&teacher_gender=${encodeURIComponent(teacherGender)}`
@@ -169,6 +171,8 @@ export function createChildProgressService(): ChildProgressService {
         signal,
       );
     },
+    // Yêu cầu tạo nhận xét tách khỏi thao tác đọc số liệu. Chỉ gửi cờ làm mới khi phụ huynh
+    // muốn lấy lại nhận xét.
     generate: (childId, days, options = {}) =>
       requestApi(
         path(childId),

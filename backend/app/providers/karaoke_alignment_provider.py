@@ -9,6 +9,8 @@ class UnitEvidence(BaseModel):
     index: StrictInt = Field(ge=0, le=9999)
     unit_count: StrictInt = Field(default=1, ge=1, le=150)
     text: str = Field(min_length=1, max_length=300)
+    # Mốc để trống thể hiện chưa đủ căn cứ căn lời. Bước duyệt cần phân biệt trường hợp này với
+    # tiếng bắt đầu ngay ở 0 ms.
     start_ms: StrictInt | None = Field(default=None, ge=0, le=300000)
     end_ms: StrictInt | None = Field(default=None, ge=0, le=300000)
     acoustic_support: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)

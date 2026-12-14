@@ -62,6 +62,8 @@ function evaluateLine(
 }
 
 function summarize(lineScores: LineScore[]): SingingScore {
+  // Cộng số tiếng đúng và tổng số tiếng của mọi câu trước khi chia. Nhờ vậy câu ngắn và câu dài
+  // đóng góp theo số tiếng thực tế.
   let totalWords = 0;
   let matchedWords = 0;
   for (const line of lineScores) {

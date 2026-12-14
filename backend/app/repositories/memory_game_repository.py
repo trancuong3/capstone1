@@ -326,6 +326,8 @@ class MemoryGameRepository:
         evaluation_payload: dict[str, Any],
         ai_provider: str | None,
     ) -> tuple[MemoryAttemptProjection, MemorySessionProjection] | None:
+        # Khóa phiên của đúng phụ huynh trước khi lấy số lượt kế tiếp để hai lần gửi không cùng
+        # nhận một số thứ tự.
         session_row = await self.db.scalar(
             select(MemoryGameSession)
             .where(
@@ -354,6 +356,8 @@ class MemoryGameRepository:
         )
         self.db.add(attempt_row)
 
+        # Giữ riêng kỷ lục nhớ tranh và kể chuyện. Lượt kể sáng tạo kết thúc phiên, lượt nhớ
+        # tranh chuyển bé sang bước kể.
         session_row.AttemptsCount = next_attempt_number
         session_row.BestFactualScore = max(int(session_row.BestFactualScore), factual_score)
         session_row.BestCreativeScore = max(int(session_row.BestCreativeScore), creative_score)

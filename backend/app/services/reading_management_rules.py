@@ -114,6 +114,8 @@ class Cycle(NamedTuple):
     last_day: date  # local, inclusive
 
 
+# Dựng các kỳ theo múi giờ và ngày hiệu lực của mục tiêu để những phiên sát nửa đêm được
+# tính đúng ngày.
 def goal_cycles(goal, now: datetime, count: int = MAX_STREAK_LOOKBACK) -> list[Cycle]:
     """The current (or final) cycle and up to ``count - 1`` before it, oldest first."""
     zone_name = goal.Timezone
@@ -146,6 +148,8 @@ def goal_cycles(goal, now: datetime, count: int = MAX_STREAK_LOOKBACK) -> list[C
     return cycles
 
 
+# Đếm ngược các kỳ liên tiếp đạt chỉ tiêu. Kỳ hiện
+# tại chưa kết thúc vẫn cho bé cơ hội nối dài chuỗi.
 def goal_streak(
     cycles: list[Cycle],
     target: int,

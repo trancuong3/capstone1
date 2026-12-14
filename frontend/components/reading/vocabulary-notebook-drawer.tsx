@@ -120,6 +120,8 @@ export function VocabularyNotebookDrawer({
 
   const fetchKey = open && childId ? `${childId}:open` : null;
 
+  // Chỉ tải sổ khi ngăn xem đang mở và đã biết hồ sơ
+  // bé. Khi đóng hoặc đổi bé, hủy yêu cầu đang chờ.
   useEffect(() => {
     if (!open || !childId || !fetchKey) return;
     const controller = new AbortController();
@@ -191,6 +193,8 @@ export function VocabularyNotebookDrawer({
     }
     setRemovingItemId(item.id);
     try {
+      // Chờ máy chủ xác nhận xóa đúng mục trong sổ của
+      // bé rồi mới cập nhật danh sách đang hiển thị.
       await resolvedService.deleteWord(childId, item.id);
       if (notebook) {
         const remaining = notebook.items.filter(

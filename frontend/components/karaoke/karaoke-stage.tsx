@@ -620,6 +620,8 @@ export function KaraokeStage({
   }, [subscribeClock, source.duration_ms]);
 
   // Lazily fetch musical profile & practice history only when entering scored/rhythm-tap modes.
+  // Chỉ tải dữ liệu giai điệu và thành tích khi cần. Nếu một phần tải lỗi, bé vẫn có thể
+  // hát với những dữ liệu đã có.
   const ensureMusicalMetadataLoaded = useCallback(() => {
     if (profileLoadedRef.current) return;
     profileLoadedRef.current = true;
@@ -793,6 +795,8 @@ export function KaraokeStage({
         : null;
 
   // Only credit focus words whose lyric tokens were actually recognized as "matched" by STT!
+  // Từ cần ôn trên thẻ chỉ là gợi ý. Muốn đưa vào kết quả nhận diện, mọi tiếng của từ phải khớp
+  // liền nhau trong cùng một câu hát.
   const sungMatchedFocusWords = useMemo(() => {
     if (!songMatchedFocusWords.length) return [];
     const lineScores =
@@ -848,6 +852,8 @@ export function KaraokeStage({
     songMatchedFocusWords,
   ]);
 
+  // Mỗi lượt hát có một mã riêng. Dùng lại cùng mã khi bé bấm lưu lần nữa, chặn yêu cầu
+  // đang chạy trùng và chỉ hiển thị đã lưu khi máy chủ xác nhận.
   const savePractice = useCallback(
     async (attempt: PracticeAttempt) => {
       const { attemptId } = attempt.meta;
@@ -869,6 +875,8 @@ export function KaraokeStage({
       } finally {
         pendingAttemptIds.current.delete(attemptId);
       }
+      // Kết quả của lượt trước có thể đến sau khi bé đã hát lại. Chỉ thay trạng thái lưu
+      // nếu thẻ điểm còn hiển thị đúng lượt đó.
       setPracticeSave((current) =>
         current?.attempt === attempt ? { attempt, status } : current,
       );
@@ -882,6 +890,10 @@ export function KaraokeStage({
       lastSubmittedScoreRef.current === completedMusicalEval
     )
       return;
+    // Chốt một lần cho mỗi kết quả đã tính xong. Lưu cả tốc độ, phạm vi luyện và chế độ tai
+    // nghe để lần gửi lại giữ nguyên dữ liệu ban đầu.
+    // Chặn gửi hai lần khi React dựng lại cùng kết quả. Khi cần thử lưu lại, dùng nguyên lượt
+    // đã tạo cùng mã và phạm vi luyện.
     lastSubmittedScoreRef.current = completedMusicalEval;
     setBestFullSongScore((prev) =>
       mergeBestFullSongScore(prev, completedMusicalEval),
@@ -1017,6 +1029,8 @@ export function KaraokeStage({
     cancelPreparation();
     player.pause();
     player.seek(start);
+    // Mỗi lần chuẩn bị có một mã. Khi đổi bài, dừng hoặc bắt đầu lại, bỏ nhịp đếm và phản
+    // hồi cấp mic còn sót từ lần trước.
     const ticket = generation.current;
     countdownSound.current = createCountdownSound();
     function tick(value: number) {
@@ -1075,6 +1089,8 @@ export function KaraokeStage({
     }
   }
 
+  // Nếu trình duyệt yêu cầu thao tác của người dùng, lần chạm tiếp theo chỉ mở phần bị
+  // chặn. Chế độ hát theo không cần khởi tạo mic.
   function handleAutoplayTapUnlock() {
     setMicBlockedOnAutoplay(false);
     const useScored = scoredMode && practiceMode !== "RHYTHM_TAP";
@@ -1196,6 +1212,8 @@ export function KaraokeStage({
   }, [muteTrack, setMuted]);
 
   useEffect(() => {
+    // Khi thiết bị âm thanh thay đổi, tai nghe có thể đã bị rút. Tắt tiếng trước để nhạc từ
+    // loa không bị thu thành giọng của bé.
     if (!microphoneScoring || !headphones) return;
     const devices = navigator.mediaDevices;
     function recheckOutput() {
@@ -1436,6 +1454,8 @@ export function KaraokeStage({
     ) {
       return;
     }
+    // Sau khi hát trọn bài, chế độ tự hướng dẫn chỉ xử lý mỗi kết quả một lần. Nếu có đoạn
+    // cần luyện, báo trước rồi phát lặp chậm đúng đoạn đó.
     autopilotHandledRunRef.current = true;
 
     const {
@@ -1451,6 +1471,8 @@ export function KaraokeStage({
       });
     }
 
+    // Sau khi hát cả bài, chỉ tự đưa bé về câu ở mức PRACTICE. Đếm ngược năm giây để bé có thể
+    // hủy trước khi luyện chậm và lặp.
     const weakest = currentMusicalScore?.weakestSegment ?? null;
     if (!weakest || weakest.status !== "PRACTICE") {
       return;

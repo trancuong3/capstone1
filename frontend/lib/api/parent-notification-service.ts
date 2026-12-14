@@ -85,6 +85,8 @@ export function createParentNotificationService(): ParentNotificationService {
         undefined,
         { method: "PUT", body: patch },
       ),
+    // Mặc định lấy năm lần gửi thư mới nhất của phụ huynh. Muốn xem bài đọc của bé phải dùng
+    // dịch vụ lịch sử phiên.
     getHistory: (limit = 5, signal) =>
       requestApi(
         `/parent-notifications/history?limit=${encodeURIComponent(String(limit))}`,

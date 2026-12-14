@@ -24,6 +24,8 @@ interface PageProps {
 export default async function ReadingManagementPage({
   searchParams,
 }: PageProps) {
+  // Chuyển mã bé trên liên kết sang màn quản lý để đối chiếu hồ sơ trước khi lấy tiến độ
+  // mục tiêu và kế hoạch.
   const query = await searchParams;
   const childId = Array.isArray(query.childId)
     ? query.childId[0]

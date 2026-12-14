@@ -35,6 +35,8 @@ export default async function SessionDetailPage({
 }: SessionDetailPageProps) {
   const { sessionId } = await params;
   const query = await searchParams;
+  // Mã phiên xác định bản ghi phải tải. Mã bé trên đường dẫn chỉ hỗ trợ điều hướng sau khi
+  // đã kiểm tra định dạng.
   const childId = z.uuid().safeParse(firstQueryValue(query.childId));
   return (
     <SessionDetailScreen

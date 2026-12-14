@@ -50,6 +50,8 @@ def _offset(a, b, sample_rate, maximum_ms, minimum_correlation):
     return round(int(lags[best]) * 1000 / sample_rate), float(values[best])
 
 
+# Sau khi mã hóa MP3, so với âm thanh gốc tại nhiều đoạn có tín hiệu. Sai lệch do bộ mã hóa
+# có thể làm lời chạy trước hoặc sau nhạc dù thời lượng hai tệp gần bằng nhau.
 def verify_encoded_clock(original, decoded, sample_rate):
     """MP3 decoder must preserve PCM clock at beginning, middle and end."""
     original, decoded = np.asarray(original), np.asarray(decoded)
@@ -80,6 +82,8 @@ def verify_encoded_clock(original, decoded, sample_rate):
                 anchor_starts_ms=[round(start * 1000 / sample_rate) for start in starts])
 
 
+# Đo độ lệch của nhạc nền ở nhiều vị trí trước khi
+# dùng mốc lời từ bản có giọng cho bản không lời.
 def verify_reference_clock(instrumental, reference_instrumental, sample_rate):
     """Compare local music envelopes at multiple anchors, not just durations.
 

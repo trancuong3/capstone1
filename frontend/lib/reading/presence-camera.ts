@@ -85,6 +85,8 @@ export function createCameraPresenceSource(
       release();
       const mine = generation;
       if (!navigator.mediaDevices?.getUserMedia) return "unavailable";
+      // Lần mở tự động chỉ dùng quyền đã cấp. Giữ hộp thoại
+      // xin quyền cho thao tác chủ động của phụ huynh.
       if (!options.allowPrompt && !(await isCameraAlreadyGranted())) {
         return "denied";
       }
@@ -104,6 +106,7 @@ export function createCameraPresenceSource(
       } catch {
         return "denied";
       }
+      // Nếu đã chuyển phiên khi hộp thoại quyền còn mở, dừng ngay luồng video vừa về muộn.
       if (mine !== generation) {
         // Stopped while the browser was asking: release at once.
         acquired.getTracks().forEach((track) => track.stop());

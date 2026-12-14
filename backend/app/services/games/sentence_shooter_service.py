@@ -1054,6 +1054,8 @@ class SentenceShooterService:
         )
         if bundle is not None:
             game_session, game_round, duplicate_snapshot = bundle
+            # Kiểm tra mã trùng trước trạng thái vòng. Nếu lần trước đã chốt vòng nhưng phản hồi
+            # bị mất, trả lại kết quả cũ.
             if duplicate_snapshot is not None:
                 await self.repository.rollback()
                 return SentenceShooterShotRead.model_validate(duplicate_snapshot)
@@ -1102,6 +1104,8 @@ class SentenceShooterService:
         target_pos = game_round.NextExpectedPosition
         expected_id_at_pos = expected_ids[target_pos]
         is_correct = selected_id == expected_id_at_pos
+        # Hai thẻ giống chữ ở các vị trí chưa dùng có thể đổi chỗ cho nhau. Lần chọn hợp lệ vẫn
+        # chỉ tiêu thụ một thẻ.
         if not is_correct:
             token_text_by_id = {
                 str(item["id"]): str(item.get("text") or "").strip().casefold()
@@ -1135,6 +1139,7 @@ class SentenceShooterService:
         completed_sentence = None
         next_round_payload: dict[str, Any] | None = None
         evidence_entries: list[dict[str, Any]] = []
+        # Chỉ khi điền đủ các vị trí mới chốt sao và cộng vào tổng của phiên.
         if round_completed:
             game_round.Status = "COMPLETED"
             game_round.CompletedAt = datetime.now(timezone.utc)
@@ -1145,6 +1150,8 @@ class SentenceShooterService:
             completed_sentence = game_round.SentenceSnapshot
 
             # Snapshot fields before commit for learning_skill_evidence persistence.
+            # Điểm kỹ năng dùng tỷ lệ chọn đúng trừ 0,1 mỗi gợi ý, trừ tối đa 0,3. Đây là tỷ lệ
+            # 0–1, tách khỏi điểm trên màn hình.
             total_attempts = max(1, game_round.CorrectCount + game_round.MistakeCount)
             raw_accuracy = game_round.CorrectCount / total_attempts
             hint_penalty = min(0.3, game_round.HintCount * 0.1)
@@ -1221,6 +1228,8 @@ class SentenceShooterService:
         else:
             message = "Thử lại nhé! Bé làm được mà!"
 
+        # Tổng điểm hiển thị bằng 10 cho mỗi lần chọn đúng và 5 cho mỗi sao. Lưu kèm phản hồi để
+        # lần gửi lại nhận đúng tổng lúc đó.
         authoritative_score = game_session.CorrectCount * 10 + game_session.TotalStars * 5
         result_snapshot: dict[str, Any] = {
             "is_correct": is_correct,
@@ -1253,6 +1262,8 @@ class SentenceShooterService:
                 ResultSnapshot=result_snapshot,
             )
         )
+        # Lưu lựa chọn và tiến độ vòng trước. Bằng chứng
+        # kỹ năng chỉ sinh sau khi vòng đã có kết quả.
         await self.repository.commit()
         if evidence_entries and hasattr(self.repository, "record_learning_evidence"):
             await self.repository.record_learning_evidence(evidence_entries)

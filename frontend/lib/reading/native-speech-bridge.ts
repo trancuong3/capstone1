@@ -364,6 +364,7 @@ export async function getAndroidSpeechCapabilities(options?: {
     };
 
     const unsubscribe = subscribeBridgeEvents((event) => {
+      // Chỉ nhận phản hồi về khả năng giọng nói và bỏ thông báo có mã thuộc yêu cầu khác.
       if (event.type !== "capabilities") return;
       if (event.requestId && event.requestId !== requestId) return;
       finish({
@@ -506,6 +507,8 @@ export async function speakWithAndroidNativeTts(
     opts.signal?.addEventListener("abort", onAbort, { once: true });
 
     const unsubscribe = subscribeBridgeEvents((event) => {
+      // Sự kiện phát đến từ cùng cầu nối. Nếu có mã yêu
+      // cầu, chỉ cho phép sự kiện của lần đọc mẫu đang chờ.
       if (event.requestId && event.requestId !== requestId) return;
       switch (event.type) {
         case "tts_start":

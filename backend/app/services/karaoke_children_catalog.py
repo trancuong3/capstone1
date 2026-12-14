@@ -332,6 +332,8 @@ ALL_CHILDREN_KARAOKE_SONGS: tuple[ChildrenSongSpec, ...] = (
 )
 
 
+# Với bộ bài mẫu đã có nốt, lấy cao độ từ chuỗi MIDI và ghép vào thời gian từng tiếng. Đây
+# là giai điệu tham chiếu dùng để so sánh khi hát.
 def build_melody_profile_for_v2_lyrics(
     lyrics_v2: dict[str, Any],
     *,
@@ -415,6 +417,8 @@ def build_ngoi_sao_nho_melody_profile(
     )
 
 
+# Tạo mốc lời của bài mẫu từ nhịp độ đã biên soạn. Kiểm tra số nốt khớp số tiếng rồi chừa
+# nhịp dạo đầu và khoảng nghỉ giữa các câu.
 def build_timed_lyrics_for_spec(
     spec: ChildrenSongSpec,
     *,
@@ -726,6 +730,8 @@ def render_ngoi_sao_nho_cover_webp(*, size: int = 512) -> bytes:
     return normalize_cover(png_buf.getvalue())
 
 
+# Đóng gói nhạc nền, lời có mốc, thông tin giai điệu và bìa cùng bài. Đo lại thời lượng MP3
+# sau khi chuyển mã để các phần dùng chung mốc phát.
 def build_complete_song_bundle(spec: ChildrenSongSpec) -> dict[str, Any]:
     """Synthesize MP3, WebP cover, verified v2 lyrics, and reference `melody_profile`."""
     initial_lyrics, planned_ms = build_timed_lyrics_for_spec(spec)

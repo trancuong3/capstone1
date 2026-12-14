@@ -218,6 +218,8 @@ export function createSentenceShooterService(): SentenceShooterService {
           body: input,
         }),
       ),
+    // Gửi nguyên mã thao tác do hàng đợi tạo để lần thử lại lấy đúng kết quả cũ, không phát
+    // sinh thêm điểm.
     shoot: (sessionId, input, signal) =>
       withRequestTimeout(signal, (requestSignal) =>
         requestApi(

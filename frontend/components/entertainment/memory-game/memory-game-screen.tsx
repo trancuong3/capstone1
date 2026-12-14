@@ -941,6 +941,8 @@ export function MemoryGameScreen({
         if (options?.submitWhenReady) {
           sttAbortRef.current = null;
           setIsTranscribingVoice(false);
+          // Chọn đúng bước nhớ tranh hoặc kể chuyện khi bản ghi âm đã chuyển thành chữ để không
+          // chấm nhầm thang điểm.
           const submit =
             target === "RECALL"
               ? handleSubmitRecallRef
@@ -1477,6 +1479,8 @@ export function MemoryGameScreen({
 
   // Observation countdown — starts STRICTLY AFTER sceneReady === true and skips UNLIMITED
   useEffect(() => {
+    // Chỉ đếm giờ quan sát khi cảnh đã sẵn sàng. Bé không mất thời gian quan sát trong lúc
+    // trình duyệt dựng tranh.
     if (stage !== "OBSERVE" || !session || !sceneReady) return;
     if (session.timer_mode === "UNLIMITED" || session.timer_seconds === null) {
       return;
@@ -1629,6 +1633,8 @@ export function MemoryGameScreen({
     stopMicCapture();
     setActionError(null);
     try {
+      // Đợi máy chủ ghi nhận lần xem lại và trả số giây cho
+      // phép rồi mới mở tranh trong khoảng thời gian đó.
       const peek = await memoryService.recordPeek(session.id);
       setSession((prev) =>
         prev ? { ...prev, peek_count: peek.peek_count } : prev,
@@ -1684,6 +1690,8 @@ export function MemoryGameScreen({
       setActionError(null);
 
       try {
+        // Gửi giai đoạn nhớ tranh trên phiên hiện tại. Dùng danh sách chi tiết còn thiếu từ kết
+        // quả để chỉ đúng chỗ cho bé xem lại.
         const result = await memoryService.submitAttempt(session.id, {
           stage: "RECALL",
           input_mode: effectiveMode,
@@ -1778,6 +1786,8 @@ export function MemoryGameScreen({
     setActionError(null);
 
     try {
+      // Câu chuyện được lưu thành lượt riêng ở cùng phiên. Phần tổng kết dùng dữ liệu trả về
+      // sau khi ghi thành công.
       const result = await memoryService.submitAttempt(session.id, {
         stage: "CREATIVE",
         input_mode: effectiveMode,

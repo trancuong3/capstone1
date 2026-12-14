@@ -17,6 +17,8 @@ export function appendAutoplayParam(href: string): string {
  * Avoids `useSearchParams()` so client components remain compatible with lightweight mocks.
  */
 export function resolveAutoPlayFlag(propAutoPlay?: boolean): boolean {
+  // Ưu tiên lựa chọn tự chạy do màn hình truyền vào. Chỉ
+  // đọc cờ trên đường dẫn khi chưa có lựa chọn rõ ràng.
   if (propAutoPlay !== undefined) return Boolean(propAutoPlay);
   if (typeof window === "undefined") return false;
   try {

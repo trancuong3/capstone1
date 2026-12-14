@@ -131,6 +131,8 @@ export function createKaraokePracticeService() {
       const ev = payload.evaluation;
       const isInsufficient = ev.scoringMode === "INSUFFICIENT_EVIDENCE";
 
+      // Chỉ gửi điểm và báo cáo tóm tắt gắn với lượt hát. Thiếu tín hiệu thì gửi điểm rỗng
+      // thay vì số 0. Bản thu nghe lại ở trên thiết bị.
       const body = {
         child_id: payload.childId,
         song_id: payload.songId,
@@ -163,6 +165,8 @@ export function createKaraokePracticeService() {
                 ),
               }
             : {}),
+          // Giới hạn 60 câu và rút gọn chữ, lời khuyên trước khi gửi. Mã cùng vị trí câu giúp
+          // máy chủ đối chiếu với lời đã phát hành.
           segments: ev.segments.slice(0, 60).map((seg) => ({
             line_index: seg.lineIndex,
             line_id: seg.lineId,
@@ -202,6 +206,8 @@ export function createKaraokePracticeService() {
       if (songId) z.guid().parse(songId);
       const expectedChild = childId.toLowerCase();
       const expectedSong = songId?.toLowerCase();
+      // Đối chiếu hồ sơ và bài hát cho cả danh sách lẫn từng dòng. Kết quả của bé khác
+      // không được đưa vào thẻ thành tích hiện tại.
       return requestApi(
         `/karaoke/practice-sessions${apiQuery({
           child_id: childId,

@@ -46,6 +46,8 @@ export function KaraokeWizardScreen({
   const tCommon = useTranslations("common");
   const { formatNumber } = useI18n();
   const router = useRouter();
+  // Giữ một bộ điều khiển cho toàn bộ các bước. Việc chuyển từ nhập lời sang xử lý và nghe
+  // thử phải tiếp tục dùng cùng hàng đợi lưu bản nháp.
   const [controller] = useState(
     () => new KaraokeWizardController(service, capabilities, initial),
   );
@@ -85,6 +87,8 @@ export function KaraokeWizardScreen({
     return controller.suspend;
   }, [controller]);
   useEffect(() => {
+    // Chặn rời trang khi còn dữ liệu chưa lưu để người nhập có thể đợi lưu xong hoặc quyết
+    // định bỏ các chỉnh sửa.
     function unload(event: BeforeUnloadEvent) {
       if (controller.hasUnsaved() && !bypassLeaveGuard.current) {
         event.preventDefault();
@@ -163,6 +167,8 @@ export function KaraokeWizardScreen({
   async function advanced() {
     setSwitchError("");
     try {
+      // Đợi hàng đợi lưu xong rồi mới rời trình hướng dẫn. Nếu lưu lỗi, ở lại để quản trị viên
+      // giữ được phần vừa nhập.
       await controller.flush();
       router.push(
         detail

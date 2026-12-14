@@ -402,6 +402,8 @@ export async function removeStoredOfflineReadingPack(
   emitOfflineChange();
 }
 
+// Luồng này lưu cả phiên với một mã đồng bộ cố định. Các trang, sự kiện và thời điểm gốc
+// được gửi lại cùng nhau.
 export async function enqueueOfflineReadingSession(
   userId: string,
   input: {
@@ -428,6 +430,8 @@ export async function enqueueOfflineReadingSession(
     created_at: new Date().toISOString(),
   };
   const db = await openOfflineDb();
+  // Nếu màn đọc yêu cầu lưu bền vững, báo lỗi khi thiếu IndexedDB vì phần dữ liệu trong bộ
+  // nhớ sẽ mất khi đóng trang.
   if (!db && input.requireDurableStorage) {
     throw new Error("Offline session storage unavailable");
   }
@@ -520,6 +524,8 @@ const activeSyncs = new Map<
   { promise: Promise<OfflineSyncResult>; state: { refresh: boolean } }
 >();
 
+// Gửi lần lượt các phiên của tài khoản, giữ nguyên client_sync_id khi thử lại và chỉ gỡ
+// phiên sau khi máy chủ trả kết quả hợp lệ.
 export function syncPendingOfflineSessions(
   userId: string,
 ): Promise<OfflineSyncResult> {
@@ -569,6 +575,8 @@ async function drainOfflineSessions(
               },
             },
           );
+          // Phản hồi thành công xác nhận toàn bộ yêu cầu, kể cả khi máy chủ báo bỏ qua một số
+          // trang. Lỗi gửi giữ lại mục và mã cũ.
           await deleteOutboxItem(entry.client_sync_id);
           syncedCount += 1;
         } catch {

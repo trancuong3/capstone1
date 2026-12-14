@@ -177,6 +177,8 @@ export function useReadingAutoScroll({
 
       const distance = Math.abs(nextTop - container.scrollTop);
       if (distance < 2) return;
+      // Khi đang đọc thử, tránh tự cuộn ngược về phía
+      // trên chỉ vì kết quả nhận dạng tạm thay đổi.
       if (isPreview && !forceInstant && nextTop < container.scrollTop) return;
 
       const instant = forceInstant || prefersReducedMotion();
@@ -331,6 +333,7 @@ export function useReadingAutoScroll({
           ? relBottom <= viewHeight + 2
           : relBottom <= viewHeight * REATTACH_BOTTOM_RATIO;
         const backInCenterBand = topOk && bottomOk;
+        // Nếu người dùng tự cuộn về vùng có từ đang đọc thì nối lại chế độ bám theo chữ.
         if (backInCenterBand) {
           setDetachedState(false);
         }
@@ -345,6 +348,8 @@ export function useReadingAutoScroll({
           ? relBottom > viewHeight + 2
           : relBottom > viewHeight * DETACH_BOTTOM_RATIO;
         const leftComfortBand = leftTop || leftBottom;
+        // Khi người dùng cuộn ra xa từ đang đọc, tạm ngừng tự cuộn để họ xem lại đoạn khác mà
+        // không bị kéo trở về.
         if (leftComfortBand) {
           setDetachedState(true);
         }

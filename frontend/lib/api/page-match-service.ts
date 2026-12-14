@@ -427,6 +427,8 @@ export function createPageMatchService(): PageMatchService {
     prefetch?: { readonly page: ReadingPageDTO | null },
     expectedCurrentPageId?: string,
   ): Promise<ReadingPageSelection> {
+    // Lưu trang đích trên máy chủ trước khi đổi nội dung. Chỉ dùng trang đã tải trước khi
+    // cả mã trang và phiên bản trùng với tiến độ vừa nhận.
     const progress = await requestApi(
       `/reading/sessions/${encodeURIComponent(sessionId)}/navigate`,
       sessionPageProgressSchema,

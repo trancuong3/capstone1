@@ -31,6 +31,8 @@ export function MobileSessionDetail({
   selectedRangePages,
   pagesCompleted,
 }: MobileSessionDetailProps) {
+  // Hiển thị riêng tình trạng phiên và số trang đã xong để phiên dừng sớm không bị hiểu là
+  // bé đã đọc trọn phạm vi.
   const t = useTranslations("reports");
 
   return (

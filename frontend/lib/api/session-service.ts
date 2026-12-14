@@ -36,6 +36,8 @@ export async function resolveHistoryBook(
     return book.id === session.book_id ? book : null;
   } catch (error) {
     // A broken preview must not hide an authorized session. Preserve access errors.
+    // Lỗi lấy tên hoặc ảnh đại diện của sách có thể bỏ qua. Lỗi xác thực và thiếu quyền phải
+    // chuyển lên màn hình xử lý.
     if (
       isServiceError(error) &&
       (error.status === 0 ||
@@ -186,6 +188,8 @@ export function createSessionService(): SessionService {
             .nullable(),
         }),
       ),
+    // Đối chiếu mã phiên, thứ tự thời gian sự kiện và quan hệ giữa câu hỏi với câu trả lời
+    // trước khi dựng chi tiết lịch sử.
     get: (sessionId) =>
       requestApi(
         `/reading/history/${encodeURIComponent(sessionId)}`,

@@ -67,6 +67,8 @@ async def capabilities(actor: UUID = Depends(get_current_parent_id), service=Dep
 async def start(song_id: UUID, request: ProcessingStart, response: Response,
                 actor: UUID = Depends(get_current_parent_id), service=Depends(get_processing_service)):
     result = await service.start(actor, song_id, request)
+    # Lần tạo mới trả 202. Khi khớp khóa của lần gửi trước, trả 200 kèm tác vụ cũ để giao diện
+    # tiếp tục theo dõi.
     if service.replayed:
         response.status_code = 200
     return result

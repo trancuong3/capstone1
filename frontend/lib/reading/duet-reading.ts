@@ -21,6 +21,8 @@ export function buildDuetTurnsForPage(page: ReadingPageDTO): DuetTurnUI[] {
   }
 
   // 1. Prefer server Studio V2 duet_segments when valid
+  // Ưu tiên lượt đã chia trên máy chủ. Nếu không ghép được ít nhất hai lượt với từ của trang,
+  // chia lại theo bố cục.
   if (Array.isArray(page.duet_segments) && page.duet_segments.length >= 2) {
     const mapped: DuetTurnUI[] = [];
     for (const seg of page.duet_segments) {

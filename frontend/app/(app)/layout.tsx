@@ -12,6 +12,8 @@ export default async function ParentAppLayout({
 }: {
   children: ReactNode;
 }) {
+  // ID đã xác minh được truyền xuống AuthServiceProvider để lần dựng đầu không lấy dữ liệu
+  // của phiên cũ trong lúc trình duyệt khôi phục phiên.
   const identity = await requireAppRole("parent");
 
   return (

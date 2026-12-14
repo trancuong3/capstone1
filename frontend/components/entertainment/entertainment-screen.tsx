@@ -433,6 +433,8 @@ export function EntertainmentScreen({
         shooterFocusWords.join(","),
       )}`
     : "/entertainment/sentence-shooter";
+  // Gộp từ được đề xuất với từ đến hạn ôn và bỏ trùng. Liên kết mở thư viện mang tối đa năm
+  // từ gợi ý, còn bài vè có đường vào và trình tự luyện riêng.
   const karaokeFocusWords = Array.from(
     new Set([
       ...(recommendationByGame.get("KARAOKE")?.target_words ?? []),

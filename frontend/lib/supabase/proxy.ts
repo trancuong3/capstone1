@@ -101,6 +101,8 @@ export async function refreshSupabaseAuth(
       getAll() {
         return request.cookies.getAll();
       },
+      // Khi SDK gia hạn phiên, cập nhật cả yêu cầu đang đi tới layout và phản hồi gửi về trình
+      // duyệt để hai nơi dùng cùng cookie.
       setAll(cookiesToSet, responseHeaders) {
         cookiesToSet.forEach(({ name, value }) => {
           request.cookies.set(name, value);
@@ -144,6 +146,8 @@ export async function refreshSupabaseAuth(
   );
   let resolvedRole: ParentRole | undefined;
   const pathname = request.nextUrl.pathname;
+  // Trang công khai chỉ cần biết có phiên hay không. Trang được bảo vệ và các điểm điều
+  // hướng theo vai trò mới cần truy vấn hồ sơ ở đây.
   const shouldResolveRole =
     getProtectedRouteArea(pathname) !== null ||
     pathname === "/" ||

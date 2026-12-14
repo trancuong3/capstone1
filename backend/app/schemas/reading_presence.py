@@ -23,6 +23,8 @@ class PresenceAlertArm(BaseModel):
     unknown fields are rejected.
     """
 
+    # Thiết bị chỉ gửi mã phiên và mã lần vắng. Máy chủ tự tìm người nhận, từ chối trường dư như
+    # ảnh, âm thanh hay email.
     model_config = ConfigDict(extra="forbid")
     session_id: UUID
     episode_id: UUID = Field(

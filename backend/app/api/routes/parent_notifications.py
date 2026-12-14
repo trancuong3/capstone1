@@ -88,6 +88,8 @@ async def get_history(
     effective_limit = (
         limit if isinstance(limit, int) and not isinstance(limit, bool) else 10
     )
+    # Giới hạn số thư theo tài khoản đã xác thực. Trang cài đặt dùng danh sách này để kiểm tra
+    # kết quả giao thư.
     return await build_service(db).list_history(actor_id, limit=effective_limit)
 
 

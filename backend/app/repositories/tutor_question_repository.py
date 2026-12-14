@@ -43,6 +43,8 @@ class TutorQuestionRepository:
             )
         )
 
+    # Khóa phiên sau khi xác minh chủ hồ sơ để hai lần tạo bộ câu hỏi đồng thời không cùng
+    # ghi một bộ mới.
     async def owned_session_for_update(
         self, session_id: UUID, parent_id: UUID
     ) -> ReadingSession | None:
@@ -170,6 +172,8 @@ class TutorQuestionRepository:
             )
         )
 
+    # Thao tác trả lời và thao tác bỏ qua cùng khóa dòng câu hỏi. Chỉ thao tác đầu tiên có
+    # thể đóng câu hỏi chưa chấm.
     async def question_for_update(
         self, session_id: UUID, question_id: UUID
     ) -> ComprehensionQuestion | None:
@@ -182,6 +186,8 @@ class TutorQuestionRepository:
             .with_for_update(of=ComprehensionQuestion)
         )
 
+    # Sắp theo thời điểm tạo và mã bản ghi để kết quả của các lần gửi lại luôn được xét theo
+    # một thứ tự ổn định.
     async def answers(self, question_ids: list[UUID]) -> list[ComprehensionAnswer]:
         if not question_ids:
             return []

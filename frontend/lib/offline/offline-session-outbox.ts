@@ -244,6 +244,8 @@ function safeCloseOutboxDb(db: IDBDatabase | null): void {
   }
 }
 
+// Mã sự kiện phân biệt từng thao tác của bé. Khóa lưu trên máy còn chứa cả phụ huynh và bé
+// để cách ly dữ liệu giữa các hồ sơ.
 export async function enqueueOfflineSessionEvent(
   input: EnqueueOfflineEventInput,
 ): Promise<StoredOutboxRecord> {
@@ -317,6 +319,8 @@ export async function enqueueOfflineSessionEvent(
       }
     }));
   safeCloseOutboxDb(db);
+  // Khi thao tác yêu cầu lưu bền vững, phải đợi giao dịch IndexedDB hoàn tất. Nếu không ghi
+  // được, màn đọc cần giữ kết quả để thử lại.
   if (!persisted && input.requirePersistence) {
     throw new Error("OUTBOX_STORAGE_UNAVAILABLE");
   }
@@ -344,6 +348,8 @@ export async function listPendingOutboxEvents(
     return [];
   }
 
+  // Gộp các bản ghi trong bộ nhớ và IndexedDB theo cùng khóa rồi sắp theo thời điểm tạo để
+  // gửi đúng thứ tự của phiên.
   const merged = new Map<string, StoredOutboxRecord>();
   for (const [k, rec] of memoryOutbox.entries()) {
     if (
@@ -388,6 +394,8 @@ export async function listPendingOutboxEvents(
     });
   }
 
+  // Gộp bản tạm và bản đã ghi theo cùng khóa, sau đó gửi theo thời điểm xếp hàng để giữ thứ tự
+  // trang, từ và kết thúc.
   return Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt);
 }
 
@@ -548,10 +556,14 @@ export async function drainOfflineSessionOutbox(options: {
   const childId = options.childProfileId.trim();
   const partitionKey = buildOfflinePartitionKey(parentId, childId);
 
+  // Nếu đang gửi một lô cho bé này thì chờ lô đó xong và đọc lại hàng đợi. Có thể vừa phát
+  // sinh sự kiện kết thúc trong lúc gửi.
   const existingInflight = inflightDrains.get(partitionKey);
   if (existingInflight) {
     // The reconnect drain may have taken its snapshot before the final page or
     // finish was committed. Recheck this partition only after that batch settles.
+    // Phiên có thể vừa thêm trang cuối khi lần gửi trước đang chạy. Đợi lần trước xong rồi đọc
+    // lại hàng của đúng bé.
     const response = await existingInflight;
     return (await drainOfflineSessionOutbox(options)) ?? response;
   }
@@ -579,6 +591,8 @@ export async function drainOfflineSessionOutbox(options: {
     emitOutboxChange();
 
     const transport = options.transport ?? defaultOutboxTransport;
+    // Mặc định gửi 50 sự kiện một lượt và không vượt giới hạn 200 của máy chủ. Khóa của lô
+    // dựa trên bé và các mã sự kiện ở hai đầu.
     const chunkSize = Math.max(1, Math.min(200, options.batchSize ?? 50));
     let lastResponse: OfflineSyncOutboxApiResponse | null = null;
 
@@ -600,6 +614,8 @@ export async function drainOfflineSessionOutbox(options: {
         );
         lastResponse = response;
 
+        // Chỉ xóa sự kiện được xác nhận đã áp dụng hoặc đã có từ trước, đồng thời phải khớp
+        // mã bé, sự kiện và phiên trên thiết bị.
         if (response.child_id !== childId) {
           throw new Error("OUTBOX_SYNC_UNCONFIRMED");
         }
@@ -616,6 +632,10 @@ export async function drainOfflineSessionOutbox(options: {
           )
           .map((rec) => rec.storageKey);
         // Even a partial acknowledgement can include a completed reading session.
+        // Một phần lô thành công cũng có thể làm thay đổi lịch
+        // sử. Làm mới bộ nhớ đệm và giữ các mục chưa xác nhận để
+        // gửi lại. Một phần lô có thể đã lưu thành công. Làm mới
+        // lịch sử ngay cả khi còn sự kiện chưa được xác nhận.
         if (keysToDelete.length) {
           invalidateReadingDataCache();
           invalidateSessionHistoryCache(parentId, childId);
@@ -654,6 +674,8 @@ export async function drainOfflineSessionOutbox(options: {
   return drainPromise;
 }
 
+// Khi có mạng, lấy lại hồ sơ hiện tại trước khi gửi. Hàm trả về dùng để gỡ đăng ký khi màn
+// đọc đổi hồ sơ hoặc đóng.
 export function installOfflineOutboxReconnectAutoDrain(
   getScope: () => {
     readonly parentAccountId: string | null | undefined;
@@ -688,6 +710,8 @@ export function installOfflineOutboxReconnectAutoDrain(
   };
 }
 
+// Giới hạn thao tác dọn hàng đợi theo chủ tài khoản và bé nếu được chỉ định. Thiếu mã phụ
+// huynh nghĩa là dọn mọi tài khoản.
 export async function purgeOfflineOutboxForAccount(
   parentAccountId?: string | null,
   childProfileId?: string | null,

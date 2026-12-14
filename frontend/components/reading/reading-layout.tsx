@@ -112,6 +112,8 @@ interface ReadingLayoutProps {
   feedbackBanner?: ReactNode;
 }
 
+// Thanh tiến độ phản ánh các từ trên trang đang mở. Màn đọc quản lý việc xác nhận trang và
+// lưu kết quả của cả phiên.
 export function ReadingLayout({
   selfCorrectedWordIds,
   unresolvedWordIds,

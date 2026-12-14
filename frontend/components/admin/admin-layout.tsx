@@ -164,6 +164,8 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   }, [clearTasks, router]);
 
   useEffect(() => {
+    // Đăng xuất trực tiếp và thông báo đổi tài khoản từ tab khác đều gọi endSession để dọn
+    // cùng một tập dữ liệu và trở về trang đăng nhập quản trị.
     const unsubscribe = auth.onSignedOut?.(endSession);
     function onStorage(event: StorageEvent) {
       if (event.key === ACTOR_SWITCH_BROADCAST_KEY && event.newValue)

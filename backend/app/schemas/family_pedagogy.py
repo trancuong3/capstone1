@@ -89,6 +89,8 @@ class PassportStampRead(BaseModel):
     progress_target: int = Field(ge=1)
 
 
+# Tách số buổi, số đầu sách và chuỗi ngày đọc. Mỗi con dấu có tiến độ và ngưỡng riêng để
+# giao diện cho bé xem hành trình của mình.
 class ReadingPassportRead(BaseModel):
     child_id: UUID
     child_alias: str

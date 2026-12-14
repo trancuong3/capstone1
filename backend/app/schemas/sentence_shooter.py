@@ -15,6 +15,8 @@ def resolve_shot_request_uuid(
     client_shot_id: str | UUID | None,
 ) -> UUID:
     """Resolve a deterministic UUID deduplication key from client_shot_id or request_id."""
+    # Ưu tiên mã thao tác của thiết bị. Nếu mã là chuỗi thông thường, tạo cùng một UUID cho các
+    # lần thử lại để tránh cộng điểm hai lần.
     if client_shot_id is not None:
         raw = str(client_shot_id).strip()
         if raw:

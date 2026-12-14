@@ -240,6 +240,8 @@ export function resolveMusicalProfile(
 ): MusicalProfileData {
   const derived = deriveBeatGridFromLyrics(lyrics);
   if (!remote) {
+    // Thiếu hồ sơ nhạc vẫn có thể luyện nhịp từ mốc lời. Để trống đường cao độ để phần chấm
+    // biết chưa có nốt tham chiếu.
     return {
       bpm: derived.bpm,
       audioType: "UNKNOWN",
@@ -297,6 +299,8 @@ export class RhythmTapTracker {
     const rounded = Math.round(currentMs);
     this.taps.push(rounded);
 
+    // Tìm nhịp gần nhất để phản hồi ngay cho bé. Dấu của độ lệch cho biết gõ sớm hay muộn, còn
+    // điểm cả lượt được tính khi kết thúc.
     let nearest: number | null = null;
     let bestSigned = Infinity;
     for (let i = 0; i < this.beats.length; i++) {

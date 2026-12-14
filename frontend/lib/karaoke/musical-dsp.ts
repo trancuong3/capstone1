@@ -1562,6 +1562,8 @@ export function createBrowserMusicalMonitor(
         return;
       }
       const mediaMs = options.getCurrentMs();
+      // Khi nhạc đang tải hoặc tạm dừng, đồng hồ phát không tiến. Bỏ mẫu lặp ở cùng thời
+      // điểm để thời gian chờ không làm lệch điểm.
       if (!Number.isFinite(mediaMs) || mediaMs === lastMediaMs) return;
       lastMediaMs = mediaMs;
       analyzer.processFrame(samples, mediaMs);

@@ -302,6 +302,8 @@ function Catalog({
     return () => controller.abort();
   }, [childId, service, query.search, query.offset]);
 
+  // Chỉ tự mở bài đầu tiên ở trang đầu của thư viện chưa lọc. Tìm kiếm hoặc chuyển trang
+  // phải để bé tự chọn. Chế độ mở nhanh dùng giọng mẫu và chưa chấm điểm.
   const autoLaunchSong =
     autoPlay &&
     query.search === "" &&

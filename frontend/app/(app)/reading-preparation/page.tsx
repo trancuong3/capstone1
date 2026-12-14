@@ -30,6 +30,8 @@ function firstValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
+// Chuyển lựa chọn sách và hai đầu phạm vi trang sang bước chuẩn bị. Phiên chỉ được tạo sau
+// khi đã kiểm tra lại hồ sơ bé.
 export default async function ReadingPreparationPage({
   searchParams,
 }: ReadingPreparationPageProps) {

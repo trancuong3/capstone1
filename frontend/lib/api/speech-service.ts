@@ -839,6 +839,8 @@ export function createSpeechService(): SpeechService {
           try {
             response = await sendPhonicsTts(sentLockUpdate);
           } catch (error) {
+            // Nếu máy chủ còn giữ giọng cũ, chỉ gửi lại yêu cầu đổi giọng khi xung đột 409 khớp
+            // lựa chọn hiện tại và chưa đồng bộ lần này.
             if (
               shouldResyncServerVoiceLockOn409({
                 error,
@@ -873,6 +875,8 @@ export function createSpeechService(): SpeechService {
           }
           signal.throwIfAborted();
           const parsed = phonicsSpeechSchema.safeParse(payload);
+          // Thiếu mốc của bất kỳ bước nào thì dừng dùng bản âm thanh này, tránh đọc một bước
+          // nhưng tô màu bước khác.
           if (
             !parsed.success ||
             parsed.data.step_timings.length !== steps.length
@@ -979,6 +983,8 @@ export function createSpeechService(): SpeechService {
       if (!normalized) return null;
       const contextPhrase =
         options.contextPhrase?.normalize("NFC").trim() || null;
+      // Cùng một từ có thể nằm trong nhiều cụm. Tách khóa theo từ và ngữ cảnh đã chuẩn hóa để
+      // không phát nhầm ví dụ.
       const cacheKey = `${normalized.toLowerCase()}::${(contextPhrase ?? "").toLowerCase()}`;
       if (aiPhonicsCache.has(cacheKey)) {
         return aiPhonicsCache.get(cacheKey) ?? null;
@@ -1063,6 +1069,8 @@ export function createSpeechService(): SpeechService {
       if (allowGoogleStt) {
         form.append("allow_google_stt", "true");
       }
+      // Kèm mã phiên, trang và lượt nếu có. Máy chủ dùng các mã này để nhận ra cùng bản thu
+      // được gửi lại sau lỗi mạng.
       if (sessionId) {
         form.append("session_id", sessionId);
       }

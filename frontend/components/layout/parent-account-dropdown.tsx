@@ -79,6 +79,8 @@ const GUIDE_STEPS = [
 
 type DropdownView = "main" | "language";
 
+// Menu chuyển yêu cầu đăng xuất về AppShell. Tại đó ứng dụng kiểm tra khóa chế độ trẻ em
+// trước khi xóa dữ liệu cục bộ và kết thúc phiên.
 export function ParentAccountDropdown({
   pathname,
   displayName,

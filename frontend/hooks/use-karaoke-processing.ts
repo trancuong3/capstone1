@@ -17,6 +17,8 @@ export function useKaraokeProcessing(
     session.getSnapshot,
     session.getSnapshot,
   );
+  // Đăng ký theo dõi khi màn hình hiện ra và ngừng theo dõi khi rời đi. Muốn hủy công việc trên
+  // máy chủ phải gọi cancel riêng.
   useEffect(() => {
     session.activate();
     return session.suspend;

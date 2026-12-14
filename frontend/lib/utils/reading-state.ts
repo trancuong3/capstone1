@@ -35,6 +35,8 @@ export function parseReconnectDemoMode(
   return firstValue(value) === "timeout" ? "timeout" : "recover";
 }
 
+// Trong các bước gián đoạn hoặc đang chốt phiên, tạm ngừng nhận bằng chứng đọc để tránh gán lời
+// nói sang sai bước.
 export function isEvidenceSuspended(state: ReadingUiState): boolean {
   return [
     "paused",

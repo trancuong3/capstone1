@@ -75,6 +75,8 @@ class _InMemoryAdaptiveRepo:
         return list(self.word_attempts.get(child_id, []))[:limit]
 
     async def list_game_sessions(self, child_id: UUID, *, window_days: int = 30, limit: int = 50):
+        # Giữ thứ tự bốn nguồn như AdaptiveLearningRepository để toa luyện đọc
+        # nhận đúng lịch sử hát của bé khi chọn giữa karaoke và đọc đoạn văn.
         return [
             list(sessions.get(child_id, []))[:limit]
             for sessions in (

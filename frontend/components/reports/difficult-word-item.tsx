@@ -53,6 +53,8 @@ export function DifficultWordItem({
   const [isPracticing, setIsPracticing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
+  // Giữ riêng số lần đọc sai trong sách và chuỗi đúng khi luyện. Báo cáo cũ chưa có lịch sử
+  // luyện sẽ bắt đầu ở trạng thái chưa luyện.
   const practiceStatus: DifficultWordPracticeStatus =
     word.practice_status ?? "NOT_PRACTICED";
   const badge = STATUS_BADGE_MAP[practiceStatus];
@@ -73,6 +75,8 @@ export function DifficultWordItem({
     });
   })();
 
+  // Nếu màn cha quản lý cả lượt luyện, giao từ được chọn cho màn đó. Luồng đơn lẻ chỉ khởi
+  // tạo một lần luyện từ.
   async function practice(): Promise<void> {
     if (onPractice) {
       onPractice(word);

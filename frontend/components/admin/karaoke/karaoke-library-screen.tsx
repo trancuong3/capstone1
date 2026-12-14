@@ -125,6 +125,8 @@ export function KaraokeLibraryScreen() {
     setError("");
     setQuery({ search: "", status, offset: 0 });
   }
+  // Hộp xác nhận giữ cả phiên bản của dòng được chọn. Gửi phiên bản đó cùng lệnh ẩn hoặc
+  // hiện, rồi tải lại danh sách sau khi máy chủ chấp nhận.
   async function confirmVisibility() {
     const item = pendingVisibilityItem;
     if (!item || mutation.current) return;

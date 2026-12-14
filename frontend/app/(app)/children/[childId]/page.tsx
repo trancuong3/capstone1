@@ -33,6 +33,8 @@ export default async function ChildDetailsPage({
 }: ChildDetailsPageProps) {
   const [{ childId }, query] = await Promise.all([params, searchParams]);
 
+  // Các cờ này chỉ dùng để báo đã tạo hồ sơ hoặc chưa lưu được ảnh. Màn hình vẫn tải lại dữ
+  // liệu của bé theo mã trên đường dẫn.
   const created = Array.isArray(query.created)
     ? query.created[0]
     : query.created;

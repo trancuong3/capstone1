@@ -40,6 +40,8 @@ export function triggerPrintA4Report(): void {
   }
 }
 
+// Vẽ giấy chứng nhận từ số liệu màn báo cáo đã kiểm tra. Thao tác tải ảnh diễn ra trên
+// thiết bị và không tạo thêm phiên đọc.
 export async function downloadMilestoneCertificatePng(
   input: MilestoneCertificateInput,
 ): Promise<boolean> {

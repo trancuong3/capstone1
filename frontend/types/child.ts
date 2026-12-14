@@ -12,6 +12,7 @@ export interface ChildProfileDTO {
   readonly avatar_url?: string | null;
 }
 
+// Khi tạo bé, ứng dụng gửi biệt danh và lớp. Máy chủ xác định phụ huynh từ thông tin đăng nhập.
 export interface ChildProfileCreateDTO {
   alias: string;
   grade: number;

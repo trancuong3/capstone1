@@ -128,6 +128,8 @@ def send_presence_email(
         locale=locale,
     )
     sink_dir = READING_PRESENCE_MAIL_SINK_DIR or settings.PARENT_EMAIL_MAIL_SINK_DIR
+    # Khi cấu hình thư mục thử nghiệm, ghi thư tại chỗ để
+    # kiểm tra cảnh báo mà không liên hệ phụ huynh thật.
     if sink_dir:
         _write_to_sink(message, sink_dir)
         return

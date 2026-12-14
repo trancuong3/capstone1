@@ -98,6 +98,7 @@ export function CreateMicroStoryModal({
     useState<MicroStoryGenerateResponseDTO | null>(null);
 
   const reqSeqRef = useRef(0);
+  const generationRef = useRef<AbortController | null>(null);
 
   const availableChildren = useMemo(() => {
     if (childrenProfiles && childrenProfiles.length > 0) {
@@ -122,6 +123,24 @@ export function CreateMicroStoryModal({
       null
     );
   }, [availableChildren, explicitChild, selectedChildId]);
+
+  const activeChildId = isOpen ? (activeChild?.id ?? null) : null;
+  const [draftChildId, setDraftChildId] = useState(activeChildId);
+  // Xóa dữ liệu của bé trước ngay khi đổi hồ sơ, kể cả lúc đang chờ gợi ý mới.
+  // Giữ hộp thoại và ô chọn bé tại chỗ để phụ huynh không bị mất vị trí bàn phím.
+  if (draftChildId !== activeChildId) {
+    setDraftChildId(activeChildId);
+    setPreview(null);
+    setPreviewError(null);
+    setLoadingPreview(Boolean(activeChildId));
+    setCandidates([]);
+    setSelectedKeys([]);
+    setCustomWordInput("");
+    setThemeHint("");
+    setCreatedStory(null);
+    setGenerateError(null);
+    setGenerating(false);
+  }
 
   const genProgress = useAiProgress({
     active: generating,
@@ -177,17 +196,30 @@ export function CreateMicroStoryModal({
   }, [childApi, childrenProfiles, explicitChild, isOpen, t]);
 
   useEffect(() => {
-    if (!isOpen || !activeChild?.id) {
-      return;
-    }
-    hydrateTeacherVoiceFromChildProfile(activeChild);
-    const targetChildId = activeChild.id;
+    // Cài đặt giọng có thể thay đổi mà mã bé vẫn giữ nguyên. Không tải lại danh sách
+    // và làm mất các từ phụ huynh đã chọn chỉ vì hồ sơ vừa được cập nhật.
+    if (isOpen && activeChild) hydrateTeacherVoiceFromChildProfile(activeChild);
+  }, [activeChild, isOpen]);
+
+  useEffect(() => {
+    return () => {
+      generationRef.current?.abort();
+      generationRef.current = null;
+    };
+  }, [activeChildId]);
+
+  useEffect(() => {
+    if (!activeChildId) return;
+    // Danh sách từ để tạo truyện phụ thuộc lịch sử của bé. Bỏ qua phản hồi cũ nếu phụ huynh
+    // đã đổi sang hồ sơ khác.
+    const targetChildId = activeChildId;
     const seq = ++reqSeqRef.current;
     const controller = new AbortController();
 
     void Promise.resolve()
       .then(() => {
-        if (seq !== reqSeqRef.current) return undefined;
+        if (controller.signal.aborted || seq !== reqSeqRef.current)
+          return undefined;
         setLoadingPreview(true);
         setPreviewError(null);
         setGenerateError(null);
@@ -195,13 +227,24 @@ export function CreateMicroStoryModal({
         return service.previewWords(targetChildId, controller.signal);
       })
       .then((res) => {
-        if (seq !== reqSeqRef.current || !res) return;
+        if (controller.signal.aborted || seq !== reqSeqRef.current || !res)
+          return;
+        if (
+          res.child_id !== targetChildId ||
+          res.quota.child_id !== targetChildId
+        ) {
+          setPreview(null);
+          setPreviewError(t("errorGeneric"));
+          return;
+        }
         setPreview(res);
         const pool =
           res.candidate_pool.length > 0
             ? res.candidate_pool
             : res.recommended_words;
         setCandidates(pool);
+        // Ưu tiên từ được đề xuất từ kết quả luyện. Khi danh sách đó trống, chọn từ trong
+        // nhóm ứng viên đã tải cho bé.
         const defaults = res.recommended_words
           .map((w) => w.normalized_word)
           .slice(0, MAX_WORDS);
@@ -219,7 +262,7 @@ export function CreateMicroStoryModal({
         );
       })
       .finally(() => {
-        if (seq === reqSeqRef.current) {
+        if (!controller.signal.aborted && seq === reqSeqRef.current) {
           setLoadingPreview(false);
         }
       });
@@ -227,7 +270,7 @@ export function CreateMicroStoryModal({
     return () => {
       controller.abort();
     };
-  }, [activeChild?.id, isOpen, reloadSeq, service, t]);
+  }, [activeChildId, reloadSeq, service, t]);
 
   const handleClose = useCallback(() => {
     if (generating) return;
@@ -298,7 +341,8 @@ export function CreateMicroStoryModal({
   }, [candidates, selectedKeys]);
 
   const canSubmit =
-    Boolean(activeChild?.id) &&
+    Boolean(activeChildId) &&
+    preview?.child_id === activeChildId &&
     !loadingPreview &&
     !generating &&
     !isQuotaExceeded &&
@@ -306,18 +350,35 @@ export function CreateMicroStoryModal({
     selectedWordTexts.length <= MAX_WORDS;
 
   async function handleGenerate() {
-    if (!activeChild?.id || !canSubmit) return;
+    if (!activeChild?.id || !canSubmit || generationRef.current) return;
+    const controller = new AbortController();
+    generationRef.current = controller;
     setGenerating(true);
     setGenerateError(null);
     try {
-      const result = await service.generateStory(activeChild.id, {
-        selected_words: selectedWordTexts,
-        theme_hint: themeHint.trim() || null,
-      });
+      const result = await service.generateStory(
+        activeChild.id,
+        {
+          selected_words: selectedWordTexts,
+          theme_hint: themeHint.trim() || null,
+        },
+        controller.signal,
+      );
+      // Yêu cầu cũ có thể vẫn hoàn tất trên máy chủ. Chỉ báo tạo thành công khi
+      // cả truyện và hạn mức trả về thuộc đúng hồ sơ đang mở.
+      if (controller.signal.aborted) return;
+      if (
+        result.child_id !== activeChild.id ||
+        result.quota.child_id !== activeChild.id
+      ) {
+        setGenerateError(t("errorGeneric"));
+        return;
+      }
       setCreatedStory(result);
       setPreview((prev) => (prev ? { ...prev, quota: result.quota } : prev));
       onStoryCreated?.(result);
     } catch (err: unknown) {
+      if (controller.signal.aborted) return;
       if (isServiceError(err)) {
         if (err.status === 429) {
           setPreview((prev) =>
@@ -356,7 +417,10 @@ export function CreateMicroStoryModal({
         setGenerateError(t("errorGeneric"));
       }
     } finally {
-      setGenerating(false);
+      if (generationRef.current === controller) {
+        generationRef.current = null;
+        setGenerating(false);
+      }
     }
   }
 
@@ -438,7 +502,9 @@ export function CreateMicroStoryModal({
           </div>
         ) : null}
 
-        {loadingChildren || loadingPreview ? (
+        {loadingChildren ||
+        loadingPreview ||
+        (activeChildId && !preview && !previewError) ? (
           <div
             aria-busy="true"
             className="flex flex-col items-center justify-center gap-3 rounded-card border border-border bg-canvas/60 py-8 text-center"

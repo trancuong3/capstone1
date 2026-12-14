@@ -20,6 +20,7 @@ def tokenize(value: str) -> list[str]:
     return normalized.split(" ") if normalized else []
 
 
+# Tìm cả chuỗi từ liên tiếp để xác định vị trí dẫn chứng. Khớp rời rạc từng từ chưa đủ.
 def find_subsequence(haystack: list[str], needle: list[str]) -> int | None:
     """Return the first index where needle occurs contiguously in haystack."""
 

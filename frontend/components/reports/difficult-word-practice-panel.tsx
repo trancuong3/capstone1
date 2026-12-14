@@ -466,40 +466,63 @@ export function DifficultWordPracticePanel({
   });
 
   const primarySource = word.sources?.[0];
-  // Fail-closed privacy isolation (Invariant #48 / TTS-03): any book-bound difficult word
-  // that is explicitly PARENT_PRIVATE or not explicitly PUBLIC_CATALOG never touches
-  // shared CATALOG or Browser IndexedDB caches.
+  // API trả CATALOG, một số bản lưu cũ dùng PUBLIC_CATALOG. Thiếu phạm vi
+  // thì không gửi câu trích đi tra nghĩa hoặc ghi âm thanh vào bộ nhớ chung.
+  const isPublicBookSource =
+    !primarySource?.is_private_book &&
+    (primarySource?.visibility_scope === "CATALOG" ||
+      primarySource?.visibility_scope === "PUBLIC_CATALOG");
   const isPrivateBookSource =
     primarySource?.visibility_scope === "PARENT_PRIVATE" ||
     Boolean(primarySource?.is_private_book) ||
-    Boolean(
-      primarySource?.book_id &&
-      primarySource?.visibility_scope !== "PUBLIC_CATALOG",
-    );
+    Boolean(primarySource?.book_id && !isPublicBookSource);
   const rawContextPhrase =
     explicitContextPhrase ?? primarySource?.context_phrase ?? null;
   const contextPhrase = shortWordContext(word.display_text, rawContextPhrase);
+  // Từ điển nhận câu dài hơn API đánh vần. Nếu vượt giới hạn, chỉ lấy
+  // cụm còn đủ từ đích. Cả hai API đều bỏ câu trích của sách chưa rõ quyền.
+  const excerpt = rawContextPhrase?.normalize("NFC").trim() || null;
+  function publicContext(maxLength: number): string | null {
+    if (!isPublicBookSource || !excerpt) return null;
+    if (excerpt.length <= maxLength) return excerpt;
+    return contextPhrase && contextPhrase.length <= maxLength
+      ? contextPhrase
+      : null;
+  }
+  const glossaryContext = publicContext(300);
+  const aiPhonicsContext = publicContext(160);
   const staticPhonicsLesson = useMemo(() => {
-    if (rawContextPhrase && rawContextPhrase.trim()) {
-      const targetNorm = normalizeVietnameseWord(word.display_text);
-      const ctxTokens = tokenizeVietnameseText(rawContextPhrase);
-      const focusIdx = ctxTokens.findIndex((t) => t === targetNorm);
-      if (focusIdx >= 0 && ctxTokens.length > 1) {
-        const withCtx = buildPhonicsLesson(rawContextPhrase, {
-          focusSyllableIndex: focusIdx,
-        });
-        if (withCtx.supported) {
-          return withCtx;
-        }
-      }
+    // Khi bé đọc lại, lời nhắc chỉ dài tối đa ba tiếng. Riêng bước ghép
+    // cuối bài nên đọc trọn câu ngắn, ví dụ “Hai mươi mốt bông hoa”.
+    // Máy chủ lấy tối đa ba tiếng mỗi bên và cắt ở 120 ký tự. Dấu lửng,
+    // nhiều câu hoặc chữ hoa sau chữ thường có thể báo hiệu OCR ghép câu.
+    const completePhrase =
+      excerpt &&
+      excerpt.length < 120 &&
+      /^[^.!?…;\r\n]+[.!?]?$/u.test(excerpt) &&
+      !/\p{Ll}\s+\p{Lu}/u.test(excerpt)
+        ? excerpt
+        : null;
+    const target = normalizeVietnameseWord(word.display_text);
+    for (const phrase of [completePhrase, contextPhrase]) {
+      if (!phrase) continue;
+      const tokens = tokenizeVietnameseText(phrase);
+      const focusSyllableIndex = tokens.indexOf(target);
+      if (focusSyllableIndex < 0 || tokens.length < 2 || tokens.length > 7)
+        continue;
+      const lesson = buildPhonicsLesson(phrase, { focusSyllableIndex });
+      if (lesson.supported && lesson.focusSyllable === target) return lesson;
     }
+    // Từ nhiều tiếng có bài đánh vần riêng nên giữ nguyên cả từ.
     return buildPhonicsLesson(word.display_text);
-  }, [rawContextPhrase, word.display_text]);
+  }, [contextPhrase, excerpt, word.display_text]);
 
-  const aiPhonicsLookupKey = `${word.display_text}::${rawContextPhrase ?? ""}`;
+  // Khóa theo đúng ngữ cảnh gửi đi để không dùng lại bài của thẻ khác.
+  const aiPhonicsLookupKey = `${word.display_text}::${aiPhonicsContext ?? ""}`;
   const shouldFetchAiPhonics =
     !staticPhonicsLesson.supported &&
     staticPhonicsLesson.canPlayWholeWord &&
+    word.display_text.normalize("NFC").trim().length <= 80 &&
     !requiresDeviceTeacherVoice() &&
     typeof speechService.analyzePhonics === "function";
 
@@ -508,7 +531,7 @@ export function DifficultWordPracticePanel({
     let active = true;
     const controller = new AbortController();
     void speechService.analyzePhonics!(word.display_text, {
-      contextPhrase: rawContextPhrase,
+      contextPhrase: aiPhonicsContext,
       signal: controller.signal,
     })
       .then((resolved) => {
@@ -534,8 +557,8 @@ export function DifficultWordPracticePanel({
       controller.abort();
     };
   }, [
+    aiPhonicsContext,
     aiPhonicsLookupKey,
-    rawContextPhrase,
     shouldFetchAiPhonics,
     speechService,
     word.display_text,
@@ -622,6 +645,8 @@ export function DifficultWordPracticePanel({
       word.practice_status ?? "NOT_PRACTICED";
   }, [word.normalized_word, word.practice_status]);
 
+  // Tải mười lượt gần nhất theo cả hồ sơ và từ. Bỏ
+  // phản hồi cũ nếu bé đã chuyển thẻ trong lúc chờ.
   useEffect(() => {
     let active = true;
     difficultWordService
@@ -1028,6 +1053,8 @@ export function DifficultWordPracticePanel({
       if (reason === "incorrect") incorrectCountRef.current += 1;
       if (reason === "incorrect" || (reason === "unclear" && heardSpeech))
         heardFailuresRef.current += 1;
+      // Sau một lần đã nghe thấy bé nhưng chưa đạt, ưu tiên thử trong cụm ngắn nếu có. Im lặng
+      // có bộ đếm trợ giúp riêng.
       const switchToPhrase =
         contextPhrase &&
         !phraseTurnRef.current &&
@@ -1166,6 +1193,8 @@ export function DifficultWordPracticePanel({
 
       try {
         const policy = getVoicePolicyPreferences();
+        // Giữ cùng mã yêu cầu khi chấm trực tiếp hoặc đi qua hai bước bắt đầu và đánh giá.
+        // Mã này giúp máy chủ nhận ra lượt được gửi lại.
         const evaluated = await withRequestDeadline(
           async (signal) => {
             if (difficultWordService.evaluatePracticeWord) {
@@ -1237,6 +1266,8 @@ export function DifficultWordPracticePanel({
         setEvaluationDurationMs(
           Math.round(performance.now() - evaluationStart),
         );
+        // Khi nhận kết quả chấm, chuyển tiến độ của từ về danh sách cha để số từ hoàn thành
+        // và thứ tự luyện được cập nhật.
         setLatestResult(evaluated);
         onAttemptCompleted?.(evaluated);
         const prevPracticeStatus = lastKnownPracticeStatusRef.current;
@@ -1244,6 +1275,8 @@ export function DifficultWordPracticePanel({
         if (nextPracticeStatus) {
           lastKnownPracticeStatusRef.current = nextPracticeStatus;
         }
+        // Yêu cầu làm mới tiến độ đầy đủ khi từ vừa chuyển sang hoàn thành. Các lượt còn lại
+        // vẫn cập nhật lịch sử tại chỗ.
         if (
           nextPracticeStatus === "COMPLETED" &&
           prevPracticeStatus !== "COMPLETED"
@@ -1253,6 +1286,8 @@ export function DifficultWordPracticePanel({
             .catch(() => undefined);
         }
         const nowIso = new Date().toISOString();
+        // Đưa lượt vừa lưu lên đầu và loại bản trùng mã trước khi cắt còn mười lượt. Gửi
+        // lại cùng kết quả sẽ không tạo thêm dòng.
         setHistoryItems((prev) => {
           const attemptId = evaluated.attempt_id ?? payload.requestId;
           const deduped = prev.filter((item) => item.attempt_id !== attemptId);
@@ -1291,6 +1326,8 @@ export function DifficultWordPracticePanel({
             phonicsLesson.supported &&
             spokenForCheck
           ) {
+            // Phân biệt đọc trọn từ với việc bé chỉ nhắc lại một bước đánh vần, để lời
+            // hướng dẫn tiếp theo đúng với phần còn thiếu.
             const postCheck = evaluatePostPhonicsAttempt(
               spokenForCheck,
               phonicsLesson,
@@ -1414,6 +1451,8 @@ export function DifficultWordPracticePanel({
               spokenTokens,
               tokenizeVietnameseText(word.display_text),
             );
+          // Nếu đã luyện trong cụm mà vẫn chưa đạt, dừng vòng lặp. Còn từ khác trong hàng đợi
+          // thì mời bé chuyển sang từ đó.
           if (
             phraseTurnRef.current &&
             !askedForHelp &&
@@ -2438,10 +2477,18 @@ export function DifficultWordPracticePanel({
   }
 
   function handleStopPhonicsOrSample(): void {
+    // Mở phần giải nghĩa khi đang nghe phải ngắt mic trước khi đọc ví dụ.
+    // Nếu kết quả đã gửi đi, vẫn để lượt chấm và lưu hoàn tất cho đúng bé.
+    if (flowState === "EVALUATING" || flowState === "SAVING") {
+      speechPlayer.stop();
+      return;
+    }
     flowGenerationRef.current += 1;
-    clearTimers();
-    speechPlayer.stop();
+    micPreparedRef.current = false;
+    cleanupRef.current();
     setIsPlayingPhonics(false);
+    setActivePhonicsStep(null);
+    setActivePhonicsUnit(null);
     setFlowState("IDLE");
   }
 
@@ -2629,6 +2676,7 @@ export function DifficultWordPracticePanel({
         {phraseTurn && contextPhrase && flowState !== "SUCCESS" ? (
           <p
             className="viread-learning-content rounded-control bg-white px-4 py-2 text-xl font-bold text-ink"
+            data-testid="practice-phrase-prompt"
             dir="ltr"
             lang="vi"
           >
@@ -2759,7 +2807,13 @@ export function DifficultWordPracticePanel({
         <PhonicsLessonCard
           activeStepIndex={activePhonicsStep}
           activeUnitIndex={activePhonicsUnit}
+          bookId={primarySource?.book_id}
+          childAlias={child.alias}
+          childGrade={child.grade}
+          childId={child.id}
+          contextSentence={glossaryContext}
           glossarySpeechPlayer={speechPlayer}
+          glossaryWord={word.display_text}
           isAnalyzingAi={isAnalyzingPhonicsAi}
           isListeningRetry={flowState === "LISTENING"}
           isPlayingPhonics={isPlayingPhonics}
@@ -2770,6 +2824,7 @@ export function DifficultWordPracticePanel({
           onPlayWord={() => void handlePlaySample()}
           onStartRetry={() => void startHandsFreePractice()}
           onStopAudio={handleStopPhonicsOrSample}
+          pageId={primarySource?.page_id}
         />
       </div>
 

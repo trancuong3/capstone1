@@ -98,6 +98,10 @@ function SessionDetailContent({
         if (!active) return;
         // Only the dashboard selection is authoritative. A childId in a
         // direct link is just return navigation context.
+        // Đối chiếu hồ sơ đã chọn ở bảng điều khiển với chủ phiên. Tham số childId trên
+        // liên kết không thể thay đổi chủ phiên.
+        // Khi đã chọn bé ở trang chính, một liên kết cũ của bé khác không được mở nhầm dữ liệu.
+        // Mã trên URL chỉ giúp quay lại danh sách.
         if (selectedChildId && detail.child_id !== selectedChildId) {
           setState({ status: "not-found" });
           return;
@@ -258,6 +262,8 @@ function SessionDetailContent({
     detail.selected_range_pages != null &&
     (detail.pages_completed == null ||
       detail.pages_completed < detail.selected_range_pages);
+  // Giữ số trang khi quay lại đúng danh sách của bé
+  // vừa xem. Đổi bé thì bắt đầu lại từ trang đầu.
   const returnPage =
     requestedChildId === detail.child_id &&
     Number.isSafeInteger(page) &&
@@ -265,6 +271,8 @@ function SessionDetailContent({
     page <= 100000
       ? page
       : null;
+  // Dùng mã bé trong phiên đã xác minh cùng số trang trước đó để trả phụ huynh về đúng vị
+  // trí trong danh sách.
   const returnHref = `/sessions?childId=${encodeURIComponent(detail.child_id)}${returnPage === null ? "" : `&page=${returnPage}`}`;
   const availability = detail.availability;
   const stateLabel = t(`sessions.states.${detail.state}`);
@@ -361,6 +369,8 @@ function SessionDetailContent({
     },
   ];
 
+  // Dùng trạng thái của riêng phần đọc hiểu để các câu trả lời còn đọc được vẫn hiển thị
+  // khi phần khác bị thiếu.
   const renderComprehensionSection = (embedded: boolean) => (
     <section
       aria-labelledby="session-comprehension-heading"

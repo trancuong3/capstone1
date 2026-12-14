@@ -74,6 +74,8 @@ export function useMagicPlayback(
       current.current = id;
       echoGuardRef.current.playbackStarted(id, text, Date.now());
       try {
+        // Bài đánh vần có từng bước riêng để tô sáng theo
+        // tiếng đọc. Tạm dừng nhịp nền trong lúc phát mẫu.
         if (lesson?.supported) {
           stopBeat?.();
           setActivePhonicsStep(0);
@@ -111,6 +113,8 @@ export function useMagicPlayback(
   );
 
   const prepareMicrophone = useCallback(() => {
+    // Dừng mẫu rồi chỉ chờ phần thời gian còn thiếu trước khi thu, tránh thu nhầm giọng mẫu
+    // thành giọng bé.
     stopPlayback();
     const elapsed = Math.max(0, Date.now() - endedAt.current);
     return Math.max(0, MAGIC_SAMPLE_COOLDOWN_MS - elapsed);

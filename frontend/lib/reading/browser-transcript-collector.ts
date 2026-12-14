@@ -104,6 +104,8 @@ export class BrowserTranscriptCollector {
 
     for (let index = start; index < event.results.length; index += 1) {
       const result = event.results[index];
+      // Mỗi chỉ số kết quả cuối chỉ được nhận một lần trong cùng chu kỳ. Bỏ bản tạm và các đoạn
+      // trình duyệt gửi lại.
       if (!result?.isFinal || this.currentCycle.has(index)) continue;
       const text = result[0]?.transcript?.normalize("NFC").trim();
       if (text) {
@@ -127,6 +129,8 @@ export class BrowserTranscriptCollector {
   }
 
   completeRecognitionCycle(): void {
+    // Chốt chữ theo thứ tự của từng chu kỳ trước khi
+    // nhận dạng khởi động lại với chỉ số bắt đầu từ đầu.
     const text = [...this.currentCycle.entries()]
       .sort(([left], [right]) => left - right)
       .map(([, value]) => value)

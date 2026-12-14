@@ -57,6 +57,8 @@ async def create_question(
     raise HTTPException(status_code=403, detail="Use the authenticated tutor question generator")
 
 
+# Đường gửi đáp án cũ vẫn kiểm tra quyền theo phiên và dùng chung cách chấm với phần đọc
+# hiểu mới. Trả lại bản ghi đã lưu khi nhận yêu cầu trùng.
 @router.post("/answers", response_model=ComprehensionAnswerResponse)
 async def create_answer(
     answer_in: ComprehensionAnswerCreate,

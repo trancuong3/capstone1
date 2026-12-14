@@ -427,6 +427,8 @@ export function createMemoryGameService(): MemoryGameService {
           { method: "POST" },
         ),
       ),
+    // Phản hồi chứa cả lượt vừa chấm lẫn trạng thái phiên sau khi lưu. Màn tổng kết có thể đối
+    // chiếu lần này với kỷ lục.
     submitAttempt: (sessionId, input, signal) =>
       withRequestTimeout(signal, (requestSignal) =>
         requestApi(

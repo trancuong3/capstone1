@@ -54,6 +54,8 @@ async def list_practice_sessions(
     parent_id: UUID = Depends(require_parent_id),
     service: KaraokePracticeService = Depends(get_karaoke_practice_service),
 ) -> KaraokePracticeHistoryResponse:
+    # Bộ lọc theo bài chỉ thu hẹp lịch sử của bé. Dịch vụ vẫn đối chiếu chủ hồ sơ khi tải lại
+    # điểm và kỷ lục.
     song_id = song_id if isinstance(song_id, (UUID, str)) else None
     limit = limit if isinstance(limit, int) and not isinstance(limit, bool) else 10
     return await service.list_practice_sessions(

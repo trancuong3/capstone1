@@ -119,6 +119,7 @@ export function classifyReadingMistake(
     spokenRhyme.nucleus === "y" ? "i" : spokenRhyme.nucleus;
 
   // Group A: Identical base letters (onset + nucleus + coda), differing only in tone
+  // Xét sai thanh riêng trước các âm dễ lẫn để chọn lời nhắc phù hợp cho bé đọc lại.
   if (
     expectedCanonOnset === spokenCanonOnset &&
     expectedCanonNucleus === spokenCanonNucleus &&

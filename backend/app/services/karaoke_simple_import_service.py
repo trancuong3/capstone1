@@ -1013,6 +1013,11 @@ class KaraokeSimpleImportService:
         defer_cloud = bool(creation_request_id and self.has_transcriber and auto_transcribe
                           and audio_type != "INSTRUMENTAL_ONLY" and not background)
         matched_recording = None
+        # Nếu quản trị viên chưa đưa lời và tệp không chứa lời, tra bằng mã băm và thời
+        # lượng bản ghi. Chỉ dùng lại lời đã có mốc hợp lệ trước khi cân nhắc gọi dịch vụ
+        # nhận dạng.
+        # Chỉ tìm bản thu trùng khi cả tệp và người nhập đều chưa cung cấp lời. Lời lấy lại cũng
+        # phải có mốc hợp lệ với thời lượng bài.
         if (not cleaned_admin_lyrics and not meta["synced_lyrics"]
                 and not meta["unsynced_lyrics"]):
             try:
@@ -1176,6 +1181,8 @@ class KaraokeSimpleImportService:
                 await self.karaoke._actor(actor_id, "admin")
                 if creation_request_id:
                     await self.repository.creation_lock()
+                    # Kiểm tra lại khóa tạo bài bên trong giao dịch ghi. Khi trình duyệt gửi
+                    # lại vì mất mạng, hai yêu cầu cùng nội dung chỉ được tạo một bản nháp.
                     if await self.imports.existing(actor_id, creation_request_id, request_hash):
                         raise ImportAlreadyExists()
                 state = await self.repository.create(
@@ -1679,6 +1686,10 @@ class KaraokeSimpleImportService:
         draft = snapshot.draft
         if draft is None:
             raise HTTPException(409, "Karaoke draft is missing")
+        # Bản có cả nhạc nền và giọng mẫu cần nghe thử hai nguồn trên cùng bộ mốc. Chuyển
+        # người duyệt sang trình chỉnh sửa đầy đủ để xác nhận.
+        # Đường xuất bản nhanh chỉ xác nhận một nguồn. Với hai bản thu, quản trị viên cần mở
+        # trình chỉnh sửa để đối chiếu cùng dòng thời gian.
         if draft.audio_layout == "PAIR":
             raise HTTPException(422, "Review both recordings in the advanced karaoke editor")
 
@@ -1722,6 +1733,10 @@ class KaraokeSimpleImportService:
                 payload.lyrics,
             )
         )
+        # Nếu thông tin bài hoặc lời đã đổi ở bước duyệt cuối, lưu bản nháp trước rồi dùng
+        # phiên bản mới trả về khi xuất bản.
+        # Khi thông tin hoặc lời vừa được sửa, lưu trước rồi phát hành theo revision mới trả về
+        # để tránh dùng số phiên cũ.
         if needs_save:
             saved = await self.karaoke.save(
                 actor_id,

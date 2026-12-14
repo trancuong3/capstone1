@@ -18,5 +18,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default function ProfilePage() {
+  // Thông tin liên hệ có trạng thái xác nhận riêng. Màn hình tải lại hồ sơ thay vì lấy email
+  // trong phiên làm kết quả cuối cùng.
   return <ParentProfileScreen />;
 }

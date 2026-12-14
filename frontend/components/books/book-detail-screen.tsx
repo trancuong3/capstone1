@@ -358,6 +358,8 @@ export function BookDetailScreen({ bookId }: BookDetailScreenProps) {
         url.searchParams.delete("confidence");
       window.history.replaceState(null, "", url);
     }
+    // Bước này chỉ chuyển lựa chọn sách và khoảng trang. Màn chuẩn bị sẽ kiểm tra lại hồ sơ
+    // trước khi tạo phiên trên máy chủ.
     router.push(preparationHref);
   }
 

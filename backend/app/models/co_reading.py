@@ -49,6 +49,8 @@ class ParentPageNarration(Base):
             "visibility = 'PARENT_PRIVATE'",
             name="ck_parent_page_narrations_visibility",
         ),
+        # Mỗi cặp sách và trang chỉ giữ một bản kể. Thu lại thay bản của trang này, không thêm
+        # lượt đọc của bé.
         UniqueConstraint(
             "book_id",
             "page_id",
@@ -121,6 +123,7 @@ class FamilyReadingPostcard(Base):
     Optional short audio clip (<= 256 KiB).
     """
 
+    # Bưu thiếp có mã riêng để gia đình xem lại hoặc xóa mà không tác động đến bản kể của trang.
     __tablename__ = "family_reading_postcards"
     __table_args__ = (
         CheckConstraint(

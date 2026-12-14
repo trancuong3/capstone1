@@ -35,6 +35,8 @@ interface LearningTrainPageProps {
 export default async function LearningTrainPage({
   searchParams,
 }: LearningTrainPageProps) {
+  // Liên kết gợi ý có thể chọn trước bé và ghi nơi mở bài. Việc nạp bài và lưu ba toa diễn ra
+  // trong FiveMinuteReadingTrain.
   const query = await searchParams;
   return (
     <ParentAppLayout>

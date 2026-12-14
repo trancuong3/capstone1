@@ -214,6 +214,8 @@ export class AudioQualityMonitor {
       this.shortWordStationaryMs >= 350 &&
       rms <= this.maxRms * 0.65;
     const isStationaryFanNoise = isChildPassageFanNoise || isShortWordFanNoise;
+    // Loại tiếng nền đều kéo dài theo ngưỡng riêng của đọc đoạn và đọc từ ngắn để nhiễu không
+    // tự kéo dài thời gian nói.
     if (isStationaryFanNoise) {
       noise = rms;
     } else if (isShortWordPostSpeechFanHum) {
@@ -272,6 +274,8 @@ export class AudioQualityMonitor {
 
   getSnapshot(): AudioQualitySnapshot {
     let status: AudioQualityStatus = "UNKNOWN";
+    // Ưu tiên phát hiện âm hỏng, quá ngắn hoặc im lặng trước khi xét đủ lời nói. Chất lượng thu
+    // không kết luận bé đọc đúng hay sai.
     if (this.invalid || this.snapshot.clipped) status = "INVALID_AUDIO";
     else if (this.frames) {
       if (this.snapshot.durationMs < this.profile.minDurationMs)

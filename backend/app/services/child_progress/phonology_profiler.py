@@ -351,6 +351,8 @@ def compute_phonological_patterns(
     confusions: list[_ClassifiedConfusion] = []
 
     # 1. ReadingComparisonReport.alignment SUBSTITUTE items (up to last attempted book_index).
+    # Đối chiếu lỗi đọc thay từ, lần luyện sai trong phiên và lần luyện từ khó riêng lẻ. Mỗi
+    # nguồn phải nằm trong khoảng ngày đang xem.
     for report in reports:
         if report.session_id not in session_ids_in_window:
             continue
@@ -418,6 +420,8 @@ def compute_phonological_patterns(
             continue
         # Group sessionless standalone practice attempts by calendar day so rapid retries
         # in a single sitting count as 1 practice session toward multi-session recurrence.
+        # Lượt luyện không gắn phiên được gom theo ngày. Nói sai nhiều lần trong một buổi không
+        # đủ để suy ra lỗi lặp qua nhiều buổi.
         bucket = (
             f"session:{attempt.session_id}"
             if attempt.session_id is not None
@@ -446,8 +450,12 @@ def compute_phonological_patterns(
         meta_by_key[hit.pattern_key] = (hit.category, hit.unit_a, hit.unit_b)
 
     results: list[dict[str, Any]] = []
+    # Chỉ đưa vào báo cáo các kiểu nhầm lặp lại qua đủ buổi. Nhiều lần thử một từ trong cùng
+    # buổi vẫn chỉ là một buổi.
     for pattern_key, total_count in counts_by_key.items():
         distinct_sessions = len(buckets_by_key[pattern_key])
+        # Chỉ đề xuất cặp âm khi lỗi tái diễn ở đủ số phiên khác nhau. Tổng lượt sai và số phiên
+        # là hai chỉ số riêng.
         if distinct_sessions < min_distinct_sessions:
             continue
         category, unit_a, unit_b = meta_by_key[pattern_key]

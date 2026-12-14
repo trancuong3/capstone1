@@ -124,6 +124,8 @@ export class EchoGuard {
         (record.endedAt === null || segment.receivedAt < record.endedAt)
       );
     });
+    // Trong lúc phát mẫu, không lấy chữ vừa nhận làm lời bé. Sau đó còn phải kiểm tra thời điểm
+    // âm thanh thực sự bắt đầu.
     if (active)
       return { accept: false, reason: "playing", playbackId: active.id };
 
@@ -172,6 +174,8 @@ export class EchoGuard {
             };
           }
         }
+        // Câu đến sát cuối bản mẫu và lặp nhiều tiếng trong mẫu có thể là tiếng vọng. Xét cả độ
+        // trễ lẫn nội dung trước khi nhận.
         const onsetSinceEnd = segment.onsetAt - record.endedAt;
         if (
           onsetSinceEnd >= 0 &&

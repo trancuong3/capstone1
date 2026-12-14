@@ -54,6 +54,7 @@ async def preview_child_micro_story_words(
     db: AsyncSession = Depends(get_db),
 ) -> MicroStoryPreviewRead:
     _apply_no_store(response)
+    # Xem trước trả cả từ gợi ý và hạn mức để phụ huynh chọn trước khi gửi yêu cầu tạo truyện.
     return await PersonalizedMicroStoryService(db).preview_words(actor_id, child_id)
 
 
@@ -71,6 +72,7 @@ async def generate_child_micro_story(
     db: AsyncSession = Depends(get_db),
 ) -> MicroStoryGenerateResponse:
     _apply_no_store(response)
+    # Chỉ bước tạo truyện mới cần sinh nội dung, lưu sách riêng và chuẩn bị phiên đọc cho bé.
     return await PersonalizedMicroStoryService(db).generate_micro_story(
         actor_id,
         child_id,

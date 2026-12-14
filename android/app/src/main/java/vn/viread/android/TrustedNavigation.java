@@ -97,6 +97,8 @@ public final class TrustedNavigation {
         if (!"/callback".equals(rawPath)) {
             return null;
         }
+        // Chỉ chuyển tiếp mã, lỗi và đích hồ sơ hợp lệ. Luôn dựng lại địa chỉ callback từ
+        // máy chủ ứng dụng để WebView không mở một đích tùy ý.
         String rawQuery = uri.getRawQuery();
         List<String> safePairs = new ArrayList<>();
         if (rawQuery != null && !rawQuery.isEmpty()) {
@@ -262,6 +264,8 @@ public final class TrustedNavigation {
         if (authPath == null || !authPath.endsWith("/auth/v1/authorize")) {
             return null;
         }
+        // Luồng đăng nhập trên Android mở cổng cục bộ cho một lượt duy nhất. Kiểm tra đích
+        // chuyển về, cổng và đường dẫn trước khi lấy mã ngẫu nhiên của lượt đó.
         String redirectTo = OAuthLoopbackServer.extractDecodedQueryParam(
                 authUri.getRawQuery(), "redirect_to");
         URI redirectUri = parse(redirectTo);

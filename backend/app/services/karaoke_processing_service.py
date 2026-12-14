@@ -196,6 +196,9 @@ class KaraokeProcessingService:
             await self._verified(song_id, reference["path"], reference["sha256"],
                                  reference["size_bytes"], reference["duration_ms"])
         async with self.repository.write():
+            # Kiểm tra tệp ở ngoài giao dịch ghi để không giữ khóa
+            # trong lúc tải nhạc. Sau khi có khóa, đọc lại bản nháp
+            # và yêu cầu cũ rồi mới tính hạn mức và đưa vào hàng đợi.
             await self.repository.quota_lock()
             state = await self._state(actor, song_id, lock=True)
             replay = await self._replay(actor, state, request, request_hash)
@@ -205,6 +208,8 @@ class KaraokeProcessingService:
             # Complete fingerprint, not just text: catches edits racing media I/O.
             if content_fingerprint(state.draft) != content_fingerprint(initial.draft):
                 fail(409, "STALE_INPUT")
+            # Khóa cả nháp và tác vụ đang chờ để phân biệt bấm chạy hai lần với việc bài đã đổi
+            # đầu vào. Kết quả cũ phải chuyển sang STALE.
             active = await self.repository.outstanding(state.draft.id, lock=True)
             if active:
                 if snapshot_matches(state, active):
@@ -365,6 +370,8 @@ class KaraokeProcessingService:
     # Chốt sản phẩm worker theo token thuê công việc và trạng thái job, loại kết quả từ worker đã mất quyền xử lý.
     async def finish_worker_result(self, claimed, result):
         """Finish a lease and optionally apply the verified output in the same transaction."""
+        # Nhập nhanh có thể cho worker chép kết quả về nháp ngay trong giao dịch này. Bước nghe
+        # duyệt vẫn bắt buộc trước khi phát hành.
         opted_in = (getattr(claimed, "provenance", None) or {}).get("simple_auto_apply") is True
         if not opted_in:
             return await self.repository.finish(
@@ -413,6 +420,8 @@ class KaraokeProcessingService:
             if isinstance(job.provenance, dict)
             else None
         )
+        # Gắn dữ liệu giai điệu với đúng phiên bản nhận lời đã căn. Khi phần phân tích cao
+        # độ không khả dụng, nhạc và mốc lời vẫn có thể dùng được.
         if isinstance(melody_profile, dict) and hasattr(self.repository, "db"):
             try:
                 from app.repositories.karaoke_practice_repository import KaraokePracticeRepository
@@ -493,6 +502,8 @@ class KaraokeProcessingService:
         provided = set(request.acknowledged_flag_ids)
         if not provided <= expected:
             fail(422, "INVALID_FLAG_ACKNOWLEDGMENT")
+        # Quản trị viên phải xác nhận đủ tập cảnh báo của đúng kết quả, đã nghe và đã sửa các
+        # lỗi cấu trúc. Chỉ đánh dấu đã nghe chưa đủ.
         if not request.confirmed_listened or provided != expected or content_issues(draft):
             fail(422, "REVIEW_REQUIRED")
 

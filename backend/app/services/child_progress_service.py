@@ -180,6 +180,8 @@ class ChildProgressService:
             child, teacher_gender
         )
 
+        # Kỳ đánh giá kết thúc hôm nay theo giờ Việt Nam. Báo cáo tự động đã lưu có thể kết
+        # thúc sớm hơn nếu lần đọc gần nhất cách đây nhiều ngày.
         end: date = self._now().astimezone(VIETNAM_TZ).date()
         start = end - timedelta(days=days - 1)
         previous_end = start - timedelta(days=1)
@@ -208,6 +210,8 @@ class ChildProgressService:
         current = compute_window(start=start, end=end, **data)
         previous = compute_window(start=previous_start, end=previous_end, **data)
 
+        # Chấm cả hai kỳ bằng cùng quy tắc trước khi sinh nhận xét. Nội dung do AI viết
+        # không tham gia tính điểm.
         components = component_scores(current, days)
         previous_components = component_scores(previous, days)
         overall = overall_score(components)
@@ -279,10 +283,14 @@ class ChildProgressService:
         teacher_gender: str | None = None,
     ) -> tuple[AssessmentTextRead, bool, AiFallbackReason | None]:
         fallback = rule_based_assessment(facts)
+        # Khi chưa đủ dữ liệu để chấm, trả ngay hướng dẫn
+        # theo quy tắc và bỏ qua lời gọi đến nhà cung cấp.
         if facts.overall is None:
             return fallback, False, None  # nothing meaningful to ask an AI about
 
         payload = facts_payload(facts)
+        # Gắn khóa bộ nhớ đệm với bé, độ dài kỳ, số liệu và cách xưng hô. Khi dữ liệu thay
+        # đổi, nhận xét cũ không còn khớp.
         fingerprint = hashlib.sha256(
             json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
         ).hexdigest()
@@ -296,6 +304,8 @@ class ChildProgressService:
         cached = assessment_cache.get(key, ttl)
         if cached is not None:
             age = time.monotonic() - cached[0]
+            # Ngay cả khi bấm làm mới, vẫn trả nhận xét cũ trong thời gian chờ tối thiểu để
+            # tránh gọi liên tiếp.
             if not (use_ai and refresh and age >= self.config.refresh_cooldown_seconds):
                 return cached[1], True, None
         if not use_ai:

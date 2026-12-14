@@ -7,6 +7,8 @@ import {
   type AppServices,
 } from "@/components/providers/app-services-provider";
 
+// Báo cáo kỳ, lịch sử từng phiên và lịch sử luyện từ đi qua ba dịch vụ riêng, cùng nhận hồ
+// sơ đã được chọn trong tài khoản.
 export type ReportServices = Pick<
   AppServices,
   | "bookService"

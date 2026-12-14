@@ -73,6 +73,8 @@ function ScoreMeter({
   );
 }
 
+// Hiển thị kết quả ngữ điệu theo nhóm lớp mà máy chủ đã trả cho phiên. Thẻ này chỉ trình
+// bày kết quả, không chấm thêm lượt mới.
 export function ProsodyAssessmentCard({
   result,
   className,

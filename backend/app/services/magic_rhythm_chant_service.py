@@ -525,6 +525,8 @@ class MagicRhythmChantService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Child profile not found")
 
         # Snapshot ORM scalars BEFORE releasing DB transaction (Supavisor invariant)
+        # Lấy đúng lịch sử từ khó của bé và chọn từ đến hạn ôn trước khi tạo bài vè. Kết
+        # thúc lượt đọc cơ sở dữ liệu trước khi chờ dịch vụ sinh lời.
         child_id_val = child.Id
         child_grade = max(1, min(5, int(child.Grade)))
         word_attempts = await self.repository.list_difficult_word_attempts(child_id_val, window_days=90)
@@ -575,6 +577,8 @@ class MagicRhythmChantService:
                 )
             expire_generated_later(_CHANT_DEDUPE_CACHE, _CACHE_LOCK, DEDUPE_TTL_SECONDS)
 
+        # Có thể dùng lại mẫu lời đã tạo, nhưng mỗi lượt bé nhận có ID, hạn và chữ ký riêng.
+        # Khi hoàn tất, máy chủ đối chiếu những thông tin này với hồ sơ ban đầu.
         chant_id = uuid4()
         chant_exp = int(time.time()) + CHANT_TTL_SECONDS
         expires_at = datetime.fromtimestamp(chant_exp, tz=timezone.utc)
@@ -1020,6 +1024,8 @@ class MagicRhythmChantService:
         else:
             already_recorded = True
 
+        # Tách bằng chứng gõ đúng nhịp khỏi luyện lời. Chỉ nhánh có giọng nói và kết quả đọc
+        # hoặc sử dụng gợi ý đánh vần mới ghi thêm kỹ năng lời.
         if payload.mic_mode == "VOICE" and (payload.spoken_correct_count > 0 or payload.used_phonics_hint):
             lyric_score = round(
                 max(0.2, min(1.0, payload.spoken_correct_count / float(max(1, payload.total_lines)))), 4

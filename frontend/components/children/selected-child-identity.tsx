@@ -9,6 +9,8 @@ import type { ChildProfileDTO } from "@/types/child";
 export function SelectedChildIdentity({ child }: { child: ChildProfileDTO }) {
   const tParent = useTranslations("parent");
 
+  // Hiện bé của thao tác đang diễn ra. Đường dẫn đổi bé đưa phụ huynh về phần chọn hồ sơ trên
+  // bảng điều khiển.
   return (
     <div className="flex w-full items-center gap-3 rounded-card border border-border bg-white p-3 sm:w-fit sm:min-w-[320px]">
       <ProfileAvatar

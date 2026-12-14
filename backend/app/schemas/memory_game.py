@@ -167,6 +167,8 @@ class MemoryPeekRead(BaseModel):
 
 
 class MemoryAttemptCreate(BaseModel):
+    # Giai đoạn quyết định thang điểm nhớ tranh hay kể chuyện. Cách nhập phân biệt lời nói với
+    # câu gõ khi ghi lượt luyện phát âm.
     stage: MemoryAttemptStage = "RECALL"
     input_mode: MemoryInputMode = "TEXT"
     response_text: str = Field(..., min_length=1, max_length=2000)

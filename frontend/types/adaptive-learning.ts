@@ -184,6 +184,8 @@ export interface DailyFiveMinuteTrainCompleteRequestDTO {
   car_1_completed?: boolean;
   car_2_completed?: boolean;
   car_3_completed?: boolean;
+  // Chỉ ghi kỹ năng của toa đã hoàn thành. Nếu thiếu điểm, máy chủ dùng giá trị mặc định của
+  // hoạt động tương ứng.
   car_scores?: Record<string, number>;
 }
 

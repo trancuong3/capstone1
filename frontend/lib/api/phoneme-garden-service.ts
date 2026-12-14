@@ -125,6 +125,8 @@ const BASE_PATH = "/phoneme-garden";
 
 export function createPhonemeGardenService(): PhonemeGardenService {
   return {
+    // Lấy lại thành tích từ máy chủ khi mở hồ sơ để phản ánh các lượt luyện vừa đồng bộ
+    // trên thiết bị khác.
     getChildSummary(childId, signal) {
       return requestApi(
         `${BASE_PATH}/children/${encodeURIComponent(childId)}/summary`,

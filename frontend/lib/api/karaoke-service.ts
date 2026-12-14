@@ -71,6 +71,8 @@ export function createKaraokeService() {
       z.guid().parse(songId);
       z.guid().parse(childId);
       if (expectedVersionId) z.guid().parse(expectedVersionId);
+      // Gửi ID bé để máy chủ lọc theo lớp và quyền sở hữu. Đối chiếu cả bài lẫn phiên bản
+      // trước khi giao nhạc và lời cho màn hình phát.
       return requestApi(
         `/karaoke/songs/${songId}/playback${apiQuery({ child_id: childId, expected_version_id: expectedVersionId })}`,
         playback.refine(

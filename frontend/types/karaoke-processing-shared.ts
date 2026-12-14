@@ -35,6 +35,8 @@ export const retryPolicySchema = z.enum([
   "NEEDS_INPUT_CHANGE",
   "EXPLICIT_COST_ACK",
 ]);
+// Mã chất lượng mô tả lý do cần nghe lại. Khi xác nhận, giao diện gửi mã riêng của từng cảnh
+// báo thuộc bản đang mở.
 export const qualityCodeSchema = z.enum([
   "LOW_ALIGNMENT_SUPPORT",
   "LYRIC_MISMATCH",

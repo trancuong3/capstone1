@@ -106,6 +106,8 @@ class KaraokeProcessingRepository:
         # During a rolling deployment, another worker may own the algorithm
         # version of an older/newer job. Leave it queued for that worker rather
         # than claiming it and failing it in process()'s version guard.
+        # Nhận đúng phiên bản thuật toán mà tiến trình này hỗ trợ và dùng giờ của PostgreSQL
+        # để tính hạn giữ việc. Tác vụ phiên bản khác vẫn chờ đúng tiến trình.
         query = select(Job).where(Job.status == "QUEUED",
             Job.pipeline_version == config.pipeline_version, or_(
             Job.next_attempt_at.is_(None), Job.next_attempt_at <= db_now,
@@ -220,6 +222,8 @@ class KaraokeProcessingRepository:
         await self.db.flush()
         return True
 
+    # Chốt kết quả xử lý khi mã giữ việc còn hợp lệ. READY ở đây chỉ báo đã có kết quả để áp
+    # dụng vào bản nháp, chưa đưa bài lên thư viện của bé.
     async def finish(self, job_id, token, *, status, error=None, retry_policy="NONE", result=None):
         if status not in {"READY", "NEEDS_REVIEW", "FAILED"}:
             raise ValueError("Invalid processing completion")

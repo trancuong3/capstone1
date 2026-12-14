@@ -223,10 +223,14 @@ export async function getBrowserAccessToken({
   return await new Promise<string>((resolve, reject) => {
     let settled = false;
 
+    // Nhiều màn hình có thể chờ cùng một lần đọc phiên. Hủy một màn hình chỉ bỏ lượt chờ
+    // của nó, đến người chờ cuối cùng mới bỏ kết quả chung.
     const onAbort = () => {
       if (settled) return;
       settled = true;
       activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+      // Nhiều yêu cầu có thể cùng chờ một phiên. Chỉ bỏ lần
+      // tra cứu chung khi không còn bên nào cần kết quả.
       if (activeEntry.waiters === 0) {
         activeEntry.abandoned = true;
         activeEntry.cancelTimeout();
@@ -276,6 +280,8 @@ export async function refreshBrowserAccessToken(
     return cachedTokenState.accessToken;
   }
 
+  // Khi nhiều API cùng báo hết phiên, tất cả chờ
+  // một lần làm mới để tránh đổi token liên tiếp.
   if (inflightTokenRefresh) {
     return await inflightTokenRefresh;
   }
@@ -311,6 +317,8 @@ export async function refreshBrowserAccessToken(
     }
 
     // Bỏ kết quả refresh đến muộn sau khi phụ huynh đã đổi tài khoản.
+    // Người dùng có thể vừa đổi tài khoản trong lúc chờ làm mới. Bỏ token trả về muộn để yêu
+    // cầu cũ không tiếp tục dưới danh tính khác.
     if (generation !== getApiActorGeneration()) return null;
     const refreshedToken = result.data?.session?.access_token;
     if (

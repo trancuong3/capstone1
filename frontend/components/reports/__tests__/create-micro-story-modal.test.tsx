@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { CreateMicroStoryModal } from "@/components/reports/create-micro-story-modal";
@@ -101,14 +107,34 @@ function makePreviewPayload(
   };
 }
 
-function makeCreatedResponse(): MicroStoryGenerateResponseDTO {
+const SIBLING: ChildProfileDTO = {
+  ...SAMPLE_CHILD,
+  id: "child-minh-2",
+  alias: "Bé Minh",
+  grade: 3,
+};
+
+function previewFor(child: ChildProfileDTO): MicroStoryPreviewDTO {
+  const preview = makePreviewPayload();
+  return {
+    ...preview,
+    child_id: child.id,
+    child_alias: child.alias,
+    child_grade: child.grade,
+    quota: { ...preview.quota, child_id: child.id },
+  };
+}
+
+function makeCreatedResponse(
+  child: ChildProfileDTO = SAMPLE_CHILD,
+): MicroStoryGenerateResponseDTO {
   return {
     book_id: "book-story-99",
     seeded_session_id: "session-seed-99",
-    child_id: SAMPLE_CHILD.id,
-    child_alias: SAMPLE_CHILD.alias,
-    child_grade: SAMPLE_CHILD.grade,
-    title: "Hành trình lung linh của Bé Bông",
+    child_id: child.id,
+    child_alias: child.alias,
+    child_grade: child.grade,
+    title: `Hành trình lung linh của ${child.alias}`,
     visibility_scope: "PARENT_PRIVATE",
     readable_for_children: true,
     reader_href: "/books/book-story-99",
@@ -150,7 +176,7 @@ function makeCreatedResponse(): MicroStoryGenerateResponseDTO {
       },
     ],
     quota: {
-      child_id: SAMPLE_CHILD.id,
+      child_id: child.id,
       daily_limit: 2,
       used_today: 1,
       remaining_today: 1,
@@ -281,10 +307,14 @@ describe("CreateMicroStoryModal", () => {
     expect(
       await screen.findByTestId("micro-story-generating-progress"),
     ).toBeInTheDocument();
-    expect(service.generateStory).toHaveBeenCalledWith(SAMPLE_CHILD.id, {
-      selected_words: ["lung linh", "xinh xắn", "rộn ràng", "chim sẻ"],
-      theme_hint: "Khu vườn mùa xuân của mèo con",
-    });
+    expect(service.generateStory).toHaveBeenCalledWith(
+      SAMPLE_CHILD.id,
+      {
+        selected_words: ["lung linh", "xinh xắn", "rộn ràng", "chim sẻ"],
+        theme_hint: "Khu vườn mùa xuân của mèo con",
+      },
+      expect.any(AbortSignal),
+    );
 
     // Resolve generation -> renders 4-page created summary + 1-click reader href
     resolveGenerate(makeCreatedResponse());
@@ -384,26 +414,208 @@ describe("CreateMicroStoryModal", () => {
     expect(await screen.findByText(safetyMessage)).toBeInTheDocument();
   });
 
-  it("submits custom word and theme hint cleanly and syncs when child prop changes", async () => {
-    const secondChild: ChildProfileDTO = {
-      ...SAMPLE_CHILD,
-      id: "child-minh-2",
-      alias: "Bé Minh",
-      grade: 3,
+  it("clears a sibling's drafts and quota while loading new practice words", async () => {
+    let finishPreview!: (payload: MicroStoryPreviewDTO) => void;
+    const nextPreview = new Promise<MicroStoryPreviewDTO>((resolve) => {
+      finishPreview = resolve;
+    });
+    const service: MicroStoryService = {
+      getQuota: vi.fn(),
+      previewWords: vi
+        .fn()
+        .mockResolvedValueOnce(makePreviewPayload())
+        .mockReturnValueOnce(nextPreview),
+      generateStory: vi.fn().mockResolvedValue(makeCreatedResponse(SIBLING)),
     };
+    render(
+      <CreateMicroStoryModal
+        childrenProfiles={[SAMPLE_CHILD, SIBLING]}
+        isOpen
+        onClose={vi.fn()}
+        service={service}
+      />,
+    );
+    await screen.findByTestId("micro-story-quota-badge");
+    fireEvent.change(screen.getByLabelText(/Chủ đề câu chuyện yêu thích/i), {
+      target: { value: "Khu vườn của Bông" },
+    });
+    fireEvent.change(screen.getByLabelText(/Thêm từ muốn bé luyện đọc/i), {
+      target: { value: "long lanh" },
+    });
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: SIBLING.id },
+    });
+    await screen.findByTestId("micro-story-preview-loading");
+    expect(
+      screen.queryByTestId("micro-story-quota-badge"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("generate-micro-story-submit"),
+    ).not.toBeInTheDocument();
+    await act(async () => finishPreview(previewFor(SIBLING)));
+    expect(
+      await screen.findByLabelText(/Chủ đề câu chuyện yêu thích/i),
+    ).toHaveValue("");
+    expect(screen.getByLabelText(/Thêm từ muốn bé luyện đọc/i)).toHaveValue("");
+    fireEvent.click(screen.getByTestId("generate-micro-story-submit"));
+    await screen.findByTestId("open-created-micro-story-link");
+    expect(
+      vi.mocked(service.generateStory).mock.calls[0]?.[1].theme_hint,
+    ).toBeNull();
+  });
+
+  it("ignores a finished story from the previous profile even if the request resolves late", async () => {
+    let finishStory!: (result: MicroStoryGenerateResponseDTO) => void;
+    const pending = new Promise<MicroStoryGenerateResponseDTO>((resolve) => {
+      finishStory = resolve;
+    });
+    const onStoryCreated = vi.fn();
+    const service: MicroStoryService = {
+      getQuota: vi.fn(),
+      previewWords: vi
+        .fn()
+        .mockResolvedValueOnce(makePreviewPayload())
+        .mockResolvedValueOnce(previewFor(SIBLING)),
+      generateStory: vi.fn().mockReturnValue(pending),
+    };
+    const props = { isOpen: true, onClose: vi.fn(), onStoryCreated, service };
+    const { rerender } = render(
+      <CreateMicroStoryModal {...props} child={SAMPLE_CHILD} />,
+    );
+    await screen.findByTestId("micro-story-quota-badge");
+    fireEvent.click(screen.getByTestId("generate-micro-story-submit"));
+    await screen.findByTestId("micro-story-generating-progress");
+    const request = vi.mocked(service.generateStory).mock.calls[0];
+    rerender(<CreateMicroStoryModal {...props} child={SIBLING} />);
+    expect(request?.[2]?.aborted).toBe(true);
+    await waitFor(() => expect(service.previewWords).toHaveBeenCalledTimes(2));
+    await act(async () => finishStory(makeCreatedResponse()));
+    expect(onStoryCreated).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId("open-created-micro-story-link"),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByTestId("generate-micro-story-submit"),
+    ).toBeEnabled();
+    expect(screen.getByTestId("micro-story-quota-badge")).toHaveTextContent(
+      "2/2",
+    );
+  });
+
+  it.each([
+    ["preview", previewFor(SIBLING)],
+    ["quota", makePreviewPayload({ quota: previewFor(SIBLING).quota })],
+  ] as const)(
+    "rejects the wrong child's %s, then lets the parent retry",
+    async (_, invalid) => {
+      const service: MicroStoryService = {
+        getQuota: vi.fn(),
+        previewWords: vi
+          .fn()
+          .mockResolvedValueOnce(invalid)
+          .mockResolvedValueOnce(makePreviewPayload()),
+        generateStory: vi.fn(),
+      };
+      render(
+        <CreateMicroStoryModal
+          child={SAMPLE_CHILD}
+          isOpen
+          onClose={vi.fn()}
+          service={service}
+        />,
+      );
+      const retry = await screen.findByRole("button", {
+        name: /Tải lại gợi ý từ/i,
+      });
+      expect(
+        screen.queryByTestId("micro-story-quota-badge"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("generate-micro-story-submit"),
+      ).not.toBeInTheDocument();
+      fireEvent.click(retry);
+      expect(
+        await screen.findByTestId("generate-micro-story-submit"),
+      ).toBeEnabled();
+      expect(service.generateStory).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["story", "quota"])(
+    "keeps a mismatched generated %s out of the active profile",
+    async (field) => {
+      const response = makeCreatedResponse();
+      const wrong =
+        field === "story"
+          ? { ...response, child_id: SIBLING.id }
+          : { ...response, quota: { ...response.quota, child_id: SIBLING.id } };
+      const onStoryCreated = vi.fn();
+      const service: MicroStoryService = {
+        getQuota: vi.fn(),
+        previewWords: vi.fn().mockResolvedValue(makePreviewPayload()),
+        generateStory: vi.fn().mockResolvedValue(wrong),
+      };
+      render(
+        <CreateMicroStoryModal
+          child={SAMPLE_CHILD}
+          isOpen
+          onClose={vi.fn()}
+          onStoryCreated={onStoryCreated}
+          service={service}
+        />,
+      );
+      fireEvent.click(await screen.findByTestId("generate-micro-story-submit"));
+      expect(
+        await screen.findByText(/Chưa thể tạo truyện tranh lúc này/i),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("open-created-micro-story-link"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("micro-story-quota-badge")).toHaveTextContent(
+        "2/2",
+      );
+      expect(onStoryCreated).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not reload the word list when the same profile is refreshed", async () => {
+    const service: MicroStoryService = {
+      getQuota: vi.fn(),
+      previewWords: vi.fn().mockResolvedValue(makePreviewPayload()),
+      generateStory: vi.fn(),
+    };
+    const props = { isOpen: true, onClose: vi.fn(), service };
+    const { rerender } = render(
+      <CreateMicroStoryModal {...props} child={SAMPLE_CHILD} />,
+    );
+    await screen.findByTestId("micro-story-quota-badge");
+    fireEvent.click(screen.getByTestId("micro-story-word-chip-chim sẻ"));
+    rerender(
+      <CreateMicroStoryModal
+        {...props}
+        child={{ ...SAMPLE_CHILD, alias: "Bông" }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(service.previewWords).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("micro-story-selected-count")).toHaveTextContent(
+      "3/5",
+    );
+  });
+
+  it("submits custom word and theme hint cleanly and syncs when child prop changes", async () => {
+    const secondChild = SIBLING;
 
     const previewWords = vi
       .fn()
       .mockResolvedValueOnce(makePreviewPayload())
-      .mockResolvedValueOnce(
-        makePreviewPayload({
-          child_id: secondChild.id,
-          child_alias: secondChild.alias,
-          child_grade: secondChild.grade,
-        }),
-      );
+      .mockResolvedValueOnce(previewFor(secondChild));
 
-    const generateStory = vi.fn().mockResolvedValue(makeCreatedResponse());
+    const generateStory = vi
+      .fn()
+      .mockResolvedValue(makeCreatedResponse(secondChild));
     const service: MicroStoryService = {
       getQuota: vi.fn(),
       previewWords,
@@ -453,16 +665,20 @@ describe("CreateMicroStoryModal", () => {
     fireEvent.click(screen.getByTestId("generate-micro-story-submit"));
 
     await waitFor(() => {
-      expect(generateStory).toHaveBeenCalledWith(secondChild.id, {
-        selected_words: [
-          "lung linh",
-          "xinh xắn",
-          "rộn ràng",
-          "chim sẻ",
-          "óng ánh",
-        ],
-        theme_hint: "Buổi sáng bên hồ sen",
-      });
+      expect(generateStory).toHaveBeenCalledWith(
+        secondChild.id,
+        {
+          selected_words: [
+            "lung linh",
+            "xinh xắn",
+            "rộn ràng",
+            "chim sẻ",
+            "óng ánh",
+          ],
+          theme_hint: "Buổi sáng bên hồ sen",
+        },
+        expect.any(AbortSignal),
+      );
     });
 
     expect(

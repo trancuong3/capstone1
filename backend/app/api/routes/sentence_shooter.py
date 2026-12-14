@@ -78,6 +78,8 @@ async def shoot_word(
     actor_id: UUID = Depends(get_current_parent_id),
     db: AsyncSession = Depends(get_db),
 ):
+    # Mỗi lựa chọn có một mã ổn định khi gửi lại. Máy chủ đối chiếu cả phiên, vòng và thẻ từ để
+    # trả kết quả của đúng lượt.
     return await build_service(db).shoot(
         actor_id,
         session_id,

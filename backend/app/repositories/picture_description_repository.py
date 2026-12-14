@@ -577,6 +577,8 @@ class PictureDescriptionRepository:
         new_status: str,
         updated_at: datetime,
     ) -> tuple[SessionProjection, AttemptProjection]:
+        # Kiểm tra lại chủ phiên, hồ sơ bé và quyền đọc sách trước khi ghi vì việc phân tích ảnh
+        # có thể mất nhiều thời gian.
         session_obj = await self.db.scalar(
             select(PictureDescriptionSession)
             .join(
@@ -604,6 +606,8 @@ class PictureDescriptionRepository:
 
         attempt.AttemptNumber = int(session_obj.AttemptsCount) + 1
         session_obj.AttemptsCount = attempt.AttemptNumber
+        # Thử lại chỉ có thể nâng kỷ lục. Kết quả thấp hơn vẫn có dòng lịch sử riêng và không mở
+        # lại phiên đã hoàn thành.
         session_obj.BestStars = max(int(session_obj.BestStars), new_best_stars)
         session_obj.BestScore = max(int(session_obj.BestScore), new_best_score)
         if session_obj.Status == "COMPLETED" or new_status == "COMPLETED":

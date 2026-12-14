@@ -88,6 +88,8 @@ function microphoneDescription(
   }
 }
 
+// Phạm vi đọc phải liền mạch để dữ liệu trang ghi
+// vào phiên phản ánh đúng đoạn phụ huynh đã chọn.
 function isRangeContiguous(
   pages: readonly BookPagePreviewDTO[],
   start: BookPagePreviewDTO | null,
@@ -441,6 +443,8 @@ export function ReadingPreparationScreen({
     ) {
       return;
     }
+    // Khóa thao tác bắt đầu trong lúc xác minh lại bé đang chọn. Nếu hồ sơ vừa đổi thì dừng
+    // trước khi tạo phiên.
     startInFlightRef.current = true;
     const generation = ++startGenerationRef.current;
     const permissionGeneration = permissionGenerationRef.current;
@@ -463,6 +467,8 @@ export function ReadingPreparationScreen({
         return;
       }
       hydrateTeacherVoiceFromChildProfile(currentChild);
+      // Gắn mã bé đã xác minh, sách và bản nội dung trang đầu với phạm vi đọc. Trang đọc
+      // tiếp nhận mã phiên mới từ phản hồi này.
       const session = await readingService.create({
         book_id: state.data.book.id,
         child_id: currentChild.id,

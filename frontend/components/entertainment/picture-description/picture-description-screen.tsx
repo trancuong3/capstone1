@@ -1322,6 +1322,8 @@ export function PictureDescriptionScreen({
     }
   };
 
+  // Nếu đã có phiên phù hợp với tranh mẫu thì mở lại để bé xem các lần trước, tránh tách lịch
+  // sử thành nhiều phiên.
   const handleStartSample = async (sample: PictureSampleItemDTO) => {
     setEphemeralFocusCleared(false);
     const existing = sampleSessionMap.get(sample.sample_key);
@@ -1505,6 +1507,7 @@ export function PictureDescriptionScreen({
         const cooldown = new AbortController();
         micCooldownRef.current = cooldown;
         try {
+          // Chờ âm mẫu lắng xuống trước khi thu để lời của ứng dụng không lẫn vào câu của bé.
           await delayWithSignal(cooldownRemainingMs, cooldown.signal);
         } catch {
           return;
@@ -1899,6 +1902,8 @@ export function PictureDescriptionScreen({
         return;
       }
 
+      // Chặn gửi lặp trong cửa sổ ngắn sau lần thành công. Cùng câu nhưng ở phiên hay chế độ
+      // dạy khác vẫn là một lượt riêng.
       const submitKey = `${session.session_id}:${teachingMode}:${normalizeSpeechUnit(trimmed)}`;
       const now = Date.now();
       if (
@@ -1922,6 +1927,8 @@ export function PictureDescriptionScreen({
       const controller = new AbortController();
       requestControllerRef.current = controller;
 
+      // Gộp các từ mục tiêu từ phiên, gợi ý và danh sách ôn. Dùng tập hợp để một từ không bị
+      // chuyển đi nhiều lần.
       const sessionTargetWords = Array.from(
         new Set([
           ...(session.target_vocabulary ?? []),
@@ -1950,6 +1957,8 @@ export function PictureDescriptionScreen({
           },
           controller.signal,
         );
+        // Chỉ cập nhật kỷ lục và chọn lượt mới nếu yêu cầu vẫn còn hiệu lực. Phản hồi từ phiên
+        // đã đóng không được ghi đè màn hình.
         if (controller.signal.aborted) return;
         lastSuccessfulSubmitRef.current = { key: submitKey, at: Date.now() };
         setEphemeralFocusCleared(true);

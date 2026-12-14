@@ -37,6 +37,8 @@ export function isAndroidNativeOfflineBridgeAvailable(): boolean {
   return getNativeOfflineBridge() !== null;
 }
 
+// Gửi danh sách tóm tắt sách đã tải cho Android theo mã người dùng. Kết quả đọc của bé vẫn
+// do hàng đợi riêng đồng bộ.
 export async function syncAndroidOfflinePackMeta(
   userId: string,
   packs: readonly AndroidOfflinePackSummary[],

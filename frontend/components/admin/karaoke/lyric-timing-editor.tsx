@@ -172,6 +172,8 @@ const TimingEditorForm = memo(function TimingEditorForm({
     }
   }
   async function readFile(file?: File) {
+    // Đọc tệp lời là thao tác bất đồng bộ. Nếu quản trị viên chọn tệp khác hoặc sửa nội
+    // dung trước khi đọc xong, bỏ kết quả của lượt cũ.
     const ticket = ++generation.current;
     const request = ++fileRequest.current;
     setError("");

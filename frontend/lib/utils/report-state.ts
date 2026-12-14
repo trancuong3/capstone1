@@ -5,6 +5,8 @@ export const REPORT_TIMEZONE = "Asia/Ho_Chi_Minh" as const;
 export const REPORT_DEFAULT_DAYS = 30;
 export const DIFFICULT_WORD_DEFAULT_DAYS = 90;
 
+// Cố định ngày kết thúc theo múi giờ báo cáo để phụ huynh xem từ thiết bị ở múi giờ khác
+// vẫn thấy cùng khoảng ngày.
 export function currentDateInReportTimezone(now = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     day: "2-digit",

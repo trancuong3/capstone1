@@ -100,6 +100,8 @@ function readCachedChildrenForUser(userId: string): ChildProfileDTO[] | null {
     userId,
     "dashboard-summary",
   );
+  // Ưu tiên danh sách bé trong bản tổng quan đã có, sau đó mới tìm trong bộ nhớ danh sách hồ
+  // sơ. Dùng ngữ cảnh này để gợi ý đường đi trên giao diện.
   if (summary?.data && Array.isArray(summary.data.children)) {
     const filtered = summary.data.children.filter(
       (child) => child.parent_id === userId,
@@ -156,6 +158,8 @@ export async function readAssistantChildContext(options?: {
     };
   }
 
+  // Khi chưa nhận diện được tài khoản, không lấy hồ
+  // sơ bé từ dữ liệu còn lại của lần đăng nhập trước.
   if (!userId) {
     return {
       userId: null,

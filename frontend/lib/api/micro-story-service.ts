@@ -137,6 +137,8 @@ export function createMicroStoryService(): MicroStoryService {
       );
     },
     generateStory(childId, input, signal) {
+      // Tạo truyện sử dụng danh sách đã chọn và có thể cần thời gian sinh ảnh. Hạn mức và xem
+      // trước dùng yêu cầu riêng.
       return requestApi(
         `/micro-stories/children/${encodeURIComponent(childId)}/generate`,
         microStoryGenerateResponseSchema,

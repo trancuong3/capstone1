@@ -143,6 +143,8 @@ export function sanitizeChildProfileForCache<
 export function sanitizeDashboardSummaryForCache(
   summary: DashboardSummaryDTO,
 ): DashboardSummaryDTO {
+  // Giữ số liệu phiên gần nhất để dựng trang chủ nhanh. Bỏ số điện thoại và lọc URL ảnh
+  // riêng của cả phụ huynh lẫn các bé trước khi ghi vào trình duyệt.
   return {
     ...summary,
     profile: summary.profile

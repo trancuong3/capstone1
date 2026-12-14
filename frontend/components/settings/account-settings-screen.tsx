@@ -101,6 +101,8 @@ export function AccountSettingsScreen() {
     async function load() {
       setState({ status: "loading" });
       try {
+        // Hồ sơ hiển thị đến từ API ứng dụng. Thông tin đăng nhập do Supabase quản lý nên
+        // chỉ cho sửa tài khoản sau khi tải được cả hai.
         const [profile, user] = await Promise.all([
           profileService.get(),
           authService.getCurrentUser(),
@@ -176,6 +178,10 @@ export function AccountSettingsScreen() {
 
     setIsChangingPassword(true);
     try {
+      // Dịch vụ kiểm tra lại mật khẩu hiện tại bằng phiên tách biệt.
+      // Chỉ xóa các ô nhập và báo thành công khi nhà cung cấp đã
+      // chấp nhận mật khẩu mới. Chỉ xóa ba ô sau khi dịch vụ đã xác
+      // minh mật khẩu hiện tại và cập nhật mật khẩu mới thành công.
       await authService.changePassword({ currentPassword, newPassword });
       setCurrentPassword("");
       setNewPassword("");

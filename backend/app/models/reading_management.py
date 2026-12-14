@@ -4,6 +4,8 @@ from sqlalchemy.sql import func
 from app.database.session import Base
 
 
+# Mục tiêu lưu chỉ tiêu, múi giờ và giá trị đã chốt. Giá trị kỳ đang chạy được tính lại từ
+# phiên đọc khi tải báo cáo.
 class ReadingGoal(Base):
     __tablename__ = "readinggoals"
     __table_args__ = (
@@ -29,6 +31,8 @@ class ReadingGoal(Base):
     UpdatedAt = Column("updatedat", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
 
+# Mỗi kế hoạch gắn với một bé, các thứ cần đọc và số phút mỗi buổi. BookId trống cho phép
+# tính các cuốn khác nhau.
 class ReadingPlan(Base):
     __tablename__ = "readingplans"
     __table_args__ = (

@@ -47,6 +47,8 @@ export function TutorMessage({
   });
 
   useEffect(() => {
+    // Gợi ý không chặn màn đọc tự quản lý phím đóng. Dọn bộ lắng nghe khi đổi chế độ để tránh
+    // đóng nhầm lần sau.
     if (!nonBlocking) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();

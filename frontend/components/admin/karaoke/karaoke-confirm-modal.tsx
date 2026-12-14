@@ -27,6 +27,8 @@ export function KaraokeConfirmModal({
 
   function handleConfirm() {
     if (!request || busy) return;
+    // Giữ thao tác của đúng hộp thoại trước khi đóng. Trong lúc đang lưu, lần bấm xác nhận tiếp
+    // theo đã bị chặn ở trên.
     const action = request.onConfirm;
     onClose();
     action();

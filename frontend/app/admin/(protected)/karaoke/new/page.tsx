@@ -27,6 +27,8 @@ export default async function Page({
     upload?: string | string[];
   }>;
 }) {
+  // Tham số upload đưa quản trị viên về đúng lượt nhập đang dở. Nếu bỏ qua nó và mở trình sửa
+  // trống, người dùng có thể tải lại cùng bài.
   const { mode, upload } = await searchParams;
   return (
     <KaraokeWorkspaceScreen key="new" advanced={mode !== "simple" && !upload} />

@@ -108,6 +108,8 @@ class LocalKaraokeClient:
                                   "USERPROFILE", "HOMEDRIVE", "HOMEPATH"}}
         env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                    HF_HUB_DISABLE_TELEMETRY="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+        # Chạy bộ căn lời trong tiến trình riêng. Đọc kết quả có giới hạn và hủy tiến trình
+        # khi tác vụ bị dừng hoặc quá thời gian cho phép.
         process = await asyncio.create_subprocess_exec(
             self.config.python_path, "-B", self.config.engine_script, "--json",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

@@ -93,6 +93,8 @@ class ReadingPresenceService:
         if not await self.email_enabled(parent_id):
             raise PresenceConflict("PRESENCE_ALERT_DISABLED")
 
+        # Nếu bên gửi bị mất phản hồi, trả lại cảnh báo của
+        # cùng phiên và cùng lần vắng để tránh nhân đôi.
         existing = await self.repo.by_episode(session_id, episode_id)
         if existing is not None:
             return existing, False  # retry / refresh / second device: idempotent
@@ -135,6 +137,8 @@ class ReadingPresenceService:
             raise PresenceNotFound()
         return alert
 
+    # Sau khi kết thúc phiên đã được lưu, hủy các cảnh báo đang chờ để phụ huynh không nhận
+    # lời nhắc khi bé đã dừng đọc.
     async def cancel_for_session(self, session_id: UUID, reason: str = "SESSION_ENDED") -> int:
         return await self.repo.cancel_pending_for_session(session_id, reason)
 
@@ -185,6 +189,8 @@ class ReadingPresenceService:
         unavailable_parents: set[UUID] = set()
         lookup_failed_parents: set[UUID] = set()
         for alert in snapshots:
+            # Đọc lại quyền nhận thư và trạng thái phiên trước lúc gửi vì phụ huynh có thể đã
+            # tắt cảnh báo hoặc kết thúc buổi đọc.
             ctx = await self.repo.delivery_context(alert)
             # Release the read transaction before external HTTP/SMTP calls.
             await self._release_db()
@@ -261,6 +267,8 @@ class ReadingPresenceService:
         return delivered
 
     async def _retry_or_fail(self, alert, now: datetime, code: str) -> None:
+        # Chỉ thử gửi lại khi còn cả thời hạn và số lượt. Một
+        # cảnh báo cũ không được gửi bù sang lần đọc sau.
         if (alert.Attempts or 0) < self.limits.max_send_attempts and now < alert.ExpiresAt:
             await self.repo.release_for_retry(alert.Id)
         else:

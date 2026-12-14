@@ -1551,6 +1551,8 @@ class PersonalizedMicroStoryService:
             # Persist seeded ReadingSession + 2-3 ComprehensionQuestion rows for the 4-page micro-story
             first_page, first_rev = committed_pages[0][0], committed_pages[0][1]
             last_page = committed_pages[-1][0]
+            # Truyện luyện từ tạo sẵn một phiên đang đọc. Bước tạo truyện chưa tính là một
+            # buổi đã hoàn tất của bé.
             seeded_session = ReadingSession(
                 Id=uuid4(),
                 ChildId=child_uuid,
@@ -1571,6 +1573,8 @@ class PersonalizedMicroStoryService:
             self.db.add(seeded_session)
             await self.db.flush([seeded_session])
 
+            # Lưu thứ tự và bản nội dung từng trang cùng phiên để câu hỏi của truyện và báo
+            # cáo đọc tham chiếu đúng bản đã tạo.
             session_page_rows = [
                 ReadingSessionPage(
                     Id=uuid4(),

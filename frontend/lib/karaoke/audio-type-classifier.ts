@@ -339,6 +339,8 @@ function estimateBpmFromEnvelope(
 export function classifyAudioBuffer(
   buffer: AudioBufferLike,
 ): AudioClassificationResult {
+  // Với bài dài, lấy mẫu nhiều đoạn để không kết luận là nhạc không lời chỉ vì đoạn dạo đầu
+  // vắng giọng hát.
   if (buffer.duration > MAX_ANALYSIS_SECONDS) {
     // Sample the opening, middle and ending independently. A long instrumental
     // break must not hide a sung verse elsewhere in the recording.
@@ -537,6 +539,8 @@ export function classifyAudioBuffer(
   }
   vocalEvidence = clamp(vocalEvidence, 0, 1);
 
+  // Kết hợp năng lượng dải giọng, độ tuần hoàn và biến thiên theo âm tiết. Khi tín hiệu
+  // không rõ, trả loại chưa xác định để quản trị viên tự chọn nguồn.
   let audioType: ClassifiedAudioType;
   let confidence: number;
   let guidanceVi: string;

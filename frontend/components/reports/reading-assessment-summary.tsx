@@ -23,6 +23,8 @@ export function ReadingAssessmentSummary({
   const t = useTranslations("reports");
   if (!assessment) return null;
 
+  // Mẫu số của tỷ lệ đúng lần đầu chỉ gồm từ đã được chấm đúng hoặc sai. Lượt đọc lại và
+  // kết quả chưa chắc chắn có chỉ số riêng.
   const firstPassTotal =
     assessment.first_pass_correct + assessment.first_pass_incorrect;
   const firstPassCorrectPct =

@@ -346,7 +346,8 @@ class DifficultWordsAggregationAndPracticeTests(unittest.IsolatedAsyncioTestCase
         repo.event_rows = events
         repo.books_map = {
             BOOK_1: SimpleNamespace(
-                Id=BOOK_1, Title="Chào ngày mới", Author="Minh Anh", MinGrade=1, MaxGrade=1
+                Id=BOOK_1, Title="Chào ngày mới", Author="Minh Anh", MinGrade=1, MaxGrade=1,
+                VisibilityScope="CATALOG",
             )
         }
         repo.pages_map = {
@@ -375,6 +376,20 @@ class DifficultWordsAggregationAndPracticeTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(by_norm["mèo"].sources[0].book_title, "Chào ngày mới")
         self.assertEqual(by_norm["mèo"].sources[0].page_number, 2)
         self.assertEqual(by_norm["mèo"].sources[0].context_phrase, "Mèo ngập xanh")
+        self.assertEqual(by_norm["mèo"].sources[0].visibility_scope, "CATALOG")
+
+    async def test_practice_preserves_private_and_unknown_book_visibility(self):
+        for scope in ("PARENT_PRIVATE", None):
+            with self.subTest(scope=scope):
+                repo = InMemoryPracticeRepo()
+                session, report, events = self._sample_evidence()
+                repo.sessions_rows = [session]
+                repo.reports_rows = [report]
+                repo.event_rows = events
+                repo.books_map = {BOOK_1: SimpleNamespace(Id=BOOK_1, VisibilityScope=scope)}
+                service = DifficultWordsService(repo, make_access(), voice_provider=MagicMock())
+                words = await service.list_difficult_words(CHILD_A, ACTOR)
+                self.assertEqual(words[0].sources[0].visibility_scope, scope)
 
     async def test_ownership_prevents_cross_child_and_non_parent_access(self):
         repo = InMemoryPracticeRepo()

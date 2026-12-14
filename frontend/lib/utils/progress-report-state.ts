@@ -7,6 +7,8 @@ export function parseProgressPeriod(
   end?: string | string[],
 ): ReportDateWindow | null | "invalid" {
   if (start === undefined && end === undefined) return null;
+  // Đổi ngày qua UTC rồi so lại chuỗi để loại ngày không tồn tại mà trình duyệt có thể tự
+  // chuyển sang tháng kế tiếp.
   const validDate = (value: unknown): value is string =>
     typeof value === "string" &&
     /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -34,6 +36,8 @@ export function progressHref(
   return `/reports?${query.toString()}`;
 }
 
+// Thời lượng lưu bằng mili giây. Hiển thị riêng trường hợp chưa có dữ liệu để phụ huynh
+// không hiểu nhầm là bé đọc 0 giây.
 export function formatProgressDuration(value: number | null): string {
   if (value === null) return "Chưa có dữ liệu";
   const totalSeconds = Math.max(0, Math.floor(value / 1000));

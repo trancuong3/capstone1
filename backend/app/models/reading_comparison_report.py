@@ -50,6 +50,8 @@ class ReadingComparisonReport(Base):
 
     Distance = Column("distance", Integer, nullable=False)
 
+    # Alignment cho biết từng chỗ khớp hoặc lệch với bản trang đã đọc. Summary giữ kết quả
+    # lần đầu khi có assessment_version bằng 1.
     Alignment = Column("alignment", JSONB, nullable=False)
 
     Summary = Column("summary", JSONB, nullable=False)

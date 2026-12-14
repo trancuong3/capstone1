@@ -49,10 +49,14 @@ api_router.include_router(karaoke_simple_import.router, prefix="/karaoke", tags=
 api_router.include_router(karaoke_practice.router, prefix="/karaoke", tags=["Karaoke Practice"])
 api_router.include_router(karaoke.router, prefix="/karaoke", tags=["Karaoke"])
 api_router.include_router(karaoke_processing.router, prefix="/karaoke", tags=["Karaoke processing"])
+# Các bài vè, trò luyện từ và báo cáo kỹ năng dùng chung nhóm học thích ứng. Việc lưu một lượt
+# hát theo bài vẫn đi qua nhóm karaoke.
 api_router.include_router(adaptive_learning.router, prefix="/learning", tags=["Adaptive Learning"])
 
 # Nhóm hồ sơ gồm dữ liệu chủ tài khoản, trẻ sở hữu và các thao tác riêng cho admin.
 api_router.include_router(profile.router, prefix="/profiles", tags=["Profiles"])
+# Thiết lập mã PIN, hộ chiếu đọc và lời động viên nằm cùng tiền tố với hồ sơ. Mỗi thao tác kiểm
+# tra quyền của phụ huynh ở route tương ứng.
 api_router.include_router(family_pedagogy.router, prefix="/profiles", tags=["Profiles"])
 api_router.include_router(parent_private_book.router, prefix="/books", tags=["Parent Private Books"])
 api_router.include_router(book.router, prefix="/books", tags=["Books"])

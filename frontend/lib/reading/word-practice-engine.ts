@@ -319,6 +319,8 @@ export async function evaluateRecordedShortWord({
       })
     : null;
 
+  // Thiếu tệp âm thanh vẫn có thể dùng kết quả trình duyệt đủ tin cậy. Tệp bị lỗi chất lượng
+  // được xét riêng phía dưới.
   if (!audioBlob || audioBlob.size === 0) {
     if (usableBrowser && browserStatus !== null) {
       return {
@@ -490,6 +492,8 @@ export async function evaluateRecordedShortWord({
           expectedWord,
           browserStatus,
         );
+        // Lần nhận dạng có gợi từ dễ thiên về đáp án. Chỉ nhận khi lời nghe được có thêm căn cứ
+        // hoặc độ tin cậy cao.
         if (hasUsableTranscript(secondPass) && (corroborated || highConf)) {
           return {
             status: classifyPracticePhraseTranscript(expectedWord, secondText, {

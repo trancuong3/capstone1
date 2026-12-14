@@ -61,6 +61,8 @@ export default async function SentenceShooterPage({
   searchParams,
 }: SentenceShooterPageProps) {
   const query = await searchParams;
+  // Chỉ gắn phiên đọc vào trò chơi khi đi từ màn hoàn thành và mã phiên hợp lệ. Quyền đọc vẫn
+  // do máy chủ xác nhận.
   const candidateSessionId = firstValue(query.reading_session_id);
   const readingSessionId =
     firstValue(query.source) === "reading-completion" &&
@@ -79,6 +81,8 @@ export default async function SentenceShooterPage({
     rawMode && (VALID_LEARNING_MODES as readonly string[]).includes(rawMode)
       ? (rawMode as SentenceShooterLearningMode)
       : undefined;
+  // Điền từ theo nhiệm vụ có cách chấm và lưu riêng với
+  // trò xếp câu thông thường dù cùng mở từ một trang.
   const initialMode = rawMode === "magic-quest" ? "magic-quest" : undefined;
   const candidatePageId = firstValue(query.pageId);
   const initialPageId =

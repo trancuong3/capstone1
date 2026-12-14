@@ -315,6 +315,8 @@ class ReadingSubpanelErrorBoundary extends Component<
 }
 
 // This view must be available without fetching the separate online results bundle.
+// Khi kết quả còn nằm trên thiết bị, cho bé xem trạng thái chờ đồng bộ mà không cần tải báo
+// cáo trực tuyến.
 function QueuedReadingCompletion({
   parentId,
   childId,
@@ -1144,6 +1146,8 @@ function ReadingSessionScreen({
   }, []);
 
   const automationRuntimeRef = useRef<ReadingAutomationRuntime | null>(null);
+  // Đóng phần đọc hiểu sẽ xóa dấu chờ ôn tập của
+  // đúng phiên để lần mở sau đi thẳng tới kết quả.
   const completeReview = useCallback(() => {
     automationRuntimeRef.current?.dispatch({ type: "QUIZ_END" });
     setPendingReadingReview(sessionId, false);
@@ -1711,6 +1715,8 @@ function ReadingSessionScreen({
       }
     >(),
   );
+  // Gom lời bé đã đọc theo cặp trang và phiên bản. Bỏ qua tiếng trợ lý và lời luyện ở trang
+  // đã chốt để giữ nguyên kết quả lần đầu.
   const recordSpokenText = useCallback(
     (
       text: string,
@@ -1745,6 +1751,8 @@ function ReadingSessionScreen({
       // ElevenLabs word timestamps are relative to the uploaded audio segment.
       // Once a page uses more than one capture segment, their clocks cannot be
       // safely merged without real inter-segment timing evidence.
+      // Mốc thời gian của từng đoạn ghi âm đều tính từ đầu đoạn. Khi trang có nhiều đoạn,
+      // chỉ ghép lời đọc để tránh tạo dòng thời gian sai.
       if (isFirstSegmentForPage && words?.length) {
         bucket.words.push(...words);
       } else if (!isFirstSegmentForPage) {
@@ -2507,6 +2515,8 @@ function ReadingSessionScreen({
       ? loadState.data.child.id
       : activeChildProfileId;
   useEffect(() => {
+    // Khi kết nối trở lại, đọc tài khoản và hồ sơ đang hoạt động tại thời điểm gửi để chỉ
+    // đồng bộ hàng đợi của đúng bé.
     return installOfflineOutboxReconnectAutoDrain(() => ({
       parentAccountId:
         offlineSessionCtxRef.current?.parentAccountId ?? activeParentAccountId,
@@ -2517,6 +2527,8 @@ function ReadingSessionScreen({
 
   useEffect(() => {
     let active = true;
+    // Dùng gói đã tải và thông tin phiên lưu trên thiết bị để dựng lại trang, phạm vi đọc
+    // và dữ liệu bé khi không lấy được phiên trực tuyến.
     async function tryHydrateFromOfflinePack(): Promise<boolean> {
       const queryBookId =
         typeof window !== "undefined"
@@ -2564,6 +2576,8 @@ function ReadingSessionScreen({
       try {
         // Check session access first (Wave 1) so rejected/404 sessions never
         // fetch page contents, then run all 6 session-dependent lookups in parallel (Wave 2).
+        // Lấy phiên trước để xác định quyền truy cập, sách và hồ sơ bé. Sau đó mới có thể
+        // tải trang, vị trí và lịch sử luyện của cùng phiên.
         const session = await services.readingService.get(sessionId);
         sessionStartedAtRef.current = Date.parse(session.started_at);
         const needsInitialCompletion =
@@ -2616,6 +2630,8 @@ function ReadingSessionScreen({
           });
         }
 
+        // Khôi phục điểm lần đầu từ từng trang đã chốt. Lưu lại mã các trang này để thao
+        // tác kết thúc sau khi tải lại không chấm lần nữa.
         if (
           practice &&
           (practice.pages.length > 0 || practice.legacy_evidence_present)
@@ -2662,6 +2678,8 @@ function ReadingSessionScreen({
                 });
             }
           }
+          // Khôi phục số lượt đã chấm, số lần sai và tình trạng tự sửa riêng cho từng từ
+          // trước khi tạo danh sách cần luyện tiếp.
           for (const word of practice.words) {
             const key = `${sessionId}:${word.page_id}:${word.page_revision_id}:${word.word_id}`;
             retryIncorrectCountsRef.current.set(
@@ -2743,6 +2761,8 @@ function ReadingSessionScreen({
           );
         }
 
+        // Ưu tiên vị trí trên máy chủ khi mở lại phiên. Đường dẫn cũ có thể còn trỏ tới
+        // trang mà bé đã đọc qua trên thiết bị khác.
         setPage(currentPage);
         setPageProgress(initialProgress);
         setPageNavigationError(
@@ -2757,6 +2777,8 @@ function ReadingSessionScreen({
         const currentParentAccountId =
           offlineIdentityRef.current.parentAccountId;
         if (currentParentAccountId) {
+          // Lưu liên kết giữa mã phiên, tài khoản, bé và gói sách. Nếu bị mất mạng, thiết
+          // bị còn biết các trang thuộc phạm vi đã chọn.
           void saveOfflineSessionDescriptor({
             parentAccountId: currentParentAccountId,
             childProfileId: child.id,
@@ -2780,6 +2802,8 @@ function ReadingSessionScreen({
       } catch (error) {
         const isExplicitNotFound =
           isServiceError(error) && error.code === "RESOURCE_NOT_FOUND";
+        // Tôn trọng phản hồi không tìm thấy phiên từ máy chủ. Chỉ thử dùng dữ liệu ngoại
+        // tuyến cho các lỗi tải khác.
         if (!isExplicitNotFound) {
           const recoveredOffline = await tryHydrateFromOfflinePack();
           if (recoveredOffline) return;
@@ -3161,6 +3185,8 @@ function ReadingSessionScreen({
     setCurrentWordId(null);
   }
 
+  // Chụp kết quả từng từ của đúng bản trang, giữ lỗi gốc của từ cần luyện lại và đánh dấu
+  // chưa chắc chắn nếu chưa đủ bằng chứng.
   function capturePageAssessment(
     bucket: PageTranscriptBucket,
   ): FrozenPageAssessment {
@@ -3195,6 +3221,8 @@ function ReadingSessionScreen({
     };
   }
 
+  // Chỉ cố định lần đọc đầu khi trang có lời đọc. Quay lại một trang đã chốt sẽ không thay
+  // thế bằng chứng trước đó.
   function freezeCompletedPageAssessment(completedPage: ReadingPageDTO): void {
     const key = `${completedPage.page_id}:${completedPage.page_revision_id}`;
     const bucket = pageTranscriptsRef.current.get(key);
@@ -7024,6 +7052,8 @@ function ReadingSessionScreen({
       // Finalize this page before its live alignment state is reset. Keep only
       // pages where the child actually produced final speech; opening a page
       // without reading it must not turn every word into an omission.
+      // Chốt kết quả trang trước khi thay bộ so khớp bằng trang mới. Trang chỉ được mở xem
+      // không tự sinh lỗi bỏ sót cho mọi từ.
       const currentEngine = alignmentEngineRef.current;
       if (currentEngine) {
         const currentSnapshot = currentEngine.getSnapshot();
@@ -7039,6 +7069,8 @@ function ReadingSessionScreen({
       const offlineCtx = offlineSessionCtxRef.current;
       let nextProgress: ReadingSessionPageProgressDTO;
       let nextPage: ReadingPageDTO;
+      // Gói ngoại tuyến chuyển trang tại chỗ và xếp sự kiện vào hàng đợi. Với phiên trực
+      // tuyến, chờ máy chủ trả vị trí và nội dung mới.
       if (offlineCtx && pageProgress) {
         const offlineNav = buildOfflineNavigatedProgress(
           pageProgress,
@@ -7090,6 +7122,8 @@ function ReadingSessionScreen({
     }
   }
 
+  // Khi bé chủ động xác nhận xong trang, đợi lượt ghi âm cuối rồi cập nhật trạng thái trang
+  // trước khi mời chuyển tiếp.
   async function confirmCurrentPageCompleted() {
     if (!pageProgress?.persisted || !page || isBusy) return;
     resumeCaptureAfterPageTurnRef.current =
@@ -7204,6 +7238,8 @@ function ReadingSessionScreen({
     targetPageId: string,
     targetRevisionId: string,
   ): Promise<ReadingSessionPageProgressDTO> {
+    // Các thao tác tự động có thể cùng yêu cầu lưu một trang. Dùng chung yêu cầu đang chạy
+    // nếu phiên, trang và phiên bản đều khớp.
     const key = `${sessionId}:${targetPageId}:${targetRevisionId}`;
     if (inFlightPageSaveRef.current?.key === key) {
       return inFlightPageSaveRef.current.promise;
@@ -7232,6 +7268,8 @@ function ReadingSessionScreen({
         : services.readingService.completeCurrentPage(sessionId, targetPageId);
     const promise = save
       .then((nextProgress) => {
+        // Ghi nhớ trang đã lưu để tránh gửi lại. Nếu lần lưu thất bại, giữ khóa trang lỗi
+        // để luồng đọc có thể thử lại.
         savedPageProgressKeysRef.current.add(key);
         if (failedPageProgressKeyRef.current === key) {
           failedPageProgressKeyRef.current = null;
@@ -8157,6 +8195,8 @@ function ReadingSessionScreen({
     );
   }
 
+  // Cho phép một lần lưu kết quả luyện chạy tại một thời điểm để thao tác lặp không làm
+  // tăng số lần thử của bé.
   async function persistRetryOutcome(
     pending: PendingRetryEvent,
   ): Promise<boolean> {
@@ -8177,6 +8217,8 @@ function ReadingSessionScreen({
     return typeof navigator !== "undefined" && navigator.onLine === false;
   }
 
+  // Một phiên đang đọc trực tuyến cũng có thể bị mất mạng. Chỉ xếp hàng nếu xác định được
+  // tài khoản, hồ sơ bé và sách nguồn.
   function offlineReportScope() {
     const offline = offlineSessionCtxRef.current;
     const data = loadState.status === "ready" ? loadState.data : null;
@@ -8228,6 +8270,8 @@ function ReadingSessionScreen({
           ? { recognized_text: pending.transcript.slice(0, 200) }
           : {}),
       };
+      // Gửi sự kiện đọc lại kèm số lần thử và bản trang. Nếu đã chuyển sang hàng đợi, giữ
+      // các kết quả sau cùng luồng để bảo toàn thứ tự.
       if (shouldQueueReadingReport()) {
         await enqueueOfflineSessionEvent({
           ...offlineReportScope(),
@@ -8255,6 +8299,8 @@ function ReadingSessionScreen({
           metadata: retryMeta,
         });
       }
+      // Trong lúc lưu, bé có thể đã chuyển từ. Kiểm tra lại từ đang luyện trước khi tăng bộ
+      // đếm hay cập nhật phản hồi trên màn hình.
       if (!isActiveRetryCandidate(pending.candidate)) return false;
       pendingRetryEventRef.current = null;
       retryUnclearStreakRef.current = 0;
@@ -8309,6 +8355,8 @@ function ReadingSessionScreen({
       return true;
     } catch (error) {
       console.error("[RETRY EVENT PERSISTENCE]", error);
+      // Giữ nguyên kết quả và số lần thử khi lưu lỗi. Nút thử lại sẽ gửi chính lượt đó thay
+      // vì bắt bé đọc lại.
       pendingRetryEventRef.current = pending;
       retryProcessingRef.current = false;
       setRetryFeedback("save-error");
@@ -9641,6 +9689,8 @@ function ReadingSessionScreen({
   async function completeReadingSession() {
     if (finishStartedRef.current) return;
 
+    // Chưa được đóng phiên khi một kết quả luyện vẫn chờ lưu. Đóng sớm sẽ khiến máy chủ từ
+    // chối lượt mới trong phiên này.
     if (pendingRetryEventRef.current) {
       retryModeRef.current = true;
       setRetryMode(true);
@@ -9666,6 +9716,8 @@ function ReadingSessionScreen({
             ? Math.min(86_400_000, Math.max(0, Date.now() - startedAt))
             : null;
       } else {
+        // Sau khi máy chủ xác nhận kết thúc, làm mới lịch sử của đúng bé. Phần câu hỏi có
+        // thể tiếp tục chuẩn bị sau khi phiên đã được lưu.
         const finished = await services.readingService.finish(sessionId);
         invalidateSessionHistoryCache(activeParentAccountId, finished.child_id);
         durationMs = finished.duration_ms;
@@ -9731,6 +9783,8 @@ function ReadingSessionScreen({
         transcripts: [...transcriptsListRef.current],
       };
 
+      // Hiển thị ngay bản tóm tắt tại máy. Nếu máy chủ trả đủ bằng chứng, dùng các chỉ số
+      // đã lưu để khớp với màn xem lại lịch sử.
       setSessionSummary(updatedSummary);
       if (!isOfflineFinish) {
         void services.readingService
@@ -9758,6 +9812,8 @@ function ReadingSessionScreen({
           })
           .catch(() => undefined);
       }
+      // Xếp sự kiện kết thúc sau các trang và lượt đọc lại. Chỉ thông báo đang chờ đồng bộ
+      // khi đã đưa được sự kiện vào hàng đợi.
       if (isOfflineFinish) {
         const scope = offlineReportScope();
         const pg = page ?? offlineSessionCtxRef.current?.loadedPack.pages[0];
@@ -9800,6 +9856,8 @@ function ReadingSessionScreen({
       }
     }
   }
+  // Cố định danh sách kết quả theo trang cho toàn bộ lần gửi, kể cả khi cần thử lại vì chỉ
+  // một số trang được lưu thành công.
   async function persistPageComparisonReports(): Promise<boolean> {
     const pageBuckets =
       frozenPageAssessmentsRef.current ??
@@ -9828,6 +9886,8 @@ function ReadingSessionScreen({
     setReportState("saved");
 
     const queueOffline = shouldQueueReadingReport();
+    // Gửi lần lượt theo thứ tự trang và bỏ qua trang đã xác nhận. Từ chưa nghe rõ vẫn có
+    // thể lưu, lỗi ghi mới ngăn chốt phiên.
     for (const bucket of pageBuckets) {
       const pageKey = `${bucket.page_id}:${bucket.page_revision_id}`;
       const transcript = bucket.segments.join(" ").trim();
@@ -9934,6 +9994,8 @@ function ReadingSessionScreen({
       // Persist a comparison for every page with an actual transcript.
       setIsSavingReports(true);
       try {
+        // Lưu lần đọc đầu trước khi chọn từ cần đọc lại. Nếu còn trang lỗi, dừng tại đây để
+        // có thể gửi lại đúng phần còn thiếu.
         if (!(await persistPageComparisonReports())) return;
       } finally {
         if (mountedRef.current) setIsSavingReports(false);

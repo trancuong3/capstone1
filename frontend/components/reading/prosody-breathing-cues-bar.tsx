@@ -44,6 +44,7 @@ export function ProsodyBreathingCuesBar({
   }, []);
 
   useEffect(() => {
+    // Chỉ lấy gợi ý ngắt nghỉ khi bé mở phần hướng dẫn và chưa có dữ liệu để hiển thị.
     if (!expanded || !fetchRemoteOnExpand || cueResponse || annotatedText) {
       return;
     }
@@ -74,6 +75,7 @@ export function ProsodyBreathingCuesBar({
     };
   }, [annotatedText, cueResponse, expanded, fetchRemoteOnExpand, text]);
 
+  // Nếu chưa có chú giải từ máy chủ, vẫn có thể minh họa vị trí nghỉ theo dấu câu tại chỗ.
   const localFallback = useMemo(() => {
     if (!text?.trim()) return null;
     return annotateBreathingCuesLocal(text);

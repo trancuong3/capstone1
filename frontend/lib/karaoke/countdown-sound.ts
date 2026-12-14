@@ -17,6 +17,8 @@ export function createCountdownSound() {
   return {
     stop,
     play(step: number) {
+      // Nếu thiết bị không mở được âm thanh đếm ngược, bỏ qua tiếng báo. Đồng hồ sân khấu vẫn
+      // điều khiển thời điểm bắt đầu.
       if (!context || context.state === "closed") return;
       try {
         const oscillator = context.createOscillator();

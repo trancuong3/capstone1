@@ -55,6 +55,8 @@ function ValidatedChild({
   children: (child: ChildProfileDTO) => ReactNode;
 }) {
   const t = useTranslations("entertainment");
+  // Người dùng đã có phiên vẫn có thể chưa chọn bé hoặc không còn quyền trên hồ sơ cũ. Chỉ
+  // chuyển hồ sơ đã kiểm tra cho màn hát.
   const { state, retry } = useValidatedSelectedChild();
   if (state.status === "loading" || state.status === "redirecting")
     return <p role="status">{t("karaoke.boundary.checkingChild")}</p>;

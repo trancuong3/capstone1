@@ -152,6 +152,7 @@ class ParentEntertainmentAnalyticsRead(BaseModel):
     generated_at: datetime
 
 
+# Chuẩn hóa điểm kỹ năng về khoảng 0–1 để tổng hợp các hoạt động vốn có thang điểm khác nhau.
 class SkillEvidenceCreate(BaseModel):
     skill_key: str = Field(min_length=2, max_length=64)
     source_module: SourceModule
@@ -253,6 +254,8 @@ class DailyFiveMinuteTrainRead(BaseModel):
     generated_at: datetime
 
 
+# train_id nhận diện bài luyện, còn client_completion_id
+# phân biệt lượt hoàn thành với lần gửi lại.
 class DailyFiveMinuteTrainCompleteRequest(BaseModel):
     train_id: str = Field(min_length=3, max_length=120)
     client_completion_id: str | None = Field(default=None, max_length=64)

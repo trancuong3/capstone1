@@ -170,6 +170,8 @@ def analyze_alignment(alignment: Any) -> dict[str, Any] | None:
     ]
     if not attempted:
         return None
+    # Trong dữ liệu cũ, những từ bị đánh dấu thiếu sau vị trí cuối bé thực sự đọc tới chưa được
+    # tính là bỏ sót.
     last = max(attempted)
 
     correct = substituted = skipped = inserted = book_total = 0
@@ -223,6 +225,8 @@ def _summary_counts(summary: Any) -> tuple[int, int]:
     )
 
 
+# Ưu tiên kết quả từng từ đã chốt. Với báo cáo cũ chưa lưu lần đọc đầu, dùng phép đối chiếu
+# văn bản còn lưu được.
 def analyze_first_pass(report: ReportRow) -> dict[str, Any] | None:
     if not isinstance(report.summary, dict) or report.summary.get("assessment_version") != 1:
         return analyze_alignment(report.alignment)
@@ -259,6 +263,8 @@ def first_pass_reports(reports: list[ReportRow]) -> list[ReportRow]:
         current = selected.get(key)
         final = isinstance(report.summary, dict) and report.summary.get("assessment_version") == 1
         current_final = current is not None and isinstance(current.summary, dict) and current.summary.get("assessment_version") == 1
+        # Ưu tiên bản đã chốt sớm nhất của mỗi phiên, trang và bản nội dung. Nếu chỉ có báo cáo
+        # cũ, giữ bản mới nhất.
         if current is None or (final and (not current_final or report.created_at < current.created_at)):
             selected[key] = report
     return [*legacy_without_identity, *selected.values()]
@@ -306,6 +312,8 @@ def session_minutes(
         for ts in (_as_utc(moment) for moment in (activity_timestamps or ()))
         if start <= ts <= end
     )
+    # Khi không có mốc hoạt động, lấy thời gian mở phiên có giới hạn. Nếu có mốc, loại bớt
+    # khoảng nghỉ dài giữa các hoạt động.
     if not pts:
         return min(raw_seconds / 60.0, float(MAX_SESSION_MINUTES))
 
@@ -325,6 +333,8 @@ def session_minutes(
             had_idle_gap = True
 
     active_minutes = active_seconds / 60.0
+    # Khi có khoảng nghỉ dài, cộng một lần ước lượng thời gian đọc trước mốc ghi nhận. Không
+    # cộng cho từng khoảng nghỉ.
     if had_idle_gap:
         if pages_compared > 0 or words_read > 0:
             estimated_lead_in = (
@@ -356,6 +366,8 @@ def compute_window(
     def inside(moment: datetime) -> bool:
         return start <= local_date(moment) <= end
 
+    # Xếp phiên vào kỳ theo ngày bắt đầu tại Việt Nam. Chỉ các trạng thái đã kết thúc mới
+    # đóng góp vào số phiên hoàn thành.
     window_sessions = [s for s in sessions if inside(s.started_at)]
     session_by_id = {s.id: s for s in window_sessions}
     window_ids = set(session_by_id)
@@ -381,6 +393,8 @@ def compute_window(
     days = (end - start).days + 1
     bucket_count = max(1, -(-days // 7))
 
+    # Có thể đã chốt được một trang khi cả buổi vẫn đang mở. Điểm từ dùng các phiên trong kỳ,
+    # còn số buổi và phút chỉ cộng phiên đã xong.
     reports = first_pass_reports(reports)
     for report in reports:
         if report.session_id not in window_ids:
@@ -430,6 +444,8 @@ def compute_window(
         minutes_by_session.get(session_id, 0.0) for session_id in compared_sessions
     )
 
+    # Đếm lượt thử theo ngày sự kiện phát sinh. Số từ tự sửa bên dưới còn lọc theo lỗi gốc và
+    # bằng chứng trợ giúp.
     for retry in retries:
         if (
             retry.event_type == "WORD_RETRY"
@@ -462,6 +478,8 @@ def compute_window(
     # Comprehension counts the first answer of each question (retries do not
     # make the first attempt any better).
     first_by_question: dict[UUID, AnswerRow] = {}
+    # Lấy câu trả lời sớm nhất của mỗi câu hỏi trong kỳ để lần làm lại không làm tăng điểm
+    # đọc hiểu ban đầu.
     for answer in sorted(answers, key=lambda item: item.created_at):
         if answer.question_id not in first_by_question and inside(answer.created_at):
             first_by_question[answer.question_id] = answer
@@ -478,6 +496,8 @@ def compute_window(
     metrics.comprehension_by_type = {k: v for k, v in by_type.items() if v[0] > 0}
 
     # Weekly series (7-day buckets starting at `start`).
+    # Các nhóm bảy ngày bắt đầu từ ngày đầu của kỳ. Nhóm
+    # cuối có thể ngắn hơn nếu kỳ không chia hết cho bảy.
     for index in range(bucket_count):
         week_start = start + timedelta(days=index * 7)
         week_end = min(end, week_start + timedelta(days=6))

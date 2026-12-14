@@ -424,6 +424,8 @@ class ReadingContentRepository:
             by_rev.setdefault(rev_id, set()).add(word_id)
         return by_rev
 
+    # Ghi vị trí đọc tiếp của phiên và trạng thái các trang trong cùng giao dịch để khi tải
+    # lại chúng luôn khớp nhau.
     async def save_session_progress(
         self, session: ReadingSession, page_rows: list[ReadingSessionPage]
     ) -> ReadingSession:
@@ -439,6 +441,8 @@ class ReadingContentRepository:
             raise
         return session
 
+    # Đọc lại hàng sau khi lấy khóa để yêu cầu từ tab khác thấy lần chuyển trang hoặc kết
+    # thúc vừa được lưu.
     async def session_for_update(
         self, session_id: UUID, *, actor_id: UUID | None = None
     ) -> ReadingSession | None:
@@ -476,6 +480,8 @@ class ReadingContentRepository:
             )
         )
 
+    # Đi từ báo cáo đã chấm về đúng nội dung lịch sử. Phép nối ngoài vẫn cho phép xem phiên
+    # cũ chưa có bảng tiến độ từng trang.
     async def report_page(
         self, session: ReadingSession, page_id: UUID, revision_id: UUID,
     ) -> tuple[BookPage, PageRevision, int | None] | None:
@@ -600,6 +606,8 @@ class ReadingContentRepository:
         )
         return list(result.scalars().all())
 
+    # Tìm lại một lượt theo phiên, trang, phiên bản, từ, loại sự kiện và số lần thử. Hỗ trợ
+    # cả tên trường attempt của dữ liệu cũ.
     async def retry_event_for_attempt(
         self, session_id: UUID, page_id: UUID, revision_id: UUID,
         word_id: UUID, event_type: str, attempt: int,
@@ -687,6 +695,7 @@ class ReadingContentRepository:
             raise
         return session
 
+    # Tạo mã phiên trước để gắn mọi trang đã chọn vào cùng phiên rồi mới xác nhận giao dịch.
     async def create_session(
         self,
         session: ReadingSession,

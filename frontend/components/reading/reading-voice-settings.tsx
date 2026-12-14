@@ -469,6 +469,8 @@ export function ReadingVoiceSettings({
     value: Parameters<typeof setSpeechPreferences>[0],
     selectedOption?: VoiceOption,
   ) {
+    // Vô hiệu hóa lần nghe thử trước khi đổi giọng. Kết quả tạo âm thanh về muộn không được
+    // thay đổi thông báo của lựa chọn mới.
     previewGenerationRef.current += 1;
     setIsSynthesizingPreview(false);
     onStopPreview();
@@ -495,6 +497,8 @@ export function ReadingVoiceSettings({
         ? value.voiceId
         : getSpeechPreferences().voiceId;
 
+    // Áp dụng đồng thời thông tin giọng và vùng. Khi đặt lại, lưu lựa chọn mặc định để lần sau
+    // có thể tự chọn giọng phù hợp.
     applyGlobalTeacherVoiceSelection({
       ...(explicitVoiceId !== undefined ? { voiceId: explicitVoiceId } : {}),
       storedVoiceId: isDefaultOrReset ? null : storedVoiceId,

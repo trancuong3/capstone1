@@ -72,6 +72,8 @@ def spoken_form(text):
 
 class LocalSingingAligner:
     def __init__(self, model_path, *, threads=2):
+        # Kiểm tra đúng bộ tệp đã duyệt trước khi nạp mô hình ngoại tuyến. Nếu sai kiến trúc
+        # hoặc thiếu tệp, dừng xử lý để tránh trả mốc lời sai.
         verify_model_files(model_path)
         torch.set_num_threads(threads)
         self.processor = AutoProcessor.from_pretrained(model_path, local_files_only=True, trust_remote_code=False)
@@ -85,6 +87,8 @@ class LocalSingingAligner:
         self.blank = self.model.config.pad_token_id
         self.separator = self.processor.tokenizer.word_delimiter_token
 
+    # Chia bản thu thành các cửa sổ chồng lấn để giảm bộ nhớ. Chỉ ghép phần trung tâm và giữ
+    # tọa độ theo bản thu gốc.
     @torch.inference_mode()
     def emissions(self, samples):
         # Bound attention memory with overlapping 20-second cores. Frames retain
@@ -103,6 +107,8 @@ class LocalSingingAligner:
             chunks.append(logits[first:first + count])
         return torch.cat(chunks), 0.02
 
+    # Khi đã có lời, căn các tiếng đã cho rồi đối chiếu với lời máy tự nghe. Khi chưa có
+    # lời, dùng kết quả tự nhận dạng làm đầu vào.
     @torch.inference_mode()
     def align(self, samples, texts=None):
         emission, seconds_per_frame = self.emissions(samples)

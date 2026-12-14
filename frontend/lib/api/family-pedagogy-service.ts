@@ -176,6 +176,8 @@ export function createFamilyPedagogyService(): FamilyPedagogyService {
         body: JSON.stringify({ pin: currentPin }),
       });
     },
+    // Truy vấn hộ chiếu theo hồ sơ để màn gia đình nhận cùng lúc chuỗi ngày đọc, số buổi và
+    // các dấu đã mở khóa.
     getReadingPassport(childId) {
       return authedRequest<ReadingPassportDTO>(
         `/profiles/children/${encodeURIComponent(childId)}/reading-passport`,

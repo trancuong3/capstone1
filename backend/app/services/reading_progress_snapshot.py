@@ -18,6 +18,8 @@ from app.services.child_progress.metrics import MAX_SESSION_MINUTES, VIETNAM_TZ,
 logger = logging.getLogger(__name__)
 
 
+# Chạy sau khi đã lưu phiên. Lỗi tổng hợp được ghi vào nhật ký để có thể đồng bộ lại mà bé
+# không cần đọc lại phiên đó.
 async def update_saved_progress(db: AsyncSession, child_id: UUID, actor_id: UUID) -> None:
     """Refresh aggregates only after the session and its reports have been committed."""
     try:
@@ -54,15 +56,21 @@ class ReadingProgressSnapshotService:
 
     async def sync(self, child_id: UUID, actor_id: UUID) -> ProgressReport | None:
         # Serialize concurrent finishes and recovery requests before looking for a row.
+        # Giữ khóa trên hồ sơ thuộc phụ huynh hiện tại để hai lần kết thúc hoặc đồng bộ đồng
+        # thời không tạo trùng báo cáo.
         if not await self.repository.lock_owned_child(actor_id, child_id):
             raise HTTPException(status_code=404, detail="Resource not found")
 
+        # Cố định cùng một thời điểm cho cả truy vấn tìm kỳ và truy vấn lấy phiên, tránh trộn số
+        # liệu khi có phiên vừa kết thúc.
         cutoff = datetime.now(timezone.utc)
         latest = await self.repository.latest_start(actor_id, child_id, cutoff)
         if latest is None:
             return None
 
         # Match the progress screen's 30-day window, including older offline sessions.
+        # Kỳ tự động gồm 30 ngày theo giờ Việt Nam, kết thúc vào ngày bắt đầu của phiên hoàn
+        # tất gần nhất, kể cả khi đồng bộ muộn.
         end = local_date(latest)
         start = end - timedelta(days=29)
         begin = datetime.combine(start, datetime.min.time(), tzinfo=VIETNAM_TZ)
@@ -72,12 +80,16 @@ class ReadingProgressSnapshotService:
         if not sessions:
             return None
 
+        # Cộng thời lượng đã giới hạn của từng phiên và lưu mốc kết thúc mới nhất. Chỉ cập
+        # nhật bản tự động khi các giá trị thay đổi.
         summary = {
             "source": AUTO_PROGRESS_SOURCE,
             "completed_sessions": len(sessions),
             "reading_duration_ms": sum(bounded_session_duration_ms(a, b) for a, b in sessions),
             "last_session_end": max(b for _, b in sessions).isoformat(),
         }
+        # Chỉ tìm bản tự động của đúng kỳ. Nếu số liệu giống hệt, giữ nguyên ID và thời điểm tạo
+        # để lần đọc sau không bị hiểu là có thay đổi.
         row = await self.repository.automatic_report(actor_id, child_id, start, end)
         if row is None:
             row = ProgressReport(Id=uuid4(), ChildId=child_id, PeriodStart=start, PeriodEnd=end)

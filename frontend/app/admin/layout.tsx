@@ -10,6 +10,8 @@ import { getServerAdminI18n } from "@/lib/i18n/server";
 export default async function Layout({ children }: { children: ReactNode }) {
   const { locale, adminMessages, viAdminMessages } = await getServerAdminI18n();
 
+  // Khung chung bao gồm cả trang đăng nhập. Việc kiểm tra quyền cho các màn hình nội bộ nằm ở
+  // layout của nhóm được bảo vệ.
   return (
     <AdminI18nProvider
       initialAdminMessages={adminMessages}
