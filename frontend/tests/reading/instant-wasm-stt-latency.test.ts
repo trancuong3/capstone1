@@ -387,6 +387,16 @@ describe("Instant WASM STT latency architecture", () => {
     ]);
     // Both recognizers must be instantiated before MEMFS files are unlinked
     expect(harness.initConfigs).toHaveLength(2);
+    for (const config of harness.initConfigs) {
+      expect(config.modelConfig).toMatchObject({
+        modelType: "transducer",
+        transducer: {
+          encoder: "/encoder.int8.onnx",
+          decoder: "/decoder.onnx",
+          joiner: "/joiner.int8.onnx",
+        },
+      });
+    }
     expect(harness.initConfigs[0]).toMatchObject({
       decodingMethod: "modified_beam_search",
       maxActivePaths: 4,

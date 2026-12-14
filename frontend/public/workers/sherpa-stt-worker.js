@@ -415,7 +415,9 @@ async function ensureRecognizer() {
         tokens: "/tokens.txt",
         numThreads: 1,
         provider: "cpu",
-        modelType: "",
+        // This pinned Zipformer uses the encoder, decoder and joiner above.
+        // Avoid loading it again for format detection in both recognizers.
+        modelType: "transducer",
         debug: 0,
       },
       maxActivePaths: 4,
