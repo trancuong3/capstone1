@@ -84,9 +84,12 @@ describe("F3 auth mobile-native layout and touch targets", () => {
     );
 
     expect(container.querySelectorAll("form")).toHaveLength(1);
-    const toggle = screen.getByRole("button", { name: "Hiện mật khẩu" });
-    expect(toggle.className).toContain("size-11");
-    expect(toggle.className).not.toContain("size-9");
+    const toggles = screen.getAllByRole("button", { name: "Hiện mật khẩu" });
+    expect(toggles).toHaveLength(2);
+    for (const toggle of toggles) {
+      expect(toggle.className).toContain("size-11");
+      expect(toggle.className).not.toContain("size-9");
+    }
   });
 
   it("renders ForgotPasswordScreen and ResetPasswordScreen cleanly across states", () => {

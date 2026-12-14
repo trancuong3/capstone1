@@ -36,6 +36,7 @@ export function SiteFooter({ className, variant = "public" }: SiteFooterProps) {
       aria-label={tNav("footer.ariaLabel")}
       className={cn(
         "site-colophon mt-auto w-full shrink-0 border-t border-border bg-white",
+        (variant === "public" || isAdminLogin) && "account-footer",
         className,
       )}
     >

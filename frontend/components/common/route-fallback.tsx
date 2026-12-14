@@ -46,7 +46,11 @@ export function RouteErrorFallback({
 
   return (
     <main className="mx-auto flex min-h-[70dvh] w-full max-w-[744px] flex-col justify-center gap-4 px-4 py-12">
-      <StatusMessage title={tCommon("errorPage.title")} tone="error">
+      <StatusMessage
+        title={tCommon("errorPage.title")}
+        titleAs="h1"
+        tone="error"
+      >
         {tCommon("errorPage.description")}
       </StatusMessage>
       <div className="flex flex-col gap-3 sm:flex-row">

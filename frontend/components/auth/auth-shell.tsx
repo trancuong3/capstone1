@@ -21,7 +21,11 @@ export function AuthShell({ children }: AuthShellProps) {
   return (
     <div className="account-spread flex min-h-dvh w-full flex-col overflow-x-hidden bg-canvas">
       <SiteHeader />
-      <main className="flex w-full min-w-0 flex-1 items-start justify-center px-5 pt-6 pb-8 sm:min-h-[640px] sm:items-center sm:px-12 sm:py-12">
+      <main
+        id="account-content"
+        tabIndex={-1}
+        className="flex w-full min-w-0 flex-1 items-start justify-center px-5 pt-5 pb-6 sm:min-h-[640px] sm:items-center sm:px-12 sm:py-12"
+      >
         <ButtonSizeProvider size="compact">
           <div className="account-spread-inner grid w-full max-w-[560px] items-stretch sm:overflow-hidden sm:rounded-card sm:border sm:border-border sm:bg-white lg:max-w-[1088px] lg:grid-cols-[1.1fr_1fr]">
             <div className="hidden items-center justify-center bg-gradient-to-br from-[#e0f8ee] via-[#cff3e9] to-[#e6fbef] lg:flex">

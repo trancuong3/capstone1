@@ -662,7 +662,12 @@ export function AppShell({ children }: AppShellProps) {
           >
             <ViReadLogo
               ariaLabel={t("navigation.footer.logoDashboardAria")}
-              className={cn(isChildOnboarding ? "text-label" : "xl:me-auto")}
+              className={cn(
+                isChildOnboarding ? "text-label" : "xl:me-auto",
+                !isChildOnboarding &&
+                  availableChildren.length > 0 &&
+                  "max-[23rem]:min-w-11 max-[23rem]:justify-center max-[23rem]:[&>span:last-child]:sr-only",
+              )}
               href="/dashboard"
               size="md"
             />
@@ -913,7 +918,7 @@ export function AppShell({ children }: AppShellProps) {
                 ? "pb-8 pt-4 sm:pb-10"
                 : isMobileImmersive
                   ? "py-4 sm:py-6 xl:py-10"
-                  : "pb-24 pt-5 sm:pt-7 xl:py-10"),
+                  : "pb-24 pt-5 max-lg:pb-(--mobile-content-clearance) sm:pt-7 xl:py-10"),
           )}
         >
           <ButtonSizeContext.Provider value="compact">
@@ -993,7 +998,10 @@ export function AppShell({ children }: AppShellProps) {
           }}
         />
 
-        <SiteFooter className="hidden lg:block" variant="parent" />
+        <SiteFooter
+          className="hidden lg:block lg:max-xl:pb-(--mobile-content-clearance)"
+          variant="parent"
+        />
 
         {!isChildOnboarding && !isMobileImmersive ? (
           isReadingPrepRoute ? (

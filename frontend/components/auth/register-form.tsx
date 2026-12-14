@@ -1,18 +1,21 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
+import { PasswordField } from "@/components/auth/password-field";
+import {
+  useAuthFormSubmit,
+  useLocalizedAuthErrors,
+} from "@/components/auth/use-auth-form";
 import { Button, ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { TextField } from "@/components/common/text-field";
-import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useAuthService } from "@/hooks/use-auth-service";
-import { useHydrated } from "@/hooks/use-hydrated";
 import { useI18n } from "@/hooks/use-i18n";
 import { AuthServiceError } from "@/lib/api/auth-service";
 import type { AuthMockScenario, ParentRegistrationInput } from "@/types/auth";
@@ -40,10 +43,7 @@ export function RegisterForm({
 }: RegisterFormProps) {
   const { locale, t } = useI18n();
   const authService = useAuthService();
-  const authRuntime = useAuthRuntime();
-  const isHydrated = useHydrated();
   const router = useRouter();
-  const [showPassword, setShowPassword] = useState(false);
   const [errorKind, setErrorKind] = useState<RegisterErrorKind | null>(() => {
     if (scenario === "validation-error") return "validation";
     if (scenario === "safe-error") return "safe";
@@ -93,26 +93,7 @@ export function RegisterForm({
     },
     resolver: zodResolver(registerSchema),
   });
-  const registrationPending = useRef(false);
-  const prevLocaleRef = useRef(locale);
-  const errorsRef = useRef(errors);
-
-  useEffect(() => {
-    errorsRef.current = errors;
-  }, [errors]);
-
-  useEffect(() => {
-    if (prevLocaleRef.current === locale) {
-      return;
-    }
-    prevLocaleRef.current = locale;
-    const activeFields = Object.keys(errorsRef.current) as Array<
-      keyof RegisterValues
-    >;
-    if (activeFields.length > 0) {
-      void trigger(activeFields);
-    }
-  }, [locale, trigger]);
+  useLocalizedAuthErrors(locale, errors, trigger);
 
   /**
    * Đăng ký và xử lý hai nhánh xác nhận email/đã đăng nhập.
@@ -167,22 +148,10 @@ export function RegisterForm({
     }
   });
 
-  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    // Khóa ngay trước validation để hai lần submit cùng nhịp không khởi chạy hai luồng.
-    if (
-      !isHydrated ||
-      authRuntime.status === "initializing" ||
-      registrationPending.current
-    )
-      return;
-    registrationPending.current = true;
-    try {
-      await submitRegistration(event);
-    } finally {
-      registrationPending.current = false;
-    }
-  };
+  const { disabled, onSubmit } = useAuthFormSubmit(
+    submitRegistration,
+    isSubmitting,
+  );
 
   const errorMessage =
     errorKind === "validation"
@@ -215,47 +184,20 @@ export function RegisterForm({
         type="email"
         {...register("email")}
       />
-      <TextField
+      <PasswordField
         autoComplete="new-password"
-        endAdornment={
-          <button
-            aria-label={
-              showPassword
-                ? t("auth.passwordToggle.hide")
-                : t("auth.passwordToggle.show")
-            }
-            aria-pressed={showPassword}
-            className="-me-1 inline-flex size-11 items-center justify-center rounded-control text-muted hover:bg-canvas hover:text-ink focus-visible:outline-2 focus-visible:outline-primary"
-            onClick={() => setShowPassword((prev) => !prev)}
-            type="button"
-          >
-            {showPassword ? (
-              <EyeOff aria-hidden="true" className="size-5" />
-            ) : (
-              <Eye aria-hidden="true" className="size-5" />
-            )}
-          </button>
-        }
         error={errors.password?.message}
         label={t("auth.fields.password")}
         placeholder={t("auth.placeholders.passwordMinLength", { min: 8 })}
-        type={showPassword ? "text" : "password"}
         {...register("password", { deps: "confirmPassword" })}
       />
-      <TextField
+      <PasswordField
         autoComplete="new-password"
         error={errors.confirmPassword?.message}
         label={t("auth.fields.reenterNewPassword")}
-        type={showPassword ? "text" : "password"}
         {...register("confirmPassword")}
       />
-      <Button
-        disabled={
-          !isHydrated || authRuntime.status === "initializing" || isSubmitting
-        }
-        isLoading={isSubmitting}
-        type="submit"
-      >
+      <Button disabled={disabled} isLoading={isSubmitting} type="submit">
         {isSubmitting
           ? t("auth.register.submitting")
           : t("auth.register.createSubmit")}

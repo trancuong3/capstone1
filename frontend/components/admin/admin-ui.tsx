@@ -359,7 +359,7 @@ export function AdminKpiCard({
   const content = (
     <>
       <div className="flex items-start justify-between gap-2">
-        <span className="line-clamp-2 text-xs font-semibold leading-snug text-muted">
+        <span className="min-w-0 text-xs font-semibold leading-snug text-muted wrap-anywhere">
           {label}
         </span>
         {icon ? (

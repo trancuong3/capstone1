@@ -84,10 +84,52 @@ describe("MobileBottomNav, AppShell and AdminLayout mobile UX", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     clearUserCache();
     window.sessionStorage.clear();
     window.localStorage.clear();
   });
+
+  it.each(["lg", "xl"] as const)(
+    "releases the More sheet when the %s desktop layout hides the navigation",
+    async (hideAbove) => {
+      let notifyResize!: () => void;
+      const disconnect = vi.fn();
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(callback: () => void) {
+            notifyResize = callback;
+          }
+          observe() {}
+          disconnect = disconnect;
+        },
+      );
+      const user = userEvent.setup();
+      const view = render(
+        <MobileBottomNav hideAbove={hideAbove} pathname="/dashboard" />,
+      );
+      const nav = screen.getByTestId("mobile-bottom-nav");
+      const height = vi.spyOn(nav, "offsetHeight", "get").mockReturnValue(96);
+      act(() => notifyResize());
+      const trigger = within(nav).getByRole("button", { name: "Thêm" });
+      await user.click(trigger);
+      expect(document.body.style.overflow).toBe("hidden");
+      height.mockReturnValue(0);
+      act(() => notifyResize());
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(document.body.style.overflow).toBe("");
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      height.mockReturnValue(80);
+      act(() => notifyResize());
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await user.click(trigger);
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      view.unmount();
+      expect(disconnect).toHaveBeenCalled();
+      expect(document.body.style.overflow).toBe("");
+    },
+  );
 
   it("renders 5 primary mobile tabs with >=48dp touch targets and opens the slide-up More sheet", async () => {
     const user = userEvent.setup();

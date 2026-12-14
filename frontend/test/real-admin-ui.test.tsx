@@ -1703,6 +1703,13 @@ describe("Admin UI with real adapters and isolated HTTP responses", () => {
         "admin-client-device-capabilities",
       );
       expect(within(devicePanel).getByText("Chưa hỏi")).toBeInTheDocument();
+      const terms = within(devicePanel).getAllByRole("term");
+      expect(terms).toHaveLength(5);
+      for (const term of terms) {
+        expect(term.parentElement?.tagName).toBe("DL");
+        expect(term.nextElementSibling?.tagName).toBe("DD");
+      }
+      expect(devicePanel.querySelector("dl > button")).toBeNull();
 
       // Simulate browser permission state change via live onchange listener.
       act(() => {

@@ -38,6 +38,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(
                 : "max-w-[calc(100%-2rem)]",
             )}
             htmlFor={inputId}
+            id={`${inputId}-label`}
           >
             {label}
           </label>
@@ -45,8 +46,8 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(
             aria-describedby={error ? errorId : undefined}
             aria-invalid={Boolean(error)}
             className={cn(
-              "h-[72px] w-full rounded-control border bg-white px-4 pb-3 pt-8 text-start text-body text-ink outline-none placeholder:text-muted/70 focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:bg-canvas disabled:text-muted",
-              endAdornment ? "pe-12" : undefined,
+              "h-[72px] w-full rounded-control border bg-white px-4 pb-3 pt-8 text-start text-body text-ink outline-none placeholder:text-muted focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:bg-canvas disabled:text-muted",
+              endAdornment ? "pe-14" : undefined,
               error ? "border-danger" : "border-border",
             )}
             id={inputId}

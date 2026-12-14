@@ -52,7 +52,7 @@ export function ReadingPlansSection({
       className="min-w-0 rounded-card border border-border bg-white p-3.5"
     >
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 grow basis-48 items-center gap-2">
           <span
             aria-hidden="true"
             className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-sky/70 text-primary"
@@ -70,7 +70,7 @@ export function ReadingPlansSection({
           fullWidth={false}
           size="compact"
           variant="secondary"
-          className="min-h-11 shrink-0 whitespace-nowrap px-3 py-1.5 text-xs sm:h-8 sm:min-h-8 sm:px-2.5 sm:py-1"
+          className="min-h-11 max-w-full px-3 py-1.5 text-xs max-[25rem]:w-full sm:min-h-8 sm:px-2.5 sm:py-1"
           onClick={onAddPlan}
         >
           {t("readingManagement.addPlan")}

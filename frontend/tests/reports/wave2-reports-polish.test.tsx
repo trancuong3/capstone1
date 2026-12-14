@@ -123,8 +123,14 @@ describe("Wave 2 reports UX and accessibility polish", () => {
     );
 
     expect(
-      await screen.findByText("Không tìm thấy báo cáo"),
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Không tìm thấy báo cáo",
+      }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Quản lý hồ sơ bé" }),
+    ).toHaveAttribute("href", "/children");
     expect(
       screen.getByText(
         "Dữ liệu không tồn tại, không thuộc tài khoản hiện tại hoặc chưa tải được.",

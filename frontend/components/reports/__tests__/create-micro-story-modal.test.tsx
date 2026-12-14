@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { CreateMicroStoryModal } from "@/components/reports/create-micro-story-modal";
@@ -8,7 +14,12 @@ import type {
   MicroStoryService,
 } from "@/lib/api/micro-story-service";
 import { ServiceError } from "@/lib/api/service-error";
+import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import type { ChildProfileDTO } from "@/types/child";
+
+vi.mock("@/lib/reading/session-voice-lock", () => ({
+  hydrateTeacherVoiceFromChildProfile: vi.fn(),
+}));
 
 const SAMPLE_CHILD: ChildProfileDTO = {
   id: "child-bong-1",
@@ -90,7 +101,7 @@ function makePreviewPayload(
     privacy_notice_vi:
       "Truyện được lưu riêng tư tuyệt đối (PARENT_PRIVATE) trong Sách của tôi.",
     quota: {
-      child_id: SAMPLE_CHILD.id,
+      child_id: overrides?.child_id ?? SAMPLE_CHILD.id,
       daily_limit: 2,
       used_today: 0,
       remaining_today: 2,
@@ -161,6 +172,96 @@ function makeCreatedResponse(): MicroStoryGenerateResponseDTO {
 }
 
 describe("CreateMicroStoryModal", () => {
+  it("does not show a preview returned for another child", async () => {
+    const service: MicroStoryService = {
+      getQuota: vi.fn(),
+      previewWords: vi
+        .fn()
+        .mockResolvedValue(makePreviewPayload({ child_id: "other-child" })),
+      generateStory: vi.fn(),
+    };
+    render(
+      <CreateMicroStoryModal
+        child={SAMPLE_CHILD}
+        isOpen
+        onClose={vi.fn()}
+        service={service}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(
+      screen.queryByTestId("micro-story-quota-badge"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("generate-micro-story-submit"),
+    ).not.toBeInTheDocument();
+    expect(service.generateStory).not.toHaveBeenCalled();
+  });
+
+  it("refreshes a child's voice without resetting the selected words or fetching again", async () => {
+    const service: MicroStoryService = {
+      getQuota: vi.fn(),
+      previewWords: vi.fn().mockResolvedValue(makePreviewPayload()),
+      generateStory: vi.fn(),
+    };
+    const props = { isOpen: true, onClose: vi.fn(), service };
+    const { rerender } = render(
+      <CreateMicroStoryModal {...props} child={SAMPLE_CHILD} />,
+    );
+    await screen.findByTestId("micro-story-quota-badge");
+    fireEvent.click(screen.getByText("lung linh"));
+    const updated = {
+      ...SAMPLE_CHILD,
+      settings: { voice_preferences: { voice_id: "voice-new" } },
+    };
+    rerender(<CreateMicroStoryModal {...props} child={updated} />);
+    expect(hydrateTeacherVoiceFromChildProfile).toHaveBeenLastCalledWith(
+      updated,
+    );
+    expect(service.previewWords).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("micro-story-selected-count")).toHaveTextContent(
+      "3/5",
+    );
+  });
+
+  it("does not carry a child's draft or quota over to another child's story", async () => {
+    const next = { ...SAMPLE_CHILD, id: "child-2", alias: "Bé Minh" };
+    const waiting = Promise.withResolvers<MicroStoryPreviewDTO>();
+    const service: MicroStoryService = {
+      getQuota: vi.fn(),
+      previewWords: vi
+        .fn()
+        .mockResolvedValueOnce(makePreviewPayload())
+        .mockReturnValueOnce(waiting.promise),
+      generateStory: vi.fn(),
+    };
+    const props = { isOpen: true, onClose: vi.fn(), service };
+    const { rerender } = render(
+      <CreateMicroStoryModal {...props} child={SAMPLE_CHILD} />,
+    );
+    await screen.findByTestId("micro-story-quota-badge");
+    fireEvent.change(screen.getByLabelText(/Thêm từ muốn bé luyện đọc/i), {
+      target: { value: "lung linh" },
+    });
+    fireEvent.change(screen.getByLabelText(/Chủ đề câu chuyện yêu thích/i), {
+      target: { value: "Ngày hội của Bông" },
+    });
+    rerender(<CreateMicroStoryModal {...props} child={next} />);
+    await waitFor(() => expect(service.previewWords).toHaveBeenCalledTimes(2));
+    expect(
+      screen.queryByTestId("micro-story-quota-badge"),
+    ).not.toBeInTheDocument();
+    await act(async () =>
+      waiting.resolve(
+        makePreviewPayload({ child_id: next.id, child_alias: next.alias }),
+      ),
+    );
+    expect(screen.getByLabelText(/Thêm từ muốn bé luyện đọc/i)).toHaveValue("");
+    expect(screen.getByLabelText(/Chủ đề câu chuyện yêu thích/i)).toHaveValue(
+      "",
+    );
+  });
+
   it("loads preview words, displays remaining daily quota, and supports toggling & adding custom words", async () => {
     const service: MicroStoryService = {
       getQuota: vi.fn(),
@@ -403,7 +504,14 @@ describe("CreateMicroStoryModal", () => {
         }),
       );
 
-    const generateStory = vi.fn().mockResolvedValue(makeCreatedResponse());
+    const created = makeCreatedResponse();
+    const generateStory = vi.fn().mockResolvedValue({
+      ...created,
+      child_id: secondChild.id,
+      child_alias: secondChild.alias,
+      child_grade: secondChild.grade,
+      quota: { ...created.quota, child_id: secondChild.id },
+    });
     const service: MicroStoryService = {
       getQuota: vi.fn(),
       previewWords,

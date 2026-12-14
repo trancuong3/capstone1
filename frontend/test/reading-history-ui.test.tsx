@@ -251,10 +251,17 @@ describe("Reading history list", () => {
       expect(await screen.findByText("Sách đã lưu tạm")).toBeVisible();
       await act(async () => pending.resolve(Response.json({}, { status })));
       expect(
-        await screen.findByText(
-          status === 404 ? "Không tìm thấy lịch sử" : "Chưa tải được lịch sử",
-        ),
+        await screen.findByRole("heading", {
+          level: 1,
+          name:
+            status === 404 ? "Không tìm thấy lịch sử" : "Chưa tải được lịch sử",
+        }),
       ).toBeVisible();
+      if (status === 404) {
+        expect(
+          screen.getByRole("link", { name: "Quản lý hồ sơ bé" }),
+        ).toHaveAttribute("href", "/children");
+      }
       expect(screen.queryByText("Sách đã lưu tạm")).not.toBeInTheDocument();
       expect(readUserCache(childFixture.parent_id, historyCacheKey)).toBeNull();
       expect(

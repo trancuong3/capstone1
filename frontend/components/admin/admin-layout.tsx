@@ -217,7 +217,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                 href="/admin/parents"
                 size="md"
               />
-              <span className="hidden shrink-0 whitespace-nowrap rounded-full border border-[#c2ddd3] bg-sky/75 px-2 py-0.5 text-[11px] font-bold tracking-wide text-primary-hover min-[440px]:inline-flex">
+              <span className="hidden shrink-0 whitespace-nowrap rounded-full border border-[#c2ddd3] bg-sky/75 px-2 py-0.5 text-[11px] font-bold tracking-wide text-primary-hover sm:inline-flex">
                 {t("layout.badge")}
               </span>
             </div>
@@ -228,7 +228,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             >
               {navGroups.map((group) => (
                 <div className="space-y-1" key={group.id}>
-                  <p className="px-2.5 text-[11px] font-bold uppercase tracking-wider text-muted/85">
+                  <p className="px-2.5 text-xs font-bold uppercase tracking-wider text-muted">
                     {t(group.labelKey, undefined, group.fallbackLabel)}
                   </p>
                   <ul className="space-y-0.5">
@@ -273,12 +273,12 @@ export function AdminLayout({ children }: { children: ReactNode }) {
               />
               <LanguageSelector
                 align="end"
-                className="max-[380px]:max-w-[7.25rem] [&>button]:min-h-10 [&>button]:py-1.5 lg:w-full lg:[&>button]:border lg:[&>button]:border-border"
+                className="[&>button]:py-1.5 lg:w-full lg:[&>button]:min-h-12 lg:[&>button]:border lg:[&>button]:border-border"
                 presentation={isDesktopSidebar ? "sheet" : "auto"}
                 variant={isDesktopSidebar ? "menu" : "compact"}
               />
               <Button
-                className="shrink-0 lg:w-full lg:justify-start"
+                className="min-h-11 min-w-11 shrink-0 lg:min-h-12 lg:w-full lg:justify-start"
                 disabled={isSigningOut}
                 isLoading={isSigningOut}
                 onClick={() => void handleSignOut()}
@@ -289,7 +289,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                 {!isSigningOut ? (
                   <LogOut aria-hidden="true" className="size-4 shrink-0" />
                 ) : null}
-                <span className="max-[400px]:sr-only">
+                <span className="max-sm:sr-only">
                   {isSigningOut ? t("layout.signingOut") : t("layout.signOut")}
                 </span>
               </Button>
@@ -307,7 +307,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             </p>
           ) : null}
           <main
-            className="mx-auto w-full min-w-0 max-w-[1360px] flex-1 tabular-nums px-4 pb-24 pt-5 sm:px-6 sm:pt-6 lg:px-8 lg:py-8"
+            className="mx-auto w-full min-w-0 max-w-[1360px] flex-1 tabular-nums px-4 pb-(--mobile-content-clearance) pt-5 sm:px-6 sm:pt-6 lg:px-8 lg:py-8"
             id="admin-main-content"
             tabIndex={-1}
           >

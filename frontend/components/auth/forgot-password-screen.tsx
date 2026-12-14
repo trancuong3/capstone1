@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowRight } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { AuthLoadingState, AuthShell } from "@/components/auth/auth-shell";
 import { ForgotPasswordForm } from "@/components/auth/forgot-password-form";
@@ -25,6 +25,7 @@ export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
   const [resendState, setResendState] = useState<
     "idle" | "loading" | "success" | "error"
   >("idle");
+  const resendPending = useRef(false);
 
   if (scenario === "loading") {
     return <AuthLoadingState />;
@@ -32,10 +33,11 @@ export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
 
   /** Gửi lại liên kết cho email đã nhập, chặn bấm lặp khi yêu cầu trước còn chạy. */
   async function handleResend() {
-    if (!submittedEmail || resendState === "loading") {
+    if (!submittedEmail || resendPending.current) {
       return;
     }
 
+    resendPending.current = true;
     setResendState("loading");
 
     try {
@@ -43,6 +45,8 @@ export function ForgotPasswordScreen({ scenario }: ForgotPasswordScreenProps) {
       setResendState("success");
     } catch {
       setResendState("error");
+    } finally {
+      resendPending.current = false;
     }
   }
 

@@ -533,7 +533,11 @@ function ProgressReportContent({
   if (selected === "invalid")
     return (
       <section className="mx-auto flex max-w-[1120px] flex-col gap-4">
-        <StatusMessage title={t("overview.invalidPeriodTitle")} tone="error">
+        <StatusMessage
+          title={t("overview.invalidPeriodTitle")}
+          titleAs="h1"
+          tone="error"
+        >
           {t("overview.invalidPeriodDesc")}
         </StatusMessage>
         <ButtonLink
@@ -586,13 +590,25 @@ function ProgressReportContent({
               ? t("overview.notFoundTitle")
               : t("overview.loadErrorTitle")
           }
+          titleAs="h1"
           tone="error"
         >
           {state.status === "not-found"
             ? t("overview.notFoundDescription")
             : t("overview.loadErrorDescription")}
         </StatusMessage>
-        {retryButton}
+        <div className="flex flex-col gap-3 sm:flex-row">
+          {retryButton}
+          {state.status === "not-found" ? (
+            <ButtonLink
+              className="sm:w-auto"
+              href="/children"
+              variant="outline"
+            >
+              {t("sessions.manageChildren")}
+            </ButtonLink>
+          ) : null}
+        </div>
       </section>
     );
 

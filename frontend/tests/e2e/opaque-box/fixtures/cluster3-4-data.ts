@@ -1864,6 +1864,14 @@ export function makeDifficultWordItem(
   return {
     normalized_word: "lấp lánh",
     display_text: "lấp lánh",
+    difficulty_score: 72,
+    omission_count: 1,
+    repetition_count: 1,
+    long_pause_count: 1,
+    read_example_count: 0,
+    session_count: 1,
+    last_seen_at: OPAQUE_C4_NOW_OFFSET,
+    evidence_word_ids: [],
     error_count: 3,
     book_title: "Chú Mèo Đi Hia",
     book_id: OPAQUE_BOOK_ID,
@@ -1883,7 +1891,7 @@ export function makeDifficultWordItem(
         page_id: OPAQUE_PAGE_ID,
         page_revision_id: OPAQUE_REV_ID,
         page_number: 1,
-        context_snippet: "Ánh nắng lấp lánh trên mặt hồ.",
+        context_phrase: "Ánh nắng lấp lánh trên mặt hồ.",
         error_count: 3,
         last_seen_at: OPAQUE_C4_NOW_OFFSET,
       },
@@ -1892,23 +1900,19 @@ export function makeDifficultWordItem(
   };
 }
 
-export function makeDifficultWordsList(
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
-  return {
-    items: [
-      makeDifficultWordItem(),
-      makeDifficultWordItem({
-        normalized_word: "rì rào",
-        display_text: "rì rào",
-        error_count: 2,
-        practice_status: "NOT_PRACTICED",
-        latest_score: null,
-        practice_count: 0,
-      }),
-    ],
-    ...overrides,
-  };
+export function makeDifficultWordsList(): Record<string, unknown>[] {
+  return [
+    makeDifficultWordItem(),
+    makeDifficultWordItem({
+      normalized_word: "rì rào",
+      display_text: "rì rào",
+      error_count: 2,
+      practice_status: "NOT_PRACTICED",
+      last_practiced_at: null,
+      latest_score: null,
+      practice_count: 0,
+    }),
+  ];
 }
 
 export function makeDifficultWordPracticeAttempt(
@@ -2035,42 +2039,37 @@ export function makeProgressPeriods(
 export function makeSessionReadingReports(
   overrides: Record<string, unknown> = {},
 ): Record<string, unknown> {
+  const page = makeReadingPageDto();
   return {
     session_id: OPAQUE_SESSION_ID,
-    primary_report: {
-      id: OPAQUE_REPORT_ID,
-      session_id: OPAQUE_SESSION_ID,
-      child_id: OPAQUE_CHILD_ID,
-      page_id: OPAQUE_PAGE_ID,
-      page_revision_id: OPAQUE_REV_ID,
-      reading_attempt_id: makeOpaqueUuid(203, "f1200003"),
-      spoken_text: "Chú mèo đi hia bước ra khu vườn xanh.",
-      words_total: 9,
-      words_matched: 8,
-      words_omitted: 1,
-      words_substituted: 0,
-      words_inserted: 0,
-      accuracy_pct: 88.9,
-      omission_rate: 11.1,
-      wpm: 64.0,
-      created_at: OPAQUE_C4_NOW_OFFSET,
-      aligned_words: [
-        {
-          index: 0,
-          expected_word: "Chú",
-          spoken_word: "Chú",
-          status: "MATCHED",
+    total: 1,
+    reports: [
+      {
+        report_id: OPAQUE_REPORT_ID,
+        session_id: OPAQUE_SESSION_ID,
+        page_id: page.page_id,
+        page_revision_id: page.page_revision_id,
+        created_at: OPAQUE_C4_NOW_OFFSET,
+        transcript: page.text,
+        distance: 0,
+        alignment: page.words.map(({ text, word_index }) => ({
+          book_word: text,
+          spoken_word: text,
+          book_index: word_index,
+          spoken_index: word_index,
+          status: "MATCH",
+        })),
+        summary: {
+          missing_words: [],
+          extra_words: [],
+          substitutions: [],
+          repeated_count: 0,
+          repeated_words: [],
+          hesitations: [],
+          hesitation_seconds: null,
         },
-        {
-          index: 1,
-          expected_word: "mèo",
-          spoken_word: "mèo",
-          status: "MATCHED",
-        },
-      ],
-    },
-    reports: [],
-    total_reports: 1,
+      },
+    ],
     ...overrides,
   };
 }
@@ -2212,26 +2211,18 @@ export function makeParentNotificationPreferences(
   };
 }
 
-export function makeParentNotificationHistory(
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
-  return {
-    items: [
-      {
-        id: OPAQUE_C4_EMAIL_DELIVERY_ID,
-        child_id: OPAQUE_CHILD_ID,
-        notification_type: "TEST",
-        subject: "Email thử nghiệm từ ViRead",
-        recipient_masked: "p***@viread.local",
-        status: "SENT",
-        provider: "resend",
-        error_summary: null,
-        sent_at: OPAQUE_C4_NOW_OFFSET,
-        created_at: OPAQUE_C4_NOW_OFFSET,
-      },
-    ],
-    ...overrides,
-  };
+export function makeParentNotificationHistory(): Record<string, unknown>[] {
+  return [
+    {
+      id: OPAQUE_C4_EMAIL_DELIVERY_ID,
+      category: "TEST_EMAIL",
+      subject: "Email thử nghiệm từ ViRead",
+      status: "SENT",
+      error_code: null,
+      sent_at: OPAQUE_C4_NOW_OFFSET,
+      created_at: OPAQUE_C4_NOW_OFFSET,
+    },
+  ];
 }
 
 // ----------------------------------------------------------------------------
@@ -3191,7 +3182,7 @@ export interface Cluster4HandlerState {
   childProgressAssessment?: Record<string, unknown>;
   progressReport?: Record<string, unknown>;
   progressPeriods?: Record<string, unknown>;
-  difficultWords?: Record<string, unknown>;
+  difficultWords?: Record<string, unknown>[];
   difficultWordStart?: Record<string, unknown>;
   difficultWordEvaluate?: Record<string, unknown>;
   difficultWordComplete?: Record<string, unknown>;
@@ -3205,7 +3196,7 @@ export interface Cluster4HandlerState {
   readingReminders?: Record<string, unknown>[];
   readingDue?: Record<string, unknown>[];
   parentPreferences?: Record<string, unknown>;
-  parentHistory?: Record<string, unknown>;
+  parentHistory?: Record<string, unknown>[];
   recommendations?: Record<string, unknown>;
   parentAnalytics?: Record<string, unknown>;
   shooterBooks?: Record<string, unknown>[];
@@ -3368,6 +3359,12 @@ export function makeCluster4DefaultHandlers(
         body: state.sessionReports ?? makeSessionReadingReports(),
       };
     }
+    if (
+      method === "GET" &&
+      /^\/reading\/history\/[^/]+\/pages\/[^/]+$/.test(pathname)
+    ) {
+      return { status: 200, body: makeReadingPageDto() };
+    }
     if (method === "GET" && /^\/reading\/pages\/[^/]+$/.test(pathname)) {
       return {
         status: 200,
@@ -3440,12 +3437,12 @@ export function makeCluster4DefaultHandlers(
       /^\/system\/difficult-words\/[^/]+$/.test(pathname)
     ) {
       const baseList = state.difficultWords ?? makeDifficultWordsList();
-      const statusFilter = searchParams.get("status");
-      if (statusFilter && Array.isArray(baseList.items)) {
-        const filtered = (
-          baseList.items as Array<Record<string, unknown>>
-        ).filter((item) => item.practice_status === statusFilter);
-        return { status: 200, body: { ...baseList, items: filtered } };
+      const statusFilter = searchParams.get("status_filter");
+      if (statusFilter) {
+        const filtered = baseList.filter(
+          (item) => item.practice_status === statusFilter,
+        );
+        return { status: 200, body: filtered };
       }
       return { status: 200, body: baseList };
     }
@@ -3554,9 +3551,10 @@ export function makeCluster4DefaultHandlers(
       return {
         status: 200,
         body: {
-          sent: true,
+          status: "SENT",
+          delivery_id: OPAQUE_C4_EMAIL_DELIVERY_ID,
+          message: "Đã gửi email thử nghiệm.",
           provider: "resend",
-          recipient_masked: "p***@viread.local",
         },
       };
     }

@@ -135,7 +135,7 @@ export function MobileDifficultWordsList({
 
         <div
           aria-label={t("screen.quickFilterAria")}
-          className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="flex flex-wrap gap-2"
           role="group"
         >
           {QUICK_FILTERS.map((pill) => {
@@ -144,7 +144,7 @@ export function MobileDifficultWordsList({
               <button
                 aria-pressed={active}
                 className={cn(
-                  "min-h-11 shrink-0 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-extrabold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                  "min-h-11 min-w-0 grow rounded-full border px-2 py-2 text-xs font-extrabold wrap-anywhere transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
                   active
                     ? "border-primary bg-primary text-white"
                     : "border-border bg-canvas text-ink hover:bg-sky/50",

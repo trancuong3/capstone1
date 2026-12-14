@@ -82,7 +82,9 @@ export function CreateMicroStoryModal({
     }
   }
 
-  const [preview, setPreview] = useState<MicroStoryPreviewDTO | null>(null);
+  const [loadedPreview, setPreview] = useState<MicroStoryPreviewDTO | null>(
+    null,
+  );
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
@@ -94,7 +96,7 @@ export function CreateMicroStoryModal({
 
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
-  const [createdStory, setCreatedStory] =
+  const [generatedResult, setCreatedStory] =
     useState<MicroStoryGenerateResponseDTO | null>(null);
 
   const reqSeqRef = useRef(0);
@@ -122,6 +124,13 @@ export function CreateMicroStoryModal({
       null
     );
   }, [availableChildren, explicitChild, selectedChildId]);
+
+  const activeChildId = activeChild?.id;
+  const preview =
+    loadedPreview?.child_id === activeChildId ? loadedPreview : null;
+  const createdStory =
+    generatedResult?.child_id === activeChildId ? generatedResult : null;
+  const draftOwnerRef = useRef(activeChildId);
 
   const genProgress = useAiProgress({
     active: generating,
@@ -176,26 +185,45 @@ export function CreateMicroStoryModal({
     };
   }, [childApi, childrenProfiles, explicitChild, isOpen, t]);
 
+  // Voice preferences can change on the same profile. Sync them without
+  // reloading the word pool and losing the parent's selection.
   useEffect(() => {
-    if (!isOpen || !activeChild?.id) {
+    if (isOpen && activeChild) hydrateTeacherVoiceFromChildProfile(activeChild);
+  }, [activeChild, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !activeChildId) {
       return;
     }
-    hydrateTeacherVoiceFromChildProfile(activeChild);
-    const targetChildId = activeChild.id;
     const seq = ++reqSeqRef.current;
     const controller = new AbortController();
 
     void Promise.resolve()
       .then(() => {
-        if (seq !== reqSeqRef.current) return undefined;
+        if (controller.signal.aborted || seq !== reqSeqRef.current)
+          return undefined;
+        if (draftOwnerRef.current !== activeChildId) {
+          draftOwnerRef.current = activeChildId;
+          setCustomWordInput("");
+          setThemeHint("");
+          setCandidates([]);
+          setSelectedKeys([]);
+          setPreview(null);
+        }
         setLoadingPreview(true);
         setPreviewError(null);
         setGenerateError(null);
         setCreatedStory(null);
-        return service.previewWords(targetChildId, controller.signal);
+        return service.previewWords(activeChildId, controller.signal);
       })
       .then((res) => {
-        if (seq !== reqSeqRef.current || !res) return;
+        if (controller.signal.aborted || seq !== reqSeqRef.current || !res)
+          return;
+        if (
+          res.child_id !== activeChildId ||
+          res.quota.child_id !== activeChildId
+        )
+          throw new Error("Unexpected story profile");
         setPreview(res);
         const pool =
           res.candidate_pool.length > 0
@@ -219,7 +247,7 @@ export function CreateMicroStoryModal({
         );
       })
       .finally(() => {
-        if (seq === reqSeqRef.current) {
+        if (!controller.signal.aborted && seq === reqSeqRef.current) {
           setLoadingPreview(false);
         }
       });
@@ -227,7 +255,7 @@ export function CreateMicroStoryModal({
     return () => {
       controller.abort();
     };
-  }, [activeChild?.id, isOpen, reloadSeq, service, t]);
+  }, [activeChildId, isOpen, reloadSeq, service, t]);
 
   const handleClose = useCallback(() => {
     if (generating) return;
@@ -298,7 +326,7 @@ export function CreateMicroStoryModal({
   }, [candidates, selectedKeys]);
 
   const canSubmit =
-    Boolean(activeChild?.id) &&
+    Boolean(activeChildId && preview) &&
     !loadingPreview &&
     !generating &&
     !isQuotaExceeded &&
@@ -307,6 +335,7 @@ export function CreateMicroStoryModal({
 
   async function handleGenerate() {
     if (!activeChild?.id || !canSubmit) return;
+    const requestSeq = reqSeqRef.current;
     setGenerating(true);
     setGenerateError(null);
     try {
@@ -314,10 +343,17 @@ export function CreateMicroStoryModal({
         selected_words: selectedWordTexts,
         theme_hint: themeHint.trim() || null,
       });
+      if (requestSeq !== reqSeqRef.current) return;
+      if (
+        result.child_id !== activeChild.id ||
+        result.quota.child_id !== activeChild.id
+      )
+        throw new Error("Unexpected story profile");
       setCreatedStory(result);
       setPreview((prev) => (prev ? { ...prev, quota: result.quota } : prev));
       onStoryCreated?.(result);
     } catch (err: unknown) {
+      if (requestSeq !== reqSeqRef.current) return;
       if (isServiceError(err)) {
         if (err.status === 429) {
           setPreview((prev) =>

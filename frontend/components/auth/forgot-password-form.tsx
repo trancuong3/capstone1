@@ -2,16 +2,18 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ArrowLeft, ArrowRight } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
+import {
+  useAuthFormSubmit,
+  useLocalizedAuthErrors,
+} from "@/components/auth/use-auth-form";
 import { Button, ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { TextField } from "@/components/common/text-field";
-import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useAuthService } from "@/hooks/use-auth-service";
-import { useHydrated } from "@/hooks/use-hydrated";
 import { useI18n } from "@/hooks/use-i18n";
 import type { PasswordRecoveryRequest } from "@/types/auth";
 
@@ -27,8 +29,6 @@ export function ForgotPasswordForm({
 }: ForgotPasswordFormProps) {
   const { locale, t } = useI18n();
   const authService = useAuthService();
-  const authRuntime = useAuthRuntime();
-  const isHydrated = useHydrated();
   const [hasError, setHasError] = useState(hasInitialError);
 
   const forgotPasswordSchema = useMemo(
@@ -52,28 +52,10 @@ export function ForgotPasswordForm({
     defaultValues: { email: "" },
     resolver: zodResolver(forgotPasswordSchema),
   });
-  const prevLocaleRef = useRef(locale);
-  const errorsRef = useRef(errors);
-
-  useEffect(() => {
-    errorsRef.current = errors;
-  }, [errors]);
-
-  useEffect(() => {
-    if (prevLocaleRef.current === locale) {
-      return;
-    }
-    prevLocaleRef.current = locale;
-    const activeFields = Object.keys(errorsRef.current) as Array<
-      keyof PasswordRecoveryRequest
-    >;
-    if (activeFields.length > 0) {
-      void trigger(activeFields);
-    }
-  }, [locale, trigger]);
+  useLocalizedAuthErrors(locale, errors, trigger);
 
   /** Gửi yêu cầu khôi phục và báo email về màn hình cha; thao tác này không tạo phiên đăng nhập. */
-  const onSubmit = handleSubmit(async (values) => {
+  const submitEmail = handleSubmit(async (values) => {
     setHasError(false);
 
     try {
@@ -83,6 +65,7 @@ export function ForgotPasswordForm({
       setHasError(true);
     }
   });
+  const { disabled, onSubmit } = useAuthFormSubmit(submitEmail, isSubmitting);
 
   return (
     <form
@@ -100,13 +83,7 @@ export function ForgotPasswordForm({
         type="email"
         {...register("email")}
       />
-      <Button
-        disabled={
-          !isHydrated || authRuntime.status === "initializing" || isSubmitting
-        }
-        isLoading={isSubmitting}
-        type="submit"
-      >
+      <Button disabled={disabled} isLoading={isSubmitting} type="submit">
         {isSubmitting
           ? t("auth.forgotPassword.sending")
           : t("auth.forgotPassword.sendSubmit")}

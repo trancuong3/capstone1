@@ -221,7 +221,7 @@ describe("ViReadAssistantWidget", () => {
     expect(
       screen.queryByTestId("viread-assistant-panel"),
     ).not.toBeInTheDocument();
-    expect(screen.getByTestId("viread-assistant-launcher")).toBeInTheDocument();
+    expect(screen.getByTestId("viread-assistant-launcher")).toHaveFocus();
   });
 
   it("shows one guide step at a time, keeps the full reply and never navigates on step changes", async () => {

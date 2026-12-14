@@ -6,12 +6,14 @@ import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
+import { PasswordField } from "@/components/auth/password-field";
+import {
+  useAuthFormSubmit,
+  useLocalizedAuthErrors,
+} from "@/components/auth/use-auth-form";
 import { Button, ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
-import { TextField } from "@/components/common/text-field";
-import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useAuthService } from "@/hooks/use-auth-service";
-import { useHydrated } from "@/hooks/use-hydrated";
 import { useI18n } from "@/hooks/use-i18n";
 import { AuthServiceError } from "@/lib/api/auth-service";
 import type { AuthMockScenario } from "@/types/auth";
@@ -33,10 +35,8 @@ export function ResetPasswordForm({
   onSuccess,
   scenario,
 }: ResetPasswordFormProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const authService = useAuthService();
-  const authRuntime = useAuthRuntime();
-  const isHydrated = useHydrated();
   const [hasError, setHasError] = useState(scenario === "safe-error");
 
   const resetPasswordSchema = useMemo(
@@ -62,13 +62,14 @@ export function ResetPasswordForm({
     formState: { errors, isSubmitting },
     handleSubmit,
     register,
+    trigger,
   } = useForm<ResetPasswordFormValues>({
     defaultValues: { confirmPassword: "", newPassword: "" },
     resolver: zodResolver(resetPasswordSchema),
   });
 
   /** Gửi mật khẩu mới qua AuthService trong ngữ cảnh recovery; lỗi token được trả riêng để hướng dẫn xin liên kết khác. */
-  const onSubmit = handleSubmit(async (values) => {
+  const submitPassword = handleSubmit(async (values) => {
     setHasError(false);
 
     try {
@@ -90,6 +91,11 @@ export function ResetPasswordForm({
       setHasError(true);
     }
   });
+  useLocalizedAuthErrors(locale, errors, trigger);
+  const { disabled, onSubmit } = useAuthFormSubmit(
+    submitPassword,
+    isSubmitting,
+  );
 
   return (
     <form
@@ -100,29 +106,20 @@ export function ResetPasswordForm({
       {hasError ? (
         <StatusMessage tone="error">{t("auth.errors.generic")}</StatusMessage>
       ) : null}
-      <TextField
+      <PasswordField
         autoComplete="new-password"
         error={errors.newPassword?.message}
         label={t("auth.fields.newPassword")}
-        placeholder="••••••••••••"
-        type="password"
-        {...register("newPassword")}
+        placeholder={t("auth.placeholders.passwordMinLength", { min: 8 })}
+        {...register("newPassword", { deps: "confirmPassword" })}
       />
-      <TextField
+      <PasswordField
         autoComplete="new-password"
         error={errors.confirmPassword?.message}
         label={t("auth.fields.reenterNewPassword")}
-        placeholder="••••••••••••"
-        type="password"
         {...register("confirmPassword")}
       />
-      <Button
-        disabled={
-          !isHydrated || authRuntime.status === "initializing" || isSubmitting
-        }
-        isLoading={isSubmitting}
-        type="submit"
-      >
+      <Button disabled={disabled} isLoading={isSubmitting} type="submit">
         {isSubmitting
           ? t("common.actions.saving")
           : t("auth.resetPassword.submit")}

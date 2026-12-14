@@ -112,15 +112,20 @@
   line-height: var(--ra-line-height-copy);
 }
 
-:where(.parent-typography) :is(.mobile-nav-label, .mobile-more-label) {
+:where(.parent-typography, [data-admin-workspace="true"])
+  :is(.mobile-nav-label, .mobile-more-label) {
   overflow: visible;
   overflow-wrap: anywhere;
+  text-align: center;
   white-space: normal;
+}
+
+:where(.parent-typography, [data-admin-workspace="true"]) .mobile-more-label {
+  text-align: start;
 }
 
 :where(.parent-typography) .mobile-nav-label {
   font-size: var(--text-xs);
-  text-align: center;
 }
 
 .book-title {
@@ -864,6 +869,23 @@
 html {
   min-width: 320px;
   background: var(--ra-color-canvas);
+  /* Leave room for wrapped navigation labels, the device inset and the assistant. */
+  --mobile-content-clearance: max(
+    6rem,
+    calc(var(--viread-mobile-nav-height, 0px) + 4.5rem)
+  );
+}
+
+@media (max-width: 79.999rem) {
+  html:has(.parent-shell) {
+    scroll-padding-block: 5rem var(--mobile-content-clearance);
+  }
+}
+
+@media (max-width: 63.999rem) {
+  html:has([data-admin-workspace="true"]) {
+    scroll-padding-block: 4rem var(--mobile-content-clearance);
+  }
 }
 
 /* Reading controls reflow below 320 CSS pixels when the page is magnified. */
@@ -1037,6 +1059,32 @@ button:disabled {
 .site-colophon p,
 .site-colophon ul {
   line-height: 1.55;
+}
+/* On short forms the footer and launcher share one row. On long forms the
+   launcher scrolls with the footer, leaving every input and action exposed. */
+@media (max-width: 47.999rem) {
+  body:has(.account-footer) {
+    position: relative;
+  }
+  body:has(.account-footer) .assistant-launcher {
+    position: absolute;
+  }
+  .account-footer > div {
+    padding-inline-end: 6rem;
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+    justify-content: flex-start;
+    column-gap: 1.5rem;
+    row-gap: 0.25rem;
+  }
+  .account-spread-inner form {
+    gap: 1rem;
+  }
+  .account-spread-inner h1 {
+    text-wrap: balance;
+  }
+  .account-spread-inner .account-forgot {
+    margin-block: -0.5rem;
+  }
 }
 @media (min-width: 768px) {
   .account-spread header > div,

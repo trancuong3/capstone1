@@ -812,15 +812,23 @@ test.describe("Cluster 4 - F-12: Reports & Difficult Words", () => {
       await installCluster4ParentMocks(page);
       await page.goto("/sessions");
 
-      const detailLink = page
-        .locator(`a[href="/sessions/${OPAQUE_SESSION_ID}"]`)
-        .first();
+      const detailLink = page.getByRole("link", {
+        name: "Xem chi tiết",
+        exact: true,
+      });
       await expect(detailLink).toBeVisible();
+      await expect(detailLink).toHaveAttribute(
+        "href",
+        `/sessions/${OPAQUE_SESSION_ID}?childId=${OPAQUE_CHILD_ID}&page=1`,
+      );
       await detailLink.click();
 
       await expect(page).toHaveURL(
         new RegExp(`/sessions/${OPAQUE_SESSION_ID}`),
       );
+      await expect(
+        page.getByTestId("session-primary-reading-report"),
+      ).toBeVisible();
       assertNoUnexpectedPageErrors(errors);
     } finally {
       await context.close();
@@ -842,6 +850,11 @@ test.describe("Cluster 4 - F-12: Reports & Difficult Words", () => {
       await expect(
         page.getByTestId("session-primary-reading-report"),
       ).toBeVisible();
+      // Sessions without questions keep the empty comprehension section in the disclosure.
+      await page
+        .locator("summary")
+        .filter({ hasText: "Thông tin thêm" })
+        .click();
       await expect(
         page.locator("#session-comprehension-heading"),
       ).toBeVisible();
@@ -902,6 +915,7 @@ test.describe("Cluster 4 - F-12: Reports & Difficult Words", () => {
   }) => {
     const context = await createRoleContext(browser, "parent", {
       selectedChildId: OPAQUE_CHILD_ID,
+      viewport: { width: 320, height: 812 },
     });
     const page = await context.newPage();
     const errors = attachPageErrorCollector(page);
@@ -924,22 +938,45 @@ test.describe("Cluster 4 - F-12: Reports & Difficult Words", () => {
       await page.goto("/reports/difficult-words");
       await expect(page.getByText("lấp lánh").first()).toBeVisible();
 
-      const statusSelect = page.getByLabel("Lọc theo trạng thái luyện");
-      await expect(statusSelect).toBeVisible();
       const windowSelect = page.getByLabel("Chọn khoảng thời gian");
       await expect(windowSelect).toBeVisible();
-
-      await windowSelect.selectOption("90d");
-      await expect
-        .poll(() => requestedFilters.some((q) => q.includes("90d")))
-        .toBe(true);
-
       const mobilePills = page.getByRole("group", {
         name: "Lọc nhanh theo trạng thái luyện",
       });
-      if ((page.viewportSize()?.width ?? 1440) <= 430) {
-        await expect(mobilePills).toBeVisible();
-      }
+      await expect(mobilePills).toBeVisible();
+      await expect(mobilePills.getByRole("button")).toHaveCount(5);
+      await page.evaluate(() => document.fonts.ready);
+      expect(
+        await mobilePills.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      const list = page.getByRole("list", { name: /Danh sách từ khó sách/ });
+      await expect(list.getByRole("listitem")).toHaveCount(2);
+      const notPracticed = mobilePills.getByRole("button", {
+        name: "Chưa luyện",
+      });
+      await notPracticed.click();
+      await expect(notPracticed).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        list.getByRole("button", { name: /Luyện từ rì rào/ }),
+      ).toBeVisible();
+      await expect(
+        list.getByRole("button", { name: /Luyện từ lấp lánh/ }),
+      ).toHaveCount(0);
+      await mobilePills.getByRole("button", { name: "Tất cả" }).click();
+      await expect(list.getByRole("listitem")).toHaveCount(2);
+
+      await windowSelect.selectOption("30");
+      await expect
+        .poll(() =>
+          requestedFilters.some((query) => {
+            const params = new URLSearchParams(query);
+            const start = Date.parse(params.get("period_start") ?? "");
+            const end = Date.parse(params.get("period_end") ?? "");
+            return end - start === 29 * 86400000;
+          }),
+        )
+        .toBe(true);
+      await expect(list.getByRole("listitem")).toHaveCount(2);
 
       await assertNoMobileHorizontalOverflow(page);
       assertNoUnexpectedPageErrors(errors);

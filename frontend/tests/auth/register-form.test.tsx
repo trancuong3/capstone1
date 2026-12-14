@@ -50,6 +50,19 @@ async function fillValidRegistration(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("RegisterForm", () => {
+  it("does not reveal the confirmation when checking the first password", async () => {
+    const user = userEvent.setup();
+    renderRegisterForm();
+    await fillValidRegistration(user);
+    await user.click(
+      screen.getAllByRole("button", { name: "Hiện mật khẩu" })[0],
+    );
+    expect(screen.getByLabelText("Mật khẩu")).toHaveAttribute("type", "text");
+    expect(screen.getByLabelText("Nhập lại mật khẩu mới")).toHaveAttribute(
+      "type",
+      "password",
+    );
+  });
   beforeEach(() => {
     confirmationMock.mockClear();
     refreshMock.mockClear();

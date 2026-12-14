@@ -224,7 +224,11 @@ function SessionDetailContent({
   if (state.status === "error")
     return (
       <div className="mx-auto flex max-w-[960px] flex-col gap-4">
-        <StatusMessage title={t("sessions.detail.loadErrorTitle")} tone="error">
+        <StatusMessage
+          title={t("sessions.detail.loadErrorTitle")}
+          titleAs="h1"
+          tone="error"
+        >
           {t("sessions.loadErrorDesc")}
         </StatusMessage>
         <Button

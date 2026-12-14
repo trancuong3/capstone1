@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ForgotPasswordScreen } from "@/components/auth/forgot-password-screen";
@@ -8,6 +8,28 @@ import {
 } from "@/test/fixtures/auth-service-fixture";
 
 describe("ForgotPasswordScreen", () => {
+  it("sends one recovery email for simultaneous submissions and allows retry after failure", async () => {
+    const service = createAuthServiceFixture();
+    const request = Promise.withResolvers<void>();
+    service.requestPasswordReset.mockReturnValueOnce(request.promise);
+    const user = userEvent.setup();
+    render(
+      withAuthFixture(<ForgotPasswordScreen scenario="default" />, service),
+    );
+    const email = screen.getByLabelText<HTMLInputElement>("Email của ba mẹ");
+    await user.type(email, "parent@example.com");
+    await act(async () => {
+      fireEvent.submit(email.form!);
+      fireEvent.submit(email.form!);
+    });
+    expect(service.requestPasswordReset).toHaveBeenCalledTimes(1);
+    await act(async () => request.reject(new Error("Temporary error")));
+    await user.click(screen.getByRole("button", { name: "Gửi hướng dẫn" }));
+    expect(service.requestPasswordReset).toHaveBeenCalledTimes(2);
+    expect(
+      await screen.findByRole("heading", { name: "Kiểm tra email nhé" }),
+    ).toBeVisible();
+  });
   it("uses a non-enumerating recovery confirmation", async () => {
     const user = userEvent.setup();
     const service = createAuthServiceFixture();

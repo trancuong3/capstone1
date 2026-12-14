@@ -582,14 +582,31 @@ export function DifficultWordsScreen({
     );
   if (state.status === "not-found")
     return (
-      <StatusMessage title={t("screen.notFoundTitle")} tone="error">
-        {t("screen.notFoundDescription")}
-      </StatusMessage>
+      <section className="mx-auto flex max-w-[960px] flex-col gap-4">
+        <StatusMessage
+          title={t("screen.notFoundTitle")}
+          titleAs="h1"
+          tone="error"
+        >
+          {t("screen.notFoundDescription")}
+        </StatusMessage>
+        <ButtonLink
+          className="sm:w-auto sm:self-start"
+          href="/children"
+          variant="secondary"
+        >
+          {t("screen.manageChildren")}
+        </ButtonLink>
+      </section>
     );
   if (state.status === "error")
     return (
       <div className="mx-auto flex max-w-[960px] flex-col gap-4">
-        <StatusMessage title={t("screen.loadErrorTitle")} tone="error">
+        <StatusMessage
+          title={t("screen.loadErrorTitle")}
+          titleAs="h1"
+          tone="error"
+        >
           {t("screen.loadErrorDescription")}
         </StatusMessage>
         <Button

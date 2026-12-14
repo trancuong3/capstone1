@@ -3,10 +3,14 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Eye, EyeOff, ShieldCheck } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
+import {
+  useLocalizedAuthErrors,
+  useSingleSubmit,
+} from "@/components/auth/use-auth-form";
 import { Button } from "@/components/common/button";
 import { Card } from "@/components/common/card";
 import { StatusMessage } from "@/components/common/status-message";
@@ -64,25 +68,7 @@ export function AdminLoginScreen({
     resolver: zodResolver(schema),
     defaultValues: { email: "", password: "" },
   });
-  const prevLocaleRef = useRef(locale);
-  const errorsRef = useRef(errors);
-
-  useEffect(() => {
-    errorsRef.current = errors;
-  }, [errors]);
-
-  useEffect(() => {
-    if (prevLocaleRef.current === locale) {
-      return;
-    }
-    prevLocaleRef.current = locale;
-    const activeFields = Object.keys(errorsRef.current) as Array<
-      keyof AdminLoginRequest
-    >;
-    if (activeFields.length > 0) {
-      void trigger(activeFields);
-    }
-  }, [locale, trigger]);
+  useLocalizedAuthErrors(locale, errors, trigger);
 
   /** Đăng nhập quản trị rồi chuyển tới trang đích hợp lệ trong khu vực admin. */
   const submit = handleSubmit(async (values) => {
@@ -102,13 +88,19 @@ export function AdminLoginScreen({
     }
   });
 
+  const { disabled, onSubmit } = useSingleSubmit(submit, isSubmitting);
+
   return (
     <div
       className="flex min-h-dvh w-full flex-col bg-admin-canvas"
       data-admin-workspace="true"
     >
       <SiteHeader variant="admin-login" />
-      <main className="grid w-full min-w-0 flex-1 place-items-center px-4 py-8 sm:py-12">
+      <main
+        id="account-content"
+        tabIndex={-1}
+        className="grid w-full min-w-0 flex-1 place-items-center px-4 py-8 sm:py-12"
+      >
         <Card className="w-full max-w-[440px] gap-5 rounded-2xl border border-border bg-white p-6 shadow-sm sm:p-8">
           <div className="flex items-start gap-3.5">
             <span
@@ -130,7 +122,7 @@ export function AdminLoginScreen({
             </div>
           </div>
 
-          <form className="flex flex-col gap-4" noValidate onSubmit={submit}>
+          <form className="flex flex-col gap-4" noValidate onSubmit={onSubmit}>
             {noticeErrorKey ? (
               <StatusMessage tone="error">{t(noticeErrorKey)}</StatusMessage>
             ) : null}
@@ -164,45 +156,51 @@ export function AdminLoginScreen({
               ) : null}
             </div>
 
-            <div className="relative flex flex-col gap-1.5">
+            <div className="flex flex-col gap-1.5">
               <label
                 className="text-xs font-bold text-ink"
                 htmlFor={passwordId}
               >
                 {t("login.passwordLabel")}
               </label>
-              <input
-                aria-describedby={
-                  errors.password?.message ? `${passwordId}-error` : undefined
-                }
-                aria-invalid={Boolean(errors.password)}
-                autoComplete="current-password"
-                className={cn(
-                  "h-11 w-full rounded-control border bg-white px-3.5 text-sm text-ink outline-none placeholder:text-muted/70 transition-colors focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-muted",
-                  errors.password ? "border-danger" : "border-border",
-                  "pe-12",
-                )}
-                id={passwordId}
-                type={showPassword ? "text" : "password"}
-                {...register("password")}
-              />
-              <button
-                aria-label={
-                  showPassword
-                    ? tAuth("passwordToggle.hide")
-                    : tAuth("passwordToggle.show")
-                }
-                aria-pressed={showPassword}
-                className="absolute end-2 top-7 inline-flex size-9 items-center justify-center rounded-control text-muted hover:bg-canvas hover:text-ink focus-visible:outline-2 focus-visible:outline-primary"
-                onClick={() => setShowPassword((prev) => !prev)}
-                type="button"
-              >
-                {showPassword ? (
-                  <EyeOff aria-hidden className="size-5" />
-                ) : (
-                  <Eye aria-hidden className="size-5" />
-                )}
-              </button>
+              <div className="relative">
+                <input
+                  aria-describedby={
+                    errors.password?.message ? `${passwordId}-error` : undefined
+                  }
+                  aria-invalid={Boolean(errors.password)}
+                  autoComplete="current-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className={cn(
+                    "h-11 w-full rounded-control border bg-white px-3.5 text-sm text-ink outline-none placeholder:text-muted/70 transition-colors focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-muted",
+                    errors.password ? "border-danger" : "border-border",
+                    "pe-12",
+                  )}
+                  id={passwordId}
+                  type={showPassword ? "text" : "password"}
+                  {...register("password")}
+                />
+                <button
+                  aria-controls={passwordId}
+                  aria-label={
+                    showPassword
+                      ? tAuth("passwordToggle.hide")
+                      : tAuth("passwordToggle.show")
+                  }
+                  aria-pressed={showPassword}
+                  className="absolute end-1 top-1/2 inline-flex size-11 -translate-y-1/2 items-center justify-center rounded-control text-muted hover:bg-canvas hover:text-ink focus-visible:outline-2 focus-visible:outline-primary"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  type="button"
+                >
+                  {showPassword ? (
+                    <EyeOff aria-hidden className="size-5" />
+                  ) : (
+                    <Eye aria-hidden className="size-5" />
+                  )}
+                </button>
+              </div>
               {errors.password?.message ? (
                 <p
                   className="text-xs font-semibold text-danger"
@@ -214,7 +212,7 @@ export function AdminLoginScreen({
             </div>
 
             <Button
-              disabled={isSubmitting}
+              disabled={disabled}
               fullWidth
               isLoading={isSubmitting}
               size="compact"

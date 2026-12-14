@@ -154,7 +154,10 @@ describe("Feature #9 — 5-Minute Personalized Daily Reading Train", () => {
     );
 
     expect(
-      screen.getByRole("heading", { name: "Chuyến Tàu Luyện Đọc 5 Phút" }),
+      screen.getByRole("heading", {
+        level: 2,
+        name: "Chuyến Tàu Luyện Đọc 5 Phút",
+      }),
     ).toBeInTheDocument();
     expect(screen.getByText("chim sẻ · trong trẻo")).toBeInTheDocument();
 

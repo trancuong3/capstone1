@@ -197,6 +197,7 @@ export async function mockSupabasePasswordAuth(
     role: "parent" | "admin";
     active?: number;
     rejectSignIn?: boolean;
+    signUpWithSession?: boolean;
     onAuthorize?: (url: URL) => void;
   },
 ): Promise<void> {
@@ -212,7 +213,14 @@ export async function mockSupabasePasswordAuth(
       return;
     }
 
-    if (url.pathname.startsWith("/auth/v1/token")) {
+    if (url.pathname === "/auth/v1/recover") {
+      await route.fulfill({ json: {} });
+      return;
+    }
+    if (
+      url.pathname.startsWith("/auth/v1/token") ||
+      (options.signUpWithSession && url.pathname === "/auth/v1/signup")
+    ) {
       if (options.rejectSignIn) {
         await route.fulfill({
           status: 400,

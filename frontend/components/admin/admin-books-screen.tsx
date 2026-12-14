@@ -581,7 +581,7 @@ export function AdminBooksScreen() {
             />
           ) : null}
 
-          <div
+          <ul
             aria-label={t(
               "books.listAria",
               undefined,
@@ -619,10 +619,9 @@ export function AdminBooksScreen() {
                   : 0;
 
               return (
-                <article
+                <li
                   className="px-4 py-3 transition-colors hover:bg-surface-subtle/50"
                   key={book.id}
-                  role="listitem"
                 >
                   <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between xl:gap-4">
                     <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
@@ -774,10 +773,10 @@ export function AdminBooksScreen() {
                       </Button>
                     </div>
                   </div>
-                </article>
+                </li>
               );
             })}
-          </div>
+          </ul>
 
           {showMultiPagePagination ? (
             <AdminResultsPagination

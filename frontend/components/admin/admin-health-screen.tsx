@@ -2320,8 +2320,8 @@ export function AdminHealthScreen() {
               </div>
             ) : null}
 
-            <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-              <div className="flex min-w-0 flex-col gap-1.5 rounded-control border border-border/70 bg-surface-subtle/40 p-3">
+            <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+              <dl className="flex min-w-0 flex-col gap-1.5 rounded-control border border-border/70 bg-surface-subtle/40 p-3">
                 <dt className="flex items-center gap-1.5 text-xs font-semibold text-muted">
                   <Sparkles aria-hidden="true" className="size-3.5 shrink-0" />
                   <span>{t("health.sttWasmLabel")}</span>
@@ -2334,14 +2334,14 @@ export function AdminHealthScreen() {
                     : t("health.sttUnsupported")}
                 </dd>
                 {clientCaps.wasmCaps.reason ? (
-                  <p className="text-xs text-muted break-words">
+                  <dd className="text-xs text-muted break-words">
                     {clientCaps.wasmCaps.reason}
-                  </p>
+                  </dd>
                 ) : null}
-              </div>
+              </dl>
 
               <div className="flex min-w-0 flex-col justify-between gap-2 rounded-control border border-border/70 bg-surface-subtle/40 p-3">
-                <div className="space-y-1">
+                <dl className="space-y-1">
                   <dt className="text-xs font-semibold text-muted">
                     {t("health.sttModelCacheLabel")}
                   </dt>
@@ -2369,7 +2369,7 @@ export function AdminHealthScreen() {
                           })}
                   </dd>
                   {clientCaps.wasmCache.totalBytes > 0 ? (
-                    <p className="text-xs text-muted tabular-nums">
+                    <dd className="text-xs text-muted tabular-nums">
                       {t(
                         "health.sttModelBytesDetail",
                         {
@@ -2384,18 +2384,20 @@ export function AdminHealthScreen() {
                         },
                         "{used} / {total}",
                       )}
-                    </p>
+                    </dd>
                   ) : null}
                   {wasmModelPercent !== null &&
                   clientCaps.wasmCache.cachedBytes > 0 ? (
-                    <UtilizationBar
-                      formatPercent={formatPercent}
-                      label={t("health.sttModelCacheLabel")}
-                      percent={wasmModelPercent}
-                      t={t}
-                    />
+                    <dd>
+                      <UtilizationBar
+                        formatPercent={formatPercent}
+                        label={t("health.sttModelCacheLabel")}
+                        percent={wasmModelPercent}
+                        t={t}
+                      />
+                    </dd>
                   ) : null}
-                </div>
+                </dl>
                 <Button
                   className="mt-1 w-full justify-center whitespace-nowrap text-xs"
                   disabled={
@@ -2420,7 +2422,7 @@ export function AdminHealthScreen() {
               </div>
 
               <div className="flex min-w-0 flex-col justify-between gap-2 rounded-control border border-border/70 bg-surface-subtle/40 p-3">
-                <div className="space-y-1">
+                <dl className="space-y-1">
                   <dt className="text-xs font-semibold text-muted">
                     {t("health.sttBrowserTtsLabel")}
                   </dt>
@@ -2449,7 +2451,7 @@ export function AdminHealthScreen() {
                   </dd>
                   {clientCaps.ttsCache.supported &&
                   !clientCaps.ttsCache.error ? (
-                    <>
+                    <dd className="space-y-1">
                       <p className="text-xs text-muted tabular-nums">
                         {formatByteSize(
                           clientCaps.ttsCache.usedBytes,
@@ -2477,9 +2479,9 @@ export function AdminHealthScreen() {
                         percent={browserTtsPercent}
                         t={t}
                       />
-                    </>
+                    </dd>
                   ) : null}
-                </div>
+                </dl>
                 <Button
                   className="mt-1 w-full justify-center whitespace-nowrap text-xs"
                   disabled={isClearingTts || !clientCaps.ttsCache.supported}
@@ -2497,7 +2499,7 @@ export function AdminHealthScreen() {
                 </Button>
               </div>
 
-              <div className="flex min-w-0 flex-col gap-1.5 rounded-control border border-border/70 bg-surface-subtle/40 p-3">
+              <dl className="flex min-w-0 flex-col gap-1.5 rounded-control border border-border/70 bg-surface-subtle/40 p-3">
                 <dt className="flex items-center gap-1.5 text-xs font-semibold text-muted">
                   <Mic aria-hidden="true" className="size-3.5 shrink-0" />
                   <span>{t("health.sttMicLabel")}</span>
@@ -2512,45 +2514,46 @@ export function AdminHealthScreen() {
                         : t("health.sttMicUnknown")}
                 </dd>
                 {!clientCaps.wasmCaps.isSecureContext ? (
-                  <p className="text-xs text-warning">
+                  <dd className="text-xs text-warning">
                     {t(
                       "health.sttMicNeedsHttps",
                       undefined,
                       "Cần kết nối bảo mật để ghi âm",
                     )}
-                  </p>
+                  </dd>
                 ) : !clientCaps.hasMediaDevices ? (
-                  <p className="text-xs text-muted">
+                  <dd className="text-xs text-muted">
                     {t(
                       "health.sttMicNoMediaDevices",
                       undefined,
                       "Thiết bị không hỗ trợ ghi âm",
                     )}
-                  </p>
+                  </dd>
                 ) : null}
-              </div>
+              </dl>
 
-              <div className="flex min-w-0 flex-col gap-1.5 rounded-control border border-border/70 bg-surface-subtle/40 p-3">
+              <dl className="flex min-w-0 flex-col gap-1.5 rounded-control border border-border/70 bg-surface-subtle/40 p-3">
                 <dt className="text-xs font-semibold text-muted">
                   {t("health.sttEnvLabel")}
                 </dt>
                 <dd className="font-bold text-ink">
                   {environmentLabel(clientCaps.environment)}
                 </dd>
-                <AdminBadge
-                  className="mt-auto"
-                  tone={
-                    clientCaps.environment === "browser"
-                      ? "neutral"
-                      : ("info" as AdminBadgeTone)
-                  }
-                >
-                  {clientCaps.wasmCaps.isSecureContext
-                    ? "Kết nối bảo mật"
-                    : "Kết nối thường"}
-                </AdminBadge>
-              </div>
-            </dl>
+                <dd className="mt-auto">
+                  <AdminBadge
+                    tone={
+                      clientCaps.environment === "browser"
+                        ? "neutral"
+                        : ("info" as AdminBadgeTone)
+                    }
+                  >
+                    {clientCaps.wasmCaps.isSecureContext
+                      ? "Kết nối bảo mật"
+                      : "Kết nối thường"}
+                  </AdminBadge>
+                </dd>
+              </dl>
+            </div>
           </div>
         ) : null}
       </section>

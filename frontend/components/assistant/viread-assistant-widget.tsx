@@ -674,6 +674,9 @@ export function ViReadAssistantWidget() {
   );
 
   const [isOpen, setIsOpen] = useState(false);
+  const launcherRef = useRef<HTMLButtonElement>(null);
+  const externalOpenerRef = useRef<HTMLElement | null>(null);
+  const restoreFocusRef = useRef(false);
   const [openTrigger, setOpenTrigger] = useState(0);
   const [isImmersiveEvent, setIsImmersiveEvent] = useState(false);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
@@ -697,6 +700,18 @@ export function ViReadAssistantWidget() {
 
   const isReadingRoute = isReadingSessionPath(pathname);
   const hasBottomNav = hasMobileBottomNavPath(pathname) && !isImmersiveEvent;
+
+  useEffect(() => {
+    if (visibility === "open" || !restoreFocusRef.current) return;
+    restoreFocusRef.current = false;
+    const opener = externalOpenerRef.current;
+    externalOpenerRef.current = null;
+    // This is a non-modal panel. Keep focus on any page control the user
+    // already moved to while the assistant was open.
+    if (document.activeElement !== document.body) return;
+    const target = opener?.isConnected ? opener : launcherRef.current;
+    target?.focus({ preventScroll: true });
+  }, [visibility]);
 
   useEffect(() => {
     let active = true;
@@ -863,6 +878,11 @@ export function ViReadAssistantWidget() {
 
   useEffect(() => {
     const handleOpenEvent = () => {
+      const active = document.activeElement;
+      externalOpenerRef.current =
+        active instanceof HTMLElement && active !== document.body
+          ? active
+          : null;
       writeStoredVisibility("minimized");
       setIsOpen(true);
       setOpenTrigger((count) => count + 1);
@@ -882,6 +902,7 @@ export function ViReadAssistantWidget() {
   }, []);
 
   const updateVisibility = useCallback((next: AssistantVisibilityState) => {
+    restoreFocusRef.current = next !== "open";
     if (next === "open") {
       writeStoredVisibility("minimized");
       setIsOpen(true);
@@ -940,13 +961,17 @@ export function ViReadAssistantWidget() {
   if (visibility === "hidden") {
     return (
       <div
-        className={cn("fixed z-[45]", hiddenTabPositionClass)}
+        className={cn(
+          "assistant-launcher fixed z-[45]",
+          hiddenTabPositionClass,
+        )}
         data-testid="viread-assistant-hidden-tab"
       >
         <button
           aria-label={t("common.assistant.restoreAria")}
           className="flex h-8 w-5 items-center justify-center rounded-s-full border border-e-0 border-border bg-white/90 text-primary shadow-sm opacity-55 transition-all hover:w-6 hover:bg-sky hover:opacity-100 focus-visible:w-6 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-primary"
           onClick={() => updateVisibility("minimized")}
+          ref={launcherRef}
           title={t("common.assistant.restoreTitle")}
           type="button"
         >
@@ -964,7 +989,7 @@ export function ViReadAssistantWidget() {
     return (
       <div
         className={cn(
-          "fixed z-[45] flex items-center gap-1",
+          "assistant-launcher fixed z-[45] flex items-center gap-1",
           launcherPositionClass,
         )}
         data-testid="viread-assistant-launcher-wrap"
@@ -989,17 +1014,18 @@ export function ViReadAssistantWidget() {
             "inline-flex items-center justify-center gap-1.5 border border-primary/20 bg-primary text-white shadow-md transition-all hover:bg-primary-hover focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
             isReadingRoute
               ? "h-9 w-8 rounded-s-full border-e-0 opacity-80 hover:w-9 hover:opacity-100"
-              : "size-10 rounded-full sm:h-10 sm:w-auto sm:px-3.5 text-xs font-bold",
+              : "size-10 rounded-full xl:h-10 xl:w-auto xl:px-3.5 text-xs font-bold",
           )}
           data-testid="viread-assistant-launcher"
           onClick={() => updateVisibility("open")}
           onFocus={preloadAssistantPanel}
           onPointerEnter={preloadAssistantPanel}
+          ref={launcherRef}
           title={t("common.assistant.openAria")}
           type="button"
         >
           <Bot aria-hidden="true" className="size-4 shrink-0" />
-          <span className={isReadingRoute ? "sr-only" : "hidden sm:inline"}>
+          <span className={isReadingRoute ? "sr-only" : "hidden xl:inline"}>
             {t("common.assistant.launcherLabel")}
           </span>
         </button>

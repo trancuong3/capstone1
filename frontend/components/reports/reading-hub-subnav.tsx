@@ -48,7 +48,7 @@ export function ReadingHubSubNav({
     <nav
       aria-label={tReports("hub.navAria")}
       className={cn(
-        "inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-control border border-border bg-canvas/80 p-0.5",
+        "grid w-full max-w-full grid-cols-3 gap-0.5 rounded-control border border-border bg-canvas/80 p-0.5 sm:inline-flex sm:w-auto",
         className,
       )}
     >
@@ -58,7 +58,7 @@ export function ReadingHubSubNav({
           <Link
             aria-current={isActive ? "page" : undefined}
             className={cn(
-              "inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-xs font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-8 sm:px-3",
+              "inline-flex min-h-11 min-w-0 flex-col items-center justify-center gap-1 rounded-[6px] px-1 py-1.5 text-center text-xs font-bold wrap-anywhere transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-8 sm:flex-row sm:gap-1.5 sm:px-3 sm:py-1",
               isActive
                 ? "bg-primary text-white"
                 : "text-ink hover:bg-white hover:text-primary-hover",

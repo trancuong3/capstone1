@@ -256,7 +256,6 @@ export function AdminMetadataQualityScreen({
             undefined,
             "Nhập tiêu đề hoặc tác giả…",
           )}
-          role="textbox"
           value={search}
         />
         <AdminSelect

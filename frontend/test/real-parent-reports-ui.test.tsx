@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppServicesProvider } from "@/components/providers/app-services-provider";
@@ -942,6 +942,10 @@ describe("Parent report UI through real adapters and HTTP test doubles", () => {
       screen.queryByRole("button", { name: /Từ sách 1 số 13/ }),
     ).not.toBeInTheDocument();
 
+    const wordList = screen.getByRole("list", {
+      name: "Danh sách từ khó sách Cuốn sách 1",
+    });
+    expect(within(wordList).getAllByRole("listitem")).toHaveLength(12);
     const chipsNav = screen.getByRole("navigation", {
       name: "Danh sách từ khó sách Cuốn sách 1",
     });
@@ -959,6 +963,8 @@ describe("Parent report UI through real adapters and HTTP test doubles", () => {
     expect(
       screen.queryByRole("button", { name: /Từ sách 1 số 1 / }),
     ).not.toBeInTheDocument();
+
+    expect(within(wordList).getAllByRole("listitem")).toHaveLength(3);
 
     // Navigate to page 2 of book groups
     const booksNav = screen.getByRole("navigation", {

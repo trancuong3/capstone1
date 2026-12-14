@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ResetPasswordScreen } from "@/components/auth/reset-password-screen";
@@ -28,6 +28,43 @@ async function fillValidReset(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("ResetPasswordScreen", () => {
+  it("submits a new password only once even before a pending render disables the button", async () => {
+    const service = createAuthServiceFixture();
+    const request = Promise.withResolvers<void>();
+    service.resetPassword.mockReturnValue(request.promise);
+    const user = userEvent.setup();
+    renderResetScreen("default", service);
+    await fillValidReset(user);
+    const password = screen.getByLabelText<HTMLInputElement>("Mật khẩu mới");
+    await act(async () => {
+      fireEvent.submit(password.form!);
+      fireEvent.submit(password.form!);
+    });
+    expect(service.resetPassword).toHaveBeenCalledTimes(1);
+    await act(async () => request.resolve());
+    expect(
+      await screen.findByRole("heading", { name: "Đã đổi mật khẩu" }),
+    ).toBeVisible();
+  });
+
+  it("reveals and re-masks just the selected password without submitting", async () => {
+    const service = createAuthServiceFixture();
+    const user = userEvent.setup();
+    renderResetScreen("default", service);
+    await fillValidReset(user);
+    const first = screen.getByLabelText("Mật khẩu mới");
+    const confirm = screen.getByLabelText("Nhập lại mật khẩu mới");
+    const toggles = screen.getAllByRole("button", { name: "Hiện mật khẩu" });
+    expect(toggles[1]).toHaveAttribute("aria-controls", confirm.id);
+    expect(toggles[1]).toHaveAccessibleDescription("Nhập lại mật khẩu mới");
+    await user.click(toggles[1]);
+    expect(first).toHaveAttribute("type", "password");
+    expect(confirm).toHaveAttribute("type", "text");
+    await user.click(screen.getByRole("button", { name: "Ẩn mật khẩu" }));
+    expect(confirm).toHaveAttribute("type", "password");
+    expect(confirm).toHaveValue("matkhau123");
+    expect(service.resetPassword).not.toHaveBeenCalled();
+  });
   it.each([
     ["invalid-token", "Liên kết không hợp lệ"],
     ["expired-token", "Liên kết đã hết hạn"],

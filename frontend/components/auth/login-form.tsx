@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   type FormEvent,
@@ -15,6 +15,8 @@ import {
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 
+import { PasswordField } from "@/components/auth/password-field";
+import { useLocalizedAuthErrors } from "@/components/auth/use-auth-form";
 import { Button, ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { TextField } from "@/components/common/text-field";
@@ -117,7 +119,6 @@ export function LoginForm({
   const [socialLoading, setSocialLoading] = useState<OAuthProvider | null>(
     null,
   );
-  const [showPassword, setShowPassword] = useState(false);
   const [noticeKind, setNoticeKind] = useState<LoginNoticeKind | null>(() => {
     if (oauthError === "email_required") return "email_required";
     if (oauthError === "oauth_failed") return "oauth_failed";
@@ -153,26 +154,8 @@ export function LoginForm({
     },
     resolver: zodResolver(loginSchema),
   });
-  const prevLocaleRef = useRef(locale);
   const signInPending = useRef(false);
-  const errorsRef = useRef(errors);
-
-  useEffect(() => {
-    errorsRef.current = errors;
-  }, [errors]);
-
-  useEffect(() => {
-    if (prevLocaleRef.current === locale) {
-      return;
-    }
-    prevLocaleRef.current = locale;
-    const activeFields = Object.keys(errorsRef.current) as Array<
-      keyof LoginRequest
-    >;
-    if (activeFields.length > 0) {
-      void trigger(activeFields);
-    }
-  }, [locale, trigger]);
+  useLocalizedAuthErrors(locale, errors, trigger);
   const isCompletingCallback =
     isAuthCallback &&
     authRuntime.mode === "supabase" &&
@@ -333,30 +316,10 @@ export function LoginForm({
         type="email"
         {...register("email")}
       />
-      <TextField
+      <PasswordField
         autoComplete="current-password"
-        endAdornment={
-          <button
-            aria-label={
-              showPassword
-                ? t("auth.passwordToggle.hide")
-                : t("auth.passwordToggle.show")
-            }
-            aria-pressed={showPassword}
-            className="-me-1 inline-flex size-11 items-center justify-center rounded-control text-muted hover:bg-canvas hover:text-ink focus-visible:outline-2 focus-visible:outline-primary"
-            onClick={() => setShowPassword((prev) => !prev)}
-            type="button"
-          >
-            {showPassword ? (
-              <EyeOff aria-hidden="true" className="size-5" />
-            ) : (
-              <Eye aria-hidden="true" className="size-5" />
-            )}
-          </button>
-        }
         error={errors.password?.message}
         label={t("auth.fields.password")}
-        type={showPassword ? "text" : "password"}
         {...register("password")}
       />
       <div className="flex justify-end pt-1.5 sm:pt-0">

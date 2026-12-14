@@ -636,12 +636,28 @@ export function LanguageSelector({
       >
         <span className="flex min-w-0 items-center gap-2">
           <Globe aria-hidden="true" className="size-4 shrink-0 text-primary" />
-          <span className="truncate">{metadata.nativeName}</span>
+          <span
+            className={cn(
+              "truncate",
+              variant === "compact" && "max-[30rem]:hidden",
+            )}
+          >
+            {metadata.nativeName}
+          </span>
+          {variant === "compact" ? (
+            <span
+              aria-hidden="true"
+              className="font-bold uppercase min-[30rem]:hidden"
+            >
+              {metadata.code.split("-")[0]}
+            </span>
+          ) : null}
         </span>
         <ChevronDown
           aria-hidden="true"
           className={cn(
             "size-4 shrink-0 text-muted transition-transform",
+            variant === "compact" && "max-[30rem]:hidden",
             isOpen && "rotate-180",
           )}
         />

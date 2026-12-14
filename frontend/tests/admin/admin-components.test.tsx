@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,13 +72,37 @@ describe("admin components", () => {
       ),
     );
     const logout = screen.getByRole("button", { name: "Đăng xuất" });
-    expect(logout.className).toContain("min-h-10");
+    expect(logout).toHaveClass("min-h-11", "lg:min-h-12");
     expect(logout.className).not.toContain("h-16");
 
     const outsideButton = render(<Button>Parent action</Button>);
     expect(within(outsideButton.container).getByRole("button")).toHaveClass(
       "min-h-14",
     );
+  });
+
+  it("submits admin credentials only once while pending and lets the admin retry", async () => {
+    const services = createAdminServiceFixture();
+    const request =
+      Promise.withResolvers<Awaited<ReturnType<typeof services.auth.signIn>>>();
+    services.auth.signIn.mockReturnValueOnce(request.promise);
+    const user = userEvent.setup();
+    render(withAdminFixture(<AdminLoginScreen scenario="default" />, services));
+    const email = screen.getByLabelText<HTMLInputElement>("Email quản trị");
+    await user.type(email, "admin@example.com");
+    await user.type(screen.getByLabelText("Mật khẩu"), "matkhau123");
+    await act(async () => {
+      fireEvent.submit(email.form!);
+      fireEvent.submit(email.form!);
+    });
+    expect(services.auth.signIn).toHaveBeenCalledOnce();
+    await act(async () =>
+      request.reject(new AdminAuthError("invalid-credentials")),
+    );
+    expect(await screen.findByRole("alert")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Đăng nhập" }));
+    expect(services.auth.signIn).toHaveBeenCalledTimes(2);
+    expect(navigationMock.replace).toHaveBeenCalledOnce();
   });
 
   it("uses a safe message when the admin auth service rejects credentials", async () => {
@@ -311,6 +342,11 @@ describe("admin components", () => {
       "href",
       `/admin/books/${missingTitle.book.id}/edit?issue=MISSING_TITLE`,
     );
+
+    const inventory = screen.getByRole("list", { name: /sách/i });
+    expect(inventory.tagName).toBe("UL");
+    expect(within(inventory).getAllByRole("listitem")).toHaveLength(2);
+    expect(inventory.querySelectorAll(":scope > li")).toHaveLength(2);
 
     expect(
       screen.getByRole("link", { name: "Chỉnh sửa thông tin" }),

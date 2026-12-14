@@ -21,6 +21,8 @@ export function SiteHeader({ className, variant = "auth" }: SiteHeaderProps) {
   const isAdminLogin = variant === "admin-login";
   const isLoginActive = pathname === "/login";
   const isRegisterActive = pathname === "/register";
+  const isRecovery =
+    pathname === "/forgot-password" || pathname === "/reset-password";
 
   return (
     <header
@@ -29,6 +31,12 @@ export function SiteHeader({ className, variant = "auth" }: SiteHeaderProps) {
         className,
       )}
     >
+      <a
+        className="sr-only focus:fixed focus:start-4 focus:top-4 focus:z-[100] focus:not-sr-only focus:rounded-control focus:bg-white focus:px-4 focus:py-3 focus:font-semibold focus:text-primary focus:shadow-lg"
+        href="#account-content"
+      >
+        {tNav("parent.skipToContent")}
+      </a>
       <div className="mx-auto flex min-h-14 w-full max-w-[1376px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:min-h-20 sm:flex-nowrap sm:gap-6 sm:px-8 sm:py-4">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <ViReadLogo
@@ -52,7 +60,10 @@ export function SiteHeader({ className, variant = "auth" }: SiteHeaderProps) {
             <p className="hidden truncate text-xs font-medium text-muted sm:block sm:text-label">
               {tAuth("adminLogin.areaLabel")}
             </p>
-            <LanguageSelector variant="compact" />
+            <LanguageSelector
+              className="sm:[&>button]:min-h-12"
+              variant="compact"
+            />
           </div>
         ) : (
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:flex-nowrap sm:gap-3">
@@ -61,7 +72,11 @@ export function SiteHeader({ className, variant = "auth" }: SiteHeaderProps) {
               className="flex shrink-0 items-center gap-2 sm:gap-3"
             >
               <span
-                className={isLoginActive ? "hidden sm:inline-flex" : undefined}
+                className={
+                  isLoginActive || isRecovery
+                    ? "hidden sm:inline-flex"
+                    : undefined
+                }
               >
                 <ButtonLink
                   aria-current={isLoginActive ? "page" : undefined}
@@ -97,7 +112,10 @@ export function SiteHeader({ className, variant = "auth" }: SiteHeaderProps) {
                 </ButtonLink>
               </span>
             </nav>
-            <LanguageSelector variant="compact" />
+            <LanguageSelector
+              className="sm:[&>button]:min-h-12"
+              variant="compact"
+            />
           </div>
         )}
       </div>

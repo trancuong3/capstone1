@@ -476,16 +476,33 @@ function SessionHistoryContent({
 
   if (state.status === "not-found") {
     return (
-      <StatusMessage title={t("sessions.notFoundTitle")} tone="error">
-        {t("sessions.notFoundDesc")}
-      </StatusMessage>
+      <section className="mx-auto flex max-w-[960px] flex-col gap-4">
+        <StatusMessage
+          title={t("sessions.notFoundTitle")}
+          titleAs="h1"
+          tone="error"
+        >
+          {t("sessions.notFoundDesc")}
+        </StatusMessage>
+        <ButtonLink
+          className="sm:w-auto sm:self-start"
+          href="/children"
+          variant="secondary"
+        >
+          {t("sessions.manageChildren")}
+        </ButtonLink>
+      </section>
     );
   }
 
   if (state.status === "error") {
     return (
       <div className="mx-auto flex max-w-[960px] flex-col gap-4">
-        <StatusMessage title={t("sessions.loadErrorTitle")} tone="error">
+        <StatusMessage
+          title={t("sessions.loadErrorTitle")}
+          titleAs="h1"
+          tone="error"
+        >
           {t("sessions.loadErrorDesc")}
         </StatusMessage>
         <Button

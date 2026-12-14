@@ -4,6 +4,7 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { stringToBase64URL } from "@supabase/ssr";
 
 import { authFixtureHeaders } from "./auth-fixture";
+import { makeReadingHistoryList } from "./opaque-box/fixtures/test-data";
 
 const API_BASE = "http://127.0.0.1:8000";
 const NOW = "2026-11-21T10:00:00Z";
@@ -185,11 +186,17 @@ async function installMockApi(page: Page) {
       await route.fulfill(json({ items: [], total: 0 }));
       return;
     }
-    if (p === "/studio/tasks") {
+    if (
+      ["/studio/tasks", "/studio/parent/tasks", "/studio/admin/tasks"].includes(
+        p,
+      )
+    ) {
+      const portal = p === "/studio/admin/tasks" ? "admin" : "parent";
       await route.fulfill(
         json({
-          actor_id: PARENT_ID,
-          actor_role: "parent",
+          actor_id: portal === "admin" ? ADMIN_ID : PARENT_ID,
+          actor_role: portal,
+          portal,
           active_count: 0,
           waiting_review_count: 0,
           failed_count: 0,
@@ -1369,7 +1376,7 @@ async function assertAdminWorkspaceHeaderButtonsAligned(
     );
   expect(buttons.length).toBeGreaterThanOrEqual(2);
   for (let i = 1; i < buttons.length; i++) {
-    // All workspace utility buttons (AI tasks, Language, Sign Out) share identical height (40px)
+    // Utility buttons share a baseline on mobile and a height in the sidebar.
     expect(Math.abs(buttons[i].h - buttons[0].h)).toBeLessThanOrEqual(2);
     if (!isDesktop) {
       // On mobile/tablet topbar, they also share the exact same horizontal baseline
@@ -1379,6 +1386,130 @@ async function assertAdminWorkspaceHeaderButtonsAligned(
 }
 
 test.describe("System-wide UI Alignment & Compactness Audit", () => {
+  for (const role of ["parent", "admin"] as const) {
+    test(`mobile ${role} navigation releases scrolling on resize`, async ({
+      page,
+    }, testInfo) => {
+      test.skip(
+        testInfo.project.name !== "mobile-chromium",
+        "Mobile navigation only",
+      );
+      await page.setExtraHTTPHeaders(authFixtureHeaders(role));
+      await seedSession(page.context(), role);
+      await installMockApi(page);
+      await page.goto(role === "admin" ? "/admin/books" : "/dashboard");
+      await expect(
+        page
+          .getByText(role === "admin" ? "Chú mèo đi hia" : "Bé An", {
+            exact: true,
+          })
+          .first(),
+      ).toBeVisible();
+      const nav = page.getByTestId("mobile-bottom-nav");
+      const more = nav.getByRole("button", { name: "Thêm" });
+      for (const width of [320, 375, 414, 440]) {
+        await page.setViewportSize({ width, height: 760 });
+        await assertNoHorizontalOverflow(page);
+        const collisions = await page
+          .locator("header")
+          .first()
+          .evaluate((header) => {
+            const boxes = Array.from(header.querySelectorAll("a, button"))
+              .map((control) => control.getBoundingClientRect())
+              .filter((box) => box.width > 4 && box.height > 4);
+            return boxes.some((box, i) =>
+              boxes
+                .slice(i + 1)
+                .some(
+                  (other) =>
+                    Math.min(box.right, other.right) -
+                      Math.max(box.left, other.left) >
+                      1 &&
+                    Math.min(box.bottom, other.bottom) -
+                      Math.max(box.top, other.top) >
+                      1,
+                ),
+            );
+          });
+        expect(collisions, `header at ${width}px`).toBe(false);
+        expect(
+          await nav
+            .locator(".mobile-nav-label")
+            .evaluateAll((labels) =>
+              labels.every(
+                (label) => label.scrollWidth <= label.clientWidth + 1,
+              ),
+            ),
+        ).toBe(true);
+      }
+      await more.click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await expect(page.locator("body")).toHaveCSS("overflow", "hidden");
+      await page.setViewportSize({
+        width: role === "admin" ? 1024 : 1280,
+        height: 800,
+      });
+      await expect(nav).toBeHidden();
+      await expect(
+        page.getByRole("dialog", { includeHidden: true }),
+      ).toHaveCount(0);
+      await expect(page.locator("body")).not.toHaveCSS("overflow", "hidden");
+      await page.setViewportSize({ width: 375, height: 760 });
+      await expect(more).toHaveAttribute("aria-expanded", "false");
+    });
+  }
+
+  test("reading management keeps all three destinations and section headings in view on narrow screens", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "mobile-chromium",
+      "Mobile layout only",
+    );
+    await page.setExtraHTTPHeaders(authFixtureHeaders("parent"));
+    await seedSession(page.context(), "parent");
+    await installMockApi(page);
+    await page.goto("/reading-management");
+    const hub = page.getByRole("navigation", {
+      name: "Điều hướng hành trình đọc",
+    });
+    const heading = page.getByRole("heading", {
+      name: "Kế hoạch đọc trong tuần",
+    });
+    await expect(hub.getByRole("link")).toHaveCount(3);
+    await expect(heading).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 375, 414]) {
+      await page.setViewportSize({ width, height: 760 });
+      await assertNoHorizontalOverflow(page);
+      expect(
+        await hub.evaluate((nav) => nav.scrollWidth - nav.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      for (const link of await hub.getByRole("link").all()) {
+        await expect(link).toBeInViewport({ ratio: 1 });
+      }
+      const lines = await heading.evaluate(
+        (el) =>
+          el.getBoundingClientRect().height /
+          parseFloat(getComputedStyle(el).lineHeight),
+      );
+      expect(lines).toBeLessThanOrEqual(2.05);
+    }
+    await page.route(`${API_BASE}/reading/history?*`, (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            json: makeReadingHistoryList(),
+            headers: { "access-control-allow-origin": "*" },
+          })
+        : route.fallback(),
+    );
+    await hub.getByRole("link", { name: "Lịch sử đọc" }).click();
+    await expect(page).toHaveURL(new RegExp(`/sessions\\?childId=${CHILD_ID}`));
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Lịch sử đọc" }),
+    ).toBeVisible();
+  });
+
   test("Admin UI buttons align horizontally & vertically without misalignment", async ({
     browser,
   }, testInfo) => {
@@ -1400,7 +1531,9 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
     await assertNoHorizontalOverflow(page);
     await assertAdminWorkspaceHeaderButtonsAligned(page, isDesktop);
 
-    const bookRows = page.locator('[role="listitem"]');
+    const bookRows = page
+      .getByRole("list", { name: "Danh sách sách quản trị" })
+      .getByRole("listitem");
     await expect(bookRows).toHaveCount(2);
     const row1Boxes = await bookRows
       .nth(0)
@@ -1804,14 +1937,14 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
     await assertNoHorizontalOverflow(page);
 
     const headerControls = await page
-      .locator("header nav a, header [data-variant] button")
+      .locator("header nav a:visible, header [data-variant] button:visible")
       .evaluateAll((els) =>
         els.map((el) => {
           const r = el.getBoundingClientRect();
           return { y: r.y, h: r.height, text: el.textContent?.trim() ?? "" };
         }),
       );
-    expect(headerControls).toHaveLength(3);
+    expect(headerControls).toHaveLength(isDesktop ? 3 : 2);
     for (let i = 1; i < headerControls.length; i++) {
       expect(
         Math.abs(headerControls[i].h - headerControls[0].h),
@@ -2459,7 +2592,9 @@ test.describe("System-wide UI Alignment & Compactness Audit", () => {
 
     await adminPage.goto("/admin/books", { waitUntil: "networkidle" });
     await expect(adminPage.getByText("Sách kiểm thử 01")).toBeVisible();
-    const adminBookRows = adminPage.locator('[role="listitem"]');
+    const adminBookRows = adminPage
+      .getByRole("list", { name: "Danh sách sách quản trị" })
+      .getByRole("listitem");
     await expect(adminBookRows).toHaveCount(10);
     await expect(adminPage.getByText("Sách kiểm thử 10")).toBeVisible();
     await expect(adminPage.getByText("Sách kiểm thử 11")).toHaveCount(0);

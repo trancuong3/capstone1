@@ -219,7 +219,7 @@ export function DifficultWordBookCard({
         </div>
 
         <div className="flex flex-col gap-2.5">
-          <div
+          <ul
             className="flex flex-wrap gap-2"
             role="list"
             aria-label={t("bookCard.wordsAria", { title: group.bookTitle })}
@@ -230,34 +230,39 @@ export function DifficultWordBookCard({
               const style = CHIP_STYLES[status];
               const statusLabel = t(style.labelKey);
               return (
-                <button
-                  aria-label={t("bookCard.wordButtonAria", {
-                    word: word.display_text,
-                    status: statusLabel,
-                  })}
-                  className={`inline-flex min-h-12 items-center gap-2 rounded-full border px-4 py-2 text-base font-extrabold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 ${style.className}`}
-                  key={word.normalized_word}
-                  onClick={() => onSelectWord(word)}
-                  type="button"
-                >
-                  {status === "COMPLETED" ? (
-                    <Check
-                      aria-hidden="true"
-                      className="size-4 text-emerald-700"
-                    />
-                  ) : (
+                <li className="min-w-0 max-w-full" key={word.normalized_word}>
+                  <button
+                    aria-label={t("bookCard.wordButtonAria", {
+                      word: word.display_text,
+                      status: statusLabel,
+                    })}
+                    className={`inline-flex min-h-12 max-w-full items-center gap-2 rounded-full border px-4 py-2 text-base font-extrabold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 ${style.className}`}
+                    onClick={() => onSelectWord(word)}
+                    type="button"
+                  >
+                    {status === "COMPLETED" ? (
+                      <Check
+                        aria-hidden="true"
+                        className="size-4 text-emerald-700"
+                      />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className={`size-2 rounded-full ${style.dotClass}`}
+                      />
+                    )}
                     <span
-                      aria-hidden="true"
-                      className={`size-2 rounded-full ${style.dotClass}`}
-                    />
-                  )}
-                  <span className="viread-learning-content" dir="ltr" lang="vi">
-                    {word.display_text}
-                  </span>
-                </button>
+                      className="viread-learning-content min-w-0 wrap-anywhere"
+                      dir="ltr"
+                      lang="vi"
+                    >
+                      {word.display_text}
+                    </span>
+                  </button>
+                </li>
               );
             })}
-          </div>
+          </ul>
           <PaginationBar
             ariaLabel={t("bookCard.wordsAria", { title: group.bookTitle })}
             compact

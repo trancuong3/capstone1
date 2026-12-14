@@ -29,6 +29,7 @@ interface StatusMessageProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode;
   compact?: boolean;
   title?: string;
+  titleAs?: "p" | "h1" | "h2";
   tone?: StatusTone;
 }
 
@@ -38,6 +39,7 @@ export function StatusMessage({
   className,
   compact = false,
   title,
+  titleAs: Title = "p",
   tone = "info",
   ...props
 }: StatusMessageProps) {
@@ -58,7 +60,15 @@ export function StatusMessage({
     >
       <Icon aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
       <div className="min-w-0 text-label">
-        {title ? <p className="font-semibold">{title}</p> : null}
+        {title ? (
+          <Title
+            className={
+              Title === "p" ? "font-semibold" : "text-lg font-extrabold"
+            }
+          >
+            {title}
+          </Title>
+        ) : null}
         <div className={cn(title && "mt-1")}>{children}</div>
       </div>
     </div>

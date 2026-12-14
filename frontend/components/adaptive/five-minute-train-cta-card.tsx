@@ -63,14 +63,14 @@ export function FiveMinuteTrainCtaCard({
             </span>
           ) : null}
 
-          <h3
+          <h2
             className={cn(
               "font-extrabold text-ink",
               compact ? "text-lg" : "text-lg @[560px]:text-xl",
             )}
           >
             {t("fiveMinTrain.cta.title")}
-          </h3>
+          </h2>
 
           <p className="text-sm text-muted">
             {childAlias

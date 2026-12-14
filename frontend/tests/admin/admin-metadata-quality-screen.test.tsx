@@ -218,7 +218,7 @@ describe("AdminMetadataQualityScreen", () => {
     render(withAdminFixture(<AdminMetadataQualityScreen />, services));
     await screen.findByRole("heading", { name: "Sách cần kiểm tra" });
     await user.type(
-      screen.getByRole("textbox", { name: "Tìm theo tiêu đề hoặc tác giả" }),
+      screen.getByRole("searchbox", { name: "Tìm theo tiêu đề hoặc tác giả" }),
       "Sách",
     );
 

@@ -21,7 +21,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 import {
   MobileMoreSheet,
@@ -45,11 +45,19 @@ function routeMatches(pathname: string, href: string): boolean {
 
 // The assistant is mounted outside the app shell. Let it clear wrapped tab
 // labels and the safe area without assuming that every nav is one line tall.
-function publishNavHeight(nav: HTMLElement | null) {
+function observeNav(nav: HTMLElement | null, onHidden: () => void) {
   if (!nav || typeof ResizeObserver === "undefined") return;
   const style = nav.ownerDocument.documentElement.style;
   const update = () => {
-    style.setProperty("--viread-mobile-nav-height", `${nav.offsetHeight}px`);
+    const height = nav.offsetHeight;
+    if (!height) {
+      // The desktop layout hides the navigation. Unmount its dialog too so
+      // the scroll lock and Escape handler are released at the same time.
+      style.removeProperty("--viread-mobile-nav-height");
+      onHidden();
+      return;
+    }
+    style.setProperty("--viread-mobile-nav-height", `${height}px`);
   };
   const observer = new ResizeObserver(update);
   observer.observe(nav, { box: "border-box" });
@@ -207,6 +215,11 @@ export function MobileBottomNav({
 }: MobileBottomNavProps) {
   const { t } = useI18n();
   const [openForPathname, setOpenForPathname] = useState<string | null>(null);
+  const navRef = useCallback(
+    (nav: HTMLElement | null) =>
+      observeNav(nav, () => setOpenForPathname(null)),
+    [],
+  );
   const isMoreOpen = openForPathname === pathname;
   const resolvedAriaLabel = ariaLabel ?? t("navigation.parent.mobileAriaLabel");
   const resolvedMoreTitle = moreTitle ?? t("navigation.parent.moreTitle");
@@ -226,7 +239,7 @@ export function MobileBottomNav({
           hideAbove === "lg" ? "lg:hidden" : "xl:hidden",
         )}
         data-testid="mobile-bottom-nav"
-        ref={publishNavHeight}
+        ref={navRef}
       >
         <div
           className={cn(
