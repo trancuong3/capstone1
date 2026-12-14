@@ -28,6 +28,56 @@ const status = (e: RealtimeAlignmentEngine, id: string) =>
   e.getSnapshot().statusByWordId.get(id)?.status;
 
 describe("alignment hardening: self-correction, restart, jumps", () => {
+  it.each(["chả có", "dạ con"])(
+    "accepts an exact phrase retry after '%s' without dropping its first word",
+    (misheard) => {
+      const e = engineFor("Chào con");
+      e.addFinalTranscript(misheard, "first");
+      expect(status(e, "w0")).toBe("SUBSTITUTE");
+
+      const result = e.addFinalTranscript("chào con", "retry");
+      expect(status(e, "w0")).toBe("MATCH");
+      expect(status(e, "w1")).toBe("MATCH");
+      expect(result.correctedWordIds?.has("w0")).toBe(true);
+      expect(result.repeatedItems).toHaveLength(0);
+      expect(result.currentWordId).toBeNull();
+      expect(e.getTrailingMismatch()).toBeNull();
+      expect(e.addFinalTranscript("chào con", "retry")).toEqual(result);
+    },
+  );
+
+  it("continues after a correction without shifting the next words", () => {
+    const e = engineFor("Chào con hôm nay đọc sách");
+    e.addFinalTranscript("chả có");
+    const result = e.addFinalTranscript("chào con hôm nay");
+    expect(result.currentWordId).toBe("w4");
+    expect([...result.statusByWordId.values()].map((w) => w.status)).toEqual(
+      Array(4).fill("MATCH"),
+    );
+    expect(result.correctedWordIds?.has("w0")).toBe(true);
+  });
+
+  it("does not rewrite a finished phrase or promote an isolated earlier word at the end", () => {
+    const e = engineFor("Chào con");
+    e.addFinalTranscript("dạ con");
+    e.addFinalTranscript("chào");
+    expect(status(e, "w0")).toBe("SUBSTITUTE");
+    e.finish();
+    e.addFinalTranscript("chào con");
+    expect(status(e, "w0")).toBe("SUBSTITUTE");
+    expect(e.getSnapshot().correctedWordIds?.size).toBe(0);
+  });
+
+  it("keeps a repeated phrase at the current cursor ahead of an older error", () => {
+    const e = engineFor("Chào con chào con");
+    e.addFinalTranscript("dạ con");
+    const result = e.addFinalTranscript("chào con");
+    expect(status(e, "w0")).toBe("SUBSTITUTE");
+    expect(status(e, "w2")).toBe("MATCH");
+    expect(status(e, "w3")).toBe("MATCH");
+    expect(result.currentWordId).toBeNull();
+  });
+
   it.each(["à", "ơ", "ưm", "ừm", "ờ", "ừ", "ờm", "hmm"])(
     "ignores the hesitation %s before normal reading without inventing a correction",
     (hesitation) => {

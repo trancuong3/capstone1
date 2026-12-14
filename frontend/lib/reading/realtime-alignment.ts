@@ -407,7 +407,19 @@ export class RealtimeAlignmentEngine {
       }
     }
 
-    let index = 0;
+    const retryLength = this.correctionPrefixLength(tokens);
+    if (retryLength > 0) {
+      this.pendingToken = null;
+      this.trailingMismatch = null;
+      const start = this.currentBookIndex - retryLength;
+      for (let i = 0; i < retryLength; i += 1) {
+        this.spokenToBookIndex.set(this.spokenWords.length, start + i);
+        this.spokenWords.push(tokens[i]);
+        this.applyReplayMatch(start + i);
+      }
+    }
+
+    let index = retryLength;
     while (index < tokens.length) {
       if (this.currentBookIndex < this.bookWords.length) {
         const target = this.bookWords[this.currentBookIndex];
@@ -710,6 +722,50 @@ export class RealtimeAlignmentEngine {
       }
     }
     return matched;
+  }
+
+  /**
+   * Recover the start of an exact retry where normal token replay cannot:
+   * a wrong word immediately before a pending one, or a complete suffix
+   * after the cursor has reached the end of an open page.
+   */
+  private correctionPrefixLength(tokens: readonly string[]): number {
+    const cursor = this.currentBookIndex;
+    if (
+      this.finished ||
+      this.uncertain ||
+      this.spellingBuffer ||
+      tokens.length < 2 ||
+      cursor === 0
+    ) {
+      return 0;
+    }
+
+    const atEnd = cursor === this.bookWords.length;
+    if (
+      !atEnd &&
+      (!this.pendingToken ||
+        this.bookWords[cursor].normalizedText === tokens[0] ||
+        this.findReanchor(cursor, tokens[0], tokens[1]) !== -1)
+    ) {
+      return 0;
+    }
+
+    // Before the end, require the corrected word AND the current word.
+    // At the end, the entire new utterance must match the printed suffix.
+    const start = atEnd ? cursor - tokens.length : cursor - 1;
+    if (start < 0 || cursor - start > REWIND_WINDOW) return 0;
+    const end = atEnd ? cursor : cursor + 1;
+    let repairsError = false;
+    for (let i = start; i < end; i += 1) {
+      const word = this.bookWords[i];
+      if (word.normalizedText !== tokens[i - start]) return 0;
+      const status = this.statusByWordId.get(word.wordId)?.status;
+      if (i < cursor && (status === "SUBSTITUTE" || status === "DELETE")) {
+        repairsError = true;
+      }
+    }
+    return repairsError ? cursor - start : 0;
   }
 
   private findBehindFrom(cursor: number, token: string): number {
