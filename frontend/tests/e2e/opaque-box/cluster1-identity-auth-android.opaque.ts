@@ -675,7 +675,7 @@ test.describe("F-01: Email/Password Auth & SSR Guard", () => {
     }
   });
 
-  test("[T2-F01-05] /reset-password fail-closed without recovery context, expired state, and password mismatch", async ({
+  test("[T2-F01-05] /reset-password rejects invalid recovery, validates passwords and signs out after saving", async ({
     browser,
   }) => {
     const guest = await createRoleContext(browser, "guest");
@@ -760,7 +760,94 @@ test.describe("F-01: Email/Password Auth & SSR Guard", () => {
         guest.page.getByText("Hai mật khẩu chưa khớp."),
       ).toBeVisible();
 
+      await fillHydrated(
+        guest.page.getByLabel("Nhập lại mật khẩu mới", { exact: true }),
+        "NewSecret123!",
+      );
+      const update = guest.page.waitForRequest(
+        (req) =>
+          req.method() === "PUT" &&
+          new URL(req.url()).pathname === "/auth/v1/user",
+      );
+      await guest.page
+        .getByRole("button", { name: "Lưu mật khẩu mới" })
+        .click();
+      expect((await update).postDataJSON().password).toBe("NewSecret123!");
+      await expect(
+        guest.page.getByRole("heading", { name: "Đã đổi mật khẩu" }),
+      ).toBeVisible();
+      await expect(
+        guest.page.getByText(/Ba mẹ đăng nhập để tiếp tục/),
+      ).toBeVisible();
+      expect(
+        (await guest.cookies()).some((cookie) =>
+          /^sb-.+-auth-token(\.\d+)?$/.test(cookie.name),
+        ),
+      ).toBe(false);
+
       errors.assertNoErrors();
+    } finally {
+      await guest.dispose();
+    }
+  });
+
+  test("[T2-F01-07] Locked parent sees guidance after recovery and a valid password sign-in", async ({
+    browser,
+  }) => {
+    const guest = await createRoleContext(browser, "guest");
+    try {
+      const email = "locked@viread.local";
+      const password = "NewPassword123!";
+      await installApiMock(guest.page);
+      await mockSupabasePasswordAuth(guest.page, {
+        userId: OPAQUE_PARENT_ID,
+        email,
+        role: "parent",
+        active: 0,
+      });
+      const { page } = guest;
+      await page.goto("/forgot-password");
+      await fillHydrated(page.getByLabel("Email của ba mẹ"), email);
+      await page.getByRole("button", { name: "Gửi hướng dẫn" }).click();
+      await expect(
+        page.getByRole("heading", { name: "Kiểm tra email nhé" }),
+      ).toBeVisible();
+      await expect(page.getByText(/đang bị khóa/)).toHaveCount(0);
+      await page.goto("/reset-password?code=fixture-recovery-code");
+      await fillHydrated(
+        page.getByLabel("Mật khẩu mới", { exact: true }),
+        password,
+      );
+      await fillHydrated(
+        page.getByLabel("Nhập lại mật khẩu mới", { exact: true }),
+        password,
+      );
+      await page.getByRole("button", { name: "Lưu mật khẩu mới" }).click();
+      await expect(
+        page.getByRole("heading", { name: "Đã đổi mật khẩu" }),
+      ).toBeVisible();
+      await expect(page.getByRole("status")).toContainText(
+        "Tài khoản ViRead này đang bị khóa",
+      );
+      await page
+        .getByRole("main")
+        .getByRole("link", { name: "Đăng nhập" })
+        .click();
+      await fillHydrated(page.getByLabel("Email của ba mẹ"), email);
+      await fillHydrated(
+        page.getByLabel("Mật khẩu", { exact: true }),
+        password,
+      );
+      await page.getByRole("button", { name: "Đăng nhập" }).click();
+      await expect(appAlerts(page)).toContainText(
+        "Tài khoản ViRead này đang bị khóa",
+      );
+      await expect(page).toHaveURL(/\/login$/);
+      expect(
+        (await guest.cookies()).some((cookie) =>
+          /^sb-.+-auth-token(\.\d+)?$/.test(cookie.name),
+        ),
+      ).toBe(false);
     } finally {
       await guest.dispose();
     }

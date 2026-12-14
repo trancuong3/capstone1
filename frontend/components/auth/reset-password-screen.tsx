@@ -9,7 +9,7 @@ import { ButtonLink } from "@/components/common/button";
 import { StatusMessage } from "@/components/common/status-message";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
 import { useTranslations } from "@/hooks/use-i18n";
-import type { AuthMockScenario } from "@/types/auth";
+import type { AuthMockScenario, PasswordResetResult } from "@/types/auth";
 
 interface ResetPasswordScreenProps {
   scenario: AuthMockScenario;
@@ -22,7 +22,9 @@ interface ResetPasswordScreenProps {
 export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
   const tAuth = useTranslations("auth");
   const authRuntime = useAuthRuntime();
-  const [isSuccessful, setIsSuccessful] = useState(scenario === "success");
+  const [result, setResult] = useState<PasswordResetResult | null>(
+    scenario === "success" ? "updated" : null,
+  );
   const [recoveryFailure, setRecoveryFailure] = useState<
     "invalid-token" | "expired-token" | null
   >(
@@ -53,7 +55,7 @@ export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
       : null;
   const effectiveRecoveryFailure = recoveryFailure ?? runtimeRecoveryFailure;
 
-  if (isSuccessful) {
+  if (result) {
     return (
       <AuthShell>
         <div className="flex w-full flex-col gap-4 rounded-card border border-border bg-success-surface p-5 sm:rounded-none sm:border-0 sm:px-8 sm:py-6">
@@ -64,9 +66,15 @@ export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
             <h1 className="mt-2.5 text-heading font-extrabold text-success-ink sm:mt-2">
               {tAuth("resetPassword.successTitle")}
             </h1>
-            <p className="mt-3 text-body leading-relaxed text-muted">
-              {tAuth("resetPassword.successBody")}
-            </p>
+            {result === "updated-inactive" ? (
+              <StatusMessage className="mt-3" tone="warning">
+                {tAuth("errors.inactiveProfile")}
+              </StatusMessage>
+            ) : (
+              <p className="mt-3 text-body leading-relaxed text-muted">
+                {tAuth("resetPassword.successBody")}
+              </p>
+            )}
           </div>
           <ButtonLink href="/login">
             {tAuth("login.submit")}
@@ -129,7 +137,7 @@ export function ResetPasswordScreen({ scenario }: ResetPasswordScreenProps) {
         </div>
         <ResetPasswordForm
           onRecoveryFailure={setRecoveryFailure}
-          onSuccess={() => setIsSuccessful(true)}
+          onSuccess={setResult}
           scenario={scenario}
         />
       </div>

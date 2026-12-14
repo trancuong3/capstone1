@@ -59,6 +59,24 @@ describe("ResetPasswordScreen", () => {
     expect(service.resetPassword).not.toHaveBeenCalled();
   });
 
+  it("confirms the saved password and explains why a locked account still needs help", async () => {
+    const service = createAuthServiceFixture();
+    service.resetPassword.mockResolvedValue("updated-inactive");
+    const user = userEvent.setup();
+    renderResetScreen("default", service);
+    await fillValidReset(user);
+    await user.click(screen.getByRole("button", { name: "Lưu mật khẩu mới" }));
+    expect(
+      await screen.findByRole("heading", { name: "Đã đổi mật khẩu" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Tài khoản ViRead này đang bị khóa",
+    );
+    expect(
+      screen.queryByText(/Ba mẹ đăng nhập để tiếp tục/),
+    ).not.toBeInTheDocument();
+  });
+
   it("moves to success after a valid recovery service response", async () => {
     const user = userEvent.setup();
     const service = createAuthServiceFixture();

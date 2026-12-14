@@ -30,7 +30,7 @@ interface RegisterFormProps {
 
 type RegisterValues = ParentRegistrationInput & { confirmPassword: string };
 
-type RegisterErrorKind = "validation" | "safe";
+type RegisterErrorKind = "validation" | "inactive" | "safe";
 
 /** Biểu mẫu tạo tài khoản phụ huynh, kiểm tra dữ liệu bằng Zod trước khi gọi AuthService. */
 export function RegisterForm({
@@ -148,6 +148,13 @@ export function RegisterForm({
       router.refresh();
     } catch (error) {
       if (hasAuthenticated) {
+        if (
+          error instanceof AuthServiceError &&
+          error.reason === "inactive-profile"
+        ) {
+          setErrorKind("inactive");
+          return;
+        }
         try {
           await authService.signOut();
         } catch {
@@ -187,9 +194,11 @@ export function RegisterForm({
   const errorMessage =
     errorKind === "validation"
       ? t("auth.register.errors.validation")
-      : errorKind === "safe"
-        ? t("auth.register.errors.safe")
-        : null;
+      : errorKind === "inactive"
+        ? t("auth.errors.inactiveProfile")
+        : errorKind === "safe"
+          ? t("auth.register.errors.safe")
+          : null;
 
   return (
     <form

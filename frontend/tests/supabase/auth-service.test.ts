@@ -8,7 +8,6 @@ import {
 } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 
-import { AuthServiceError } from "@/lib/api/auth-service";
 import {
   createSupabaseAuthService,
   resolveDefaultOAuthRedirectUrl,
@@ -57,7 +56,8 @@ function createHarness() {
     data: { role: "parent", active: 1 },
     error: null,
   });
-  const eq = vi.fn(() => ({ maybeSingle }));
+  const abortSignal = vi.fn();
+  const eq = vi.fn(() => ({ abortSignal, maybeSingle }));
   const select = vi.fn(() => ({ eq }));
   const from = vi.fn(() => ({ select }));
   const signUp = vi.fn<SupabaseClient["auth"]["signUp"]>().mockResolvedValue({
@@ -117,6 +117,7 @@ function createHarness() {
   } as unknown as SupabaseClient;
 
   return {
+    abortSignal,
     client,
     emit(event: AuthChangeEvent, session: Session | null) {
       authListener?.(event, session);
@@ -539,13 +540,34 @@ describe("SupabaseAuthService", () => {
     expect(harness.eq).toHaveBeenCalledWith("id", providerUser.id);
   });
 
+  it.each([0, false])(
+    "reports an explicitly disabled profile (%s) only after sign-in",
+    async (active) => {
+      const harness = createHarness();
+      const service = createService(harness);
+      harness.maybeSingle.mockResolvedValue({
+        data: { role: "parent", active },
+        error: null,
+      });
+      await service.signIn({
+        email: "parent@example.com",
+        password: "new-password",
+      });
+      await expect(service.getCurrentRole()).rejects.toMatchObject({
+        reason: "inactive-profile",
+      });
+      expect(harness.eq).toHaveBeenCalledWith("id", providerUser.id);
+      expect(harness.signOut).toHaveBeenCalledWith({ scope: "local" });
+    },
+  );
+
   it("fails closed and signs out locally when the profile role is missing", async () => {
     const harness = createHarness();
     harness.maybeSingle.mockResolvedValue({ data: null, error: null });
 
-    await expect(
-      createService(harness).getCurrentRole(),
-    ).rejects.toBeInstanceOf(AuthServiceError);
+    await expect(createService(harness).getCurrentRole()).rejects.toMatchObject(
+      { reason: "unexpected" },
+    );
     expect(harness.signOut).toHaveBeenCalledWith({ scope: "local" });
   });
 
@@ -684,6 +706,59 @@ describe("SupabaseAuthService", () => {
     expect(harness.updateUser).not.toHaveBeenCalled();
   });
 
+  it("reports a saved password without promising access to a disabled profile", async () => {
+    const harness = createHarness();
+    const service = createService(harness);
+    service.onAuthStateChange(() => undefined);
+    harness.emit("PASSWORD_RECOVERY", providerSession);
+    harness.maybeSingle.mockResolvedValue({
+      data: { role: "parent", active: 0 },
+      error: null,
+    });
+
+    await expect(
+      service.resetPassword({ newPassword: "new-password" }),
+    ).resolves.toBe("updated-inactive");
+    expect(harness.updateUser).toHaveBeenCalledOnce();
+    expect(harness.abortSignal).toHaveBeenCalledOnce();
+    expect(harness.eq).toHaveBeenCalledWith("id", providerUser.id);
+    expect(harness.signOut).toHaveBeenCalledWith({ scope: "local" });
+    await expect(
+      service.resetPassword({ newPassword: "other-password" }),
+    ).rejects.toMatchObject({ reason: "invalid-recovery-context" });
+    expect(harness.updateUser).toHaveBeenCalledOnce();
+  });
+
+  it("does not sign out another account that signs in while the recovery profile loads", async () => {
+    const harness = createHarness();
+    const service = createService(harness);
+    service.onAuthStateChange(() => undefined);
+    harness.emit("PASSWORD_RECOVERY", providerSession);
+    const pending = Promise.withResolvers<unknown>();
+    harness.maybeSingle.mockReturnValueOnce(pending.promise);
+    const reset = service.resetPassword({ newPassword: "new-password" });
+    await vi.waitFor(() => expect(harness.maybeSingle).toHaveBeenCalledOnce());
+    harness.emit("SIGNED_IN", {
+      ...providerSession,
+      user: { ...providerUser, id: "different-account" },
+    });
+    pending.resolve({ data: { role: "parent", active: 0 }, error: null });
+    await expect(reset).resolves.toBe("updated");
+    expect(harness.signOut).not.toHaveBeenCalled();
+  });
+
+  it("preserves reset success and clears the session if the profile cannot be read", async () => {
+    const harness = createHarness();
+    const service = createService(harness);
+    service.onAuthStateChange(() => undefined);
+    harness.emit("PASSWORD_RECOVERY", providerSession);
+    harness.maybeSingle.mockRejectedValue(new Error("network unavailable"));
+    await expect(
+      service.resetPassword({ newPassword: "new-password" }),
+    ).resolves.toBe("updated");
+    expect(harness.signOut).toHaveBeenCalledWith({ scope: "local" });
+  });
+
   it("binds password recovery to the user from the recovery event", async () => {
     const harness = createHarness();
     const service = createService(harness);
@@ -692,7 +767,7 @@ describe("SupabaseAuthService", () => {
 
     await expect(
       service.resetPassword({ newPassword: "new-password" }),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe("updated");
     expect(harness.getUser).toHaveBeenCalled();
     expect(harness.updateUser).toHaveBeenCalledWith({
       password: "new-password",
@@ -711,7 +786,7 @@ describe("SupabaseAuthService", () => {
 
     await expect(
       service.resetPassword({ newPassword: "new-password" }),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe("updated");
     expect(harness.updateUser).toHaveBeenCalledWith({
       password: "new-password",
     });

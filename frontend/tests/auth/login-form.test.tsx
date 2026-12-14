@@ -166,6 +166,26 @@ describe("LoginForm", () => {
     },
   );
 
+  it("does not consume a recovery session broadcast to an old signup tab", async () => {
+    const service = createAuthServiceFixture();
+    render(
+      withAuthFixture(
+        <LoginForm isAuthCallback scenario="default" />,
+        service,
+        {
+          isPasswordRecovery: true,
+          lastEvent: "PASSWORD_RECOVERY",
+          session: authSessionFixture,
+        },
+      ),
+    );
+    await act(async () => {});
+    expect(service.getCurrentRole).not.toHaveBeenCalled();
+    expect(service.signOut).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Đăng nhập" })).toBeEnabled();
+  });
+
   it("completes a verified signup callback using the profile role", async () => {
     const service = createAuthServiceFixture();
     render(
@@ -198,6 +218,35 @@ describe("LoginForm", () => {
     expect(screen.getByRole("button", { name: "Đăng nhập" })).toBeEnabled();
     expect(replaceMock).not.toHaveBeenCalled();
   });
+
+  it.each(["password", "signup"] as const)(
+    "explains a disabled profile after verified %s without redirecting",
+    async (flow) => {
+      const service = createAuthServiceFixture();
+      service.getCurrentRole.mockRejectedValue(
+        new AuthServiceError("inactive-profile", "Private provider details"),
+      );
+      if (flow === "signup") {
+        render(
+          withAuthFixture(
+            <LoginForm isAuthCallback scenario="default" />,
+            service,
+            { session: authSessionFixture },
+          ),
+        );
+      } else {
+        const user = userEvent.setup();
+        renderLoginForm("default", service);
+        await fillValidLogin(user);
+        await user.click(screen.getByRole("button", { name: "Đăng nhập" }));
+      }
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Tài khoản ViRead này đang bị khóa");
+      expect(alert).toHaveTextContent("liên hệ quản trị viên");
+      expect(alert).not.toHaveTextContent("Private provider details");
+      expect(replaceMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("fails closed and signs out when role lookup fails", async () => {
     const service = createAuthServiceFixture();

@@ -36,7 +36,7 @@ export function createAuthServiceFixture() {
       .mockResolvedValue(undefined),
     resetPassword: vi
       .fn<AuthService["resetPassword"]>()
-      .mockResolvedValue(undefined),
+      .mockResolvedValue("updated"),
     changePassword: vi
       .fn<AuthService["changePassword"]>()
       .mockResolvedValue(undefined),

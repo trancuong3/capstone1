@@ -193,7 +193,26 @@ describe("RegisterForm", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "không xác nhận một email đã có tài khoản hay chưa",
     );
+    expect(
+      screen.getByText(/Đăng ký lại không đổi mật khẩu/),
+    ).toBeInTheDocument();
     expect(service.getCurrentRole).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
+  });
+
+  it("explains a disabled profile only for an authenticated registration", async () => {
+    const service = createAuthServiceFixture();
+    service.getCurrentRole.mockRejectedValue(
+      new AuthServiceError("inactive-profile", "Private provider details"),
+    );
+    const user = userEvent.setup();
+    renderRegisterForm(service);
+    await fillValidRegistration(user);
+    await user.click(screen.getByRole("button", { name: "Tạo tài khoản" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Tài khoản ViRead này đang bị khóa",
+    );
+    expect(confirmationMock).not.toHaveBeenCalled();
     expect(replaceMock).not.toHaveBeenCalled();
   });
 

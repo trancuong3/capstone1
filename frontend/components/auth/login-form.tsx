@@ -65,8 +65,16 @@ type LoginNoticeKind =
   | "email_required"
   | "oauth_failed"
   | "invalid_credentials"
+  | "inactive_profile"
   | "safe_error"
   | "oauth_start_failed";
+
+function profileFailureNotice(error: unknown): LoginNoticeKind {
+  return error instanceof AuthServiceError &&
+    error.reason === "inactive-profile"
+    ? "inactive_profile"
+    : "safe_error";
+}
 
 function GoogleMark() {
   return (
@@ -173,13 +181,14 @@ export function LoginForm({
       void trigger(activeFields);
     }
   }, [locale, trigger]);
-  const isCompletingCallback =
+  const hasSignupSession =
     isAuthCallback &&
     authRuntime.mode === "supabase" &&
     authRuntime.status === "ready" &&
-    Boolean(authRuntime.session) &&
-    noticeKind === null &&
-    !isSubmitting;
+    !authRuntime.isPasswordRecovery &&
+    Boolean(authRuntime.session);
+  const isCompletingCallback =
+    hasSignupSession && noticeKind === null && !isSubmitting;
   const signInDisabled =
     !isHydrated ||
     authRuntime.status === "initializing" ||
@@ -213,33 +222,26 @@ export function LoginForm({
   );
 
   useEffect(() => {
-    if (
-      !isAuthCallback ||
-      authRuntime.mode !== "supabase" ||
-      authRuntime.status !== "ready" ||
-      !authRuntime.session ||
-      isSubmitting
-    ) {
-      return;
-    }
+    if (!hasSignupSession || isSubmitting) return;
 
     let isActive = true;
 
-    void routeAuthenticatedUser(() => isActive).catch(async () => {
-      if (!isActive) return;
-      setNoticeKind("safe_error");
-      await clearSessionQuietly();
-    });
+    void routeAuthenticatedUser(() => isActive).catch(
+      async (error: unknown) => {
+        if (!isActive) return;
+        const notice = profileFailureNotice(error);
+        setNoticeKind(notice);
+        if (notice !== "inactive_profile") await clearSessionQuietly();
+      },
+    );
 
     return () => {
       isActive = false;
     };
   }, [
-    authRuntime.mode,
     authRuntime.session,
-    authRuntime.status,
     clearSessionQuietly,
-    isAuthCallback,
+    hasSignupSession,
     isSubmitting,
     routeAuthenticatedUser,
   ]);
@@ -277,7 +279,10 @@ export function LoginForm({
       await routeAuthenticatedUser();
     } catch (error) {
       if (hasAuthenticated) {
-        await clearSessionQuietly();
+        const notice = profileFailureNotice(error);
+        setNoticeKind(notice);
+        if (notice !== "inactive_profile") await clearSessionQuietly();
+        return;
       }
 
       if (
@@ -313,9 +318,11 @@ export function LoginForm({
           ? t("auth.login.errors.invalidCredentials")
           : noticeKind === "oauth_start_failed"
             ? t("auth.login.errors.oauthStartFailed")
-            : noticeKind === "safe_error"
-              ? t("auth.errors.generic")
-              : null;
+            : noticeKind === "inactive_profile"
+              ? t("auth.errors.inactiveProfile")
+              : noticeKind === "safe_error"
+                ? t("auth.errors.generic")
+                : null;
 
   return (
     <form

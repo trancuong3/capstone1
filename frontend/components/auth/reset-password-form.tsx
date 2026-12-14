@@ -14,7 +14,7 @@ import { useAuthService } from "@/hooks/use-auth-service";
 import { useHydrated } from "@/hooks/use-hydrated";
 import { useI18n } from "@/hooks/use-i18n";
 import { AuthServiceError } from "@/lib/api/auth-service";
-import type { AuthMockScenario } from "@/types/auth";
+import type { AuthMockScenario, PasswordResetResult } from "@/types/auth";
 
 interface ResetPasswordFormValues {
   newPassword: string;
@@ -23,7 +23,7 @@ interface ResetPasswordFormValues {
 
 interface ResetPasswordFormProps {
   onRecoveryFailure: (reason: "invalid-token" | "expired-token") => void;
-  onSuccess: () => void;
+  onSuccess: (result: PasswordResetResult) => void;
   scenario: AuthMockScenario;
 }
 
@@ -72,8 +72,10 @@ export function ResetPasswordForm({
     setHasError(false);
 
     try {
-      await authService.resetPassword({ newPassword: values.newPassword });
-      onSuccess();
+      const result = await authService.resetPassword({
+        newPassword: values.newPassword,
+      });
+      onSuccess(result);
     } catch (error) {
       if (error instanceof AuthServiceError) {
         if (error.reason === "invalid-recovery-context") {

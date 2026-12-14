@@ -9,11 +9,13 @@ import type {
   PasswordChangeRequest,
   PasswordRecoveryRequest,
   PasswordResetRequest,
+  PasswordResetResult,
 } from "@/types/auth";
 
 export type AuthFailureReason =
   | "registration-validation"
   | "invalid-credentials"
+  | "inactive-profile"
   | "invalid-recovery-context"
   | "expired-recovery-context"
   | "unexpected";
@@ -39,7 +41,7 @@ export interface AuthService {
   signIn(request: LoginRequest): Promise<AuthSessionSnapshot>;
   signInWithOAuth(provider: OAuthProvider): Promise<void>;
   requestPasswordReset(request: PasswordRecoveryRequest): Promise<void>;
-  resetPassword(request: PasswordResetRequest): Promise<void>;
+  resetPassword(request: PasswordResetRequest): Promise<PasswordResetResult>;
   changePassword(request: PasswordChangeRequest): Promise<void>;
   getSession(): Promise<AuthSessionSnapshot | null>;
   getCurrentUser(): Promise<AuthUserSnapshot | null>;

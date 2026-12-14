@@ -94,6 +94,10 @@ function invalidRecoveryContextError() {
   );
 }
 
+function isInactiveProfile(profile: { active?: unknown } | null) {
+  return profile?.active === 0 || profile?.active === false;
+}
+
 /** Quy đổi lỗi từ Supabase thành nhóm lỗi mà biểu mẫu đăng ký biết cách hiển thị. */
 function mapRegistrationError(error: AuthError) {
   if (registrationValidationCodes.has(error.code ?? "")) {
@@ -286,7 +290,20 @@ export function createSupabaseAuthService(
   const createReauthenticationClient =
     options.createReauthenticationClient ??
     createIsolatedReauthenticationClient;
-  let recoveryUserId: string | null = null;
+  let recovery: { userId: string; used: boolean } | null = null;
+
+  const readOwnProfile = async (userId: string, signal?: AbortSignal) => {
+    const { data, error } = await runProviderOperation(() => {
+      const query = supabase
+        .from("profiles")
+        .select("role, active")
+        .eq("id", userId);
+      if (signal) query.abortSignal(signal);
+      return query.maybeSingle();
+    });
+    if (error) throw unexpectedAuthError();
+    return data;
+  };
 
   const signOutQuietly = async (
     parentAccountId?: string | null,
@@ -510,19 +527,17 @@ export function createSupabaseAuthService(
 
     /** Chỉ đổi mật khẩu khi phiên hiện tại khớp với người dùng của sự kiện PASSWORD_RECOVERY. */
     async resetPassword(request) {
-      if (!recoveryUserId) throw invalidRecoveryContextError();
+      const context = recovery;
+      if (!context || context.used) throw invalidRecoveryContextError();
+      context.used = true;
 
       const { data: userData, error: userError } = await runProviderOperation(
         () => supabase.auth.getUser(),
       );
 
-      if (userError) {
-        recoveryUserId = null;
-        throw mapRecoveryError(userError);
-      }
+      if (userError) throw mapRecoveryError(userError);
 
-      if (userData.user?.id !== recoveryUserId) {
-        recoveryUserId = null;
+      if (recovery !== context || userData.user?.id !== context.userId) {
         throw invalidRecoveryContextError();
       }
 
@@ -530,12 +545,27 @@ export function createSupabaseAuthService(
         supabase.auth.updateUser({ password: request.newPassword }),
       );
 
-      if (error) {
-        recoveryUserId = null;
-        throw mapRecoveryError(error);
+      if (error) throw mapRecoveryError(error);
+      if (recovery !== context) return "updated";
+
+      // Mật khẩu đã lưu. Chỉ dùng trạng thái hồ sơ để hướng dẫn bước tiếp theo.
+      try {
+        const profile = await readOwnProfile(
+          context.userId,
+          AbortSignal.timeout(3000),
+        );
+        return recovery === context && isInactiveProfile(profile)
+          ? "updated-inactive"
+          : "updated";
+      } catch {
+        return "updated";
+      } finally {
+        // Tab khác có thể đã thay phiên trong lúc đọc hồ sơ.
+        if (recovery === context) {
+          recovery = null;
+          await signOutQuietly(context.userId, "auth_clear");
+        }
       }
-      recoveryUserId = null;
-      await signOutQuietly();
     },
 
     /** Đọc snapshot phiên đã được SDK lưu để giao diện phục hồi trạng thái khi tải lại trang. */
@@ -590,19 +620,16 @@ export function createSupabaseAuthService(
 
       if (!userData.user) return null;
 
-      const { data, error } = await runProviderOperation(() =>
-        supabase
-          .from("profiles")
-          .select("role, active")
-          .eq("id", userData.user.id)
-          .maybeSingle(),
-      );
-
-      if (error) throw unexpectedAuthError();
-
-      const role = readProfileRole(data);
+      const profile = await readOwnProfile(userData.user.id);
+      const role = readProfileRole(profile);
       if (!role) {
         await signOutQuietly(userData.user.id, "inactive_profile");
+        if (isInactiveProfile(profile)) {
+          throw new AuthServiceError(
+            "inactive-profile",
+            "The profile is inactive.",
+          );
+        }
         throw unexpectedAuthError();
       }
 
@@ -611,7 +638,7 @@ export function createSupabaseAuthService(
 
     /** Đăng xuất cục bộ và dọn dữ liệu offline gắn với tài khoản trên thiết bị. */
     async signOut() {
-      recoveryUserId = null;
+      recovery = null;
       await wipeOfflineAccountData({ reason: "logout" }).catch(() => undefined);
       const { error } = await runProviderOperation(() =>
         supabase.auth.signOut({ scope: "local" }),
@@ -624,9 +651,9 @@ export function createSupabaseAuthService(
     onAuthStateChange(listener) {
       const { data } = supabase.auth.onAuthStateChange((event, session) => {
         if (event === "PASSWORD_RECOVERY" && session) {
-          recoveryUserId = session.user.id;
+          recovery = { userId: session.user.id, used: false };
         } else if (event === "SIGNED_IN" || event === "SIGNED_OUT") {
-          recoveryUserId = null;
+          recovery = null;
         }
 
         listener(event, session ? mapSession(session) : null);

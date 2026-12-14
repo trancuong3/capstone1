@@ -21,6 +21,8 @@ export interface PasswordResetRequest {
   newPassword: string;
 }
 
+export type PasswordResetResult = "updated" | "updated-inactive";
+
 export interface PasswordChangeRequest {
   currentPassword: string;
   newPassword: string;
