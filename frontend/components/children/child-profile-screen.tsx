@@ -3,11 +3,12 @@
 import {
   ArrowLeft,
   BookOpenText,
+  LoaderCircle,
   RefreshCw,
   Trash2,
   UserRoundX,
 } from "lucide-react";
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { useRouter } from "next/navigation";
 import { useContext, useEffect, useState } from "react";
 
@@ -20,9 +21,11 @@ import { StatusMessage } from "@/components/common/status-message";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { AppStoreContext } from "@/components/providers/app-store-provider";
 import { RegionalPhoneticProfileCard } from "@/components/profiles/regional-phonetic-profile-card";
+import { useBookService } from "@/hooks/use-book-service";
 import { useChildService } from "@/hooks/use-child-service";
 import { useI18n } from "@/hooks/use-i18n";
 import { ServiceError } from "@/lib/api/service-error";
+import { canPrefetchReadingData } from "@/lib/reading/reading-prefetch";
 import { hydrateTeacherVoiceFromChildProfile } from "@/lib/reading/session-voice-lock";
 import type { ChildProfileCreateDTO, ChildProfileDTO } from "@/types/child";
 
@@ -50,6 +53,36 @@ interface ChildProfileScreenProps {
   hasCreatedNotice?: boolean;
   hasAvatarError?: boolean;
   mode: "create" | "edit";
+}
+
+function ChooseBooksLabel({ text }: { text: string }) {
+  const { pending } = useLinkStatus();
+  const bookService = useBookService();
+
+  useEffect(() => {
+    if (!pending || !canPrefetchReadingData()) return;
+    // The selection change clears the old reader's cache in a layout effect.
+    // Start the shelf GET afterwards, while Next is still changing routes.
+    void bookService.list({ include_private: true }).catch(() => undefined);
+  }, [bookService, pending]);
+
+  const Icon = pending ? LoaderCircle : BookOpenText;
+  return (
+    <span
+      aria-busy={pending || undefined}
+      className="inline-flex items-center justify-center gap-2"
+    >
+      <Icon
+        aria-hidden="true"
+        className={
+          pending
+            ? "size-5 shrink-0 motion-safe:animate-spin"
+            : "size-5 shrink-0"
+        }
+      />
+      {text}
+    </span>
+  );
 }
 
 export function ChildProfileScreen({
@@ -466,8 +499,11 @@ export function ChildProfileScreen({
                 }}
                 variant="secondary"
               >
-                <BookOpenText aria-hidden="true" className="size-5" />
-                {t("parent.children.chooseBooksFor", { alias: child.alias })}
+                <ChooseBooksLabel
+                  text={t("parent.children.chooseBooksFor", {
+                    alias: child.alias,
+                  })}
+                />
               </ButtonLink>
 
               <div className="mt-1 border-t border-border pt-4 sm:mt-0 sm:border-0 sm:pt-0">
