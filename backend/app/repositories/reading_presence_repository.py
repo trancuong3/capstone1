@@ -174,6 +174,8 @@ class ReadingPresenceRepository:
         await self.db.commit()
         return int(result.rowcount or 0)
 
+    # Khi chốt phiên, chỉ hủy cảnh báo còn chờ của phiên đó. Giữ nguyên những thông báo đã
+    # xử lý và các phiên khác của bé.
     async def cancel_pending_for_session(self, session_id: UUID, reason: str) -> int:
         result = await self.db.execute(
             update(ReadingPresenceAlert)

@@ -19,6 +19,8 @@ from sqlalchemy.sql import func
 from app.database.session import Base
 
 
+# Lưu dấu từng sự kiện theo phụ huynh và mã sự kiện trên thiết bị. Khi nhận lại cùng mã, máy
+# chủ có thể trả kết quả của lần đã xử lý.
 class OfflineSyncEvent(Base):
     """Per-(parent_id, client_event_id) idempotency ledger for offline reading sync."""
 
@@ -59,6 +61,8 @@ class OfflineSyncEvent(Base):
         nullable=False,
     )
     ClientEventId = Column("client_event_id", UUID(as_uuid=True), nullable=False)
+    # Nhiều lô có thể thuộc cùng một phiên trên thiết bị. Cặp mã này giúp tất cả cùng trỏ
+    # tới một dòng trong lịch sử trên máy chủ.
     ClientSessionId = Column("client_session_id", UUID(as_uuid=True), nullable=False)
     ServerSessionId = Column(
         "server_session_id",

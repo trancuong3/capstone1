@@ -18,6 +18,8 @@ from app.services.child_progress.metrics import MAX_SESSION_MINUTES, VIETNAM_TZ,
 logger = logging.getLogger(__name__)
 
 
+# Chạy sau khi đã lưu phiên. Lỗi tổng hợp được ghi vào nhật ký để có thể đồng bộ lại mà bé
+# không cần đọc lại phiên đó.
 async def update_saved_progress(db: AsyncSession, child_id: UUID, actor_id: UUID) -> None:
     """Refresh aggregates only after the session and its reports have been committed."""
     try:
@@ -54,6 +56,8 @@ class ReadingProgressSnapshotService:
 
     async def sync(self, child_id: UUID, actor_id: UUID) -> ProgressReport | None:
         # Serialize concurrent finishes and recovery requests before looking for a row.
+        # Giữ khóa trên hồ sơ thuộc phụ huynh hiện tại để hai lần kết thúc hoặc đồng bộ đồng
+        # thời không tạo trùng báo cáo.
         if not await self.repository.lock_owned_child(actor_id, child_id):
             raise HTTPException(status_code=404, detail="Resource not found")
 
@@ -63,6 +67,8 @@ class ReadingProgressSnapshotService:
             return None
 
         # Match the progress screen's 30-day window, including older offline sessions.
+        # Kỳ tự động gồm 30 ngày theo giờ Việt Nam, kết thúc vào ngày bắt đầu của phiên hoàn
+        # tất gần nhất, kể cả khi đồng bộ muộn.
         end = local_date(latest)
         start = end - timedelta(days=29)
         begin = datetime.combine(start, datetime.min.time(), tzinfo=VIETNAM_TZ)
@@ -72,6 +78,8 @@ class ReadingProgressSnapshotService:
         if not sessions:
             return None
 
+        # Cộng thời lượng đã giới hạn của từng phiên và lưu mốc kết thúc mới nhất. Chỉ cập
+        # nhật bản tự động khi các giá trị thay đổi.
         summary = {
             "source": AUTO_PROGRESS_SOURCE,
             "completed_sessions": len(sessions),

@@ -767,6 +767,8 @@ async def get_owned_progress_periods(
     result = await ProgressService(
         ProgressRepository(db), HistoryService(HistoryRepository(db))
     ).periods(child_id, actor_id, cursor, limit)
+    # Chỉ kiểm tra độ mới của báo cáo trên trang đầu. GET báo cho giao diện biết khi nào cần
+    # gọi POST để tính lại.
     if cursor is None:
         # A GET remains read-only. The client can repair older sessions or a missed finish hook.
         latest = result.items[0] if result.items else None
@@ -776,6 +778,8 @@ async def get_owned_progress_periods(
     return result
 
 
+# Xác minh quyền trên hồ sơ bé trước khi tổng hợp lại. Không có phiên hoàn tất hợp lệ thì
+# trả về giá trị trống.
 @router.post("/progress/{child_id}/sync", response_model=ProgressRead | None)
 async def sync_owned_progress(
     child_id: UUID,
@@ -802,6 +806,8 @@ def _difficult_words_service(db: AsyncSession) -> DifficultWordsService:
     )
 
 
+# Tải từ khó theo hồ sơ và khoảng ngày của báo cáo. Một từ có thể xuất hiện ở nhiều trang
+# hoặc nhiều phiên.
 @router.get("/difficult-words/{child_id}", response_model=list[DifficultWordRead])
 async def get_owned_difficult_words(
     child_id: UUID,
@@ -820,6 +826,8 @@ async def get_owned_difficult_words(
     )
 
 
+# Cho phép xem lại từng lần chấm của một từ hoặc các lượt gần nhất của bé nếu không chọn từ
+# cụ thể.
 @router.get(
     "/difficult-words/{child_id}/practice/history",
     response_model=DifficultWordPracticeHistoryRead,
@@ -841,6 +849,8 @@ async def get_difficult_word_practice_history(
     )
 
 
+# Mỗi lần bé đọc dùng một request_id. Khi gửi lại cùng lượt do mất phản hồi, máy khách cần
+# giữ nguyên mã này để tránh ghi hai lần.
 @router.post(
     "/difficult-words/{child_id}/practice/evaluate",
     response_model=DifficultWordPracticeAttemptRead,

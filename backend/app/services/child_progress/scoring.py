@@ -108,6 +108,8 @@ def overall_score(components: list[ComponentScore]) -> int | None:
     """
 
     available = {c.key: c.score for c in components if c.score is not None}
+    # Cần có điểm đọc chính xác hoặc đọc hiểu để tính điểm tổng. Chia cho tổng trọng số của
+    # những phần chấm được để tránh tính thiếu dữ liệu thành điểm 0.
     if "ACCURACY" not in available and "COMPREHENSION" not in available:
         return None
     total_weight = sum(WEIGHTS[key] for key in available)

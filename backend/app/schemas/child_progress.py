@@ -137,6 +137,8 @@ class ActionRead(BaseModel):
     audience: Literal["PARENT", "CHILD"]
 
 
+# Gửi kèm nguồn nhận xét để màn hình ghi đúng lời giải thích do AI tạo hoặc do hệ thống tạo
+# theo quy tắc.
 class AssessmentTextRead(BaseModel):
     source: Literal["AI", "RULE_BASED"]
     model: str | None = None
@@ -149,6 +151,8 @@ class AssessmentTextRead(BaseModel):
     encouragement: str
 
 
+# Trả riêng mức đủ dữ liệu và lý do dùng nhận xét dự phòng. Thiếu nhận xét AI không làm mất
+# điểm đã tính từ phiên đọc.
 class ChildProgressAssessmentRead(BaseModel):
     child_id: UUID
     period_start: date

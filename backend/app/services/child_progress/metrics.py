@@ -223,6 +223,8 @@ def _summary_counts(summary: Any) -> tuple[int, int]:
     )
 
 
+# Ưu tiên kết quả từng từ đã chốt. Với báo cáo cũ chưa lưu lần đọc đầu, dùng phép đối chiếu
+# văn bản còn lưu được.
 def analyze_first_pass(report: ReportRow) -> dict[str, Any] | None:
     if not isinstance(report.summary, dict) or report.summary.get("assessment_version") != 1:
         return analyze_alignment(report.alignment)
@@ -306,6 +308,8 @@ def session_minutes(
         for ts in (_as_utc(moment) for moment in (activity_timestamps or ()))
         if start <= ts <= end
     )
+    # Khi không có mốc hoạt động, lấy thời gian mở phiên có giới hạn. Nếu có mốc, loại bớt
+    # khoảng nghỉ dài giữa các hoạt động.
     if not pts:
         return min(raw_seconds / 60.0, float(MAX_SESSION_MINUTES))
 
@@ -356,6 +360,8 @@ def compute_window(
     def inside(moment: datetime) -> bool:
         return start <= local_date(moment) <= end
 
+    # Xếp phiên vào kỳ theo ngày bắt đầu tại Việt Nam. Chỉ các trạng thái đã kết thúc mới
+    # đóng góp vào số phiên hoàn thành.
     window_sessions = [s for s in sessions if inside(s.started_at)]
     session_by_id = {s.id: s for s in window_sessions}
     window_ids = set(session_by_id)
@@ -462,6 +468,8 @@ def compute_window(
     # Comprehension counts the first answer of each question (retries do not
     # make the first attempt any better).
     first_by_question: dict[UUID, AnswerRow] = {}
+    # Lấy câu trả lời sớm nhất của mỗi câu hỏi trong kỳ để lần làm lại không làm tăng điểm
+    # đọc hiểu ban đầu.
     for answer in sorted(answers, key=lambda item: item.created_at):
         if answer.question_id not in first_by_question and inside(answer.created_at):
             first_by_question[answer.question_id] = answer

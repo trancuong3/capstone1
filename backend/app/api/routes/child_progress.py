@@ -42,6 +42,8 @@ async def get_progress_assessment(
     )
     resolved_days = days if isinstance(days, int) and not isinstance(days, bool) else 30
     extra_kwargs = {"teacher_gender": safe_gender} if safe_gender is not None else {}
+    # Khi mở màn hình, lấy chỉ số và dùng lại nhận xét có sẵn hoặc nhận xét theo quy tắc.
+    # Chỉ yêu cầu POST mới có thể gọi AI.
     return await _service(db).assess(
         child_id,
         actor_id,

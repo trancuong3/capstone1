@@ -747,6 +747,8 @@ class KidGlossaryService:
         payload: WordExplainRequest,
     ) -> WordExplainResponse:
         """Explain a Vietnamese word tailored to the child's grade band with cache + safety + fallback."""
+        # Lấy nhóm lớp từ hồ sơ đã kiểm tra quyền trước khi chọn cách giải nghĩa và câu ví
+        # dụ phù hợp với bé.
         _, child_grade = await self._verify_child_ownership(parent_id, child_id)
         try:
             display_word, normalized_word = normalize_glossary_word(payload.word)
@@ -887,6 +889,8 @@ class KidGlossaryService:
 
         # 3. Persist safe, context-independent AI definitions to shared `word_glossary_cache`
         #    (NEVER cache private context-influenced outputs or fallback placeholders).
+        # Chỉ chia sẻ kết quả an toàn, độc lập với câu trích. Giữ riêng phần giải nghĩa theo
+        # ngữ cảnh và lời giải dự phòng.
         if not fallback_used and use_shared_cache and candidate is not None:
             now = datetime.now(timezone.utc)
             cache_entry = WordGlossaryCache(
@@ -1106,6 +1110,8 @@ class KidGlossaryService:
                 detail="WORD_NOT_SUITABLE_FOR_CHILDREN",
             )
 
+        # Nếu bé đã có từ này, trả lại mục cũ. Với từ mới, xác minh sách và trang nguồn
+        # trước khi ghi vào sổ của bé.
         existing = await self._find_saved_notebook_item(
             parent_id=parent_id,
             child_id=child_id,
@@ -1179,6 +1185,8 @@ class KidGlossaryService:
             await self.db.commit()
         except IntegrityError:
             await self.db.rollback()
+            # Nếu hai thiết bị cùng lưu một từ, tìm lại mục đã được ghi trước để cả hai cùng
+            # nhận một mã mục.
             raced = await self._find_saved_notebook_item(
                 parent_id=parent_id,
                 child_id=child_id,

@@ -31,6 +31,8 @@ def _extract_async_session(repo_or_db: Any) -> AsyncSession | None:
     return None
 
 
+# Dùng các vị trí bé đã đọc tới trong báo cáo để ghi kỹ năng nhận diện từ và độ lưu loát.
+# Phần văn bản còn lại chưa phải lỗi của bé.
 async def emit_reading_comparison_skill_evidence(
     repo_or_db: Any,
     *,
@@ -125,6 +127,8 @@ async def emit_reading_comparison_skill_evidence(
         logger.debug("Skipping reading comparison skill evidence emission: %s", exc)
 
 
+# Liên kết bằng chứng đọc hiểu với mã câu trả lời gốc. Tùy loại câu hỏi, kết quả còn đóng
+# góp vào một kỹ năng bổ sung.
 async def emit_comprehension_skill_evidence(
     repo_or_db: Any,
     *,
@@ -185,6 +189,8 @@ async def emit_comprehension_skill_evidence(
         logger.debug("Skipping comprehension skill evidence emission: %s", exc)
 
 
+# Chỉ ghi kỹ năng từ lượt luyện có mã bản ghi và kết quả chấm được. Lỗi thiết bị hoặc không
+# nghe rõ sẽ bỏ qua bước này.
 async def emit_difficult_word_skill_evidence(
     repo_or_db: Any,
     *,

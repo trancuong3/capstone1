@@ -54,6 +54,8 @@ class DifficultWordsRepository:
     def __init__(self, db: AsyncSession):
         self.db = db
 
+    # Khóa theo bé và mã yêu cầu trong thời gian ghi. Điều này cũng bảo vệ các thiết bị cũ
+    # chỉ lưu lượt luyện vào bảng sự kiện.
     async def lock_practice_request(self, child_id: UUID, request_id: UUID) -> None:
         # An HTTP retry may arrive while the first evaluation is still in flight.
         # The legacy readingevents store has no unique request-id column.
@@ -178,6 +180,8 @@ class DifficultWordsRepository:
         )
         return [(row[0], row[1]) for row in result.all()]
 
+    # Xem lịch sử trong phạm vi hồ sơ và tài khoản. Có thể thu hẹp theo từ đã chuẩn hóa để
+    # hiện các lần luyện của thẻ đang mở.
     async def list_practice_attempts(
         self,
         child_id: UUID,
@@ -381,6 +385,8 @@ class DifficultWordsRepository:
             .limit(1)
         )
 
+    # Tìm phiên, bản trang và từ để gắn kết quả luyện vào lịch sử đọc. Nếu thiếu căn cứ liên
+    # kết, dịch vụ phải xử lý như lượt luyện riêng.
     async def resolve_retry_target(
         self,
         child_id: UUID,
@@ -560,6 +566,8 @@ class DifficultWordsRepository:
         try:
             if saved_attempt is not None:
                 self.db.add(saved_attempt)
+            # Ưu tiên giữ lượt luyện chính. Khi có giao dịch lồng nhau, lỗi ghi sự kiện phụ
+            # chỉ hủy phần liên kết với phiên đọc.
             if saved_attempt is not None and saved_event is not None:
                 begin_nested = getattr(self.db, "begin_nested", None)
                 if callable(begin_nested):

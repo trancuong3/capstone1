@@ -32,6 +32,8 @@ def map_domain_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="Internal server error")
 
 
+# Trả mục tiêu kèm giá trị hiện tại và chuỗi kỳ đạt mục tiêu, tính từ các phiên đọc đã lưu
+# của bé.
 @router.get("/goals", response_model=list[ReadingGoalRead])
 async def list_goals(child_id: UUID = Query(...), actor_id: UUID = Depends(get_current_parent_id), db: AsyncSession = Depends(get_db)):
     try:
@@ -88,6 +90,8 @@ async def transition_goal(goal_id: UUID, payload: ReadingGoalTransition, actor_i
         raise map_domain_error(exc) from None
 
 
+# Kế hoạch theo tuần dùng các ngày đã lên lịch để tính số buổi đạt đủ số phút, có thể giới
+# hạn theo một cuốn sách.
 @router.get("/plans", response_model=list[ReadingPlanRead])
 async def list_plans(child_id: UUID = Query(...), actor_id: UUID = Depends(get_current_parent_id), db: AsyncSession = Depends(get_db)):
     try:

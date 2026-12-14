@@ -166,6 +166,8 @@ class ProgressPeriodsRead(BaseModel):
 from app.schemas.reading import ReadingAssessmentMetrics
 
 
+# Cho phụ huynh biết bao nhiêu phiên trong kỳ có kết quả chốt đủ để tính các chỉ số lần đọc
+# đầu.
 class AssessmentCoverage(BaseModel):
     assessed_sessions: int = Field(ge=0)
     total_sessions: int = Field(ge=0)

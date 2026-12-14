@@ -118,6 +118,8 @@ async def get_sessions(
         return sessions
     return sessions[safe_offset : (safe_offset + safe_limit if safe_limit is not None else None)]
 
+# Bắt đầu phiên cho bé và cố định phạm vi trang ngay khi chọn sách. Các lần đọc tiếp dùng
+# lại mã phiên do máy chủ cấp.
 @router.post("/sessions", response_model=ReadingSessionResponse)
 async def create_session(
     session_in: ReadingSessionCreate,
@@ -156,6 +158,8 @@ async def get_session_current_page(
     )
 
 
+# Khi mở lại phiên, giao diện lấy vị trí đọc và trạng thái từng trang trước khi cho phép
+# điều hướng.
 @router.get(
     "/sessions/{session_id}/progress",
     response_model=ReadingSessionPageProgressDTO,
@@ -218,6 +222,8 @@ async def get_reading_page(
     )
 
 
+# Chốt phiên trước khi xử lý cảnh báo và cập nhật tiến bộ. Nếu bước tổng hợp gặp lỗi, màn
+# Tiến bộ có thể tính lại từ phiên đã lưu.
 @router.post("/sessions/{session_id}/finish", response_model=SessionSummaryRead)
 async def finish_session(
     session_id: UUID,
@@ -264,6 +270,8 @@ async def create_reading_event(
     )
 
 
+# Dựng lại danh sách từ cần luyện từ lần đọc đầu và các lần đọc lại đã lưu để bé tiếp tục
+# trên thiết bị khác.
 @router.get("/sessions/{session_id}/practice-state", response_model=ReadingPracticeStateRead)
 async def get_reading_practice_state(
     session_id: UUID,
@@ -479,6 +487,8 @@ class HistoryService:
     @staticmethod
     def safe_event_metadata(event) -> dict[str, object]:
         """Expose only the retry fields needed by a parent-facing history view."""
+        # Chỉ trả các trường mô tả lượt luyện được phép hiển thị. Dữ liệu chẩn đoán và thông
+        # tin thiết bị phải ở lại máy chủ.
         if event.Type != "WORD_RETRY" or not isinstance(event.Metadata, dict):
             return {}
 
@@ -590,6 +600,8 @@ class HistoryService:
         comprehension = []
         question_partial = False
         answers_by_question: dict[UUID, ComprehensionAnswer] | None = None
+        # Lấy câu trả lời mới nhất của từng câu hỏi trong một lượt truy vấn để chi tiết
+        # phiên không phải đọc lại cơ sở dữ liệu cho từng câu.
         if isinstance(HistoryRepository, type) and isinstance(self.repository, HistoryRepository):
             answers_by_question = await self.repository.answers_for_questions(
                 [question.Id for question in questions]
@@ -650,6 +662,8 @@ class HistoryService:
         assessment_bundle = aggregate_assessment(session_id, reports, events)
         assessment_metrics = assessment_bundle["assessment"]
         summary_data = summary.model_dump()
+        # Khi có mốc hoạt động trên trang, ưu tiên thời lượng tính từ các mốc ấy để giảm ảnh
+        # hưởng của thời gian bé để màn hình mở.
         if row.EndedAt is not None and row.StartedAt is not None:
             activity_ts = [
                 ts
@@ -744,6 +758,8 @@ async def get_owned_session_book(
     return await HistoryService(HistoryRepository(db)).book(session_id, actor_id)
 
 
+# Trang xem lại phải khớp cả phiên, trang và bản nội dung đã được chấm. Sách có thể đã được
+# biên tập sau khi bé đọc.
 @router.get("/history/{session_id}/pages/{page_id}", response_model=ReadingPageDTO)
 async def get_owned_report_page(
     session_id: UUID,
@@ -760,6 +776,8 @@ async def get_owned_report_page(
     )
 
 
+# Cùng một API nhận cả yêu cầu so sánh tạm thời và lần chốt kết quả đầu tiên. Trường
+# finalize quyết định cách lưu bằng chứng.
 @router.post(
     "/sessions/{session_id}/compare",
     response_model=ReadingComparisonReportRead,
@@ -1370,6 +1388,8 @@ async def get_book_offline_reading_pack(
     )
 
 
+# Đường đồng bộ theo cả phiên dành cho máy khách lưu gói đọc cũ. Gói gửi từng sự kiện sử
+# dụng sync-outbox ở bộ định tuyến ngoại tuyến.
 @router.post("/offline-sync", response_model=OfflineReadingSyncResponse)
 async def sync_offline_reading_session(
     payload: OfflineReadingSyncRequest,

@@ -50,6 +50,8 @@ class DifficultWordPracticeCompleteRequest(BaseModel):
     audio_duration_ms: int | None = Field(default=None, ge=0, le=60_000)
 
 
+# Số lượt đúng liên tiếp và tình trạng hiện tại được tính từ toàn bộ bằng chứng hợp lệ của
+# từ, kể cả khi chỉ hiển thị vài lượt gần đây.
 class DifficultWordProgressSummaryRead(BaseModel):
     normalized_word: str
     practice_status: PracticeStatusLiteral
@@ -63,6 +65,8 @@ class DifficultWordProgressSummaryRead(BaseModel):
     last_practice_status: PracticeAssessmentStatusLiteral | None = None
 
 
+# Kết quả một lần chấm mang theo tiến độ mới của từ để thẻ luyện có thể cập nhật ngay sau
+# khi máy chủ xác nhận.
 class DifficultWordPracticeAttemptRead(BaseModel):
     attempt_id: UUID
     child_id: UUID

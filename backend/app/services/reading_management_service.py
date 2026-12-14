@@ -62,6 +62,8 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+# Loại phiên chưa kết thúc hoặc có mốc giờ bất hợp lý, sau đó cắt khoảng đọc theo kỳ trước
+# khi tính số phiên hoặc số phút.
 def completed_metric(sessions, metric: str, now: datetime | None = None, starts_at: datetime | None = None, ends_at: datetime | None = None) -> int:
     """Count valid sessions or unique reading time within the requested cycle."""
     from app.services.child_progress.metrics import MAX_SESSION_MINUTES
@@ -125,6 +127,8 @@ def plan_week_window(plan: ReadingPlan, now: datetime):
     return starts_at, ends_at, scheduled_dates
 
 
+# Gộp các khoảng thời gian giao nhau trước khi cộng phút. Hai thiết bị mở cùng lúc không làm
+# tăng gấp đôi thời gian đọc.
 def union_duration_seconds(intervals: list[tuple[datetime, datetime]]) -> float:
     total = timedelta(0)
     current_start: datetime | None = None
@@ -194,6 +198,8 @@ class ReadingManagementService:
             if windows:
                 min_start = min(w[0] for w in windows)
                 max_upper = max(w[1] for w in windows)
+                # Tải một lượt các phiên bao phủ những kỳ cần xem rồi lọc riêng cho từng mục
+                # tiêu của cùng bé.
                 preloaded_sessions = await self.repository.completed_sessions(
                     child_id, min_start, max_upper
                 )
@@ -393,6 +399,8 @@ class ReadingManagementService:
                 interval_end = min(bounded_end, day_end)
                 if interval_end > interval_start:
                     intervals_by_date.setdefault(session_day, []).append((interval_start, interval_end))
+        # Một ngày chỉ được tính hoàn thành khi thuộc lịch đọc và tổng thời gian đọc trong
+        # ngày đạt số phút của kế hoạch.
         completed_dates = {
             scheduled_date for scheduled_date in scheduled_dates
             if union_duration_seconds(intervals_by_date.get(scheduled_date, [])) >= plan.TargetMinutes * 60

@@ -720,6 +720,8 @@ def compute_word_practice_progress(
         if a.AssessmentStatus in ("UNCERTAIN", "NO_CLEAR_AUDIO", "ENGINE_ERROR")
     )
 
+    # Đọc các lượt đã chấm theo thứ tự thời gian. Chỉ lần sai rõ ràng mới cắt chuỗi đúng, âm
+    # thanh không rõ hoặc lỗi nhận dạng không phạt bé.
     consecutive_correct = 0
     latest_unambiguous: str | None = None
     has_isolated_correct_in_streak = False
@@ -760,6 +762,8 @@ def compute_word_practice_progress(
         and seen_utc > last_practiced_at
     )
 
+    # Một từ đã hoàn thành vẫn có thể cần luyện thêm nếu bé lại gặp lỗi đó trong lần đọc
+    # sau.
     if not started_any:
         practice_status: PracticeStatusLiteral = "NOT_PRACTICED"
     elif (
@@ -1080,6 +1084,8 @@ class DifficultWordsService:
             else:
                 retry_events = await list_retry(child_id, actor_id)
 
+        # Một lượt có thể có cả bản ghi luyện và sự kiện đọc lại. Khử trùng theo mã yêu cầu,
+        # sau đó đối chiếu thời điểm và kết quả cho dữ liệu cũ.
         seen_req_keys: set[tuple[str, str]] = set()
         seen_approx_keys: set[tuple[str, str, int]] = set()
         for attempt in practice_attempts:
@@ -1304,6 +1310,8 @@ class DifficultWordsService:
         await self.access.require_child(child_id, actor_id)
         start, end, since, until_exclusive = self._window_bounds(period_start, period_end)
 
+        # Lấy các phiên, báo cáo và sự kiện của cùng hồ sơ trong cùng khoảng ngày rồi ghép
+        # với lịch sử luyện để tính trạng thái từng từ.
         sessions = await self.repository.reading_sessions(
             child_id, actor_id, since, until_exclusive
         )
@@ -1483,6 +1491,8 @@ class DifficultWordsService:
             )
             for r in raw_reports
         ]
+        # Đếm lỗi của lần đọc đầu trên từng trang. Trạng thái sau khi luyện được hiển thị
+        # riêng để giữ nguyên điểm xuất phát của bé.
         for report in first_pass_reports(report_rows):
             snapshot = initial_snapshot(report.summary)
             if snapshot is not None:
@@ -2060,6 +2070,8 @@ class DifficultWordsService:
             return True
         return False
 
+    # Kiểm tra các mã nguồn do máy khách cung cấp theo quan hệ sách, phiên, trang, bản nội
+    # dung và từ trước khi gắn vào lịch sử.
     async def _validate_optional_context_fks(
         self,
         child_id: UUID,
@@ -2633,6 +2645,8 @@ class DifficultWordsService:
             word_id=word_id,
         )
 
+        # Tìm lượt đã xử lý trước khi gọi nhận dạng giọng nói. Hệ thống chưa có bảng luyện
+        # riêng còn có thể tra sự kiện của phiên đọc.
         storage_ready = await self.repository.is_practice_storage_ready()
         if storage_ready:
             existing = await self.repository.find_practice_attempt_by_request(
@@ -2729,6 +2743,8 @@ class DifficultWordsService:
             )
 
         # Release DB connection/transaction before slow external STT HTTP calls.
+        # Trả kết nối trong lúc chờ dịch vụ nhận dạng. Thiết bị có thể gửi lại cùng yêu cầu
+        # trước khi lần chấm này hoàn tất.
         await self._release_db()
 
         (
@@ -2753,6 +2769,8 @@ class DifficultWordsService:
 
         # Acquire per-request advisory lock only for the short persistence phase
         # and re-check idempotency so concurrent requests never duplicate rows.
+        # Sau khi lấy khóa, kiểm tra lại mã yêu cầu vì một lần gửi khác có thể đã lưu kết
+        # quả trong lúc nhận dạng.
         await self.repository.lock_practice_request(child_id, request_id)
         if storage_ready:
             existing = await self.repository.find_practice_attempt_by_request(
@@ -2794,6 +2812,8 @@ class DifficultWordsService:
 
         # Games can return the just-heard phrase to the child without copying a
         # generated story or lyric into either practice history store.
+        # Khi nội dung chỉ dùng tạm trong trò chơi, trả phần nghe được cho bé nhưng loại nó
+        # khỏi cả hai nơi lưu lịch sử.
         stored_transcript = None if ephemeral_transcript else spoken_transcript
         now = datetime.now(timezone.utc)
         attempt_obj: DifficultWordPracticeAttempt | None = None
@@ -2883,6 +2903,8 @@ class DifficultWordsService:
         save_both_fn = getattr(
             self.repository, "save_practice_attempt_and_retry_event", None
         )
+        # Lưu lượt luyện và sự kiện gắn với phiên nếu có. Tải lại lịch sử đã gộp trước khi
+        # tính chuỗi đúng và đề xuất từ tiếp theo.
         if callable(save_both_fn):
             saved_table_row, saved_event_row = await save_both_fn(attempt_obj, event_obj)
         else:
@@ -2985,6 +3007,8 @@ class DifficultWordsService:
         _, effective_ready, rows = await self._load_merged_attempts(
             child_id, actor_id, normalized_word=norm_filter
         )
+        # Xếp lần chấm gần nhất lên đầu và dùng số thứ tự để phân biệt hai lượt có cùng thời
+        # điểm trước khi cắt theo giới hạn.
         rows.sort(
             key=lambda r: (
                 _ensure_utc(r.CompletedAt or r.StartedAt)

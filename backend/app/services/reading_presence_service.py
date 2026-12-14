@@ -135,6 +135,8 @@ class ReadingPresenceService:
             raise PresenceNotFound()
         return alert
 
+    # Sau khi kết thúc phiên đã được lưu, hủy các cảnh báo đang chờ để phụ huynh không nhận
+    # lời nhắc khi bé đã dừng đọc.
     async def cancel_for_session(self, session_id: UUID, reason: str = "SESSION_ENDED") -> int:
         return await self.repo.cancel_pending_for_session(session_id, reason)
 

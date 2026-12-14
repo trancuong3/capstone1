@@ -414,6 +414,8 @@ class ChildProgressAI:
             text = strip_think_tags(text)
         return _decode_json(name, text)
 
+    # Thử các mô hình theo thứ tự cấu hình. Chỉ dùng nhận xét đã qua kiểm tra cấu trúc và để
+    # dịch vụ chọn lời nhận xét dự phòng nếu tất cả đều lỗi.
     async def assess(
         self,
         facts: dict[str, Any],
@@ -455,6 +457,8 @@ class ChildProgressAI:
                 )
                 # A bad key or exhausted quota fails every model of that vendor; a 5xx
                 # (overload) is per model, so the fallback model is still worth trying.
+                # Bỏ qua các mô hình cùng nhà cung cấp khi hết hạn mức hoặc sai khóa. Lỗi
+                # tạm thời của một mô hình vẫn cho phép thử mô hình khác.
                 if error.code in {"PROVIDER_AUTHENTICATION", "PROVIDER_QUOTA"}:
                     skipped.add(kind)
                 continue

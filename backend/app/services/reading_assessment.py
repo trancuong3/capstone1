@@ -13,6 +13,8 @@ from uuid import UUID
 from app.schemas.reading import InitialWordAssessment, ReadingAssessmentMetrics
 
 
+# Mỗi từ gốc phải có đúng một kết quả. Kiểm tra mã từ trước khi xếp bằng chứng theo thứ tự
+# trang để các từ lặp vẫn tách biệt.
 def build_initial_snapshot(
     words: Iterable[tuple[UUID, int, str]], evidence: list[InitialWordAssessment],
 ) -> list[dict]:
@@ -101,6 +103,8 @@ def aggregate_assessment(session_id, reports, events) -> dict:
     errors = {key for key, word in words.items()
               if word["status"] in {"MISPRONUNCIATION", "OMISSION"}}
     uncertain = {key for key, word in words.items() if word["status"] == "UNCERTAIN"}
+    # Ghi lần nghe đọc mẫu sớm nhất cho từng từ trên đúng phiên bản trang. Mốc này giúp nhận
+    # ra lần đọc đúng sau khi đã được hỗ trợ.
     assisted_at_by_key = {}
     for event in events:
         if event.SessionId != session_id or event.Type != "READ_EXAMPLE" or event.WordId is None:
@@ -126,6 +130,8 @@ def aggregate_assessment(session_id, reports, events) -> dict:
         attempt = event.Metadata.get("retry_attempt", event.Metadata.get("attempt"))
         if type(attempt) is not int or attempt < 1:
             continue
+        # Tách kết quả chưa chắc chắn khỏi những lượt được chấm. Cùng một số lần thử chỉ
+        # được tính một lần cho mỗi từ.
         if event.Status == "UNCERTAIN":
             uncertain.add(key)
             continue
@@ -135,6 +141,8 @@ def aggregate_assessment(session_id, reports, events) -> dict:
         if attempt_key in evaluated_attempts:
             continue
         evaluated_attempts.add(attempt_key)
+        # Theo dõi riêng các từ đọc đúng sau khi nghe mẫu để chỉ số tự sửa phản ánh những
+        # lần bé tự đọc lại thành công.
         if event.Status == "CONFIRMED":
             if _is_assisted_retry(event, assisted_at_by_key):
                 assisted_keys.add(key)
@@ -147,6 +155,8 @@ def aggregate_assessment(session_id, reports, events) -> dict:
     incorrect_words = [word["text"] for word in words.values() if word["status"] == "MISPRONUNCIATION"]
     omitted_words = [word["text"] for word in words.values() if word["status"] == "OMISSION"]
     assisted_words = [word["text"] for key, word in words.items() if key in assisted_keys]
+    # Mẫu số chỉ gồm các từ đã chấm được ở lần đầu. Khi chưa có từ nào đủ bằng chứng, giữ
+    # điểm ở trạng thái chưa xác định.
     assessed = len(correct_words) + len(errors)
     return {
         "assessment": ReadingAssessmentMetrics(

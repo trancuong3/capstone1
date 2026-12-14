@@ -64,6 +64,8 @@ class ReadingGoalTransition(BaseModel):
     status: Literal["ACTIVE", "PAUSED", "COMPLETED", "ENDED"]
 
 
+# Giá trị hiện tại và tỷ lệ phản ánh kỳ được tính. Các trường completed giữ giá trị và thời
+# điểm đã chốt mục tiêu.
 class ReadingGoalRead(BaseModel):
     id: UUID
     child_id: UUID
@@ -155,6 +157,8 @@ class ReadingPlanTransition(BaseModel):
     status: PlanStatus
 
 
+# Báo cáo kế hoạch phân biệt số ngày đạt chỉ tiêu trong tuần với số phút bé đã đọc trong
+# ngày.
 class ReadingPlanRead(BaseModel):
     id: UUID
     child_id: UUID

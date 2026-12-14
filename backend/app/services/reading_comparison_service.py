@@ -110,6 +110,8 @@ class ReadingComparisonService:
             raise HTTPException(status_code=422, detail="Book text is empty.")
 
         initial_assessment = None
+        # Chỉ chốt khi có kết quả theo từng từ của đúng phiên bản trang. Lần đọc này là mốc
+        # đối chiếu cho các lượt luyện sau.
         if payload.finalize:
             if not page.words:
                 raise HTTPException(status_code=422, detail="A final assessment requires page words")
@@ -127,6 +129,8 @@ class ReadingComparisonService:
 
         # Release the read transaction before offloading CPU-heavy DP alignment
         # so no DB connection permit or row lock is held during alignment.
+        # Trả kết nối trước khi so khớp văn bản. Sau bước tính toán cần khóa và đọc lại
+        # phiên vì thiết bị khác có thể vừa chốt trang.
         await self._release_read_transaction()
         result = await asyncio.to_thread(align_text, reference_text, transcript)
         words = (
@@ -178,6 +182,8 @@ class ReadingComparisonService:
             finalized = await self.repository.finalized_for_page(
                 session_id, page.page_id, page.page_revision_id,
             )
+        # Chuẩn hóa Unicode trước khi kiểm tra lần gửi lại. Trả kết quả cũ khi trùng khớp và
+        # báo xung đột nếu nội dung đã chốt bị thay đổi.
         if finalized is not None:
             finalized_transcript_nfc = unicodedata.normalize(
                 "NFC", str(finalized.Transcript or "")
@@ -259,6 +265,8 @@ class ReadingComparisonService:
             Alignment=result["alignment"],
             Summary=summary,
         )
+        # Lưu báo cáo gốc trước, sau đó dùng mã báo cáo để ghi nhận kỹ năng của bé từ lần
+        # đọc này.
         persisted = await self.repository.create(report)
         from app.services.reading_skill_evidence import (
             emit_reading_comparison_skill_evidence,
@@ -285,6 +293,8 @@ class ReadingComparisonService:
         assessment = aggregate_assessment(
             session_id, reports, events,
         )["assessment"]
+        # Gom các từ đã đọc lại thành công theo trang và phiên bản để đoạn tô màu trên báo
+        # cáo chỉ phản ánh đúng nội dung đã chấm.
         corrected_by_page: dict[tuple[UUID, UUID], set[UUID]] = {}
         for event in events:
             if (
