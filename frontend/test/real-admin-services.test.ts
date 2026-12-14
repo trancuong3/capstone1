@@ -219,6 +219,50 @@ describe("real Admin adapters", () => {
       code: "NETWORK_ERROR",
     });
   });
+  it("sends one safety confirmation bound to the reviewed workflow and checks the full receipt", async () => {
+    const catalogId = "00000000-0000-0000-0000-000000000101";
+    const confirmation = {
+      safety_confirmed: true as const,
+      pages: [
+        {
+          page_id: pageId,
+          page_revision_id: revisionId,
+          workflow_id: "55555555-5555-4555-8555-555555555555",
+          expected_candidate_hash: "a".repeat(64),
+          expected_candidate_version: 1,
+          expected_image_sha256: "b".repeat(64),
+          expected_workflow_updated_at: timestamp,
+        },
+      ],
+    };
+    const receipt = {
+      book_id: catalogId,
+      verified_count: 1,
+      parent_catalog_eligible: false,
+    };
+    fetchMock
+      .mockResolvedValueOnce(Response.json([{ ...page, book_id: catalogId }]))
+      .mockResolvedValueOnce(Response.json(receipt))
+      .mockResolvedValueOnce(Response.json({ ...receipt, book_id: bookId }))
+      .mockResolvedValueOnce(Response.json({ ...receipt, verified_count: 2 }));
+    await expect(
+      createAdminPageService().list(catalogId),
+    ).resolves.toHaveLength(1);
+    const service = createRevisionService();
+    await expect(service.verifyBatch(catalogId, confirmation)).resolves.toEqual(
+      receipt,
+    );
+    const [url, options] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toContain(`/books/admin/catalog/${catalogId}/verify-batch`);
+    expect(options.method).toBe("POST");
+    expect(JSON.parse(String(options.body))).toEqual(confirmation);
+    await expect(
+      service.verifyBatch(catalogId, confirmation),
+    ).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+    await expect(
+      service.verifyBatch(catalogId, confirmation),
+    ).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+  });
   it("reads original image and processing endpoints", async () => {
     fetchMock
       .mockResolvedValueOnce(Response.json(image))

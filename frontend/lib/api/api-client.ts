@@ -101,6 +101,7 @@ const safeBackendMessageKeys: Record<string, string> = {
     "errors.backend.markFixedRequiresNewVerified",
   AI_AUTO_VERIFY_DISABLED: "errors.backend.aiAutoVerifyDisabled",
   WORKFLOW_REQUIRED: "errors.backend.workflowRequired",
+  BATCH_REVIEW_BLOCKED: "admin.books.aiBatch.errors.revisionChanged",
   WORKFLOW_REVISION_MISMATCH: "errors.backend.workflowRevisionMismatch",
   WORKFLOW_NOT_FOUND: "errors.backend.workflowNotFound",
   IMAGE_REVISION_MISMATCH: "errors.backend.imageRevisionMismatch",
