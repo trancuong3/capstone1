@@ -164,7 +164,9 @@ export function I18nProvider({
   const effectiveAccountLocale =
     propAccountLocale !== undefined
       ? propAccountLocale
-      : (supabaseIdentity?.accountLocale ?? null);
+      : supabaseIdentity?.userId === effectiveUserId
+        ? supabaseIdentity.accountLocale
+        : null;
 
   const [localeState, setLocaleState] = useState<{
     readonly locale: SupportedLocale;
@@ -177,7 +179,7 @@ export function I18nProvider({
 
   const localeRef = useRef<SupportedLocale>(initialLocale);
   const requestIdRef = useRef(0);
-  const previousUserIdRef = useRef<string | null | undefined>(undefined);
+  const previousUserIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
   const resolveBundle = useCallback(
@@ -208,9 +210,12 @@ export function I18nProvider({
   }, [localeState.locale]);
 
   useEffect(() => {
+    // An auth event is newer than a snapshot requested when the provider mounted.
+    let acceptInitialSession = true;
     function handleAuthSyncEvent(event: Event) {
       const detail = (event as CustomEvent<I18nAuthSyncDetail>).detail;
       if (!detail || typeof detail !== "object") return;
+      acceptInitialSession = false;
       setSupabaseIdentity({
         userId: detail.userId ?? null,
         accountLocale: detail.preferredLocale ?? null,
@@ -231,6 +236,7 @@ export function I18nProvider({
           const { data } = supabase.auth.onAuthStateChange(
             (_event, session) => {
               if (!mountedRef.current) return;
+              acceptInitialSession = false;
               setSupabaseIdentity({
                 userId: session?.user?.id ?? null,
                 accountLocale: readSupabaseUserPreferredLocale(session?.user),
@@ -243,7 +249,7 @@ export function I18nProvider({
           void supabase.auth
             .getSession()
             .then(({ data }) => {
-              if (!mountedRef.current) return;
+              if (!acceptInitialSession || !mountedRef.current) return;
               const session = data?.session;
               if (session?.user?.id) {
                 setSupabaseIdentity({
@@ -262,24 +268,17 @@ export function I18nProvider({
     }
 
     return () => {
+      acceptInitialSession = false;
       window.removeEventListener(VIREAD_AUTH_SYNC_EVENT, handleAuthSyncEvent);
       unsubscribe?.();
     };
   }, [authRuntime.hasProvider, propUserId]);
 
   useEffect(() => {
-    const previousUserId = previousUserIdRef.current;
     const normalizedUserId = effectiveUserId?.trim() || null;
-
-    if (previousUserId === undefined) {
-      previousUserIdRef.current = normalizedUserId;
-      if (!normalizedUserId && !effectiveAccountLocale) {
-        return;
-      }
-    } else if (previousUserId === normalizedUserId && !effectiveAccountLocale) {
-      return;
-    }
-
+    const accountChanged = previousUserIdRef.current !== normalizedUserId;
+    // Preserve the server's initial guest locale, including during effect replay.
+    if (!accountChanged && !normalizedUserId) return;
     previousUserIdRef.current = normalizedUserId;
 
     const targetLocale = resolveAccountClientLocale({
@@ -289,10 +288,10 @@ export function I18nProvider({
       fallbackLocale: DEFAULT_LOCALE,
     });
 
-    if (targetLocale === localeRef.current) {
-      return;
-    }
+    if (!accountChanged && targetLocale === localeRef.current) return;
 
+    // Invalidate the previous account's pending selection even when both
+    // accounts use the same language and no new bundle needs to be loaded.
     const requestId = ++requestIdRef.current;
     const cached = !customLoadMessages
       ? getCachedLocaleMessages(targetLocale)
@@ -300,6 +299,8 @@ export function I18nProvider({
 
     let active = true;
     async function applyAccountLocale() {
+      setIsLoadingLocale(false);
+      if (targetLocale === localeRef.current) return;
       const nextMessages = cached ?? (await resolveBundle(targetLocale));
       if (
         !active ||
@@ -337,24 +338,9 @@ export function I18nProvider({
         ? getCachedLocaleMessages(normalized)
         : null;
 
-      if (cached) {
-        localeRef.current = normalized;
-        syncDocumentAttributes(normalized);
-        setLocaleState({ locale: normalized, messages: cached });
-        setIsLoadingLocale(false);
-        await persistLocalePreference(normalized, {
-          userId: effectiveUserId,
-          onPersistUserLocale,
-        });
-        if (previousLocale !== normalized && typeof window !== "undefined") {
-          router.refresh();
-        }
-        return normalized;
-      }
-
-      setIsLoadingLocale(true);
+      setIsLoadingLocale(!cached);
       try {
-        const nextMessages = await resolveBundle(normalized);
+        const nextMessages = cached ?? (await resolveBundle(normalized));
         if (!mountedRef.current || requestId !== requestIdRef.current) {
           return localeRef.current;
         }
@@ -365,6 +351,9 @@ export function I18nProvider({
           userId: effectiveUserId,
           onPersistUserLocale,
         });
+        if (!mountedRef.current || requestId !== requestIdRef.current) {
+          return localeRef.current;
+        }
         if (previousLocale !== normalized && typeof window !== "undefined") {
           router.refresh();
         }
