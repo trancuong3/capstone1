@@ -861,7 +861,13 @@ self.onmessage = async (event) => {
         return;
       }
       const text = rawText.normalize("NFC").toLowerCase().trim();
-      self.postMessage({ type: "result", id, text, decodeMs });
+      self.postMessage({
+        type: "result",
+        id,
+        text,
+        decodeMs,
+        ...(input.length < rawInput.length ? { windowed: true } : {}),
+      });
     } catch (err) {
       if (cancelledIds.has(id)) {
         cancelledIds.delete(id);

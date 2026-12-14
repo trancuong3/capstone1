@@ -80,6 +80,8 @@ export interface WasmModelCacheStatus {
 export interface BrowserWasmDecodeResult {
   readonly text: string;
   readonly decodeMs: number;
+  /** Only the tail of the current utterance was decoded. */
+  readonly windowed?: boolean;
 }
 
 export function detectBrowserWasmSttSupport(): BrowserWasmCapabilities {
@@ -624,6 +626,7 @@ export class BrowserWasmSttClient {
         id?: string;
         text?: string;
         decodeMs?: number;
+        windowed?: boolean;
         message?: string;
         stage?: string;
         file?: string;
@@ -659,6 +662,7 @@ export class BrowserWasmSttClient {
         job.resolve({
           text: msg.text ?? "",
           decodeMs: msg.decodeMs ?? 0,
+          ...(msg.windowed === true ? { windowed: true } : {}),
         } satisfies BrowserWasmDecodeResult);
       } else {
         job.resolve(undefined);

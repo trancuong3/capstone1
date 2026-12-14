@@ -42,7 +42,7 @@ export const wordPresentationClasses: Record<WordPresentationState, string> = {
   unread: "border-b-transparent",
   current: "bg-amber-200/80 text-ink ring-2 ring-yellow-500 border-b-amber-600",
   "preview-correct":
-    "bg-emerald-50 text-emerald-950 border-dashed border-b-emerald-500",
+    "bg-emerald-100 text-emerald-950 border-dashed border-b-emerald-600",
   correct:
     "bg-success-surface text-success-ink border-solid border-b-emerald-500/50",
   incorrect: "bg-red-200 text-rose-900 ring-1 ring-rose-400 border-b-rose-500",

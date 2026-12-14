@@ -287,6 +287,8 @@ describe("BookPageViewer", () => {
     );
     const first = screen.getByRole("button", { name: "Bé" });
     expect(first).toHaveAttribute("data-reading-state", "preview-correct");
+    expect(first).toHaveClass("transition-none", "border-dashed");
+    expect(first).toHaveAttribute("data-reading-tier", "interim");
     expect(engine.getSnapshot().statusByWordId.size).toBe(0);
     rerender(
       <BookPageViewer

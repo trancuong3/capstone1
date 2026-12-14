@@ -120,7 +120,10 @@ const MemoWordToken = memo(function WordToken({
             "underline decoration-amber-500 decoration-wavy underline-offset-4",
           lucBatRole === "rhyme8_bat" &&
             "underline decoration-emerald-600 decoration-dotted underline-offset-4",
-          isCurrent || presentationState === "current"
+          isCurrent ||
+            presentationState === "current" ||
+            presentationState === "preview-correct" ||
+            presentationState === "correct"
             ? "transition-none"
             : "transition-[background-color,color,border-color,box-shadow] duration-75 ease-out",
           !readOnly &&

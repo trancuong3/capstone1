@@ -6,6 +6,7 @@ import type { SpeechService, WordTimestamp } from "@/lib/api/speech-service";
 import { extractSegmentResultMeta } from "@/lib/reading/browser-transcript-collector";
 import {
   downsampleTo16k,
+  extendRollingPreview,
   isTechnicalSttUnavailabilityError,
   LocalSegmentSpeechRecognition,
   reconcileSegmentTranscriptWithInterims,
@@ -40,6 +41,43 @@ function toWords(text: string): ReadingPageWordDTO[] {
     bbox: [0, 0, 1, 1],
   }));
 }
+
+describe("rolling speech preview", () => {
+  it("keeps the opening words when the audio window moves, including one clipped syllable", () => {
+    const first = "chào con hôm nay cô trò mình cùng đọc sách";
+    const second = extendRollingPreview(
+      first,
+      "con hôm nay cô trò mình cùng đọc sách bài",
+    );
+    expect(second).toBe(first + " bài");
+    expect(
+      extendRollingPreview(
+        first,
+        "thưa con hôm nay cô trò mình cùng đọc sách bài",
+      ),
+    ).toBe(first + " bài");
+    expect(
+      extendRollingPreview(second, "thay cô trò mình cùng đọc sách bài hai"),
+    ).toBe(first + " bài hai");
+  });
+
+  it("allows revisions and never joins unrelated or ambiguous fragments", () => {
+    const first = "bé mèo nằm trên bậc thềm";
+    expect(extendRollingPreview(first, "mèo nằm trên thảm")).toBe(
+      "bé mèo nằm trên thảm",
+    );
+    expect(extendRollingPreview(first, "trên bậc")).toBe("trên bậc");
+    expect(extendRollingPreview(first, "bà đang kể chuyện")).toBe(
+      "bà đang kể chuyện",
+    );
+    expect(
+      extendRollingPreview("em đi học rồi em đi học", "em đi học về"),
+    ).toBe("em đi học về");
+    expect(extendRollingPreview("bé là con của mẹ", "lạ con của bà")).toBe(
+      "lạ con của bà",
+    );
+  });
+});
 
 describe("reconcileSegmentTranscriptWithInterims", () => {
   it("rescues 'mèo' when rolling interim decoded 'chú mèo tên' and trailing-silence final flipped it to 'chú em tên'", () => {
@@ -631,7 +669,7 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
     expect(totalFinals).toBe(1);
   });
 
-  it("enables 220ms cadence and 100ms pause-boundary WASM interims with interim:true while keeping final flush non-interim", async () => {
+  it("previews a short isolated syllable at the pause boundary and keeps the final flush non-interim", async () => {
     const wasmCalls: Array<{
       len: number;
       voicedDurationMs?: number;
@@ -731,9 +769,8 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
       await Promise.resolve();
       expect(wasmCalls).toHaveLength(0);
 
-      // +40ms -> 200ms voiced (>= 180ms gate, < 220ms regular step) + 160ms quiet frames
+      // The single 160 ms syllable has ended. Preview it without requiring more speech.
       // (first quiet frame is ignored as a single-frame glottal dip, remaining 3 = 120ms >= 100ms pause boundary)
-      internal.consumeSamples16k(voiced);
       for (let i = 0; i < 4; i += 1) {
         internal.consumeSamples16k(silent);
       }

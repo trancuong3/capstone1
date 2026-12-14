@@ -273,6 +273,9 @@ describe("Instant WASM STT latency architecture", () => {
     expect(harness.decodeCalls[1]?.maxActivePaths).toBe(1);
     // 2.6s trailing slice (41,600) + <=0.18s lead + <=0.35s trail <= 50,080 (<< 64,000 raw 4.0s)
     expect(harness.decodeCalls[1]?.sampleCount).toBeLessThanOrEqual(50_080);
+    expect(harness.posted.find((m) => m.id === "interim-long")).toMatchObject({
+      windowed: true,
+    });
 
     // Final decode (!interim) keeps full 4.0s utterance and modified_beam_search (maxActivePaths: 4)
     await harness.onmessage({
@@ -343,7 +346,13 @@ describe("Instant WASM STT latency architecture", () => {
             } as MessageEvent);
           } else if (msg.type === "transcribe") {
             this.onmessage?.({
-              data: { type: "result", id: msg.id, text: "mèo", decodeMs: 12 },
+              data: {
+                type: "result",
+                id: msg.id,
+                text: "mèo",
+                decodeMs: 12,
+                windowed: msg.interim,
+              },
             } as MessageEvent);
           }
         });
@@ -357,7 +366,9 @@ describe("Instant WASM STT latency architecture", () => {
     }
 
     const client = new BrowserWasmSttClient();
-    await client.transcribeSamples(makeVoicedSine(3200), { interim: true });
+    await expect(
+      client.transcribeSamples(makeVoicedSine(3200), { interim: true }),
+    ).resolves.toMatchObject({ windowed: true });
     const wavBlob = encodeFloat32ToWav16kBlob(makeVoicedSine(3200));
     await client.transcribeBlob(wavBlob, { interim: true });
     await client.transcribeSamples(makeVoicedSine(3200));
@@ -372,7 +383,7 @@ describe("Instant WASM STT latency architecture", () => {
     client.dispose();
   });
 
-  it("emits first-syllable WASM interim at 220ms and 100ms pause boundary with interim:true, then aborts stale interim on final flush", async () => {
+  it("previews at 180 ms, follows voiced speech across quiet dips and cancels stale work on final flush", async () => {
     const sentMsgs: Array<Record<string, unknown>> = [];
     const pendingInterimResolvers: Array<() => void> = [];
 
@@ -456,8 +467,8 @@ describe("Instant WASM STT latency architecture", () => {
     const voiced = makeVoicedSine(640, 16_000, 0.08); // 40ms
     const silent = new Float32Array(640); // 40ms
 
-    // 240ms continuous voiced (>= 220ms WASM_INTERIM_STEP_MS & >= 180ms gate) -> emits interim!
-    for (let i = 0; i < 6; i += 1) internal.consumeSamples16k(voiced);
+    for (let i = 0; i < 4; i += 1) internal.consumeSamples16k(voiced);
+    internal.consumeSamples16k(voiced.subarray(0, 320));
     await vi.waitFor(() => {
       expect(
         sentMsgs.find((m) => m.type === "transcribe" && m.interim === true),
@@ -467,9 +478,11 @@ describe("Instant WASM STT latency architecture", () => {
     await new Promise((r) => setTimeout(r, 15));
     expect(events).toContainEqual({ isFinal: false, text: "cá" });
 
-    // Next 200ms voiced (>= 80ms fresh speech, < 220ms step) + 4 quiet frames (120ms pause after 1st-frame dip guard) -> triggers pause-boundary interim!
-    for (let i = 0; i < 5; i += 1) internal.consumeSamples16k(voiced);
-    for (let i = 0; i < 4; i += 1) internal.consumeSamples16k(silent);
+    // A 40 ms gap inside a syllable should not delay the next 160 ms update.
+    internal.consumeSamples16k(voiced);
+    internal.consumeSamples16k(silent);
+    internal.consumeSamples16k(voiced);
+    internal.consumeSamples16k(voiced);
     await vi.waitFor(() => {
       expect(
         sentMsgs.filter((m) => m.type === "transcribe" && m.interim === true),
@@ -480,7 +493,7 @@ describe("Instant WASM STT latency architecture", () => {
     );
 
     // Silence reaches >=300ms while 2nd interim is still in flight -> aborts interim & emits final
-    for (let i = 0; i < 5; i += 1) internal.consumeSamples16k(silent);
+    for (let i = 0; i < 9; i += 1) internal.consumeSamples16k(silent);
     await new Promise((r) => setTimeout(r, 30));
 
     const cancelMsgs = sentMsgs.filter((m) => m.type === "cancel");
@@ -493,6 +506,62 @@ describe("Instant WASM STT latency architecture", () => {
       { isFinal: true, text: "cá vàng" },
     ]);
     rec.abort();
+  });
+
+  it("shows the whole rolling phrase but never carries preview words into a final or another utterance", async () => {
+    const client = getBrowserWasmSttClient();
+    vi.spyOn(client, "isReady").mockReturnValue(true);
+    vi.spyOn(client, "transcribeSamples")
+      .mockResolvedValueOnce({ text: "chào con hôm nay cô trò", decodeMs: 15 })
+      .mockResolvedValueOnce({
+        text: "hôm nay cô trò mình",
+        decodeMs: 18,
+        windowed: true,
+      })
+      .mockResolvedValueOnce({ text: "hôm nay cô trò mình", decodeMs: 40 })
+      .mockResolvedValueOnce({
+        text: "cô trò mình đọc",
+        decodeMs: 19,
+        windowed: true,
+      });
+    const rec = new LocalSegmentSpeechRecognition({
+      transcribe: vi.fn(),
+    } as unknown as SpeechService);
+    const capture = rec as unknown as {
+      active: boolean;
+      usingWasmStt: boolean;
+      consumeSamples16k: (samples: Float32Array) => void;
+    };
+    capture.active = true;
+    capture.usingWasmStt = true;
+    rec.interimResults = true;
+    const results: Array<[boolean, string]> = [];
+    rec.onresult = (e) => {
+      const item = e.results[e.resultIndex];
+      results.push([item.isFinal, item[0].transcript]);
+    };
+    const voiced = makeVoicedSine(320);
+    const feed = (chunk: Float32Array, n: number) => {
+      for (let i = 0; i < n; i += 1) capture.consumeSamples16k(chunk);
+    };
+    try {
+      feed(voiced, 10);
+      await vi.waitFor(() => expect(results).toHaveLength(1));
+      feed(voiced, 8);
+      await vi.waitFor(() =>
+        expect(results[1]).toEqual([false, "chào con hôm nay cô trò mình"]),
+      );
+      feed(new Float32Array(320), 17);
+      await vi.waitFor(() =>
+        expect(results[2]).toEqual([true, "hôm nay cô trò mình"]),
+      );
+      feed(voiced, 10);
+      await vi.waitFor(() =>
+        expect(results[3]).toEqual([false, "cô trò mình đọc"]),
+      );
+    } finally {
+      rec.abort();
+    }
   });
 
   it("uses tightened 280ms/420ms silence defaults and 20ms settle in word-practice-engine while honoring overrides", () => {

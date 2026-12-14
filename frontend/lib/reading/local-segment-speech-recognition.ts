@@ -145,7 +145,8 @@ function normalizeSilenceFlushMs(value?: number): number {
 const MAX_SEGMENT_MS = 3_600;
 const INTERIM_MIN_SPEECH_MS = 140;
 const INTERIM_STEP_MS = 380;
-const WASM_INTERIM_STEP_MS = 220;
+const WASM_FIRST_INTERIM_MS = 180;
+const WASM_INTERIM_STEP_MS = 160;
 const PAUSE_INTERIM_SILENCE_MS = 100;
 const MIN_NEW_VOICED_INTERIM_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.08);
 const WS_PCM_CHUNK_SAMPLES = 1024; // 64ms @ 16kHz mono Int16 LE (2048 bytes)
@@ -357,6 +358,34 @@ export function encodeFloat32ToWav16kBlob(samples: Float32Array): Blob {
 
 function nextTurnId(prefix: string, seq: number): string {
   return `${prefix}_seg_${Date.now().toString(36)}_${seq}`;
+}
+
+/** Reattach an observed prefix for display only when the worker trimmed the audio.
+ * Require a unique, exact three-token overlap, allowing the first syllable at
+ * the cut to be incomplete. Never use the book or patch the final transcript.
+ */
+export function extendRollingPreview(
+  previous: string,
+  incoming: string,
+): string {
+  if (!previous) return incoming;
+  const earlier = previous.split(/\s+/);
+  const next = incoming.split(/\s+/);
+  for (const skip of [0, 1]) {
+    if (next.length < skip + 3) break;
+    const anchor = next.slice(skip, skip + 3);
+    let position = -1;
+    for (let i = 0; i <= earlier.length - anchor.length; i += 1) {
+      if (!anchor.every((word, j) => earlier[i + j] === word)) continue;
+      if (position !== -1) return incoming;
+      position = i;
+    }
+    if (position !== -1) {
+      if (position === 0) return incoming;
+      return [...earlier.slice(0, position), ...next.slice(skip)].join(" ");
+    }
+  }
+  return incoming;
 }
 
 function lcsIndexPairs(
@@ -800,7 +829,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   private noiseFloor = INITIAL_NOISE_FLOOR;
   private turnSeq = 0;
   private epoch = 0;
-  private lastInterimSpeechSamples = 0;
+  private segmentPreview = "";
   private lastInterimVoicedSamples = 0;
   private lastInterimActiveSamples = 0;
   private interimInFlight = false;
@@ -1727,6 +1756,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     this.recentChunkClipRatios = [];
     this.segmentClippedFrames = 0;
     this.segmentInterims = [];
+    this.segmentPreview = "";
     this.wsStreamingCurrentSegment = false;
     this.wsPcmTail = new Float32Array(0);
   }
@@ -2723,13 +2753,16 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       silenceMs >= PAUSE_INTERIM_SILENCE_MS &&
       this.voicedSamples >= INTERIM_MIN_SAMPLES &&
       deltaActiveSamples >= Math.floor(TARGET_SAMPLE_RATE * 0.08);
-    const requiredInterimStepSamples = this.usingWasmStt
-      ? WASM_INTERIM_STEP_SAMPLES
-      : INTERIM_STEP_SAMPLES;
+    // Count short gaps inside spoken Vietnamese syllables towards the local
+    // preview cadence. Fresh voice is still required and HTTP traffic is unchanged.
     const isRegularInterimStep =
       hasFreshSpeech &&
       this.voicedSamples >= INTERIM_MIN_SAMPLES &&
-      newVoicedSamples >= requiredInterimStepSamples;
+      (this.usingWasmStt
+        ? this.lastInterimVoicedSamples === 0
+          ? voicedMs >= WASM_FIRST_INTERIM_MS
+          : deltaActiveSamples >= WASM_INTERIM_STEP_SAMPLES
+        : newVoicedSamples >= INTERIM_STEP_SAMPLES);
 
     const effectiveClauseSilenceMs =
       this.silenceFlushMs > SILENCE_FLUSH_MS
@@ -2830,10 +2863,6 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       return;
     }
     const usedWasm = this.usingWasmStt;
-    if (usedWasm && !getBrowserWasmSttClient().isReady()) {
-      // Avoid timing out a 4s rolling interim while the 34MB WASM model is still cold-initializing.
-      return;
-    }
     const interimCtrl = new AbortController();
     this.interimAbortController = interimCtrl;
     const parentSignal = this.abortController?.signal;
@@ -2855,15 +2884,6 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       0,
       Math.round((this.voicedSamples / TARGET_SAMPLE_RATE) * 1000),
     );
-    // Suppress only WASM rolling interims for < 180ms clips; final flushes in
-    // `flushCurrentSegment` intentionally allow short 90-400ms utterances ("A"/"B"/"C").
-    if (usedWasm && voicedDurationMs < 180) {
-      parentSignal?.removeEventListener("abort", forwardAbort);
-      if (this.interimAbortController === interimCtrl) {
-        this.interimAbortController = null;
-      }
-      return;
-    }
     const activeSpeechMs =
       voicedDurationMs > 0
         ? voicedDurationMs
@@ -2876,7 +2896,6 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     const qualitySnapshot = this.computeAudioQuality(activeSpeechMs);
     const onsetAt = this.segmentOnsetAt;
     const capturedEpoch = this.epoch;
-    this.lastInterimSpeechSamples = total;
     this.lastInterimVoicedSamples = this.voicedSamples;
     this.lastInterimActiveSamples = Math.max(
       0,
@@ -2888,26 +2907,27 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     const ctx = this.getContext?.() ?? {};
     const interimTurnId = nextTurnId(ctx.pageId ?? "live", ++this.turnSeq);
 
-    const interimPromise: Promise<{ text: string }> = usedWasm
-      ? getBrowserWasmSttClient().transcribeSamples(combined, {
-          signal: interimCtrl.signal,
-          initTimeoutMs: 2_000,
-          timeoutMs: 4_000,
-          voicedDurationMs,
-          interim: true,
-        })
-      : this.speechService.transcribe(encodeFloat32ToWav16kBlob(combined), {
-          filename: "interim.wav",
-          languageCode: "vi",
-          keyterms: ctx.keyterms,
-          sessionId: ctx.sessionId ?? null,
-          pageId: ctx.pageId ?? null,
-          turnId: interimTurnId,
-          voicedDurationMs,
-          source: "local_live_interim",
-          signal: interimCtrl.signal,
-          timeoutMs: 3_500,
-        });
+    const interimPromise: Promise<{ text: string; windowed?: boolean }> =
+      usedWasm
+        ? getBrowserWasmSttClient().transcribeSamples(combined, {
+            signal: interimCtrl.signal,
+            initTimeoutMs: 2_000,
+            timeoutMs: 4_000,
+            voicedDurationMs,
+            interim: true,
+          })
+        : this.speechService.transcribe(encodeFloat32ToWav16kBlob(combined), {
+            filename: "interim.wav",
+            languageCode: "vi",
+            keyterms: ctx.keyterms,
+            sessionId: ctx.sessionId ?? null,
+            pageId: ctx.pageId ?? null,
+            turnId: interimTurnId,
+            voicedDurationMs,
+            source: "local_live_interim",
+            signal: interimCtrl.signal,
+            timeoutMs: 3_500,
+          });
 
     void interimPromise
       .then((res) => {
@@ -2944,11 +2964,16 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         const now =
           typeof performance !== "undefined" ? performance.now() : Date.now();
         const resultIndex = this.resultsHistory.length;
+        // Keep only raw decodes in activeSegmentInterims for final reconciliation.
+        this.segmentPreview =
+          usedWasm && res.windowed
+            ? extendRollingPreview(this.segmentPreview, text)
+            : text;
         const interimItem: SegmentSpeechResultItem = {
           isFinal: false,
           length: 1,
           0: {
-            transcript: text,
+            transcript: this.segmentPreview,
             confidence: 0,
           },
           epoch: capturedEpoch,
@@ -3023,7 +3048,6 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       this.interimInFlight = false;
     }
     this.interimGeneration += 1;
-    this.lastInterimSpeechSamples = 0;
     this.lastInterimVoicedSamples = 0;
     this.lastInterimActiveSamples = 0;
     if (!this.speechChunks.length) {

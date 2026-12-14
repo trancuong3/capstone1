@@ -114,7 +114,10 @@ const MemoOverlayWordButton = memo(function OverlayWordButton({
       data-bbox={word.bbox.join(",")}
       onClick={handleClick}
       className={cn(
-        "absolute rounded-sm transition-colors duration-100 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+        "absolute rounded-sm focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+        isCurrent || state === "preview-correct" || state === "correct"
+          ? "transition-none"
+          : "transition-colors duration-100",
         OVERLAY_COLORS[state],
       )}
       style={{
