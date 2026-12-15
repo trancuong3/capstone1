@@ -1224,10 +1224,7 @@ function ReadingSessionScreen({
       voicePreloadState.wasmDownloadPercent !== undefined
         ? "measured"
         : "staged",
-    stages: [
-      { atPct: 0, label: tCommon("aiProgress.downloadingSpeechModel") },
-      { atPct: 85, label: tCommon("aiProgress.finalizing") },
-    ],
+    stages: [{ atPct: 0, label: t("preparation.voiceLoading") }],
     expectedDurationMs: 25_000,
   });
   const readingAiProgress = useAiProgress({
@@ -1250,6 +1247,7 @@ function ReadingSessionScreen({
     expectedDurationMs: 4_500,
   });
   const [isMicRecording, setIsMicRecording] = useState(false);
+  const [isSpeechModelLoading, setIsSpeechModelLoading] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [isReadingWord, setIsReadingWord] = useState(false);
   const [isPlayingPageSample, setIsPlayingPageSample] = useState(false);
@@ -4524,6 +4522,13 @@ function ReadingSessionScreen({
       automationStateRef.current = runtime.getState();
     }
 
+    const captureRun = runtime.getState().runId;
+    const updateModelLoading = (loading: boolean) => {
+      setIsSpeechModelLoading(loading);
+      runtime.dispatch({ type: "MODEL_LOADING", runId: captureRun, loading });
+    };
+    updateModelLoading(false);
+
     const preferAndroidNativeStt = shouldPreferAndroidNativeStt();
     if (
       !preferAndroidNativeStt &&
@@ -4531,16 +4536,18 @@ function ReadingSessionScreen({
       !getBrowserWasmSttClient().isReady()
     ) {
       const freshHealth = getVoiceEngineHealthForRouting();
-      const localSttReady = Boolean(
-        !isPermanentlyHostedLocalUnconfigured(freshHealth) &&
-        freshHealth?.local.available &&
-        freshHealth.local.stt_ready,
-      );
-      if (!localSttReady) {
-        setLatestTranscript("Đang khởi động nhận diện giọng nói...");
+      // Wait only if we still need to choose the engine. Once the route is
+      // known, capture at countdown zero and let the model load in parallel.
+      if (!freshHealth && !isPermanentlyHostedLocalUnconfigured(freshHealth)) {
+        setLatestTranscript(tCommon("aiProgress.downloadingSpeechModel"));
         await awaitSttReadyBeforeListening(1_500);
         if (!isCurrent()) return false;
         setLatestTranscript(null);
+      } else if (
+        !freshHealth?.local.available ||
+        !freshHealth.local.stt_ready
+      ) {
+        void awaitSttReadyBeforeListening(0).catch(() => undefined);
       }
     }
     let recorderStarted = false;
@@ -4630,7 +4637,13 @@ function ReadingSessionScreen({
           const rec = standbyRec ?? new SpeechRec!();
           const isLocalSegmentRec =
             rec instanceof LocalSegmentSpeechRecognition;
-          if (!isLocalSegmentRec) {
+          if (isLocalSegmentRec) {
+            rec.onModelLoadingChange = (loading) => {
+              if (isCurrent() && recognitionRef.current === rec) {
+                updateModelLoading(loading);
+              }
+            };
+          } else {
             recordSttEngineUsage({
               provider: "browser",
               fallbackUsed: true,
@@ -5617,7 +5630,7 @@ function ReadingSessionScreen({
             browserRecognitionStarted = true;
             if (isLocalSegmentRec) {
               await rec.whenAudioGraphReady(800);
-              if (!isCurrent()) {
+              if (!isCurrent() || !isListeningActiveRef.current) {
                 if (recognitionRef.current === rec) {
                   recognitionRef.current = null;
                 }
@@ -10998,11 +11011,9 @@ function ReadingSessionScreen({
       {isWasmDownloading ? (
         <AiProgressBar
           active
-          detail={voicePreloadState.wasmDownloadFile ?? undefined}
-          label={
-            wasmModelProgress.stageLabel ??
-            tCommon("aiProgress.downloadingSpeechModel")
-          }
+          estimated
+          elapsedSeconds={wasmModelProgress.elapsedSeconds}
+          label={wasmModelProgress.stageLabel ?? t("preparation.voiceLoading")}
           percent={wasmModelProgress.percent}
           size="compact"
           testId="reading-wasm-model-progress"
@@ -11108,7 +11119,7 @@ function ReadingSessionScreen({
           isCurrentWordMispronounced={Boolean(
             currentWordId && mispronouncedWordIds.has(currentWordId),
           )}
-          isListening={isMicRecording}
+          isListening={isMicRecording && (retryMode || !isSpeechModelLoading)}
           isMicRecording={isMicRecording}
           retryContextPhrase={retryMode ? retryPhrase : null}
           retryMode={retryMode}

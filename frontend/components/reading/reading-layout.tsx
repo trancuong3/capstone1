@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, CircleHelp, Volume2 } from "lucide-react";
+import { ArrowLeft, CircleHelp, LoaderCircle, Volume2 } from "lucide-react";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 
@@ -569,12 +569,19 @@ export function ReadingLayout({
                   {t("layout.preparingRead")}
                 </span>
                 <span className="flex size-9 items-center justify-center rounded-control bg-sky text-lg font-semibold text-primary">
-                  {countdown > 0 ? countdown : "✓"}
+                  {countdown > 0 ? (
+                    countdown
+                  ) : (
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="size-5 motion-safe:animate-spin"
+                    />
+                  )}
                 </span>
                 <span className="text-base font-medium text-ink">
                   {countdown > 0
                     ? t("layout.countdownReady")
-                    : t("layout.countdownStart")}
+                    : t("session.preparingMicShort")}
                 </span>
               </div>
             ) : isPlayingSample ? (
@@ -724,6 +731,9 @@ export function ReadingLayout({
         >
           <ReadingProgress
             isListening={isListening}
+            isPreparingRecognition={
+              isMicRecording && !isListening && !retryMode
+            }
             pageNumber={page.page_number}
             wordCount={page.words.length}
             readCount={

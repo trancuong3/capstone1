@@ -8,6 +8,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServiceError } from "@/lib/api/service-error";
+import type { SpeechService } from "@/lib/api/speech-service";
+import * as browserStt from "@/lib/reading/browser-wasm-stt";
+import { LocalSegmentSpeechRecognition } from "@/lib/reading/local-segment-speech-recognition";
+import * as engineStatus from "@/lib/reading/voice-engine-status";
+import * as voicePreloader from "@/lib/reading/voice-preloader";
 import type { ReadingUiState } from "@/types/reading";
 import { ReadingScreen } from "@/components/reading/reading-screen";
 import type { ReadingServices } from "@/hooks/use-reading-services";
@@ -410,14 +415,97 @@ describe("automatic reading flow on the reading screen", () => {
     await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(speechRecorderMock.start).toHaveBeenCalledOnce();
     await act(async () => vi.advanceTimersByTimeAsync(900));
-    expect(screen.getByText("✓")).toBeInTheDocument();
+    expect(screen.getByText("Đang chuẩn bị microphone...")).toBeInTheDocument();
+    expect(screen.queryByText("Mình đang nghe bé đọc")).not.toBeInTheDocument();
     expect(screen.queryByText(/Tự sửa rất nhanh/)).not.toBeInTheDocument();
     await act(async () => openMic());
-    expect(screen.queryByText("✓")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Đang chuẩn bị microphone..."),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Mình đang nghe bé đọc")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
     ).toBeInTheDocument();
     expect(speechPlayerMock.play).not.toHaveBeenCalled();
+  });
+
+  it("captures at zero while the browser model loads and gives no premature hints", async () => {
+    const started: LocalSegmentSpeechRecognition[] = [];
+    class ColdRecognition extends LocalSegmentSpeechRecognition {
+      constructor() {
+        super(speechServiceMock as unknown as SpeechService);
+      }
+      override async armStandby() {
+        return true;
+      }
+      override start() {
+        started.push(this);
+        this.onModelLoadingChange?.(true);
+      }
+      override async whenAudioGraphReady() {
+        return true;
+      }
+    }
+    Object.defineProperty(window, "SpeechRecognition", {
+      configurable: true,
+      value: ColdRecognition,
+    });
+    const capabilities = browserStt.detectBrowserWasmSttSupport();
+    vi.spyOn(browserStt, "detectBrowserWasmSttSupport").mockReturnValue({
+      ...capabilities,
+      supported: true,
+    });
+    vi.spyOn(engineStatus, "getVoiceEngineHealthForRouting").mockReturnValue(
+      null,
+    );
+    vi.spyOn(
+      engineStatus,
+      "isPermanentlyHostedLocalUnconfigured",
+    ).mockReturnValue(true);
+    vi.spyOn(voicePreloader, "awaitSttReadyBeforeListening").mockImplementation(
+      (ms = 1500) =>
+        new Promise((resolve) => setTimeout(() => resolve(false), ms)),
+    );
+    renderReading("ready");
+    const start = await screen.findByRole("button", { name: "Bắt đầu đọc" });
+    vi.useFakeTimers();
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+    await act(async () => fireEvent.click(start));
+    for (let remaining = 3; remaining > 0; remaining -= 1) {
+      expect(speechRecorderMock.start).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Mình đang nghe bé đọc")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+    ).toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTimeAsync(18_000));
+    expect(
+      screen.getByText("Đang tải mô hình nhận diện giọng nói…"),
+    ).toBeInTheDocument();
+    expect(speechPlayerMock.play).not.toHaveBeenCalled();
+    expect(speechRecorderMock.start).toHaveBeenCalledOnce();
+    expect(started).toHaveLength(1);
+    const [recognition] = started;
+    await act(async () => recognition.onModelLoadingChange?.(false));
+    expect(screen.getByText("Mình đang nghe bé đọc")).toBeInTheDocument();
+    await act(async () =>
+      recognition.onresult?.({
+        resultIndex: 0,
+        results: [
+          {
+            isFinal: true,
+            length: 1,
+            0: { transcript: "Bé mèo", confidence: 0.95 },
+          },
+        ],
+      }),
+    );
+    expect(word("Bé")).toHaveAttribute("data-reading-state", "correct");
+    expect(word("mèo")).toHaveAttribute("data-reading-state", "correct");
+    expect(speechRecorderMock.start).toHaveBeenCalledOnce();
   });
 
   it.each(["này Bé mèo", "Bé này mèo"])(

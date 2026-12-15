@@ -197,6 +197,43 @@ async function readAllFluently(h: ReturnType<typeof setup>, gap = 700) {
 }
 
 // ---------------------------------------------------------------------------
+describe("speech recognition startup", () => {
+  it("does not interrupt the first phrase with a silence hint while the model loads", async () => {
+    const h = setup();
+    await h.start();
+    const runId = h.state.runId;
+    h.runtime.dispatch({ type: "MODEL_LOADING", runId, loading: true });
+    await h.clock.advance(18_000);
+    expect(h.models).toHaveLength(0);
+    expect(h.state.helped).toEqual([]);
+    expect(nextWakeAt(h.state, h.clock.now())).toBeNull();
+    h.runtime.dispatch({ type: "MODEL_LOADING", runId, loading: false });
+    const wake = nextWakeAt(h.state, h.clock.now())!;
+    expect(wake).toBeGreaterThan(h.clock.now());
+    await h.clock.advance(wake - h.clock.now() - 1);
+    expect(h.models).toHaveLength(0);
+    h.evidence(0);
+    expect(h.state.wordStates.w0).toBe("correct");
+    expect(h.count("listen:")).toBe(1);
+    await h.clock.advance(20_000);
+    expect(h.models).toHaveLength(1);
+  });
+
+  it("ignores a previous model's notifications after a page change", async () => {
+    const h = setup();
+    await h.start("p1");
+    const runId = h.state.runId;
+    h.runtime.dispatch({ type: "MODEL_LOADING", runId, loading: true });
+    await h.start("p2");
+    const due = nextWakeAt(h.state, h.clock.now());
+    expect(due).not.toBeNull();
+    await h.clock.advance(250);
+    h.runtime.dispatch({ type: "MODEL_LOADING", runId, loading: false });
+    h.runtime.dispatch({ type: "MODEL_LOADING", runId, loading: true });
+    expect(nextWakeAt(h.state, h.clock.now())).toBe(due);
+  });
+});
+
 describe("fluent reading, automatic page turn (G5, G8)", () => {
   it("needs no click after Start: listen, save once, turn page by itself", async () => {
     const h = setup();

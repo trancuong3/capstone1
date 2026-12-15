@@ -123,6 +123,7 @@ export interface AutomationState {
   /** Mỗi lần mở mic là một lượt (run); kết quả của lượt cũ bị bỏ. */
   readonly runId: number;
   readonly listening: boolean;
+  readonly modelLoading: boolean;
   readonly words: readonly AutomationWord[];
   readonly wordStates: Readonly<Record<string, AutomationWordState>>;
   readonly cursor: number;
@@ -193,6 +194,12 @@ export type AutomationEvent =
       readonly runId: number;
       readonly ok: boolean;
       readonly reason?: "permission" | "unavailable";
+    }
+  | {
+      readonly type: "MODEL_LOADING";
+      readonly at: number;
+      readonly runId: number;
+      readonly loading: boolean;
     }
   | {
       readonly type: "SPEECH_ACTIVITY";
@@ -347,6 +354,7 @@ export function createAutomationState(
     page: null,
     runId: 0,
     listening: false,
+    modelLoading: false,
     words: [],
     wordStates: {},
     cursor: 0,
@@ -426,6 +434,7 @@ function isSpeechActive(state: AutomationState, at: number): boolean {
 function canIntervene(state: AutomationState): boolean {
   return (
     !state.ended &&
+    !state.modelLoading &&
     !state.userStopped &&
     !state.offline &&
     !state.permissionMissing &&
@@ -570,6 +579,7 @@ function startListeningEffect(
     ...state,
     runId,
     listening: false,
+    modelLoading: false,
     listenStartedAt: at,
     resumeListenAt: null,
   };
@@ -806,6 +816,26 @@ export function reduce(
         next = startListeningEffect(next, at, effects);
       }
       return { state: next, effects };
+    }
+
+    case "MODEL_LOADING": {
+      if (
+        event.runId !== state.runId ||
+        state.userStopped ||
+        state.modelLoading === event.loading
+      )
+        return unchanged(state);
+      // Loading time is not hesitation. Restart the help timer without opening
+      // a new microphone run or interrupting audio already captured in this one.
+      return {
+        state: {
+          ...state,
+          modelLoading: event.loading,
+          listenStartedAt: event.loading ? state.listenStartedAt : at,
+          pendingErrorCheckAt: event.loading ? null : state.pendingErrorCheckAt,
+        },
+        effects,
+      };
     }
 
     case "SPEECH_ACTIVITY": {

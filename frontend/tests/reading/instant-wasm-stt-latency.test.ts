@@ -217,6 +217,7 @@ describe("Instant WASM STT latency architecture", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     resetBrowserWasmSttForTests();
     resetVoiceEngineStatus();
     resetLocalSttEmergencyStateForTests();
@@ -381,6 +382,111 @@ describe("Instant WASM STT latency architecture", () => {
     expect(transcribeMsgs[1]?.interim).toBe(true);
     expect(transcribeMsgs[2]?.interim).toBeUndefined();
     client.dispose();
+  });
+
+  function startColdReading() {
+    vi.useFakeTimers();
+    let settle!: (ok: boolean) => void;
+    const decode = vi.fn();
+    class ColdWorker {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      postMessage(msg: { type: string; id: string; interim?: boolean }) {
+        if (msg.type === "init") {
+          settle = (ok) =>
+            this.onmessage?.({
+              data: {
+                id: msg.id,
+                type: ok ? "ready" : "error",
+                message: "offline",
+              },
+            } as MessageEvent);
+        } else if (msg.type === "transcribe") {
+          decode(msg.interim);
+          this.onmessage?.({
+            data: { id: msg.id, type: "result", text: "chào con" },
+          } as MessageEvent);
+        }
+      }
+      terminate() {}
+    }
+    vi.stubGlobal("Worker", ColdWorker);
+    if (!globalThis.crypto?.subtle) {
+      vi.stubGlobal("crypto", { subtle: { digest: vi.fn() } });
+    }
+    setCachedVoiceEngineHealth({
+      default_mode: "local_only",
+      default_voice_id: "local_north_truc_ly",
+      local: { available: false, stt_ready: false, tts_ready: false },
+      google: {
+        stt_configured: false,
+        tts_configured: false,
+        stt_cooldown: false,
+        tts_cooldown: false,
+      },
+    });
+    const upload = vi.fn();
+    const rec = new LocalSegmentSpeechRecognition(
+      { transcribe: upload } as unknown as SpeechService,
+      () => ({ sessionId: "first-read", pageId: "page-1" }),
+    );
+    const capture = rec as unknown as {
+      openAudioGraph: () => Promise<boolean>;
+      consumeSamples16k: (chunk: Float32Array) => void;
+    };
+    vi.spyOn(capture, "openAudioGraph").mockResolvedValue(true);
+    const loading: boolean[] = [];
+    const results: string[] = [];
+    const errors: string[] = [];
+    rec.onModelLoadingChange = (pending) => loading.push(pending);
+    rec.onresult = (event) =>
+      results.push(event.results[event.resultIndex]![0].transcript);
+    rec.onerror = (event) => errors.push(event.error ?? "unknown");
+    rec.start();
+    for (let i = 0; i < 15; i++) capture.consumeSamples16k(makeVoicedSine(640));
+    for (let i = 0; i < 15; i++)
+      capture.consumeSamples16k(new Float32Array(640));
+    return { rec, results, errors, loading, decode, upload, settle };
+  }
+
+  it("keeps the first phrase during a slow model download without announcing readiness early", async () => {
+    const run = startColdReading();
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(run.errors).toEqual([]);
+    expect(run.loading).toEqual([true]);
+    expect(run.decode).not.toHaveBeenCalled();
+    run.settle(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.loading).toEqual([true, false]);
+    expect(run.results).toEqual(["chào con"]);
+    expect(run.decode).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(run.upload).not.toHaveBeenCalled();
+    run.rec.abort();
+  });
+
+  it("drops cold audio on stop and never signals ready for the old run", async () => {
+    const run = startColdReading();
+    const ended = vi.fn();
+    run.rec.onend = ended;
+    run.rec.stop();
+    await vi.advanceTimersByTimeAsync(1_501);
+    expect(ended).toHaveBeenCalledOnce();
+    run.settle(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.loading).toEqual([true]);
+    expect(run.results).toEqual([]);
+    expect(run.errors).toEqual([]);
+    expect(run.decode).not.toHaveBeenCalled();
+    expect(run.upload).not.toHaveBeenCalled();
+  });
+
+  it("reports a real model failure once and never sends cold audio to an unapproved provider", async () => {
+    const run = startColdReading();
+    run.settle(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.errors).toEqual(["stt-unavailable"]);
+    expect(run.results).toEqual([]);
+    expect(run.upload).not.toHaveBeenCalled();
+    run.rec.abort();
   });
 
   it("previews at 180 ms, follows voiced speech across quiet dips and cancels stale work on final flush", async () => {

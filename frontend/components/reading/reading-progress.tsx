@@ -1,11 +1,12 @@
 "use client";
 
-import { Circle } from "lucide-react";
+import { Circle, LoaderCircle } from "lucide-react";
 
 import { useI18n, useTranslations } from "@/hooks/use-i18n";
 
 interface ReadingProgressProps {
   isListening: boolean;
+  isPreparingRecognition?: boolean;
   pageNumber: number;
   wordCount?: number;
   readCount?: number;
@@ -17,6 +18,7 @@ interface ReadingProgressProps {
 // nhận riêng trong luồng lưu phiên.
 export function ReadingProgress({
   isListening,
+  isPreparingRecognition = false,
   pageNumber,
   wordCount = 0,
   readCount = 0,
@@ -25,18 +27,31 @@ export function ReadingProgress({
 }: ReadingProgressProps) {
   const { formatNumber } = useI18n();
   const t = useTranslations("reading");
+  const tCommon = useTranslations("common");
 
   return (
     <div
       className="mx-auto flex w-full max-w-[1104px] flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-t border-border/60 px-1 pt-1.5 text-xs"
       role="status"
     >
-      <span className="inline-flex shrink-0 items-center gap-1.5 font-bold text-ink">
-        <Circle
-          aria-hidden="true"
-          className="size-2 fill-current text-primary"
-        />
-        {isListening ? t("progress.listening") : t("progress.waiting")}
+      <span className="inline-flex max-w-full items-center gap-1.5 font-bold text-ink">
+        {isPreparingRecognition ? (
+          <>
+            <LoaderCircle
+              aria-hidden="true"
+              className="size-4 shrink-0 text-primary motion-safe:animate-spin"
+            />
+            {tCommon("aiProgress.downloadingSpeechModel")}
+          </>
+        ) : (
+          <>
+            <Circle
+              aria-hidden="true"
+              className="size-2 fill-current text-primary"
+            />
+            {isListening ? t("progress.listening") : t("progress.waiting")}
+          </>
+        )}
       </span>
       {latestTranscript ? (
         <span

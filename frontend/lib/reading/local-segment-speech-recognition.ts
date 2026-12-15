@@ -23,6 +23,7 @@ import {
 import {
   detectBrowserWasmSttSupport,
   getBrowserWasmSttClient,
+  WASM_STT_INIT_TIMEOUT_MS,
 } from "@/lib/reading/browser-wasm-stt";
 import { getVoicePolicyPreferences } from "@/lib/reading/session-voice-lock";
 import { tokenizeVietnameseText } from "@/lib/reading/vietnamese-text";
@@ -795,6 +796,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
   onresult: ((event: SegmentSpeechEvent) => void) | null = null;
   onerror: ((event: SegmentSpeechErrorEvent) => void) | null = null;
   onend: (() => void) | null = null;
+  onModelLoadingChange: ((loading: boolean) => void) | null = null;
 
   private active = false;
   private stopping = false;
@@ -887,6 +889,32 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
   getEpoch(): number {
     return this.epoch;
+  }
+
+  // Capture can already be running while the shared on-device model is loading.
+  // Only the active run may announce readiness or switch to a permitted fallback.
+  private prepareWasmForCapture(): void {
+    const client = getBrowserWasmSttClient();
+    if (client.isReady()) return;
+    const epoch = this.epoch;
+    const signal = this.abortController?.signal;
+    const isCurrent = () =>
+      this.epoch === epoch &&
+      this.active &&
+      !this.stopping &&
+      !this.usingBrowserFallback &&
+      !signal?.aborted;
+    this.onModelLoadingChange?.(true);
+    void client.init(signal).then(
+      () => {
+        if (isCurrent()) this.onModelLoadingChange?.(false);
+      },
+      () => {
+        if (isCurrent() && !this.tryActivateBrowserFallback()) {
+          this.tripServiceCircuitBreaker();
+        }
+      },
+    );
   }
 
   /**
@@ -1137,9 +1165,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           fallbackUsed: !localUnconfigured && confirmedLocalDown,
           fallbackReason: this.wasmFallbackReason,
         });
-        void getBrowserWasmSttClient()
-          .init(this.abortController.signal)
-          .catch(() => undefined);
+        this.prepareWasmForCapture();
       } else if (
         optedInStreamingBrowser &&
         !backendGoogleSttAvailable &&
@@ -1442,9 +1468,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           fallbackUsed: !localUnconfigured,
           fallbackReason: this.wasmFallbackReason,
         });
-        void getBrowserWasmSttClient()
-          .init(this.abortController?.signal)
-          .catch(() => undefined);
+        this.prepareWasmForCapture();
         return true;
       }
       return this.tryActivateBrowserFallback();
@@ -1734,6 +1758,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
 
     try {
       nativeRec.start();
+      if (this.usingWasmStt) this.onModelLoadingChange?.(false);
       return true;
     } catch {
       this.browserFallbackRec = null;
@@ -1828,7 +1853,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         pending.audioToEncode,
         {
           signal,
-          initTimeoutMs: 8_000,
+          initTimeoutMs: WASM_STT_INIT_TIMEOUT_MS,
           timeoutMs: 12_000,
           voicedDurationMs: pending.voicedDurationMs,
         },
@@ -3342,7 +3367,9 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
               audioToEncode,
               {
                 signal,
-                initTimeoutMs: 8_000,
+                // Keep early speech until shared startup settles. Stop/abort
+                // still cancel this run without killing another run's warmup.
+                initTimeoutMs: WASM_STT_INIT_TIMEOUT_MS,
                 timeoutMs: 12_000,
                 voicedDurationMs,
               },

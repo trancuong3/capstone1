@@ -282,6 +282,40 @@ describe("Reading focus decluttering & phonics auto-hide", () => {
     expect(onUserInteract).toHaveBeenCalledTimes(2);
   });
 
+  it("shows startup separately from capture until speech recognition is ready", () => {
+    const page = makePage(["Chào", "con"], 1);
+    const props = {
+      bookTitle: "Luyện đọc",
+      currentWordId: page.words[0]!.word_id,
+      currentWordText: "Chào",
+      exitHref: "/books",
+      onFinish: vi.fn(),
+      onHelp: vi.fn(),
+      onPause: vi.fn(),
+      onToggleListening: vi.fn(),
+      page,
+    };
+    const { rerender } = render(
+      <ReadingLayout {...props} countdown={0} isListening={false} />,
+    );
+    expect(screen.queryByText("Bắt đầu đọc")).not.toBeInTheDocument();
+    expect(screen.getByText("Đang chuẩn bị microphone...")).toBeInTheDocument();
+    rerender(<ReadingLayout {...props} isMicRecording isListening={false} />);
+    expect(
+      screen.getByText("Đang tải mô hình nhận diện giọng nói…"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Mình đang nghe bé đọc")).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dừng nhận diện giọng nói" }),
+    );
+    expect(props.onToggleListening).toHaveBeenCalledOnce();
+    rerender(<ReadingLayout {...props} isMicRecording isListening />);
+    expect(screen.getByText("Mình đang nghe bé đọc")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Đang tải mô hình nhận diện giọng nói…"),
+    ).not.toBeInTheDocument();
+  });
+
   it("keeps ReadingLayout feedback slot collapsed during smooth reading and lets companion bubble dismiss", () => {
     const page = makePage(["Nắng", "sáng", "rồi."], 1);
     const onDismissCompanion = vi.fn();

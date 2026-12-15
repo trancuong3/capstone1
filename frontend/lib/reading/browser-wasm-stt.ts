@@ -33,6 +33,7 @@ function tSpeechWasm(key: string): string {
 export const SHERPA_WASM_MODEL_ID =
   "sherpa-onnx-zipformer-vi-30M-int8-2026-02-09";
 export const SHERPA_WASM_MODEL_BYTES = 33_920_802;
+export const WASM_STT_INIT_TIMEOUT_MS = 90_000;
 const MODEL_FILE_SPECS = [
   { name: "encoder.int8.onnx", expectedBytes: 27_699_063 },
   { name: "decoder.onnx", expectedBytes: 5_165_084 },
@@ -774,7 +775,11 @@ export class BrowserWasmSttClient {
         // Keep shared init independent of individual caller aborts so a TTS pause
         // or bounded caller initTimeoutMs never cancels an in-flight 34MB model
         // download for the next utterance.
-        const initPromise = this.postRequest<void>({ type: "init" }, [], 90_000)
+        const initPromise = this.postRequest<void>(
+          { type: "init" },
+          [],
+          WASM_STT_INIT_TIMEOUT_MS,
+        )
           .then(() => {
             this.ready = true;
           })
