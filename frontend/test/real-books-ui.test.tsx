@@ -118,11 +118,11 @@ describe("Books UI with real service HTTP test doubles", () => {
     const user = userEvent.setup();
     let failed = true;
     fetchMock.mockImplementation(async (url: string) => {
-      if (new URL(url).pathname === `/profiles/children/${childId}`)
-        return Response.json(child);
+      if (new URL(url).pathname !== "/books/catalog")
+        return defaultResponse(url);
       return failed
         ? Response.json({ detail: "private sql" }, { status: 500 })
-        : Response.json([book]);
+        : defaultResponse(url);
     });
     renderWithChild(<BookLibraryScreen />);
     expect(
@@ -134,6 +134,10 @@ describe("Books UI with real service HTTP test doubles", () => {
     expect(
       await screen.findByRole("heading", { name: book.title }),
     ).toBeInTheDocument();
+    const favorite = await screen.findByRole("button", {
+      name: `Thêm ${book.title} yêu thích`,
+    });
+    await waitFor(() => expect(favorite).toBeEnabled());
   });
 
   it("returns to Dashboard and does not render books or request child-scoped collections for a child the API no longer allows", async () => {
