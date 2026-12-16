@@ -1,0 +1,816 @@
+{
+  "base_commit": "19b124e93775cced0fdec480bcafb2d9e533301e",
+  "database": "PostgreSQL 17, loopback, disposable fixture",
+  "method": "OfflineReadingService.build_offline_pack + JSON serialization without generated_at, one warmup then 12 calls per condition. Separate before/after processes, same host. Added delay requested with asyncio.sleep before each SELECT, not a network measurement. p95 is the nearest-rank maximum for n=12.",
+  "generated_content_only": true,
+  "comparisons": [
+    {
+      "words": 8,
+      "added_ms_per_select": 0,
+      "payload_sha256_without_clock": "6f415a401a6e4d2238ea0a16f08e43d7a585a77c73d39cf59a86b321ea052792",
+      "bytes": 1770,
+      "before": {
+        "selects": 4,
+        "median_ms": 16.607,
+        "p95_ms": 22.324,
+        "samples_ms": [
+          19.324,
+          19.251,
+          20.662,
+          20.514,
+          22.324,
+          16.078,
+          15.481,
+          16.147,
+          16.175,
+          17.039,
+          15.926,
+          16.09
+        ]
+      },
+      "after": {
+        "selects": 1,
+        "median_ms": 9.835,
+        "p95_ms": 12.838,
+        "samples_ms": [
+          12.838,
+          11.785,
+          11.624,
+          11.676,
+          11.705,
+          10.248,
+          8.892,
+          8.831,
+          8.729,
+          9.422,
+          9.077,
+          9.017
+        ]
+      },
+      "after_recheck": {
+        "selects": 1,
+        "median_ms": 12.971,
+        "p95_ms": 15.605,
+        "samples_ms": [
+          14.551,
+          15.605,
+          14.265,
+          15.114,
+          14.892,
+          12.016,
+          10.686,
+          10.099,
+          10.254,
+          12.662,
+          10.471,
+          13.279
+        ]
+      }
+    },
+    {
+      "words": 8,
+      "added_ms_per_select": 40,
+      "payload_sha256_without_clock": "6f415a401a6e4d2238ea0a16f08e43d7a585a77c73d39cf59a86b321ea052792",
+      "bytes": 1770,
+      "before": {
+        "selects": 4,
+        "median_ms": 197.99,
+        "p95_ms": 215.878,
+        "samples_ms": [
+          193.454,
+          208.482,
+          192.082,
+          186.92,
+          189.128,
+          199.709,
+          201.797,
+          212.448,
+          193.05,
+          215.878,
+          196.272,
+          207.8
+        ]
+      },
+      "after": {
+        "selects": 1,
+        "median_ms": 55.268,
+        "p95_ms": 57.669,
+        "samples_ms": [
+          55.252,
+          55.676,
+          35.887,
+          53.256,
+          57.669,
+          53.89,
+          54.302,
+          55.316,
+          55.23,
+          55.339,
+          55.284,
+          55.487
+        ]
+      },
+      "after_recheck": {
+        "selects": 1,
+        "median_ms": 52.261,
+        "p95_ms": 58.442,
+        "samples_ms": [
+          50.055,
+          53.981,
+          47.713,
+          49.513,
+          51.103,
+          52.241,
+          56.743,
+          53.411,
+          58.442,
+          52.281,
+          47.667,
+          54.735
+        ]
+      }
+    },
+    {
+      "words": 96,
+      "added_ms_per_select": 0,
+      "payload_sha256_without_clock": "3047e1e39cffcc1536057f7be5cd57f889655e4a7afc16a18beb1c3af08e380b",
+      "bytes": 14338,
+      "before": {
+        "selects": 4,
+        "median_ms": 23.864,
+        "p95_ms": 27.656,
+        "samples_ms": [
+          21.074,
+          21.003,
+          19.388,
+          21.433,
+          27.046,
+          22.84,
+          24.76,
+          25.512,
+          24.144,
+          27.656,
+          23.584,
+          24.612
+        ]
+      },
+      "after": {
+        "selects": 1,
+        "median_ms": 11.319,
+        "p95_ms": 13.382,
+        "samples_ms": [
+          10.457,
+          11.189,
+          13.382,
+          11.897,
+          11.92,
+          11.072,
+          10.608,
+          10.531,
+          11.45,
+          12.921,
+          13.182,
+          10.071
+        ]
+      },
+      "after_recheck": {
+        "selects": 1,
+        "median_ms": 12.772,
+        "p95_ms": 16.331,
+        "samples_ms": [
+          11.179,
+          16.076,
+          15.396,
+          11.903,
+          11.144,
+          11.103,
+          13.24,
+          13.244,
+          16.331,
+          13.941,
+          12.304,
+          12.094
+        ]
+      }
+    },
+    {
+      "words": 96,
+      "added_ms_per_select": 40,
+      "payload_sha256_without_clock": "3047e1e39cffcc1536057f7be5cd57f889655e4a7afc16a18beb1c3af08e380b",
+      "bytes": 14338,
+      "before": {
+        "selects": 4,
+        "median_ms": 194.572,
+        "p95_ms": 219.607,
+        "samples_ms": [
+          198.208,
+          187.688,
+          198.257,
+          219.607,
+          198.092,
+          193.93,
+          194.648,
+          193.459,
+          194.04,
+          194.495,
+          201.377,
+          193.507
+        ]
+      },
+      "after": {
+        "selects": 1,
+        "median_ms": 55.364,
+        "p95_ms": 64.442,
+        "samples_ms": [
+          55.596,
+          57.438,
+          53.345,
+          55.193,
+          54.94,
+          55.676,
+          54.708,
+          64.442,
+          53.021,
+          55.242,
+          55.485,
+          55.51
+        ]
+      },
+      "after_recheck": {
+        "selects": 1,
+        "median_ms": 52.395,
+        "p95_ms": 56.607,
+        "samples_ms": [
+          56.577,
+          50.651,
+          51.484,
+          48.142,
+          55.108,
+          49.194,
+          56.607,
+          53.307,
+          49.575,
+          54.135,
+          47.431,
+          54.148
+        ]
+      }
+    },
+    {
+      "words": 384,
+      "added_ms_per_select": 0,
+      "payload_sha256_without_clock": "066883a7dfbc75d496822facfee805abfd44c00658f962a41ce62da7ea27dedd",
+      "bytes": 56718,
+      "before": {
+        "selects": 4,
+        "median_ms": 31.358,
+        "p95_ms": 92.366,
+        "samples_ms": [
+          30.085,
+          28.566,
+          29.212,
+          30.039,
+          92.366,
+          29.938,
+          30.673,
+          37.166,
+          33.648,
+          34.905,
+          32.042,
+          33.259
+        ]
+      },
+      "after": {
+        "selects": 1,
+        "median_ms": 16.261,
+        "p95_ms": 17.486,
+        "samples_ms": [
+          15.853,
+          16.569,
+          15.367,
+          16.12,
+          16.401,
+          15.688,
+          17.486,
+          16.532,
+          15.693,
+          15.477,
+          16.534,
+          16.482
+        ]
+      },
+      "after_recheck": {
+        "selects": 1,
+        "median_ms": 19.272,
+        "p95_ms": 23.021,
+        "samples_ms": [
+          17.545,
+          18.497,
+          20.247,
+          20.292,
+          19.818,
+          18.095,
+          17.856,
+          23.021,
+          16.862,
+          18.726,
+          20.35,
+          22.828
+        ]
+      }
+    },
+    {
+      "words": 384,
+      "added_ms_per_select": 40,
+      "payload_sha256_without_clock": "066883a7dfbc75d496822facfee805abfd44c00658f962a41ce62da7ea27dedd",
+      "bytes": 56718,
+      "before": {
+        "selects": 4,
+        "median_ms": 201.337,
+        "p95_ms": 262.725,
+        "samples_ms": [
+          198.979,
+          201.71,
+          201.046,
+          200.61,
+          214.225,
+          200.498,
+          262.725,
+          202.003,
+          200.744,
+          199.694,
+          201.627,
+          216.955
+        ]
+      },
+      "after": {
+        "selects": 1,
+        "median_ms": 61.873,
+        "p95_ms": 63.0,
+        "samples_ms": [
+          61.353,
+          60.678,
+          62.376,
+          63.0,
+          61.042,
+          61.7,
+          62.777,
+          61.185,
+          62.683,
+          62.307,
+          62.046,
+          61.578
+        ]
+      },
+      "after_recheck": {
+        "selects": 1,
+        "median_ms": 61.534,
+        "p95_ms": 68.046,
+        "samples_ms": [
+          62.807,
+          62.315,
+          60.575,
+          63.116,
+          53.775,
+          54.765,
+          62.26,
+          68.046,
+          56.968,
+          64.259,
+          60.356,
+          60.809
+        ]
+      }
+    }
+  ],
+  "recheck_method": "Same text_only request, measured again after adding the separate cover endpoint. All six payload hashes still match.",
+  "cover": {
+    "method": "OfflineReadingService.open_quiet_book + JSON serialization excluding pack.generated_at. One warm-up, 12 measured calls per size. Extra pages contain a copy of the 96-word generated passage with separate synthetic review records. Other local tests and CPU speech replay were active. No added latency.",
+    "measurements": [
+      {
+        "book_pages": 1,
+        "words_per_page": 96,
+        "text_pages": 1,
+        "selects": 1,
+        "bytes": 14498,
+        "payload_sha256_without_clock": "c8d3344768820beba041a656f7abede5a815e3929372b911f430f42e6d675e20",
+        "median_ms": 14.623,
+        "p95_ms": 18.035,
+        "samples_ms": [
+          16.333,
+          15.517,
+          18.035,
+          15.208,
+          15.718,
+          11.925,
+          12.009,
+          12.477,
+          12.235,
+          16.624,
+          12.074,
+          14.038
+        ]
+      },
+      {
+        "book_pages": 24,
+        "words_per_page": 96,
+        "text_pages": 1,
+        "selects": 1,
+        "bytes": 17664,
+        "payload_sha256_without_clock": "ac9a5ca2df8ec92ef27a219e6245235148abbbc1f1f5bf50974831324d15efa4",
+        "median_ms": 19.648,
+        "p95_ms": 26.606,
+        "samples_ms": [
+          19.557,
+          24.243,
+          25.416,
+          26.606,
+          20.868,
+          18.699,
+          19.132,
+          17.566,
+          19.74,
+          17.828,
+          17.008,
+          20.715
+        ]
+      },
+      {
+        "book_pages": 120,
+        "words_per_page": 96,
+        "text_pages": 1,
+        "selects": 1,
+        "bytes": 30933,
+        "payload_sha256_without_clock": "faa8b7999eb860fc87021f3995b8d949d63cfe2d407c29025277ce5163c94ed9",
+        "median_ms": 31.58,
+        "p95_ms": 33.361,
+        "samples_ms": [
+          30.375,
+          31.155,
+          30.463,
+          32.728,
+          31.382,
+          33.361,
+          32.698,
+          31.778,
+          29.833,
+          31.827,
+          30.69,
+          31.888
+        ]
+      }
+    ]
+  },
+  "browser": {
+    "method": "Playwright, Next.js dev, synthetic book and API. Counterbalanced after one warmup per path on each viewport. Four observations per arm, 350 ms delay per book GET. Start immediately before the programmatic click. No user think time.",
+    "viewports_css_px": {
+      "desktop": [
+        1440,
+        1000
+      ],
+      "mobile": [
+        390,
+        844
+      ]
+    },
+    "fields": {
+      "ms": "First word in the DOM",
+      "wordFrameMs": "Chromium Element Timing presentationTime for a visible first word minus click time",
+      "waitFrameMs": "Same timing for the direct cover loading status only",
+      "requests": "Book-specific GET count, including catalog details, preview and text"
+    },
+    "dom_only": [
+      {
+        "project": "desktop",
+        "delayMs": 350,
+        "results": [
+          {
+            "direct": false,
+            "ms": 1596,
+            "requests": 3
+          },
+          {
+            "direct": true,
+            "ms": 413,
+            "requests": 1
+          },
+          {
+            "direct": true,
+            "ms": 422,
+            "requests": 1
+          },
+          {
+            "direct": false,
+            "ms": 1680,
+            "requests": 3
+          },
+          {
+            "direct": true,
+            "ms": 414,
+            "requests": 1
+          },
+          {
+            "direct": false,
+            "ms": 1711,
+            "requests": 3
+          },
+          {
+            "direct": false,
+            "ms": 1613,
+            "requests": 3
+          },
+          {
+            "direct": true,
+            "ms": 419,
+            "requests": 1
+          }
+        ]
+      },
+      {
+        "project": "mobile",
+        "delayMs": 350,
+        "results": [
+          {
+            "direct": false,
+            "ms": 1611,
+            "requests": 3
+          },
+          {
+            "direct": true,
+            "ms": 417,
+            "requests": 1
+          },
+          {
+            "direct": true,
+            "ms": 417,
+            "requests": 1
+          },
+          {
+            "direct": false,
+            "ms": 1620,
+            "requests": 3
+          },
+          {
+            "direct": true,
+            "ms": 423,
+            "requests": 1
+          },
+          {
+            "direct": false,
+            "ms": 1704,
+            "requests": 3
+          },
+          {
+            "direct": false,
+            "ms": 1567,
+            "requests": 3
+          },
+          {
+            "direct": true,
+            "ms": 415,
+            "requests": 1
+          }
+        ]
+      }
+    ],
+    "frames": {
+      "engine": "Full headless Chromium 153.0.8010.12, Windows on a laptop, no physical mobile device",
+      "background_tests": [
+        {
+          "project": "desktop",
+          "delayMs": 350,
+          "results": [
+            {
+              "direct": false,
+              "ms": 1659,
+              "wordFrameMs": 1685,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 425,
+              "waitFrameMs": 68,
+              "wordFrameMs": 464,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 421,
+              "waitFrameMs": 63,
+              "wordFrameMs": 459,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1724,
+              "wordFrameMs": 1768,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 416,
+              "waitFrameMs": 60,
+              "wordFrameMs": 468,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1672,
+              "wordFrameMs": 1698,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 1638,
+              "wordFrameMs": 1665,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 423,
+              "waitFrameMs": 73,
+              "wordFrameMs": 461,
+              "requests": 1
+            }
+          ]
+        },
+        {
+          "project": "mobile",
+          "delayMs": 350,
+          "results": [
+            {
+              "direct": false,
+              "ms": 1618,
+              "wordFrameMs": 1638,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 423,
+              "waitFrameMs": 54,
+              "wordFrameMs": 478,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 423,
+              "waitFrameMs": 54,
+              "wordFrameMs": 458,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1614,
+              "wordFrameMs": 1635,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 420,
+              "waitFrameMs": 56,
+              "wordFrameMs": 456,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1669,
+              "wordFrameMs": 1696,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 1609,
+              "wordFrameMs": 1626,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 419,
+              "waitFrameMs": 53,
+              "wordFrameMs": 449,
+              "requests": 1
+            }
+          ]
+        }
+      ],
+      "recheck": [
+        {
+          "project": "desktop",
+          "delayMs": 350,
+          "results": [
+            {
+              "direct": false,
+              "ms": 1531,
+              "wordFrameMs": 1557,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 412,
+              "waitFrameMs": 58,
+              "wordFrameMs": 446,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 415,
+              "waitFrameMs": 59,
+              "wordFrameMs": 447,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1651,
+              "wordFrameMs": 1674,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 415,
+              "waitFrameMs": 60,
+              "wordFrameMs": 456,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1582,
+              "wordFrameMs": 1603,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 1500,
+              "wordFrameMs": 1522,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 416,
+              "waitFrameMs": 58,
+              "wordFrameMs": 454,
+              "requests": 1
+            }
+          ]
+        },
+        {
+          "project": "mobile",
+          "delayMs": 350,
+          "results": [
+            {
+              "direct": false,
+              "ms": 1571,
+              "wordFrameMs": 1592,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 424,
+              "waitFrameMs": 51,
+              "wordFrameMs": 447,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 412,
+              "waitFrameMs": 44,
+              "wordFrameMs": 440,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1649,
+              "wordFrameMs": 1677,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 411,
+              "waitFrameMs": 48,
+              "wordFrameMs": 440,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1523,
+              "wordFrameMs": 1543,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 1612,
+              "wordFrameMs": 1632,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 413,
+              "waitFrameMs": 53,
+              "wordFrameMs": 445,
+              "requests": 1
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

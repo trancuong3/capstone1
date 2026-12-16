@@ -26,6 +26,45 @@ Hai việc có thể trông giống nhau. Sau khi chạm “Nghe mẫu”, bé c
 
 ### Đã áp dụng và kiểm tra bằng trình duyệt
 
+**Từ tủ sách đến câu đầu tiên.** Khi đã chọn đúng hồ sơ, bé có thể chạm lên bìa có nhãn **Đọc thử**. ViRead mở trang chữ ngay trong tủ sách, giữ nguyên vị trí cuộn và bộ lọc. Nút **Xem sách** vẫn dùng để chọn trang hoặc chuẩn bị buổi đọc có chấm. Vùng chạm bao trọn bìa, nên bé không cần nhắm đúng nhãn nhỏ. Trên điện thoại, trợ lý nằm cạnh ô tìm kiếm để không che nút đánh dấu sách.
+
+Trong [phép thử trên trình duyệt](../../../frontend/test/browser/quiet-book-cover.pw.ts), khi máy chủ chưa trả lời, bé thấy trạng thái chờ và nút quay lại. Hai lần chạm liên tiếp chỉ gửi một yêu cầu. Phím Escape trả tiêu điểm về đúng bìa. Khi đưa ứng dụng xuống nền, yêu cầu đang chờ bị hủy. Nếu lần mở bị từ chối, bé có thể thử lại hoặc chuyển sang xem thông tin sách. Cách xử lý này theo [hướng dẫn phản hồi thao tác của W3C](https://www.w3.org/WAI/WCAG2/supplemental/patterns/o4p10-status-feedback/) và [hướng dẫn bàn phím cho hộp thoại](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
+
+Lối từ bìa cần mạng để kiểm tra quyền và phiên bản đang có hiệu lực. Nếu trình duyệt báo mất mạng khi bé chạm bìa, ViRead giữ yêu cầu ngay trong hộp đọc. Khi kết nối trở lại, sách được yêu cầu một lần nếu hộp vẫn mở đúng hồ sơ. Bé có thể bấm **Thử lại** vì [trạng thái mạng của trình duyệt](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/onLine) chỉ là một gợi ý. [Tín hiệu kết nối lại](https://developer.mozilla.org/en-US/docs/Web/API/Window/online_event) không bảo đảm máy chủ đang hoạt động. Khi máy chủ đã từ chối, ứng dụng không dùng tín hiệu này để thử lại. Thoát hoặc chuyển ứng dụng sẽ hủy việc chờ.
+
+Luồng mở sách đã tải trước vẫn tách riêng. Không tự mở micro, ghi tiến độ, gửi bản chép lời hay lấy nội dung trang thứ hai khi bé còn ở đầu trang. Đây là thử nghiệm phần mềm trên sách dựng, chưa có dữ liệu cho biết trẻ ít bỏ bài hơn.
+
+**Từ lúc chạm bìa đến tiếng đầu tiên.** Phép đo ở Chromium cục bộ với Next.js ở chế độ phát triển dùng cùng nội dung giả lập và trì hoãn 350 ms cho mỗi yêu cầu đọc sách. Mỗi nhánh được làm nóng một lượt. Bốn cặp đo tiếp theo đảo vị trí trước sau. Lần nào cũng bắt đầu từ tủ sách vừa tải lại. Ở lối qua chi tiết, chương trình bấm **Đọc thử** ngay khi nút sẵn sàng. Không cộng thời gian người dùng tìm và bấm nút.
+
+| Khổ hiển thị | Qua chi tiết, 3 yêu cầu (ms) | Từ bìa, 1 yêu cầu (ms) | Trung vị trước → sau |
+| --- | --- | --- | --- |
+| 1.440 px | 1.596, 1.680, 1.711, 1.613 | 413, 422, 414, 419 | 1.647 → 417 ms |
+| 390 px | 1.611, 1.620, 1.704, 1.567 | 417, 417, 423, 415 | 1.616 → 417 ms |
+
+Số liệu đếm yêu cầu lấy thông tin sách, xem trước và lấy chữ. Ở bảng này, đồng hồ dừng khi chữ “Bé” xuất hiện trong cấu trúc trang (DOM). Trình duyệt còn phải vẽ chữ.
+
+**Bé thấy phản hồi lúc nào?** Ngày 17/12/2026, nhóm chạy riêng phép đo khung hình bằng Chromium 153 trên Windows. Bài thử đánh dấu thông báo chờ và tiếng “Bé” bằng [Element Timing](https://developer.mozilla.org/en-US/docs/Web/API/PerformanceElementTiming). Chỉ nhận mốc `presentationTime` của chữ có vùng hiển thị khác rỗng. Không quy mốc thiếu thành 0 hay lấy thời điểm sửa DOM thay thế. Dấu đo chỉ có trong bài thử.
+
+| Khổ hiển thị | Thông báo chờ sau chạm bìa | Chữ đầu khi qua chi tiết | Chữ đầu khi chạm bìa |
+| --- | ---: | ---: | ---: |
+| 1.440 px | 65,5 ms | 1.691,5 ms | 462,5 ms |
+| 390 px | 54 ms | 1.636,5 ms | 457 ms |
+
+Đây là trung vị [bốn lượt mỗi cách](text-preview-comparison.json) trong cùng điều kiện trễ giả lập. Máy còn chạy các kiểm tra khác ở nền. Mốc hiển thị do trình duyệt báo trong phiên chạy không có cửa sổ. Chưa đo màn hình vật lý, thời gian trẻ nhận ra chữ hay tốc độ máy chủ triển khai. Không lấy chênh lệch giữa hai bảng khác lượt chạy để tính thời gian vẽ. Ở khổ 390 px, trong cùng bốn lượt chạm bìa, khoảng cách từ lúc có chữ trong DOM tới khung hình là 30–55 ms.
+
+**Đo lại khi các bộ kiểm thử khác đã dừng.** Giữ nguyên máy, bốn lượt mỗi cách và độ trễ 350 ms. Ở khổ 390 px, thông báo chờ hiện sau 49,5 ms, chữ đầu sau 442,5 ms so với 1.612 ms qua chi tiết. Ở khổ 1.440 px, ba mốc tương ứng là 58,5 ms, 450,5 ms và 1.580 ms. Cả hai lượt đo đều cho cùng hướng thay đổi. Dữ liệu từng lượt ở `browser.frames.recheck`.
+
+Để đo lại từ thư mục `frontend`, dùng bản Chromium đầy đủ của Playwright. Đặt `VIREAD_MEASURE_TEXT_FRAMES=1` rồi chạy `npx playwright test --config=playwright.real-data.config.ts --workers=1 quiet-book-cover.pw.ts --grep "compares first text"`. Trình duyệt rút gọn mặc định có thể không trả mốc hiển thị. Khi không đặt biến trên, bài thử chỉ đo DOM.
+
+**Kiểm tra dữ liệu sách.** Ngoài bài đo tốc độ, nhóm đã phát lại phản hồi trang đầu do FastAPI tạo từ PostgreSQL 17 cục bộ vào giao diện. Sách chung và sách riêng đều hiện đúng tiếng đầu. Khi phát lại phản hồi từ chối của gia đình khác, giao diện không hiện chữ đã mở trước đó. Thử cả hai khổ hiển thị với hồ sơ giả lập, không dùng micro. Có thể xem các trường hợp quyền và phiên bản trong [bài kiểm tra API](../../../backend/test_parent_private_book_access.py).
+
+Ảnh bên dưới dùng tên và nội dung giả lập. Khổ điện thoại được thu hẹp thêm còn 320 px để kiểm tra hàng nút ở đáy thẻ sách.
+
+| Thư viện | Trang đầu |
+| --- | --- |
+| [![Bìa trên màn hình 320 px](quiet-mobile-shelf.png)](quiet-mobile-shelf.png) | [![Đọc thử không cần micro](quiet-mobile-reader.png)](quiet-mobile-reader.png) |
+| [Thư viện trên máy tính](quiet-desktop-shelf.png) | [Hộp đọc trên máy tính](quiet-desktop-reader.png) |
+
 - **Một chạm để thấy chữ.** Từ [chi tiết sách](../../../frontend/components/books/book-detail-screen.tsx) có trang hợp lệ, chọn **Đọc thử**. Ở [bước chuẩn bị](../../../frontend/components/reading/reading-preparation-screen.tsx) cũng có lối đọc không cần micro. Chỉ nạp chữ đúng phiên bản đã duyệt của trang được yêu cầu, hoặc dùng bản ngoại tuyến tương ứng. Luồng này không tạo buổi chấm. Chạm một tiếng để xem cách ghép âm, nghe mẫu khi máy có giọng tiếng Việt cục bộ. Nếu máy thiếu giọng, chữ vẫn dùng được.
 - **Mở và đóng dễ dàng.** [Kiểm thử](../../../frontend/test/browser/reading-preparation-latency.pw.ts) bao gồm thay đổi tài khoản, giữ tiêu điểm, không phải chờ mô hình nhận dạng, chuyển trang và tình huống mạng chậm. Đã kiểm tra nút vào thẳng trên bố cục máy tính và độ rộng 320, 360, 390, 640, 767 px, gồm vùng có nút trợ lý nổi. Một chạm tính từ lúc đã có chi tiết sách hợp lệ, không tính các bước chọn tài khoản hay sách.
 - **Trả kết quả khi có.** Với [tình huống chạm hai lần vào cùng đáp án đúng](../../../frontend/test/browser/reading-feedback-speed.pw.ts), máy chủ mô phỏng mất 100 ms. Trung vị từ chạm đến khi giao diện có kết quả giảm từ 2.034 ms xuống 169,5 ms, mỗi phiên bản đo 3 lượt máy tính và 3 lượt điện thoại mô phỏng. Chỉ gửi một yêu cầu. Đây là thời gian phần mềm phản hồi trong bài thử. Không suy ra giới hạn kiên nhẫn của một em cụ thể hoặc mức tăng đọc hiểu.

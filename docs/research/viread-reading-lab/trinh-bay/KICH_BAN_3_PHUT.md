@@ -14,7 +14,7 @@ Trên sách là “Mây nghỉ chân”. Máy lại chép thành “nghĩ”, d�
 
 ### 03 · 0:34–0:49
 
-ViRead cho em đọc thử ngay cả khi chưa bật micro. Em có thể chạm vào tiếng “Mây” để xem cách ghép âm hoặc chọn đọc từng cụm. Khi em dừng để nghĩ, chỗ đang đọc vẫn ở đó.
+Chạm bìa sách là em có thể đọc thử, chưa cần bật micro. Chạm tiếng “Mây” để xem cách ghép âm. Nếu mạng chập chờn, ViRead chờ kết nối để thử mở sách, em không cần bấm liên tục.
 
 ### 04 · 0:49–1:07
 
@@ -44,11 +44,19 @@ Khi chép thẳng 20 đoạn nền, máy vẫn trả chữ ở 17 đoạn. Có t
 
 Chúng tôi mời một trường cùng thử một truyện trên chính thiết bị của trường. Khi gia đình và các em đồng ý, hãy cùng xem liệu các em có thể đọc lại ít hơn mà vẫn hiểu câu chuyện không. Xin cảm ơn.
 
+## Minh họa 30 giây nếu hội đồng muốn xem thử
+
+Mở sẵn [Có thật là số 37?](Co-that-la-37.html) trong trình duyệt. Bản này phát lại kết quả của ba bộ OCR trên hai ảnh dựng. Không cần mạng hoặc đăng nhập.
+
+1. Ở **Trời mưa**, tắt khung và mời người xem tìm số 37. Bật khung để chỉ dấu ngoặc kép sau chữ “mưa”. VietOCR đọc thành 37, PaddleOCR đọc thành 77. Tesseract ghép dấu đóng vào từ cuối.
+2. Chuyển sang **Hạt đậu**. Cả ba bộ đều thấy 37 ngay giữa câu. Nếu đặt quy tắc xóa mọi số 37, ta sẽ sửa sai trang này.
+3. Kết luận ngắn gọn. “ViRead chỉ ra chỗ cần xem lại trước khi giao bài cho trẻ. Trên 18 ảnh thử riêng, máy thêm bốn cụm số, cảnh báo được ba và còn sót một.”
+
 ## Khi hội đồng hỏi thêm
 
 **Câu mở đầu có phải lời phỏng vấn một em nhỏ?** Đó là tình huống giả định. Chưa có kết quả kiểm chứng từ trẻ dùng ViRead trong nghiên cứu này.
 
-**Máy trả kết quả nhanh hơn có giúp trẻ kiên nhẫn hơn?** Phép đo hiện tại chỉ tính từ bấm đáp án tới khi hiện trạng thái đúng. Mỗi bản có ba lượt ở khổ máy tính và ba lượt ở khổ điện thoại, dịch vụ mô phỏng trả sau 100 ms. Cần đo cả số lần định chạm lại, số lượt bỏ dở và lời giải thích của trẻ. Nếu nút bị khóa, riêng số lần nhấn thành công sẽ dễ gây hiểu nhầm.
+**Máy trả kết quả nhanh hơn có giúp trẻ kiên nhẫn hơn?** Phép đo đọc hiểu tính từ lúc bấm đáp án tới khi hiện trạng thái đúng. Mỗi bản có ba lượt ở khổ máy tính và ba lượt ở khổ điện thoại, dịch vụ mô phỏng trả sau 100 ms. Cần đo cả số lần định chạm lại, số lượt bỏ dở và lời giải thích của trẻ. Nếu nút bị khóa, riêng số lần nhấn thành công sẽ dễ gây hiểu nhầm.
 
 **Làm sao phân biệt bé đang chờ máy với bé đang ghép vần?** Đo riêng thời gian máy chưa trả kết quả sau thao tác và thời gian bé tự đọc khi chữ đã hiện. Chỉ tính lượt bỏ dở lúc máy đang bận nếu quan sát được trạng thái này. Hỏi bé muốn đọc tiếp, cần nghe mẫu hay muốn nghỉ. Đừng coi một khoảng im lặng là dấu hiệu mất kiên nhẫn.
 
