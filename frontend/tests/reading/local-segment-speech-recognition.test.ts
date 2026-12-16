@@ -762,9 +762,13 @@ describe("LocalSegmentSpeechRecognition 503 Offline -> Online browser fallback",
 
 describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance handling", () => {
   function captureTimedSegments(
-    ...responses: { text: string; words: WordTimestamp[] }[]
+    ...responses: ({ text: string; words?: WordTimestamp[] } | Error)[]
   ) {
-    const transcribe = vi.fn(async () => responses.shift());
+    const transcribe = vi.fn(async () => {
+      const response = responses.shift();
+      if (response instanceof Error) throw response;
+      return response;
+    });
     const rec = new LocalSegmentSpeechRecognition({
       transcribe,
     } as unknown as SpeechService);
@@ -774,6 +778,7 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
     const capture = rec as unknown as {
       active: boolean;
       consumeSamples16k: (chunk: Float32Array) => void;
+      uploadChain: Promise<void>;
     };
     capture.active = true;
     const feedSamples = (samples: Float32Array) => {
@@ -784,6 +789,7 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
     return {
       results,
       feedSamples,
+      settled: () => capture.uploadChain,
       feed: (durationMs: number, amplitude: number) =>
         feedSamples(new Float32Array(durationMs * 16).fill(amplitude)),
     };
@@ -794,6 +800,81 @@ describe("LocalSegmentSpeechRecognition quiz silenceFlushMs & short utterance ha
     start,
     end,
     logprob: null,
+  });
+
+  it.each(["", "mẹ"])(
+    "keeps a later untimed repetition when the intervening forced segment contributes only %j",
+    async (middle) => {
+      const { results, feed, settled } = captureTimedSegments(
+        { text: "gọi mẹ" },
+        { text: middle },
+        { text: "mẹ ơi" },
+      );
+      feed(7800, 0.05);
+      feed(400, 0);
+      await settled();
+      expect(results.map((item) => item[0].transcript)).toEqual([
+        "gọi mẹ",
+        "mẹ ơi",
+      ]);
+    },
+  );
+
+  it.each([
+    { pause: 0, expected: "ơi" },
+    { pause: 460, expected: "mẹ ơi" },
+    { pause: 820, expected: "mẹ ơi" },
+  ])(
+    "untimed overlap preserves speech after a $pause ms break when shared samples contain only silence",
+    async ({ pause, expected }) => {
+      const { results, feed, settled } = captureTimedSegments(
+        { text: "gọi mẹ" },
+        { text: "mẹ ơi" },
+      );
+      feed(3500, 0.05);
+      feed(pause, 0);
+      feed(600, 0.05);
+      feed(400, 0);
+      await settled();
+      expect(results.map((item) => item[0].transcript)).toEqual([
+        "gọi mẹ",
+        expected,
+      ]);
+    },
+  );
+
+  it("does not bridge a failed decode when the next phrase starts with the same word", async () => {
+    const { results, feed, settled } = captureTimedSegments(
+      { text: "gọi mẹ" },
+      new Error("decode failed"),
+      new Error("retry failed"),
+      { text: "mẹ ơi" },
+    );
+    feed(3600, 0.05);
+    await settled();
+    feed(3600, 0.05);
+    await settled();
+    feed(600, 0.05);
+    feed(400, 0);
+    await settled();
+    expect(results.map((item) => item[0].transcript)).toEqual([
+      "gọi mẹ",
+      "mẹ ơi",
+    ]);
+  });
+
+  it("keeps matching adjacent audio eligible for deduplication even at a very low level", async () => {
+    const { results, feed, settled } = captureTimedSegments(
+      { text: "gọi mẹ" },
+      { text: "mẹ ơi" },
+    );
+    feed(3500, 0.05);
+    feed(100, 0.0001);
+    feed(360, 0);
+    feed(600, 0.05);
+    feed(400, 0);
+    await settled();
+    expect(results.map((item) => item[0].transcript)).toEqual(["gọi mẹ", "ơi"]);
   });
 
   it.each([1800, 2500])(

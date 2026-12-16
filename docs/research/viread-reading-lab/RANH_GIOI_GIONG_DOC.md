@@ -90,6 +90,16 @@ Trên lời tham chiếu, đánh dấu các vị trí có hai bản liên tiếp
 
 ViMD chưa gắn mốc từng tiếng cho phép thử này. Một cụm lặp có thể nằm ở giữa đoạn hoặc cạnh chỗ cắt. Con số giữ cụm đo khả năng bảo toàn lời trong cả bản chép. Không thể coi mọi thay đổi là do bộ xóa chữ trùng. Lời tham chiếu có thể chứa từ láy, nhắc lại có chủ ý hoặc ngập ngừng. Chưa có nhãn nào xác nhận lỗi đọc.
 
+### Nếu bé ngừng rồi gọi “mẹ” lần nữa
+
+Xét hai đoạn “gọi mẹ” và “mẹ ơi”. Nếu chúng dùng cùng phần ghi âm của một tiếng “mẹ”, ghép thành “gọi mẹ ơi” có thể đúng. Nếu một đoạn thu khác xen giữa hai lần gọi, hoặc hai đoạn chỉ có chung mẫu im lặng tuyệt đối, cách ghép đó làm mất lời. [Nghiên cứu về nhận dạng đoạn dài](https://arxiv.org/abs/2202.10593) cũng xem vị trí có tiếng nói là yếu tố khi xử lý phần trùng. Kết quả của họ không xác định ngưỡng cho trẻ đọc tiếng Việt.
+
+[Kiểm tra bằng tín hiệu dựng và kết quả nhận dạng giả lập](../../../frontend/tests/reading/local-segment-speech-recognition.test.ts) tái hiện ba ca bị xóa nhầm trên bản trước. Đoạn giữa rỗng, đoạn giữa chỉ có chữ đã được ghép hết, hoặc hai lượt cách nhau 460 ms và phần âm chung còn lại chỉ gồm số 0. [Mã ghép mới](../../../frontend/lib/reading/local-segment-speech-recognition.ts) chỉ so với đoạn ngay trước. Nếu đoạn ấy rỗng, thất bại hoặc chỉ chép trùng thì không kéo đuôi chữ của đoạn cũ qua khoảng trống. Nếu mẫu âm trùng đều bằng 0 thì không xóa chữ. Không đặt thêm ngưỡng âm lượng có thể nhầm lời nói nhỏ với im lặng.
+
+Cả 35 kiểm tra của bộ ghép lời đều đạt, gồm trường hợp vẫn cần ghép chữ trùng, mốc âm thanh riêng cho từng tiếng, nghỉ lâu và lỗi nhận dạng. Đây là kiểm tra thuật toán ghép với đầu vào biết trước. Trong môi trường có tiếng nền, các mẫu âm thường khác 0. Khi máy không trả mốc từng tiếng, hai lần nói thật vẫn có thể bị nhầm với một lần chép trùng. ViRead tiếp tục dùng khoảng 320 ms trong sản phẩm.
+
+**Đo lại ngày 17/12/2026.** Với bản sửa trên, nhóm phát lại 144 bản phát triển và 360 bản kiểm tra FLEURS, sau đó đối chiếu 189 đoạn ViMD và 16 lượt tiếng lẻ. So với [bản trước](https://github.com/trancuong3/capstone1/tree/19b124e93775cced0fdec480bcafb2d9e533301e/docs/research/viread-reading-lab), mọi trường số liệu ở ba báo cáo đều giữ nguyên, gồm lỗi theo vùng, số tiếng bị bỏ, cụm lặp và mốc gửi âm. Chỉ mã băm của bộ ghép và chương trình đo thay đổi. Các ca dựng đã chứng minh lỗi có thể xảy ra và được khắc phục. Chưa quan sát được lợi ích định lượng trên bộ ghi âm công khai, chưa thể kết luận về giọng của trẻ.
+
 ## 4. Phản biện trước khi áp dụng vào sản phẩm
 
 1. **Kỹ thuật.** Ít lỗi chung và không dời mốc gửi đầu là lý do để thử 160 ms. Dùng cùng thiết bị đo số lần trả chữ chậm hơn, độ trễ từ lúc có âm đến lần tô sáng đầu đúng và ổn định, cùng thời gian từ âm cuối đến lúc bé được tiếp tục. Giữ riêng lỗi chèn, bỏ và thay. Đừng dùng tốc độ chạy bộ lọc để thay cho thời gian bé thực sự chờ.

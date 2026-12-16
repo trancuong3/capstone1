@@ -3044,10 +3044,18 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       carryCount > 0 ? combined.slice(combined.length - carryCount) : null;
     const wasStreamingViaWs = this.wsStreamingCurrentSegment;
     const sliceStart = this.capturedSamples - total;
-    const leadingOverlapSec =
+    const sharedSamples =
       this.overlapEndSample === null
         ? 0
-        : Math.max(0, this.overlapEndSample - sliceStart) / TARGET_SAMPLE_RATE;
+        : Math.max(0, this.overlapEndSample - sliceStart);
+    // After a pause the rolling buffer can retain only digital silence from
+    // the last segment. It cannot contain a second copy of a spoken syllable.
+    // No loudness threshold here: quiet speech still counts as shared audio.
+    const leadingOverlapSec =
+      sharedSamples > 0 &&
+      combined.subarray(0, sharedSamples).some((sample) => sample !== 0)
+        ? sharedSamples / TARGET_SAMPLE_RATE
+        : 0;
     const emitsWithOverlapCarry = Boolean(carryOverlap && preservedPreRoll);
     this.resetSegmentState();
     this.overlapEndSample = emitsWithOverlapCarry ? this.capturedSamples : null;
@@ -3090,18 +3098,18 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
     const signal = this.abortController?.signal;
 
     const deliverFinalResult = (result: ResolvedSegmentResult | null) => {
-      const rawDeliveredText = result?.text ?? null;
       if (
-        !rawDeliveredText ||
         this.usingBrowserFallback ||
         capturedEpoch !== this.epoch ||
         (!this.active && !this.stopping)
-      ) {
-        if (!emitsWithOverlapCarry) {
-          this.carriedOverlapTail = [];
-        }
+      )
         return;
-      }
+      // Only adjacent recordings share samples. Consume the previous tail
+      // even if this turn is empty or consists entirely of overlap.
+      const prevTail = this.carriedOverlapTail;
+      this.carriedOverlapTail = [];
+      const rawDeliveredText = result?.text;
+      if (!rawDeliveredText) return;
       let normalizedText = rawDeliveredText.normalize("NFC").trim();
       const rawSurfaceWords = normalizedText.split(/\s+/).filter(Boolean);
       const rawNormalizedTokens = tokenizeVietnameseText(normalizedText);
@@ -3116,7 +3124,6 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
           (tokens, index) =>
             tokens.length === 1 && tokens[0] === rawNormalizedTokens[index],
         );
-      const prevTail = this.carriedOverlapTail;
       let stripCount = 0;
       if (
         leadingOverlapSec > 0 &&
@@ -3152,12 +3159,7 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
         }
         if (stripCount > 0) {
           const remainingWords = rawSurfaceWords.slice(stripCount);
-          if (remainingWords.length === 0) {
-            if (!emitsWithOverlapCarry) {
-              this.carriedOverlapTail = [];
-            }
-            return;
-          }
+          if (remainingWords.length === 0) return;
           normalizedText = remainingWords.join(" ");
           words = hasMatchingTimings ? words?.slice(stripCount) : undefined;
         }
@@ -3415,6 +3417,9 @@ export class LocalSegmentSpeechRecognition implements SegmentSpeechRecognitionLi
       })
       .catch((err) => {
         if (signal?.aborted || capturedEpoch !== this.epoch) return;
+        // A failed decode also breaks adjacency. Never carry a previous
+        // syllable over the gap and erase a later genuine repetition.
+        this.carriedOverlapTail = [];
         const isWasmFailure =
           attemptedWasm && !(err instanceof Error && err.name === "AbortError");
         if (
