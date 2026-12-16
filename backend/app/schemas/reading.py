@@ -514,6 +514,19 @@ class OfflineReadingPackResponse(BaseModel):
     pages: list[ReadingPageDTO]
 
 
+class QuietPageReferenceRead(BaseModel):
+    page_id: UUID
+    page_number: int = Field(ge=1)
+    current_verified_revision_id: UUID
+
+
+class QuietReadingStartResponse(BaseModel):
+    """Only the first page has text. Later pages still require a fresh access check."""
+
+    pack: OfflineReadingPackResponse
+    page_refs: list[QuietPageReferenceRead] = Field(min_length=1)
+
+
 class OfflineReadingSyncPageInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

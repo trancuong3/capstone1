@@ -1,6 +1,7 @@
 "use client";
 
-import { Bookmark, Heart } from "lucide-react";
+import { Bookmark, BookOpen, Heart } from "lucide-react";
+import { createContext, useContext } from "react";
 
 import { BookCover } from "@/components/books/book-cover";
 import { ButtonLink } from "@/components/common/button";
@@ -37,6 +38,10 @@ export function formatGradeRange(
       });
 }
 
+export const QuietBookOpenContext = createContext<
+  ((book: BookListItemDTO, trigger: HTMLButtonElement) => void) | null
+>(null);
+
 interface BookCardProps {
   book: BookListItemDTO;
   savedTypes?: readonly BookCollectionType[];
@@ -56,18 +61,49 @@ export function BookCard({
   pendingWantToRead,
 }: BookCardProps) {
   const t = useTranslations("books");
+  const reading = useTranslations("reading");
+  const openQuietBook = useContext(QuietBookOpenContext);
   const isMobile = useIsMobileViewport();
+  const jacket = isMobile ? (
+    <BookCover
+      book={book}
+      className="shrink-0 rounded-card border border-border/60"
+      showTitle={false}
+      size="medium"
+    />
+  ) : (
+    <BookCover
+      book={book}
+      hero
+      className="catalog-jacket h-[104px] w-[76px] shrink-0 sm:h-[208px] sm:w-full"
+    />
+  );
+  const cover =
+    openQuietBook && book.lifecycle_status === "ACTIVE" ? (
+      <div className={cn("relative shrink-0", !isMobile && "sm:w-full")}>
+        {jacket}
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-label={`${reading("preparation.quietOpen")} · ${book.title}`}
+          className="group/preview absolute inset-0 flex cursor-pointer items-end justify-center rounded-control focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary md:justify-end md:pe-2"
+          onClick={(event) => openQuietBook(book, event.currentTarget)}
+        >
+          <span className="mb-1.5 inline-flex max-w-[96%] items-center justify-center gap-1 rounded-full border border-white bg-primary px-2 py-1 text-xs font-extrabold leading-snug text-white shadow-sm group-hover/preview:bg-primary-hover sm:mb-2 sm:px-3 sm:py-1.5 sm:text-sm">
+            <BookOpen className="size-4 shrink-0" aria-hidden="true" />
+            {reading("preparation.quietShort")}
+          </span>
+        </button>
+      </div>
+    ) : (
+      jacket
+    );
 
   if (isMobile) {
     return (
       <article className="flex min-w-0 flex-col gap-3.5 rounded-card border border-border bg-white p-4 shadow-xs">
         <div className="flex items-start gap-3.5">
-          <BookCover
-            book={book}
-            className="shrink-0 rounded-card border border-border/60"
-            showTitle={false}
-            size="medium"
-          />
+          {cover}
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             {book.visibility_scope === "PARENT_PRIVATE" ? (
               <span className="inline-flex w-fit items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
@@ -159,11 +195,7 @@ export function BookCard({
 
   return (
     <article className="catalog-volume group flex h-full min-w-0 flex-row items-stretch gap-3 rounded-card border border-border bg-white p-2.5 sm:flex-col sm:items-start sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0">
-      <BookCover
-        book={book}
-        hero
-        className="catalog-jacket h-[104px] w-[76px] shrink-0 sm:h-[208px] sm:w-full"
-      />
+      {cover}
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:w-full sm:gap-3">
         {book.visibility_scope === "PARENT_PRIVATE" ? (
           <span className="inline-flex w-fit items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-800 sm:px-2.5 sm:text-xs">

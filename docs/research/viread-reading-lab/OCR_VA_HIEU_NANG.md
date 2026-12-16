@@ -8,6 +8,81 @@ Một chữ “nghỉ” thành “nghĩ” có thể khiến trẻ bị chấm 
 
 Đề xuất vận hành là cho trẻ mở trang đã được kiểm tra gần nhất ngay khi sách sẵn sàng. Việc nhận dạng sách mới diễn ra ở bước chuẩn bị nội dung. Khi máy đang bận, cho phép quay lại thư viện và tiếp tục đọc sách đã có. Không sửa câu đang đọc giữa chừng theo một kết quả mới đến. Phần này là quyết định thiết kế, cần kiểm tra riêng trong luồng xuất bản sách.
 
+## Mở chữ đã duyệt
+
+Khi trẻ chọn đọc thử, máy chủ kiểm tra quyền, lấy đúng phiên bản của trang và sắp các tiếng theo thứ tự đọc trong một truy vấn. Trước đây dịch vụ cần bốn lượt đọc. Trang chỉ lấy thông tin ngắt đoạn và thụt dòng từ hồ sơ OCR. Không cần tải lịch sử xét duyệt, tạo liên kết ảnh hoặc chuẩn bị âm thanh. Nếu một trang đã bị thay thế, máy chủ yêu cầu lấy lại danh sách trang. Không tự đổi sang trang khác.
+
+| Độ dài | PostgreSQL cục bộ, trước → sau | Giả lập thêm 40 ms mỗi truy vấn, trước → sau |
+| --- | ---: | ---: |
+| 8 tiếng | 16,6 → 9,8 ms | 198,0 → 55,3 ms |
+| 96 tiếng | 23,9 → 11,3 ms | 194,6 → 55,4 ms |
+| 384 tiếng | 31,4 → 16,3 ms | 201,3 → 61,9 ms |
+
+[Số đo từng lượt](text-preview-comparison.json) ghi trung vị 12 lượt sau một lượt làm nóng cho từng điều kiện. So với [bản 19b124e9](https://github.com/trancuong3/capstone1/tree/19b124e9), cả 6 cặp phản hồi JSON đều trùng mã băm sau khi bỏ giờ tạo. Hai lần chạy tách biệt trên cùng máy. Thời gian gồm xử lý của dịch vụ và tạo JSON, chưa gồm xác thực HTTP, tải qua mạng hoặc hiển thị. Độ trễ thêm là thời gian yêu cầu bộ lập lịch tạm dừng trước mỗi truy vấn. Với 12 lượt, phân vị 95 theo thứ hạng gần nhất chính là lượt lâu nhất.
+
+Sau khi thêm lối chạm bìa, phép đo lại trên yêu cầu đã biết phiên bản vẫn cho cùng sáu mã băm với một truy vấn mỗi lượt. Trung vị của trang 96 tiếng là 12,8 ms tại máy và 52,4 ms khi giả lập độ trễ. Xem trường `after_recheck` để đối chiếu độ dao động giữa các lượt.
+
+Để đo lại, dùng PostgreSQL 17 thử nghiệm trên máy, đặt `APP_ENVIRONMENT=test` và `PARENT_PRIVATE_BOOK_TEST_ADMIN_URL` trỏ vào cơ sở dữ liệu quản trị thử nghiệm tại `127.0.0.1`. Từ thư mục `backend`, chạy `python -m scripts.benchmark_text_preview`. [Chương trình đo](../../../backend/scripts/benchmark_text_preview.py) tạo và dọn một cơ sở dữ liệu riêng, chèn các tiếng theo thứ tự ngược và thêm lịch sử OCR giả lập. Khi đối chiếu bản cũ, dùng cùng chương trình trên cả hai bản. [Kiểm tra quyền](../../../backend/test_parent_private_book_access.py) bao gồm hai gia đình, khách chưa đăng nhập, quản trị viên, trang sai sách, phiên bản sai, sách thư viện và sách ngừng phát hành.
+
+Lối mở từ bìa dùng `GET /reading/books/{book_id}/quiet-start`. Phản hồi gồm chữ trang đầu và danh sách mã trang, số trang, mã phiên bản. [Cửa sổ PostgreSQL](https://www.postgresql.org/docs/17/functions-window.html) lấy đủ danh sách theo số trang dù chỉ trả về một trang chữ. Các lần lật tiếp theo vẫn đối chiếu đúng cặp mã trang và phiên bản. Với [các tiếng cần tô](../../../backend/app/repositories/reading_content_repository.py), thứ tự được đặt ngay trong [hàm tổng hợp](https://www.postgresql.org/docs/17/functions-aggregate.html) để không phụ thuộc thứ tự ghi dữ liệu. Bảng trên đo yêu cầu lấy một trang đã biết mã, không đo cả hành trình từ bìa.
+
+**Sách dài thì sao?** Để đo riêng lối từ bìa, lệnh `python -m scripts.benchmark_text_preview --cover` tạo sách thử có 96 tiếng mỗi trang. Mỗi trang có phiên bản, khung từ và hồ sơ duyệt giả lập riêng. Chạy trên PostgreSQL 17 cục bộ cùng lúc với kiểm tra giao diện và phát lại âm thanh. Mỗi cỡ sách có một lượt làm nóng và 12 lượt đo dịch vụ đến khi tạo xong JSON, bỏ trường giờ tạo. Không cộng trễ giả lập.
+
+| Độ dài sách | Truy vấn | Trang có chữ trả về | Dung lượng JSON | Trung vị |
+| --- | ---: | ---: | ---: | ---: |
+| 1 trang | 1 | 1 | 14.498 byte | 14,6 ms |
+| 24 trang | 1 | 1 | 17.664 byte | 19,6 ms |
+| 120 trang | 1 | 1 | 30.933 byte | 31,6 ms |
+
+Sách dài vẫn mất thêm thời gian kiểm tra trạng thái từng trang và truyền danh sách phiên bản. [Dữ liệu từng lượt](text-preview-comparison.json) nằm trong mục `cover`. Phép đo này chưa tính thời gian chờ trình duyệt. Xem thêm [so sánh từ lúc chạm đến khi hiện chữ](HANH_VI_VA_SU_PHAM.md#2-những-chỗ-nên-sửa-trong-hành-trình-thực-tế).
+
+## Rút ngắn bước đối chiếu OCR
+
+Trên máy Windows dùng Intel Core i7-10750H và RAM 16 GB, ViRead cho Tesseract đọc ảnh trong lúc VietOCR đọc các dòng theo lô. Bước ghép các cách đọc và cập nhật khung từ vẫn chạy theo thứ tự cũ. [Kết quả hai lượt](ocr-overlap-comparison.json) gồm 63 ảnh tổng hợp, mỗi ảnh chạy cả hai cách rồi đảo thứ tự ở lượt thứ hai. Lấy trung bình hai lần của từng cách trên mỗi ảnh trước khi tổng hợp. Loại riêng hai lượt khởi động 35,48 và 35,56 giây.
+
+| Chỉ số sau khi nạp mô hình | Tuần tự | Song song có giới hạn |
+| --- | ---: | ---: |
+| Trung vị thời gian mỗi trang | 4.560 ms | 4.085 ms |
+| Phân vị 95 theo thứ hạng gần nhất | 5.900 ms | 5.546 ms |
+| Tổng thời gian 63 trang, bình quân hai lượt | 286,14 giây | 263,74 giây |
+| Lỗi ký tự trên 5.752 ký tự | 93 | 93 |
+
+Tổng thời gian giảm **7,83%**. Có 61/63 trang nhanh hơn sau khi lấy trung bình. Trung vị phần thời gian tiết kiệm của từng trang là 333 ms. Trong cả 126 cặp, mã băm của chữ, danh sách từ kèm khung và bằng chứng theo dòng trùng nhau giữa hai cách chạy. Phép so sánh này kiểm tra riêng thay đổi về lịch xử lý, trước khi thêm gợi ý kiểm tra dấu ngoặc kép. Không bỏ qua bộ nhận dạng nào. Số liệu chưa bao gồm thời gian tải ảnh, chờ hàng hoặc duyệt sách. Trẻ mở sách đã duyệt sẽ không phải chạy lại ba bộ nhận dạng.
+
+[Mã xử lý](../../../backend/app/services/ocr_engine.py) chỉ bật mặc định trên Windows có từ bốn CPU logic. Mỗi tiến trình chỉ đọc trước một ảnh, với mảng ảnh tối đa 12.000.000 byte. Khi đang bận, ảnh quá lớn, không chạy theo lô hoặc thiếu ngân sách thời gian, hệ thống giữ đường xử lý tuần tự và giới hạn thời gian có sẵn. Có thể tắt bằng `VIREAD_OCR_OVERLAP_TESSERACT=0`. Chỉ bật thử bằng `1` trên máy chủ khác sau khi kiểm tra CPU và bộ nhớ. Chưa đo mức tăng tốc trên máy chủ Linux.
+
+Để lặp lại phép đo, chạy [chương trình so sánh](../../../backend/scripts/benchmark_ocr_overlap.py) trong `backend` với thư viện và mô hình có sẵn như phần cuối tài liệu. Cấu hình dưới đây tương ứng với máy xử lý OCR đã thử. Tệp kết quả chỉ có thời gian, số lỗi, mã băm ảnh dựng và các cờ đối chiếu.
+
+```powershell
+Remove-Item -LiteralPath Env:OMP_THREAD_LIMIT -ErrorAction SilentlyContinue
+$env:VIREAD_OCR_CPU_THREADS = "2"
+$env:OMP_NUM_THREADS = "1"
+$env:OPENBLAS_NUM_THREADS = "1"
+$env:MKL_NUM_THREADS = "2"
+$env:FLAGS_omp_num_threads = "2"
+$env:NUMEXPR_NUM_THREADS = "2"
+$env:VECLIB_MAXIMUM_THREADS = "2"
+$env:BLIS_NUM_THREADS = "2"
+python -B scripts/benchmark_ocr_overlap.py --output ../.cache/pairs.json
+python -B scripts/benchmark_ocr_overlap.py --reverse --output ../.cache/reverse.json
+python -B scripts/benchmark_ocr_overlap.py --combine ../.cache/pairs.json ../.cache/reverse.json --output ../.cache/comparison.json
+```
+
+## Khi máy đọc ngoặc kép thành số
+
+[Xem hai vùng ảnh cạnh kết quả OCR](trinh-bay/Co-that-la-37.html). Bản minh họa dùng được ngoại tuyến và có nút ẩn khung để khán giả tự tìm số.
+
+Trong hai ảnh lời thoại của bộ 63 trang, máy tách dấu đóng ngoặc kép ra thành một dòng mang số **37**. Một bộ đọc ra 77, bộ khác đọc ra 37, còn Tesseract đo được dấu đóng nằm trong vùng chữ ở dòng bên cạnh. Nếu xóa mọi số 37, ViRead sẽ làm sai cả câu “Có 37 hạt đậu.”.
+
+[Quy tắc mới](../../../backend/app/services/ocr_punctuation.py) chỉ thêm gợi ý đối chiếu cho người duyệt khi một cụm số đứng riêng, chưa được xác nhận, trùng vị trí với góc có dấu ngoặc kép của từ đã đo ở dòng sát bên. Số được một bộ độc lập xác nhận thì không nhận gợi ý này. ViRead giữ nguyên chữ, vị trí, kết quả từng bộ và trạng thái duyệt. Khi có bản đã được người duyệt xác minh, bản ấy vẫn là căn cứ để mở đọc.
+
+| Bộ đối chứng | Số gốc còn theo đúng thứ tự | Cụm số thêm | Cảnh báo | Trang có dãy số khớp hoàn toàn |
+| --- | ---: | ---: | ---: | ---: |
+| 12 trang dùng để phân tích và chỉnh điều kiện | 18/18 | 5 | 5 | 9/12 |
+| 18 trang câu và cỡ chữ mới | 39/39 | 4 | 3 | 14/18 |
+
+[Báo cáo theo từng bố cục](ocr-number-controls.json) có cả số trang, chữ số đứng trước hoặc sau lời thoại, câu có giờ, số đếm và câu không có ngoặc kép. Trên 30 trang, không có tâm khung cảnh báo nào nằm trong khung từ chứa số gốc. Một trường hợp ở nhóm số đứng ngay sau lời thoại (`new_end`) còn lọt. Cách kiểm tra bằng tâm khung chưa thay thế việc người duyệt đối chiếu từng ảnh. Chưa có bằng chứng giảm lỗi chữ đầu ra hoặc giảm thời gian duyệt sách thật. Dùng `python -B scripts/ocr_reading_benchmark.py --engine hybrid --number-controls` với cấu hình luồng ở trên để đo lại. [Kiểm thử điều kiện](../../../backend/test_ocr_quote_fragments.py) kiểm tra thêm số trang, khung lệch, phần chữ đã được xác minh và phiếu xác nhận từ bộ đọc độc lập.
+
 ## Đã thay đổi những gì
 
 - **Giữ dấu thanh mảnh.** Nhánh dự phòng đo độ dày tương đối của nét. Với chữ đậm, giữ ảnh đen trắng. Với chữ mảnh, chỉ tăng độ rõ nhẹ trên ảnh xám rồi để Tesseract tách nền. Chỉ lọc trung vị nếu ảnh có nhiều chấm nhiễu biệt lập và nét đủ dày. Mỗi trang vẫn gọi Tesseract một lần. Ảnh dùng để ước lượng ánh sáng có thể được thu nhỏ, còn khung chữ dùng kích thước gốc. [Tài liệu xử lý ảnh của Tesseract](https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html) giải thích các trường hợp tách nền, nhiễu và độ dày nét ảnh hưởng đến nhận dạng. Các ngưỡng ở đây là lựa chọn thực nghiệm của ViRead.
@@ -139,7 +214,7 @@ Sau khi người dùng bật camera quét sách và khi tự quét còn bật, [
 
 ## Cách đo lại
 
-**Kiểm tra ngày 16/12/2026.** Lượt kiểm thử OCR thường chạy 467 ca, 452 đạt và 15 bỏ qua theo cấu hình. Chạy riêng 14 ca tích hợp bắt buộc với các bộ máy thật trên ảnh tổng hợp đều đạt, không bỏ qua ca nào. Ca ảnh sách chụp thật vẫn thiếu dữ liệu. Cả 115 ca liên quan tới khung chữ, ghép dữ liệu và kiểm duyệt đều đạt. Dịch vụ API nạp thành công. Đối chiếu thêm 440 cặp chuỗi ngẫu nhiên với mã gốc cho kết quả trùng cả vị trí, thao tác và độ tương đồng.
+**Kiểm tra ngày 17/12/2026.** Lượt kiểm thử OCR thường chạy 482 ca, 467 đạt và 15 bỏ qua theo cấu hình. Chạy riêng 14 ca tích hợp bắt buộc với các bộ máy thật trên ảnh tổng hợp đều đạt, không bỏ qua ca nào. Ca ảnh sách chụp thật vẫn thiếu dữ liệu. Cả 115 ca liên quan tới khung chữ, ghép dữ liệu và kiểm duyệt đều đạt. Dịch vụ API nạp thành công. Đối chiếu thêm 440 cặp chuỗi ngẫu nhiên với mã gốc cho kết quả trùng cả vị trí, thao tác và độ tương đồng.
 
 Dùng [chương trình đo](../../../backend/scripts/ocr_reading_benchmark.py) trong thư mục `backend` với các thư viện đã cài và mô hình lưu sẵn. Lệnh cho tám phông sử dụng các phông Windows. Công cụ không gửi ảnh hay văn bản ra ngoài. Phần `first_page_ms` tách trang đầu khỏi thống kê các trang sau. Khi so với mã gốc, giải nén bản gốc vào thư mục tạm, chép đúng hai tệp đo `ocr_reading_benchmark.py` và `ocr_color_benchmark.py` hiện tại vào thư mục `backend/scripts` của bản tạm. Giữ nguyên các tệp dịch vụ của từng phiên bản.
 

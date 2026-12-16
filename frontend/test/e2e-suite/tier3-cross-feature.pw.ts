@@ -43,7 +43,12 @@ test.describe("Tier 3: Cross-Feature Journeys & Responsive Separation", () => {
     await expect(page.getByText("Microphone đã sẵn sàng")).toBeVisible();
     await page.getByRole("button", { name: "Bắt đầu đọc" }).click();
     await expect(page).toHaveURL(new RegExp(`/reading/${ids.session1}`));
-    await page.getByRole("button", { name: "Bắt đầu đọc" }).click();
+    await expect(
+      page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Bắt đầu đọc", exact: true }),
+    ).toHaveCount(0);
 
     // 4. Finish reading -> answer comprehension -> view reports
     await page.getByRole("button", { name: "Kết thúc buổi đọc" }).click();

@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import statistics
 import sys
 import time
@@ -170,8 +171,36 @@ def alignments() -> dict:
     return results
 
 
+def number_controls():
+    """Digits near quotes, with a separate set of unseen sentences and sizes."""
+    import cv2
+    from ocr_color_benchmark import render_page
+
+    examples = {
+        "page_number": ["37", "Na chỉ lên trời.", "“Kìa, con chim nhỏ!”"],
+        "after_quote": ["Bé đọc “Nắng lên.”", "77", "Cả nhà cùng nghe."],
+        "inside_quote": ["“Có 37 hạt đậu.”", "“Có 73 viên sỏi.”", "Cô gật đầu."],
+        "same_line": ["“Mưa rồi!” 33", "32 “Nắng lên.”", "Bé đếm lại."],
+    }
+    unseen = {
+        "new_count": ["“Có 16 cánh hoa.”", "“Có 28 chiếc lá.”", "Mai đếm cùng chị."],
+        "new_time": ["Bà bảo: “Đã 7 giờ!”", "“Cháu chờ 5 phút nhé.”", "An nhìn đồng hồ."],
+        "new_labels": ["12", "“Mình cùng đi nhé!”", "45"],
+        "new_end": ["“Có bạn nào đến?” 66", "“Mẹ về rồi!” 22", "Bé ra cổng."],
+        "new_start": ["21 “Bình minh”", "103 “Đêm rằm”", "Bé chọn bài thơ."],
+        "new_plain": ["Hôm nay là ngày 15.", "8", "An tập đếm đến 60."],
+    }
+    for name, lines in {**examples, **unseen}.items():
+        for style in ("regular", "bold", "serif"):
+            size = {"regular": 30, "bold": 27, "serif": 38}[style] if name in unseen else 34
+            page, boxes = render_page(lines, style=style, font_size=size)
+            h, w = page.shape[:2]
+            yield {"condition": name, "expected_text": "\n".join(lines), "width": w, "height": h,
+                   "word_boxes_px": boxes, "_png": cv2.imencode(".png", page)[1].tobytes()}
+
+
 def benchmark(engine: str, extra: bool, noise: bool, redraw_child_font: bool = False,
-              simulate_phone: bool = False) -> dict:
+              simulate_phone: bool = False, numbers: bool = False) -> dict:
     import cv2
     import numpy as np
     from app.services import ocr_engine as ocr
@@ -189,6 +218,8 @@ def benchmark(engine: str, extra: bool, noise: bool, redraw_child_font: bool = F
     pages = list(extra_pages(noise=noise)) if extra else list(fixtures)
     if simulate_phone:
         pages = list(simulated_photos())
+    if numbers:
+        pages = list(number_controls())
     if redraw_child_font:
         # The three legacy PNGs contain missing-glyph rectangles. Keep them in
         # the historical benchmark and independently redraw only this group.
@@ -248,6 +279,34 @@ def benchmark(engine: str, extra: bool, noise: bool, redraw_child_font: bool = F
             stats = meta.get("tesseract_line_stats") or {}
             conflicts = int(stats.get("position_conflicts", 0))
             row.update(position_conflicts=conflicts, pages_with_conflict=int(conflicts > 0))
+            punctuation = meta.get("punctuation_stats") or {}
+            if "possible_quote_fragments" in punctuation:
+                flagged = int(punctuation["possible_quote_fragments"])
+                row.update(quote_fragment_warnings=flagged, pages_with_quote_warning=int(flagged > 0))
+        if numbers:
+            expected = re.findall(r"\d+", truth)
+            observed = re.findall(r"\d+", prediction)
+            # Count retained reference numbers in order, allowing extra detections.
+            remaining = iter(observed)
+            retained = sum(1 for token in expected if token in remaining)
+            row.update(reference_numbers=len(expected), predicted_numbers=len(observed),
+                       pages_retaining_numbers=int(retained == len(expected)),
+                       pages_with_exact_numbers=int(expected == observed))
+            if "quote_fragment_warnings" in row:
+                digit_boxes = [box["box"] for box in page["word_boxes_px"] if re.search(r"\d", box["text"])]
+                warned = [
+                    w for w in result["words"]
+                    if "ngoặc kép" in str((w.get("ocr_evidence") or {}).get("review_reason") or "")
+                ]
+                if len(warned) != row["quote_fragment_warnings"]:
+                    raise ValueError("Quote warning counter does not match the review hints.")
+                hits = 0
+                for word in warned:
+                    x, y, width, height = word["bbox"]
+                    cx, cy = (x + width / 2) * page["width"], (y + height / 2) * page["height"]
+                    hits += any(left <= cx <= right and top <= cy <= bottom
+                                for left, top, right, bottom in digit_boxes)
+                row.update(warnings_centered_on_reference_numbers=hits)
         if page["word_boxes_px"]:
             reference = []
             w, h = page["width"], page["height"]
@@ -269,7 +328,10 @@ def benchmark(engine: str, extra: bool, noise: bool, redraw_child_font: bool = F
         key: summary([r for r in rows if r["condition"] == key])
         for key in sorted({r["condition"] for r in rows})
     }}
-    if not extra and not redraw_child_font and not simulate_phone:
+    if numbers:
+        output["original_layouts"] = summary([r for r in rows if not r["condition"].startswith("new_")])
+        output["new_layouts"] = summary([r for r in rows if r["condition"].startswith("new_")])
+    if not extra and not redraw_child_font and not simulate_phone and not numbers:
         output["without_legacy_child_font"] = summary(
             [r for r in rows if r["condition"] != "childrens_font"]
         )
@@ -281,6 +343,8 @@ if __name__ == "__main__":
     parser.add_argument("--engine", choices=["alignment", "fallback", "hybrid"], required=True)
     sets = parser.add_mutually_exclusive_group()
     sets.add_argument("--extra-fonts", action="store_true")
+    sets.add_argument("--number-controls", action="store_true",
+                      help="Render 12 original and 18 additional pages with real digits in memory.")
     sets.add_argument("--redraw-child-font", action="store_true",
                       help="Re-render only the three legacy pages with missing Vietnamese glyphs, in memory.")
     sets.add_argument("--simulate-phone", action="store_true",
@@ -289,10 +353,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.noise and not args.extra_fonts:
         parser.error("--noise requires --extra-fonts")
-    if args.engine == "alignment" and (args.extra_fonts or args.redraw_child_font or args.simulate_phone):
+    if args.engine == "alignment" and (
+        args.extra_fonts or args.redraw_child_font or args.simulate_phone or args.number_controls
+    ):
         parser.error("Image options require the fallback or hybrid engine")
     configure()
     output = alignments() if args.engine == "alignment" else benchmark(
-        args.engine, args.extra_fonts, args.noise, args.redraw_child_font, args.simulate_phone
+        args.engine, args.extra_fonts, args.noise, args.redraw_child_font, args.simulate_phone,
+        args.number_controls,
     )
     print(json.dumps(output, indent=2))

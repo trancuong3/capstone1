@@ -15,7 +15,6 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only
 
 from app.models import (
     Book,
@@ -37,12 +36,14 @@ from app.policies.book_access import (
 )
 from app.repositories.book_repository import CatalogRepository
 from app.repositories.reading_comparison_repository import ReadingComparisonRepository
-from app.repositories.reading_content_repository import ReadingContentRepository
+from app.repositories.reading_content_repository import ReadingContentRepository, VerifiedTextPreview
 from app.schemas.reading import (
     OfflineReadingPackBookRead,
     OfflineReadingPackResponse,
     OfflineReadingSyncRequest,
     OfflineReadingSyncResponse,
+    QuietPageReferenceRead,
+    QuietReadingStartResponse,
     ReadingPageDTO,
     ReadingPageWordDTO,
     ReadingPageWordTimingDTO,
@@ -108,6 +109,95 @@ class OfflineReadingService:
                 detail="Parent access required",
             )
 
+    async def _checked_text_preview(
+        self, actor_id: UUID, book_id: UUID, *, requested: tuple[UUID, UUID] | None,
+    ) -> VerifiedTextPreview:
+        preview = await self.content_repo.verified_text_preview(
+            actor_id, book_id, requested=requested,
+        )
+        # All returned values are detached scalars. Release the connection even
+        # for denied, retired or superseded requests before serializing words.
+        await self._release_db()
+        if preview is None:
+            raise HTTPException(status_code=403, detail="Parent access required")
+        if preview.book_id != book_id:
+            raise HTTPException(status_code=404, detail="Resource not found")
+        if (
+            preview.page_id is None or preview.revision_id is None
+            or (requested is not None and (preview.page_id, preview.revision_id) != requested)
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "CONTENT_NOT_READY",
+                    "message": "Sách chưa có trang đã xác minh để tải gói đọc ngoại tuyến.",
+                },
+            )
+        return preview
+
+    @staticmethod
+    def _text_pack(preview: VerifiedTextPreview) -> OfflineReadingPackResponse:
+        words = [
+            ReadingPageWordDTO(
+                word_id=word_id, word_index=index, text=word_text,
+                # No image overlay is exposed. Missing boxes cannot erase text.
+                bbox=ReadingContentService._valid_bbox(box) or (0.0, 0.0, 0.0, 0.0),
+                line_index=max(0, int(line or 0)),
+            )
+            for word_id, index, word_text, box, line in (preview.words or [])
+            if str(word_text or "").strip()
+        ]
+        text = (preview.text or "").strip()
+        if not text or not words:
+            raise HTTPException(status_code=409, detail="Verified page text unavailable.")
+        meta = {
+            "paragraph_start_line_indices": preview.paragraphs,
+            "indented_line_indices": preview.indents,
+        }
+        page = ReadingPageDTO(
+            page_id=preview.page_id, page_revision_id=preview.revision_id,
+            page_number=preview.page_number,
+            width=max(1, int(preview.width or 1000)),
+            height=max(1, int(preview.height or 1400)),
+            text=text, words=words,
+            paragraph_start_line_indices=_line_indices(meta, "paragraph_start_line_indices"),
+            indented_line_indices=_line_indices(meta, "indented_line_indices"),
+        )
+        grade = max(1, min(5, int(preview.min_grade or 1)))
+        return OfflineReadingPackResponse(
+            pack_version=1, generated_at=datetime.now(timezone.utc),
+            book=OfflineReadingPackBookRead(
+                book_id=preview.book_id, title=str(preview.title or preview.name or "Sách ViRead").strip(),
+                author=preview.author, min_grade=grade,
+                max_grade=max(grade, min(5, int(preview.max_grade or grade))),
+                visibility_scope=preview.scope, page_count=1,
+            ),
+            pages=[page],
+        )
+
+    async def open_quiet_book(self, actor_id: UUID, book_id: UUID) -> QuietReadingStartResponse:
+        preview = await self._checked_text_preview(actor_id, book_id, requested=None)
+        refs: list[QuietPageReferenceRead] = []
+        seen: set[str] = set()
+        for page_id, number, revision_id in preview.page_refs or []:
+            if (
+                not page_id or not revision_id or page_id in seen
+                or type(number) is not int or number < 1
+                or (refs and number != refs[-1].page_number + 1)
+            ):
+                raise HTTPException(status_code=409, detail="Verified page range unavailable.")
+            seen.add(page_id)
+            refs.append(QuietPageReferenceRead(
+                page_id=page_id, page_number=number, current_verified_revision_id=revision_id,
+            ))
+        if (
+            not refs or refs[0].page_id != preview.page_id
+            or refs[0].page_number != preview.page_number
+            or refs[0].current_verified_revision_id != preview.revision_id
+        ):
+            raise HTTPException(status_code=409, detail="Verified page range unavailable.")
+        return QuietReadingStartResponse(pack=self._text_pack(preview), page_refs=refs)
+
     async def build_offline_pack(
         self,
         actor_id: UUID,
@@ -121,6 +211,11 @@ class OfflineReadingService:
         # Never silently widen a stale or incomplete page request to the whole book.
         if text_only != (page_id is not None) or text_only != (page_revision_id is not None):
             raise HTTPException(status_code=422, detail="A text preview requires a page and its revision.")
+        if text_only and page_id is not None and page_revision_id is not None:
+            preview = await self._checked_text_preview(
+                actor_id, book_id, requested=(page_id, page_revision_id),
+            )
+            return self._text_pack(preview)
         await self._require_parent_role(actor_id)
 
         book_row = await self.db.scalar(
@@ -158,19 +253,7 @@ class OfflineReadingService:
             )
             .order_by(BookPage.PageNumber)
         )
-        if text_only:
-            page_query = page_query.where(
-                BookPage.Id == page_id,
-                PageRevision.Id == page_revision_id,
-                PageRevision.PageId == BookPage.Id,
-                PageRevision.VerificationStatus == "VERIFIED",
-            ).options(
-                load_only(BookPage.Id, BookPage.PageNumber, BookPage.Width, BookPage.Height),
-                load_only(PageRevision.Id, PageRevision.VerifiedText, PageRevision.ProcessingMeta),
-            )
-        pages_res = await self.db.execute(
-            page_query.limit(1 if text_only else MAX_OFFLINE_PACK_PAGES)
-        )
+        pages_res = await self.db.execute(page_query.limit(MAX_OFFLINE_PACK_PAGES))
         page_pairs = pages_res.all()
         if not page_pairs:
             raise HTTPException(
@@ -192,9 +275,6 @@ class OfflineReadingService:
         words_by_rev: dict[UUID, list[ReadingPageWordDTO]] = defaultdict(list)
         for row in words_res.scalars().all():
             box = ReadingContentService._valid_bbox(row.BoundingBox)
-            if text_only and box is None:
-                # No image overlay is exposed. Preserve verified text even without geometry.
-                box = (0.0, 0.0, 0.0, 0.0)
             if box is None or not str(row.Text or "").strip():
                 continue
             words_by_rev[row.PageRevisionId].append(
@@ -222,29 +302,6 @@ class OfflineReadingService:
                 ),
                 pages=pages,
             )
-
-        if text_only:
-            # Only the selected page passes the same visibility and revision filters above.
-            # Do not resolve signed images, build duet turns or prepare audio for a preview.
-            page, revision = page_pairs[0]
-            text = (revision.VerifiedText or "").strip()
-            words = words_by_rev.get(revision.Id, [])
-            if not text or not words:
-                raise HTTPException(status_code=409, detail="Verified page text unavailable.")
-            meta = revision.ProcessingMeta if isinstance(revision.ProcessingMeta, dict) else {}
-            preview = ReadingPageDTO(
-                page_id=page.Id,
-                page_revision_id=revision.Id,
-                page_number=page.PageNumber,
-                width=max(1, int(page.Width or 1000)),
-                height=max(1, int(page.Height or 1400)),
-                text=text,
-                words=words,
-                paragraph_start_line_indices=_line_indices(meta, "paragraph_start_line_indices"),
-                indented_line_indices=_line_indices(meta, "indented_line_indices"),
-            )
-            await self._release_db()
-            return pack_response([preview])
 
         illustrations_by_page: dict[UUID, tuple[UUID, str | None]] = {}
         try:

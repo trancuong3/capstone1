@@ -1378,8 +1378,25 @@ from app.schemas.reading import (
     OfflineReadingPackResponse,
     OfflineReadingSyncRequest,
     OfflineReadingSyncResponse,
+    QuietReadingStartResponse,
 )
 from app.services.offline_reading_service import OfflineReadingService
+
+
+@router.get("/books/{book_id}/quiet-start", response_model=QuietReadingStartResponse)
+async def open_quiet_book(
+    book_id: UUID,
+    response: Response,
+    actor_id: UUID = Depends(get_current_parent_id),
+    _rate_limited: None = Depends(
+        rate_limit("reading_offline_pack", default_max=20, default_window=60.0)
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Open a book cover without a scored session, microphone or media URLs."""
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Vary"] = "Authorization"
+    return await OfflineReadingService(db).open_quiet_book(actor_id, book_id)
 
 
 @router.get("/books/{book_id}/offline-pack", response_model=OfflineReadingPackResponse)

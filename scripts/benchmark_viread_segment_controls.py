@@ -198,10 +198,12 @@ def run():
     manifest = json.loads((regional.STORE / "audio-integrity.json").read_text("ascii"))
     if manifest != [sha(regional.clip(item)) for item in items]:
         raise ValueError("Missing or changed private inputs")
-    cache = regional.STORE / "segment-control-counts-v1.jsonl"
     # This digest and the ordinal stay in the private cache, never in a report.
     identity = sha256(json.dumps([plan, manifest, [i.reference for i in items]],
                                 sort_keys=True).encode()).hexdigest()
+    # Keep each verified controller's results separate so a recheck never
+    # overwrites or silently reuses the previous version's local counts.
+    cache = regional.STORE / f"segment-control-counts-{identity[:16]}.jsonl"
     rows = {}
     if cache.exists():
         for ordinal, line in enumerate(cache.read_text("ascii").splitlines()):

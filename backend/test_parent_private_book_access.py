@@ -21,6 +21,8 @@ from parent_private_book_pg_fixture import (
     DisposablePrivateBookDatabase,
     LEGACY_CATALOG_BOOK_ADMIN_CREATED,
     LEGACY_CATALOG_BOOK_NULL_CREATED,
+    LEGACY_CATALOG_PAGE_ID,
+    LEGACY_CATALOG_REV_ID,
     PARENT_A,
     PARENT_B,
     make_synthetic_png,
@@ -143,6 +145,116 @@ class ParentPrivateBookAccessAndIsolationTests(unittest.IsolatedAsyncioTestCase)
                 "page_id": added["page_id"],
                 "revision_id": added["revision_id"],
             }
+
+    async def test_verified_text_respects_both_families_current_revision_and_retirement(self):
+        ready = await self._create_ready_private_book_for_a()
+        url = f"/reading/books/{ready['book_id']}/offline-pack"
+        cover_url = f"/reading/books/{ready['book_id']}/quiet-start"
+        query = {
+            "text_only": "true", "page_id": ready["page_id"],
+            "page_revision_id": ready["revision_id"],
+        }
+        async with self.fixture.client(self.app, "token-parent-a") as owner:
+            private = await owner.get(url, params=query)
+            self.assertEqual(private.status_code, 200, private.text)
+            self.assertIn("no-store", private.headers["cache-control"])
+            self.assertEqual(private.json()["book"]["visibility_scope"], "PARENT_PRIVATE")
+            page, = private.json()["pages"]
+            self.assertTrue(page["words"])
+            self.assertEqual(page["page_revision_id"], ready["revision_id"])
+            self.assertFalse(page["image_overlay_safe"])
+            self.assertIsNone(page["image_url"])
+            self.assertIsNone(page["tts_audio_url"])
+            cover = await owner.get(cover_url)
+            self.assertEqual(cover.status_code, 200, cover.text)
+            self.assertEqual(cover.json()["pack"]["pages"], [page])
+            self.assertEqual(cover.json()["page_refs"], [{
+                "page_id": ready["page_id"], "page_number": page["page_number"],
+                "current_verified_revision_id": ready["revision_id"],
+            }])
+            for key, foreign in (("page_id", LEGACY_CATALOG_PAGE_ID),
+                                 ("page_revision_id", LEGACY_CATALOG_REV_ID)):
+                wrong = await owner.get(url, params={**query, key: str(foreign)})
+                self.assertEqual(wrong.status_code, 409, wrong.text)
+                self.assertEqual(wrong.json()["detail"]["code"], "CONTENT_NOT_READY")
+            catalog = await owner.get(
+                f"/reading/books/{LEGACY_CATALOG_BOOK_ADMIN_CREATED}/offline-pack",
+                params={"text_only": "true", "page_id": str(LEGACY_CATALOG_PAGE_ID),
+                        "page_revision_id": str(LEGACY_CATALOG_REV_ID)},
+            )
+            self.assertEqual(catalog.status_code, 200, catalog.text)
+            self.assertEqual(catalog.json()["book"]["visibility_scope"], "CATALOG")
+            catalog_page, = catalog.json()["pages"]
+            self.assertEqual([word["text"] for word in catalog_page["words"]], ["Chú", "mèo"])
+            catalog_open = await owner.get(
+                f"/reading/books/{LEGACY_CATALOG_BOOK_ADMIN_CREATED}/quiet-start"
+            )
+            self.assertEqual(catalog_open.status_code, 200, catalog_open.text)
+            self.assertEqual(catalog_open.json()["pack"]["pages"], [catalog_page])
+
+        for token, status in ((None, 401), ("token-parent-b", 404), ("token-admin-1", 403)):
+            async with self.fixture.client(self.app, token) as other:
+                denied = await other.get(url, params=query)
+                self.assertEqual(denied.status_code, status, denied.text)
+                self.assertNotIn(page["text"], denied.text)
+                self.assertNotIn(ready["revision_id"], denied.text)
+                closed = await other.get(cover_url)
+                self.assertEqual(closed.status_code, status, closed.text)
+                self.assertNotIn(ready["revision_id"], closed.text)
+                self.assertNotIn(page["text"], closed.text)
+
+        async with self.fixture.sessions() as db:
+            await db.execute(text("UPDATE books SET lifecyclestatus='RETIRED' WHERE id=:id"),
+                             {"id": UUID(ready["book_id"])})
+            await db.commit()
+        async with self.fixture.client(self.app, "token-parent-a") as owner:
+            retired = await owner.get(url, params=query)
+            self.assertEqual(retired.status_code, 404, retired.text)
+            self.assertEqual((await owner.get(cover_url)).status_code, 404)
+
+    async def test_cover_keeps_only_first_text_and_refuses_gaps_or_held_pages(self):
+        ready = await self._create_ready_private_book_for_a()
+        cover_url = f"/reading/books/{ready['book_id']}/quiet-start"
+        page_id, revision_id = uuid4(), uuid4()
+        ids = {"book": UUID(ready["book_id"]), "page": page_id, "rev": revision_id}
+        async with self.fixture.sessions() as db:
+            await db.execute(text("""
+                INSERT INTO bookpages (id,bookid,pagenumber,imagepath,width,height)
+                VALUES (:page,:book,2,'second-private-page.png',800,1000)
+            """), ids)
+            await db.execute(text("""
+                INSERT INTO pagerevisions
+                    (id,pageid,revisionno,verificationstatus,verifiedtext,contenthash)
+                VALUES (:rev,:page,'1','VERIFIED','Chữ riêng ở trang sau.','second-test-hash')
+            """), ids)
+            await db.execute(text("""
+                UPDATE bookpages SET currentverifiedrevisionid=:rev WHERE id=:page
+            """), ids)
+            await db.commit()
+        async with self.fixture.client(self.app, "token-parent-a") as owner:
+            response = await owner.get(cover_url)
+            self.assertEqual(response.status_code, 200, response.text)
+            body = response.json()
+            self.assertEqual([r["page_number"] for r in body["page_refs"]], [1, 2])
+            self.assertEqual(body["page_refs"][1], {
+                "page_id": str(page_id), "page_number": 2,
+                "current_verified_revision_id": str(revision_id),
+            })
+            self.assertEqual(len(body["pack"]["pages"]), 1)
+            self.assertEqual(body["pack"]["pages"][0]["page_id"], ready["page_id"])
+            self.assertNotIn("Chữ riêng ở trang sau", response.text)
+            self.assertNotIn("second-private-page.png", response.text)
+            for sql in (
+                "UPDATE bookpages SET pagenumber=3 WHERE id=:page",
+                "UPDATE bookpages SET pagenumber=2, currentverifiedrevisionid=NULL WHERE id=:page",
+            ):
+                async with self.fixture.sessions() as db:
+                    await db.execute(text(sql), ids)
+                    await db.commit()
+                blocked = await owner.get(cover_url)
+                self.assertEqual(blocked.status_code, 409, blocked.text)
+                self.assertNotIn(ready["revision_id"], blocked.text)
+                self.assertNotIn(str(revision_id), blocked.text)
 
     async def test_migration_preserves_legacy_catalog_and_enforces_db_invariants(self) -> None:
         conn = psycopg2.connect(self.fixture.sync_url)

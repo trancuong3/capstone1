@@ -85,7 +85,12 @@ test.describe("Tier 4: Real-World End-to-End Scenarios & Visual Screenshot Audit
       .click();
     await page.getByRole("button", { name: "Bắt đầu đọc" }).click();
     await expect(page).toHaveURL(new RegExp(`/reading/${ids.session1}`));
-    await page.getByRole("button", { name: "Bắt đầu đọc" }).click();
+    await expect(
+      page.getByRole("button", { name: "Nghe đọc mẫu cả trang" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Bắt đầu đọc", exact: true }),
+    ).toHaveCount(0);
 
     // Tap word to listen sample, finish, answer comprehension
     await page.locator("[data-word-id]").first().click();

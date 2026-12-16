@@ -35,7 +35,7 @@
       "sherpa-stt-worker.js": "8bc6ba9a10d83e7978379b4be2c53b15fec2aba2c8ff757d4bd0da96e3fa5048",
       "replay-reading-previews.mjs": "866d37e3a5e0bbeaff87e978006a2f476c15ace114319ac58f546cc622dedbb3",
       "reading-boundary-trials.mjs": "194edbed9f5e6d892dbfd48d8960e180db07ab662f3b7415272d15ede5c1fe54",
-      "local-segment-speech-recognition.ts": "ff32f6d729256140c7676420faf3b0b9018668c244793e2e40dbf5fb49da1cc7",
+      "local-segment-speech-recognition.ts": "290da0f9ea03871f1cfa15dbda6ee754c5a76705cc36bcaf641d1d566cca1566",
       "replay_boundaries.py": "dd4065faedc8bc3af1995a30db392a8eda67eab065002665cee8592828b290fb"
     }
   },
