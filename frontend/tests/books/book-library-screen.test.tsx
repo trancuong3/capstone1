@@ -284,8 +284,13 @@ describe("BookLibraryScreen with real API adapters", () => {
         screen.getByRole("dialog", { name: books[7].title }),
       ).toBeInTheDocument();
       expect(renderCover).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole("button", { name: "Đóng sách" }));
+      const close = screen.getByRole("button", { name: "Đóng sách" });
+      close.focus();
+      fireEvent.click(close);
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      // A backgrounded tab may not have a next animation frame. Focus must
+      // already be back once React has removed the dialog.
+      expect(buttons[7]).toHaveFocus();
       expect(renderCover).not.toHaveBeenCalled();
       fireEvent.click(buttons[1]);
       expect(

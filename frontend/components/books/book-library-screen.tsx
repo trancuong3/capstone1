@@ -14,6 +14,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -71,13 +72,20 @@ function QuietBookShelf({
     ownerId: string;
     trigger: HTMLButtonElement;
   } | null>(null);
-  const closeQuiet = useCallback(() => {
-    setQuiet(null);
-    const cover = quiet?.trigger;
-    requestAnimationFrame(() => {
-      if (cover?.isConnected) cover.focus({ preventScroll: true });
-      else searchField.current?.focus();
-    });
+  const returnTarget = useRef<HTMLButtonElement | null>(null);
+  const closeQuiet = useCallback(() => setQuiet(null), []);
+  // An animation frame can run before React removes the modal, while the
+  // shelf is still inert. Restore focus after removal, in this reader's shelf.
+  useLayoutEffect(() => {
+    if (quiet) {
+      returnTarget.current = quiet.trigger;
+      return;
+    }
+    const cover = returnTarget.current;
+    if (!cover) return;
+    returnTarget.current = null;
+    if (cover.isConnected) cover.focus({ preventScroll: true });
+    else searchField.current?.focus();
   }, [quiet, searchField]);
   const open = useCallback(
     (book: BookListItemDTO, trigger: HTMLButtonElement) => {
