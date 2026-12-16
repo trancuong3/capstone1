@@ -82,6 +82,7 @@ async function installAutopilotSession(
     pageWriteDelayMs?: number;
     omitRecognitionEndOnStop?: boolean;
     failAnswerCount?: number;
+    holdSuccessfulAnswer?: Promise<void>;
     sttResults?: Array<{ status: number; text?: string }>;
   } = {},
 ): Promise<AutopilotHarness> {
@@ -520,6 +521,7 @@ async function installAutopilotSession(
       const isCorrect = answer === q.correct;
       quizSubmissions.push({ questionId: q.id, answer });
       quizIndex += 1;
+      await options.holdSuccessfulAnswer;
       return json(route, {
         answer_id: "82000000-0000-4000-8000-000000000001",
         question_id: q.id,
@@ -2190,9 +2192,14 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
   test("AUTO-QUIZ-03: single attempt + 'bỏ qua câu này' + API 500 recovery without duplicate submits", async ({
     page,
   }) => {
+    let sendGrade!: () => void;
+    const holdSuccessfulAnswer = new Promise<void>((resolve) => {
+      sendGrade = resolve;
+    });
     const harness = await installAutopilotSession(page, {
       initialState: "question",
       failAnswerCount: 1,
+      holdSuccessfulAnswer,
     });
 
     await expect(page.getByText("Bạn nào thích ăn cá?")).toBeVisible({
@@ -2209,8 +2216,16 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
       .toBeGreaterThanOrEqual(1);
 
     // First tap returns HTTP 500 -> recovers cleanly so next tap submits once
-    await page.getByRole("button", { name: /Con vịt/ }).click();
-    await page.waitForTimeout(200);
+    const answer = page.getByRole("button", { name: /Con vịt/ });
+    const failed = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname.endsWith("/answer") &&
+        response.status() === 500,
+    );
+    await answer.click();
+    await failed;
+    await expect(answer).toBeEnabled();
     expect(harness.quizSubmissions).toHaveLength(0);
 
     const q2CountBefore = await page.evaluate(() =>
@@ -2218,11 +2233,20 @@ test.describe("ViRead automatic reading flow (E2E)", () => {
         window as unknown as { __autopilotSpeech: { count: () => number } }
       ).__autopilotSpeech.count(),
     );
-    await page.getByRole("button", { name: /Con vịt/ }).click();
-    await expect(page.getByRole("button", { name: /Con vịt/ })).toHaveAttribute(
-      "data-choice-state",
-      "checking",
-    );
+    // The UI now reveals a grade immediately. Observe the pending state while
+    // the successful response is actually in flight, even on fast CI runners.
+    try {
+      await answer.click();
+      await expect.poll(() => harness.quizSubmissions.length).toBe(1);
+      await expect(answer).toHaveAttribute("data-choice-state", "checking");
+      await expect(answer).toBeDisabled();
+      await expect(
+        page.getByRole("button", { name: /Con mèo/ }),
+      ).toBeDisabled();
+    } finally {
+      sendGrade();
+    }
+    await expect(answer).toHaveAttribute("data-choice-state", "wrong");
     await expect(page.getByRole("button", { name: /Con mèo/ })).toHaveAttribute(
       "data-choice-state",
       "correct",

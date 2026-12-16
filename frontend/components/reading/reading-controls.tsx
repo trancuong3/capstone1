@@ -152,6 +152,7 @@ export function ReadingControls({
             <span className="relative flex size-6 shrink-0 items-center justify-center @4xl:size-7">
               <span
                 aria-hidden="true"
+                data-testid="reading-mic-indicator"
                 className="absolute inset-0 rounded-full bg-rose-300/60 motion-safe:animate-ping"
               />
               <span
