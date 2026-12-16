@@ -4,7 +4,8 @@ import logging
 import hashlib
 import json
 import math
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 import os
 from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
@@ -16,7 +17,7 @@ import threading
 import time
 import unicodedata
 from weakref import WeakKeyDictionary
-from typing import Any
+from typing import Any, NamedTuple
 import yaml
 from app.services.word_box_geometry import build_geometry_evidence
 
@@ -25,7 +26,7 @@ from app.services.ocr_adjudication import (
     adjudicate_word,
     replace_token_core,
 )
-from app.services.ocr_punctuation import canonical_punctuation, split_surface_token
+from app.services.ocr_punctuation import canonical_punctuation, flag_quote_fragments, split_surface_token
 from app.services.ocr_evidence import (
     HYBRID_OCR_EVIDENCE_CONTRACT,
     MAX_SELECTIVE_WORD_CROPS_PER_PAGE,
@@ -191,8 +192,6 @@ from unittest.mock import NonCallableMock
 try:
     from app.services.ocr_executor import get_ocr_executor
 except ModuleNotFoundError:
-    from concurrent.futures import ThreadPoolExecutor
-
     _fallback_executor_lock = threading.Lock()
     _fallback_ocr_executor: ThreadPoolExecutor | None = None
 
@@ -2305,9 +2304,63 @@ def _gap_run_boxes(
     return [(tokens[index], bounds[index]) for index in gaps]
 
 
+class _PageReading(NamedTuple):
+    data: dict[str, Any] | None
+    error: str | None
+    elapsed_ms: float
+
+
+def _read_tesseract_page(image: np.ndarray) -> _PageReading:
+    """Read pixels only. Pairing and all evidence mutations stay on the caller."""
+    started = time.perf_counter()
+    data = error = None
+    try:
+        if _configure_tesseract():
+            pt, output = _ensure_pytesseract()
+            if pt is not None:
+                gray = _normalize_text_background(
+                    cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+                )
+                data = pt.image_to_data(
+                    gray, lang=os.getenv("TESSERACT_LANG", "vie"),
+                    config="--oem 1 --psm 3", output_type=getattr(output, "DICT", "dict"),
+                    timeout=25,
+                )
+    except Exception as exc:
+        error = type(exc).__name__
+        logger.warning("Tesseract page reading failed: %s", error)
+    return _PageReading(data, error, (time.perf_counter() - started) * 1000)
+
+
+_page_read_slot = threading.BoundedSemaphore(1)
+
+
+@contextmanager
+def _page_cross_check(image: np.ndarray, *, enabled: bool):
+    """Never queue work on the single executor that may be running this scan."""
+    setting = os.getenv("VIREAD_OCR_OVERLAP_TESSERACT", "").strip().lower()
+    allow = setting in {"1", "true"} if setting else (
+        sys.platform == "win32" and (os.cpu_count() or 1) >= 4
+    )
+    # Limit simultaneous intermediate arrays and never start a second pre-read.
+    if not enabled or not allow or image.nbytes > 12_000_000 or not _page_read_slot.acquire(False):
+        yield None
+        return
+    try:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="viread-page-check") as pool:
+            try:
+                future = pool.submit(_read_tesseract_page, image)
+            except RuntimeError:
+                future = None  # A resource-constrained host can still read sequentially.
+            yield future
+    finally:
+        _page_read_slot.release()
+
+
 def _attach_tesseract_line_readings(
     image: np.ndarray,
     words: list[dict[str, object]],
+    reading: _PageReading | None = None,
 ) -> dict[str, object]:
     """Read the page once with Tesseract and pair its tokens with our words.
 
@@ -2317,8 +2370,8 @@ def _attach_tesseract_line_readings(
     When a gap leaves a conflicting position, keep the original estimate
     and do not count the disputed observation as a second engine's vote.
     """
-    import time
-
+    if reading is None:
+        reading = _read_tesseract_page(image)
     started = time.perf_counter()
 
     def finish(status: str, paired: int = 0, error: str | None = None) -> dict[str, object]:
@@ -2340,30 +2393,15 @@ def _attach_tesseract_line_readings(
             "status": status,
             "paired_words": paired,
             "error": error,
-            "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+            "elapsed_ms": round(reading.elapsed_ms + (time.perf_counter() - started) * 1000, 2),
         }
 
-    if not _configure_tesseract():
-        return finish("not_installed")
-    _pt, _output = _ensure_pytesseract()
-    if _pt is None:
+    if reading.error:
+        return finish("error", error=reading.error)
+    data = reading.data
+    if data is None:
         return finish("not_installed")
     height, width = image.shape[:2]
-    try:
-        gray = _normalize_text_background(
-            cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
-        )
-        dict_output = getattr(_output, "DICT", "dict")
-        data = _pt.image_to_data(
-            gray,
-            lang=os.getenv("TESSERACT_LANG", "vie"),
-            config="--oem 1 --psm 3",
-            output_type=dict_output,
-            timeout=25,
-        )
-    except Exception as exc:
-        logger.warning("Tesseract page reading failed: %s", type(exc).__name__)
-        return finish("error", error=type(exc).__name__)
 
     tesseract_lines: dict[tuple[int, int, int], dict[str, Any]] = {}
     for index, raw_text in enumerate(data.get("text", [])):
@@ -2539,8 +2577,6 @@ def _adjudicate_disputed_words(
     independent engines; every original engine output stays in the evidence.
     """
     import time
-    from concurrent.futures import ThreadPoolExecutor
-
     started = time.perf_counter()
     considered = 0
     resolved = 0
@@ -2844,6 +2880,7 @@ def _extract_text_and_boxes_dual_engine(
             "viet_exc": None,
         })
 
+    page_check = None
     if vietocr_engine is not None and prepared_items:
         use_batch = False
         predict_batch_fn = getattr(vietocr_engine, "predict_batch", None)
@@ -2866,7 +2903,14 @@ def _extract_text_and_boxes_dual_engine(
             )
             use_batch = not beamsearch_enabled
 
-        with (torch.inference_mode() if torch is not None else nullcontext()), _vietocr_inference_lock:
+        # Only the independent subprocess reads ahead. Do not run two model
+        # calls in parallel, change batch membership, or relax the page budget.
+        overlap = use_batch and (time.monotonic() - page_started) < min(soft_budget_s, hard_budget_s - 25)
+        with (
+            _page_cross_check(image, enabled=overlap) as page_check,
+            torch.inference_mode() if torch is not None else nullcontext(),
+            _vietocr_inference_lock,
+        ):
             if use_batch:
                 for chunk_start in range(0, len(prepared_items), 16):
                     if (time.monotonic() - page_started) >= hard_budget_s:
@@ -3184,7 +3228,11 @@ def _extract_text_and_boxes_dual_engine(
             "elapsed_ms": 0.0,
         }
     else:
-        tesseract_stats = _attach_tesseract_line_readings(image, words_output)
+        if page_check is None:
+            tesseract_stats = _attach_tesseract_line_readings(image, words_output)
+        else:
+            tesseract_stats = _attach_tesseract_line_readings(image, words_output, page_check.result())
+            tesseract_stats["overlapped_line_pass"] = True
 
     elapsed_before_crops = time.monotonic() - page_started
     if hard_budget_aborted or elapsed_before_crops >= soft_budget_s:
@@ -3243,6 +3291,7 @@ def _extract_text_and_boxes_dual_engine(
             and isinstance(evidence.get("crop_evidence"), dict)
         ):
             evidence["crop_evidence"]["bbox_source"] = bbox_source
+    punctuation_stats["possible_quote_fragments"] = flag_quote_fragments(words_output)
     # The page text is rebuilt from the final word surfaces, in order, with
     # every punctuation-only token kept where the recognizer read it.
     lines_output = [
