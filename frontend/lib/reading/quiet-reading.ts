@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import { apiQuery, requestApi } from "@/lib/api/api-client";
 import { getApiActorGeneration } from "@/lib/api/read-cache";
 import { isServiceError } from "@/lib/api/service-error";
@@ -108,6 +110,57 @@ function visiblePages(
   return pages;
 }
 
+const quietStartSchema = z.object({
+  pack: offlineReadingPackResponseSchema,
+  page_refs: z
+    .array(
+      z.object({
+        page_id: z.guid(),
+        page_number: z.number().int().positive(),
+        current_verified_revision_id: z.guid(),
+      }),
+    )
+    .min(1),
+});
+
+function ensureActiveReader(signal: AbortSignal, actorGeneration: number) {
+  signal.throwIfAborted();
+  if (getApiActorGeneration() !== actorGeneration)
+    throw new DOMException("Account changed", "AbortError");
+}
+
+/** Only an explicit cover tap can choose an initial page without a revision.
+ * All other navigation stays pinned to the exact revisions returned here. */
+export async function loadQuietBookStart(
+  context: Omit<QuietReadingSelection, "range">,
+  signal: AbortSignal,
+  tryConnection = false,
+) {
+  ensureActiveReader(signal, context.actorGeneration);
+  // The shelf has no pinned page revisions. A previously saved copy cannot
+  // establish whether the current book is still available to this reader.
+  if (!context.ownerId || (!tryConnection && navigator.onLine === false))
+    throw new Error("Cannot verify the current edition");
+  const { pack, page_refs: range } = await requestApi(
+    `/reading/books/${encodeURIComponent(context.book.id)}/quiet-start`,
+    quietStartSchema,
+    signal,
+    { method: "GET", bypassCache: true, timeoutMs: 12_000, maxRetries: 0 },
+  );
+  ensureActiveReader(signal, context.actorGeneration);
+  if (
+    pack.pages.length !== 1 ||
+    !range.length ||
+    new Set(range.map((ref) => ref.page_id)).size !== range.length ||
+    range.some((ref, index) => ref.page_number !== range[0].page_number + index)
+  )
+    throw new Error("Unexpected first page or broken page range");
+  return {
+    range,
+    initialPages: visiblePages(pack, { ...context, range }, range[0]),
+  };
+}
+
 export async function loadQuietReadingPages(
   selection: QuietReadingSelection,
   pageIndex: number,
@@ -116,12 +169,7 @@ export async function loadQuietReadingPages(
   const { book, range, ownerId, actorGeneration } = selection;
   const requested = range[pageIndex];
   if (!requested) throw new Error("Page outside the selected range");
-  function ensureActive() {
-    signal.throwIfAborted();
-    if (getApiActorGeneration() !== actorGeneration) {
-      throw new DOMException("Account changed", "AbortError");
-    }
-  }
+  const ensureActive = () => ensureActiveReader(signal, actorGeneration);
   async function fromDevice() {
     if (!ownerId) throw new Error("No authenticated offline owner");
     const stored = await getStoredOfflineReadingPack(ownerId, book.id);

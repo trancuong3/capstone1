@@ -295,7 +295,7 @@ async function seedBrowserSession(page: Page) {
 
 export async function installApiFixture(
   page: Page,
-  options: { signedIn?: boolean } = {},
+  options: { signedIn?: boolean; childAlias?: string } = {},
 ): Promise<BrowserApiState> {
   const state: BrowserApiState = {
     catalogStatus: 200,
@@ -327,6 +327,7 @@ export async function installApiFixture(
     created_at: string;
   } = {
     ...child,
+    alias: options.childAlias ?? child.alias,
     settings: { ...child.settings },
   };
   const headers = {

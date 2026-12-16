@@ -5,14 +5,14 @@ from typing import NamedTuple
 from uuid import UUID, uuid4
 
 from sqlalchemy import Text, and_, case, exists, func, literal, not_, or_, select
-from sqlalchemy.dialects.postgresql import array
+from sqlalchemy.dialects.postgresql import JSON, aggregate_order_by, array
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only, with_expression
+from sqlalchemy.orm import aliased, load_only, with_expression
 
 from app.database.role_cache import get_cached_profile_role
 from app.models import (
     Book, BookPage, ChildProfile, FluencyAssessment, PageRevision,
-    PageRevisionWord, ReadingEvent, ReadingSession, ReadingSessionPage,
+    PageRevisionWord, Profile, ReadingEvent, ReadingSession, ReadingSessionPage,
 )
 from app.repositories.book_repository import CatalogRepository
 from app.models.reading_comparison_report import ReadingComparisonReport
@@ -36,6 +36,28 @@ class ReportSession(NamedTuple):
     phonetic_profile: str | None
 
 
+class VerifiedTextPreview(NamedTuple):
+    """The two nullable joins distinguish an unreadable book from a stale page."""
+
+    book_id: UUID | None
+    title: str | None
+    name: str | None
+    author: str | None
+    min_grade: int | None
+    max_grade: int | None
+    scope: str | None
+    page_id: UUID | None
+    page_number: int | None
+    width: int | None
+    height: int | None
+    revision_id: UUID | None
+    text: str | None
+    paragraphs: object
+    indents: object
+    words: list[list[object]] | None
+    page_refs: list[list[object]] | None = None
+
+
 def _reader_revision_metadata():
     """Keep source, layout and narration data without transferring the OCR review trail."""
     meta = PageRevision.ProcessingMeta
@@ -56,6 +78,67 @@ class ReadingContentRepository:
 
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    async def verified_text_preview(
+        self, actor_id: UUID, book_id: UUID, *, requested: tuple[UUID, UUID] | None,
+    ) -> VerifiedTextPreview | None:
+        """Read access, verified layout and ordered words from one DB snapshot.
+
+        Keep the active-parent check separate from the profiles used inside
+        catalog policies. A blocked batch or old revision joins no revision,
+        so the word subquery cannot fall back to a client-supplied ID. Only
+        a deliberate cover open passes requested=None to build the page index.
+        """
+        actor = aliased(Profile, name="preview_parent")
+        word = PageRevisionWord
+        ordered_words = (
+            select(func.json_agg(aggregate_order_by(
+                func.json_build_array(
+                    word.Id, word.WordIndex, word.Text, word.BoundingBox, word.LineIndex,
+                ),
+                word.WordIndex, word.Id,
+            ), type_=JSON))
+            .where(word.PageRevisionId == PageRevision.Id)
+            .correlate(PageRevision)
+            .scalar_subquery()
+        )
+        meta = PageRevision.ProcessingMeta
+        page_match = [BookPage.BookId == Book.Id, BookPage.LifecycleStatus == "ACTIVE"]
+        if requested is not None:
+            page_id, revision_id = requested
+            page_match.extend((
+                BookPage.Id == page_id, BookPage.CurrentVerifiedRevisionId == revision_id,
+            ))
+        stmt = (
+            select(
+                Book.Id, Book.Title, Book.Name, Book.Author, Book.MinGrade, Book.MaxGrade,
+                Book.VisibilityScope, BookPage.Id, BookPage.PageNumber,
+                BookPage.Width, BookPage.Height, PageRevision.Id, PageRevision.VerifiedText,
+                meta["paragraph_start_line_indices"], meta["indented_line_indices"],
+                ordered_words,
+            )
+            .select_from(actor)
+            .outerjoin(Book, and_(Book.Id == book_id, CatalogRepository.readable_book(actor_id)))
+            .outerjoin(BookPage, and_(*page_match))
+            .outerjoin(PageRevision, and_(
+                PageRevision.Id == BookPage.CurrentVerifiedRevisionId,
+                PageRevision.PageId == BookPage.Id,
+                PageRevision.VerificationStatus == "VERIFIED",
+                or_(~is_private_book(), is_private_page_readable()),
+            ))
+            .where(actor.Id == actor_id, actor.Active == 1, actor.Role == "parent")
+        )
+        if requested is None:
+            # Keep unready ACTIVE pages as holes. The service refuses a broken
+            # range instead of silently jumping over a held or stale revision.
+            order = (BookPage.PageNumber, BookPage.Id)
+            refs = func.json_agg(
+                func.json_build_array(BookPage.Id, BookPage.PageNumber, PageRevision.Id),
+                type_=JSON,
+            ).over(order_by=order, rows=(None, None))
+            stmt = stmt.add_columns(refs).order_by(*order).limit(1)
+        row = (await self.db.execute(stmt)).one_or_none()
+        return VerifiedTextPreview(*row) if row is not None else None
 
     async def comparison_reports(self, session_id: UUID) -> list[ReadingComparisonReport]:
         result = await self.db.execute(

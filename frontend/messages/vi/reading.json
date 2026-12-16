@@ -126,6 +126,7 @@
     "quietOpen": "Đọc thử không cần micro",
     "quietPrivacy": "Không ghi âm, không chấm điểm. ViRead không lưu lượt đọc thử.",
     "quietLoading": "Đang mở trang sách…",
+    "quietOffline": "Mất kết nối rồi. Khi có mạng, ViRead sẽ thử mở sách cho con.",
     "quietUnavailable": "Chưa mở được trang này. Con thử lại hoặc quay về chọn trang nhé.",
     "quietListenPhrase": "Nghe cả cụm",
     "quietNoVoice": "Máy này chưa có giọng đọc tiếng Việt. Con vẫn xem được cách đánh vần.",

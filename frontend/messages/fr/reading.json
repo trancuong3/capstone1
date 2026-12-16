@@ -126,6 +126,7 @@
     "quietOpen": "Lire sans micro",
     "quietPrivacy": "Aucun enregistrement ni note. Cette lecture n’est pas sauvegardée quand tu quittes la page.",
     "quietLoading": "Ouverture de la page…",
+    "quietOffline": "Tu es hors ligne. ViRead essaiera d’ouvrir ton livre dès que la connexion reviendra.",
     "quietUnavailable": "Impossible d’ouvrir cette page. Réessaie ou reviens en arrière pour choisir une page.",
     "quietListenPhrase": "Écouter le passage",
     "quietNoVoice": "Cet appareil n’a pas encore de voix en vietnamien. Tu peux toujours voir les sons de chaque mot.",

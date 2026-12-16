@@ -1,0 +1,440 @@
+import { expect, test, type Page } from "@playwright/test";
+import {
+  book as fixtureBook,
+  ids,
+  installApiFixture,
+  PLAYWRIGHT_ORIGIN,
+} from "./real-data-fixture";
+
+// The default headless shell may never emit text presentation timestamps.
+// Opt in with the full Chromium engine. No timing tags ship to the reader.
+const measureFrames = process.env.VIREAD_MEASURE_TEXT_FRAMES === "1";
+if (measureFrames) test.use({ channel: "chromium" });
+
+const headers = { "access-control-allow-origin": PLAYWRIGHT_ORIGIN };
+const book = {
+  ...fixtureBook,
+  title: "Khu vườn nhỏ của bé Na",
+  author: "ViRead",
+};
+const books = [
+  book,
+  { ...book, id: book.id.slice(0, -1) + "4", title: "Chú Mèo Mun đi học" },
+  {
+    ...book,
+    id: book.id.slice(0, -1) + "5",
+    title: "Hành trình của giọt sương mai",
+  },
+];
+const refs = [ids.page, "55555555-5555-4555-8555-555555555556"].map(
+  (page_id, index) => ({
+    page_id,
+    page_number: index + 1,
+    current_verified_revision_id: index
+      ? "66666666-6666-4666-8666-666666666667"
+      : ids.revision,
+  }),
+);
+
+function pack(index: number) {
+  const text = index ? "Nắng lên." : "Bé mở sách. Chim hót.";
+  return {
+    generated_at: "2026-12-01T00:00:00Z",
+    book: {
+      ...book,
+      book_id: book.id,
+      visibility_scope: "CATALOG",
+      page_count: 1,
+    },
+    pages: [
+      {
+        page_id: refs[index].page_id,
+        page_revision_id: refs[index].current_verified_revision_id,
+        page_number: index + 1,
+        width: 800,
+        height: 1100,
+        text,
+        confidence: null,
+        words: text.split(" ").map((word, i) => ({
+          word_id: `16000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+          word_index: i,
+          line_index: 0,
+          text: word,
+          bbox: [i * 0.12, 0.1, 0.1, 0.06],
+        })),
+      },
+    ],
+  };
+}
+
+async function shelf(page: Page) {
+  await installApiFixture(page, { childAlias: "Bé Mây" });
+  await page.route("**/books/catalog?*", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ headers, json: books })
+      : route.fallback(),
+  );
+  const calls: string[] = [];
+  await page.addInitScript(({ parent, child }) => {
+    sessionStorage.setItem(`viread:selected-child:${parent}`, child);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: () => {
+          sessionStorage.setItem("unexpected-mic", "yes");
+          return Promise.reject(new Error("No microphone expected"));
+        },
+      },
+    });
+  }, ids);
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (
+      request.method() !== "OPTIONS" &&
+      (path.includes("/reading/books/") ||
+        path.includes("/reading/sessions") ||
+        path.endsWith("/preview") ||
+        path.endsWith(`/books/catalog/${ids.book}`))
+    )
+      calls.push(path);
+  });
+  await page.goto(`/books?childId=${ids.child}`, {
+    waitUntil: "domcontentloaded",
+  });
+  const cover = page.getByRole("button", {
+    name: `Đọc thử không cần micro · ${book.title}`,
+  });
+  await expect(cover).toBeVisible();
+  expect(calls).toEqual([]);
+  return { cover, calls };
+}
+
+test("one cover tap opens verified text, keeps position and never asks for media", async ({
+  page,
+}, testInfo) => {
+  if (testInfo.project.name === "mobile")
+    await page.setViewportSize({ width: 320, height: 640 });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { cover, calls } = await shelf(page);
+  await page.route("**/quiet-start", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    await gate;
+    return route.fulfill({ headers, json: { pack: pack(0), page_refs: refs } });
+  });
+  await page.route("**/offline-pack?*", (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("page_id")).toBe(refs[1].page_id);
+    expect(params.get("page_revision_id")).toBe(
+      refs[1].current_verified_revision_id,
+    );
+    expect(params.get("text_only")).toBe("true");
+    return route.fulfill({ headers, json: pack(1) });
+  });
+  await cover.scrollIntoViewIfNeeded();
+  if (testInfo.project.name === "mobile") {
+    await expect(
+      page.getByTestId("viread-assistant-launcher-wrap"),
+    ).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Mở Trợ lý ViRead" }),
+    ).toBeVisible();
+  }
+  await page.evaluate(() => document.fonts.ready);
+  await expect(
+    page.getByRole("heading", { name: "Tủ sách của Bé Mây" }),
+  ).toBeVisible();
+  if (testInfo.project.name === "mobile") {
+    const actions = page
+      .getByRole("article")
+      .first()
+      .getByRole("link", { name: `Đọc sách ${book.title}` });
+    expect(
+      await actions.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return element.contains(
+          document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 2),
+        );
+      }),
+    ).toBe(true);
+  }
+  await page.screenshot({ path: testInfo.outputPath("shelf.png") });
+  const top = await page.evaluate(() => window.scrollY);
+  await cover.evaluate((button) => {
+    (button as HTMLButtonElement).click();
+    (button as HTMLButtonElement).click();
+  });
+  await expect(page.getByTestId("cover-quiet-loading")).toBeVisible();
+  await expect.poll(() => calls.length).toBe(1);
+  release();
+  const reader = page.getByTestId("quiet-reading");
+  await expect(
+    reader.getByRole("button", { name: "Bé", exact: true }),
+  ).toBeVisible();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatch(/\/quiet-start$/);
+  await page.screenshot({ path: testInfo.outputPath("reader.png") });
+  expect(
+    await page
+      .getByRole("dialog")
+      .evaluate((d) => d.scrollWidth <= d.clientWidth),
+  ).toBe(true);
+  await reader.getByRole("button", { name: "Cụm tiếp theo" }).click();
+  await reader.getByRole("button", { name: "Trang tiếp theo" }).click();
+  await expect(
+    reader.getByRole("button", { name: "Nắng", exact: true }),
+  ).toBeVisible();
+  expect(calls).toHaveLength(2);
+  expect(
+    await page.evaluate(() => sessionStorage.getItem("unexpected-mic")),
+  ).toBeNull();
+  await page.keyboard.press("Escape");
+  await expect(reader).toHaveCount(0);
+  await expect(cover).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBe(top);
+  if (testInfo.project.name === "mobile") {
+    await page.getByRole("button", { name: "Mở Trợ lý ViRead" }).click();
+    await expect(page.getByTestId("viread-assistant-panel")).toBeVisible();
+  }
+});
+
+test("a blocked book offers a way back, and leaving during a retry discards late text", async ({
+  page,
+}) => {
+  const { cover, calls } = await shelf(page);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let sent = 0;
+  await page.route("**/quiet-start", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (++sent === 1)
+      return route.fulfill({
+        headers,
+        status: 409,
+        json: { detail: "Unpublished" },
+      });
+    await gate;
+    await route
+      .fulfill({ headers, json: { pack: pack(0), page_refs: refs } })
+      .catch(() => {});
+  });
+  await cover.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Chưa mở được trang này",
+  );
+  await expect(dialog.getByRole("link", { name: "Xem sách" })).toHaveAttribute(
+    "href",
+    `/books/${ids.book}`,
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  expect(sent).toBe(1);
+  await dialog.getByRole("button", { name: /Thử lại/i }).click();
+  await expect.poll(() => sent).toBe(2);
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("viread:android-background")),
+  );
+  await expect(dialog).toHaveCount(0);
+  release();
+  await expect(cover).toBeFocused();
+  await expect(page.getByTestId("quiet-reading")).toHaveCount(0);
+  expect(calls).toHaveLength(2);
+});
+
+test("a cover tap survives lost connectivity once but never reopens a dismissed book", async ({
+  page,
+}) => {
+  const { cover, calls } = await shelf(page);
+  await page.route("**/quiet-start", (route) =>
+    route.request().method() !== "GET"
+      ? route.fallback()
+      : route.fulfill({ headers, json: { pack: pack(0), page_refs: refs } }),
+  );
+  async function connected(online: boolean) {
+    await page.evaluate((value) => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value });
+      window.dispatchEvent(new Event(value ? "online" : "offline"));
+    }, online);
+  }
+  const waiting = page.getByRole("dialog").getByRole("status");
+  await connected(false);
+  await cover.click();
+  await expect(waiting).toContainText("Khi có mạng");
+  await page.keyboard.press("Escape");
+  await expect(cover).toBeFocused();
+  await connected(true);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await connected(false);
+  await cover.click();
+  await expect(waiting).toContainText("Khi có mạng");
+  expect(calls).toEqual([]);
+  await connected(true);
+  await connected(true);
+  await expect(
+    page
+      .getByTestId("quiet-reading")
+      .getByRole("button", { name: "Bé", exact: true }),
+  ).toBeVisible();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatch(/\/quiet-start$/);
+  expect(
+    await page.evaluate(() => sessionStorage.getItem("unexpected-mic")),
+  ).toBeNull();
+});
+
+test("compares first text from the shelf and from book details with the same server delay", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(180_000);
+  const delayMs = 350;
+  const { cover, calls } = await shelf(page);
+  const previews = refs.map((ref) => ({
+    ...ref,
+    lifecycle_status: "ACTIVE",
+    preview_url: "http://127.0.0.1:8000/test-page.svg",
+  }));
+  for (const [pattern, json] of [
+    [`**/books/catalog/${book.id}`, book],
+    [`**/books/catalog/${book.id}/preview`, previews],
+    ["**/quiet-start", { pack: pack(0), page_refs: refs }],
+    ["**/offline-pack?*", pack(0)],
+  ] as const) {
+    await page.route(pattern, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return route.fulfill({ headers, json });
+    });
+  }
+  const results = [];
+  // Warm both routes once. Start each measured attempt from a freshly loaded
+  // shelf to avoid reusing an earlier detail response or a previous selection.
+  for (const direct of [
+    false,
+    true,
+    false,
+    true,
+    true,
+    false,
+    true,
+    false,
+    false,
+    true,
+  ]) {
+    if (results.length) {
+      await page.goto(`/books?childId=${ids.child}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await expect(cover).toBeVisible();
+    }
+    calls.length = 0;
+    const target = direct
+      ? cover
+      : page.locator(`a[href="/books/${book.id}"]`).first();
+    const timing = await target.evaluate(
+      (element, { fromShelf, frames }) =>
+        new Promise<{ ms: number; wordFrameMs?: number; waitFrameMs?: number }>(
+          (resolve, reject) => {
+            let opened = fromShelf;
+            let ms = 0;
+            let waitFrameMs: number | undefined;
+            const observer = frames
+              ? new PerformanceObserver((list) => {
+                  for (const entry of list.getEntries()) {
+                    if (entry.name !== "text-paint") continue;
+                    const { identifier, presentationTime, intersectionRect } =
+                      entry as PerformanceEntry & {
+                        identifier: string;
+                        presentationTime?: number;
+                        intersectionRect: DOMRectReadOnly;
+                      };
+                    if (
+                      !presentationTime ||
+                      !intersectionRect.width ||
+                      !intersectionRect.height
+                    )
+                      continue;
+                    const elapsed = Math.round(presentationTime - start);
+                    if (identifier === "cover-wait") waitFrameMs ??= elapsed;
+                    if (identifier === "first-word") {
+                      observer?.disconnect();
+                      window.clearTimeout(timeout);
+                      resolve({ ms, waitFrameMs, wordFrameMs: elapsed });
+                    }
+                  }
+                })
+              : null;
+            observer?.observe({ type: "element" });
+            const watch = new MutationObserver(() => {
+              if (frames && fromShelf) {
+                document
+                  .querySelector('[data-testid="cover-quiet-loading"]')
+                  ?.setAttribute("elementtiming", "cover-wait");
+              }
+              if (!opened) {
+                const open = document.querySelector<HTMLButtonElement>(
+                  'button[aria-label="Đọc thử không cần micro"]',
+                );
+                if (open && !open.disabled) {
+                  opened = true;
+                  open.click();
+                }
+              }
+              const word = document.querySelector(
+                '[data-quiet-reader] article [data-word-id][aria-label="Bé"]',
+              );
+              if (!word) return;
+              ms = Math.round(performance.now() - start);
+              watch.disconnect();
+              if (frames) {
+                word.setAttribute("elementtiming", "first-word");
+                return;
+              }
+              window.clearTimeout(timeout);
+              resolve({ ms });
+            });
+            const timeout = window.setTimeout(() => {
+              watch.disconnect();
+              observer?.disconnect();
+              reject(
+                new Error(
+                  ms
+                    ? "No presentation timestamp for visible text"
+                    : "No verified text after opening the book",
+                ),
+              );
+            }, 20_000);
+            watch.observe(document.body, {
+              childList: true,
+              subtree: true,
+              characterData: true,
+            });
+            const start = performance.now();
+            (element as HTMLElement).click();
+          },
+        ),
+      { fromShelf: direct, frames: measureFrames },
+    );
+    await expect(page.getByTestId("quiet-reading")).toBeVisible();
+    expect(
+      calls.filter((url) =>
+        url.endsWith(direct ? "/quiet-start" : "/offline-pack"),
+      ),
+    ).toHaveLength(1);
+    if (direct) expect(calls).toHaveLength(1);
+    results.push({ direct, ...timing, requests: calls.length });
+  }
+  console.log(
+    "quiet-cover-ms",
+    JSON.stringify({
+      project: testInfo.project.name,
+      delayMs,
+      results: results.slice(2),
+    }),
+  );
+});

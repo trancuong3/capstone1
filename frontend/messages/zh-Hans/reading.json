@@ -126,6 +126,7 @@
     "quietOpen": "不用麦克风试读",
     "quietPrivacy": "不录音，不评分。退出后不会保存这次试读记录。",
     "quietLoading": "正在打开书页…",
+    "quietOffline": "网络已断开。重新联网后，ViRead 会尝试打开你的书。",
     "quietUnavailable": "暂时无法打开这一页。请重试或返回选择书页。",
     "quietListenPhrase": "听完整短语",
     "quietNoVoice": "这台设备暂时没有越南语语音。你仍然可以查看拼读方法。",

@@ -219,13 +219,14 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     await expect(removeFavBtn).toHaveAttribute("aria-pressed", "true");
 
     // Filter search
-    await page
-      .getByPlaceholder("Tìm theo tên sách hoặc tác giả")
-      .fill("Khu vườn");
+    const catalogSearch = page.getByRole("searchbox", {
+      name: "Tìm theo tên sách hoặc tác giả",
+    });
+    await catalogSearch.fill("Khu vườn");
     await expect(
       page.getByRole("heading", { name: defaultBooks[1].title }),
     ).toBeVisible();
-    await page.getByPlaceholder("Tìm theo tên sách hoặc tác giả").fill("");
+    await catalogSearch.fill("");
 
     // Navigate to Book Detail
     await page
@@ -235,7 +236,12 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     await expect(
       page.getByRole("heading", { name: defaultBooks[0].title }),
     ).toBeVisible();
-    await expect(page.getByText(/Đọc trang 1–2/)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Phạm vi đọc: Trang 1–2" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("combobox", { name: "Trang kết thúc" }),
+    ).toHaveValue(ids.page2);
 
     // Enter Reading Preparation
     await page
@@ -244,6 +250,10 @@ test.describe("Tier 1: Feature Coverage (All Core & Secondary Routes)", () => {
     await expect(page).toHaveURL(/\/reading-preparation\?/);
     await expect(
       page.getByRole("heading", { name: "Chuẩn bị đọc sách" }),
+    ).toBeVisible();
+
+    await expect(
+      page.getByText("Đọc trang 1–2", { exact: true }),
     ).toBeVisible();
 
     // Verify mic & start reading session (PascalCase POST /reading/sessions)

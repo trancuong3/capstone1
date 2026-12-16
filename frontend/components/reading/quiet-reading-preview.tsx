@@ -17,6 +17,7 @@ import type { ReadingPageDTO } from "@/types/reading";
 interface QuietReadingPreviewProps extends QuietReadingSelection {
   onExit: () => void;
   micDialogPending?: boolean;
+  initialPages?: ReadonlyMap<string, ReadingPageDTO>;
 }
 
 export function QuietReadingPreview({
@@ -24,6 +25,7 @@ export function QuietReadingPreview({
   range,
   ownerId,
   actorGeneration,
+  initialPages,
   micDialogPending = false,
   onExit,
 }: QuietReadingPreviewProps) {
@@ -35,7 +37,7 @@ export function QuietReadingPreview({
   const [size, setSize] = useState(1);
   const [failed, setFailed] = useState(false);
   const [pages, setPages] = useState<ReadonlyMap<string, ReadingPageDTO>>(
-    () => new Map(),
+    () => initialPages ?? new Map(),
   );
   const heading = useRef<HTMLHeadingElement>(null);
   const paper = useRef<HTMLElement>(null);

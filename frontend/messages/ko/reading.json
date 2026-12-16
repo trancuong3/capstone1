@@ -126,6 +126,7 @@
     "quietOpen": "마이크 없이 읽기",
     "quietPrivacy": "녹음하거나 점수를 매기지 않아요. 나가면 이번 읽기 기록은 저장되지 않아요.",
     "quietLoading": "책장을 여는 중이에요…",
+    "quietOffline": "인터넷 연결이 끊겼어요. 다시 연결되면 ViRead가 책을 열어 볼게요.",
     "quietUnavailable": "이 페이지를 열 수 없어요. 다시 시도하거나 돌아가서 페이지를 고르세요.",
     "quietListenPhrase": "구절 듣기",
     "quietNoVoice": "이 기기에 아직 베트남어 음성이 없어요. 소리로 나누어 읽는 법은 볼 수 있어요.",

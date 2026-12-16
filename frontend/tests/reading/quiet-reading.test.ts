@@ -8,6 +8,7 @@ import { ServiceError } from "@/lib/api/service-error";
 import * as offline from "@/lib/offline/offline-reading-pack";
 import {
   createQuietPageReader,
+  loadQuietBookStart,
   loadQuietReadingPages,
   type QuietReadingSelection,
 } from "@/lib/reading/quiet-reading";
@@ -99,6 +100,121 @@ function publicPack() {
     book: { ...pack.book, visibility_scope: "CATALOG" as const },
   };
 }
+
+describe("opening a book from its cover", () => {
+  const open = (signal = new AbortController().signal) =>
+    loadQuietBookStart(selection(), signal);
+  const ref = () => selection().range[0];
+
+  it("reads the first page once, strips media and keeps the remaining page references", async () => {
+    const next = {
+      ...ref(),
+      page_id: TEST_WORD_ID,
+      page_number: ref().page_number + 1,
+    };
+    const request = vi.spyOn(api, "requestApi").mockResolvedValue({
+      pack: stored().pack,
+      page_refs: [ref(), next],
+    });
+    const { initialPages, range } = await open();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0][0]).toBe(
+      `/reading/books/${bookFixture.id}/quiet-start`,
+    );
+    expect(request.mock.calls[0][3]).toMatchObject({
+      bypassCache: true,
+      maxRetries: 0,
+    });
+    expect(range).toHaveLength(2);
+    expect(initialPages.size).toBe(1);
+    const page = initialPages.get(ref().page_id);
+    expect(page?.text).toBe("Học.");
+    expect(page).not.toHaveProperty("image_url");
+    expect(page).not.toHaveProperty("tts_audio_url");
+  });
+
+  it("refuses missing pages, duplicates, wrong revisions, extra text and cross-family responses", async () => {
+    const request = vi.spyOn(api, "requestApi");
+    const { pack } = stored();
+    for (const response of [
+      { pack, page_refs: [] },
+      {
+        pack,
+        page_refs: [ref(), { ...ref(), page_number: ref().page_number + 1 }],
+      },
+      {
+        pack,
+        page_refs: [
+          ref(),
+          {
+            ...ref(),
+            page_id: TEST_WORD_ID,
+            page_number: ref().page_number + 2,
+          },
+        ],
+      },
+      {
+        pack,
+        page_refs: [{ ...ref(), current_verified_revision_id: TEST_WORD_ID }],
+      },
+      {
+        pack: { ...pack, pages: [...pack.pages, ...pack.pages] },
+        page_refs: [ref()],
+      },
+      { pack: publicPack(), page_refs: [ref()] },
+      {
+        pack: { ...pack, book: { ...pack.book, book_id: TEST_WORD_ID } },
+        page_refs: [ref()],
+      },
+    ]) {
+      request.mockResolvedValueOnce(response);
+      await expect(open()).rejects.toThrow();
+    }
+  });
+
+  it("does not fetch or guess a revision from a saved book without a connection or account", async () => {
+    const request = vi.spyOn(api, "requestApi");
+    const saved = vi.spyOn(offline, "getStoredOfflineReadingPack");
+    await expect(
+      loadQuietBookStart(
+        { ...selection(), ownerId: null },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow();
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    await expect(open()).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+    request.mockResolvedValueOnce({ pack: stored().pack, page_refs: [ref()] });
+    const retry = await loadQuietBookStart(
+      selection(),
+      new AbortController().signal,
+      true,
+    );
+    expect(retry.initialPages.size).toBe(1);
+    expect(request).toHaveBeenCalledOnce();
+    expect(saved).not.toHaveBeenCalled();
+  });
+
+  it("never reuses saved text on a denial, abort or account change", async () => {
+    const copy = vi.spyOn(offline, "getStoredOfflineReadingPack");
+    const request = vi
+      .spyOn(api, "requestApi")
+      .mockRejectedValueOnce(new Error("Denied"));
+    await expect(open()).rejects.toThrow("Denied");
+    for (const switchActor of [true, false]) {
+      const controller = new AbortController();
+      request.mockResolvedValueOnce({
+        pack: stored().pack,
+        page_refs: [ref()],
+      });
+      const pending = open(controller.signal);
+      if (switchActor) resetApiReadCacheForActorSwitch();
+      else controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    }
+    expect(copy).not.toHaveBeenCalled();
+  });
+});
 
 describe("limited next-page preparation", () => {
   it("waits for intent and joins exactly one verified text request, even before it finishes", async () => {

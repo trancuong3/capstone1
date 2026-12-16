@@ -1293,9 +1293,9 @@ html:lang(bn) {
   text-underline-offset: 0.16em;
 }
 
-/* A floating assistant covers the words and audio controls on short screens.
-   Leave the user's launcher preference untouched when they exit the reader. */
-body:has([data-quiet-reader])
+/* Keep the launcher clear of reading controls and mobile bookmarks. The
+   mobile library offers the same action beside search. Preserve preferences. */
+body:has([data-quiet-reader], [data-library-assistant])
   :is(
     [data-testid="viread-assistant-launcher-wrap"],
     [data-testid="viread-assistant-hidden-tab"]

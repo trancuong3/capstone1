@@ -3,15 +3,18 @@
 import {
   BookMarked,
   BookOpenText,
+  Bot,
   RefreshCw,
   Search,
   SearchX,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
 import { BookCard } from "@/components/books/book-card";
 import { BookChildHeader } from "@/components/books/book-child-header";
+import { QuietBookDialog } from "@/components/books/quiet-book-dialog";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
 import { Button, ButtonLink } from "@/components/common/button";
 import { EmptyState } from "@/components/common/empty-state";
@@ -21,6 +24,7 @@ import { StatusMessage } from "@/components/common/status-message";
 import { TextField } from "@/components/common/text-field";
 import { useIsMobileViewport } from "@/components/dashboard/use-is-mobile-viewport";
 import { useAuthRuntime } from "@/hooks/use-auth-runtime";
+import { useApiActorGeneration } from "@/hooks/use-api-actor-generation";
 import { useBookService } from "@/hooks/use-book-service";
 import { useTranslations } from "@/hooks/use-i18n";
 import { useValidatedSelectedChild } from "@/hooks/use-validated-selected-child";
@@ -49,6 +53,20 @@ export function BookLibraryScreen() {
   const isMobile = useIsMobileViewport();
   const authRuntime = useAuthRuntime();
   const currentUserId = authRuntime.session?.user?.id ?? "";
+  const actorGeneration = useApiActorGeneration();
+  const [quiet, setQuiet] = useState<{
+    book: BookListItemDTO;
+    actorGeneration: number;
+    childId: string;
+    ownerId: string;
+    trigger: HTMLButtonElement;
+  } | null>(null);
+  const closeQuiet = useCallback(() => {
+    setQuiet(null);
+    const cover = quiet?.trigger;
+    if (cover)
+      requestAnimationFrame(() => cover.focus({ preventScroll: true }));
+  }, [quiet]);
   const bookService = useBookService();
   const {
     state: childState,
@@ -86,6 +104,19 @@ export function BookLibraryScreen() {
   } | null>(null);
   const child = childState.status === "ready" ? childState.child : null;
   const selectedChildId = child?.id ?? "";
+  const ownsChild = Boolean(
+    currentUserId &&
+    child?.parent_id === currentUserId &&
+    selectedChildId === appSelectedChildId,
+  );
+  const sameReader =
+    quiet &&
+    ownsChild &&
+    quiet.ownerId === currentUserId &&
+    quiet.actorGeneration === actorGeneration &&
+    quiet.childId === selectedChildId;
+  // Discard the open book before rendering a different child's shelf.
+  if (quiet && !sameReader) setQuiet(null);
   // Lấy lớp hiện tại của bé làm mặc định. Lựa chọn lớp thủ công được giữ cùng mã hồ sơ để không
   // theo sang bé khác.
   const selectedGrade = child
@@ -329,6 +360,9 @@ export function BookLibraryScreen() {
         fullBleedDesktop
         mobileLabel={isMobile ? t("catalog.title") : t("catalog.subtitle")}
       />
+      {sameReader && quiet ? (
+        <QuietBookDialog context={quiet} onExit={closeQuiet} />
+      ) : null}
 
       {collectionNotice ? (
         <StatusMessage
@@ -352,7 +386,7 @@ export function BookLibraryScreen() {
         {isMobile ? (
           <div className="flex flex-col gap-3.5 border-b border-border pb-4">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <h1 className="book-title min-w-0 flex-1 break-words text-heading leading-tight text-ink">
+              <h1 className="book-title min-w-0 flex-1 text-balance break-words text-xl leading-tight text-ink min-[400px]:text-heading">
                 {child
                   ? t("catalog.familyBooksTitle", { alias: child.alias })
                   : t("catalog.familyBooksDefaultTitle")}
@@ -368,29 +402,44 @@ export function BookLibraryScreen() {
                 {t("catalog.myBooksLink")}
               </ButtonLink>
             </div>
-            <div className="relative w-full">
-              <Search
-                aria-hidden="true"
-                className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted"
-              />
-              <input
-                aria-label={t("catalog.searchAria")}
-                className="h-12 w-full rounded-control border border-border bg-white ps-10 pe-12 text-base text-ink outline-none placeholder:text-muted/70 focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder={t("catalog.searchInputPlaceholder")}
-                type="search"
-                value={search}
-              />
-              {search ? (
-                <button
-                  aria-label={tCommon("languageSelector.clearSearch")}
-                  className="absolute end-0.5 top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-control text-muted hover:text-ink focus-visible:outline-3 focus-visible:outline-primary"
-                  onClick={() => setSearch("")}
-                  type="button"
-                >
-                  <X aria-hidden="true" className="size-4" />
-                </button>
-              ) : null}
+            <div className="flex w-full items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Search
+                  aria-hidden="true"
+                  className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted"
+                />
+                <input
+                  aria-label={t("catalog.searchAria")}
+                  className={cn(
+                    "h-12 w-full text-ellipsis rounded-control border border-border bg-white ps-10 text-base text-ink outline-none placeholder:text-sm placeholder:text-muted focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                    search ? "pe-12" : "pe-2",
+                  )}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder={tCommon("actions.search")}
+                  type="search"
+                  value={search}
+                />
+                {search ? (
+                  <button
+                    aria-label={tCommon("languageSelector.clearSearch")}
+                    className="absolute end-0.5 top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-control text-muted hover:text-ink focus-visible:outline-3 focus-visible:outline-primary"
+                    onClick={() => setSearch("")}
+                    type="button"
+                  >
+                    <X aria-hidden="true" className="size-4" />
+                  </button>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                data-library-assistant=""
+                aria-label={tCommon("assistant.openAria")}
+                title={tCommon("assistant.openAria")}
+                className="flex size-12 shrink-0 items-center justify-center rounded-control border border-border bg-white text-primary hover:bg-sky focus-visible:outline-3 focus-visible:outline-primary"
+                onClick={openViReadAssistant}
+              >
+                <Bot aria-hidden="true" className="size-5" />
+              </button>
             </div>
           </div>
         ) : (
@@ -571,6 +620,22 @@ export function BookLibraryScreen() {
                 <BookCard
                   book={book}
                   key={book.id}
+                  onOpenQuietly={
+                    ownsChild && book.lifecycle_status === "ACTIVE"
+                      ? (cover) => {
+                          setQuiet(
+                            (current) =>
+                              current ?? {
+                                trigger: cover,
+                                book,
+                                childId: selectedChildId,
+                                ownerId: currentUserId,
+                                actorGeneration,
+                              },
+                          );
+                        }
+                      : undefined
+                  }
                   savedTypes={visibleSavedCollections
                     .filter((item) => item.book_id === book.id)
                     .map((item) => item.collection_type)}
