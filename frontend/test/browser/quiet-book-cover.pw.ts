@@ -8,7 +8,9 @@ import {
 
 // The default headless shell may never emit text presentation timestamps.
 // Opt in with the full Chromium engine. No timing tags ship to the reader.
-const measureFrames = process.env.VIREAD_MEASURE_TEXT_FRAMES === "1";
+const slowShelf = process.env.VIREAD_MEASURE_SLOW_SHELF === "1";
+const measureFrames =
+  slowShelf || process.env.VIREAD_MEASURE_TEXT_FRAMES === "1";
 if (measureFrames) test.use({ channel: "chromium" });
 
 const headers = { "access-control-allow-origin": PLAYWRIGHT_ORIGIN };
@@ -67,11 +69,11 @@ function pack(index: number) {
   };
 }
 
-async function shelf(page: Page) {
+async function shelf(page: Page, catalog = books) {
   await installApiFixture(page, { childAlias: "Bé Mây" });
   await page.route("**/books/catalog?*", (route) =>
     route.request().method() === "GET"
-      ? route.fulfill({ headers, json: books })
+      ? route.fulfill({ headers, json: catalog })
       : route.fallback(),
   );
   const calls: string[] = [];
@@ -288,12 +290,75 @@ test("a cover tap survives lost connectivity once but never reopens a dismissed 
   ).toBeNull();
 });
 
+test("a pending shelf search cannot close the book or steal focus from the reader", async ({
+  page,
+}) => {
+  const { cover, calls } = await shelf(page);
+  await page.route("**/quiet-start", (route) =>
+    route.request().method() !== "GET"
+      ? route.fallback()
+      : route.fulfill({ headers, json: { pack: pack(0), page_refs: refs } }),
+  );
+  const search = page.getByRole("searchbox", {
+    name: "Tìm theo tên sách hoặc tác giả",
+  });
+  await page.route("**/books/catalog?*", (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({ headers, json: books.slice(1, 2) });
+  });
+  // Select the visible cover within the search debounce, before the filtered
+  // results replace it. Keep both operations in a single browser task.
+  await cover.evaluate((button) => {
+    const field = document.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    const value = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!;
+    value.set!.call(field, "Mèo");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    (button as HTMLButtonElement).click();
+  });
+  const reader = page.getByTestId("quiet-reading");
+  await expect(
+    page.locator("article h2").filter({ hasText: book.title }),
+  ).toHaveCount(0);
+  await expect(
+    page.locator("article h2").filter({ hasText: books[1].title }),
+  ).toHaveCount(1);
+  await expect(
+    reader.getByRole("button", { name: "Bé", exact: true }),
+  ).toBeVisible();
+  expect(calls).toHaveLength(1);
+  await page.keyboard.press("Escape");
+  await expect(reader).toHaveCount(0);
+  await expect(search).toHaveValue("Mèo");
+  await expect(search).toBeFocused();
+});
+
 test("compares first text from the shelf and from book details with the same server delay", async ({
   page,
 }, testInfo) => {
-  test.setTimeout(180_000);
+  test.setTimeout(slowShelf ? 360_000 : 180_000);
   const delayMs = 350;
-  const { cover, calls } = await shelf(page);
+  const catalog = [...books];
+  if (slowShelf) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+    catalog.push(
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ...book,
+        id: book.id.slice(0, -2) + String(20 + i),
+        title: "Chuyện trong vườn " + i,
+      })),
+    );
+  }
+  const { cover, calls } = await shelf(page, catalog);
+  const covers = page.getByRole("button", {
+    name: /Đọc thử không cần micro ·/,
+  });
+  await expect(covers).toHaveCount(catalog.length);
   const previews = refs.map((ref) => ({
     ...ref,
     lifecycle_status: "ACTIVE",
@@ -331,6 +396,7 @@ test("compares first text from the shelf and from book details with the same ser
         waitUntil: "domcontentloaded",
       });
       await expect(cover).toBeVisible();
+      await expect(covers).toHaveCount(catalog.length);
     }
     calls.length = 0;
     const target = direct
@@ -434,6 +500,9 @@ test("compares first text from the shelf and from book details with the same ser
     JSON.stringify({
       project: testInfo.project.name,
       delayMs,
+      covers: catalog.length,
+      cpuRate: slowShelf ? 4 : 1,
+      warmup: results.slice(0, 2),
       results: results.slice(2),
     }),
   );

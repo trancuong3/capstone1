@@ -126,6 +126,29 @@ class PublishedOcrReports(unittest.TestCase):
                     self.assertEqual(statistics.median(x["wordFrameMs"] for x in samples if x["direct"]), after)
                     self.assertEqual(statistics.median(x["waitFrameMs"] for x in samples if x["direct"]), wait)
 
+    def test_shelf_wait_and_first_word_medians_exclude_warmups(self):
+        cost = read("text-preview-comparison.json")["browser"]["shelf_rendering"]
+        cases = cost["conditions"]
+        self.assertEqual(set(cases), {
+            "before_three_covers", "before_full_shelf", "isolated_dialog_trial", "isolated_dialog_final",
+        })
+        for key, trial in [*cases.items(), *(("normal", item) for item in cost["normal_cpu_final"])]:
+            self.assertEqual(trial["cpuRate"], 1 if key == "normal" else 4)
+            self.assertEqual(trial["covers"], 3 if key in ("before_three_covers", "normal") else 9)
+            self.assertEqual(trial["delayMs"], 350)
+            self.assertEqual(len(trial["warmup"]), 2)
+            rows = trial["results"]
+            self.assertEqual([x["direct"] for x in rows], [False, True, True, False, True, False, False, True])
+            for row in rows:
+                self.assertEqual(row["requests"], 1 if row["direct"] else 3)
+                self.assertGreaterEqual(row["wordFrameMs"], row["ms"])
+                if row["direct"]:
+                    self.assertTrue(0 < row["waitFrameMs"] < row["wordFrameMs"])
+            for direct, field, name in [(True, "waitFrameMs", "wait"), (True, "wordFrameMs", "direct"),
+                                        (False, "wordFrameMs", "via_details")]:
+                median = statistics.median(x[field] for x in rows if x["direct"] == direct)
+                self.assertEqual(median, trial["median_ms"][name])
+
     def check_times(self, item):
         values = item["samples_ms"]
         self.assertEqual(len(values), 12)

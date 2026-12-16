@@ -1,6 +1,7 @@
 "use client";
 
 import { Bookmark, BookOpen, Heart } from "lucide-react";
+import { createContext, useContext } from "react";
 
 import { BookCover } from "@/components/books/book-cover";
 import { ButtonLink } from "@/components/common/button";
@@ -37,9 +38,12 @@ export function formatGradeRange(
       });
 }
 
+export const QuietBookOpenContext = createContext<
+  ((book: BookListItemDTO, trigger: HTMLButtonElement) => void) | null
+>(null);
+
 interface BookCardProps {
   book: BookListItemDTO;
-  onOpenQuietly?: (cover: HTMLButtonElement) => void;
   savedTypes?: readonly BookCollectionType[];
   onToggleCollection?: (type: BookCollectionType) => void;
   collectionBusy?: boolean;
@@ -50,7 +54,6 @@ interface BookCardProps {
 // Trình bày ảnh bìa, metadata và lối mở chi tiết từ danh sách sách.
 export function BookCard({
   book,
-  onOpenQuietly,
   savedTypes = [],
   onToggleCollection,
   collectionBusy = false,
@@ -59,6 +62,7 @@ export function BookCard({
 }: BookCardProps) {
   const t = useTranslations("books");
   const reading = useTranslations("reading");
+  const openQuietBook = useContext(QuietBookOpenContext);
   const isMobile = useIsMobileViewport();
   const jacket = isMobile ? (
     <BookCover
@@ -74,25 +78,26 @@ export function BookCard({
       className="catalog-jacket h-[104px] w-[76px] shrink-0 sm:h-[208px] sm:w-full"
     />
   );
-  const cover = onOpenQuietly ? (
-    <div className={cn("relative shrink-0", !isMobile && "sm:w-full")}>
-      {jacket}
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        aria-label={`${reading("preparation.quietOpen")} · ${book.title}`}
-        className="group/preview absolute inset-0 flex cursor-pointer items-end justify-center rounded-control focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary md:justify-end md:pe-2"
-        onClick={(event) => onOpenQuietly(event.currentTarget)}
-      >
-        <span className="mb-1.5 inline-flex max-w-[96%] items-center justify-center gap-1 rounded-full border border-white bg-primary px-2 py-1 text-xs font-extrabold leading-snug text-white shadow-sm group-hover/preview:bg-primary-hover sm:mb-2 sm:px-3 sm:py-1.5 sm:text-sm">
-          <BookOpen className="size-4 shrink-0" aria-hidden="true" />
-          {reading("preparation.quietShort")}
-        </span>
-      </button>
-    </div>
-  ) : (
-    jacket
-  );
+  const cover =
+    openQuietBook && book.lifecycle_status === "ACTIVE" ? (
+      <div className={cn("relative shrink-0", !isMobile && "sm:w-full")}>
+        {jacket}
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-label={`${reading("preparation.quietOpen")} · ${book.title}`}
+          className="group/preview absolute inset-0 flex cursor-pointer items-end justify-center rounded-control focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary md:justify-end md:pe-2"
+          onClick={(event) => openQuietBook(book, event.currentTarget)}
+        >
+          <span className="mb-1.5 inline-flex max-w-[96%] items-center justify-center gap-1 rounded-full border border-white bg-primary px-2 py-1 text-xs font-extrabold leading-snug text-white shadow-sm group-hover/preview:bg-primary-hover sm:mb-2 sm:px-3 sm:py-1.5 sm:text-sm">
+            <BookOpen className="size-4 shrink-0" aria-hidden="true" />
+            {reading("preparation.quietShort")}
+          </span>
+        </button>
+      </div>
+    ) : (
+      jacket
+    );
 
   if (isMobile) {
     return (

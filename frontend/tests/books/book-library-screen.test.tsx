@@ -1,4 +1,15 @@
-import { render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { AuthRuntimeContext } from "@/components/auth/auth-service-provider";
+import * as covers from "@/components/books/book-cover";
+import * as quietDialog from "@/components/books/quiet-book-dialog";
+import { resetApiReadCacheForActorSwitch } from "@/lib/api/read-cache";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BookLibraryScreen } from "@/components/books/book-library-screen";
@@ -209,6 +220,83 @@ describe("BookLibraryScreen with real API adapters", () => {
     );
     expect(alert).not.toHaveTextContent("Private catalog details");
     expect(screen.getByRole("button", { name: "Thử lại" })).toBeInTheDocument();
+  });
+
+  it("opens and closes a full shelf without rendering its covers again, and drops a previous actor's dialog", async () => {
+    const books = Array.from({ length: 9 }, (_, i) => ({
+      ...bookFixture,
+      id: `10000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      title: `Truyện số ${i + 1}`,
+    }));
+    apiFetchFixture.mockImplementation(async (input) =>
+      catalogResponse(input, false, books),
+    );
+    // Native dialog focus, network and visibility changes are exercised in
+    // Chromium. This boundary measures React work without a wall-clock limit.
+    const renderCover = vi.spyOn(covers, "BookCover");
+    const dialog = vi
+      .spyOn(quietDialog, "QuietBookDialog")
+      .mockImplementation(({ context, onExit }) => (
+        <div role="dialog" aria-label={context.book.title}>
+          <button onClick={onExit}>Đóng sách</button>
+        </div>
+      ));
+    try {
+      render(
+        <AuthRuntimeContext.Provider
+          value={{
+            initializationFailure: null,
+            isPasswordRecovery: false,
+            lastEvent: "SIGNED_IN",
+            mode: "supabase",
+            status: "ready",
+            session: {
+              expires_at: null,
+              user: {
+                id: childFixture.parent_id,
+                email: "parent@example.test",
+                display_name: "Gia đình kiểm thử",
+              },
+            },
+          }}
+        >
+          <WithSelectedChild childId={TEST_CHILD_ID}>
+            <AppServicesProvider>
+              <BookLibraryScreen />
+            </AppServicesProvider>
+          </WithSelectedChild>
+        </AuthRuntimeContext.Provider>,
+      );
+      const buttons = await screen.findAllByRole("button", {
+        name: /Đọc thử không cần micro · Truyện số/,
+      });
+      expect(buttons).toHaveLength(9);
+      // Favorites load independently of the catalog and legitimately redraw
+      // each card once. Start counting only after both responses are visible.
+      const favorite = screen.getByRole("button", {
+        name: "Thêm Truyện số 1 yêu thích",
+      });
+      await waitFor(() => expect(favorite).toBeEnabled());
+      expect(renderCover.mock.calls.length).toBeGreaterThanOrEqual(9);
+      renderCover.mockClear();
+      fireEvent.click(buttons[7]);
+      expect(
+        screen.getByRole("dialog", { name: books[7].title }),
+      ).toBeInTheDocument();
+      expect(renderCover).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Đóng sách" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(renderCover).not.toHaveBeenCalled();
+      fireEvent.click(buttons[1]);
+      expect(
+        screen.getByRole("dialog", { name: books[1].title }),
+      ).toBeInTheDocument();
+      act(() => resetApiReadCacheForActorSwitch());
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      dialog.mockRestore();
+      renderCover.mockRestore();
+    }
   });
 
   it("paginates when catalog has more than 9 books and navigates between pages", async () => {

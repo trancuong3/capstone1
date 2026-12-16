@@ -9,10 +9,18 @@ import {
   SearchX,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { openViReadAssistant } from "@/components/assistant/viread-assistant-widget";
-import { BookCard } from "@/components/books/book-card";
+import { BookCard, QuietBookOpenContext } from "@/components/books/book-card";
 import { BookChildHeader } from "@/components/books/book-child-header";
 import { QuietBookDialog } from "@/components/books/quiet-book-dialog";
 import { ReadingWaitStatus } from "@/components/reading/reading-wait-status";
@@ -44,6 +52,50 @@ type CatalogState =
 
 const BOOKS_PAGE_SIZE = 9;
 
+// Keep the expensive card grid as stable children while the dialog opens.
+// Keep the dialog mounted across search results, but key it to the current reader.
+function QuietBookShelf({
+  ownerId,
+  actorGeneration,
+  searchField,
+  children,
+}: {
+  ownerId: string | null;
+  actorGeneration: number;
+  searchField: RefObject<HTMLInputElement | null>;
+  children: ReactNode;
+}) {
+  const [quiet, setQuiet] = useState<{
+    book: BookListItemDTO;
+    actorGeneration: number;
+    ownerId: string;
+    trigger: HTMLButtonElement;
+  } | null>(null);
+  const closeQuiet = useCallback(() => {
+    setQuiet(null);
+    const cover = quiet?.trigger;
+    requestAnimationFrame(() => {
+      if (cover?.isConnected) cover.focus({ preventScroll: true });
+      else searchField.current?.focus();
+    });
+  }, [quiet, searchField]);
+  const open = useCallback(
+    (book: BookListItemDTO, trigger: HTMLButtonElement) => {
+      if (!ownerId || book.lifecycle_status !== "ACTIVE") return;
+      setQuiet(
+        (current) => current ?? { book, trigger, ownerId, actorGeneration },
+      );
+    },
+    [ownerId, actorGeneration],
+  );
+  return (
+    <QuietBookOpenContext.Provider value={ownerId ? open : null}>
+      {children}
+      {quiet ? <QuietBookDialog context={quiet} onExit={closeQuiet} /> : null}
+    </QuietBookOpenContext.Provider>
+  );
+}
+
 // Điều phối thư viện theo hồ sơ bé và phạm vi sách của tài khoản. Tìm kiếm gọi API, còn lọc lớp áp
 // dụng trên kết quả đã tải.
 export function BookLibraryScreen() {
@@ -54,19 +106,6 @@ export function BookLibraryScreen() {
   const authRuntime = useAuthRuntime();
   const currentUserId = authRuntime.session?.user?.id ?? "";
   const actorGeneration = useApiActorGeneration();
-  const [quiet, setQuiet] = useState<{
-    book: BookListItemDTO;
-    actorGeneration: number;
-    childId: string;
-    ownerId: string;
-    trigger: HTMLButtonElement;
-  } | null>(null);
-  const closeQuiet = useCallback(() => {
-    setQuiet(null);
-    const cover = quiet?.trigger;
-    if (cover)
-      requestAnimationFrame(() => cover.focus({ preventScroll: true }));
-  }, [quiet]);
   const bookService = useBookService();
   const {
     state: childState,
@@ -77,6 +116,7 @@ export function BookLibraryScreen() {
   const [catalogState, setCatalogState] = useState<CatalogState>({
     status: "loading",
   });
+  const searchField = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const effectiveSearch = search.trim() ? debouncedSearch : "";
@@ -109,14 +149,6 @@ export function BookLibraryScreen() {
     child?.parent_id === currentUserId &&
     selectedChildId === appSelectedChildId,
   );
-  const sameReader =
-    quiet &&
-    ownsChild &&
-    quiet.ownerId === currentUserId &&
-    quiet.actorGeneration === actorGeneration &&
-    quiet.childId === selectedChildId;
-  // Discard the open book before rendering a different child's shelf.
-  if (quiet && !sameReader) setQuiet(null);
   // Lấy lớp hiện tại của bé làm mặc định. Lựa chọn lớp thủ công được giữ cùng mã hồ sơ để không
   // theo sang bé khác.
   const selectedGrade = child
@@ -360,9 +392,6 @@ export function BookLibraryScreen() {
         fullBleedDesktop
         mobileLabel={isMobile ? t("catalog.title") : t("catalog.subtitle")}
       />
-      {sameReader && quiet ? (
-        <QuietBookDialog context={quiet} onExit={closeQuiet} />
-      ) : null}
 
       {collectionNotice ? (
         <StatusMessage
@@ -409,6 +438,7 @@ export function BookLibraryScreen() {
                   className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted"
                 />
                 <input
+                  ref={searchField}
                   aria-label={t("catalog.searchAria")}
                   className={cn(
                     "h-12 w-full text-ellipsis rounded-control border border-border bg-white ps-10 text-base text-ink outline-none placeholder:text-sm placeholder:text-muted focus-visible:border-primary focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-primary",
@@ -465,6 +495,7 @@ export function BookLibraryScreen() {
             </div>
             <div className="w-full sm:max-w-sm">
               <TextField
+                ref={searchField}
                 aria-label={t("catalog.searchAria")}
                 label={t("catalog.searchLabel")}
                 onChange={(event) => setSearch(event.target.value)}
@@ -607,62 +638,58 @@ export function BookLibraryScreen() {
           />
         ) : null}
 
-        {catalogState.status === "ready" && filteredBooks.length > 0 ? (
-          <>
-            <div
-              className={cn(
-                isMobile
-                  ? "flex flex-col gap-3.5"
-                  : "grid gap-6 sm:grid-cols-2 lg:grid-cols-3",
-              )}
-            >
-              {visibleBooks.map((book) => (
-                <BookCard
-                  book={book}
-                  key={book.id}
-                  onOpenQuietly={
-                    ownsChild && book.lifecycle_status === "ACTIVE"
-                      ? (cover) => {
-                          setQuiet(
-                            (current) =>
-                              current ?? {
-                                trigger: cover,
-                                book,
-                                childId: selectedChildId,
-                                ownerId: currentUserId,
-                                actorGeneration,
-                              },
-                          );
-                        }
-                      : undefined
-                  }
-                  savedTypes={visibleSavedCollections
-                    .filter((item) => item.book_id === book.id)
-                    .map((item) => item.collection_type)}
-                  collectionBusy={savedCollectionOwner !== selectedChildId}
-                  pendingFavorite={pendingCollections.get(
-                    [selectedChildId, book.id, "FAVORITE"].join(":"),
-                  )}
-                  pendingWantToRead={pendingCollections.get(
-                    [selectedChildId, book.id, "WANT_TO_READ"].join(":"),
-                  )}
-                  onToggleCollection={(type) =>
-                    void toggleSavedCollection(book.id, type)
-                  }
-                />
-              ))}
-            </div>
-            <PaginationBar
-              ariaLabel={t("catalog.paginationAria")}
-              compact
-              itemLabel={t("catalog.paginationItemLabel")}
-              onPageChange={setPage}
-              page={safePage}
-              pageSize={BOOKS_PAGE_SIZE}
-              total={filteredBooks.length}
-            />
-          </>
-        ) : null}
+        <QuietBookShelf
+          key={JSON.stringify([
+            currentUserId,
+            selectedChildId,
+            actorGeneration,
+            ownsChild,
+          ])}
+          actorGeneration={actorGeneration}
+          ownerId={ownsChild ? currentUserId : null}
+          searchField={searchField}
+        >
+          {catalogState.status === "ready" && filteredBooks.length > 0 ? (
+            <>
+              <div
+                className={cn(
+                  isMobile
+                    ? "flex flex-col gap-3.5"
+                    : "grid gap-6 sm:grid-cols-2 lg:grid-cols-3",
+                )}
+              >
+                {visibleBooks.map((book) => (
+                  <BookCard
+                    book={book}
+                    key={book.id}
+                    savedTypes={visibleSavedCollections
+                      .filter((item) => item.book_id === book.id)
+                      .map((item) => item.collection_type)}
+                    collectionBusy={savedCollectionOwner !== selectedChildId}
+                    pendingFavorite={pendingCollections.get(
+                      [selectedChildId, book.id, "FAVORITE"].join(":"),
+                    )}
+                    pendingWantToRead={pendingCollections.get(
+                      [selectedChildId, book.id, "WANT_TO_READ"].join(":"),
+                    )}
+                    onToggleCollection={(type) =>
+                      void toggleSavedCollection(book.id, type)
+                    }
+                  />
+                ))}
+              </div>
+              <PaginationBar
+                ariaLabel={t("catalog.paginationAria")}
+                compact
+                itemLabel={t("catalog.paginationItemLabel")}
+                onPageChange={setPage}
+                page={safePage}
+                pageSize={BOOKS_PAGE_SIZE}
+                total={filteredBooks.length}
+              />
+            </>
+          ) : null}
+        </QuietBookShelf>
       </div>
     </section>
   );

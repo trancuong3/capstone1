@@ -43,7 +43,7 @@ Luồng mở sách đã tải trước vẫn tách riêng. Không tự mở micr
 
 Số liệu đếm yêu cầu lấy thông tin sách, xem trước và lấy chữ. Ở bảng này, đồng hồ dừng khi chữ “Bé” xuất hiện trong cấu trúc trang (DOM). Trình duyệt còn phải vẽ chữ.
 
-**Bé thấy phản hồi lúc nào?** Ngày 17/12/2026, nhóm chạy riêng phép đo khung hình bằng Chromium 153 trên Windows. Bài thử đánh dấu thông báo chờ và tiếng “Bé” bằng [Element Timing](https://developer.mozilla.org/en-US/docs/Web/API/PerformanceElementTiming). Chỉ nhận mốc `presentationTime` của chữ có vùng hiển thị khác rỗng. Không quy mốc thiếu thành 0 hay lấy thời điểm sửa DOM thay thế. Dấu đo chỉ có trong bài thử.
+**Bé thấy phản hồi lúc nào?** Ngày 17/12/2026, trước khi [tách hộp đọc khỏi danh sách bìa](#khi-tủ-sách-đầy-và-máy-xử-lý-chậm), nhóm chạy riêng phép đo khung hình bằng Chromium 153 trên Windows. Bài thử đánh dấu thông báo chờ và tiếng “Bé” bằng [Element Timing](https://developer.mozilla.org/en-US/docs/Web/API/PerformanceElementTiming). Chỉ nhận mốc `presentationTime` của chữ có vùng hiển thị khác rỗng. Không quy mốc thiếu thành 0 hay lấy thời điểm sửa DOM thay thế. Dấu đo chỉ có trong bài thử.
 
 | Khổ hiển thị | Thông báo chờ sau chạm bìa | Chữ đầu khi qua chi tiết | Chữ đầu khi chạm bìa |
 | --- | ---: | ---: | ---: |
@@ -69,6 +69,22 @@ Số liệu đếm yêu cầu lấy thông tin sách, xem trước và lấy ch�
 - **Mở và đóng dễ dàng.** [Kiểm thử](../../../frontend/test/browser/reading-preparation-latency.pw.ts) bao gồm thay đổi tài khoản, giữ tiêu điểm, không phải chờ mô hình nhận dạng, chuyển trang và tình huống mạng chậm. Đã kiểm tra nút vào thẳng trên bố cục máy tính và độ rộng 320, 360, 390, 640, 767 px, gồm vùng có nút trợ lý nổi. Một chạm tính từ lúc đã có chi tiết sách hợp lệ, không tính các bước chọn tài khoản hay sách.
 - **Trả kết quả khi có.** Với [tình huống chạm hai lần vào cùng đáp án đúng](../../../frontend/test/browser/reading-feedback-speed.pw.ts), máy chủ mô phỏng mất 100 ms. Trung vị từ chạm đến khi giao diện có kết quả giảm từ 2.034 ms xuống 169,5 ms, mỗi phiên bản đo 3 lượt máy tính và 3 lượt điện thoại mô phỏng. Chỉ gửi một yêu cầu. Đây là thời gian phần mềm phản hồi trong bài thử. Không suy ra giới hạn kiên nhẫn của một em cụ thể hoặc mức tăng đọc hiểu.
 - **Quét khi sẵn sàng.** Trong [bài thử khung hình tạo sẵn](../../../frontend/test/browser/scan-first-page.pw.ts), trang chữ đứng yên được gửi đi sau khoảng 1,3 giây, khung trống chờ đủ 3,5 giây. [Báo cáo OCR](OCR_VA_HIEU_NANG.md) tách rõ thời gian này khỏi hàng đợi và nhận chữ.
+
+### Khi tủ sách đầy và máy xử lý chậm
+
+Mỗi trang tủ sách có thể hiện chín bìa. Ban đầu, mở hộp đọc cũng khiến React tính lại các thẻ sách ngay bên dưới. Thử làm chậm CPU của riêng thẻ Chromium bằng [`Emulation.setCPUThrottlingRate`](https://chromedevtools.github.io/devtools-protocol/tot/Emulation/#method-setCPUThrottlingRate) với hệ số 4. Giữ nguyên khổ 390 × 844 px và trễ giả lập 350 ms cho mỗi yêu cầu sách. Với ba bìa, thông báo chờ hiện sau 320 ms. Khi tăng lên chín bìa, nó hiện sau 530,5 ms. Nhóm chuyển trạng thái mở sách vào một thành phần riêng. Các bìa được giữ nguyên khi mở và đóng hộp đọc.
+
+| Tủ chín bìa, CPU chậm 4 lần | Hiện thông báo chờ từ bìa | Hiện chữ đầu từ bìa | Hiện chữ đầu qua chi tiết |
+| --- | ---: | ---: | ---: |
+| [Trước khi tách](https://github.com/trancuong3/capstone1/tree/e86d9731bb778b517292a68aaf95a63996fdcfcd) | 530,5 ms | 1.091,5 ms | 2.574,5 ms |
+| Lần thử tách hộp đọc | 180 ms | 748 ms | 2.608 ms |
+| Bản có xử lý kết quả tìm kiếm muộn | 168 ms | 728 ms | 2.558 ms |
+
+Mỗi hàng là một đợt riêng. Mỗi đợt bỏ một lần làm nóng mỗi cách, rồi lấy trung vị bốn lượt mỗi cách với thứ tự đảo theo cặp. Không loại lần chậm nhất. Các bản phần mềm được đo nối tiếp, chưa đảo thứ tự giữa các bản. Theo [tài liệu Chrome](https://developer.chrome.com/docs/devtools/device-mode/), thử trên máy tính chỉ cho phép ước lượng trải nghiệm di động. Hệ số 4 không tương ứng với một dòng điện thoại cụ thể. Chưa thể quy mọi chênh lệch cho riêng React.
+
+**Đo lại trên máy không hãm CPU.** Với ba bìa và cùng mức trễ, ở khổ 390 px, thông báo chờ hiện sau 30,5 ms, chữ đầu sau 423,5 ms khi chạm bìa và 1.605 ms khi qua chi tiết. Ở khổ 1.440 px, các mốc tương ứng là 38, 433,5 và 1.558 ms. Dữ liệu thô nằm trong `browser.shelf_rendering` của [báo cáo](text-preview-comparison.json). Để đo tủ đầy, thay biến đo khung hình ở trên bằng `VIREAD_MEASURE_SLOW_SHELF=1` và thêm `--project=mobile`.
+
+**Nếu bé chọn sách ngay sau khi nhập từ khóa.** Kết quả tìm kiếm có thể về sau khi bé đang đọc. Hộp đọc tiếp tục hiện đúng sách trong cùng hồ sơ. Khi thoát, nếu bìa cũ đã biến mất, ViRead trả tiêu điểm về ô tìm kiếm và giữ từ khóa. Đổi tài khoản hoặc đổi hồ sơ vẫn đóng sách. [Kiểm tra thành phần](../../../frontend/tests/books/book-library-screen.test.tsx) đếm số lần dựng lại bìa sau khi sách và danh sách yêu thích đã tải xong. Cả mở lẫn đóng đều không dựng lại chín bìa. [Kiểm tra trình duyệt](../../../frontend/test/browser/quiet-book-cover.pw.ts) tái hiện riêng tình huống tìm kiếm muộn trên hai khổ màn hình.
 
 ### Đối chiếu với hành trình ban đầu
 

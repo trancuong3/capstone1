@@ -811,6 +811,494 @@
           ]
         }
       ]
+    },
+    "shelf_rendering": {
+      "method": "Same Chromium and 350 ms synthetic book API delay as browser.frames. Full shelf 9 covers, 390 x 844 CSS px. Emulation.setCPUThrottlingRate=4 only in the measured tab. This is not a model of any particular phone. Two warmups per run excluded, then 4 measurements per path. Compare within this scenario, not to a real classroom.",
+      "baseline_commit": "e86d9731bb778b517292a68aaf95a63996fdcfcd",
+      "conditions": {
+        "before_three_covers": {
+          "project": "mobile",
+          "delayMs": 350,
+          "warmup": [
+            {
+              "direct": false,
+              "ms": 3417,
+              "wordFrameMs": 3486,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 853,
+              "waitFrameMs": 352,
+              "wordFrameMs": 972,
+              "requests": 1
+            }
+          ],
+          "results": [
+            {
+              "direct": false,
+              "ms": 2663,
+              "wordFrameMs": 2725,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 785,
+              "waitFrameMs": 326,
+              "wordFrameMs": 902,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 743,
+              "waitFrameMs": 305,
+              "wordFrameMs": 857,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 2685,
+              "wordFrameMs": 2751,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 780,
+              "waitFrameMs": 326,
+              "wordFrameMs": 894,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 2545,
+              "wordFrameMs": 2606,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 2536,
+              "wordFrameMs": 2600,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 766,
+              "waitFrameMs": 314,
+              "wordFrameMs": 878,
+              "requests": 1
+            }
+          ],
+          "cpuRate": 4,
+          "covers": 3,
+          "median_ms": {
+            "wait": 320.0,
+            "direct": 886.0,
+            "via_details": 2665.5
+          }
+        },
+        "before_full_shelf": {
+          "project": "mobile",
+          "delayMs": 350,
+          "warmup": [
+            {
+              "direct": false,
+              "ms": 3247,
+              "wordFrameMs": 3320,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 977,
+              "waitFrameMs": 495,
+              "wordFrameMs": 1087,
+              "requests": 1
+            }
+          ],
+          "results": [
+            {
+              "direct": false,
+              "ms": 2583,
+              "wordFrameMs": 2742,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 974,
+              "waitFrameMs": 546,
+              "wordFrameMs": 1102,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 927,
+              "waitFrameMs": 496,
+              "wordFrameMs": 1044,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 2545,
+              "wordFrameMs": 2612,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 988,
+              "waitFrameMs": 540,
+              "wordFrameMs": 1116,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 2469,
+              "wordFrameMs": 2533,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 2459,
+              "wordFrameMs": 2537,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 962,
+              "waitFrameMs": 521,
+              "wordFrameMs": 1081,
+              "requests": 1
+            }
+          ],
+          "cpuRate": 4,
+          "covers": 9,
+          "median_ms": {
+            "wait": 530.5,
+            "direct": 1091.5,
+            "via_details": 2574.5
+          }
+        },
+        "isolated_dialog_trial": {
+          "project": "mobile",
+          "delayMs": 350,
+          "warmup": [
+            {
+              "direct": false,
+              "ms": 3305,
+              "wordFrameMs": 3372,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 728,
+              "waitFrameMs": 221,
+              "wordFrameMs": 865,
+              "requests": 1
+            }
+          ],
+          "results": [
+            {
+              "direct": false,
+              "ms": 2490,
+              "wordFrameMs": 2554,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 631,
+              "waitFrameMs": 177,
+              "wordFrameMs": 745,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 635,
+              "waitFrameMs": 183,
+              "wordFrameMs": 751,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 2675,
+              "wordFrameMs": 2745,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 619,
+              "waitFrameMs": 184,
+              "wordFrameMs": 752,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 2448,
+              "wordFrameMs": 2514,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 2585,
+              "wordFrameMs": 2662,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 617,
+              "waitFrameMs": 167,
+              "wordFrameMs": 739,
+              "requests": 1
+            }
+          ],
+          "cpuRate": 4,
+          "covers": 9,
+          "median_ms": {
+            "wait": 180.0,
+            "direct": 748.0,
+            "via_details": 2608.0
+          }
+        },
+        "isolated_dialog_final": {
+          "project": "mobile",
+          "delayMs": 350,
+          "covers": 9,
+          "cpuRate": 4,
+          "warmup": [
+            {
+              "direct": false,
+              "ms": 3322,
+              "wordFrameMs": 3392,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 685,
+              "waitFrameMs": 199,
+              "wordFrameMs": 795,
+              "requests": 1
+            }
+          ],
+          "results": [
+            {
+              "direct": false,
+              "ms": 2442,
+              "wordFrameMs": 2591,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 614,
+              "waitFrameMs": 166,
+              "wordFrameMs": 726,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 609,
+              "waitFrameMs": 166,
+              "wordFrameMs": 722,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 3021,
+              "wordFrameMs": 3086,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 631,
+              "waitFrameMs": 178,
+              "wordFrameMs": 742,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 2416,
+              "wordFrameMs": 2480,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 2449,
+              "wordFrameMs": 2525,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 615,
+              "waitFrameMs": 170,
+              "wordFrameMs": 730,
+              "requests": 1
+            }
+          ],
+          "median_ms": {
+            "wait": 168.0,
+            "direct": 728.0,
+            "via_details": 2558.0
+          }
+        }
+      },
+      "normal_cpu_final": [
+        {
+          "project": "desktop",
+          "delayMs": 350,
+          "covers": 3,
+          "cpuRate": 1,
+          "warmup": [
+            {
+              "direct": false,
+              "ms": 1678,
+              "wordFrameMs": 1704,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 407,
+              "waitFrameMs": 48,
+              "wordFrameMs": 444,
+              "requests": 1
+            }
+          ],
+          "results": [
+            {
+              "direct": false,
+              "ms": 1532,
+              "wordFrameMs": 1553,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 397,
+              "waitFrameMs": 35,
+              "wordFrameMs": 431,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 390,
+              "waitFrameMs": 40,
+              "wordFrameMs": 436,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1582,
+              "wordFrameMs": 1603,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 395,
+              "waitFrameMs": 38,
+              "wordFrameMs": 426,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1522,
+              "wordFrameMs": 1544,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 1535,
+              "wordFrameMs": 1563,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 409,
+              "waitFrameMs": 38,
+              "wordFrameMs": 438,
+              "requests": 1
+            }
+          ],
+          "median_ms": {
+            "wait": 38.0,
+            "direct": 433.5,
+            "via_details": 1558.0
+          }
+        },
+        {
+          "project": "mobile",
+          "delayMs": 350,
+          "covers": 3,
+          "cpuRate": 1,
+          "warmup": [
+            {
+              "direct": false,
+              "ms": 1817,
+              "wordFrameMs": 1841,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 395,
+              "waitFrameMs": 29,
+              "wordFrameMs": 429,
+              "requests": 1
+            }
+          ],
+          "results": [
+            {
+              "direct": false,
+              "ms": 1591,
+              "wordFrameMs": 1618,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 388,
+              "waitFrameMs": 24,
+              "wordFrameMs": 420,
+              "requests": 1
+            },
+            {
+              "direct": true,
+              "ms": 401,
+              "waitFrameMs": 38,
+              "wordFrameMs": 434,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1647,
+              "wordFrameMs": 1669,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 386,
+              "waitFrameMs": 26,
+              "wordFrameMs": 418,
+              "requests": 1
+            },
+            {
+              "direct": false,
+              "ms": 1572,
+              "wordFrameMs": 1592,
+              "requests": 3
+            },
+            {
+              "direct": false,
+              "ms": 1489,
+              "wordFrameMs": 1511,
+              "requests": 3
+            },
+            {
+              "direct": true,
+              "ms": 395,
+              "waitFrameMs": 35,
+              "wordFrameMs": 427,
+              "requests": 1
+            }
+          ],
+          "median_ms": {
+            "wait": 30.5,
+            "direct": 423.5,
+            "via_details": 1605.0
+          }
+        }
+      ]
     }
   }
 }
